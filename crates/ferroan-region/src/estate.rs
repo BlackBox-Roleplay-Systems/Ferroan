@@ -132,6 +132,7 @@ use ferroan_scene::region_info::EstateInfo;
 use ferroan_services::parse_i32;
 
 use crate::config::RegionConfig;
+use crate::estate_connector::EstateConnector;
 
 /// The module name the `[Estates] EstateCommunicationsHandler` key is
 /// compared against (`EstateModule.cs` 74, `Name` 143–146).
@@ -531,6 +532,15 @@ pub struct EstateHandler {
     estate_kind: Option<ObjectStoreKind>,
     /// The region's id, the `FindScene` leg of [`EstateHandler::on_estate_message`].
     region_id: Uuid,
+    /// The region's estate connector (Q725), when the module is on and the
+    /// token is set. Two receive-side legs run through it: the
+    /// `SetLocalCovenant` action's known-covenant record (the
+    /// `m_knownCovenants` write `EstateModule.cs` 200–201 makes, which
+    /// `frame.rs`'s `Request::SetLocalCovenant` doc assigned to this row) and
+    /// the estate message's post to the estate's other regions (235–236).
+    /// `None` is the tokenless region — the route stays and refuses every
+    /// request, and nothing is posted (docs/found/Q725.md).
+    connector: Option<Arc<EstateConnector>>,
 }
 
 /// The handler when the estate module is on, and `None` when `[Estates]`
@@ -541,11 +551,16 @@ pub struct EstateHandler {
 /// happens — the pin's `instantmessage` raise then meets an event with no
 /// listener, and [`crate::estate_messages`]' raise helper answers the same
 /// `None` with the pin's silence. The route and the raise share the one
-/// instance [`attach`] returns.
+/// instance [`attach`] returns. The connector (Q725) is passed in, not built
+/// here: `stage_estate` builds it after the region-info model is installed, so
+/// its seed reads the load's covenant, and a `None` — the module off, or no
+/// token — leaves the handler's two connector legs (the known-covenant record
+/// and the message post) inert.
 pub fn handler(
     config: &RegionConfig,
     frame: Option<&Arc<TerrainFrame>>,
     hub: &ServerTeleportHub,
+    connector: Option<Arc<EstateConnector>>,
 ) -> Option<Arc<EstateHandler>> {
     if !config.estates.enabled {
         // A disabled module is not validated and its keys are not logged (the
@@ -560,6 +575,7 @@ pub fn handler(
         estate_store: config.estate_store.clone(),
         estate_kind: config.estate_kind,
         region_id: config.id,
+        connector,
     }))
 }
 
@@ -572,14 +588,17 @@ pub fn handler(
 /// [`crate::currency::routes`] documents for the money paths). The answer
 /// carries the handler beside the router (Q664): the circuit dispatch's
 /// `instantmessage` raise delivers through the same instance the route reads,
-/// and `None` is the module off — no route and no subscriber.
+/// and `None` is the module off — no route and no subscriber. The connector
+/// (Q725) is passed through to [`handler`], which holds it for the
+/// receive-side record and the estate message's post.
 pub fn attach(
     app: Router,
     config: &RegionConfig,
     frame: Option<&Arc<TerrainFrame>>,
     hub: &ServerTeleportHub,
+    connector: Option<Arc<EstateConnector>>,
 ) -> (Router, Option<Arc<EstateHandler>>) {
-    let Some(handler) = handler(config, frame, hub) else {
+    let Some(handler) = handler(config, frame, hub, connector) else {
         // A disabled module registers no route: `Initialise` returns at 77
         // before the registration at 94–95, and the `Port` and `Token` reads
         // sit behind that return, so a disabled section is not validated and
@@ -708,17 +727,33 @@ impl EstateHandler {
                 // `SetLocalCovenant`'s loop (EstateModule.cs 192-203): the
                 // filter and the one memory-only assignment, which the frame
                 // request runs on the frame thread. The bool it answers is
-                // that filter's own verdict, and nothing reads it: the pin's
-                // method answers void (190) and the handler ignores it too.
+                // that filter's own verdict — whether this region's estate
+                // matched and the write ran — and Q725 reads it: the pin notes
+                // the covenant as known inside the same loop (200-201), so the
+                // record lands when the write did.
                 if let Some(frame) = &self.frame {
                     match frame.set_local_covenant(estate_id, covenant) {
-                        Ok(pending) => {
-                            if let Err(error) = pending.wait().await {
-                                tracing::warn!(
-                                    "ferroan-region: the estate covenant was not written: {error}"
-                                );
+                        Ok(pending) => match pending.wait().await {
+                            Ok(true) => {
+                                // The receive side's record: the connector's
+                                // known map notes the covenant, and this
+                                // region's own later region-info trigger does
+                                // not send it back — what keeps the ping-pong
+                                // down (A posts, B records, B's trigger
+                                // dedups). Nothing posts here: the pin's
+                                // handler calls the dialog module directly and
+                                // fires no event (EstateRequestHandler.cs
+                                // 246-263), and the dead `m_InInfoUpdate`
+                                // guard is not ported (docs/found/Q725.md).
+                                if let Some(connector) = &self.connector {
+                                    connector.record_local_covenant(covenant);
+                                }
                             }
-                        }
+                            Ok(false) => {}
+                            Err(error) => tracing::warn!(
+                                "ferroan-region: the estate covenant was not written: {error}"
+                            ),
+                        },
                         Err(error) => tracing::warn!(
                             "ferroan-region: the estate covenant was not written: {error}"
                         ),
@@ -860,8 +895,10 @@ impl EstateHandler {
     /// `instantmessage`, and a region whose `[Estates]` section names another
     /// handler holds no subscriber — `RegionLoaded` (117–127) never ran the
     /// subscription — so its raise is the pin's silence. The connector's post
-    /// to the estate's other regions (235–236) is P5.17c's, with the dead
-    /// `m_InInfoUpdate` guard around it recorded in the found doc.
+    /// to the estate's other regions (235–236) landed with Q725
+    /// (`crate::estate_connector`): it runs after the local delivery and
+    /// before this answer, and the dead `m_InInfoUpdate` guard around it is
+    /// recorded in the found doc.
     ///
     /// The answer says whether the notification ran, the pin's method being
     /// void: `false` is `FindScene`'s null leg (218–220) — the event's region
@@ -873,15 +910,15 @@ impl EstateHandler {
     /// against itself — always matches. The found doc records the
     /// degeneration rather than a test that pretends there are several scenes.
     ///
-    /// The two from-fields are carried for the signature the producer and the
-    /// P5.17c connector need and never read here: the pin's
-    /// `SendNotificationToUsersInRegion` drops both (`DialogModule.cs`
-    /// 189–195), and the alert is the message alone.
+    /// The two from-fields are the sender's id and name. The pin's local leg
+    /// drops both (`SendNotificationToUsersInRegion`, `DialogModule.cs`
+    /// 189–195 — the alert is the message alone) and its post carries them
+    /// (235–236), so Q725 reads them here and passes them to the connector.
     pub async fn on_estate_message(
         &self,
         event_region: Uuid,
-        _from_id: Uuid,
-        _from_name: &str,
+        from_id: Uuid,
+        from_name: &str,
         message: &str,
     ) -> bool {
         // FindScene(RegionID) (218–220): no scene holds the event's region,
@@ -901,6 +938,18 @@ impl EstateHandler {
             Err(error) => {
                 tracing::warn!("ferroan-region: the estate message was not delivered: {error}")
             }
+        }
+        // The connector's post (235–236), after the local delivery as the
+        // pin's runs. A refusal — the queue full, the worker gone — is logged
+        // and carried on from: the notification ran, and the answer says so.
+        if let Some(connector) = &self.connector
+            && let Err(error) = connector
+                .on_estate_message(from_id, from_name, message)
+                .await
+        {
+            tracing::warn!(
+                "ferroan-region: the estate message was not sent to the estate: {error}"
+            );
         }
         true
     }
@@ -935,6 +984,7 @@ fn closed(status: StatusCode) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::estate_connector::{SendJob, connector_with};
     use ferroan_scene::AvatarLook;
     use ferroan_scene::AvatarPacket;
     use ferroan_scene::DeleteRights;
@@ -1410,12 +1460,26 @@ mod tests {
     /// route plus the estate router, and the base URL to post to. The
     /// handler `attach` answers beside the router (Q664) is the route's own
     /// state here; the raise's use of it is `estate_messages`' and the
-    /// dispatch harness's.
+    /// dispatch harness's. The connector is `None` — these rows are the
+    /// route's answers, which the connector's two receive-side legs (the
+    /// known-covenant record and the message post) do not change; the legs
+    /// themselves are [`serving_with`]'s rows, over a built connector.
     async fn serving(config: &RegionConfig, frame: Option<Arc<TerrainFrame>>) -> (String, Server) {
+        serving_with(config, frame, None).await
+    }
+
+    /// [`serving`] with a connector the handler holds (Q725). The caller keeps
+    /// the inbox, so a queued job is observable and the route's answer stays
+    /// the route's: neither leg changes what the pin's handler answers.
+    async fn serving_with(
+        config: &RegionConfig,
+        frame: Option<Arc<TerrainFrame>>,
+        connector: Option<Arc<EstateConnector>>,
+    ) -> (String, Server) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let hub = ServerTeleportHub::new();
-        let (app, _raise) = attach(Router::new(), config, frame.as_ref(), &hub);
+        let (app, _raise) = attach(Router::new(), config, frame.as_ref(), &hub, connector);
         let handle = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         (base, Server(handle))
     }
@@ -2045,6 +2109,132 @@ mod tests {
         assert_eq!(live.settings.covenant, id(0xc1));
     }
 
+    /// The receive side's known-covenant record (Q725), end to end over the
+    /// real route: `update_covenant`'s write runs the frame's
+    /// `SetLocalCovenant`, whose bool answer is what tells the handler the
+    /// estate matched, and the handler then records the covenant as known
+    /// (`EstateModule.cs` 200-201, the `m_knownCovenants` write the pin's
+    /// `SetLocalCovenant` makes). The witness is the dedup that follows: a
+    /// trigger of the covenant just received queues nothing, because the
+    /// record says the estate already knows it, while a trigger of a different
+    /// one queues the post. Nothing posts on the receive itself — the pin's
+    /// handler calls the dialog module directly and fires no event.
+    #[tokio::test]
+    async fn the_received_covenant_is_recorded_known_and_dedups_the_next_trigger() {
+        let frame = frame_with_estate(120, Uuid::nil()).await;
+        let config = enabled_config();
+        let (connector, mut inbox) = connector_with(Arc::clone(&frame), config.id);
+        let (base, _server) = serving_with(
+            &config,
+            Some(Arc::clone(&frame)),
+            Some(Arc::clone(&connector)),
+        )
+        .await;
+        let client = reqwest::Client::new();
+        let response = client
+            .post(format!("{base}{ESTATE_PATH}"))
+            .body(format!(
+                "METHOD=update_covenant&TOKEN={TOKEN}&CovenantID={}&EstateID=120",
+                id(0xc1)
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.bytes().await.unwrap().as_ref(), SUCCESS_XML);
+        let (live, _) = frame.region_info_state().unwrap().wait().await.unwrap();
+        assert_eq!(live.settings.covenant, id(0xc1));
+        assert!(
+            inbox.try_recv().is_err(),
+            "the receive side posts nothing, as the pin's handler does not"
+        );
+
+        // The record is what the trigger dedups against: the covenant the
+        // route just wrote is known, so raising it again queues nothing.
+        connector.on_region_info_change().await.unwrap();
+        assert!(
+            inbox.try_recv().is_err(),
+            "the received covenant is already known to the estate"
+        );
+
+        // A covenant the model does not carry as known is not deduped, and the
+        // job names the live estate and the new covenant (177, 183).
+        let mut model = frame.region_info_state().unwrap().wait().await.unwrap().0;
+        model.settings.covenant = id(0xc2);
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        connector.on_region_info_change().await.unwrap();
+        assert_eq!(
+            inbox.try_recv().expect("a changed covenant posts"),
+            SendJob::UpdateCovenant {
+                estate_id: 120,
+                covenant: id(0xc2)
+            }
+        );
+    }
+
+    /// The refused write records nothing (Q725), the gate the row above only
+    /// implies. A stranger's estate id makes the frame's filter answer false
+    /// (`EstateModule.cs` 192–203, the bool the handler reads), and the
+    /// known-covenant record hangs on that bool, so the covenant the request
+    /// carried is not noted as known. The witness is the trigger that follows:
+    /// it still queues the model's own covenant under the live estate
+    /// (`EstateModule.cs` 176–184, the dedup at 176–179), which a record made
+    /// on the false arm would have inserted and deduped away. The request
+    /// carries the covenant the model already holds, and that is the whole
+    /// point of the row: with any other covenant the trigger queues either way
+    /// and the record is unobservable, so the two outcomes differ by exactly
+    /// the one insert.
+    #[tokio::test]
+    async fn a_refused_covenant_write_records_nothing_and_the_trigger_still_sends() {
+        let frame = frame_with_estate(120, id(0xc1)).await;
+        let config = enabled_config();
+        let (connector, mut inbox) = connector_with(Arc::clone(&frame), config.id);
+        let (base, _server) = serving_with(
+            &config,
+            Some(Arc::clone(&frame)),
+            Some(Arc::clone(&connector)),
+        )
+        .await;
+        let client = reqwest::Client::new();
+        let response = client
+            .post(format!("{base}{ESTATE_PATH}"))
+            .body(format!(
+                "METHOD=update_covenant&TOKEN={TOKEN}&CovenantID={}&EstateID=121",
+                id(0xc1)
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.bytes().await.unwrap().as_ref(), SUCCESS_XML);
+        let (live, _) = frame.region_info_state().unwrap().wait().await.unwrap();
+        assert_eq!(
+            (live.estate.estate_id, live.settings.covenant),
+            (120, id(0xc1)),
+            "the stranger's write landed on neither the estate nor the covenant"
+        );
+        assert!(
+            inbox.try_recv().is_err(),
+            "the receive side posts nothing, as the pin's handler does not"
+        );
+
+        // Nothing was recorded, so the model's own covenant is still not known
+        // to the estate and the trigger sends it (177, 183).
+        connector.on_region_info_change().await.unwrap();
+        assert_eq!(
+            inbox
+                .try_recv()
+                .expect("a refused write recorded no covenant to dedup against"),
+            SendJob::UpdateCovenant {
+                estate_id: 120,
+                covenant: id(0xc1)
+            }
+        );
+    }
+
     /// `OnEstateMessage`'s local half: `FindScene`'s null leg answers false
     /// for another region's event and for a process holding no scene; a
     /// matching event notifies the one scene's roots and answers true. The
@@ -2064,6 +2254,7 @@ mod tests {
             estate_store: None,
             estate_kind: None,
             region_id: region,
+            connector: None,
         };
         assert!(
             !handler
@@ -2082,6 +2273,7 @@ mod tests {
             estate_store: None,
             estate_kind: None,
             region_id: region,
+            connector: None,
         };
         assert!(
             !handler
@@ -2096,5 +2288,49 @@ mod tests {
                 .await
         );
         assert_eq!(alerts(&feed), vec!["the meeting starts".to_owned()]);
+    }
+
+    /// The estate message's post (Q725), over the handler the route and the
+    /// raise share: the local half runs first and the connector queues the
+    /// post after it (`EstateModule.cs` 235–236), carrying the sender's id and
+    /// the two text fields as the packet gave them. Another region's event
+    /// finds no scene and posts nothing, the `FindScene` leg above.
+    #[tokio::test]
+    async fn the_estate_message_posts_after_the_local_delivery() {
+        let frame = frame_with_estate(120, Uuid::nil()).await;
+        let config = enabled_config();
+        let (connector, mut inbox) = connector_with(Arc::clone(&frame), config.id);
+        let handler = handler(
+            &config,
+            Some(&frame),
+            &ServerTeleportHub::new(),
+            Some(connector),
+        )
+        .expect("the module is on and the token is set");
+        let from = id(0xb1);
+        assert!(
+            handler
+                .on_estate_message(config.id, from, "Bob", "the meeting starts")
+                .await
+        );
+        assert_eq!(
+            inbox.try_recv().expect("the handler posted"),
+            SendJob::EstateMessage {
+                estate_id: 120,
+                from_id: from,
+                from_name: "Bob".to_owned(),
+                message: "the meeting starts".to_owned(),
+            },
+            "the post carries the live estate and the sender the packet gave"
+        );
+        assert!(inbox.try_recv().is_err(), "one message, one post");
+
+        assert!(
+            !handler
+                .on_estate_message(id(0x999), from, "Bob", "hi")
+                .await,
+            "another region's event finds no scene here"
+        );
+        assert!(inbox.try_recv().is_err(), "and posts nothing");
     }
 }
