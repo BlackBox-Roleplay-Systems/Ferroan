@@ -2983,7 +2983,13 @@ async fn set_level_matches_the_recording() {
         let request = request_of(&case);
         let level = 137;
         let answered = service
-            .set_level(&request.first, &request.last, &request.passwd, level)
+            .set_level(
+                &request.first,
+                &request.last,
+                &request.passwd,
+                level,
+                request.client_ip,
+            )
             .await;
 
         assert_eq!(
