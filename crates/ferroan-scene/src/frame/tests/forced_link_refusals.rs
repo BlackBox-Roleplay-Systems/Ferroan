@@ -78,10 +78,14 @@ fn fl_part(
     part.name = "Q541".to_owned();
     part.owner_id = owner;
     part.owner_mask = owner_mask;
-    // The base mask `client_flags.rs` 398 installs on a production part.
-    // `effective_owner` is clamped by it (`client_flags.rs` 137), and a blank
-    // part's zero would clear the modify bit under either owner mask, so every
-    // refusal below would then be the scene's and not the core's.
+    // A stored part carries its base mask off its own row (`objects.rs` 1028,
+    // written back out at `xml.rs` 443) and `blank_part()` leaves it at zero
+    // (`xml_read.rs` 1049), so the parts below install the value a rezzed root
+    // carries (`script_rez.rs` 1867). Every write this file drives commits
+    // through `commit_parts`, which reads it: `LinksetPermissions::from_parts`
+    // clamps the effective owner mask by `(root.base_mask & PERM_ALL_EFFECTIVE)
+    // | PERM_MOVE` (`client_flags.rs` 137), so a zero would hand the committed
+    // part `PERM_MOVE` alone.
     part.base_mask = ferroan_types::PERM_ALL_EFFECTIVE;
     part.link_num = link_num;
     if let Some(mask) = grant {
@@ -134,7 +138,10 @@ fn fl_solos(
     let owner = fl_owner();
     let caller_part = fl_part(fl_caller(), owner, caller_mask, 0, grant);
     let target_part = fl_part(fl_target(), target_owner, target_mask, 0, None);
-    fl_frame(vec![fl_group(vec![caller_part]), fl_group(vec![target_part])])
+    fl_frame(vec![
+        fl_group(vec![caller_part]),
+        fl_group(vec![target_part]),
+    ])
 }
 
 /// One linkset of two: the caller the root at 1 and the target its child at 2.
@@ -419,7 +426,13 @@ fn a_forced_break_needs_no_grant_and_zero_is_silence() {
     // Phlox's LINK_ROOT, 1: every child delinks, which over a two-part set is
     // the same result as naming the child.
     let frame = fl_linked(both, both, Some(0));
-    fl_call(&frame, caller, SCENE_OS_FORCE_BREAK_LINK, vec![], vec![crate::frame::LINK_ROOT]);
+    fl_call(
+        &frame,
+        caller,
+        SCENE_OS_FORCE_BREAK_LINK,
+        vec![],
+        vec![crate::frame::LINK_ROOT],
+    );
     assert_eq!(
         fl_structure(&frame, &[caller, target]),
         vec![(caller, 0, caller), (target, 0, target)],
@@ -440,7 +453,13 @@ fn a_forced_break_all_needs_no_grant_and_a_solo_runs_nothing() {
     let both = ferroan_types::PERM_ALL_AND_EXPORT;
 
     let frame = fl_linked(both, both, Some(0));
-    let answer = fl_call(&frame, caller, SCENE_OS_FORCE_BREAK_ALL_LINKS, vec![], vec![]);
+    let answer = fl_call(
+        &frame,
+        caller,
+        SCENE_OS_FORCE_BREAK_ALL_LINKS,
+        vec![],
+        vec![],
+    );
     assert_eq!(
         answer,
         SceneAnswer::Value(SceneValue::Void),
@@ -455,7 +474,13 @@ fn a_forced_break_all_needs_no_grant_and_a_solo_runs_nothing() {
     // 6990: a solo has nothing to break, and the guard is silent.
     let owner = fl_owner();
     let solo = fl_solos(both, both, Some(0), owner);
-    let answer = fl_call(&solo, caller, SCENE_OS_FORCE_BREAK_ALL_LINKS, vec![], vec![]);
+    let answer = fl_call(
+        &solo,
+        caller,
+        SCENE_OS_FORCE_BREAK_ALL_LINKS,
+        vec![],
+        vec![],
+    );
     assert_eq!(
         answer,
         SceneAnswer::Value(SceneValue::Void),
