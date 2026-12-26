@@ -11524,6 +11524,38 @@ async fn a_grab_packet_from_another_session_posts_nothing() {
     );
 }
 
+/// The six fields of a decoded `SurfaceInfo` block, each carrying its own
+/// value. The pin library's three grab datagrams fill every vector with
+/// `1 2 3`, so the tests above cannot tell `UVCoord` from `STCoord` and a swap
+/// in this mapping would pass them. The pin copies the two by name —
+/// `HandleObjectGrab` (`LLClientView.cs` 9890–9915) takes `STCoord` to
+/// `STCoord` and `UVCoord` to `UVCoord` — and `DetectParams`' write-only
+/// `SurfaceTouchArgs` setter then takes `STCoord` to `touchST` and `UVCoord`
+/// to `touchUV` (`Helpers.cs` 169–188, at 181–182), so the two must stay apart
+/// from the wire to the record.
+#[test]
+fn the_grab_surface_maps_each_packet_field_to_its_own() {
+    let surface = object_surface(
+        glam::Vec3::new(1.0, 2.0, 3.0),
+        glam::Vec3::new(4.0, 5.0, 6.0),
+        7,
+        glam::Vec3::new(8.0, 9.0, 10.0),
+        glam::Vec3::new(11.0, 12.0, 13.0),
+        glam::Vec3::new(14.0, 15.0, 16.0),
+    );
+    assert_eq!(
+        surface,
+        ObjectSurface {
+            uv_coord: [1.0, 2.0, 3.0],
+            st_coord: [4.0, 5.0, 6.0],
+            face_index: 7,
+            position: [8.0, 9.0, 10.0],
+            normal: [11.0, 12.0, 13.0],
+            binormal: [14.0, 15.0, 16.0],
+        }
+    );
+}
+
 /// `ObjectBuy` posts every block in packet order with the packet's own
 /// category, and a packet whose AgentData does not name this circuit is
 /// dropped: the pin's `NeedValidateIDs` check (`LLUDPServer.cs` 1327–1331)
