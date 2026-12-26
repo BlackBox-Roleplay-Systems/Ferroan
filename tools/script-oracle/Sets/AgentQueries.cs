@@ -77,10 +77,14 @@
 //            outside the parcel's, and an avatar on the east is in neither. The
 //            section also holds the three presences the filters drop — a child
 //            agent (11697), a viewer UI god (11727) and an NPC (11698, under
-//            the flag alone) — and asks the box four ways: inside, outside, one
-//            corner zero (11723's `useBBox` is false, so no box applies at all)
-//            and the two corners the other way round (11721-11722's `InRange`
-//            takes the min and the max, so a reversed box is the same box). Every
+//            the flag alone) — and asks the box four ways: holding the west band
+//            and the NPC standing in it, holding the east band alone, one corner
+//            zero (11723's `useBBox` is false, so no box applies at all) and the
+//            two corners the other way round (11721-11722's `InRange` takes the
+//            min and the max, so a reversed box is the same box). None of the
+//            four answers an empty list, the region scope leaving four presences
+//            and every box here holding at least one, which is what the second
+//            case's own recorded name overstates. Every
 //            corner's z in all of them is 0.0, which 11721's `InRange` reads as
 //            "any value on this axis", so the boxes are horizontal and separate
 //            the presences by x and y alone. The height is left out because the
@@ -399,12 +403,16 @@ internal static partial class Program
             "dump(iwGetAgentList(" + (AgentQueriesScopeParcel + AgentQueriesExcludeNpc) + ", ZERO_VECTOR, ZERO_VECTOR, []))"),
         AgentQ("scopes", "list_parcel_owner_excludenpc",
             "dump(iwGetAgentList(" + (AgentQueriesScopeParcelOwner + AgentQueriesExcludeNpc) + ", ZERO_VECTOR, ZERO_VECTOR, []))"),
-        // The box four ways: inside the west band, outside every avatar, one
-        // corner zero so no box applies, and the two corners the other way round.
-        // All four are horizontal, every corner's z being 0.0, for the reason the
-        // file header gives; the NPC in the west band is the one this section
-        // would lose to it, since the create that makes an NPC gives it the actor
-        // Ferroan's stand-in then snaps to the terrain.
+        // The box four ways. The first holds the west band and the NPC standing in
+        // it; the second — whose recorded name says `outside` — holds the east band
+        // alone and no other presence, because the region scope leaves four
+        // presences and no box here excludes all of them, so that name is read as
+        // outside the west and middle bands and not as an empty answer; the third
+        // has one corner zero so no box applies at all, and the fourth has the two
+        // corners the other way round. All four are horizontal, every corner's z
+        // being 0.0, for the reason the file header gives; the NPC in the west band
+        // is the one this section would lose to it, since the create that makes an
+        // NPC gives it the actor Ferroan's stand-in then snaps to the terrain.
         AgentQ("scopes", "list_box_inside",
             "dump(iwGetAgentList(" + AgentQueriesScopeRegion + ", <35.0, 35.0, 0.0>, <55.0, 55.0, 0.0>, []))"),
         AgentQ("scopes", "list_box_outside",
