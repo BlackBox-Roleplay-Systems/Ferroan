@@ -37,7 +37,7 @@ module to load into, and 1746's `else` answers
 decoding; the pin's `terr != null` is the heightmap's presence here, as it is in the
 download. The decode is the region's — one long-lived task in
 `crates/ferroan-region/src/terrain_decode.rs` running
-`terrain_formats::decode_for`, bounded at one job under
+`terrain_formats::decode_from_stream`, bounded at one job under
 [`region.terrain-decode-jobs`](../../../docs/limits/region.terrain-decode-jobs.md) —
 because the pin decodes inside the call that received the last packet (1750-1751,
 `TerrainModule.LoadFromStream` 450-478) and Ferroan's frame thread does no such work

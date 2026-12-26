@@ -44,7 +44,7 @@
 //! `HandleTerrainApplication` are one synchronous pass on the frame thread, so
 //! the pass is what is under test, and a frame thread would add a wait and no
 //! assertion. The decode worker between the hand-off and the merge is
-//! `crates/ferroan-region/src/terrain_decode.rs` — `decode_for` and a post
+//! `crates/ferroan-region/src/terrain_decode.rs` — `decode_from_stream` and a post
 //! back — and the test plays its half, because a unit test of this crate has no
 //! region to spawn one.
 
@@ -1128,7 +1128,7 @@ fn a_complete_upload_merges_the_pins_ground_and_answers_the_viewer() {
     );
 
     // The worker's half: the load, then the post back.
-    let decoded = crate::terrain_formats::decode_for(&job.name, &job.bytes)
+    let decoded = crate::terrain_formats::decode_from_stream(&job.name, &job.bytes)
         .expect("the pin's own body loads through the pin's own row");
     apply_inbound(
         Inbound::TerrainDecoded {
@@ -1303,7 +1303,7 @@ fn a_region_with_no_terrain_channel_answers_the_module_alert_and_decodes_nothing
 /// on: a loader's length, edge, overflow and taint-word guard is beside it and
 /// must not be read as a stream-end refusal. The ground is untouched either
 /// way, because the merge is the only writer and a refused decode never reaches
-/// it: 461 assigns and 462 merges in the pin, and `decode_for` refuses before
+/// it: 461 assigns and 462 merges in the pin, and `decode_from_stream` refuses before
 /// it writes anything here. The pin's two further catches, 1763's
 /// `SecurityException` and 1770's `UnauthorizedAccessException`, are .NET's own
 /// from a file-system or code-access path this load does not reach — the bytes

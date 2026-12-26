@@ -39,7 +39,7 @@ the register and the shutdown cascade, taking a `tokio::sync::mpsc::Receiver` of
 `TerrainDecodeJob` the frame hands over when an upload's last packet arrives. The work
 runs inline on that task and not on `spawn_blocking`, for the reason `map_upload.rs`
 records — a `spawn_blocking` handle ignores `abort()`, and every other worker in this
-region's cascade is aborted — and it runs `ferroan_scene::terrain_formats::decode_for`
+region's cascade is aborted — and it runs `ferroan_scene::terrain_formats::decode_from_stream`
 over the assembled file, then posts the channel back to the frame, which merges it. The
 queue is one job deep, bounded by
 [`region.terrain-decode-jobs`](../../../docs/limits/region.terrain-decode-jobs.md) and

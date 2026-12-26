@@ -503,6 +503,7 @@ impl TerrainFrame {
             next_modify_terrain: None,
             baked: None,
             pending_height_mutation: None,
+            pending_terrain_install: None,
             terrain_flush_stamps: Vec::new(),
             update_terrain_every_n_frames: update_terrain,
             terrain_tx,
@@ -858,7 +859,7 @@ impl TerrainFrame {
     }
     /// The region's decode worker takes this once and drains the upload files
     /// the frame has finished assembling (Q738): it runs
-    /// [`crate::terrain_formats::decode_for`] on each and posts the channel back
+    /// [`crate::terrain_formats::decode_from_stream`] on each and posts the channel back
     /// through [`Self::terrain_decoded`], which the frame thread merges. `None`
     /// when it was already taken.
     pub fn terrain_decode_inbox(

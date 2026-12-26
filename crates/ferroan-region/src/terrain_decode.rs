@@ -41,7 +41,7 @@
 //! arrives, the way [`crate::terrain_save`] drains the store channel. A job is
 //! one assembled upload file — the whole of it, at most
 //! [`xfer-upload.max-bytes`](../../../docs/limits/xfer-upload.max-bytes.md) —
-//! and the worker runs `ferroan_scene::terrain_formats::decode_for` on it, the
+//! and the worker runs `ferroan_scene::terrain_formats::decode_from_stream` on it, the
 //! load half of `TerrainModule.LoadFromStream` (461), then posts the channel
 //! back through [`TerrainFrame::terrain_decoded`], which the frame thread
 //! merges (462) and answers.
@@ -100,7 +100,7 @@ pub fn spawn(
 async fn run(mut inbox: tokio::sync::mpsc::Receiver<TerrainDecodeJob>, frame: Arc<TerrainFrame>) {
     while let Some(job) = inbox.recv().await {
         let TerrainDecodeJob { agent, name, bytes } = job;
-        let decoded = ferroan_scene::terrain_formats::decode_for(&name, &bytes);
+        let decoded = ferroan_scene::terrain_formats::decode_from_stream(&name, &bytes);
         if let Err(error) = frame.terrain_decoded(agent, name, decoded) {
             tracing::error!(
                 "ferroan-region: the terrain upload's decoded file could not be posted back to \
@@ -136,7 +136,7 @@ mod tests {
     ///
     /// What the test adds over `frame/tests/terrain_upload.rs`, which plays the
     /// worker's half by hand, is that the half between the two is real: the
-    /// channel `startup.rs` takes, the task that drains it, `decode_for` run on
+    /// channel `startup.rs` takes, the task that drains it, `decode_from_stream` run on
     /// the bytes it was given, and the post through `TerrainFrame::terrain_decoded`
     /// back into the region's own frame. Nothing here asserts a wire byte — the
     /// ask, the confirms and the abort are `frame/tests/terrain_upload.rs`'s and

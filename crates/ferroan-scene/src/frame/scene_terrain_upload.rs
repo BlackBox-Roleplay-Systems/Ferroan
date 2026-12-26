@@ -72,14 +72,14 @@
 //! one there would hold that thread for the length of the decode. Ferroan's
 //! frame thread does no such work (D6), so the file goes to the region's decode
 //! worker as a [`crate::TerrainDecodeJob`], the worker runs
-//! [`crate::terrain_formats::decode_for`] — the load half of `LoadFromStream`
+//! [`crate::terrain_formats::decode_from_stream`] — the load half of `LoadFromStream`
 //! lifted out, with the same selection rule and the same refusals — and posts
 //! the channel back, which [`Scene::apply_terrain_decoded`] merges and answers.
 //!
 //! A broken or cut-off file leaves the old ground exactly as it was, and that is
 //! the pin's own ordering rather than a Ferroan guard: 461 assigns the channel
 //! from the loader and 462 merges it, so a loader that throws at 461 never
-//! reaches the merge, and `decode_for` refusing before it writes anything is the
+//! reaches the merge, and `decode_from_stream` refusing before it writes anything is the
 //! same guarantee expressed as a type. The region keeps running whatever the
 //! file was.
 //!

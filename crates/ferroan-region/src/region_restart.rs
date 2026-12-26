@@ -139,8 +139,8 @@
 //!   physics-thread flag. A new physics thread is a new thread with the flag
 //!   clear until `enter_owner` runs.
 //! - `crates/ferroan-scripting/src/scene.rs` 631 and 719,
-//!   `executor.rs` 1767, 1771, 1773, 1777, 1784, 7722, 7740, `halcyon.rs` 1938
-//!   and 1981, `executor.cpp` 2794 — the script bridge's
+//!   `executor.rs` 1767, 1771, 1773, 1777, 1784, 7722, 7740, `halcyon.rs` 2416
+//!   and 2459, `executor.cpp` 2794 — the script bridge's
 //!   context, accounting, OSSL gate and facts, the two throttle flags, the
 //!   injectable clock, the in-flight count, the pause carried from
 //!   `scene_arm` to `ferroan_scene_call`, the codec sleep and shout, and D181's
