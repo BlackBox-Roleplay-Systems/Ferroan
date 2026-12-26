@@ -35,6 +35,13 @@
 //! each witnessed, and the lines and the script are this run's own and not the
 //! fixture's.
 //!
+//! The module's third run is the addressed line, of which the recording carries
+//! none: a second real script on the file's own `Other` speaker speaks one line
+//! to the file's listener and one past it, on the file's own first two listened
+//! channels, so the host resolver an addressed chat asks for
+//! (`PhloxListenManager.cs` 544-556 at Pin10) is witnessed from the stored scene
+//! and not from a map a caller hand-builds.
+//!
 //! The chain the run reproduces is the pin's own and in its order:
 //! `PhloxListenManager.DeliverChat` 485-583 at Pin10 `7dbaf74dd6` — the exact
 //! range outside it at 557, a prim not hearing its own words at 537-538 — and
@@ -91,6 +98,30 @@ const LISTENS_AVATAR_LSL: &str = r#"default
     }
 }
 "#;
+
+/// The item and the asset the addressed run starts a second script under, on
+/// the file's own `Other` speaker: the frame answers a start for a part or an
+/// item the live layers do not hold with `Stopped`, so a script that is to speak
+/// needs a stored item of its own beside the listener's.
+const LISTENS_SPEAKING_ITEM: u128 = 0x1e3303;
+const LISTENS_SPEAKING_ASSET: u128 = 0x1e3304;
+
+/// Where a stored script's item and asset live. The part is the prim's own key,
+/// which the file carries for its listener and for the `Other` speaker.
+#[derive(Clone, Copy)]
+struct ListensScript {
+    item: u128,
+    asset: u128,
+}
+
+const LISTENS_LISTENER_SCRIPT: ListensScript = ListensScript {
+    item: LISTENS_ITEM,
+    asset: LISTENS_ASSET,
+};
+const LISTENS_SPEAKING_SCRIPT: ListensScript = ListensScript {
+    item: LISTENS_SPEAKING_ITEM,
+    asset: LISTENS_SPEAKING_ASSET,
+};
 
 /// The families the file may open a line with. A line outside this set fails
 /// instead of passing unseen.
@@ -359,17 +390,23 @@ fn listens_run_lsl() -> String {
 /// pose from its root, so every prim in one group would report the first one's
 /// position and the ranges would prove nothing.
 fn listens_group(prim: &ListensPrim, stored_item: bool) -> ObjectGroup {
+    listens_scripted_group(prim, stored_item.then_some(LISTENS_LISTENER_SCRIPT))
+}
+
+/// The same part with whichever stored item the run asks for, which is how the
+/// addressed run gives the file's `Other` speaker a script of its own.
+fn listens_scripted_group(prim: &ListensPrim, script: Option<ListensScript>) -> ObjectGroup {
     let mut part = crate::xml::blank_part();
     part.uuid = prim.key;
     part.owner_id = Uuid::from_u128(LISTENS_OWNER);
     part.name = prim.name.clone();
     part.group_position = prim.at;
-    if stored_item {
+    if let Some(script) = script {
         let mut item = crate::xml::blank_item(1);
-        item.item_id = Uuid::from_u128(LISTENS_ITEM);
+        item.item_id = Uuid::from_u128(script.item);
         item.inv_type = INV_TYPE_LSL;
         item.running = true;
-        item.asset_id = Uuid::from_u128(LISTENS_ASSET);
+        item.asset_id = Uuid::from_u128(script.asset);
         part.items.push(item);
     }
     ObjectGroup {
@@ -397,20 +434,26 @@ fn listens_frame(ini: &str, groups: Vec<ObjectGroup>) -> TerrainFrame {
     .expect("the frame starts")
 }
 
-/// The script started on the frame's one stored part, and the region sink's
+/// The script started on one of the frame's stored parts, and the region sink's
 /// receiver: every note the script makes arrives there, which is how a run reads
-/// what the frame posted to it.
-fn listens_start(frame: &TerrainFrame, lsl: &str) -> mpsc::Receiver<RegionNote> {
+/// what the frame posted to it. The start is asserted to have opened, so a run
+/// whose script never ran fails here and not only at its own last assertion.
+fn listens_start(
+    frame: &TerrainFrame,
+    lsl: &str,
+    part: Uuid,
+    script: ListensScript,
+) -> mpsc::Receiver<RegionNote> {
     let (tx, rx) = mpsc::sync_channel::<RegionNote>(64);
     let sink: ferroan_scripting::RegionSink = Box::new(move |note| {
         let _ = tx.send(note);
     });
-    frame
+    let outcome = frame
         .start_region_script(
             RegionScriptItem {
-                item_id: Uuid::from_u128(LISTENS_ITEM),
-                part_id: Uuid::from_u128(LISTENS_PART),
-                asset_id: Uuid::from_u128(LISTENS_ASSET),
+                item_id: Uuid::from_u128(script.item),
+                part_id: part,
+                asset_id: Uuid::from_u128(script.asset),
             },
             lsl.as_bytes(),
             true,
@@ -420,6 +463,10 @@ fn listens_start(frame: &TerrainFrame, lsl: &str) -> mpsc::Receiver<RegionNote> 
         .expect("the start opens")
         .blocking_wait()
         .expect("the start answers");
+    assert!(
+        matches!(outcome, RegionScriptOutcome::Started { .. }),
+        "the script did not start: {outcome:?}"
+    );
     rx
 }
 
@@ -432,7 +479,12 @@ fn listens_run(recording: &Listens) -> (TerrainFrame, mpsc::Receiver<RegionNote>
         groups.push(listens_group(prim, stored_item));
     }
     let frame = listens_frame(&listens_ini(recording), groups);
-    let rx = listens_start(&frame, &listens_run_lsl());
+    let rx = listens_start(
+        &frame,
+        &listens_run_lsl(),
+        recording.listener.key,
+        LISTENS_LISTENER_SCRIPT,
+    );
     (frame, rx)
 }
 
@@ -468,6 +520,30 @@ fn listens_says(notes: &[RegionNote]) -> Vec<String> {
             _ => Vec::new(),
         })
         .map(|say| String::from_utf8_lossy(&say.message).into_owned())
+        .collect()
+}
+
+/// Those lines read as the four arguments the pin posted, in the order the sink
+/// carried them. The reporting line every run's script gives its `listen` handler
+/// is `channel|name|key|message` and nothing else, so a line that does not split
+/// into four is a script that ran something other than the report.
+fn listens_reports(notes: &[RegionNote]) -> Vec<ListensHeard> {
+    listens_says(notes)
+        .iter()
+        .map(|line| {
+            let parts: Vec<&str> = line.split('|').collect();
+            assert_eq!(
+                parts.len(),
+                4,
+                "the listener said {line:?}, which is not the reported shape"
+            );
+            ListensHeard {
+                channel: listens_number("the listener's report", parts[0]),
+                name: parts[1].to_owned(),
+                key: parts[2].to_owned(),
+                message: parts[3].to_owned(),
+            }
+        })
         .collect()
 }
 
@@ -620,7 +696,12 @@ fn an_avatars_words_reach_a_listen_on_zero_and_on_a_private_channel() {
         &listens_ini(&recording),
         vec![listens_group(listener, true)],
     );
-    let rx = listens_start(&frame, LISTENS_AVATAR_LSL);
+    let rx = listens_start(
+        &frame,
+        LISTENS_AVATAR_LSL,
+        listener.key,
+        LISTENS_LISTENER_SCRIPT,
+    );
 
     let near = Uuid::from_u128(LISTENS_NEAR);
     let far = Uuid::from_u128(LISTENS_FAR);
@@ -696,22 +777,7 @@ fn an_avatars_words_reach_a_listen_on_zero_and_on_a_private_channel() {
     }
 
     let notes = listens_notes(&rx);
-    let says = listens_says(&notes);
-    let mut got: Vec<ListensHeard> = Vec::new();
-    for line in &says {
-        let parts: Vec<&str> = line.split('|').collect();
-        assert_eq!(
-            parts.len(),
-            4,
-            "the listener said {line:?}, which is not the reported shape"
-        );
-        got.push(ListensHeard {
-            channel: listens_number("the listener's report", parts[0]),
-            name: parts[1].to_owned(),
-            key: parts[2].to_owned(),
-            message: parts[3].to_owned(),
-        });
-    }
+    let got = listens_reports(&notes);
     assert_eq!(
         got,
         vec![
@@ -729,6 +795,121 @@ fn an_avatars_words_reach_a_listen_on_zero_and_on_a_private_channel() {
             },
         ],
         "the listens an avatar's words posted are not the ones the pin's chain \
+         would post, out of the {} notes the run made",
+        notes.len()
+    );
+}
+
+/// An addressed line spoken by a second real script and heard by the file's own
+/// listener: the one link of the chain the other two runs cannot reach, because
+/// an avatar's line is never addressed (`PhloxEngine.DeliverSceneChat` at
+/// `PhloxEngine.cs` 1048) and the file carries no addressed chat at all.
+///
+/// What it witnesses is the host resolver. The pin resolves a registration's
+/// host per delivery (`PhloxListenManager.cs` 544-556 at Pin10) and
+/// `DestIdMatches` (589-596) admits the destination prim itself, or an
+/// attachment whose `OwnerID` is the destination avatar; the frame's resolver
+/// reads both facts off the stored scene. The run registers the listener on two
+/// of the file's own channels and the speaker addresses one line to each: to the
+/// listener on the first, which the destination admits, and to the file's `Named`
+/// speaker on the second, which it does not. A resolver that answered nothing
+/// for a part would refuse both lines and leave the first assertion below empty,
+/// and a chain that dropped the destination filter would hear the second as well.
+///
+/// The channels are the file's own — its first two listened channels, read out of
+/// its `listen` rows and not typed beside them — and the two destinations are the
+/// file's listener and its `Named` speaker. The two lines and the two scripts are
+/// this run's own: the recording's `Other` speaker speaks on two of the same
+/// channels and posts nothing on either, because those rows are the filters'
+/// witness and not an address.
+#[test]
+fn an_addressed_line_reaches_the_listen_whose_host_is_the_destination() {
+    let recording = listens_recording();
+    let listener = &recording.listener;
+    let speaking = listens_speaker(&recording, "Other");
+    let named = listens_speaker(&recording, "Named");
+
+    // The file's first two listened channels, in the order its rows give them,
+    // so neither line below is on a channel the file never listened on.
+    let mut channels: Vec<i32> = Vec::new();
+    for row in &recording.heard {
+        if !channels.contains(&row.channel) {
+            channels.push(row.channel);
+        }
+    }
+    assert!(
+        channels.len() >= 2,
+        "the file listens on {} distinct channel(s) and the run needs two",
+        channels.len()
+    );
+    let (addressed, past) = (channels[0], channels[1]);
+
+    let frame = listens_frame(
+        &listens_ini(&recording),
+        vec![
+            listens_scripted_group(listener, Some(LISTENS_LISTENER_SCRIPT)),
+            listens_scripted_group(speaking, Some(LISTENS_SPEAKING_SCRIPT)),
+            listens_scripted_group(named, None),
+        ],
+    );
+
+    // The listener registers on both channels and reports what it hears. Its
+    // start is answered before the speaker's opens, so both registrations are in
+    // the store when the first addressed line is spoken.
+    let rx = listens_start(
+        &frame,
+        &format!(
+            r#"default
+{{
+    state_entry()
+    {{
+        llListen({addressed}, "", NULL_KEY, "");
+        llListen({past}, "", NULL_KEY, "");
+    }}
+    listen(integer channel, string name, key id, string message)
+    {{
+        llSay(0, (string)channel + "|" + name + "|" + (string)id + "|" + message);
+    }}
+}}
+"#
+        ),
+        listener.key,
+        LISTENS_LISTENER_SCRIPT,
+    );
+
+    // The speaker addresses one line to the listener and one past it. Both are
+    // spoken from its own `state_entry`, and the line past it is the one that
+    // says whether the destination is the filter or the resolver is.
+    let to_listener = listener.key.to_string();
+    let to_named = named.key.to_string();
+    listens_start(
+        &frame,
+        &format!(
+            r#"default
+{{
+    state_entry()
+    {{
+        llRegionSayTo((key)"{to_listener}", {addressed}, "to the listener");
+        llRegionSayTo((key)"{to_named}", {past}, "past the listener");
+    }}
+}}
+"#
+        ),
+        speaking.key,
+        LISTENS_SPEAKING_SCRIPT,
+    );
+
+    let notes = listens_notes(&rx);
+    let got = listens_reports(&notes);
+    assert_eq!(
+        got,
+        vec![ListensHeard {
+            channel: addressed,
+            name: speaking.name.clone(),
+            key: speaking.key.to_string(),
+            message: "to the listener".to_owned(),
+        }],
+        "the listens an addressed line posted are not the ones the pin's chain \
          would post, out of the {} notes the run made",
         notes.len()
     );
