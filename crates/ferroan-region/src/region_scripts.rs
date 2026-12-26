@@ -1595,9 +1595,11 @@ mod tests {
     /// long to wait for the first note, the quiet window after each note, and
     /// the whole drain's bound so a run that posts nothing fails with what it
     /// did get instead of hanging. The window is the bound and not a count,
-    /// because one delivery can make more than one note. These waits are
-    /// shorter than that file's, which serves eleven chats and a burst, because
-    /// this run posts one note.
+    /// because one delivery can make more than one note. That file's two outer
+    /// bounds are longer because its drain serves a whole recording's worth of
+    /// lines and this one expects a single note; the quiet window is the same
+    /// in both, because the gap after a note does not depend on how many notes
+    /// a run expects.
     const NOTE_FIRST_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
     const NOTE_QUIET: std::time::Duration = std::time::Duration::from_millis(500);
     const NOTE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
