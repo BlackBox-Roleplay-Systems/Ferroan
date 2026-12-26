@@ -5070,17 +5070,23 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
-    /// The gate every test that installs the estate restart worker or arms the
-    /// region's restart door holds (Q726).
+    /// The gate every test in this binary that installs the estate restart worker
+    /// or arms the region's restart door holds (Q726).
     ///
-    /// Both are process-global slots — `estate_restart::spawn` replaces the one
-    /// command sender and `region_restart::arm` the one request sender — and
-    /// libtest runs bodies in parallel in one binary, so two of these rows at
-    /// once would drive each other's ladder and read each other's door. A
-    /// `tokio` mutex and not `std`'s, for the hazard `lock_diag_serial`'s own
+    /// Both are process-global slots: `estate_restart::spawn` replaces the one
+    /// command sender and `region_restart::arm` the one request sender, and each
+    /// arm drops the sender the slot held. Libtest runs bodies in parallel in one
+    /// binary, so two of these rows at once would drive each other's ladder and
+    /// read each other's door — and a dropped sender turns the waiting row's
+    /// `changed` into a closed channel rather than a restart, which is why the
+    /// rows below name that outcome instead of reading it as an answer.
+    /// `serve` arms the door on its first statement, so the row that drives
+    /// `serve` holds this gate for the same reason as the wire rows.
+    ///
+    /// A `tokio` mutex and not `std`'s, for the hazard `lock_diag_serial`'s own
     /// doc records: this guard is held across awaits, and a `std` guard across
     /// an await point blocks the runtime thread the worker it waits on needs.
-    async fn hold_estate_restart() -> tokio::sync::MutexGuard<'static, ()> {
+    async fn hold_restart_slots() -> tokio::sync::MutexGuard<'static, ()> {
         static GATE: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
         GATE.get_or_init(|| tokio::sync::Mutex::new(()))
             .lock()
@@ -5190,7 +5196,7 @@ mod tests {
     async fn a_restart_packet_with_restarts_enabled_notices_every_root_and_opens_the_door() {
         use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
 
-        let _serial = hold_estate_restart().await;
+        let _slots = hold_restart_slots().await;
         let frame = named_frame("Q726 Restart Region").await;
         let mut harness = Harness::with_scene(
             false,
@@ -5234,15 +5240,23 @@ mod tests {
         }
 
         // The ladder's last hop, one second after the rung's notice armed it.
-        let asked = tokio::time::timeout(Duration::from_secs(10), door.changed()).await;
-        assert!(
-            asked.is_ok(),
-            "the countdown reached the region's restart door within ten seconds"
-        );
-        assert!(
-            *door.borrow_and_update(),
-            "the door was asked to restart the region"
-        );
+        // A closed read end is a third outcome and not a restart: `changed`
+        // answers `Err` when every sender is gone, which reads here as a row
+        // taking the slot out from under this one rather than as a ladder that
+        // stopped. Naming it keeps the row from reporting a closed channel as
+        // "the countdown reached the door".
+        match tokio::time::timeout(Duration::from_secs(10), door.changed()).await {
+            Err(elapsed) => panic!(
+                "the countdown did not reach the region's restart door in ten seconds: {elapsed:?}"
+            ),
+            Ok(Err(closed)) => {
+                panic!("the restart door's read end closed before the ladder asked it: {closed}")
+            }
+            Ok(Ok(())) => assert!(
+                *door.borrow_and_update(),
+                "the door was asked to restart the region"
+            ),
+        }
         ferroan_region::region_restart::disarm();
         harness.finish().await.unwrap();
     }
@@ -5262,7 +5276,7 @@ mod tests {
     async fn a_minus_one_restart_packet_notifies_every_root_that_the_restart_is_delayed() {
         use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
 
-        let _serial = hold_estate_restart().await;
+        let _slots = hold_restart_slots().await;
         let frame = named_frame("Q726 Restart Region").await;
         let mut harness = Harness::with_scene(
             false,
@@ -5330,12 +5344,13 @@ mod tests {
         // The delay pushed the restart out by the hour; it did not run one, so
         // the door this row armed stays shut. `changed` answers on a send and
         // not on a value, so a countdown that reached its last hop inside the
-        // window would resolve it.
+        // window resolves it, and a read end another row closed is neither an
+        // answer nor a silence: `is_err` is true only for the timeout, and the
+        // message carries what the door did answer with.
+        let quiet = tokio::time::timeout(Duration::from_secs(2), door.changed()).await;
         assert!(
-            tokio::time::timeout(Duration::from_secs(2), door.changed())
-                .await
-                .is_err(),
-            "a delayed countdown asks no restart"
+            quiet.is_err(),
+            "a delayed countdown asks no restart, and the door answered {quiet:?}"
         );
         ferroan_region::region_restart::disarm();
         harness.finish().await.unwrap();
@@ -5352,7 +5367,7 @@ mod tests {
     /// current-thread runtime a spawned task runs only where the body awaits.
     #[tokio::test]
     async fn the_restart_command_queue_refuses_past_its_bound_and_reports_it() {
-        let _estate = hold_estate_restart().await;
+        let _slots = hold_restart_slots().await;
         let _serial = lock_diag_serial();
         let before = limit_hits(ferroan_diag::ESTATE_RESTART_COMMANDS, "refuse");
         ferroan_region::estate_restart::spawn(None);
@@ -5381,7 +5396,7 @@ mod tests {
     /// counter, and the body holds no await between the reads.
     #[tokio::test]
     async fn the_restart_countdown_bound_refuses_past_a_week_and_reports_it() {
-        let _estate = hold_estate_restart().await;
+        let _slots = hold_restart_slots().await;
         let _serial = lock_diag_serial();
         let before = limit_hits(ferroan_diag::ESTATE_RESTART_COUNTDOWN, "refuse");
         ferroan_region::estate_restart::spawn(None);
@@ -10016,6 +10031,11 @@ mod tests {
     /// so a second caller would take this one's.
     #[tokio::test]
     async fn serve_stops_on_a_remote_connector_that_cannot_name_its_service() {
+        // `serve`'s first statement arms the region's restart door, which is the
+        // process-global slot `hold_restart_slots` serialises: without the gate
+        // this row's arm drops the sender a Q726 wire row's `door.changed()` is
+        // waiting on, and that row reads the closed channel as an answer.
+        let _slots = hold_restart_slots().await;
         let server = ferroan_config::Config::parse(
             "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
              [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
