@@ -1360,6 +1360,107 @@ mod tests {
         drop(hold);
     }
 
+    /// 429-437 with the viewer the walk can reach: the local id the query names
+    /// is held, so 434's `StoreEnvironment(null)` runs and 435's
+    /// `WindlightRefresh(0, false)` follows it. The walk's block is the
+    /// module's stored environment and not the parcel's cell —
+    /// `MakeLightShareData` (857-860) reads `m_scene.RegionEnvironment` and
+    /// builds null from it — so the seed is the module's row, and the expected
+    /// bytes are the pin's record of this very environment, the same capture
+    /// the region arm's walk is compared against. The viewer is seated before
+    /// the delete because the walk runs inside it: a viewer seated after it
+    /// sees nothing, and the gate at 431-432 stays unobserved.
+    #[tokio::test]
+    async fn the_parcel_delete_walks_a_viewer_seated_before_it() {
+        let text = cell("single");
+        let frame = frame_with(Some(cover(&text)), true).await;
+        let (_dir, _store, environment) = seeded_store().await;
+        let hold = seated(&frame, VIEWER).await;
+        let caps = Arc::new(EnvironmentCaps::new(Some(Arc::clone(&frame)), None));
+        caps.bind(
+            registry(VIEWER),
+            Arc::new(tokio::sync::Mutex::new(environment)),
+        );
+        let answer = caps
+            .handle(exchange(
+                EXT_ENVIRONMENT_CAP,
+                "DELETE",
+                "parcelid=1",
+                VIEWER,
+            ))
+            .await;
+        assert_body(
+            &answer,
+            "delete ",
+            &[("region", REGION_TEXT)],
+            "the held parcel's delete",
+        );
+        let messages = generic_messages(&hold);
+        assert_eq!(messages.len(), 1, "435's walk reached the seated viewer");
+        assert_eq!(messages[0].method_data.method, b"Windlight\0".to_vec());
+        assert_eq!(
+            messages[0].param_list.len(),
+            1,
+            "the walk carries the module's environment"
+        );
+        let sent = &messages[0].param_list[0].parameter;
+        assert_eq!(
+            sent.len(),
+            ferroan_scene::light_share::LIGHT_SHARE_BLOCK_LEN,
+            "the pin's block length"
+        );
+        assert_eq!(
+            sent,
+            &recorded_light_share_block(),
+            "the walk sent the block the pin recorded for the module's environment"
+        );
+        // The pin's maxAltitude offset, and the value the recording's own tail
+        // carries: a field-level witness beside the byte comparison above.
+        assert_eq!(sent[244..246], 1605u16.to_le_bytes());
+        drop(hold);
+    }
+
+    /// 431-432's false side and 435's gate with it: the local id the query
+    /// names is one the land channel does not hold, so neither 434 nor 435
+    /// runs and the success body still answers — 439-446 sits outside the
+    /// `if`. The viewer is seated before the delete over the module's stored
+    /// environment, so the empty feed is the gate's witness and not the
+    /// walk's: a refresh that ran for a parcel nobody holds would carry the
+    /// recorded block to this viewer.
+    #[tokio::test]
+    async fn a_parcel_the_land_channel_does_not_hold_deletes_without_a_walk() {
+        let text = cell("single");
+        let frame = frame_with(Some(cover(&text)), true).await;
+        let (_dir, _store, environment) = seeded_store().await;
+        let hold = seated(&frame, VIEWER).await;
+        let caps = Arc::new(EnvironmentCaps::new(Some(Arc::clone(&frame)), None));
+        caps.bind(
+            registry(VIEWER),
+            Arc::new(tokio::sync::Mutex::new(environment)),
+        );
+        let answer = caps
+            .handle(exchange(
+                EXT_ENVIRONMENT_CAP,
+                "DELETE",
+                "parcelid=2",
+                VIEWER,
+            ))
+            .await;
+        assert_body(
+            &answer,
+            "delete ",
+            &[("region", REGION_TEXT)],
+            "the unheld parcel's delete",
+        );
+        let messages = generic_messages(&hold);
+        assert!(
+            messages.is_empty(),
+            "431-432's gate kept 435's walk from running, and the feed holds {} messages",
+            messages.len()
+        );
+        drop(hold);
+    }
+
     /// 451-458 and 414-422, the query read both arms share. The pin's `Query` is a
     /// `Hashtable` (`IOSHttpRequest.cs` 49) and `Int32.TryParse`'s `out` is
     /// written on failure, so the four shapes below each answer a different
