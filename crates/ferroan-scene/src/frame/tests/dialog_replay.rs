@@ -812,7 +812,7 @@ fn dlg_bare_frame(section: &DlgSection) -> TerrainFrame {
     row.running = true;
     part.items.push(row);
 
-    let frame = TerrainFrame::with_object_settings(
+    TerrainFrame::with_object_settings(
         None,
         None,
         Arc::new(vec![ObjectGroup {
@@ -827,9 +827,7 @@ fn dlg_bare_frame(section: &DlgSection) -> TerrainFrame {
         String::new(),
         ferroan_config::Config::parse(DLG_INI).unwrap(),
     )
-    .unwrap();
-
-    frame
+    .unwrap()
 }
 
 /// A frame holding the section's prim on the shipped layout, with the scene the

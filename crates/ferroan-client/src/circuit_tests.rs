@@ -18573,10 +18573,9 @@ async fn the_clear_follow_cam_properties_packet_leaves_the_template_defaults() {
 /// whole inside the template's `Variable 1` one-byte count: past 255 bytes this
 /// family's uncapped rule meets a cut that belongs to `Writer::var1` and not to
 /// the coding, and a test that reached it would be witnessing that rule instead.
-/// The pin cannot carry more either: probed through `tools/dialog-bytes-oracle`,
-/// the package answers a 300-character name with the whole 301-byte array under
-/// a count byte of 45, the length taken as a `byte`, so its own packet
-/// desynchronizes.
+/// The pin cannot carry more either: the oracle's recorded `teleport-longname`
+/// case answers a 300-character name with the whole 301-byte array under a count
+/// byte of 45, the length taken as a `byte`, so its own packet desynchronizes.
 #[tokio::test]
 async fn the_dialog_family_leaves_with_the_coding_its_own_arm_forces() {
     use ferroan_protocol::msgs::{
@@ -18639,7 +18638,7 @@ async fn the_dialog_family_leaves_with_the_coding_its_own_arm_forces() {
         0,
         "4371 marks 195 Unencoded, so the template's answer leaves the bit clear"
     );
-    assert!(
+    const _: () = assert!(
         !ScriptTeleportRequest::ZEROCODED,
         "the generated message carries the template's answer, so the arm has to override it"
     );

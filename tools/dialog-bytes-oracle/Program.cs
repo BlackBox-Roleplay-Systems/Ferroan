@@ -363,6 +363,32 @@ void WritePacketCases(StreamWriter writer)
         ("simname", Hex("Test Sim")),
         ("pos", "128.5;64.25;30"),
         ("options", "1"));
+
+    // The same body at options 0 with a 300-character object name, the one
+    // input the cases above cannot carry: the template declares both teleport
+    // names `Variable 1` (message_template.msg 4371), a one-byte count in front
+    // of the array, while the one-argument overload returns the whole input's
+    // UTF-8 length plus one and caps nothing. The array is then 301 bytes under
+    // a count byte of 45, the length taken as a `byte`, and the packet
+    // desynchronizes past 255. This is recorded, not ported: the Rust witness
+    // reads the case back and holds both answers side by side, the assembly's
+    // and `Writer::var1`'s, which cuts the array at the count's own width.
+    string longName = new string('t', 300);
+    teleport = new();
+    teleport.Header.Zerocoded = true;
+    teleport.Data.ObjectName = Utils.StringToBytes(longName);
+    teleport.Data.SimName = Utils.StringToBytes("Test Sim");
+    teleport.Data.SimPosition = new Vector3(128.5f, 64.25f, 30.0f);
+    teleport.Data.LookAt = Vector3.Zero;
+    teleport.Options = new[]
+    {
+        new ScriptTeleportRequestPacket.OptionsBlock { Flags = (uint)0 },
+    };
+    Packet(writer, "teleport-longname", teleport,
+        ("objname", Hex(longName)),
+        ("simname", Hex("Test Sim")),
+        ("pos", "128.5;64.25;30"),
+        ("options", "0"));
 }
 
 void Packet(StreamWriter writer, string name, Packet packet, params (string Key, string Value)[] inputs)

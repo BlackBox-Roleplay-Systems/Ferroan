@@ -12,7 +12,7 @@
 //! an OpenMetaverse packet class and to one of the assembly's string rules, and
 //! every byte of both is recorded: `fixtures/dialog-bytes/dialog-bytes.txt`,
 //! written by `tools/dialog-bytes-oracle` from the `UtopiaSkye.OpenMetaverse`
-//! 1.2.9 package (assembly 1.2.0.0) the pin's `Directory.Build.props` 34-35
+//! 1.2.9 package (assembly 1.2.0.0) the pin's `Directory.Build.props` 30
 //! references. The tests below read that file and compare the built bodies
 //! against it, so no bound, field order or length rule here rests on a reading
 //! of the C#.
@@ -194,6 +194,25 @@ mod tests {
     use super::*;
     use ferroan_protocol::{Msg, PacketFlags, Writer};
 
+    /// The template's own coding answers, which are what decide whether
+    /// `circuit.rs`'s arm overrides the generated message or takes it. Compile
+    /// time rather than inside a test, and so a template row that moves breaks
+    /// the build instead of leaving an arm's override dead or a lie until a run
+    /// notices. The recorded flags bytes below witness the same three answers
+    /// from the assembly's side.
+    const _: () = assert!(
+        msgs::ScriptDialog::ZEROCODED,
+        "the template's 190 is Zerocoded"
+    );
+    const _: () = assert!(
+        !msgs::LoadURL::ZEROCODED,
+        "the template's 194 is Unencoded, and the recording's flags carry no coding bit"
+    );
+    const _: () = assert!(
+        !msgs::ScriptTeleportRequest::ZEROCODED,
+        "the template's 195 is Unencoded, so the circuit's arm must force the coding"
+    );
+
     /// The recording: `fixtures/dialog-bytes/dialog-bytes.txt`, written by
     /// `tools/dialog-bytes-oracle` from the `UtopiaSkye.OpenMetaverse` 1.2.9
     /// assembly (1.2.0.0) the pin references. Every comparison below reads the
@@ -246,7 +265,9 @@ mod tests {
     /// One packet case: its name, its recorded inputs by key and the whole
     /// `ToBytes` the assembly returned — the six-byte transport header, the
     /// message number and the body.
-    fn packets() -> Vec<(String, Vec<(String, String)>, Vec<u8>)> {
+    type PacketCase = (String, Vec<(String, String)>, Vec<u8>);
+
+    fn packets() -> Vec<PacketCase> {
         let mut lines = recording().lines();
         let mut cases = Vec::new();
         while let Some(line) = lines.next() {
@@ -411,10 +432,6 @@ mod tests {
                 "{name}: 3259 builds a Zerocoded packet"
             );
             assert_ne!(recorded[0] & PacketFlags::RELIABLE, 0, "{name}: Task");
-            assert!(
-                msgs::ScriptDialog::ZEROCODED,
-                "{name}: the template's 190 is Zerocoded, so the circuit needs no override"
-            );
         }
         assert_eq!(seen, 4, "the recording's `llDialog` cases");
     }
@@ -506,13 +523,13 @@ mod tests {
             0,
             "{name}: 3246 builds an Unencoded packet"
         );
-        assert!(!msgs::LoadURL::ZEROCODED, "the template's 194 is Unencoded");
         assert_ne!(recorded[0] & PacketFlags::RELIABLE, 0, "{name}: Task");
     }
 
     /// The three `llMapDestination` cases: options 0 and 1 carrying one `Flags`
     /// block and options 3 carrying none, which the assembly writes as a zero
-    /// count byte. The flags are the family's one override: the sender sets
+    /// count byte. A fourth, `teleport-longname`, is read by the test below. The
+    /// flags are the family's one override: the sender sets
     /// `Header.Zerocoded` by hand (3874) over a template that marks 195
     /// `Trusted Unencoded` (`message_template.msg` 4371), so the recorded
     /// packet is zero-coded while the generated message is not, and the
@@ -560,12 +577,120 @@ mod tests {
                 0,
                 "{name}: 3874 sets Zerocoded by hand"
             );
-            assert!(
-                !msgs::ScriptTeleportRequest::ZEROCODED,
-                "{name}: the template's 195 is Unencoded, so the circuit's arm must force the coding"
-            );
         }
-        assert_eq!(seen, 3, "the recording's `llMapDestination` cases");
+        assert_eq!(
+            seen, 3,
+            "the recording's three compared `llMapDestination` cases"
+        );
+    }
+
+    /// The one input the recording's other packet cases cannot carry, and the
+    /// reason the test above stops at three: a 300-character object name through
+    /// `SendScriptTeleportRequest`. The template declares both teleport names
+    /// `Variable 1` (`message_template.msg` 4371), a one-byte count in front of
+    /// the array, and the sender hands that field the one-argument overload's
+    /// whole array — 301 bytes, the input's UTF-8 length plus one — so the
+    /// package writes 301 bytes under a count of 45, the length taken as a
+    /// `byte`. Its own packet then desynchronizes: the sim name's count sits at
+    /// 302, where a reader trusting the first would look at 46 and find more of
+    /// the name.
+    ///
+    /// `Writer::var1` answers the same field by cutting at the count's own
+    /// width, 255, which is its documented rule for every `Variable 1` field and
+    /// the one `str_field` already feeds. The two answers are held side by side
+    /// here rather than one answering for the other, and the divergence is
+    /// recorded in `crates/ferroan-scene/entries/dialog-seats-q368.md` rather
+    /// than ported: it belongs to a NuGet writer and not to the reference, so it
+    /// is no bug-table row either.
+    #[test]
+    fn the_pin_wraps_the_one_byte_count_where_the_port_cuts() {
+        let (name, inputs, recorded) = packets()
+            .into_iter()
+            .find(|(name, _, _)| name == "teleport-longname")
+            .unwrap_or_else(|| panic!("the recording carries no `teleport-longname` case"));
+        let mut id = Vec::new();
+        msgs::ScriptTeleportRequest::ID.encode(&mut id);
+        assert_eq!(
+            &recorded[6..6 + id.len()],
+            id.as_slice(),
+            "{name}: the case is not the teleport packet"
+        );
+        let pin = &recorded[6 + id.len()..];
+
+        let long = text(value(&inputs, "objname", &name));
+        let array = long.len() + 1;
+        assert_eq!(array, 301, "{name}: the one-argument overload caps nothing");
+        assert!(
+            long.as_bytes().iter().all(|byte| *byte == b't'),
+            "{name}: the recorded input"
+        );
+        assert_eq!(
+            pin[0], array as u8,
+            "{name}: 301 taken as a byte, so a count of 45"
+        );
+        assert_ne!(
+            pin[0], MAX_NAME_BYTES as u8,
+            "{name}: the assembly does not cut what the port cuts"
+        );
+        assert!(
+            pin[1..array].iter().all(|byte| *byte == b't'),
+            "{name}: the whole array rides under the wrapped count"
+        );
+        assert_eq!(pin[array], 0, "{name}: the overload's one terminator byte");
+        assert_eq!(
+            pin[1 + array],
+            9,
+            "{name}: the sim name's count, past the array"
+        );
+        assert_eq!(
+            pin[1 + usize::from(pin[0])],
+            b't',
+            "{name}: a reader that trusts the count lands inside the array"
+        );
+
+        let options: i32 = number(&inputs, "options", &name);
+        let position: [f32; 3] = value(&inputs, "pos", &name)
+            .split(';')
+            .map(|component| {
+                component
+                    .parse()
+                    .unwrap_or_else(|error| panic!("case {name}'s position: {error}"))
+            })
+            .collect::<Vec<f32>>()
+            .try_into()
+            .unwrap_or_else(|_| panic!("case {name}'s position is not three numbers"));
+        let built = payload(&script_teleport_request(&TeleportRequest {
+            avatar: Uuid::nil(),
+            object_name: long,
+            sim_name: text(value(&inputs, "simname", &name)),
+            position,
+            options,
+        }));
+        assert_eq!(
+            &built[..id.len()],
+            id.as_slice(),
+            "{name}: the port's message number"
+        );
+        let ported = &built[id.len()..];
+        assert_eq!(
+            ported[0], MAX_NAME_BYTES as u8,
+            "{name}: `Writer::var1` cuts at the count's own width"
+        );
+        assert!(
+            ported[1..1 + MAX_NAME_BYTES]
+                .iter()
+                .all(|byte| *byte == b't'),
+            "{name}: and keeps the first 255 bytes of the array"
+        );
+        assert_eq!(
+            ported[1 + MAX_NAME_BYTES],
+            9,
+            "{name}: the sim name's count, the cut having taken the terminator with it"
+        );
+        assert_ne!(
+            ported, pin,
+            "{name}: the two answers disagree, and both are recorded here"
+        );
     }
 
     /// The bounds inside the packets the recording carries no case for: a name
