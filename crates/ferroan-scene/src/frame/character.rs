@@ -126,7 +126,7 @@ use ferroan_physics::{
     CharacterTransform, CharacterWork, DEFAULT_AVATAR_SIZE, Intent, MarkerRequest,
     SceneCharacterState, desired_velocity, jump_latch_after_drain, keep_in_region,
     marker_descriptor, movement_sends_latch, stand_half_for, startup_physics_warning,
-    try_compute_unbury,
+    terrain_height_at, try_compute_unbury,
 };
 
 /// The centimetres `ArrivalCentreZ` lifts an arriving character above its
@@ -308,15 +308,17 @@ pub(crate) fn region_extent(map: Option<&Heightmap>) -> (f32, f32) {
 /// settles from just above. Never lower than asked, and a non-finite terrain
 /// leaves the asked Z as it is.
 ///
-/// Two divergences from the pin, both recorded in docs/found/Q153c.md. The pin
-/// reads `TerrainHeightAt`, a bilinear sample of a managed `float[]` that is
-/// safe on the login thread because it makes no native call — the THREAD SAFETY
-/// comment at `JoltScene.cs` 1180-1186 forbids a native raycast there. Ferroan
-/// reads [`walk::terrain_height`], the cell height the stand-in already steps
-/// against, so the region has one terrain source and the character's seat and
-/// the stand-in's ground answer the same number. And the pin's feet offset comes
-/// from the appearance, which Ferroan's avatar does not carry, so it is
-/// [`FEET_OFFSET`].
+/// One divergence from the pin remains, and it is recorded in
+/// docs/found/Q153c.md: the pin's feet offset comes from the appearance, which
+/// Ferroan's avatar does not carry, so it is [`FEET_OFFSET`]. The terrain was
+/// the second one — Ferroan read [`walk::terrain_height`]'s cell so that the
+/// character's seat and the stand-in's ground answered one number — and Q833
+/// closed it, because the two answers are not the same number on a slope and the
+/// pin's is what the wire carries. The stand-in keeps its cell. The pin's read is
+/// safe on the login thread because it makes no native call, and so is
+/// [`ferroan_physics::terrain_height_at`]: the THREAD SAFETY comment at
+/// `JoltScene.cs` 1180-1186 forbids a raycast there, and a blend over the
+/// region's own samples is not one.
 #[must_use]
 pub(crate) fn arrival_centre(
     asked: [f32; 3],
@@ -334,6 +336,85 @@ pub(crate) fn arrival_centre(
         asked[2]
     };
     [asked[0], asked[1], centre_z]
+}
+
+/// The centre one pose's character is created at: [`arrival_centre`] over
+/// [`ferroan_physics::terrain_height_at`] of the region's map,
+/// [`stand_half_for`] of [`DEFAULT_AVATAR_SIZE`] and [`FEET_OFFSET`] — the
+/// numbers `JoltScene.CreateAvatar` (`JoltScene.cs` 1164-1204) puts the actor at.
+///
+/// The door a region asks through when it has to say where an arrival lands
+/// before the character exists (Q829), and the door the frame's `Arrive` answer
+/// goes through. The create loop runs this arithmetic over the pose the frame
+/// keeps to build the descriptor it posts, so the answer has to run it over the
+/// same pose or the packet and the spawn disagree. The pin reads the same number
+/// the same way round: `CompleteMovement` logs `AbsolutePosition` while
+/// `PhysicsActor` is still null and so logs `StartPos`, hands that to
+/// `MakeRootAgent`, and then re-reads the getter for `MoveAgentIntoRegion`, by
+/// which time it has written `m_pos = PhysicsActor.Position` and returned it
+/// (`ScenePresence.cs` 784-790, 2325-2331, 2375, 2451 at Pin10), so the packet
+/// carries the centre and not the field it logged. Whether a frame runs it at
+/// all is [`arrival_centre_lifted`]'s decision and not this function's.
+///
+/// The terrain is the blend, and not the cell (Q833). `CreateAvatar` reads
+/// `TerrainHeightAt` (`JoltScene.cs` 1187-1188), which blends the four samples
+/// around the position over the field `SetTerrain` cooked. On a slope that is
+/// not the height of the cell the position falls in: the harness's own island
+/// tilts by up to nine centimetres per metre on the row its login lands on, so
+/// the two disagree by up to a decimetre, and by two ULP on the near-flat
+/// ground it logs in on, where a login 1.07e-4 m off a cell corner reads a hair
+/// below that cell's height.
+/// A region with no map has no field, which leaves the pin's `terrainZ` at NaN
+/// and `ArrivalCentreZ` answering the asked Z (1180-1188, 1216-1217); the
+/// stand-in's ground keeps its cell, because [`walk::terrain_height`] is the
+/// surface it steps against and D38 leaves it there.
+pub(crate) fn arrival_centre_for(map: Option<&Heightmap>, position: [f32; 3]) -> [f32; 3] {
+    let terrain = match map {
+        Some(map) => terrain_height_at(
+            map.width(),
+            map.height(),
+            map.cells(),
+            position[0],
+            position[1],
+        ),
+        None => f32::NAN,
+    };
+    arrival_centre(
+        position,
+        terrain,
+        stand_half_for(DEFAULT_AVATAR_SIZE),
+        FEET_OFFSET,
+    )
+}
+
+/// The lift both arrival doors run, and the one place that decides whether a
+/// frame lifts at all (Q829).
+///
+/// The gate is [`PoseOwner`], because the pin gates the lift there. `ArrivalCentreZ`
+/// (`JoltScene.cs` 1214-1221 at Pin10) has exactly one production caller in the
+/// whole checkout, inside the Jolt module's private `CreateAvatar` (1164-1204),
+/// and that method answers `PhysicsActor.Null` with no backend while its own
+/// comment says BulletS and ubODE "take that position as given" — a region on
+/// any other backend never applies an arrival centre, and D38's stand-in is the
+/// other backend. Q829's first round gated the lift on the heightmap alone, so a
+/// region whose ini does not say exactly `physics = Jolt` put the centre in the
+/// packet and in the `GridUser` row while it stepped its record from the seat;
+/// the merge queue's chat leg refused that, because the chat pose it reads is the
+/// record's and `grid_capture::say_keeps_arrival_xy` is right to compare the two.
+///
+/// The heightmap stays in the gate: a frame with no heightmap has no ground to
+/// lift onto, where `TerrainFrame::arrival_centre` refuses with `NoMap` and
+/// `terrain_login` does not lift either, so a lift the region never asked for
+/// would put a third number on the wire.
+pub(crate) fn arrival_centre_lifted(
+    pose_owner: PoseOwner,
+    map: Option<&Heightmap>,
+    position: [f32; 3],
+) -> [f32; 3] {
+    match (pose_owner.uses_characters(), map) {
+        (true, Some(terrain)) => arrival_centre_for(Some(terrain), position),
+        _ => position,
+    }
 }
 
 /// Whether one heartbeat's character work is empty, which it is on every frame
@@ -485,7 +566,6 @@ pub(crate) fn work_for(
     // desired velocity and `flying = false` — one `FRAME_TIME` of falling for an
     // arrival that flew, and the walk factor for an always-run avatar's first
     // step.
-    let (extent_x, extent_y) = region_extent(map);
     let mut fresh = Vec::new();
     for (agent, avatar) in &scene.presences {
         if !avatar.body.steps() || scene.characters.contains_key(agent) {
@@ -503,13 +583,11 @@ pub(crate) fn work_for(
     }
     for (agent, position, rotation, desired, jump, flying) in fresh {
         let local_id = scene.local_ids.allocate();
-        let terrain = walk::terrain_height(map, position, extent_x, extent_y);
-        let centre = arrival_centre(
-            position,
-            terrain,
-            stand_half_for(DEFAULT_AVATAR_SIZE),
-            FEET_OFFSET,
-        );
+        // The one arithmetic, and the same call the region's own ask and the
+        // arrival packet go through (Q829, Q833): the descriptor cannot carry a
+        // centre the frame never told the region about, over a terrain read the
+        // packet did not take.
+        let centre = arrival_centre_for(map, position);
         work.create.push(CharacterCreate {
             desc: marker_descriptor(MarkerRequest {
                 position: centre,

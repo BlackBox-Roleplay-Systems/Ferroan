@@ -1481,20 +1481,49 @@ pub fn to_xml(v: &Llsd) -> Vec<u8> {
     to_xml_string(v).into_bytes()
 }
 
-/// The document the event queue carries for one element: [`to_xml_string`]'s
-/// wrapper with [`Form::Builder`]'s bytes inside — an `Integer(0)` element is
+/// [`to_xml_string`]'s value with no `<llsd>` element around it.
+///
+/// The pin's event queue stores this document and not [`to_xml_string`]'s.
+/// `BuildEvent` (`EventQueueGetHandlers.cs` 583-590) ends at
+/// `Util.UTF8NBGetbytes(OSDParser.SerializeLLSDInnerXmlString(llsdEvent))`
+/// (589) and hands the result to `Enqueue(byte[], UUID)`
+/// (`EventQueueGetModule.cs` 231-256), which stores the bytes as they are;
+/// the legacy `Enqueue(OSD, UUID)` overload (205-229, marked `//legacy` at
+/// 204) serializes with the same entry point at 213. The group chat session
+/// start reply is one element that reaches the queue this way, and
+/// `fixtures/group-chat/session.json` records its bytes with no `<llsd>`
+/// element.
+///
+/// The elements are [`Form::Bytes`]'s, so an `Integer(0)` element is
+/// `<integer>0</integer>`. Which of the serializer entry points
+/// `SerializeLLSDInnerXmlString` shares undef spacing with is not measured
+/// at this pin, and no element either call site writes carries an undef.
+pub fn to_xml_inner_string(v: &Llsd) -> String {
+    let mut out = String::new();
+    write(v, Form::Bytes, &mut out);
+    out
+}
+
+/// The document the pin's event queue carries for one element its handlers
+/// build with the `LLSDxmlEncode2` Add* family: [`to_xml_string`]'s wrapper
+/// with [`Form::Builder`]'s bytes inside — an `Integer(0)` element is
 /// `<integer />`, an empty string is `<string />`, a nil UUID is `<uuid />`
 /// and an empty array is `<array />`.
 ///
-/// The pin's queue stores `LLSDxmlEncode2` bytes (`EventQueueGetHandlers.cs`
-/// 48-56 and 68-73 build the element and 453-458 and 307-349 fill it,
-/// `EventQueueGetModule.cs` 503-508 the footer), not serializer bytes: the
-/// default `WindlightRefresh(0)` and an id drawn as 0
-/// (`EventQueueGetModule.cs` 350) carry `<integer />` on the pin's wire where
-/// [`to_xml`] would write `<integer>0</integer>`, and the membership event's
-/// zero-row branch (317-318) carries `<array />` where [`to_xml`] would write
-/// `<array></array>`. A queue strips this document's wrapper as it strips
-/// [`to_xml`]'s.
+/// The pin does not use one encoder for every element. `StartEvent`
+/// (`EventQueueGetHandlers.cs` 48-56), the windlight element (453-458),
+/// `EndEventToBytes` (68-73) and the membership event's element (307-349)
+/// build with `LLSDxmlEncode2`, and the poll footer is added at
+/// `EventQueueGetModule.cs` 503-508, so the default
+/// `WindlightRefresh(0)` and an id drawn at 350 and written at 504 carry
+/// `<integer />` on the pin's wire where [`to_xml`] would write
+/// `<integer>0</integer>`, and the membership event's zero-row branch
+/// (317-318) carries `<array />` where [`to_xml`] would write
+/// `<array></array>`. `BuildEvent` (583-590) and the legacy
+/// `Enqueue(OSD, UUID)` overload (205-229) do not: they store
+/// [`to_xml_inner_string`]'s document, whose `Integer(0)` is
+/// `<integer>0</integer>`. A queue strips this document's wrapper as it
+/// strips [`to_xml`]'s.
 pub fn to_xml_builder(v: &Llsd) -> Vec<u8> {
     let mut out = String::from("<llsd>");
     write(v, Form::Builder, &mut out);
@@ -2085,6 +2114,40 @@ mod tests {
         let one = Llsd::Integer(1);
         assert_eq!(to_xml_builder(&one), to_xml(&one));
         assert_eq!(to_xml_builder(&one), b"<llsd><integer>1</integer></llsd>");
+    }
+
+    /// [`to_xml_inner_string`] is the document the pin's `BuildEvent`
+    /// (`EventQueueGetHandlers.cs` 583-590) hands `Enqueue(byte[], UUID)`:
+    /// [`to_xml`]'s without the `<llsd>` wrapper, the serializer's
+    /// `<integer>0</integer>` and not the builder family's `<integer />`. The
+    /// group chat session start reply the oracle recorded
+    /// (`fixtures/group-chat/session.json`) carries
+    /// `<key>type</key><integer>0</integer>`.
+    #[test]
+    fn the_inner_document_is_the_serializers_without_the_wrapper() {
+        let mut body = Llsd::new_map();
+        body.insert("type", 0i32);
+        let mut event = Llsd::new_map();
+        event.insert("message", "ChatterBoxSessionStartReply");
+        event.insert("body", body);
+
+        let inner = to_xml_inner_string(&event);
+        assert!(
+            inner.contains("<key>type</key><integer>0</integer>"),
+            "{inner}"
+        );
+        assert!(inner.starts_with("<map><key>message</key>"), "{inner}");
+        assert!(inner.ends_with("</map></map>"), "{inner}");
+        assert!(!inner.contains("<llsd>"), "{inner}");
+
+        // The two families differ on this one element, the wrapper belongs to
+        // the serializers and not to the inner document, and the document a
+        // queue stores is the inner one.
+        let builder = String::from_utf8(to_xml_builder(&event)).expect("the builder writes UTF-8");
+        assert!(builder.contains("<key>type</key><integer />"), "{builder}");
+        let wrapped = to_xml_string(&event);
+        assert!(wrapped.starts_with("<llsd>") && wrapped.ends_with("</llsd>"));
+        assert_eq!(&wrapped[6..wrapped.len() - 7], inner.as_str());
     }
 
     /// The builder form's other three empty elements, each measured at

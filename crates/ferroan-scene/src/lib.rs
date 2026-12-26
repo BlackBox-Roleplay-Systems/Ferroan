@@ -138,6 +138,7 @@ pub mod inventory_transfer;
 pub mod item_delete;
 mod keyframe;
 pub mod land_id;
+pub mod landmark_asset;
 pub mod light_share;
 mod link;
 pub mod linkset_store;
@@ -184,6 +185,7 @@ mod rez;
 mod row_cell;
 mod script_clock;
 pub mod script_rez;
+pub mod script_store;
 pub mod server_teleport;
 pub mod set_appearance;
 pub mod set_home;
@@ -196,6 +198,7 @@ pub mod sound;
 mod store;
 mod stored_scene;
 mod targets;
+pub mod telehub;
 mod terrain_brush;
 pub mod terrain_formats;
 pub mod terrain_handshake;
@@ -260,14 +263,14 @@ pub use error::{ObjectError, TerrainError};
 pub use estate::{
     ESTATE_ACCESS_LIMIT, ESTATE_BAN_LIMIT, ESTATE_CODE_ALLOW, ESTATE_CODE_BANS, ESTATE_CODE_GROUPS,
     ESTATE_CODE_MANAGERS, ESTATE_GROUP_LIMIT, EstateAccess, EstateAccessListDelta, EstateBansDelta,
-    EstateDeltaSend, EstateError, EstateGroupsDelta, EstateManagersReply, MAX_ESTATE_MANAGERS,
-    estate_list_packets, estate_region_flags, open_create_pool, open_estate, open_estate_on,
-    open_stored_estate_on,
+    EstateDeltaSend, EstateDeltaVerdict, EstateError, EstateFanOut, EstateGroupsDelta,
+    EstateManagersReply, MAX_ESTATE_MANAGERS, estate_list_packets, estate_region_flags,
+    open_create_pool, open_estate, open_estate_on, open_stored_estate_on,
 };
 pub use estate_console::{ALL_CORNERS, ConsoleMoved, ConsoleRegion, ConsoleWrite};
 pub use estate_store::{
-    EstateBan, StoredEstate, create_new_estate, default_stored, estates_by_name, link_region,
-    load_estate, load_estate_by_id, write_estate,
+    EstateBan, StoredEstate, create_new_estate, default_stored, estates_by_name, estates_by_owner,
+    link_region, load_estate, load_estate_by_id, write_estate,
 };
 // The grid identity, re-exported where it now lives: `GridInfo` and its
 // `OSHHTPHost` parse moved down into `ferroan-config` with Q37a2a, because the
@@ -307,9 +310,10 @@ pub use ferroan_scripting::{
 };
 pub use frame::{
     BanLines, CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate,
-    CrossAttachment, DeleteRights, HopReturn, Leaving, LocalTeleport, MovedAway,
-    OAR_OBJECTS_CLEARED_PER_TICK, OAR_OBJECTS_PER_TICK, OarObjectApplied, OarObjectInbox,
-    OarObjectState, OarObjectsRefusal, ParcelSender, Pending, Presence, PresenceRow, Seat,
+    CrossAttachment, DeleteRights, GrabSurface, HeightmapInstall, HeightmapInstallRefusal,
+    HopReturn, Leaving, LocalTeleport, MovedAway, OAR_OBJECTS_CLEARED_PER_TICK,
+    OAR_OBJECTS_PER_TICK, OarObjectApplied, OarObjectInbox, OarObjectState, OarObjectsRefusal,
+    ParcelSender, Pending, Presence, PresenceRow, SceneXmlFormat, SceneXmlLoadRefusal, Seat,
     StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored, TerrainFrame, TerrainSaveJob, ViewerLink,
     landed_z, object_chat_packet,
 };

@@ -6,9 +6,12 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod account_drive;
+pub mod admin_fetch;
 pub mod alias;
 pub mod appearance_save;
 pub mod attachment_save;
+pub mod attachment_walk;
+pub mod authentication;
 pub mod avatar;
 pub mod buy_drive;
 pub mod caps_policy;
@@ -21,7 +24,9 @@ pub mod email;
 pub mod estate;
 pub mod estate_access;
 pub mod estate_change_info;
+pub mod estate_connector;
 pub mod estate_console;
+pub mod estate_fanout;
 pub mod estate_messages;
 pub mod estate_write;
 pub mod experience;
@@ -29,6 +34,7 @@ pub mod experience_caps;
 pub mod fetch_caps;
 pub mod give_drive;
 pub mod grid;
+pub mod group_chat;
 pub mod groups;
 pub mod hg_arrival;
 pub mod hg_groups;
@@ -79,6 +85,7 @@ pub mod source_hop;
 pub mod staff;
 pub mod status;
 pub mod take_drive;
+pub mod telehub;
 pub mod teleport_console;
 pub mod terrain_save;
 pub mod url_host;

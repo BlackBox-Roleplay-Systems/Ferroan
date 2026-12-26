@@ -24,8 +24,9 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use super::{
-    FRAME_TIME, REGION_SIZE, Scene, arrive_in, bare_scene, default_jolt_config, flat_map,
-    hand_to_physics, object_scene, step_avatars, sync_prim_bodies, take_physics_heartbeat, tick,
+    EAST, FRAME_TIME, REGION_SIZE, Scene, answer, arrive_in, bare_scene, default_jolt_config,
+    flat_map, hand_to_physics, no_physics, object_scene, pose_at, step_avatars, sync_prim_bodies,
+    take_physics_heartbeat, tick,
 };
 use crate::frame::character::{
     CharacterSeat, PoseOwner, acknowledge, apply, arrival_centre, forget_unplaced, heartbeat_work,
@@ -263,6 +264,483 @@ fn arrival_centre_lifts_only_what_would_be_under_the_terrain() {
         arrival_centre([10.0, 20.0, 1.0], 5.0, stand_half, 0.5)[2],
         5.0 + stand_half + 0.5 + 0.01,
         "the feet offset carries into the seat"
+    );
+}
+
+/// The arrival centre the C# region at the pin reported for a fresh login, read
+/// off the committed capture in `fixtures/arrival-centre/`. The two tests below
+/// anchor their expected centre here and not to a literal of their own: a
+/// literal typed from `ArrivalCentreZ`'s formula is the number Ferroan's
+/// arithmetic gives over the map they build, so a lift wrong in the same way as
+/// the literal would pass, and the capture is the region's own measurement over
+/// that cell.
+fn captured_arrival_centre() -> [f32; 3] {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/arrival-centre/exchanges.json"
+    ))
+    .expect("the arrival-centre capture parses");
+    serde_json::from_value(fixture["online"]["arrival_position"].clone())
+        .expect("the capture's arrival position is three decimals")
+}
+
+/// A rig scene on a region whose ini says `physics = Jolt`, so its pose owner is
+/// the character leg (Q829).
+///
+/// A rig scene is hand-built and no door resolves an ini for it, so the owner is
+/// resolved here through the one function `TerrainFrame::with_region_ini` calls
+/// rather than written as a variant, and
+/// `the_door_hands_open_scene_the_ini_it_was_given` proves that door resolves the
+/// same ini to the same owner. The arrival tests below ask through both doors,
+/// and the gate they exercise is the owner this resolves: on a scene left at
+/// D38's default the lift does not run and each answer is the pose it asked
+/// about, which is what `a_stand_in_region_answers_the_seat_at_both_doors`
+/// asserts.
+fn jolt_scene() -> Scene {
+    let mut scene = bare_scene();
+    scene.pose_owner = PoseOwner::resolve(true, &default_jolt_config().expect("the rig's config"));
+    scene
+}
+
+/// Q829: the centre a region is told an arrival lands at, the centre the
+/// arrival itself answers, and the centre the character the frame then spawns is
+/// created at. The pin builds the actor in `JoltScene.CreateAvatar`
+/// (`JoltScene.cs` 1164-1204) at `ArrivalCentreZ` over `TerrainHeightAt` and
+/// `ActivityDetector` samples `SceneAgent.AbsolutePosition` after it, so the
+/// arrival it reports is the centre on all three axes. Ferroan had no answer at
+/// all: the region reported `terrain_login`'s seat, which on the generated
+/// island is 0.25 m under the centre the character was created at, and the
+/// packet carried the seat too, so the packet, the `GridUser` row and the spawn
+/// were three numbers.
+///
+/// The map is the region's own — 256 cells at 25.0 m, the height of the generated
+/// pinhead-island's cell (128, 128), which
+/// `initial::tests::the_island_is_the_csharp_row_bit_for_bit` holds equal to the
+/// committed C# terrain row bit for bit — and the arrival is asked at Z 0.0,
+/// under it, so the lift is the one the live login takes. The expected centre is
+/// [`captured_arrival_centre`] and not a literal written here: `ArrivalCentreZ`
+/// (`JoltScene.cs` 1214-1221) returns `terrainZ + standHalf + feetOffset +
+/// 0.01f` when `TryComputeUnbury` refuses the asked Z, and over this cell that is
+/// terrain 25.0 + stand half 1.05 + feet offset 0.0 + the 0.01 lift, bits
+/// `41d07ae1`, which is what the capture measured as `26.059999465942383`.
+/// `fixtures/root-arrival/exchanges.json` stood at `f67db54399` over a 24.9 m
+/// cell, one ULP above what an f32 24.9 m cell gives — a difference in the terrain
+/// sample and not in the lift — and is why this test reads the newer capture. Q833
+/// regenerated it at this pin with both logins of one run, so its first login now
+/// carries this same centre and its second, which arrives a hair off a cell
+/// corner, carries the blend a hair under this cell's height. The arrival over a
+/// record the frame already holds has its own test,
+/// `an_arrival_over_a_seated_record_answers_the_centre`.
+///
+/// The region is a Jolt one (Q829): [`jolt_scene`] resolves the owner from an ini
+/// that says `physics = Jolt`, which is the region the pin's `ArrivalCentreZ`
+/// belongs to. The same map and the same asked Z on a scene the stand-in owns
+/// answer the seat instead, which is the other half of the gate.
+#[test]
+fn the_frame_answers_the_centre_the_character_is_created_at() {
+    use crate::frame::Request;
+
+    let agent = Uuid::from_u128(23);
+    let mut scene = jolt_scene();
+    let map = flat_map(REGION_SIZE[0] as i32, 25.0);
+    let seat = [128.0, 128.0, 0.0];
+    let captured = captured_arrival_centre();
+
+    let (reply, mut answered) = tokio::sync::oneshot::channel();
+    assert!(answer(
+        Request::Arrive {
+            agent,
+            pose: pose_at(seat),
+            look_at: EAST,
+            reply,
+        },
+        &mut scene,
+        Some(&map),
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    let reported = answered
+        .try_recv()
+        .expect("the arrival was answered")
+        .position;
+    assert_eq!(
+        reported, captured,
+        "the answer is `AbsolutePosition`, the centre `CreateAvatar` spawns the \
+         actor at and not the pose the record keeps, because `CompleteMovement` \
+         re-reads it after `MakeRootAgent` (`ScenePresence.cs` 2325-2331, 2375, \
+         2451). The expected centre is the C# region's own measurement over \
+         this cell and not a literal read off Ferroan's arithmetic"
+    );
+
+    let (centre_reply, mut centre_answer) = tokio::sync::oneshot::channel();
+    assert!(answer(
+        Request::ArrivalCentre {
+            position: reported,
+            reply: centre_reply,
+        },
+        &mut scene,
+        Some(&map),
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    let centre = centre_answer.try_recv().expect("the centre was answered");
+    assert_eq!(
+        centre, captured,
+        "the pin's arrival centre over a 25.0 m cell, asked back at itself and \
+         still the capture's: the lift never lowers and a centre is never below \
+         its own seat"
+    );
+
+    let config = default_jolt_config().expect("the rig's config");
+    let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
+    // The owner the rig resolved above is the one the create leg runs under, so
+    // the descriptor is posted and not skipped as idle.
+    let work = heartbeat_work(&physics, &mut scene, Some(&map));
+    assert_eq!(
+        work.create.len(),
+        1,
+        "one arrival, one character: {:?}",
+        work.create.len()
+    );
+    assert_eq!(
+        work.create[0].desc.position, centre,
+        "the descriptor the frame posts creates the character where the frame \
+         told the region the arrival lands"
+    );
+}
+
+/// Q829, the packet half: an arrival over a record the frame already holds. A
+/// region that seats the avatar before it serves the login — the pin's own
+/// `attach_chat` order, and what `circuit.attach_chat` does on this side —
+/// leaves the presence at the seat, and `Request::Arrive`'s `entry` then keeps
+/// that record, so the pose the region posted was discarded and the answer
+/// carried the seat while `GridUser` was written the centre. The live login's
+/// `AgentMovementComplete` read 25.81 against a stored 26.06 and the harness's
+/// online check never held.
+///
+/// The pin does not discard it. `CompleteMovement` re-reads `AbsolutePosition`
+/// for `MoveAgentIntoRegion` after `MakeRootAgent` created the actor, and that
+/// getter reads `PhysicsActor.Position` and writes it over `m_pos`
+/// (`ScenePresence.cs` 784-790, 2325-2331, 2375, 2451 at Pin10). The C# run at
+/// the pin with `--physics jolt` logs `Complete movement of Test User into
+/// Ferroan Test <128, 128, 0>` at entry and puts `26.059999465942383` on the
+/// wire.
+///
+/// The pose posted here is 30.0 and not the centre, and the test measures that
+/// choice through the gate the arm runs before it relies on it: the lift never
+/// lowers, so a posted centre and a lifted seat answer the same centre and the
+/// assertion could not tell the pose the arm lifts, the record's, from the pose
+/// it discards. The expected centre is [`captured_arrival_centre`], the same
+/// committed capture the test above reads.
+///
+/// The region is a Jolt one (Q829), as the test above is: on a scene the
+/// stand-in owns the answer here is the seat the record keeps and not the centre.
+#[test]
+fn an_arrival_over_a_seated_record_answers_the_centre() {
+    use crate::frame::Request;
+    use crate::frame::character::arrival_centre_lifted;
+
+    let agent = Uuid::from_u128(23);
+    let owner = Uuid::from_u128(24);
+    let mut scene = jolt_scene();
+    let map = flat_map(REGION_SIZE[0] as i32, 25.0);
+    let seat = [128.0, 128.0, 0.0];
+    let centre = captured_arrival_centre();
+    // Above the centre and so above the centre's own seat, which makes the lift
+    // the identity over it: `arrival_centre` never lowers. The pose posted here
+    // was the centre until this line, and then the two poses a frame could lift
+    // — the seat the record keeps and this one — answered the same centre, so
+    // nothing below could tell the arm's own arithmetic from one that ran over
+    // the pose it discards. The assertion states the premise through the same
+    // function the arm calls, so a centre that grew past 30.0 reddens here
+    // rather than leaving the answer below unable to fail.
+    let posted = [128.0, 128.0, 30.0];
+    assert_eq!(
+        arrival_centre_lifted(scene.pose_owner, Some(&map), posted),
+        posted,
+        "the premise, through the same gate the arm runs: the posted pose is not \
+         below the terrain seat, so its lift answers it back and the only route \
+         to `centre` below runs over the pose the record keeps"
+    );
+
+    let (pose_reply, mut seated) = tokio::sync::oneshot::channel();
+    assert!(answer(
+        Request::Pose {
+            agent,
+            pose: pose_at(seat),
+            owner,
+            reply: pose_reply,
+        },
+        &mut scene,
+        Some(&map),
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    assert_eq!(
+        seated
+            .try_recv()
+            .expect("the login pose was seated")
+            .position,
+        seat,
+        "the login pose is seated at the seat with no actor, where chat reads it"
+    );
+
+    let (reply, mut answered) = tokio::sync::oneshot::channel();
+    assert!(answer(
+        Request::Arrive {
+            agent,
+            pose: pose_at(posted),
+            look_at: EAST,
+            reply,
+        },
+        &mut scene,
+        Some(&map),
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    assert_eq!(
+        answered
+            .try_recv()
+            .expect("the arrival was answered")
+            .position,
+        centre,
+        "the record keeps its seat and the answer carries the centre the \
+         character is created at, so the packet and the `GridUser` row are one \
+         number. The posted pose is 30.0 and the assertion above measured its \
+         lift as the identity, so a frame that lifted the pose the region posted \
+         would answer 30.0 here and redden"
+    );
+    assert_eq!(
+        scene.presences[&agent].pose.position, seat,
+        "the record keeps the seat it was seated at and the next drain writes \
+         the actor's position onto it, as the pin's getter writes the actor \
+         onto `m_pos` at the re-read that puts the centre on the wire"
+    );
+}
+
+/// Q833: the terrain an arrival reads and the terrain the collision surface is
+/// cooked from are one number. That is the invariant `CreateAvatar`'s own comment
+/// states (`JoltScene.cs` 1180-1188 at Pin10) — "Heights agree with the collision
+/// surface because both come from that one field" — and it is what lets a centre
+/// and the ground the character then stands on be quoted as one fact.
+///
+/// Ferroan reaches that field by two routes, and the test is worth anything only
+/// because they are two. The scene blends the map it holds through
+/// [`ferroan_physics::terrain_height_at`], which clamps each of the four sample
+/// indices to the last real one instead of cooking a padded square; the worker
+/// answers through the square `pad_heightfield` cooked and posted, read by
+/// `Physics::scene_terrain_height_at`. On a slope, at the far edge and past it,
+/// the two agree bit for bit.
+#[test]
+fn the_arrivals_terrain_and_the_workers_cooked_field_are_one_number() {
+    let cells: Vec<f32> = (0..REGION_SIZE[1])
+        .flat_map(|_y| (0..REGION_SIZE[0]).map(move |x| 10.0 + x as f32 * 0.25))
+        .collect();
+    let config = Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n")
+        .expect("the rig's ini");
+    let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
+    physics.set_scene_terrain(&cells).expect("the terrain");
+    let map = Heightmap::from_cells(REGION_SIZE[0] as i32, REGION_SIZE[1] as i32, cells);
+    let last = (REGION_SIZE[0] - 1) as f32;
+    for (x, y) in [
+        (0.0, 0.0),
+        (104.5, 128.25),
+        (128.0 + 1.0e-4, 128.0 + 1.0e-4),
+        (last, 128.0),
+        (last + 0.5, 128.75),
+        (1024.0, -1024.0),
+    ] {
+        let scene_read =
+            ferroan_physics::terrain_height_at(map.width(), map.height(), map.cells(), x, y);
+        let cooked = physics
+            .scene_terrain_height_at(x, y)
+            .expect("the worker answers a terrain read");
+        assert_eq!(
+            scene_read.to_bits(),
+            cooked.to_bits(),
+            "the scene's blend and the worker's cooked field disagree at {x} {y}"
+        );
+    }
+}
+
+/// Q833's fault and its repair on a slope: the centre an arriving character is
+/// created at is `ArrivalCentreZ` over `TerrainHeightAt`'s blend, and the seat
+/// the stand-in's cell would have given is a different number here.
+///
+/// The expected terrain is the blend written out from the four samples the
+/// clamped position falls in (`JoltScene.cs` 269-282 at Pin10) and not read off
+/// the reader under test, and the expected cell seat is
+/// [`crate::walk::terrain_height`]'s — the read the stand-in keeps. A map whose
+/// four samples are all distinct, so a swapped corner moves the number, and
+/// 4 m across so the whole map is the region's edge.
+#[test]
+fn the_arrival_on_a_slope_lifts_to_the_blend_and_not_to_the_cell() {
+    use crate::frame::character::arrival_centre_lifted;
+
+    let cells: Vec<f32> = (0..16)
+        .map(|i| 8.0 + (i % 4) as f32 * 1.5 + (i / 4) as f32 * 0.37)
+        .collect();
+    let map = Heightmap::from_cells(4, 4, cells.clone());
+    let stand_half = stand_half_for(DEFAULT_AVATAR_SIZE);
+    let (extent_x, extent_y) = region_extent(Some(&map));
+    let asked_z = -5.0;
+
+    // Where the two reads answer different heights: a fractional cell, a slope
+    // point, the far edge, a position outside the map that the clamp pulls in, a
+    // hair off a corner — the shape a live run's second login takes — and the
+    // far row at the clamp, where the cooked field's duplicate row is the one
+    // the blend reads.
+    let apart = [
+        [0.5, 0.5, asked_z],
+        [1.25, 2.5, asked_z],
+        [2.999, 3.0, asked_z],
+        [-5.0, 2.5, asked_z],
+        [1.0001, 2.0001, asked_z],
+        [0.5, 3.999, asked_z],
+    ];
+    for position in apart {
+        let centre = arrival_centre_lifted(PoseOwner::Characters, Some(&map), position);
+        let terrain = pin_blend(&cells, position[0], position[1]);
+        assert_eq!(
+            centre,
+            [position[0], position[1], terrain + stand_half + 0.0 + 0.01],
+            "at {position:?} the centre is `ArrivalCentreZ` over the blend"
+        );
+        let cell_seat =
+            crate::walk::terrain_height(Some(&map), position, extent_x, extent_y) + stand_half;
+        assert_ne!(
+            centre[2],
+            cell_seat + 0.0 + 0.01,
+            "at {position:?} the blend and the stand-in's cell answer the same \
+             height, so this position witnesses nothing about Q833"
+        );
+    }
+
+    // Where the two agree, and each for a reason worth stating rather than by
+    // luck: an exact cell corner has no fraction to blend, and the cooked field's
+    // far row and far column both hold the last real sample, so the far corner
+    // and the clamp's own edge collapse the blend onto one cell. A live run's
+    // first login lands on the first of these, which is why its centre did not
+    // move when Q833 changed the read and the second one did.
+    let together = [
+        [0.0, 0.0, asked_z],
+        [3.5, 3.5, asked_z],
+        [3.999, 0.0, asked_z],
+    ];
+    for position in together {
+        let centre = arrival_centre_lifted(PoseOwner::Characters, Some(&map), position);
+        let cell_seat =
+            crate::walk::terrain_height(Some(&map), position, extent_x, extent_y) + stand_half;
+        assert_eq!(
+            centre[2],
+            cell_seat + 0.0 + 0.01,
+            "at {position:?} the blend and the cell answer one height"
+        );
+    }
+}
+
+/// `TerrainHeightAt` (`JoltScene.cs` 269-282 at Pin10) over a 4 m map, written
+/// out from the C# for the test above: the clamp on the cooked side
+/// `max(width, height) + 1`, the truncated cell and fraction, and the four
+/// samples blended left to right. The far row and column of the cooked field
+/// hold the last real sample, which is what the `min` below is.
+fn pin_blend(cells: &[f32], x: f32, y: f32) -> f32 {
+    let side = 5.0f32;
+    let limit = side - 1.001;
+    let x = x.clamp(0.0, limit);
+    let y = y.clamp(0.0, limit);
+    let x0 = x as usize;
+    let y0 = y as usize;
+    let fx = x - x0 as f32;
+    let fy = y - y0 as f32;
+    let at = |column: usize, row: usize| cells[row.min(3) * 4 + column.min(3)];
+    let h00 = at(x0, y0);
+    let h10 = at(x0 + 1, y0);
+    let h01 = at(x0, y0 + 1);
+    let h11 = at(x0 + 1, y0 + 1);
+    h00 * (1.0 - fx) * (1.0 - fy) + h10 * fx * (1.0 - fy) + h01 * (1.0 - fx) * fy + h11 * fx * fy
+}
+
+/// Q829's other half, and the one the merge queue's chat leg turned on: a region
+/// the stand-in owns answers the seat at both doors.
+///
+/// The pin applies `ArrivalCentreZ` only inside the Jolt module's `CreateAvatar`
+/// (`JoltScene.cs` 1164-1221 at Pin10), whose own comment says BulletS and ubODE
+/// take the position as given, so a region on D38's stand-in has no centre to
+/// report. Gating the lift on the heightmap alone put the centre in the
+/// `AgentMovementComplete` and in the `GridUser` row while the record — and so
+/// the chat pose the viewer reads — stayed at the seat, which
+/// `grid_capture::say_keeps_arrival_xy` refuses. The map and the asked Z below
+/// are the Jolt-region tests' own, so the answers here witness the gate and not
+/// the arithmetic: a frame that lifted on the map alone answers the captured
+/// centre at both doors and reddens.
+#[test]
+fn a_stand_in_region_answers_the_seat_at_both_doors() {
+    use crate::frame::Request;
+
+    let agent = Uuid::from_u128(25);
+    let mut scene = bare_scene();
+    scene.pose_owner = PoseOwner::StandIn;
+    let map = flat_map(REGION_SIZE[0] as i32, 25.0);
+    // Under the terrain, so the lift is the one a Jolt region takes here.
+    let seat = [128.0, 128.0, 0.0];
+    assert_ne!(
+        seat,
+        captured_arrival_centre(),
+        "the premise: the asked pose is not the centre a Jolt region answers, so \
+         neither answer below can hold by arithmetic alone"
+    );
+
+    let (reply, mut answered) = tokio::sync::oneshot::channel();
+    assert!(answer(
+        Request::Arrive {
+            agent,
+            pose: pose_at(seat),
+            look_at: EAST,
+            reply,
+        },
+        &mut scene,
+        Some(&map),
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    assert_eq!(
+        answered
+            .try_recv()
+            .expect("the arrival was answered")
+            .position,
+        seat,
+        "the packet carries the seat the record keeps and not the centre, \
+         because chat reads the record and the two have to be one number"
+    );
+
+    let (centre_reply, mut centre_answer) = tokio::sync::oneshot::channel();
+    assert!(answer(
+        Request::ArrivalCentre {
+            position: seat,
+            reply: centre_reply,
+        },
+        &mut scene,
+        Some(&map),
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    assert_eq!(
+        centre_answer.try_recv().expect("the centre was answered"),
+        seat,
+        "the door the `GridUser` row is written from answers the seat too, so \
+         the row and the packet agree on a region the stand-in owns"
     );
 }
 

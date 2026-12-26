@@ -570,7 +570,7 @@ const HELP_ASSETS: &str = concat!(
     "       cargo xtask live caps-fixtures <capture-dir>\n",
     "       cargo xtask live login-fixtures <capture-dir>\n",
     "       cargo xtask live region-parity-fixtures <capture-dir>\n",
-    "       cargo xtask live root-arrival-fixtures <capture-dir>\n",
+    "       cargo xtask live root-arrival-fixtures <jolt-run-dir> <basic-run-dir>\n",
     "       cargo xtask live circuit-fixtures <udp-capture>\n",
     "       cargo xtask live arrival-fixtures <udp-capture>\n",
     "       cargo xtask live trailing-fixtures <udp-capture>\n",

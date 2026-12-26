@@ -316,7 +316,7 @@ pub(super) fn run(
     throttles: EngineThrottles,
     bridge_tx: Sender<Request>,
 ) {
-    let layers = map.as_ref().map(compress::land_layers).unwrap_or_default();
+    let mut layers = map.as_ref().map(compress::land_layers).unwrap_or_default();
     // `TerrainModule.UpdateBakedMap` (`TerrainModule.cs` 752-758, Q624): when
     // `Scene.Bakedmap` is null the pin copies the loaded channel into
     // `m_baked`. The region installs the store's `bakedterrain` row through
@@ -344,9 +344,10 @@ pub(super) fn run(
         return;
     };
     // Q153c: the region's extent, which `KeepInRegion` clamps an arrived pose to
-    // and the stand-in's border fail reads. The map this loop borrows is never
-    // replaced — a terrain edit mutates its cells — so one read at the start is
-    // the whole life of the fact.
+    // and the stand-in's border fail reads. A terrain edit mutates the map this
+    // loop borrows but never replaces it, so one read at the start is the whole
+    // life of the fact — except for the Q734 admin heightmap install, which the
+    // drain below applies and which re-reads the extent off the map it left.
     scene.character_extent = character::region_extent(map.as_ref());
     scene.camera_supported = physics.supports_camera_ray();
     // `[Jolt] PhysicsSit` (Q199a), read from the config the worker was started
@@ -596,11 +597,38 @@ pub(super) fn run(
         {
             mutation.apply(map);
         }
+        // The admin heightmap install the gated request queued (Q734):
+        // `XmlRpcLoadHeightmapMethod`'s replace or merge, standing in for
+        // `TerrainModule.LoadFromFile`'s channel assignment (355-400) and
+        // `LoadFromStream`'s merge (440-478). The drain runs after the height
+        // mutation above, so a load that follows a queued cell write lands on
+        // the map the cell write left, and after `answer` because `answer`
+        // holds this loop's map immutably (D39). The layers, the region's
+        // extent and the baked copy re-read off what the install left
+        // (`UpdateBakedMap`, 752-758); no physics field is resubmitted — the
+        // pin's `UpdateBakedMap` touches no physics, and this frame's startup
+        // terrain submission is one-time (Q217).
+        if let Some(install) = scene.pending_terrain_install.take() {
+            super::scene_admin_heightmap::apply_install(&mut map, &mut layers, &mut scene, install);
+        }
         // An edit, rez or delete the request made reaches the worker now.
         hand_to_physics(&physics, &mut scene);
         // A local teleport stands a sitter up (`StandUp`), which sends.
         scene.send_animation_packs();
     }
+    // Q802's stop save, before the reaping below: the request channel is
+    // dropped first, so the requests a script's parked scene call queued lose
+    // their receiver and the call answers its failure — the command loop
+    // frees for the save even with a script still inside a call. The hook
+    // then waits its bound for the answer and gives the wait up at the bound,
+    // reporting on `script.save-bound`; the store travels with the command as
+    // its writer, so a save the loop answers late is still written
+    // (`frame/script_save.rs` names the window). The wait is bounded so the
+    // reaping below runs whatever the script thread is doing: a script inside
+    // an execute call that never returns would hold this worker, and this
+    // worker is the thread `Drop` joins.
+    drop(rx);
+    script_save::save_at_stop(&scene.script_clock);
     // Q571d's reaping, on both exits: a row write still pending when the
     // region stops is dropped and reported, never kept. The pin's own
     // equivalent is `Close` (AvatarFactoryModule.cs 159–161), which is empty
@@ -795,6 +823,13 @@ pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) 
     // finished inside this tick has its dirty marks collected by the next one
     // rather than waiting a frame longer than it has to.
     scene.oar_objects_tick();
+    // Q221: one frame's share of an OAR load's parcel stores. The pin's adds and
+    // their stores are one run on the console thread; Ferroan's parcel bound and
+    // its four-deep backup channel are not, so the rest of a large load's stores
+    // wait on `Scene::oar_parcels` and go out here a bounded number at a time.
+    // Before the backup and the flush for the same reason Q219b's is: a load
+    // that finished inside this tick reaches the database in this tick.
+    scene.oar_parcels_tick();
     if !scene.backup_stopped {
         scene.maybe_backup(frames);
     }

@@ -554,6 +554,7 @@ mod raw32;
 mod region_report;
 mod region_split;
 mod regionstore;
+mod remote_admin;
 mod schema;
 mod sculpt_j2k;
 mod session_zone;
@@ -802,6 +803,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask autoreturn generate|verify
        cargo xtask land-buy generate|verify
        cargo xtask set-home generate|verify
+       cargo xtask telehub generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
        cargo xtask environment-module generate|verify
@@ -958,6 +960,14 @@ fn main() -> ExitCode {
         ["rez", "verify"] => access_oracle::run("rez", "RezOracle", false),
         ["give", "generate"] => access_oracle::run("give", "GiveOracle", true),
         ["give", "verify"] => access_oracle::run("give", "GiveOracle", false),
+        // Q753 (P5.23c): the group chat session [Groups] gate and the two
+        // event-queue messages the pin's session start path writes.
+        ["group-chat", "generate"] => {
+            access_oracle::run_into("group-chat", "GroupChatOracle", "group-chat", true)
+        }
+        ["group-chat", "verify"] => {
+            access_oracle::run_into("group-chat", "GroupChatOracle", "group-chat", false)
+        }
         ["persist", "generate"] => persist::generate(),
         ["persist", "verify"] => persist::verify(),
         ["oar-owners", "generate"] => access_oracle::run("oar-owners", "OarOwnersOracle", true),
@@ -1080,6 +1090,8 @@ fn main() -> ExitCode {
         ["land-buy", "verify"] => access_oracle::run("land-buy", "LandBuyOracle", false),
         ["set-home", "generate"] => access_oracle::run("set-home", "SetHomeOracle", true),
         ["set-home", "verify"] => access_oracle::run("set-home", "SetHomeOracle", false),
+        ["telehub", "generate"] => access_oracle::run("telehub", "TelehubOracle", true),
+        ["telehub", "verify"] => access_oracle::run("telehub", "TelehubOracle", false),
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
         ["oar-assets", "verify"] => access_oracle::run("oar-assets", "OarAssetsOracle", false),
         ["oar-settings", "generate"] => {
@@ -1254,12 +1266,7 @@ fn main() -> ExitCode {
             &repo_root().join("fixtures/remote-admin"),
             "generate",
         ),
-        ["remote-admin", "verify"] => fixture_oracle::run(
-            "remote-admin",
-            "RemoteAdminOracle.csproj",
-            &repo_root().join("fixtures/remote-admin"),
-            "verify",
-        ),
+        ["remote-admin", "verify"] => remote_admin::verify(),
         ["throttle", "generate"] => fixture_oracle::run(
             "throttle",
             "ThrottleOracle.csproj",
@@ -1342,6 +1349,18 @@ fn main() -> ExitCode {
             "wind",
             "WindOracle.csproj",
             &repo_root().join("fixtures/wind"),
+            "verify",
+        ),
+        ["landmark", "generate"] => fixture_oracle::run(
+            "landmark",
+            "LandmarkOracle.csproj",
+            &repo_root().join("fixtures/landmark"),
+            "generate",
+        ),
+        ["landmark", "verify"] => fixture_oracle::run(
+            "landmark",
+            "LandmarkOracle.csproj",
+            &repo_root().join("fixtures/landmark"),
             "verify",
         ),
         ["sound", "generate"] => fixture_oracle::run(
@@ -2158,7 +2177,7 @@ mod tests {
             "       cargo xtask live caps-fixtures <capture-dir>\n",
             "       cargo xtask live login-fixtures <capture-dir>\n",
             "       cargo xtask live region-parity-fixtures <capture-dir>\n",
-            "       cargo xtask live root-arrival-fixtures <capture-dir>\n",
+            "       cargo xtask live root-arrival-fixtures <jolt-run-dir> <basic-run-dir>\n",
             "       cargo xtask live circuit-fixtures <udp-capture>\n",
             "       cargo xtask live arrival-fixtures <udp-capture>\n",
             "       cargo xtask live trailing-fixtures <udp-capture>\n",

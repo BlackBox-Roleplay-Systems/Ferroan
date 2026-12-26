@@ -25,17 +25,29 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.CoreModules/World/Terrain/TerrainModule.cs
-//     (LoadFromStream 440-448 and 450-478, SaveToStream 562-580, the loader
-//      table 735-745 inside InstallDefaultEffects 706-750, AddRegion 236-274
-//      and the LoadPlugins self-scan 627-682)
+//     (LoadFromStream 440-448 and 450-478, SaveToStream 562-580, LoadFromFile
+//      355-400 and SaveToFile 406-427, the supported-extension builder
+//      275-300, the loader table 735-745 inside InstallDefaultEffects
+//      706-750, AddRegion 236-274 and the LoadPlugins self-scan 627-682)
+//   Source/OpenSim.Region.CoreModules/World/Terrain/FileLoaders/RAW32.cs
+//     (LoadFile 48-57, the file-level open the `.r32` and `.f32` rows answer)
+//   Source/OpenSim.Region.CoreModules/World/Terrain/FileLoaders/Terragen.cs
+//     (LoadFile 49-58)
+//   Source/OpenSim.Region.CoreModules/World/Terrain/FileLoaders/LLRAW.cs
+//     (LoadFile 76-86)
+//   Source/OpenSim.Region.CoreModules/World/Terrain/FileLoaders/JPEG.cs
+//     (LoadFile 42-45, the refusal the `.jpg` and `.jpeg` rows answer at file
+//      level as `LoadStream` 52-55 does at stream level)
 //   Source/OpenSim.Region.CoreModules/World/Terrain/FileLoaders/GenericSystemDrawing.cs
 //     (the `.gsd` row's loader: FileExtension 44-47, SupportedHeight 49-52,
-//      SaveStream 156-165, ToString 247-250, SupportsTileSave 253-256)
+//      LoadFile 62-70, SaveStream 156-165, ToString 247-250, SupportsTileSave
+//      253-256)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! The terrain loader table and its two dispatch methods (Q733, P5.18i).
+//! The terrain loader table and its dispatch methods (Q733, P5.18i; the
+//! file-level siblings are Q734, P5.77a).
 //!
 //! `TerrainModule.InstallDefaultEffects` (735-745) registers eleven extension
 //! keys over eight loader instances — `.f32`, `.jpeg` and `.tiff` are aliases
@@ -85,6 +97,37 @@
 //!   over a 3e9 channel saturates to `int.MaxValue` and the `+ 1` wraps to
 //!   `int.MinValue`, so every gate opens again — the fixture holds the value.
 //!
+//! Q734 (P5.77a) adds the file-level siblings the remote-admin methods reach
+//! through, each the same walk over the same table:
+//!
+//! * [`load_from_file`] is `LoadFromFile` (355-400) without the scene half:
+//!   the extension walk matches before any open, so a name no key matches is
+//!   [`TerrainError::NoLoader`] even when the file is missing, and the open
+//!   failure maps as [`open_failure`] records — a missing name is
+//!   [`TerrainError::FileMissing`] on the three `FileInfo` rows and
+//!   [`TerrainError::ImageDecode`] on the image rows, whose `SKBitmap.Decode`
+//!   answers null instead of throwing, and the JPEG row refuses before its
+//!   open (`JPEG.cs` 42-45). The size check, the channel assignment and
+//!   `UpdateBakedMap` (366-376) are the frame's; the log lines are the body's;
+//!   and the read is [`read_heightmap_file`]'s, charged under
+//!   `terrain.file-bytes` before a byte of it is kept, which is one bound the
+//!   pin does not have.
+//! * [`decode_from_stream`] is the decode-only half of `LoadFromStream`
+//!   (440-478): the remote-admin URL path fetches the body itself and hands
+//!   the channel to the frame's merge door, the pin's `m_channel.Merge` with
+//!   zero displacement and rotation (463) being [`crate::merge::merge`]'s
+//!   zero branch.
+//! * [`save_to_file`] is `SaveToFile` (406-427) without the log lines: the
+//!   gate and the body are [`save_to_stream`]'s, the write is the row's
+//!   `SaveFile`, and the pin's `catch (IOException)` fall-through (420-423)
+//!   is [`FileSave::Io`] — the missing-parent `DirectoryNotFoundException`,
+//!   which extends `IOException`, included — while the one exception the
+//!   catch does not take, `UnauthorizedAccessException`, maps to
+//!   [`TerrainError::IoText`].
+//! * [`supported_file_extensions`] renders `m_supportedFileExtensions`, the
+//!   text the `AddRegion` builder (275-300) leaves and the `SaveToFile`
+//!   failure line (425-426) interpolates.
+//!
 //! The `.gsd` row's loader is `GenericSystemDrawing` itself: its `LoadStream`
 //! is the image family's decode (SKBitmap → brightness × 128) and its
 //! `SaveStream` (156-165) encodes the grayscale bitmap as PNG at quality 100,
@@ -108,12 +151,20 @@
 //! `lock(m_scene)` around the merge are the frame's — the baked copy is
 //! `Heightmap::baked_copy`'s and the store row write is Q739's
 //! `apply_bake_terrain`, and the `&mut` channel is the lock's type-system
-//! half. The log lines (467, 472, 476, 577) are the frame's diagnostics. The
-//! file-level siblings — `LoadFromFile` (355), `SaveToFile` (406), the tile
-//! forms (769, 810, 867) and the bounding overload (480-501, whose merge
-//! [`crate::merge::merge_with_bounding`] already carries) — belong to Q734
-//! and the OAR rows, not this one. No bound is new: the sizes come from the
-//! loaders, each of which keeps its own limit row, and the table is static.
+//! half. The stream methods' log lines (467, 472, 476, 577) are the frame's
+//! diagnostics, and the file methods' (372, 379, 384, 389, 393, 398, 415,
+//! 422, 425-426) are the remote-admin body's. The tile forms (769, 810, 867) and
+//! the bounding overload (480-501, whose merge [`crate::merge::merge_with_bounding`]
+//! already carries) belong to the OAR rows, not to these. The sizes the
+//! loaders keep come from the loaders, each of which keeps its own limit row,
+//! and the table is static. Against the pin, which caps neither read nor
+//! write, one bound is new: the file read is charged under `terrain.file-bytes`
+//! before a byte of it is kept, because the remote admin passes its `filename`
+//! parameter straight through and `LoadFromFile` reads whatever it names whole.
+//! The write is the pin's own and bounded here only by the map it writes, as
+//! there, and the remote-admin URL fetch carries its own bounds
+//! (`remote-admin.url-fetch-bytes`, `remote-admin.url-fetch-timeout`) in the
+//! caller that fetched, not here.
 //!
 //! The evidence channel is [fixtures/terrain-formats](../../../fixtures/terrain-formats/README.md),
 //! recorded at Pin10 by [tools/terrain-formats-oracle](../../../tools/terrain-formats-oracle/README.md).
@@ -121,6 +172,8 @@
 use crate::error::TerrainError;
 use crate::height::Heightmap;
 use crate::{llraw, merge, raw32, terrain_image, terrain_terragen};
+use ferroan_diag::{Kind, TERRAIN_FILE_BYTES, refuse};
+use std::io::Read as _;
 
 /// One of the loader classes the table's twelve rows map to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -373,26 +426,7 @@ pub fn load_from_stream_displaced(
         if !filename.ends_with(row.key) {
             continue;
         }
-        let loaded = match row.loader {
-            Loader::Raw32 => raw32::load_raw32(bytes),
-            Loader::Terragen => terrain_terragen::load_terrain_terragen(bytes),
-            Loader::Llraw => llraw::load_llraw(bytes),
-            Loader::Jpeg => terrain_image::load_terrain_jpeg(bytes).map_err(|error| {
-                // `JPEG.LoadStream` (52-55) throws
-                // `NotImplementedException` as its first statement; 465-468
-                // wraps it, interpolating the loader's `ToString()`.
-                match error {
-                    TerrainError::JpegLoadUnsupported => {
-                        TerrainError::ParserUnsupported(row.loader_name.to_owned())
-                    }
-                    other => other,
-                }
-            }),
-            Loader::Bmp | Loader::Png | Loader::Gif | Loader::Tiff | Loader::SysDrawing => {
-                terrain_image::load_terrain_image(bytes)
-            }
-        };
-        let loaded = loaded?;
+        let loaded = decode_row(row, bytes)?;
         merge::merge(
             channel,
             &loaded,
@@ -404,6 +438,31 @@ pub fn load_from_stream_displaced(
     }
     // 476-477: log, then the TerrainException the pin throws.
     Err(TerrainError::NoLoader)
+}
+
+/// The decode one table row runs over a body: the `loader.Value.LoadStream`
+/// call the stream loops make (462) and, behind their opens, the file rows'
+/// `LoadFile`. RAW32, Terragen and LLRAW decode their own body; the image
+/// family decodes through [`terrain_image::load_terrain_image`]; and the JPEG
+/// row refuses without touching it — `JPEG.LoadStream` (52-55) throws
+/// `NotImplementedException` as its first statement, `JPEG.LoadFile` (42-45)
+/// likewise, and 465-468 wraps either, interpolating the loader's
+/// `ToString()`.
+fn decode_row(row: &LoaderRow, bytes: &[u8]) -> Result<Heightmap, TerrainError> {
+    match row.loader {
+        Loader::Raw32 => raw32::load_raw32(bytes),
+        Loader::Terragen => terrain_terragen::load_terrain_terragen(bytes),
+        Loader::Llraw => llraw::load_llraw(bytes),
+        Loader::Jpeg => terrain_image::load_terrain_jpeg(bytes).map_err(|error| match error {
+            TerrainError::JpegLoadUnsupported => {
+                TerrainError::ParserUnsupported(row.loader_name.to_owned())
+            }
+            other => other,
+        }),
+        Loader::Bmp | Loader::Png | Loader::Gif | Loader::Tiff | Loader::SysDrawing => {
+            terrain_image::load_terrain_image(bytes)
+        }
+    }
 }
 
 /// `TerrainModule.SaveToStream` (562-580): the first row whose key `filename`
@@ -450,6 +509,267 @@ pub fn save_to_stream(filename: &str, map: &Heightmap) -> Result<Option<Vec<u8>>
         }
     }
     Ok(None)
+}
+
+/// The decode-only half of the file walk: the first row whose key `filename`
+/// ends with decodes `bytes` into a fresh channel, and a name no key matches
+/// is [`TerrainError::NoLoader`]. This is `LoadFromStream` (440-478) without
+/// its merge — the remote-admin URL path fetches the body itself and hands
+/// the channel to the frame's merge door — and the JPEG row answers the same
+/// wrap at 465-468 the displaced loop already carries.
+pub fn decode_from_stream(filename: &str, bytes: &[u8]) -> Result<Heightmap, TerrainError> {
+    for row in LOADER_TABLE {
+        if !filename.ends_with(row.key) {
+            continue;
+        }
+        return decode_row(row, bytes);
+    }
+    Err(TerrainError::NoLoader)
+}
+
+/// The most bytes one file-level heightmap load may read
+/// (`terrain.file-bytes`). The value is the 250 MiB this repository gives the
+/// other two whole outside bodies it keeps — `iar.local-file-bytes` over a
+/// local archive and `remote-admin.url-fetch-bytes` over a fetched one, the
+/// last being this same load's URL branch — and it sits above the widest file
+/// the table can decode: an LLRAW square at the 4096 ceiling is 218,103,808
+/// bytes at the format's 13 bytes a cell, a RAW32 square 67,108,864, and an
+/// image body is refused past `terrain.image-bytes`'s 16 MiB before it decodes.
+pub const MAX_HEIGHTMAP_FILE_BYTES: u64 = 250 * 1024 * 1024;
+
+/// The route the `terrain.file-bytes` readout carries, the image family's own
+/// route's shape.
+const FILE_ROUTE: &str = "terrain.file";
+
+/// `TerrainModule.LoadFromFile` (355-400) without the scene half: the
+/// extension walk matches before any open, so a name no key matches is
+/// [`TerrainError::NoLoader`] even when the file is missing, and the JPEG row
+/// refuses before its open — `JPEG.LoadFile` (42-45) throws
+/// `NotImplementedException` as its first statement, so the refusal precedes
+/// the read here as the wrap at 377-381 carries it. The size check (366-371),
+/// the channel assignment and `UpdateBakedMap` (373-376) are the caller's;
+/// the log lines (372, 379, 384, 389, 393, 398) are the remote-admin body's.
+/// An open failure maps through [`open_failure`]; the read itself is
+/// [`read_heightmap_file`]'s, bounded where the pin's is not.
+pub fn load_from_file(filename: &str) -> Result<Heightmap, TerrainError> {
+    for row in LOADER_TABLE {
+        if !filename.ends_with(row.key) {
+            continue;
+        }
+        if row.loader == Loader::Jpeg {
+            return Err(TerrainError::ParserUnsupported(row.loader_name.to_owned()));
+        }
+        let bytes = read_heightmap_file(filename, row.loader)?;
+        return decode_row(row, &bytes);
+    }
+    Err(TerrainError::NoLoader)
+}
+
+/// Read the file a file-level load named, under [`MAX_HEIGHTMAP_FILE_BYTES`],
+/// with every open and read failure mapped as [`open_failure`] maps it.
+///
+/// The pin caps the length nowhere — `RAW32.cs` 48-57 hands the caller's name
+/// to `FileInfo.Open` and reads the stream the loaders then decode — and the
+/// remote admin passes its `filename` parameter straight through, so an
+/// unbounded read here would let one request name a multi-gigabyte path and
+/// have the region allocate it whole before any loader bound could refuse it.
+/// The declared length is therefore charged before the file is opened, and the
+/// read is bounded too and not only the declared length, because a regular
+/// file's metadata can under-state what it reads: a `/proc` file reports a
+/// zero length, and one being written grows between the two calls. The read
+/// takes at most one byte past the ceiling, so the refusal's observed count is
+/// that one byte past it — the convention `iar.local-file-bytes` records and
+/// this row's XML sibling `remote-admin.scene-xml-bytes` follows.
+fn read_heightmap_file(filename: &str, loader: Loader) -> Result<Vec<u8>, TerrainError> {
+    let declared = match std::fs::metadata(filename) {
+        Ok(metadata) => metadata.len(),
+        Err(error) => return Err(open_failure(&error, filename, loader)),
+    };
+    if declared > MAX_HEIGHTMAP_FILE_BYTES {
+        refuse(
+            TERRAIN_FILE_BYTES,
+            Kind::Hard,
+            MAX_HEIGHTMAP_FILE_BYTES,
+            declared,
+            FILE_ROUTE,
+        );
+        return Err(TerrainError::FileTooLarge { bytes: declared });
+    }
+    let mut file = match std::fs::File::open(filename) {
+        Ok(file) => file,
+        Err(error) => return Err(open_failure(&error, filename, loader)),
+    };
+    // The reserve is the length `std::fs::read` reserved from for free; without
+    // it a kept body grows geometrically and peaks above the ceiling it was
+    // charged against. `declared` is at or under the ceiling here, which fits a
+    // `usize` on every host this crate builds for, and the fallback keeps a
+    // 32-bit host's conversion from being the one place a file the bound
+    // already accepted is refused.
+    let reserve = usize::try_from(declared).unwrap_or(0);
+    let mut kept = Vec::with_capacity(reserve);
+    file.by_ref()
+        .take(MAX_HEIGHTMAP_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut kept)
+        .map_err(|error| open_failure(&error, filename, loader))?;
+    let read = u64::try_from(kept.len()).unwrap_or(u64::MAX);
+    if read > MAX_HEIGHTMAP_FILE_BYTES {
+        refuse(
+            TERRAIN_FILE_BYTES,
+            Kind::Hard,
+            MAX_HEIGHTMAP_FILE_BYTES,
+            read,
+            FILE_ROUTE,
+        );
+        return Err(TerrainError::FileTooLarge { bytes: read });
+    }
+    Ok(kept)
+}
+
+/// Whether `loader` is one of the image family, whose `LoadFile` decodes with
+/// `SKBitmap.Decode(filename)` (`GenericSystemDrawing.cs` 62-70) instead of a
+/// `FileInfo` open.
+fn is_image(loader: Loader) -> bool {
+    matches!(
+        loader,
+        Loader::Bmp | Loader::Png | Loader::Gif | Loader::Tiff | Loader::SysDrawing
+    )
+}
+
+/// The open failure of a file-level load, mapped the way the pin's catches
+/// map it. The exception shapes are the ones net10.0 on this host answers at
+/// the pin's own SkiaSharp 4.157.0 (measured for Q734):
+///
+/// * an image row never reaches an `errno`-shaped failure —
+///   `SKBitmap.Decode` answers null on a missing name, a name without read
+///   permission, a directory and a path whose component is a file alike — so
+///   the loader throws its own `IOException("Failed to load image from
+///   {filename}")` (62-70), which none of `LoadFromFile`'s three catches
+///   covers and the dispatch reports verbatim:
+///   [`TerrainError::ImageDecode`].
+/// * [`std::io::ErrorKind::NotFound`] on the three `FileInfo` rows is the
+///   `FileNotFoundException` the catch at 382-386 logs and wraps:
+///   [`TerrainError::FileMissing`].
+/// * `NotADirectory` is the `DirectoryNotFoundException` .NET answers an
+///   `ENOTDIR` component with — "Could not find a part of the path
+///   '{filename}'." — and `PermissionDenied` or `IsADirectory` the
+///   `UnauthorizedAccessException` of "Access to the path '{filename}' is
+///   denied."; `LoadFromFile`'s three catches (377, 382, 387) are typed —
+///   `NotImplementedException`, `FileNotFoundException`, `ArgumentException`
+///   — so neither propagates into one: the `DirectoryNotFoundException`
+///   extends `IOException` but is not the `FileNotFoundException` the catch
+///   at 382 names, and `UnauthorizedAccessException` extends
+///   `SystemException`. Both reach the body as [`TerrainError::IoText`].
+/// * any other `errno` propagates the same way with its `strerror` text,
+///   which [`io_message`] cuts of Rust's suffix.
+fn open_failure(error: &std::io::Error, filename: &str, loader: Loader) -> TerrainError {
+    if is_image(loader) {
+        return TerrainError::ImageDecode;
+    }
+    match error.kind() {
+        std::io::ErrorKind::NotFound => TerrainError::FileMissing,
+        std::io::ErrorKind::NotADirectory => {
+            TerrainError::IoText(format!("Could not find a part of the path '{filename}'."))
+        }
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::IsADirectory => {
+            TerrainError::IoText(format!("Access to the path '{filename}' is denied."))
+        }
+        _ => TerrainError::IoText(io_message(error)),
+    }
+}
+
+/// The `strerror` text of an `io::Error` with Rust's ` (os error N)` suffix
+/// cut, because the pin interpolates .NET's message — the bare `strerror`
+/// text — and never the number.
+fn io_message(error: &std::io::Error) -> String {
+    let text = error.to_string();
+    match text.rfind(" (os error ") {
+        Some(at) => text[..at].to_owned(),
+        None => text,
+    }
+}
+
+/// What a `SaveToFile` (406-427) file write answered. The pin's
+/// `catch (IOException)` (420-423) logs "Unable to save to {filename},
+/// {ioe.Message}" and falls through to the failure line at 425-426, so every
+/// `errno` failure that exception shapes — the missing or file-topped parent
+/// directory included, whose .NET shape `DirectoryNotFoundException` extends
+/// `IOException` — is [`FileSave::Io`] carrying the message the two log lines
+/// interpolate; the gate selecting no loader — an unknown extension, or the
+/// gate closed — reaches the same failure line without a throw, which is
+/// [`FileSave::Unsupported`]; a written body is [`FileSave::Saved`]. The one
+/// exception the catch does not cover — `UnauthorizedAccessException`, a
+/// `SystemException` — propagates to the caller as [`TerrainError::IoText`],
+/// never as a `FileSave`.
+#[derive(Debug)]
+pub enum FileSave {
+    /// The row's `SaveFile` wrote the body; the success line (415) follows.
+    Saved,
+    /// The walk selected no loader, or the gate closed; the failure line
+    /// (425-426) follows with no throw.
+    Unsupported,
+    /// The write failed with an `IOException` the catch at 420-423 takes; the
+    /// payload is its message, the catch's log line (422) interpolating it
+    /// before the fall-through line (425-426).
+    Io(String),
+}
+
+/// `TerrainModule.SaveToFile` (406-427) without the log lines: the gate and
+/// the body are [`save_to_stream`]'s, the write is the row's `SaveFile`, and
+/// the failure mapping follows the catch at 420: a read-only or directory
+/// destination is the `UnauthorizedAccessException` of "Access to the path
+/// '{filename}' is denied." — a `SystemException` the catch does not take,
+/// [`TerrainError::IoText`] — while a missing or file-topped parent directory
+/// is the `DirectoryNotFoundException` of "Could not find a part of the path
+/// '{filename}'.", which extends `IOException` so the catch takes it and its
+/// message rides [`FileSave::Io`]; every other `errno` is the caught
+/// `IOException` the same way. The success line (415) and the two failure
+/// lines (422, 425-426) are the remote-admin body's.
+pub fn save_to_file(filename: &str, map: &Heightmap) -> Result<FileSave, TerrainError> {
+    let Some(bytes) = save_to_stream(filename, map)? else {
+        return Ok(FileSave::Unsupported);
+    };
+    match std::fs::write(filename, &bytes) {
+        Ok(()) => Ok(FileSave::Saved),
+        Err(error) => match error.kind() {
+            std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::IsADirectory => Err(
+                TerrainError::IoText(format!("Access to the path '{filename}' is denied.")),
+            ),
+            // The `DirectoryNotFoundException` extends `IOException`, so the
+            // catch at 420-423 takes it: its .NET message rides the `Io` arm
+            // and the remote-admin body logs it and still answers `success`
+            // true — the recording's case 18 witnesses exactly that.
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => Ok(FileSave::Io(
+                format!("Could not find a part of the path '{filename}'."),
+            )),
+            _ => Ok(FileSave::Io(io_message(&error))),
+        },
+    }
+}
+
+/// `m_supportedFileExtensions`, the text the `AddRegion` builder (275-300)
+/// leaves and `SaveToFile`'s failure line (425-426) interpolates: per row in
+/// the recorded order, the key, the loader's `ToString()` name in
+/// parentheses, and the altitude clause its `SupportedHeight` carries —
+/// below 257 writes " Terrain max altitude: 256", above 256 " Terrain max
+/// altitude: 4096" — joined with ", " from an empty separator. The
+/// tile-save list (277, 296-300) is not this row's.
+pub fn supported_file_extensions() -> String {
+    let mut text = String::new();
+    let mut separator = "";
+    for row in LOADER_TABLE {
+        text.push_str(separator);
+        text.push_str(row.key);
+        text.push_str(" (");
+        text.push_str(row.loader_name);
+        text.push(')');
+        if row.supported_height < 257 {
+            text.push_str(" Terrain max altitude: 256");
+        } else if row.supported_height > 256 {
+            text.push_str(" Terrain max altitude: 4096");
+        }
+        separator = ", ";
+    }
+    text
 }
 
 #[cfg(test)]
@@ -1428,5 +1748,409 @@ mod tests {
                 fields[0]
             );
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Q734 (P5.77a): the file-level siblings. The recording's own sweep
+    // witnesses them — `module load {ext}` is the pin's `LoadFromFile` verdict
+    // and `module channel/cells after {ext} load` the channel it left — and a
+    // replace from any starting point lands on the decoded body itself, so the
+    // recorded digests serve both paths; the refusals' lines hold the zero
+    // scene still.
+    // -----------------------------------------------------------------------
+
+    /// A scratch directory under the system temp dir, one per test so the
+    /// parallel tests never share a name. The caller removes it.
+    fn scratch(test: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ferroan-terrain-formats-{}-{test}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap_or_else(|error| panic!("scratch {dir:?}: {error}"));
+        dir
+    }
+
+    /// The body file a sweep row decodes: the committed bodies the pin's own
+    /// run wrote its channels from.
+    fn sweep_body(loader: Loader) -> &'static str {
+        match loader {
+            Loader::Raw32 => "body.r32",
+            Loader::Terragen => "body.ter",
+            Loader::Llraw => "body.raw",
+            Loader::Jpeg | Loader::Png | Loader::Gif | Loader::Tiff | Loader::SysDrawing => {
+                "body.png"
+            }
+            Loader::Bmp => "bmp-body.bmp",
+        }
+    }
+
+    /// The loader-level `load {tag} channel` line that witnesses a row's body
+    /// decode: the five bodies the recording loaded straight at the loaders,
+    /// by the row's loader. The JPEG arm is unreachable — the JPEG row refuses
+    /// before any decode — and carries the image family's line for
+    /// exhaustiveness, as [`sweep_body`] carries its body.
+    fn sweep_tag(loader: Loader) -> &'static str {
+        match loader {
+            Loader::Raw32 => "r32",
+            Loader::Terragen => "ter",
+            Loader::Llraw => "raw",
+            Loader::Bmp => "bmp",
+            Loader::Jpeg | Loader::Png | Loader::Gif | Loader::Tiff | Loader::SysDrawing => "png",
+        }
+    }
+
+    /// Every registered extension loads from disk through its row: the verdict
+    /// is the pin's for the extension, the channel is the decode the pin left
+    /// for the row's body, and the JPEG row refuses before its open — over a
+    /// body that sits on disk and would decode if the row read it.
+    ///
+    /// The verdict and channel witnesses come from two recorded families that
+    /// agree on every row this sweep exercises. `module load {ext}` is the
+    /// harness's `LoadFromStream` verdict; `LoadFromFile` (355-400) shares the
+    /// success log at 393 and the `NotImplementedException` wrap at 377-381
+    /// verbatim with it, so a verdict the stream path recorded is the verdict
+    /// the file path answers here. The channel witness is the loader-level
+    /// `load {tag} channel` line, not the module sweep's `module channel
+    /// after` line: the harness's module sweep merges onto a zeroed 256x256
+    /// scene channel, and that merge moves the 16x16 BMP body's digest off the
+    /// decode — the merge family is witnessed by
+    /// `every_registered_extension_loads_through_its_row`, and this test
+    /// witnesses what `LoadFile` answers over the same bytes the recording
+    /// loaded straight at the loaders.
+    #[test]
+    fn a_file_load_answers_the_recorded_sweep() {
+        let cases = cases();
+        let dir = scratch("file-load-sweep");
+        for row in LOADER_TABLE {
+            let ext = row.key;
+            let path = dir.join(format!("terrain{ext}"));
+            std::fs::write(&path, input(sweep_body(row.loader))).expect("the body copy");
+            let path = path.to_str().expect("a temp path");
+            let verdict = verdict_after(&cases, &format!("module load {ext} "));
+            if row.loader == Loader::Jpeg {
+                assert_eq!(
+                    verdict,
+                    "TerrainException: unable to load heightmap: parser JPEG does not \
+                     support loading",
+                    "the pin's JPEG file-level wrap is not the recorded text"
+                );
+                let error =
+                    load_from_file(path).expect_err("the JPEG row must refuse before the open");
+                assert!(
+                    matches!(&error, TerrainError::ParserUnsupported(name) if name == "JPEG"),
+                    "the refusal is {error:?}, not the JPEG wrap"
+                );
+                continue;
+            }
+            assert_eq!(verdict, "loaded", "the pin's verdict for {ext}");
+            let map = load_from_file(path).unwrap_or_else(|error| panic!("load {ext}: {error}"));
+            let fields = recorded(&cases, &format!("load {} channel ", sweep_tag(row.loader)));
+            let size: Vec<&str> = fields[3].split('x').collect();
+            assert_eq!(map.width().to_string(), size[0], "the {ext} file's width");
+            assert_eq!(map.height().to_string(), size[1], "the {ext} file's height");
+            assert_eq!(
+                fields[4],
+                channel_digest(&map),
+                "the decode from the {ext} file is not the one the pin left"
+            );
+            assert_recorded_cells(&map, &cells_after(&fields));
+        }
+        std::fs::remove_dir_all(&dir).expect("the scratch");
+    }
+
+    /// The walk matches before any open, and the open failure maps the way the
+    /// pin's catches map it: a name no key matches is `NoLoader` even with the
+    /// file absent — the three recorded refusals — a missing name on the
+    /// `FileInfo` rows is `FileMissing`, on the image rows the loader's own
+    /// `IOException` (`ImageDecode`, `SKBitmap.Decode` answering null), and a
+    /// directory is the `UnauthorizedAccessException` text the catches do not
+    /// take.
+    #[test]
+    fn the_file_walk_refuses_before_it_opens() {
+        let dir = scratch("file-refusals");
+        // No key matches: the three names the recording refuses, absent here
+        // as the walk beats the open.
+        for name in ["terrain.xyz", "terrain.TER", "terrain"] {
+            let error = load_from_file(dir.join(name).to_str().expect("a path"))
+                .expect_err("a name no key matches must refuse");
+            assert!(
+                matches!(error, TerrainError::NoLoader),
+                "{name} refused with {error:?}, not NoLoader"
+            );
+        }
+        // A missing name: the `FileInfo` rows answer the `FileNotFoundException`
+        // the catch at 382-386 wraps, the image rows the loader's
+        // `IOException`.
+        let error = load_from_file(dir.join("missing.r32").to_str().expect("a path"))
+            .expect_err("a missing file must refuse");
+        assert!(
+            matches!(error, TerrainError::FileMissing),
+            "the missing .r32 is {error:?}, not FileMissing"
+        );
+        let error = load_from_file(dir.join("missing.png").to_str().expect("a path"))
+            .expect_err("a missing file must refuse");
+        assert!(
+            matches!(error, TerrainError::ImageDecode),
+            "the missing .png is {error:?}, not the image loader's IOException"
+        );
+        // The JPEG row refuses before the open, so the missing name changes
+        // nothing.
+        let error = load_from_file(dir.join("missing.jpg").to_str().expect("a path"))
+            .expect_err("the JPEG row must refuse");
+        assert!(
+            matches!(&error, TerrainError::ParserUnsupported(name) if name == "JPEG"),
+            "the missing .jpg is {error:?}, not the JPEG wrap"
+        );
+        // A directory: .NET answers `UnauthorizedAccessException`
+        // ("Access to the path '...' is denied.", measured on net10.0), which
+        // none of the three catches takes.
+        let directory = dir.join("a-directory.r32");
+        std::fs::create_dir_all(&directory).expect("the directory");
+        let error = load_from_file(directory.to_str().expect("a path"))
+            .expect_err("a directory is no heightmap");
+        assert!(
+            matches!(&error, TerrainError::IoText(text)
+                if text == &format!("Access to the path '{}' is denied.", directory.display())),
+            "the directory refusal is {error:?}"
+        );
+        std::fs::remove_dir_all(&dir).expect("the scratch");
+    }
+
+    /// A file past `terrain.file-bytes` is refused before a byte of it is kept,
+    /// and the refusal is reported. The witness is a sparse file, because the
+    /// charge reads the declared length and nothing else: it costs the test
+    /// nothing the bound does not refuse, and it is the multi-gigabyte path the
+    /// pin would read whole that the charge exists to stop. The image row
+    /// answers the same refusal, which is the witness that the charge is on the
+    /// read and not on the loader the walk selected.
+    #[test]
+    fn a_file_past_the_read_cap_is_refused_before_the_read() {
+        let _guard = crate::parcels::limits_lock();
+        let dir = scratch("file-cap");
+        for name in ["huge.r32", "huge.png"] {
+            let path = dir.join(name);
+            let file = std::fs::File::create(&path).expect("the sparse file");
+            file.set_len(MAX_HEIGHTMAP_FILE_BYTES + 1)
+                .expect("the sparse length");
+            drop(file);
+        }
+        let before = crate::parcels::limit_hits("terrain.file-bytes", "refuse");
+        for name in ["huge.r32", "huge.png"] {
+            let error = load_from_file(dir.join(name).to_str().expect("a path"))
+                .expect_err("a file past the cap must refuse");
+            assert!(
+                matches!(error, TerrainError::FileTooLarge { bytes }
+                    if bytes == MAX_HEIGHTMAP_FILE_BYTES + 1),
+                "{name} refused with {error:?}, not FileTooLarge at the cap plus one"
+            );
+        }
+        assert_eq!(
+            crate::parcels::limit_hits("terrain.file-bytes", "refuse"),
+            before + 2,
+            "both refusals are reported through the limit"
+        );
+        std::fs::remove_dir_all(&dir).expect("the scratch");
+    }
+    /// map's `.r32` write is the committed `body.r32`, whose length and sha the
+    /// recording holds; the low scene's write is the module's recorded `wrote`
+    /// verdict. The closed gate and the unknown extension answer `Unsupported`
+    /// — the pin's silent fall-through to the 425-426 line, no throw, no file.
+    /// The one write failure the `catch (IOException)` at 420 does not take —
+    /// the `UnauthorizedAccessException`, on the directory and the read-only
+    /// file alike — leaves as .NET's own denied text; the missing parent's
+    /// `DirectoryNotFoundException` rides the `Io` arm, and every other
+    /// `errno` is the caught `IOException`'s.
+    #[test]
+    fn a_file_save_writes_the_recorded_bytes_and_maps_the_failures() {
+        let cases = cases();
+        let dir = scratch("file-save");
+        let ladder = tiled(256, 256, &recorded_values(&cases, "ladder-values "));
+        let path = dir.join("terrain.r32");
+        let path = path.to_str().expect("a path");
+        assert!(matches!(
+            save_to_file(path, &ladder).expect("the save"),
+            FileSave::Saved
+        ));
+        let wrote = std::fs::read(dir.join("terrain.r32")).expect("the written body");
+        let fields = recorded(&cases, "body r32 ");
+        assert_eq!(
+            wrote.len(),
+            fields[2].parse::<usize>().expect("a length"),
+            "the file save wrote another length"
+        );
+        assert_eq!(
+            sha256_hex(&wrote),
+            fields[3],
+            "the file save wrote bytes the pin did not"
+        );
+        // The low scene's `.r32`, against the module's recorded verdict.
+        let low = tiled(256, 256, &recorded_values(&cases, "low-ladder-values "));
+        let low_r32 = dir.join("low.r32");
+        assert!(matches!(
+            save_to_file(low_r32.to_str().expect("a path"), &low).expect("the save"),
+            FileSave::Saved
+        ));
+        let tail = verdict_after(&cases, "module save low .r32 ");
+        let rest = tail
+            .strip_prefix("wrote ")
+            .unwrap_or_else(|| panic!("low .r32 did not write: {tail}"));
+        let mut words = rest.split_whitespace();
+        let length: usize = words.next().expect("a length").parse().expect("a length");
+        let sha = words.next_back().expect("a sha");
+        let wrote = std::fs::read(&low_r32).expect("the written body");
+        assert_eq!(wrote.len(), length, "the low save wrote another length");
+        assert_eq!(
+            sha256_hex(&wrote),
+            sha,
+            "the low save wrote bytes the pin did not"
+        );
+        // The JPEG row on the low scene: the pin's saver NREs (the recorded
+        // verdict), the port writes its own body (D263) — the gate is open and
+        // the file holds the row's saver's bytes.
+        let low_jpg = dir.join("low.jpg");
+        assert!(matches!(
+            save_to_file(low_jpg.to_str().expect("a path"), &low).expect("the save"),
+            FileSave::Saved
+        ));
+        assert_eq!(
+            std::fs::read(&low_jpg).expect("the written body"),
+            direct_save(".jpg", &low).expect("the direct save"),
+            "the JPEG file save did not dispatch to its row's saver"
+        );
+        // The gate closed: the 4095 scene's MaxHeight is 4096 and the 4096
+        // gate is strict. The unknown extension selects no row. Both answer
+        // `Unsupported`, and neither writes a file.
+        let high_r32 = dir.join("high.r32");
+        assert!(matches!(
+            save_to_file(high_r32.to_str().expect("a path"), &flat_scene(4095.0))
+                .expect("the gate fall-through"),
+            FileSave::Unsupported
+        ));
+        assert!(!high_r32.exists(), "the closed gate wrote a file");
+        let xyz = dir.join("terrain.xyz");
+        assert!(matches!(
+            save_to_file(xyz.to_str().expect("a path"), &ladder).expect("the walk"),
+            FileSave::Unsupported
+        ));
+        assert!(!xyz.exists(), "the unknown extension wrote a file");
+        // The missing parent is the `DirectoryNotFoundException` ("Could not
+        // find a part of the path '...'.", measured): it extends
+        // `IOException`, so the catch at 420 takes it and the message rides
+        // the `Io` arm — the recording's case 18 witnesses the pin answering
+        // `success` true over it. The directory destination is the
+        // `UnauthorizedAccessException` of the denied text, which the catch
+        // does not take — the pin answers the latter on both paths.
+        let missing_parent = dir.join("nodir").join("terrain.r32");
+        let missing_text = format!(
+            "Could not find a part of the path '{}'.",
+            missing_parent.display()
+        );
+        assert!(matches!(
+            save_to_file(missing_parent.to_str().expect("a path"), &ladder)
+                .expect("the caught write answers"),
+            FileSave::Io(text) if text == missing_text
+        ));
+        let directory = dir.join("a-directory.r32");
+        std::fs::create_dir_all(&directory).expect("the directory");
+        let error = save_to_file(directory.to_str().expect("a path"), &ladder)
+            .expect_err("a directory destination must propagate");
+        assert!(
+            matches!(&error, TerrainError::IoText(text)
+                if text == &format!("Access to the path '{}' is denied.", directory.display())),
+            "the directory failure is {error:?}"
+        );
+        // A read-only destination: the same denied text. Unix-only — the mode
+        // is the mechanism.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let read_only = dir.join("ro.r32");
+            std::fs::write(&read_only, Vec::new()).expect("the seed");
+            std::fs::set_permissions(&read_only, std::fs::Permissions::from_mode(0o444))
+                .expect("the mode");
+            let error = save_to_file(read_only.to_str().expect("a path"), &ladder)
+                .expect_err("a read-only destination must propagate");
+            assert!(
+                matches!(&error, TerrainError::IoText(text)
+                    if text == &format!("Access to the path '{}' is denied.", read_only.display())),
+                "the read-only failure is {error:?}"
+            );
+        }
+        std::fs::remove_dir_all(&dir).expect("the scratch");
+    }
+
+    /// The decode half the URL path uses: the body decodes to the recorded
+    /// channel with no merge in sight, the JPEG row answers the stream-level
+    /// wrap, and a name no key matches is `NoLoader`.
+    #[test]
+    fn decode_from_stream_answers_the_recorded_loads() {
+        let cases = cases();
+        for (tag, file, ext) in [
+            ("r32", "body.r32", ".r32"),
+            ("ter", "body.ter", ".ter"),
+            ("raw", "body.raw", ".raw"),
+            ("png", "body.png", ".png"),
+            ("bmp", "bmp-body.bmp", ".bmp"),
+        ] {
+            let fields = recorded(&cases, &format!("load {tag} channel "));
+            let size: Vec<&str> = fields[3].split('x').collect();
+            let map = decode_from_stream(&format!("terrain{ext}"), &input(file))
+                .unwrap_or_else(|error| panic!("decode {tag}: {error}"));
+            assert_eq!(map.width().to_string(), size[0], "the {tag} body's width");
+            assert_eq!(map.height().to_string(), size[1], "the {tag} body's height");
+            assert_eq!(fields[4], channel_digest(&map), "the {tag} body's channel");
+            assert_recorded_cells(&map, &cells_after(&fields));
+        }
+        let error = decode_from_stream("terrain.jpg", &input("body.png"))
+            .expect_err("the JPEG row must refuse");
+        assert!(
+            matches!(&error, TerrainError::ParserUnsupported(name) if name == "JPEG"),
+            "the refusal is {error:?}, not the JPEG wrap"
+        );
+        let error = decode_from_stream("terrain.xyz", &input("body.png"))
+            .expect_err("a name no key matches must refuse");
+        assert!(
+            matches!(error, TerrainError::NoLoader),
+            "the refusal is {error:?}"
+        );
+    }
+
+    /// The extension list: the text the `AddRegion` builder (275-300) leaves
+    /// and the `SaveToFile` failure line (425-426) interpolates, composed here
+    /// from the recording's own key lines — key, `ToString()` name, supported
+    /// height — so a moved row, a renamed loader or a changed height reddens
+    /// this and the table test alike.
+    #[test]
+    fn the_extension_list_is_the_recorded_walk() {
+        let cases = cases();
+        let mut expected = String::new();
+        let mut separator = "";
+        let mut rows = 0;
+        for fields in lines_tagged(&cases, "table") {
+            if fields.len() <= 2 || !fields[1].starts_with('.') || fields[2] != "type" {
+                continue;
+            }
+            let height: i32 = fields[7]
+                .parse()
+                .unwrap_or_else(|error| panic!("height: {error}"));
+            rows += 1;
+            expected.push_str(separator);
+            expected.push_str(&fields[1]);
+            expected.push_str(" (");
+            expected.push_str(&fields[13..].join(" "));
+            expected.push(')');
+            if height < 257 {
+                expected.push_str(" Terrain max altitude: 256");
+            } else if height > 256 {
+                expected.push_str(" Terrain max altitude: 4096");
+            }
+            separator = ", ";
+        }
+        assert_eq!(rows, 12, "the recording holds twelve key rows");
+        assert_eq!(
+            supported_file_extensions(),
+            expected,
+            "the extension list is not the one the pin's builder leaves"
+        );
     }
 }
