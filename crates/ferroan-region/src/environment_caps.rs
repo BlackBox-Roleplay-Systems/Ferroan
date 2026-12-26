@@ -198,9 +198,9 @@ impl EnvironmentCaps {
     ///
     /// `name` is the region's own, `RegionConfig::name` — the one string the
     /// pin's three failure messages interpolate, from two of its fields:
-    /// `caps.RegionName` at 662 and `m_scene.Name` at 769, 790 and 802. Both
-    /// name the region and Ferroan has one, so the two collapse and
-    /// [docs/found/Q569f.md](../../../docs/found/Q569f.md) records it.
+    /// `caps.RegionName` at 662 and `m_scene.Name` at 772 and 793. Both name
+    /// the region and Ferroan has one, so the two collapse into the one field
+    /// this struct holds, which is not a divergence and owes no record.
     pub fn new(frame: Option<Arc<TerrainFrame>>, store: Option<ObjectStore>, name: String) -> Self {
         Self {
             frame,
@@ -571,8 +571,12 @@ impl EnvironmentCaps {
             // non-map `environment` throws and 656 catches it. The port
             // reproduces the throw as this failure body and not as a 500: a
             // viewer that sends one is told the settings were not saved either
-            // way, and [docs/found/Q569f.md](../../../docs/found/Q569f.md)
-            // carries it as the pin's own null dereference.
+            // way and not told the body was malformed, which is what 530 and
+            // 538 say for a body that will not decode.
+            // [TB451](../../../docs/tranquillity-bugs/tb451-the-extended-setter-dereferences-a-null-map.md)
+            // carries the defect, and
+            // `the_extended_setter_writes_the_five_substitutions_the_pin_makes`
+            // drives this arm and compares the body 662 writes.
             let Some(evmap) = env.as_map() else {
                 return status(StatusCode::OK, ext_failure_body(&threw_ext(&self.name)));
             };
@@ -726,9 +730,10 @@ impl EnvironmentCaps {
     /// observable: an agent with no right and no presence is told about the
     /// right here and about the avatar at 520 there. One of its four refusals
     /// has no counterpart — 742's `sp.Environment` is not state this port's
-    /// presence map holds — and [docs/found/Q569f.md](../../../docs/found/Q569f.md)
-    /// records it beside the 404 at 736-740, which is the one refusal of either
-    /// setter that carries no body.
+    /// presence map holds. [docs/found/Q569f.md](../../../docs/found/Q569f.md)
+    /// records that field's absence for the two gets at 469 and 690 and not for
+    /// this one. The 404 at 736-740 is the one refusal of either setter that
+    /// carries no body.
     async fn set(
         &self,
         frame: &Arc<TerrainFrame>,
@@ -1105,9 +1110,16 @@ fn as_text(value: &Llsd) -> Option<&str> {
 /// `&apos;`, which is not what that entity names, so the three messages that
 /// interpolate the region name put `&apos;` on the wire where a backslash was
 /// and a viewer reads back an apostrophe. The port writes the bytes the pin
-/// writes and does not correct it. No recording witnesses the arm: the eight
-/// strings above and the recorded region name carry neither character, and
-/// `fixtures/environment-caps/cases.txt` holds no `apos`.
+/// writes and does not correct it, and
+/// [TB452](../../../docs/tranquillity-bugs/tb452-the-xml-writer-writes-a-backslash-as-an-apostrophe.md)
+/// carries the defect. No recording witnesses the arm and no test elsewhere in
+/// the crate did either: `fixtures/environment-caps/cases.txt` holds no
+/// `apos`, no backslash and no apostrophe, the `region=` its rows carry is a
+/// UUID and not a name, and neither the eight strings above nor `TEST_REGION`
+/// carries one, so `push_escaped` was an identity over every byte any of them
+/// compared. `the_extended_setter_writes_the_five_substitutions_the_pin_makes`
+/// is the case that carries all six, and with the five arms removed it reddens
+/// alone in the crate's lib run.
 fn push_escaped(out: &mut String, text: &str) {
     for c in text.chars() {
         match c {
@@ -1228,10 +1240,11 @@ mod tests {
     /// was given.
     const REGION: Uuid = Uuid::from_u128(0x1111_1111_1111_1111_1111_1111_1111_1111);
     const REGION_TEXT: &str = "11111111-1111-1111-1111-111111111111";
-    /// The region's own name, the one string the two setters' four failure
-    /// messages interpolate (`caps.RegionName` at 662 and `m_scene.Name` at 769,
-    /// 790 and 802). [`module`] builds the module over the same one, so a body
-    /// the tests compare is built from the name the rig's module carries.
+    /// The region's own name, the one string the three failure bodies the two
+    /// setters interpolate it into carry (`caps.RegionName` at 662 and
+    /// `m_scene.Name` at 772 and 793). [`module`] builds the module over the
+    /// same one, so a body the tests compare is built from the name the rig's
+    /// module carries.
     const TEST_REGION: &str = "Q569f seam";
     const VIEWER: Uuid = Uuid::from_u128(0x569f_0000_0000_4000_8000_0000_0000_0001);
     /// A viewer the frame has no presence for.
@@ -1948,8 +1961,9 @@ mod tests {
     /// parsed cell and 615 runs `FromOSD` over the recorded map, whose sky
     /// reader takes `absorption_config[1]` into `abscoefA` a second time, so the
     /// stored cell carries the second coefficient and the cell the rig parsed
-    /// from the column does not. `docs/tranquillity-bugs/` owes that its own
-    /// file and this test carries it as measured.
+    /// from the column does not. The pin's own bug for it is
+    /// [TB294](../../../docs/tranquillity-bugs/tb294-the-absorption-config-branch.md),
+    /// filed by Q569a, and this test carries the measurement.
     #[tokio::test]
     async fn the_extended_setters_parcel_arm_stores_the_cell_the_rig_recorded() {
         let text = cell("single");
@@ -2993,9 +3007,11 @@ mod tests {
     /// body never reads, and the only test inside is 432's `land is not null`.
     /// So the delete answers 200 and its success body to a viewer the frame has
     /// no presence for, and still clears the parcel the query names. The two
-    /// setters are the handlers that decide a right (554, 571 and 729) and they are not
-    /// this row's; `docs/found/Q569f.md` records what the delete's absence of
-    /// one means.
+    /// setters are the handlers that decide a right (554, 571 and 729) and this
+    /// row ports both;
+    /// [TB449](../../../docs/tranquillity-bugs/tb449-the-delete-checks-no-right.md)
+    /// is the delete's own row, and `docs/found/Q569f.md` records what the
+    /// absence of a gate means.
     #[tokio::test]
     async fn the_parcel_delete_answers_200_without_a_presence_and_clears() {
         let text = cell("single");
