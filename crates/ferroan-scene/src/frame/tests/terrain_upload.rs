@@ -78,9 +78,9 @@ const IO_ALERT: &str = "There was an IO Exception loading your terrain.  Please 
 const GENERAL_ALERT: &str =
     "There was a general error loading your terrain.  Please fix the terrain file and try again";
 /// `MaxTerrainFileSize` (1799-1803) over this region: `max(13 * 65536, 16L <<
-/// 20) + 65536`, and thirteen bytes a point does not reach the floor until a
-/// square region is 1137 on a side, so every legal region's figure is the floor
-/// plus the header. `scene_terrain_upload.rs`'s own test holds the expression.
+/// 20) + 65536`. Thirteen bytes a point does not reach the floor until a square
+/// region is 1137 on a side, and `REGION` is 256, so this region's figure is the
+/// floor plus the header. `scene_terrain_upload.rs`'s test holds the expression.
 const DECLARED_MAX: i64 = 16_842_752;
 /// 118's text, with the size the first packet declared and the region's figure.
 const DECLARED_TOO_LARGE: &str =

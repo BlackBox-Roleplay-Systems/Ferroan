@@ -639,15 +639,15 @@ impl Scene {
 /// `max(13 * RegionSizeX * RegionSizeY, 16L << 20) + 65536`.
 ///
 /// The `16L << 20` term is the expression's floor and not its ceiling: `13`
-/// bytes a point does not reach it until a square region is 1137 on a side, so
-/// every region up to 1136 — and every legal one, since `RegionInfo` clamps a
-/// region to a multiple of 256 and the largest multiple under the crossing is
-/// 1024 — lands on the floor and its figure is the floor plus the header,
-/// 16,842,752. The largest the expression returns at
-/// `Constants.MaximumRegionSize` (4096, `Constants.cs` 49) is
-/// `13 * 4096 * 4096 + 65536` = 218,169,344, which is
-/// [`crate::xfer_upload::MAX_UPLOAD_BYTES`], so no legitimate region's figure is
-/// refused by the machine's own ceiling.
+/// bytes a point does not reach it until a square region is 1137 on a side. The
+/// legal sizes below the crossing are the multiples of 256 up to 1024, since
+/// `RegionInfo` makes a region a square that is a multiple of 256 (764-785) and
+/// at most 4096 (799-805), so their figure is the floor plus the header,
+/// 16,842,752; 1280 and above are legal too and take the `13 * points` term
+/// instead, the largest the expression returns at `Constants.MaximumRegionSize`
+/// (4096, `Constants.cs` 49) being `13 * 4096 * 4096 + 65536` = 218,169,344,
+/// which is [`crate::xfer_upload::MAX_UPLOAD_BYTES`], so no legitimate region's
+/// figure is refused by the machine's own ceiling.
 ///
 /// The product is taken in `i64` and saturated, because a configured size is
 /// outside input: `RegionInfo` clamps a region to 4096 a side (`RegionInfo.cs`
