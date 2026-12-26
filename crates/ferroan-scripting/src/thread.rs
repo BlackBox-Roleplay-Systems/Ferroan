@@ -7151,10 +7151,9 @@ fn seat_service_bodies(
     // faults with the lane's own message. The one-argument form is no lane
     // call: its shim runs inline and the scene-call bridge answers it.
     if let Some(factory) = transfer_lane_factory.as_ref() {
-        for name in ["llTransferOwnership"] {
-            if let Some(registration) = factory(name, &host) {
-                lane.register_for(item, (*name).to_owned(), registration);
-            }
+        let name = "llTransferOwnership";
+        if let Some(registration) = factory(name, &host) {
+            lane.register_for(item, (*name).to_owned(), registration);
         }
     }
     // Q370's three calls, over the same door and the frame's part-facts
