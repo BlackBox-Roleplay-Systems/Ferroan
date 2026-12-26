@@ -682,16 +682,22 @@ async fn stage_listeners(
         frame: terrain.clone(),
         stop: Arc::clone(stop_slot),
     };
-    // The two services the P5.76a1 body posts to (Q694a). The pin reaches them
-    // through its scene, so all three are the configuration's own reads:
-    // `[UserAccountService] UserAccountServerURI`, `[RegionInfo] ScopeID`
-    // (RegionInfo.cs 703, whose shipped default is the zero id) and
-    // `[GridUserService] GridUserServerURI`, the last behind the client the
-    // region already builds for startup registration below.
+    // The services the remote-admin user bodies post to: the two the P5.76a1
+    // body reads (Q694a) and the authentication service P5.76a2 adds (Q694b).
+    // The pin reaches all of them through its scene, so every one is the
+    // configuration's own read: `[UserAccountService] UserAccountServerURI`,
+    // `[RegionInfo] ScopeID` (RegionInfo.cs 703, whose shipped default is the
+    // zero id), `[GridUserService] GridUserServerURI` — the last behind the
+    // client the region already builds for startup registration below — and
+    // `[AuthenticationService] AuthenticationServerURI`, whose absence is the
+    // pin's scene holding no authentication module and so carries no client.
     let admin_services = || ferroan_region::remote_admin::AdminServices {
         accounts_uri: config.user_account_server_uri.clone(),
         scope_id: config.scope_id,
         grid_user: GridUserClient::new(&config.grid_user_server_uri),
+        auth: (!config.authentication_server_uri.is_empty()).then(|| {
+            ferroan_region::authentication::AuthClient::new(&config.authentication_server_uri)
+        }),
     };
     // The two `[Startup]` keys `XmlRpcRestartMethod` reads at 272 and 341
     // (Q692). The pin reads both from `m_configSource` at the moment of the
@@ -3290,6 +3296,68 @@ mod tests {
             RegionEnd::ShutDown,
             "a start that took no request answered as if one had, so the binary \
              runs the region a second time over a stop nobody asked to repeat"
+        );
+    }
+
+    /// Q694b: `stage_listeners`' `admin_services` closure hands the
+    /// authentication client over, and carries none when the configured key is
+    /// empty.
+    ///
+    /// A source-structure witness, in the shape `main.rs`'s
+    /// `serve_hands_the_loaded_frame_to_the_remote_admin` uses for the same
+    /// reason: the closure is a local of a stage that takes thirty arguments and
+    /// binds the region's listeners, so neither it nor `serve` is reachable from
+    /// this crate's tests. `crates/ferroan-region/src/authentication.rs` builds
+    /// its own client from a literal and replays the recording against that, so
+    /// every one of those tests stays green with this closure replaced by
+    /// `auth: None` — and a region shipping without a client answers the pin's
+    /// `no authentication module loaded` (`RemoteAdminPlugin.cs` 1560-1565) from
+    /// every body P5.76a3 and P5.76a5 write over it, with no test the less able
+    /// to see it. The mutation this reddens is the closure's own.
+    ///
+    /// The two needles are read off the closure's own text and not off the whole
+    /// stage, and each carries the field's name so a comment naming the key
+    /// cannot satisfy either: the first is the guard attached to the field, the
+    /// second the client built from that key. Each is killed by a mutation the
+    /// other survives — `auth: None` reddens the first and leaves the second's
+    /// text gone with it, and a client built from another key reddens only the
+    /// second.
+    #[test]
+    fn stage_listeners_hands_the_authentication_client_over() {
+        let source = include_str!("startup.rs");
+        let (_, below) = source
+            .split_once("async fn stage_listeners(")
+            .expect("stage_listeners");
+        let close = below.find("\n}\n").expect("the stage's close");
+        let stage = &below[..close + 3];
+        let at = stage
+            .find("let admin_services = ||")
+            .expect("the stage builds the admin services");
+        let end = stage[at..]
+            .find("};\n")
+            .map(|offset| at + offset + 3)
+            .expect("the closure's close");
+        // Whitespace-insensitive, as `main.rs`'s frame witness is: the two
+        // assertions below are substrings of one squashed run, so a reflow of
+        // the closure cannot move either.
+        let closure: String = stage[at..end]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+
+        assert!(
+            closure.contains("auth:(!config.authentication_server_uri.is_empty())"),
+            "`admin_services` does not guard `auth` on the configured key being \
+             empty, so either the region ships no authentication client whatever \
+             the ini says or a region with no key gets one posting to a relative \
+             address — `new Uri` refuses it before any socket is opened, the face \
+             `fixtures/remote-admin/user-exists.json`'s empty-URI case records — \
+             instead of the pin's no-module answer"
+        );
+        assert!(
+            closure.contains("AuthClient::new(&config.authentication_server_uri)"),
+            "`auth` is not built from `[AuthenticationService] AuthenticationServerURI`, \
+             so the client posts somewhere the configuration does not name"
         );
     }
 }
