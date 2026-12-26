@@ -1097,6 +1097,7 @@ mod tests {
     use ferroan_scene::ViewerLink;
     use std::sync::Mutex;
     use std::sync::atomic::AtomicBool;
+    use tokio::sync::mpsc;
 
     /// The configured token these tests post with.
     const TOKEN: &str = "secret";
@@ -2436,5 +2437,200 @@ mod tests {
             "another region's event finds no scene here"
         );
         assert!(inbox.try_recv().is_err(), "and posts nothing");
+    }
+
+    // ---------- Q726's viewer raises ----------
+
+    /// [`EstateHandler::raise_home_all`] and [`EstateHandler::raise_home_one`]'s
+    /// wiring: the enabled handler over a frame holding one live estate, a
+    /// connector whose queue the row holds, a recording sink on the frame's
+    /// teleport door, and the simulation state the kick leg takes. The
+    /// connector has no worker over it, so a queued job stays queued and the
+    /// inbox is the post's only readout — the shape
+    /// [`crate::estate_connector::connector_with`] documents.
+    struct Raiser {
+        handler: Arc<EstateHandler>,
+        simulation: SimulationState,
+        frame: Arc<TerrainFrame>,
+        recorded: Arc<Mutex<Vec<(Uuid, ServerTeleport)>>>,
+        inbox: mpsc::Receiver<SendJob>,
+    }
+
+    async fn raiser(estate_id: u32) -> Raiser {
+        let config = enabled_config();
+        let frame = frame_with_estate(estate_id, Uuid::nil()).await;
+        let (connector, inbox) = connector_with(Arc::clone(&frame), config.id);
+        let recorded = recording_sink(&frame).await;
+        let handler = handler(
+            &config,
+            Some(&frame),
+            &ServerTeleportHub::new(),
+            Some(connector),
+        )
+        .expect("the enabled config builds a handler");
+        // Nothing admits an agent in these rows, so the receiving end is not
+        // held: `SimulationState::new` only stores the sender, and the kick leg's
+        // own wire effect — the `KickUser` the circuit forwards — is the harness
+        // row's, which seats a real session.
+        let (agents, _accepted) = mpsc::channel(4);
+        let simulation = SimulationState::new(
+            &config,
+            ferroan_client::CapsRegistry::new("http://127.0.0.1:9").unwrap(),
+            agents,
+        );
+        Raiser {
+            handler,
+            simulation,
+            frame,
+            recorded,
+            inbox,
+        }
+    }
+
+    /// `teleporthomeallusers` (`EstateModule.cs` 281–312): every root presence of
+    /// this region goes home through the shared leg (298–301), then the estate's
+    /// other regions are asked with the live estate id (311). The pin's second
+    /// `TeleportClientHome` at 302 is the double-call bug recorded under
+    /// `docs/tranquillity-bugs/` and is not reproduced, so one home leg per
+    /// avatar is the expectation, in the viewer order the walk answers.
+    #[tokio::test]
+    async fn the_all_users_raise_walks_every_root_then_posts_the_estate() {
+        let mut raiser = raiser(120).await;
+        let prey = id(0x6641);
+        let other = id(0x6642);
+        seat(&raiser.frame, prey).await;
+        seat(&raiser.frame, other).await;
+
+        raiser.handler.raise_home_all().await;
+
+        assert_eq!(
+            raiser.recorded.lock().unwrap().as_slice(),
+            [(prey, ServerTeleport::Home), (other, ServerTeleport::Home)].as_slice(),
+            "the root walk in viewer order, one home leg each"
+        );
+        assert!(
+            matches!(
+                raiser.inbox.try_recv(),
+                Ok(SendJob::TeleportHomeAllUsers { estate_id: 120 })
+            ),
+            "the post carries the live estate id, as 311's call does"
+        );
+        assert!(raiser.inbox.try_recv().is_err(), "one raise, one post");
+    }
+
+    /// The all-users post runs whatever the local walk found (311, which sits
+    /// after the loop and outside it): a region holding no root presence still
+    /// asks the estate's other regions, so a raise that answered early on an
+    /// empty walk would leave them out.
+    #[tokio::test]
+    async fn the_all_users_raise_posts_the_estate_with_no_root_here() {
+        let mut raiser = raiser(120).await;
+
+        raiser.handler.raise_home_all().await;
+
+        assert!(
+            raiser.recorded.lock().unwrap().is_empty(),
+            "no root presence, so the loop at 298 sends nothing"
+        );
+        assert!(
+            matches!(
+                raiser.inbox.try_recv(),
+                Ok(SendJob::TeleportHomeAllUsers { estate_id: 120 })
+            ),
+            "the post at 311 runs unconditionally"
+        );
+    }
+
+    /// `teleporthomeuser` for a prey no local scene took (`EstateModule.cs`
+    /// 239–279): the home leg belongs to the local branch (258–274) and does not
+    /// run, and the estate's other regions are asked with the prey's id (278).
+    #[tokio::test]
+    async fn the_one_user_raise_asks_the_estate_for_a_prey_no_root_holds() {
+        let mut raiser = raiser(120).await;
+        let prey = id(0x6643);
+
+        raiser
+            .handler
+            .raise_home_one(&raiser.simulation, prey, false)
+            .await;
+
+        assert!(
+            raiser.recorded.lock().unwrap().is_empty(),
+            "the prey is not a root presence here, so no home leg runs"
+        );
+        match raiser.inbox.try_recv() {
+            Ok(SendJob::TeleportHomeOneUser {
+                estate_id,
+                prey: asked,
+            }) => {
+                assert_eq!(estate_id, 120, "the live estate id");
+                assert_eq!(asked, prey, "the prey the raise was given");
+            }
+            other => panic!("the one-user home post, got {other:?}"),
+        }
+        assert!(raiser.inbox.try_recv().is_err(), "one raise, one post");
+    }
+
+    /// The same raise for a prey this region holds (258): the home leg runs and
+    /// the method returns (274), so the estate is not asked. With the override's
+    /// `kick` set — `kickestate`, whose kick and close are 260–261 — the prey is
+    /// kicked instead and still takes no home leg; the `KickUser` that leg puts
+    /// on the wire is the harness's row, which seats a real session for it.
+    #[tokio::test]
+    async fn the_one_user_raise_takes_a_local_prey_home_or_kicks_it_out() {
+        let mut raiser = raiser(120).await;
+        let prey = id(0x6644);
+        seat(&raiser.frame, prey).await;
+
+        // `kickestate`: the kick branch, which sends no home leg.
+        raiser
+            .handler
+            .raise_home_one(&raiser.simulation, prey, true)
+            .await;
+        assert!(
+            raiser.recorded.lock().unwrap().is_empty(),
+            "the kick branch returns without the home leg at 265–266"
+        );
+        assert!(
+            raiser.inbox.try_recv().is_err(),
+            "the local branch returns at 274, so the estate is not asked"
+        );
+
+        // `teleporthomeuser`: the home leg, and the same return.
+        raiser
+            .handler
+            .raise_home_one(&raiser.simulation, prey, false)
+            .await;
+        assert_eq!(
+            raiser.recorded.lock().unwrap().as_slice(),
+            [(prey, ServerTeleport::Home)].as_slice(),
+            "the seated prey's Home through the door"
+        );
+        assert!(
+            raiser.inbox.try_recv().is_err(),
+            "and the estate is still not asked"
+        );
+    }
+
+    /// The `prey.IsZero()` guard (241), made ahead of the gate, the scene read
+    /// and the post alike: a nil prey is the pin's silent return, so nothing
+    /// goes home and the estate is not asked for a prey no one named.
+    #[tokio::test]
+    async fn a_nil_prey_raise_is_the_pins_silence() {
+        let mut raiser = raiser(120).await;
+
+        raiser
+            .handler
+            .raise_home_one(&raiser.simulation, Uuid::nil(), false)
+            .await;
+
+        assert!(
+            raiser.recorded.lock().unwrap().is_empty(),
+            "no home leg for an unnamed prey"
+        );
+        assert!(
+            raiser.inbox.try_recv().is_err(),
+            "the guard at 241 is ahead of the post at 278"
+        );
     }
 }

@@ -4682,6 +4682,335 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// The gate every test that installs the estate restart worker or arms the
+    /// region's restart door holds (Q726).
+    ///
+    /// Both are process-global slots — `estate_restart::spawn` replaces the one
+    /// command sender and `region_restart::arm` the one request sender — and
+    /// libtest runs bodies in parallel in one binary, so two of these rows at
+    /// once would drive each other's ladder and read each other's door. A
+    /// `tokio` mutex and not `std`'s, for the hazard `lock_diag_serial`'s own
+    /// doc records: this guard is held across awaits, and a `std` guard across
+    /// an await point blocks the runtime thread the worker it waits on needs.
+    async fn hold_estate_restart() -> tokio::sync::MutexGuard<'static, ()> {
+        static GATE: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+        GATE.get_or_init(|| tokio::sync::Mutex::new(()))
+            .lock()
+            .await
+    }
+
+    /// The next `AlertMessage` datagram on a socket, decoded whole: the
+    /// countdown notice's readout is its one `AlertInfo` block's `ExtraParams`,
+    /// which `recv_alert` drops. The loop reads and drops every other packet as
+    /// `recv_alert` does, since an arrival's land packets and the throttle's
+    /// retransmits share the socket with the alert.
+    async fn recv_alert_message(
+        socket: &tokio::net::UdpSocket,
+    ) -> ferroan_protocol::msgs::AlertMessage {
+        use ferroan_protocol::msgs::AlertMessage;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == AlertMessage::ID {
+                    return packet.decode::<AlertMessage>().unwrap();
+                }
+            }
+        })
+        .await
+        .expect("the case answers with an alert")
+    }
+
+    /// A frame carrying this region's live name, the shape the pin leaves after
+    /// the settings and the estate are loaded and before any login. The
+    /// countdown notice carries the name the frame reads off its model, and a
+    /// frame that never installed one would make the notice's `NAME` assertion
+    /// vacuous.
+    async fn named_frame(name: &str) -> Arc<TerrainFrame> {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        frame
+            .set_region_info_model(ferroan_scene::region_info::RegionInfoModel {
+                sim_name: name.to_owned(),
+                ..Default::default()
+            })
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+    }
+
+    /// One countdown notice off the wire: both message fields carry
+    /// `RegionRestartSeconds`, the one `AlertInfo` block is filled, and its
+    /// `ExtraParams` are the `{NAME, SECONDS}` document in the pin's insertion
+    /// order — NAME before SECONDS, as the pin's two `osd.Add` calls place them
+    /// (`RestartModule.cs` 203–217) — carrying this region's live name and the
+    /// rung's seconds. Read off the packet and not off the builder, so the
+    /// region's own mapping of the frame's `RestartNotice` onto the
+    /// `SendAlertMessage` is on the path this asserts.
+    fn assert_restart_notice(
+        alert: &ferroan_protocol::msgs::AlertMessage,
+        name: &str,
+        seconds: i32,
+    ) {
+        assert_eq!(
+            alert.alert_data.message, b"RegionRestartSeconds\0",
+            "the alert's own message"
+        );
+        assert_eq!(alert.alert_info.len(), 1, "the one filled AlertInfo block");
+        assert_eq!(
+            alert.alert_info[0].message, b"RegionRestartSeconds\0",
+            "the block's message"
+        );
+        let xml = String::from_utf8_lossy(&alert.alert_info[0].extra_params);
+        let name_at = xml
+            .find("<key>NAME</key>")
+            .unwrap_or_else(|| panic!("the notice has no NAME key: {xml}"));
+        let seconds_at = xml
+            .find("<key>SECONDS</key>")
+            .unwrap_or_else(|| panic!("the notice has no SECONDS key: {xml}"));
+        assert!(name_at < seconds_at, "NAME is added before SECONDS: {xml}");
+        assert!(
+            xml.contains(&format!("<string>{name}</string>")),
+            "the region's live name: {xml}"
+        );
+        assert!(
+            xml.contains(&format!("<integer>{seconds}</integer>")),
+            "the rung's seconds: {xml}"
+        );
+    }
+
+    /// Q726: the `restart` packet on a region that admits client restarts — the
+    /// enabled branch of the dispatch arm (`EstateManagementModule.cs` 783,
+    /// `ScheduleRestart`) — walked end to end through the production worker.
+    /// `estate_restart::spawn` installs the command slot over this region's
+    /// frame, the packet's delay reaches the ladder, the first rung's notice goes
+    /// to **every** root client as `DoOneNotice`'s `ForEachRootClient` walk
+    /// (`RestartModule.cs` 211–213) reaches it, and the ladder's last hop opens
+    /// the region's restart door (`region_restart::request`, the one door the
+    /// pin's `RestartNow` at 180–185 reaches).
+    ///
+    /// The countdown is one second, the only positive delay whose whole ladder
+    /// runs inside a test: `ScheduleRestart` walks a countdown down by 120 above
+    /// 300, by 30 above 30 and by 15 below that (143–156), so every longer delay
+    /// waits at least fifteen seconds for its next rung. One builds the single
+    /// rung `[1]`, whose notice carries `SECONDS=1` and whose interval against
+    /// the empty ladder behind it is that one second; the timer then draws an
+    /// empty ladder, which is the pin's restart.
+    #[tokio::test]
+    async fn a_restart_packet_with_restarts_enabled_notices_every_root_and_opens_the_door() {
+        use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
+
+        let _serial = hold_estate_restart().await;
+        let frame = named_frame("Q726 Restart Region").await;
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let owner_socket = open(&harness, owner).await;
+        movement(&owner_socket, owner, 2).await;
+        wait_arrival(&owner_socket).await;
+        // The second root holds no estate command, and the walk reaches it
+        // anyway: `ForEachRootClient` reads no permission, so a notice sent to
+        // the requester alone would answer nothing here.
+        let other = harness.admit_other().await;
+        let other_socket = open(&harness, other).await;
+        movement(&other_socket, other, 2).await;
+        wait_arrival(&other_socket).await;
+
+        // The door the ladder's last hop asks, armed before the worker so the
+        // request lands on a receiver this row holds.
+        let mut door = ferroan_region::region_restart::arm();
+        ferroan_region::estate_restart::spawn(Some(Arc::clone(&frame)));
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"restart".to_vec();
+        message.param_list.push(ParamList {
+            parameter: b"1".to_vec(),
+        });
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&owner_socket, &message, 3).await;
+
+        for socket in [&owner_socket, &other_socket] {
+            let alert = recv_alert_message(socket).await;
+            assert_restart_notice(&alert, "Q726 Restart Region", 1);
+        }
+
+        // The ladder's last hop, one second after the rung's notice armed it.
+        let asked = tokio::time::timeout(Duration::from_secs(10), door.changed()).await;
+        assert!(
+            asked.is_ok(),
+            "the countdown reached the region's restart door within ten seconds"
+        );
+        assert!(
+            *door.borrow_and_update(),
+            "the door was asked to restart the region"
+        );
+        ferroan_region::region_restart::disarm();
+        harness.finish().await.unwrap();
+    }
+
+    /// Q726: the `-1` delay on the enabled branch
+    /// (`EstateManagementModule.cs` 769–777 into `DelayRestart`,
+    /// `RestartModule.cs` 260–283). A countdown whose first rung stands a thirty
+    /// second timer, so the delay finds one standing and the cap allows it: the
+    /// pin notifies every root client with its own text (267–270, through
+    /// `SendNotificationToUsersInRegion`, `DialogModule.cs` 189–195) and then
+    /// resumes the pristine ladder with the delay's hour added. The notification
+    /// is the delay's only wire effect — the resumed ladder's head is popped
+    /// without a notice (280), which `delay_notifies_and_resumes_the_original_ladder`
+    /// holds in the ladder's own rows — and it reaches every root, where the
+    /// disabled branch's alert reaches the requester alone.
+    #[tokio::test]
+    async fn a_minus_one_restart_packet_notifies_every_root_that_the_restart_is_delayed() {
+        use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
+
+        let _serial = hold_estate_restart().await;
+        let frame = named_frame("Q726 Restart Region").await;
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let owner_socket = open(&harness, owner).await;
+        movement(&owner_socket, owner, 2).await;
+        wait_arrival(&owner_socket).await;
+        let other = harness.admit_other().await;
+        let other_socket = open(&harness, other).await;
+        movement(&other_socket, other, 2).await;
+        wait_arrival(&other_socket).await;
+
+        let mut door = ferroan_region::region_restart::arm();
+        ferroan_region::estate_restart::spawn(Some(Arc::clone(&frame)));
+
+        // `build_ladder(120)` is `[120, 90, 60, 30, 15]`, whose head's interval
+        // against the next rung is thirty seconds, so the timer stands while the
+        // delay is sent and the row reads the first notice first.
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"restart".to_vec();
+        message.param_list.push(ParamList {
+            parameter: b"120".to_vec(),
+        });
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&owner_socket, &message, 3).await;
+        let notice = recv_alert_message(&owner_socket).await;
+        assert_restart_notice(&notice, "Q726 Restart Region", 120);
+
+        // The delay: `-1` is the pin's own argument for it (769).
+        let mut delayed = EstateOwnerMessage::default();
+        delayed.method_data.method = b"restart".to_vec();
+        delayed.param_list.push(ParamList {
+            parameter: b"-1".to_vec(),
+        });
+        delayed.agent_data.agent_id = owner.agent_id;
+        delayed.agent_data.session_id = owner.session_id;
+        send(&owner_socket, &delayed, 4).await;
+
+        let expected = b"/Region restart has been delayed.\0".to_vec();
+        for (expect, socket) in [(owner, &owner_socket), (other, &other_socket)] {
+            let alerts = alert_datagrams(socket, 1).await;
+            assert_eq!(alerts.len(), 1, "one notification to each root");
+            assert_eq!(
+                alerts[0].agent_data.agent_id, expect.agent_id,
+                "the receiving viewer's own id (3240)"
+            );
+            assert!(
+                !alerts[0].alert_data.modal,
+                "SendAgentAlertMessage(message, false)"
+            );
+            assert_eq!(
+                alerts[0].alert_data.message, expected,
+                "the delay's own text, with the slash the builder prepends"
+            );
+        }
+        // The delay pushed the restart out by the hour; it did not run one, so
+        // the door this row armed stays shut. `changed` answers on a send and
+        // not on a value, so a countdown that reached its last hop inside the
+        // window would resolve it.
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), door.changed())
+                .await
+                .is_err(),
+            "a delayed countdown asks no restart"
+        );
+        ferroan_region::region_restart::disarm();
+        harness.finish().await.unwrap();
+    }
+
+    /// Q726's command queue bound (`estate.restart-commands`, sixteen deep —
+    /// `docs/limits/estate.restart-commands.md`): the worker's queue admits its
+    /// depth and refuses the next command under that id, the shape the estate
+    /// connector's post queue takes. The body holds no await between the two
+    /// counter reads and none at all after the spawn, so no other row's refusal
+    /// can move either count — the shape
+    /// `the_god_mark_bound_refuses_past_the_cap_and_reports_it` records — and the
+    /// worker is never polled, so the queue it would drain stays full: on a
+    /// current-thread runtime a spawned task runs only where the body awaits.
+    #[tokio::test]
+    async fn the_restart_command_queue_refuses_past_its_bound_and_reports_it() {
+        let _estate = hold_estate_restart().await;
+        let _serial = lock_diag_serial();
+        let before = limit_hits(ferroan_diag::ESTATE_RESTART_COMMANDS, "refuse");
+        ferroan_region::estate_restart::spawn(None);
+        for _ in 0..16 {
+            ferroan_region::estate_restart::schedule(120);
+        }
+        assert_eq!(
+            limit_hits(ferroan_diag::ESTATE_RESTART_COMMANDS, "refuse"),
+            before,
+            "the sixteenth command lands without a refusal"
+        );
+        ferroan_region::estate_restart::schedule(120);
+        assert_eq!(
+            limit_hits(ferroan_diag::ESTATE_RESTART_COMMANDS, "refuse"),
+            before + 1,
+            "the seventeenth reports under estate.restart-commands"
+        );
+    }
+
+    /// Q726's countdown bound (`estate.restart-countdown`, 604,800 seconds —
+    /// `docs/limits/estate.restart-countdown.md`), which the pin has no
+    /// counterpart for: `ScheduleRestart` walks any positive countdown, so a
+    /// delay near `i32::MAX` would build a ladder of some eighteen million rungs
+    /// and post each one. A second past the bound is refused with this readout
+    /// and schedules nothing; the bound itself is admitted. Both halves read the
+    /// counter, and the body holds no await between the reads.
+    #[tokio::test]
+    async fn the_restart_countdown_bound_refuses_past_a_week_and_reports_it() {
+        let _estate = hold_estate_restart().await;
+        let _serial = lock_diag_serial();
+        let before = limit_hits(ferroan_diag::ESTATE_RESTART_COUNTDOWN, "refuse");
+        ferroan_region::estate_restart::spawn(None);
+        ferroan_region::estate_restart::schedule(604_801);
+        assert_eq!(
+            limit_hits(ferroan_diag::ESTATE_RESTART_COUNTDOWN, "refuse"),
+            before + 1,
+            "a second past a week reports under estate.restart-countdown"
+        );
+        ferroan_region::estate_restart::schedule(604_800);
+        assert_eq!(
+            limit_hits(ferroan_diag::ESTATE_RESTART_COUNTDOWN, "refuse"),
+            before + 1,
+            "the bound itself is admitted, so the refusal is past it and not at it"
+        );
+    }
+
     /// Q726: the (260) `kickestate` packet raises the `EstateModule` override
     /// (EstateModule.cs 239–279) with the override's `kick` set. The owner is the
     /// estate owner, so the gate (LLClientView.cs 11321) admits it; the prey is a
