@@ -18,6 +18,7 @@ mod cross_attachment;
 mod datagram_log;
 mod entity_feed;
 mod estate_owner_message;
+mod group_chat;
 mod material;
 mod task_batch;
 pub use material::{Face, packet as material_packet};
@@ -70,6 +71,10 @@ pub use estate_owner_message::{
     TerrainTextureMessage,
 };
 pub use event_queue::{EventQueueError, windlight_refresh_event};
+pub use group_chat::{
+    DIALOG_SESSION_ADD, DIALOG_SESSION_DROP, DIALOG_SESSION_GROUP_START, DIALOG_SESSION_SEND,
+    Packet as GroupChatPacket, is_session_dialog,
+};
 pub use handshake::{HandshakeConfig, StoredHandshake};
 pub use names::{
     MAX_CIRCUIT_LOOKUPS, MAX_NAME_CACHE, MAX_NAME_LOOKUPS, NameFuture, NameSource, RegionNames,
