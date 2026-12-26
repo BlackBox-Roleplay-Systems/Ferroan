@@ -1159,18 +1159,20 @@ fn ll_un_sit_reads_the_turned_offset_after_the_root_turned() {
     );
 
     // `llSetRot` on the seat's own root: `UpdateGroupRotationR` (2006-2018),
-    // the quarter turn `NormalizedRot` (2028-2032) leaves unit.
+    // the quarter turn `NormalizedRot` (2028-2032) leaves unit. `FRAC_1_SQRT_2`
+    // is the constant rather than the decimal a script would write, so the
+    // approximate-constant lint does not fire on it; both round to the same
+    // `f32`, `0x3f3504f3`.
+    let quarter = [
+        0.0,
+        0.0,
+        std::f32::consts::FRAC_1_SQRT_2,
+        std::f32::consts::FRAC_1_SQRT_2,
+    ];
     assert_eq!(
         st_send(
             &mut scene,
-            &st_call(
-                SCENE_SET_ROT,
-                root_uuid(),
-                &[],
-                &[],
-                &[],
-                &[[0.0, 0.0, 0.70710678, 0.70710678]]
-            ),
+            &st_call(SCENE_SET_ROT, root_uuid(), &[], &[], &[], &[quarter]),
         ),
         st_void(),
         "llSetRot answers the pin's void"
