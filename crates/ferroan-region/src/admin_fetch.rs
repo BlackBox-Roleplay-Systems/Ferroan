@@ -557,6 +557,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_file_scheme_name_takes_the_url_branch_and_is_refused_inside_it() {
+        // The v1 gate is `Uri.IsWellFormedUriString(file, UriKind.Absolute)`
+        // (`RemoteAdminPlugin.cs` 2679), and the predicate standing in for it
+        // parses any scheme the `url` crate parses. A `file:` name is therefore
+        // absolute here exactly as it is at the pin, so `admin_load_heightmap`
+        // takes its URL branch and is refused inside the bounded fetch — the
+        // pin inside its `HttpClient`, this side inside `read`. No recorded
+        // case drives a `file:` name, so this is the witness for both halves of
+        // the divergence `docs/found/Q734.md` records. Narrowing the predicate
+        // to the two http schemes, which is what a reader might guess the gate
+        // means, reddens the first assertion.
+        assert!(
+            is_absolute_url("file:///tmp/terrain.r32"),
+            "the gate reads a file: name as absolute, as the pin's does"
+        );
+        assert!(
+            !is_absolute_url("terrain.r32"),
+            "a bare name is not absolute, so it takes the file branch"
+        );
+        let error = fetch("file:///tmp/terrain.r32")
+            .await
+            .expect_err("the bounded fetch must refuse a file: name");
+        assert!(
+            matches!(error, FetchFailure::Transport),
+            "the failure is {error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "An error occurred while sending the request."
+        );
+    }
+
+    #[tokio::test]
     async fn a_redirect_chain_past_ten_fails() {
         // The pin's handler allows ten redirects (`WebUtil.cs` 213-214), and
         // the chain below asks for an eleventh hop; both clients stop at the
