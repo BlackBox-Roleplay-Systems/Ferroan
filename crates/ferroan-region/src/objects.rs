@@ -198,13 +198,19 @@ async fn run_backup_writer(
 ///
 /// `LandManagementModule.Clear` (874-897) gives the **opposite** order — the
 /// default parcel is stored at 888 and `TriggerLandObjectRemoved` fires for every
-/// old parcel at 891-895 — and that sequence belongs to P2.0e4.6b, which has not
-/// wired `Clear` to this writer. `queue_land_removals` has exactly one caller
-/// today, the join in `frame/scene_parcel_join.rs`, so no message reaching
-/// this phase carries `Clear`'s pairing; when `Clear` is wired it must carry its
-/// own order rather than inherit this one. docs/found/Q224.md records the tests.
-/// The phase's glue is row-tested at the foot of this file, over a temp copy of
-/// the persist fixture and a live writer task.
+/// old parcel at 891-895 — and Q221 / P2.0e4.6b wires it, so this phase now sees
+/// both. An OAR install goes through the same two flushes in the order its load
+/// selects — stores then removals when `Clear` set up a default parcel and
+/// nothing else, removals then stores otherwise. A merge-kept parcel's
+/// `GlobalID` is in both lists: `Clear` removed it and `LoadParcels`' merge
+/// (1014-1026) re-offered it to the handler that adds it back, so behind a full
+/// channel the two arrive on one message and the order inside it is what leaves
+/// its row stored. Unlike a join's master and slaves these sets overlap.
+/// `queue_land_removals` has two callers today, the join in
+/// `frame/scene_parcel_join.rs` and `Scene::oar_parcels_install`.
+/// docs/found/Q224.md records the tests. The phase's glue is row-tested at the
+/// foot of this file, over a temp copy of the persist fixture and a live writer
+/// task.
 async fn write_land(
     store: &ObjectStore,
     region: Uuid,
@@ -541,11 +547,12 @@ mod tests {
     /// end, access rows included. Under the store-then-remove order this same
     /// message left no row, which is the order the FIX reverses.
     ///
-    /// The pairing does not arise from the frame — `queue_land_removals`' one
-    /// caller is the join, whose master and slaves are disjoint parcels — but a
-    /// message that carries both is what a full channel collapses a join into,
-    /// and the order inside it is `performFinalLandJoin`'s (916 then 917). This
-    /// is the test that holds it.
+    /// A join's master and slaves are disjoint parcels, so its pairing changes no
+    /// row once both halves commit; what it changes is the state a crash or a
+    /// failed removal leaves behind, and the order inside the message is
+    /// `performFinalLandJoin`'s (916 then 917). Q221's install puts **one**
+    /// parcel in both lists on purpose, a merge-kept one, so the order there
+    /// settles a row as well. This is the test that holds it.
     #[tokio::test]
     async fn a_message_naming_one_parcels_in_both_lists_leaves_the_row_stored() {
         let writer = land_writer();
