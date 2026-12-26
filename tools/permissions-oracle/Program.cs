@@ -50,6 +50,16 @@ static class Program
 
     record ChildPart(Mask OwnerMask, ItemMasks InventoryItem = null, bool Observe = false);
 
+    // The inputs `Scene.Permissions.CanDeedObject` (1017–1033) takes beyond the
+    // object and the presence, and the two refusals of its own it runs before
+    // any handler. `NilTarget` is the packet's `GroupID` zero, which a viewer
+    // can send; `OtherGroup` is a group the object does not name, which only the
+    // module's 1206–1208 compares and which a bypass therefore skips. The null
+    // `sog` and the null client come from `MissingObject` and `MissingPresence`
+    // above; `NullPresenceClient` is the third clause of 1022, a client whose
+    // `SceneAgent` is null while the client itself is not.
+    record DeedProbe(bool NilTarget = false, bool OtherGroup = false, bool NullPresenceClient = false);
+
     record Case(string Name, bool OwnsObject = false, bool Deeded = false, bool Member = false,
         GroupPowers Powers = 0, Mask OwnerMask = Mask.AllEffective, Mask GroupMask = 0,
         Mask EveryoneMask = 0, bool Attachment = false, bool Manager = false,
@@ -70,6 +80,8 @@ static class Program
         public ChildPart Child { get; init; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public ActionProbe Actions { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public DeedProbe Deed { get; init; }
 
         [JsonIgnore]
         public Settings Settings { get; init; } = new();
@@ -183,6 +195,45 @@ static class Program
             { MemberOfOtherGroup = true },
         new("unregistered-handler-missing-object") { Actions = new(NoHandler: true, MissingObject: true) },
         new("unregistered-handler-missing-presence") { Actions = new(NoHandler: true, MissingPresence: true) },
+
+        // `CanDeedObject` (Q757, P5.6b): the facade's four refusals at
+        // `Scene.Permissions.cs` 1022–1023 run inside `if (handler is not null)`
+        // and before the handler loop, so `PermissionsModule.cs` 1201's bypass
+        // return is reached only after them, and the handler-less facade answers
+        // true at 1032 without running any of them. `deed-bypass-nil-target` is
+        // the case the order turns on: the packet's `GroupID` zero under a
+        // bypass region, which a viewer can send and which a module-first port
+        // admits and then writes nil over the owner.
+        new("deed-enforce-member-with-the-power", OwnsObject: true, Member: true,
+            Powers: GroupPowers.DeedObject, GroupMask: Mask.AllEffective) { Deed = new() },
+        new("deed-enforce-nil-target", OwnsObject: true, Member: true,
+            Powers: GroupPowers.DeedObject, GroupMask: Mask.AllEffective)
+        { Deed = new(NilTarget: true) },
+        new("deed-enforce-foreign-group", OwnsObject: true, Member: true,
+            Powers: GroupPowers.DeedObject, GroupMask: Mask.AllEffective)
+        { Deed = new(OtherGroup: true) },
+        new("deed-bypass-nil-target", OwnsObject: true, Member: true,
+            Powers: GroupPowers.DeedObject, GroupMask: Mask.AllEffective)
+        { Settings = new(serverside_object_permissions: false), Deed = new(NilTarget: true) },
+        new("deed-bypass-nil-target-no-handler", OwnsObject: true, Member: true,
+            Powers: GroupPowers.DeedObject, GroupMask: Mask.AllEffective)
+        { Actions = new(NoHandler: true), Deed = new(NilTarget: true) },
+        new("deed-bypass-null-presence-client", OwnsObject: true, Member: true,
+            Powers: GroupPowers.DeedObject, GroupMask: Mask.AllEffective)
+        { Settings = new(serverside_object_permissions: false), Deed = new(NullPresenceClient: true) },
+        new("deed-bypass-missing-presence", OwnsObject: true, Member: true,
+            Powers: GroupPowers.DeedObject, GroupMask: Mask.AllEffective)
+        { Settings = new(serverside_object_permissions: false), Actions = new(MissingPresence: true),
+            Deed = new() },
+        new("deed-bypass-missing-object", OwnsObject: true, Member: true,
+            Powers: GroupPowers.DeedObject, GroupMask: Mask.AllEffective)
+        { Settings = new(serverside_object_permissions: false), Actions = new(MissingObject: true),
+            Deed = new() },
+        // 1206–1208's group compare is inside the module, after 1201, so bypass
+        // admits a target the object does not name where enforce refuses it.
+        new("deed-bypass-foreign-group", OwnsObject: true, Member: true,
+            Powers: GroupPowers.DeedObject, GroupMask: Mask.AllEffective)
+        { Settings = new(serverside_object_permissions: false), Deed = new(OtherGroup: true) },
     ];
 
     static int Main(string[] args)
@@ -320,6 +371,15 @@ static class Program
         // The graph's normal presence registration is protected internal in the pin.
         var add = typeof(SceneGraph).GetMethod("CreateAndAddChildScenePresence", BindingFlags.Instance | BindingFlags.NonPublic);
         presence = (ScenePresence)add.Invoke(scene.SceneGraph, [client, new AvatarAppearance(), PresenceType.User]);
+        // A second client whose `SceneAgent` is null while the client itself is
+        // not: the third clause of `Scene.Permissions.cs` 1022, which the
+        // presence-less proxy above cannot reach because it nulls the client.
+        // Nothing else is served, because 1022 refuses before 1025 casts it.
+        var orphan = InputProxy.For<IClientAPI>((m, a) => m switch
+        {
+            "get_AgentId" => Agent, "get_SceneAgent" => null,
+            _ => throw Unexpected(m)
+        });
 
         var group = new SceneObjectGroup(objectOwner, Position, PrimitiveBaseShape.CreateBox());
         var root = group.RootPart;
@@ -379,7 +439,17 @@ static class Program
             canLink = p.CanLinkObject(Agent, targetID), canTakeCopy = p.CanTakeCopyObject(target, actor),
             canDuplicate = p.CanDuplicateObject(target, probe.MissingPresence ? UUID.Random() : Agent),
             canEditById = p.CanEditObject(targetID, Agent), canDeleteById = p.CanDeleteObject(targetID, Agent),
-            canDelink = p.CanDelinkObject(Agent, targetID), canSelectObject = p.CanChangeSelectedState(targetPart, actor)
+            canDelink = p.CanDelinkObject(Agent, targetID), canSelectObject = p.CanChangeSelectedState(targetPart, actor),
+            // The deed gate, recorded only where a case asks for it. `p` is the
+            // facade itself (`Scene.Permissions.cs` 1017–1033) and the handler
+            // behind it is the `PermissionsModule.cs` this project compiles in,
+            // so the answer is the pin's own and not a restatement of it: the
+            // facade's 1022–1023 refusals run before the module's 1201 bypass
+            // return, and 1032's handler-less `true` runs before both.
+            deedCanDeed = c.Deed is { } deed
+                ? (bool?)p.CanDeedObject(deed.NullPresenceClient ? orphan : connection, target,
+                    deed.NilTarget ? UUID.Zero : deed.OtherGroup ? OtherGroup : objectGroup)
+                : null
         };
     }
 
