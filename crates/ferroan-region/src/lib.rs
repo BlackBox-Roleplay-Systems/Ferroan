@@ -9,6 +9,7 @@ pub mod account_drive;
 pub mod alias;
 pub mod appearance_save;
 pub mod attachment_save;
+pub mod attachment_walk;
 pub mod authentication;
 pub mod avatar;
 pub mod buy_drive;
