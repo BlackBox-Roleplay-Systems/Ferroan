@@ -308,6 +308,17 @@ impl Egress {
     /// Hand one message to the transport. Never blocks and never waits for the
     /// server: `false` means the mail was dropped, which [`ferroan_diag`] has
     /// already counted and logged under the bound it crossed.
+    ///
+    /// The two counters are made before the message crosses to the worker and
+    /// handed back on either refusal, and the order is the point: the worker
+    /// subtracts what it receives, so a count made after `try_send`
+    /// can be subtracted before it is made — the worker's task runs on another
+    /// thread the instant the message is in the channel, and a submitter preempted
+    /// between the send and the add leaves both counters reading wrapped for the
+    /// window, a concurrent submit refusing a mail that fits under an observed
+    /// figure near `usize::MAX`, and the held report carrying the same wrapped
+    /// figure. Made before the send, the add always precedes the message's
+    /// visibility and the subtraction can never outrun it.
     pub fn submit(&self, record: &SmtpRecord) -> bool {
         let encoded = encode(record, &self.settings.ehlo);
         let len = encoded.len();
@@ -325,6 +336,8 @@ impl Egress {
             );
             return false;
         }
+        self.depth.fetch_add(1, Ordering::AcqRel);
+        self.bytes.fetch_add(len, Ordering::AcqRel);
         match self.tx.try_send(Queued {
             to: record.to.clone(),
             task_id: record.task_id.clone(),
@@ -333,12 +346,10 @@ impl Egress {
             encoded,
             bytes: len,
         }) {
-            Ok(()) => {
-                self.depth.fetch_add(1, Ordering::AcqRel);
-                self.bytes.fetch_add(len, Ordering::AcqRel);
-                true
-            }
+            Ok(()) => true,
             Err(mpsc::error::TrySendError::Full(_)) => {
+                self.depth.fetch_sub(1, Ordering::AcqRel);
+                self.bytes.fetch_sub(len, Ordering::AcqRel);
                 drop_bound(
                     ferroan_diag::EMAIL_EGRESS_QUEUE,
                     Kind::Hard,
@@ -349,6 +360,8 @@ impl Egress {
                 false
             }
             Err(mpsc::error::TrySendError::Closed(_)) => {
+                self.depth.fetch_sub(1, Ordering::AcqRel);
+                self.bytes.fetch_sub(len, Ordering::AcqRel);
                 drop_bound(
                     ferroan_diag::EMAIL_EGRESS_QUEUE,
                     Kind::Hard,
@@ -1608,6 +1621,71 @@ mod tests {
             hit(ferroan_diag::EMAIL_EGRESS_QUEUE, "drop") - before,
             1,
             "the drop left no readout under the queue's depth"
+        );
+    }
+
+    /// The queue is counted before the message crosses to the worker, and both
+    /// refusals hand the count back before they read a figure from it.
+    ///
+    /// A source-structure witness, in the shape `startup.rs`'s
+    /// `stage_listeners_hands_the_authentication_client_over` uses, and the only
+    /// honest one for this property: the window the ordering closes is the two
+    /// instructions between `try_send` returning and the add landing, the
+    /// worker's subtraction has to preempt the submitter inside it to land
+    /// first, and no test can order that on purpose — a stress loop is green on
+    /// both orderings and witnesses nothing. The needle reddens the mutation
+    /// that puts the count back after the send, and the refund-before-readout
+    /// assertion reddens a refund placed after the figure it keeps honest, which
+    /// would read the refused message's own charge as still held.
+    #[test]
+    fn the_queue_is_counted_before_the_message_crosses_to_the_worker() {
+        let source = include_str!("smtp.rs");
+        let (_, after_submit) = source.split_once("pub fn submit(").expect("submit");
+        let body: String = after_submit
+            .split_once("pub fn spawn(")
+            .map(|(before, _)| before)
+            .expect("spawn follows submit")
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let add = body
+            .find("self.depth.fetch_add(1,Ordering::AcqRel);")
+            .expect("the depth charge");
+        let send = body.find("self.tx.try_send(Queued{").expect("the send");
+        assert!(
+            add < send,
+            "the counters are made after the message crosses to the worker, so \
+             the worker can subtract a charge that has not been made: both \
+             counters read wrapped for the window, a concurrent submit refuses \
+             a mail that fits under an observed figure near usize::MAX, and the \
+             held report can carry the same wrapped figure"
+        );
+        let full = body
+            .find("Err(mpsc::error::TrySendError::Full(_))=>{")
+            .expect("the full arm");
+        let full_refund = body[full..]
+            .find("self.depth.fetch_sub(1,Ordering::AcqRel);")
+            .expect("the full arm hands its charge back");
+        let full_readout = body[full..]
+            .find("self.depth.load(Ordering::Acquire)asu64+1")
+            .expect("the full arm's readout");
+        assert!(
+            full_refund < full_readout,
+            "the full arm reads its figure before handing its charge back, so \
+             the readout counts the refused message twice"
+        );
+        let closed = body
+            .find("Err(mpsc::error::TrySendError::Closed(_))=>{")
+            .expect("the closed arm");
+        let closed_refund = body[closed..]
+            .find("self.depth.fetch_sub(1,Ordering::AcqRel);")
+            .expect("the closed arm hands its charge back");
+        let closed_report = body[closed..]
+            .find("drop_bound(ferroan_diag::EMAIL_EGRESS_QUEUE,")
+            .expect("the closed arm's report");
+        assert!(
+            closed_refund < closed_report,
+            "the closed arm reports before handing its charge back"
         );
     }
 
