@@ -371,8 +371,10 @@ fn host_contention_note(code: Option<i32>) -> Option<&'static str> {
 /// The `ContentionExitCode` the C# tool declares, read out of its source: the
 /// declaration line itself, not the prose around it. The runner and the tool
 /// must name one code, so the test reads the tool's own file and compares.
+/// Test-only: the bin target never reads the tool's source.
+#[cfg(test)]
 fn contention_exit_code_in(text: &str) -> Option<i32> {
-    const needle: &str = "public const int ContentionExitCode = ";
+    let needle = "public const int ContentionExitCode = ";
     let start = text.find(needle)? + needle.len();
     let rest = &text[start..];
     let end = rest.find(';')?;
@@ -434,10 +436,8 @@ fn dotnet(
             // Only the run action carries the C# tool's exit codes; a build
             // failure is an MSBuild failure and keeps the runner's existing
             // reading (Q840).
-            if action == "run" {
-                if let Some(note) = host_contention_note(status.code()) {
-                    eprintln!("{note}");
-                }
+            if action == "run" && let Some(note) = host_contention_note(status.code()) {
+                eprintln!("{note}");
             }
             false
         }
