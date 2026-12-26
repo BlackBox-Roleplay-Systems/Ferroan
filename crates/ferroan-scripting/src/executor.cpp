@@ -348,9 +348,22 @@ void ferroan_codec_sleep_clear(void);
 /// `number` is the batch index the script passed
 /// and `new_damage` the amount it asked for; the entry reads the handoff the
 /// drive published for the session running it and answers
-/// `FERROAN_ADJUST_OK` or `FERROAN_ADJUST_SHOUT`. It runs on the script thread
-/// inside a drive and keeps nothing. See `ll_adjust_damage` below.
 int32_t ferroan_adjust_damage(int32_t number, float new_damage);
+/// Q509b's script profiler (P4.G12.12c). The pin keeps both fields on the
+/// script's own run-time record — `RuntimeState.ProfilingMemory` and
+/// `RuntimeState.PeakMemoryUsed`, `RuntimeState.cs` 139-151 at Pin10 — and
+/// Ferroan keeps them on the session's `RuntimeMark`, which only the Rust side
+/// can reach, so both calls are script-local entries that carry the engine's
+/// live counter across and let Rust do the folding. `used` is
+/// `Script::getUsedMemory` read at the call, the same counter
+/// `ll.GetUsedMemory` answers. `ferroan_script_profiler` takes the call's own
+/// `flags` and tests bit 0 itself — the pin's
+/// `(flags & PROFILE_SCRIPT_MEMORY) != 0` — then writes the session's two
+/// fields in the pin's order and answers nothing; `ferroan_get_sp_max_memory`
+/// folds and answers the peak. Both run on the script thread inside a drive
+/// and keep nothing. See `ll_script_profiler` and `ll_get_sp_max_memory` below.
+void ferroan_script_profiler(int32_t flags, int32_t used);
+int32_t ferroan_get_sp_max_memory(int32_t used);
 /// Q350's codec shout channel. `ferroan_codec_shout_take` writes the shout text
 /// a killed `iwStringCodec` call parked NUL terminated into `buf`, cut at a
 /// character boundary, and answers the bytes written or 0 for none;
@@ -16857,6 +16870,28 @@ extern "C" uint64_t ferroan_executor_region_event_handlers(const FerroanRegion *
     return session->script->getEventHandlers();
 }
 
+// The kept start's live VM memory counter (Q509b), the figure
+// `ll.GetUsedMemory` answers and the pin's `MemInfo.MemoryUsed` stands in for
+// (`MemoryInfo.cs` 29 at Pin10 `7dbaf74dd6`). The script thread reads it
+// between drives, at the pin's event boundary — the sample commented
+// `// Event boundary` in `PhloxExecutionScheduler.StartEvent`
+// (`PhloxExecutionScheduler.cs` 3143) — and folds it into the session's
+// profiler peak, which lives in Rust on the runtime mark and so cannot be
+// reached from here. The null-script guard is the one `ll_get_used_memory`
+// takes: the counter belongs to the script and not to its instance, so a start
+// with no instance yet answers 0 rather than nothing. The script thread is the
+// caller, as it is of every region entry, and a null pointer answers 0.
+extern "C" int32_t ferroan_executor_session_used_memory(const FerroanRegion *handle) {
+    if (handle == nullptr) {
+        return 0;
+    }
+    const auto *session = reinterpret_cast<const RegionSession *>(handle);
+    if (session->script == nullptr) {
+        return 0;
+    }
+    return session->script->getUsedMemory();
+}
+
 // Whether the session has a handler in flight (Q494): the drive's delivery
 // point runs only when no handler is active, and a drive that finds one
 // active resumes it instead of delivering the posted head. The scheduler
@@ -17491,6 +17526,34 @@ int ll_set_memory_limit(lua_State *L) {
     return push_memory_int(L, result);
 }
 
+// Q509b's two profiler calls (P4.G12.12c). Each reads the engine's own counter
+// at the call and hands it to Rust, which folds it into the session's peak on
+// the runtime mark; the pin reads `MemInfo.MemoryUsed` off
+// `m_thisScript.ScriptState` and folds it in `RuntimeState.SampleMemoryPeak`
+// (`RuntimeState.cs` 146-151 at Pin10 `7dbaf74dd6`). A state with no script —
+// the base state, an eval — carries zero across, and the pin's null
+// `ScriptState` answers the same way: `llScriptProfiler` writes nothing and
+// `llGetSPMaxMemory` answers 0, which the Rust entries' missing-mark arms give.
+int ll_script_profiler(lua_State *L) {
+    Script *script = Script::fromLuaState(L);
+    int32_t used = script == nullptr ? 0 : script->getUsedMemory();
+    // The declared parameter is an integer, and a reader that refuses one
+    // yields 0 — the LSL coercion of a value no integer holds. The bit test
+    // stays on the Rust side, beside the two fields it writes.
+    int32_t flags = static_cast<int32_t>(lua_tointegerx(L, 1, nullptr));
+    ferroan_script_profiler(flags, used);
+    return 0;
+}
+
+int ll_get_sp_max_memory(lua_State *L) {
+    Script *script = Script::fromLuaState(L);
+    int32_t used = script == nullptr ? 0 : script->getUsedMemory();
+    // The peak is an LSL integer for the same reason the family's three are:
+    // `lua_pushinteger` pushes a double, which an LSL `==` against an integer
+    // literal does not match (the note above `push_memory_int`).
+    return push_memory_int(L, ferroan_get_sp_max_memory(used));
+}
+
 void register_memory(lua_State *L, const char *table) {
     lua_getglobal(L, table);
     if (lua_istable(L, -1)) {
@@ -17502,6 +17565,18 @@ void register_memory(lua_State *L, const char *table) {
         lua_rawsetfield(L, -2, "GetFreeMemory");
         lua_pushcfunction(L, ll_get_used_memory, "GetUsedMemory");
         lua_rawsetfield(L, -2, "GetUsedMemory");
+        // The profiler's two calls belong to this family rather than to the
+        // generated bindings: the peak is folded over the same engine counter
+        // `GetUsedMemory` answers, the fold lives in Rust on the session's
+        // runtime mark, and the pure grammar's argument block carries no place
+        // for the counter (Q509b). Both are declared by the engine itself
+        // (`integer llGetSPMaxMemory( )` and `void llScriptProfiler( integer
+        // flags )`, builtins.txt 204 and 402), so the patched compiler imports
+        // them under the same stripped keys.
+        lua_pushcfunction(L, ll_script_profiler, "ScriptProfiler");
+        lua_rawsetfield(L, -2, "ScriptProfiler");
+        lua_pushcfunction(L, ll_get_sp_max_memory, "GetSPMaxMemory");
+        lua_rawsetfield(L, -2, "GetSPMaxMemory");
     }
     lua_pop(L, 1);
 }

@@ -1482,6 +1482,29 @@ pub(crate) fn session_handler_active(session: &RegionSession) -> bool {
     unsafe { ferroan_executor_region_handler_active(session.raw) != 0 }
 }
 
+/// The session's live VM memory counter (Q509b): the engine's
+/// `Script::getUsedMemory`, the figure `llGetUsedMemory` answers and the one
+/// the pin's `MemInfo.MemoryUsed` stands in for (`MemoryInfo.cs` 29 at Pin10
+/// `7dbaf74dd6`). The script thread reads it at the event boundary — the
+/// sample the pin's `StartEvent` takes before it runs the event
+/// (`PhloxExecutionScheduler.cs` 3143) — and folds it into the session's
+/// profiler peak.
+pub(crate) fn session_used_memory(session: &RegionSession) -> i32 {
+    // SAFETY:
+    // Ownership: `session.raw` is the handle `region_open` returned and this
+    // value still owns; the call neither frees it nor keeps it. The answer is
+    // one integer the engine computed from the script it owns.
+    // Lifetime: no borrow of the session outlives the call, and the answer
+    // borrows nothing.
+    // Threading: the script thread is the caller and owns the session; the
+    // type is not `Send`, so no other thread calls through this handle while
+    // a drive runs. The engine's counter is the session's own and the read
+    // happens between drives, never inside one.
+    // Bounds: the call takes that one pointer and returns one `int32_t`; no
+    // buffer crosses the boundary.
+    unsafe { ferroan_executor_session_used_memory(session.raw) }
+}
+
 /// Whether the session's script declares a `touch` handler, the pin's
 /// `HandlesTouch` (`PhloxExecutionScheduler.cs` 1630-1631, which asks the
 /// engine's `FindEvent(TOUCH)` for the same handler set). The touch event is
@@ -6272,6 +6295,7 @@ unsafe extern "C" {
     fn ferroan_executor_region_close(region: *mut FerroanRegion);
 
     fn ferroan_executor_region_event_handlers(region: *const FerroanRegion) -> u64;
+    fn ferroan_executor_session_used_memory(region: *const FerroanRegion) -> c_int;
     fn ferroan_executor_region_handler_active(region: *const FerroanRegion) -> c_int;
     fn ferroan_executor_region_inject_unmarked_sleep(
         region: *mut FerroanRegion,
@@ -6760,6 +6784,72 @@ pub unsafe extern "C" fn ferroan_adjust_damage(number: c_int, new_damage: f32) -
         }
     }
     ADJUST_DAMAGE_OK
+}
+
+/// The one bit `llScriptProfiler` reads (Q509b): the pin's
+/// `PROFILE_SCRIPT_MEMORY`, 1 (`SlConst.cs` 305 and `LSL_Constants.cs`
+/// 569-570 at Pin10 `7dbaf74dd6`), tested as `(flags & PROFILE_SCRIPT_MEMORY)
+/// != 0` (`LSLSystemAPI.cs` 3156). Only bit 0 is read, so a flag of 3, 5 or
+/// -1 turns profiling on and 2, 4 or -2 turns it off, and the pin never
+/// refuses a value that is neither 0 nor 1 — it just tests the bit.
+pub(crate) const PROFILE_SCRIPT_MEMORY: c_int = 1;
+
+/// `llScriptProfiler(flags)` (Q509b, P4.G12.12c), the pin's body at
+/// `LSLSystemAPI.cs` 3151-3162 at Pin10 `7dbaf74dd6`: the shim reads the
+/// engine's live counter and crosses it here, and the folding is
+/// [`SharedRuntime::note_profiler_call`](crate::runtime::SharedRuntime::note_profiler_call),
+/// which keeps the pin's own order — sample with the old flag, reset the peak
+/// when profiling turns on from off, set the flag, sample again.
+///
+/// The pin's `m_thisScript?.ScriptState` null returns without writing
+/// (3153-3154); the missing drive context and the missing runtime mark are the
+/// same absence here, and the entry answers nothing either way, as the pin's
+/// `void` does.
+///
+/// # Safety
+///
+/// The shim calls this on the script thread inside a drive, and both thread
+/// locals it reads through are the script thread's own: the drive installs the
+/// context around every drive and the thread installed its runtime once at its
+/// start. `flags` and `used` are plain integers: no pointer crosses the
+/// boundary and nothing is kept past the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_script_profiler(flags: c_int, used: c_int) {
+    let Some((session, runtime)) = drive_session_runtime() else {
+        return;
+    };
+    runtime.note_profiler_call(session, (flags & PROFILE_SCRIPT_MEMORY) != 0, used);
+}
+
+/// `llGetSPMaxMemory()` (Q509b), the pin's body at `LSLSystemAPI.cs`
+/// 16974-16980 at Pin10 `7dbaf74dd6`: fold the session's live usage into its
+/// peak and answer the peak. The pin's `m_thisScript?.ScriptState` null
+/// answers 0 (16977), which is what a session with no runtime mark answers
+/// here too.
+///
+/// The figure is the pin's `RuntimeState.PeakMemoryUsed` and not a Phlox
+/// `MemoryInfo.MemoryUsed` reading, and the two cannot be equal for one script:
+/// Phlox charges the script's base size once at load, each call frame on entry
+/// and back on return (`MemoryInfo.AddCall` and `CompleteCall`), and the size
+/// delta when a stored local or global is replaced
+/// (`MemoryInfo.ReplaceStored`); `OperandStackPush` has no call site at all.
+/// This crate reads the SLua engine's `Script::getUsedMemory()`, the bytecode
+/// size plus the Luau collector's counter. What the two sides do agree on is
+/// recorded instead — that the peak only rises, that it is the high-water mark
+/// of the usage at the pin's three sample points, and the 131072 ceiling
+/// (`MemoryInfo.cs` 26) neither side passes — in `docs/found/Q509b.md`.
+///
+/// # Safety
+///
+/// As [`ferroan_script_profiler`]: the script thread inside a drive, both
+/// thread locals the script thread's own, plain integers across the boundary,
+/// nothing kept.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_get_sp_max_memory(used: c_int) -> c_int {
+    let Some((session, runtime)) = drive_session_runtime() else {
+        return 0;
+    };
+    runtime.memory_peak(session, used).unwrap_or(0)
 }
 
 /// The shout text a killed `iwStringCodec` call parked (Q350), written
@@ -15313,6 +15403,35 @@ seen = 1
             assert!(
                 text.contains("unknown conformance case"),
                 "the refusal of case {case} names it: {text}"
+            );
+        }
+    }
+
+    /// The profiler flag's one bit (Q509b): the pin tests
+    /// `(flags & PROFILE_SCRIPT_MEMORY) != 0` with the constant 1
+    /// (`SlConst.cs` 305 and `LSLSystemAPI.cs` 3156 at Pin10 `7dbaf74dd6`) and
+    /// refuses nothing, so a flag that is neither 0 nor 1 is read by its low
+    /// bit — 3, 5, -1 and `i32::MAX` turn profiling on, 2, 4, -2 and
+    /// `i32::MIN` turn it off.
+    #[test]
+    fn the_profiler_flag_is_read_by_its_low_bit_alone() {
+        let cases: &[(c_int, bool)] = &[
+            (0, false),
+            (1, true),
+            (2, false),
+            (3, true),
+            (4, false),
+            (5, true),
+            (-1, true),
+            (-2, false),
+            (i32::MIN, false),
+            (i32::MAX, true),
+        ];
+        for &(flags, on) in cases {
+            assert_eq!(
+                (flags & PROFILE_SCRIPT_MEMORY) != 0,
+                on,
+                "flag {flags} is read as {on} by the pin's bit test"
             );
         }
     }

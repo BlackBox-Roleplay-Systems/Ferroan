@@ -2937,6 +2937,19 @@ fn drive_held(
             .len()
             .saturating_sub(usize::from(held.posted.front().is_some())),
     );
+    // The pin samples the memory peak at the event boundary — the call
+    // commented `// Event boundary` in `PhloxExecutionScheduler.StartEvent`,
+    // `PhloxExecutionScheduler.cs` 3143 at Pin10 `7dbaf74dd6` — and folds the
+    // reading into the peak only while the script is profiling
+    // (`RuntimeState.SampleMemoryPeak`, `RuntimeState.cs` 146-151). This is
+    // one of the two drives that have a session to read before they run; the
+    // other is the delivery below. The three open runs take no sample: a fresh
+    // mark carries profiling off, so the fold there writes nothing whatever
+    // the reading is (Q509b).
+    runtime.sample_memory_peak(
+        SessionId::Item(item),
+        executor::session_used_memory(&held.session),
+    );
     let drive_started = Instant::now();
     let continued = {
         let _context = drive_context(bridge, held.owner, SessionId::Item(item), Some(item));
@@ -3459,6 +3472,13 @@ fn run_delivery(
     // The drive runs under the session's scene-call context (Q432c), as
     // `drive_held`'s does: a scene call the delivered handler makes is
     // answered by the region frame's bridge for this session's part.
+    // The pin's event-boundary memory sample, as `drive_held` takes it
+    // (Q509b): the delivered event's handler has not run yet, so the reading
+    // is the one the pin's `StartEvent` folds before `DoEvent`.
+    runtime.sample_memory_peak(
+        SessionId::Item(item),
+        executor::session_used_memory(&held.session),
+    );
     let drive_started = Instant::now();
     let posted = {
         let _context = drive_context(bridge, held.owner, SessionId::Item(item), Some(item));

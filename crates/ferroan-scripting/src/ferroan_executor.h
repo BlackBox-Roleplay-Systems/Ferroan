@@ -989,6 +989,18 @@ void ferroan_executor_region_close(FerroanRegion *region);
 uint64_t ferroan_executor_region_event_handlers(const FerroanRegion *region);
 
 /*
+ * The live VM memory counter of a kept region start (Q509b): the figure
+ * `ll.GetUsedMemory` answers, and the one the pin's `MemInfo.MemoryUsed`
+ * stands in for (`MemoryInfo.cs` 29 at Pin10 `7dbaf74dd6`). The script thread
+ * reads it between drives, at the pin's event boundary
+ * (`PhloxExecutionScheduler.cs` 3143), and folds it into the session's
+ * profiler peak, which lives on the runtime mark in Rust. The script thread is
+ * the caller, as it is of every region entry; a null pointer, and a start with
+ * no script, answer 0.
+ */
+int32_t ferroan_executor_session_used_memory(const FerroanRegion *region);
+
+/*
  * Whether a kept region start has a handler in flight (Q494): 1 when the
  * engine holds a handler active — a sleep's park, a slice's preemption, a
  * lane call — and 0 when the next drive reaches its delivery point. The
