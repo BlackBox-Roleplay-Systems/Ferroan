@@ -14,8 +14,9 @@
 //! linkset with the script in the child. Every case's answer is the script's
 //! own exact text — the shared exact-text V and F renderers and the shared
 //! bit-exact list renderers R and Q — said with `llSay` on channel 0, and the
-//! walk's three ShoutError lines ride the debug channel (2147483647) in the
-//! order the pin spoke them, each beside the case whose call ran it, so an
+//! four ShoutError lines ride the debug channel (2147483647) in the order the
+//! pin spoke them, three of them the walk's stops and the fourth the
+//! projector's missing texture, each beside the case whose call ran it, so an
 //! answer one ulp off, a clamp taken to a different bound, a cap at the wrong
 //! limit, a rule that landed on the wrong part, a walk that stopped at the
 //! wrong rule or shouted the wrong rule number, all fail the compare byte for
@@ -145,8 +146,8 @@ impl PPSection {
 /// The recording and its two input files, every tie checked: the digest over
 /// the recording, the pin, the engine, the script hash per section, and the
 /// shape — three sections in the order the oracle runs them, one said line
-/// per case per section plus the walk's three debug-channel shouts, the
-/// rotation reads around every run and the scene state after it.
+/// per case per section plus the four debug-channel shouts, the rotation reads
+/// around every run and the scene state after it.
 fn prim_params_recording() -> PrimParamsRecording {
     let text = include_str!("../../../../../fixtures/script-oracle/prim-params.txt");
     let digest = include_str!("../../../../../fixtures/script-oracle/prim-params.sha256");
@@ -300,8 +301,9 @@ fn prim_params_recording() -> PrimParamsRecording {
             .filter(|(channel, _)| *channel == PP_DEBUG_CHANNEL)
             .count();
         assert_eq!(
-            debug, 3,
-            "the {} section recorded {debug} debug-channel lines; the run's stops shout 3",
+            debug, 4,
+            "the {} section recorded {debug} debug-channel lines; the run shouts four, \
+             three of them the walk's stops and the fourth the projector's missing texture",
             section.name
         );
         let said = section.says.len() - debug;
@@ -422,7 +424,32 @@ fn pp_part(
     part.rotation = rotation;
     part.offset = offset;
     part.link_num = link_num;
+    // The part starts from Ferroan's default box and only `scale` is
+    // overridden, which is what the pin's harness does: it rez's
+    // `PrimitiveBaseShape.Default` (`PrimitiveBaseShape.cs` 315-322 at Pin10,
+    // `CreateBox()` with `_pathScaleX` and `_pathScaleY` 100, the Straight
+    // path curve and the Square profile, then `SetScale(0.5f)`), and the
+    // recording's three sections each answer the pin's 1 for the box scales,
+    // so all three harnesses hand the script that same default.
+    // `crate::objects::default_box` is the shape Ferroan gives a persisted
+    // part with no shape row (`objects.rs` 939 and 2629). `blank_part`'s is
+    // zeroed field for field, which no Q501 case reads and Q502's first shape
+    // case does: the box branch of `PRIM_TYPE` answers
+    // `1 - (PathScaleX / 100 - 1)`, so a zeroed scale byte reads 2 where the
+    // pin's 100 reads 1.
+    part.shape = crate::objects::default_box();
     part.shape.scale = scale;
+    // The part is full-perm for its owner, which is the pin's own default and
+    // not a choice this harness makes: `SceneObjectPart` initialises
+    // `_ownerMask` to `PermissionMask.All | PermissionMask.Export`
+    // (`SceneObjectPart.cs` 556 at Pin10) and `PrimParams.cs` never assigns it,
+    // unlike `ObjectDetails.cs` 511-512, which does because that set is about
+    // the masks. `AssetKeyIfFullPerm` reads `OwnerMask` alone, and
+    // `ConditionalTextureNameOrUUID` (`LSLSystemAPI.cs` 9552-9562) answers the
+    // key on a full-perm object and `NULL_KEY` otherwise, so a zeroed mask
+    // would turn Q502's two sculpt cases and its `projector_on` read into a
+    // nil key the recording does not carry.
+    part.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
     part.color = PP_DEFAULT_COLOR;
     if let Some(item) = item {
         let mut row = crate::xml::blank_item(1);

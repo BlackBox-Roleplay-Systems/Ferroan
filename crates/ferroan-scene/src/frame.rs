@@ -29251,6 +29251,22 @@ impl Scene {
         else {
             return;
         };
+        // The sculpt entry follows the rule and not the prim's history. Each of
+        // the three non-sculpt writers ends `part.Shape.SculptEntry = false`
+        // before its `UpdateShape` — 8852 for box, cylinder and prism, 8875 for
+        // sphere, 8926 for torus, tube and ring — and the sculpt writer ends
+        // `SculptEntry = true` with its texture and type (8958), so a box
+        // written over a sculpt stops being one. `GetPrimType` (4183) answers
+        // SCULPT off `SculptEntry` alone, and both slice rules branch on it:
+        // `PrimSetSlice` returns (7666) and `PrimSlice` answers the default
+        // `<0, 1, 0>` (7678). Ferroan keeps the entry as the blob's `0x30`, so
+        // the non-sculpt write has to remove it or a sculpt an earlier rule left
+        // behind answers the slice rules' refusals — which is what the set's
+        // `slice_after_box` does, running straight after `type_sculpt_key` on
+        // the one prim. The pin assigns the flag whether or not it was set; the
+        // removal here is gated on the part holding the entry, which is the same
+        // observable outcome without an appearance edit that changes nothing.
+        let sculpt_held = crate::xml::extra_sculpt_entry(&part.shape.extra_params).is_some();
         let (fields, entry) = match write {
             crate::prim_shape::TypeWrite::Shape(fields) => (fields, None),
             crate::prim_shape::TypeWrite::Sculpt { map, type_bits } => {
@@ -29291,6 +29307,25 @@ impl Scene {
                             kind: 0x30,
                             in_use: true,
                             data: crate::xml::sculpt_payload(texture, sculpt_type).to_vec(),
+                            floats: None,
+                        },
+                    )
+                    .stored
+            }
+            // 8852, 8875 and 8926's `SculptEntry = false`: the entry out, the
+            // shape fields in, in the pin's own order — the flag is set on the
+            // shape object before `UpdateShape` copies the block over it, and
+            // here the two edits land in the same order because the block's
+            // eighteen fields carry no sculpt of their own.
+            None if sculpt_held => {
+                self.objects
+                    .apply_appearance(
+                        local_id,
+                        &crate::AppearanceEdit::Extra {
+                            local_id,
+                            kind: 0x30,
+                            in_use: false,
+                            data: Vec::new(),
                             floats: None,
                         },
                     )
