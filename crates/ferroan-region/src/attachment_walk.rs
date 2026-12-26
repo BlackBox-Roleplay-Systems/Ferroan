@@ -403,9 +403,9 @@ mod tests {
     /// into an observation: the readings below are then taken of a walk that is
     /// inside the fetch, and not of one that has not got there yet — a walk the
     /// frame skips reads 1 there too, for as long as the runtime has not polled
-    /// it far enough to end it. That wait ends on a fact and never on a clock,
-    /// so a walk that ends before it gets there is a failure and not a wait that
-    /// blocks forever.
+    /// it far enough to end it. That wait ends on a fact, with the 60-second
+    /// bound behind it, so a walk that ends before it gets there, or never gets
+    /// there at all, is a failure and not a wait that blocks forever.
     struct HeldWalk {
         /// The client one walk fetches with, pointed at the listener below.
         client: InventoryClient,
@@ -455,37 +455,56 @@ mod tests {
         /// answer, so the walk fetches, and the fetch connects to the listener
         /// bound here. The wait ends when it has.
         ///
-        /// It ends on one of three facts and on no clock, which is what keeps a
-        /// regression a red assertion and not a hung job. The connection has
-        /// arrived and the walk is held inside the fetch. The listener's task
-        /// ended first, which is the accept failing. Or the book holds nothing
-        /// for this avatar any more, which is the walk having ended before it
-        /// got there — the one case this wait cannot be left to find out on its
-        /// own, because a walk that never fetches never trips the client's
-        /// timeout either and the acceptor would wait on a connection that is
-        /// not coming. Each turn yields, so the walk gets the runtime's turn to
+        /// It ends on one of three facts, which is what keeps a regression a
+        /// red assertion and not a hung job. The connection has arrived and the
+        /// walk is held inside the fetch. The listener's task ended first,
+        /// which is the accept failing. Or the book holds nothing for this
+        /// avatar any more, which is the walk having ended before it got there
+        /// — the one case this wait cannot be left to find out on its own,
+        /// because a walk that never fetches never trips the client's timeout
+        /// either and the acceptor would wait on a connection that is not
+        /// coming. Each turn yields, so the walk gets the runtime's turn to
         /// reach one of the three.
+        ///
+        /// Behind the three sits one clock, 60 seconds, as a backstop and not
+        /// as a wait. A walk that is still registered but never reaches the
+        /// fetch — the frame never answering its plan request — trips none of
+        /// the three: the book keeps reading 1, the listener keeps waiting, and
+        /// the client's own 120 seconds never arms because no request is in
+        /// flight. The bound then fails the test with its own message, and the
+        /// held connection and the listener go with it.
         async fn at_the_fetch(&mut self, walks: &AttachmentWalks, agent: Uuid) {
             let mut arrived = self
                 .arrived
                 .take()
                 .expect("this walk was already witnessed at the fetch");
-            loop {
-                match arrived.try_recv() {
-                    Ok(()) => return,
-                    Err(TryRecvError::Closed) => {
-                        panic!("the listener's task ended before the fetch connected");
+            let reached = tokio::time::timeout(Duration::from_secs(60), async move {
+                loop {
+                    match arrived.try_recv() {
+                        Ok(()) => break,
+                        Err(TryRecvError::Closed) => {
+                            panic!("the listener's task ended before the fetch connected");
+                        }
+                        Err(TryRecvError::Empty) => {}
                     }
-                    Err(TryRecvError::Empty) => {}
+                    assert_ne!(
+                        walks.held(agent),
+                        0,
+                        "{agent}'s walk ended before it reached the fetch, so what holds it is \
+                         not the fetch and this wait would block forever"
+                    );
+                    tokio::task::yield_now().await;
                 }
-                assert_ne!(
-                    walks.held(agent),
-                    0,
-                    "{agent}'s walk ended before it reached the fetch, so what holds it is \
-                     not the fetch and this wait would block forever"
-                );
-                tokio::task::yield_now().await;
-            }
+            })
+            .await;
+            assert!(
+                reached.is_ok(),
+                "{agent}'s walk never reached the fetch within 60 seconds and the book still \
+                 holds it: the frame never answered its plan request, or the runtime never \
+                 polled the walk far enough to get there. The listener is alive and no request \
+                 is in flight, so neither the book nor the client's 120 seconds can end this \
+                 wait, and this bound does"
+            );
         }
 
         /// Let the walk go: the connection the fetch is holding is closed, so
