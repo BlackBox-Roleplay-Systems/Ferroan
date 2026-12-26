@@ -18574,13 +18574,13 @@ mod tests {
     /// the height of the generated pinhead-island's cell (128, 128) — where
     /// `movement_z` lifts the seat to 25.81 and the pin's `ArrivalCentreZ`
     /// (`JoltScene.cs` 1214-1221) puts the actor at 25.0 + 1.05 + 0.0 + 0.01.
-    /// That is the `26.06` both tests assert, 0.25 m above the seat, and it is
-    /// the pin's formula and not a committed capture: the live C# run at the pin
-    /// with `--physics jolt` recorded `26.059999465942383` over 25.0 but left
-    /// its artifacts under the gitignored `.scratch/live/runs/`, and the literal
-    /// is also exactly what Ferroan's own arithmetic gives over this cell, so
-    /// neither test witnesses a capture. The oracle fixture that would anchor
-    /// both is owed and is recorded as an open question in `docs/found/Q829.md`.
+    /// The expected centre is read off the committed capture in
+    /// `fixtures/arrival-centre/` and not typed here: that capture is the C#
+    /// region at the pin's own measurement over this cell, `26.059999465942383`,
+    /// whose f32 is the `26.06` the row must carry, 0.25 m above the seat. A
+    /// literal written from the formula would be the number Ferroan's arithmetic
+    /// gives over the same cell, so a lift wrong in the same way as the literal
+    /// would have passed.
     #[tokio::test]
     async fn the_region_reports_the_centre_the_character_is_created_at() {
         let map = ferroan_scene::Heightmap::from_cells(256, 256, vec![25.0; 256 * 256]);
@@ -18628,9 +18628,15 @@ mod tests {
             coordinates.next().is_none(),
             "no fourth coordinate: {text:?}"
         );
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/arrival-centre/exchanges.json"
+        ))
+        .expect("the arrival-centre capture parses");
+        let captured: [f32; 3] =
+            serde_json::from_value(fixture["online"]["arrival_position"].clone())
+                .expect("the capture's arrival position is three decimals");
         assert_eq!(
-            values,
-            [128.0, 128.0, 26.06],
+            values, captured,
             "the row carries the arrival centre and not the 25.81 seat: {text}"
         );
         harness.finish().await.unwrap();

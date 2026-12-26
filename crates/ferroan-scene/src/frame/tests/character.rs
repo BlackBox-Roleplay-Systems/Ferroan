@@ -267,6 +267,22 @@ fn arrival_centre_lifts_only_what_would_be_under_the_terrain() {
     );
 }
 
+/// The arrival centre the C# region at the pin reported for a fresh login, read
+/// off the committed capture in `fixtures/arrival-centre/`. The two tests below
+/// anchor their expected centre here and not to a literal of their own: a
+/// literal typed from `ArrivalCentreZ`'s formula is the number Ferroan's
+/// arithmetic gives over the map they build, so a lift wrong in the same way as
+/// the literal would pass, and the capture is the region's own measurement over
+/// that cell.
+fn captured_arrival_centre() -> [f32; 3] {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/arrival-centre/exchanges.json"
+    ))
+    .expect("the arrival-centre capture parses");
+    serde_json::from_value(fixture["online"]["arrival_position"].clone())
+        .expect("the capture's arrival position is three decimals")
+}
+
 /// Q829: the centre a region is told an arrival lands at, the centre the
 /// arrival itself answers, and the centre the character the frame then spawns is
 /// created at. The pin builds the actor in `JoltScene.CreateAvatar`
@@ -279,21 +295,20 @@ fn arrival_centre_lifts_only_what_would_be_under_the_terrain() {
 /// were three numbers.
 ///
 /// The map is the region's own — 256 cells at 25.0 m, the height of the generated
-/// pinhead-island's cell (128, 128) — and the arrival is asked at Z 0.0, under
-/// it, so the lift is the one the live login takes. The expected centre `26.06`
-/// is the pin's formula and not a committed capture: `ArrivalCentreZ`
+/// pinhead-island's cell (128, 128), which
+/// `initial::tests::the_island_is_the_csharp_row_bit_for_bit` holds equal to the
+/// committed C# terrain row bit for bit — and the arrival is asked at Z 0.0,
+/// under it, so the lift is the one the live login takes. The expected centre is
+/// [`captured_arrival_centre`] and not a literal written here: `ArrivalCentreZ`
 /// (`JoltScene.cs` 1214-1221) returns `terrainZ + standHalf + feetOffset +
-/// 0.01f` when `TryComputeUnbury` refuses the asked Z, and that is also exactly
-/// what Ferroan's arithmetic gives over this cell (bits `41d07ae1` =
-/// `f32(26.06)`), so the assertion witnesses the derivation and not a capture.
-/// `fixtures/root-arrival/exchanges.json` records `25.96000099182129` over that
-/// fixture's 24.9 m cell — one ULP above what an f32 24.9 m cell gives, a
-/// difference in the terrain sample and not in the lift — and the live C# run
-/// at the pin with `--physics jolt` that recorded `26.059999465942383` over
-/// 25.0 left its artifacts under the gitignored `.scratch/live/runs/`, so
-/// committing that arrival as an oracle fixture is the anchor still owed. The
-/// arrival over a record the frame already holds has its own test,
-/// `an_arrival_over_a_seated_record_answers_the_centre`.
+/// 0.01f` when `TryComputeUnbury` refuses the asked Z, and over this cell that is
+/// terrain 25.0 + stand half 1.05 + feet offset 0.0 + the 0.01 lift, bits
+/// `41d07ae1`, which is what the capture measured as `26.059999465942383`. The
+/// older `fixtures/root-arrival/exchanges.json` records `25.96000099182129` over
+/// a 24.9 m cell at `f67db54399` — one ULP above what an f32 24.9 m cell gives,
+/// a difference in the terrain sample and not in the lift — and is why this test
+/// reads the newer capture. The arrival over a record the frame already holds has
+/// its own test, `an_arrival_over_a_seated_record_answers_the_centre`.
 #[test]
 fn the_frame_answers_the_centre_the_character_is_created_at() {
     use crate::frame::Request;
@@ -302,6 +317,7 @@ fn the_frame_answers_the_centre_the_character_is_created_at() {
     let mut scene = bare_scene();
     let map = flat_map(REGION_SIZE[0] as i32, 25.0);
     let seat = [128.0, 128.0, 0.0];
+    let captured = captured_arrival_centre();
 
     let (reply, mut answered) = tokio::sync::oneshot::channel();
     assert!(answer(
@@ -323,12 +339,12 @@ fn the_frame_answers_the_centre_the_character_is_created_at() {
         .expect("the arrival was answered")
         .position;
     assert_eq!(
-        reported,
-        [128.0, 128.0, 26.06],
+        reported, captured,
         "the answer is `AbsolutePosition`, the centre `CreateAvatar` spawns the \
          actor at and not the pose the record keeps, because `CompleteMovement` \
          re-reads it after `MakeRootAgent` (`ScenePresence.cs` 2325-2331, 2375, \
-         2451)"
+         2451). The expected centre is the C# region's own measurement over \
+         this cell and not a literal read off Ferroan's arithmetic"
     );
 
     let (centre_reply, mut centre_answer) = tokio::sync::oneshot::channel();
@@ -346,10 +362,10 @@ fn the_frame_answers_the_centre_the_character_is_created_at() {
     ));
     let centre = centre_answer.try_recv().expect("the centre was answered");
     assert_eq!(
-        centre,
-        [128.0, 128.0, 26.06],
-        "the pin's arrival centre over a 25.0 m cell, asked back at itself: the \
-         lift never lowers and a centre is never below its own seat"
+        centre, captured,
+        "the pin's arrival centre over a 25.0 m cell, asked back at itself and \
+         still the capture's: the lift never lowers and a centre is never below \
+         its own seat"
     );
 
     let config = default_jolt_config().expect("the rig's config");
@@ -388,9 +404,10 @@ fn the_frame_answers_the_centre_the_character_is_created_at() {
 ///
 /// The pose posted here is 30.0 and not the centre, and the test measures that
 /// choice through `arrival_centre_for` before it relies on it: the lift never
-/// lowers, so a posted centre and a lifted seat answer the same 26.06 and the
+/// lowers, so a posted centre and a lifted seat answer the same centre and the
 /// assertion could not tell the pose the arm lifts, the record's, from the pose
-/// it discards.
+/// it discards. The expected centre is [`captured_arrival_centre`], the same
+/// committed capture the test above reads.
 #[test]
 fn an_arrival_over_a_seated_record_answers_the_centre() {
     use crate::frame::Request;
@@ -401,11 +418,11 @@ fn an_arrival_over_a_seated_record_answers_the_centre() {
     let mut scene = bare_scene();
     let map = flat_map(REGION_SIZE[0] as i32, 25.0);
     let seat = [128.0, 128.0, 0.0];
-    let centre = [128.0, 128.0, 26.06];
+    let centre = captured_arrival_centre();
     // Above the centre and so above the centre's own seat, which makes the lift
     // the identity over it: `arrival_centre` never lowers. The pose posted here
     // was the centre until this line, and then the two poses a frame could lift
-    // — the seat the record keeps and this one — answered the same 26.06, so
+    // — the seat the record keeps and this one — answered the same centre, so
     // nothing below could tell the arm's own arithmetic from one that ran over
     // the pose it discards. The assertion states the premise through the same
     // function the arm calls, so a centre that grew past 30.0 reddens here

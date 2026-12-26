@@ -88,8 +88,12 @@ const SPAWN: [f32; 3] = [128.0, 128.0, 25.960001];
 /// island's 25.0 m cell at (128, 128) is 25.0 + stand half 1.05 + feet
 /// offset 0.0 + the 0.01 lift, bits `41d07ae1`, which is `f32(26.06)` and
 /// 0.25 m above the `movement_z` seat (25.81) this file asserted before the
-/// reported arrival became the centre. The C# constant above stays: that
-/// capture is the pin's own ground snap on the committed home store.
+/// reported arrival became the centre. The C# run at the pin measured that
+/// centre and [fixtures/arrival-centre/](../../fixtures/arrival-centre/README.md)
+/// commits it; `the_ferroan_spawn_is_the_captured_arrival_centre` compares this
+/// constant against the capture and not against a literal of its own. The C#
+/// constant above stays: that capture is the pin's own ground snap on the
+/// committed home store.
 const FERROAN_SPAWN: [f32; 3] = [128.0, 128.0, 26.06];
 const LEG_TARGET: [f32; 3] = [40.0, 200.0, 30.0];
 const LOOK: [f32; 3] = [1.0, 0.0, 0.0];
@@ -776,28 +780,35 @@ mod tests {
         assert!(error.contains("spawn arrival"), "{error}");
     }
 
-    /// Q829: the Ferroan spawn is the arrival centre, and its bits are the
-    /// centre over the generated island's 25.0 m cell at (128, 128) —
-    /// `ArrivalCentreZ` (`JoltScene.cs` 1214-1221 at Pin10) over terrain 25.0,
-    /// stand half 1.05, feet offset 0.0 and the 0.01 lift. A C# region at the
-    /// pin measured that centre as `26.059999465942383`, which is these bits
-    /// ([docs/found/Q829.md](../../../docs/found/Q829.md)), and the seat this
-    /// file asserted before Q829 — `movement_z`'s 25.81, `0x41ce7ae1` — sits
-    /// 0.25 m below it. The leg shapes above cannot catch a revert: they feed
-    /// `FERROAN_SPAWN` to the assertion that reads it, so the constant could go
-    /// back to the seat and every one of them would still pass.
+    /// Q829: the Ferroan spawn is the arrival centre, and the centre is the one
+    /// the C# region at the pin measured and not one this file typed. The leg
+    /// shapes above cannot catch a revert — they feed `FERROAN_SPAWN` to the
+    /// assertion that reads it, so the constant could go back to the seat and
+    /// every one of them would still pass — and neither could a literal here,
+    /// because the same literal is the constant: `to_bits()` of it is `0x41d07ae1`
+    /// and `assert_ne!` against the seat's `0x41ce7ae1` both held by construction.
+    /// So this reads the committed capture
+    /// ([fixtures/arrival-centre/README.md](../../fixtures/arrival-centre/README.md))
+    /// and compares the constant against it, which is the number the constant is
+    /// meant to match: `ArrivalCentreZ` (`JoltScene.cs` 1214-1221 at Pin10) over
+    /// the generated island's 25.0 m cell at (128, 128) — terrain 25.0, stand
+    /// half 1.05, feet offset 0.0 and the 0.01 lift — recorded by the run as
+    /// `26.059999465942383`, with the `movement_z` seat 25.81 sitting 0.25 m
+    /// below.
     #[test]
-    fn the_ferroan_spawn_carries_the_centre_s_bits() {
-        assert_eq!(FERROAN_SPAWN, [128.0, 128.0, 26.06]);
+    fn the_ferroan_spawn_is_the_captured_arrival_centre() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../fixtures/arrival-centre/exchanges.json"))
+                .expect("the arrival-centre capture parses");
+        let captured: [f32; 3] =
+            serde_json::from_value(fixture["online"]["arrival_position"].clone())
+                .expect("the capture's arrival position is three decimals");
         assert_eq!(
-            FERROAN_SPAWN[2].to_bits(),
-            0x41d07ae1,
-            "the centre a C# region at the pin put on the wire"
-        );
-        assert_ne!(
-            FERROAN_SPAWN[2].to_bits(),
-            0x41ce7ae1,
-            "the `movement_z` seat Q829 replaced"
+            FERROAN_SPAWN, captured,
+            "the spawn the live harness asserts is the arrival centre the C# \
+             region at the pin reported over the generated island's 25.0 m cell \
+             at (128, 128), and not the `movement_z` seat this file asserted \
+             before Q829"
         );
     }
 
