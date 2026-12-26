@@ -427,6 +427,164 @@ mod tests {
         );
     }
 
+    /// Every `compareRegionHandles.cases` row this port's signature can carry,
+    /// replayed against the pin's own recorded `returned` and
+    /// `regionOffsetBits` instead of hand-transcribed literals (Q482e). The
+    /// replay is exact because the pin's arithmetic is: `uhX - regionX`
+    /// promotes the `uint` and the `int` to `long` and the sum is a `double`
+    /// (`Util.cs` 484-496 at Pin10 `7dbaf74dd6`), a difference below 2^32 is
+    /// exact in f64, and the pin's `(float)px` cast is the port's `px as f32`.
+    /// The rows with a negative `regionX`/`regionY` are the ones the `u32`
+    /// signature cannot carry — the grid reader refuses a negative `locX`
+    /// upstream — and the partition asserts that rule per row instead of
+    /// feeding the wrap: the `uint-max` handle word against `regionX = -1`
+    /// computes a difference of 0 through the wrap and reads true, where the
+    /// pin computes 4294967296 and refuses.
+    #[test]
+    fn compare_region_handles_replays_every_carryable_fixture_row() {
+        let document: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/landmark/round.json"))
+                .expect("the landmark fixture is JSON");
+        let pin = document["pin"]
+            .as_str()
+            .expect("the fixture carries its pin");
+        assert_eq!(pin.len(), 40, "the pin is a full revision");
+        assert!(
+            pin.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "the pin is a revision"
+        );
+        let section = &document["compareRegionHandles"];
+        // The three overload signatures, read back from the recording. The
+        // landmark leg calls the seven-argument one (`Util.cs` 484-496) that
+        // the cases drive and `compare_region_handles` mirrors; the RegionInfo
+        // overload is `region_offset`'s; the regionhandle overload has no
+        // caller in this tree and is asserted only so all three stay
+        // accounted for.
+        let leg = section["overloadTheLandmarkLegCalls"]
+            .as_str()
+            .expect("the fixture records the overload the landmark leg calls");
+        assert!(
+            leg.contains("seven-argument"),
+            "the landmark leg's overload is the seven-argument one"
+        );
+        let overloads = section["overloads"].as_array().expect("the overloads");
+        assert_eq!(overloads.len(), 3, "Util.cs carries three overloads");
+        assert!(
+            overloads[2]["signature"]
+                .as_str()
+                .is_some_and(|signature| signature.starts_with(
+                    "Boolean CompareRegionHandles(System.UInt64 handle, OpenMetaverse.Vector3 handleOffset, System.Int32 regionX, System.Int32 regionY, System.Int32 regionSizeX, System.Int32 regionSizeY, out"
+                )),
+            "the recorded seven-argument signature is the case shape"
+        );
+        assert!(
+            overloads[0]["signature"].as_str().is_some_and(|signature| {
+                signature.contains("OpenSim.Framework.RegionInfo region")
+            }),
+            "the recorded RegionInfo overload is region_offset's"
+        );
+        assert!(
+            overloads[1]["signature"]
+                .as_str()
+                .is_some_and(|signature| signature.contains("System.UInt64 regionhandle")),
+            "the regionhandle overload is recorded as Util.cs carries it"
+        );
+        let cases = section["cases"].as_array().expect("the cases");
+        // The floor the teleport-flags binding test carries, so an emptied or
+        // truncated array cannot read as green over no rows.
+        assert!(cases.len() >= 19, "only {} cases recorded", cases.len());
+        let mut driven = 0;
+        for case in cases {
+            let name = case["name"]
+                .as_str()
+                .unwrap_or_else(|| panic!("a case carries no name"));
+            let region_x = case["regionX"]
+                .as_i64()
+                .unwrap_or_else(|| panic!("{name} carries no regionX"));
+            let region_y = case["regionY"]
+                .as_i64()
+                .unwrap_or_else(|| panic!("{name} carries no regionY"));
+            if region_x < 0 || region_y < 0 {
+                // The rule the `u32` signature rests on: the grid reader
+                // refuses a negative cell upstream, so this row is not driven
+                // and must not be fed the wrap.
+                continue;
+            }
+            driven += 1;
+            let handle: u64 = case["handle"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{name} carries no handle"))
+                .parse()
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let offset_words = case["handleOffsetBits"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{name} carries no handleOffsetBits"));
+            assert_eq!(offset_words.len(), 3, "{name} carries three offset words");
+            let word = |value: &serde_json::Value| -> u32 {
+                u32::from_str_radix(
+                    value
+                        .as_str()
+                        .unwrap_or_else(|| panic!("{name} carries no offset word")),
+                    16,
+                )
+                .unwrap_or_else(|error| panic!("{name}: {error}"))
+            };
+            let position = [
+                word(&offset_words[0]),
+                word(&offset_words[1]),
+                word(&offset_words[2]),
+            ]
+            .map(f32::from_bits);
+            let returned = case["returned"]
+                .as_bool()
+                .unwrap_or_else(|| panic!("{name} records no verdict"));
+            let got = compare_region_handles(
+                handle,
+                position,
+                u32::try_from(region_x).unwrap_or_else(|error| panic!("{name}: {error}")),
+                u32::try_from(region_y).unwrap_or_else(|error| panic!("{name}: {error}")),
+                case["regionSizeX"]
+                    .as_f64()
+                    .unwrap_or_else(|| panic!("{name} carries no regionSizeX"))
+                    as f32,
+                case["regionSizeY"]
+                    .as_f64()
+                    .unwrap_or_else(|| panic!("{name} carries no regionSizeY"))
+                    as f32,
+            );
+            if returned {
+                let expected = case["regionOffsetBits"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{name} records no regionOffsetBits"));
+                assert_eq!(expected.len(), 3, "{name} records three offset words");
+                let [ox, oy, oz] = got.unwrap_or_else(|| panic!("{name} the pin answers true"));
+                assert_eq!(
+                    ox.to_bits(),
+                    word(&expected[0]),
+                    "{name} the x offset is the pin's"
+                );
+                assert_eq!(
+                    oy.to_bits(),
+                    word(&expected[1]),
+                    "{name} the y offset is the pin's"
+                );
+                assert_eq!(
+                    oz.to_bits(),
+                    word(&expected[2]),
+                    "{name} the z offset is the pin's"
+                );
+            } else {
+                assert!(got.is_none(), "{name} the pin refuses and the port must");
+            }
+        }
+        // The vacuity floor: the replay drove at least the rows the fixture
+        // carried for this signature when the test was written.
+        assert!(
+            driven >= 16,
+            "only {driven} rows are carryable by the signature"
+        );
+    }
+
     /// The two legs no longer share arithmetic (Q482e), so they no longer agree
     /// everywhere. `region_offset` keeps the four-argument `RegionInfo`
     /// overload's unsigned difference (`Util.cs` 455-467 over `RegionInfo.cs`
