@@ -21505,19 +21505,24 @@ mod tests {
         Place([f32; 3]),
     }
 
-    /// One report the `avatar-contacts` recording holds: all eleven
-    /// `ContactReport` fields, where [`RecordedReport`] carries the eight a
-    /// body-vs-body report has. The four user-data words are what
+    /// One report the `avatar-contacts` and `prim-contacts` recordings hold:
+    /// all eleven `ContactReport` fields, where [`RecordedReport`] carries the
+    /// eight a body-vs-body report has. The four user-data words are what
     /// `JoltScene.cs` 3351-3362 reads to tell an avatar from a body and one
-    /// avatar from another, and this is the only recording that carries them.
+    /// avatar from another. `avatar-contacts.txt` was the only recording that
+    /// carried them until Q842a (P4.20d1) added `prim-contacts.txt`, whose body
+    /// cases carry the same eleven on the solver path.
     ///
-    /// Gated with the bit compare that is its only reader (D150 pins the
-    /// compare to linux-x64), as `PushBeat` is: on every other host the
-    /// reports would carry fields nothing reads, and the Windows lib-test
-    /// check fails on exactly that. The parser's own structural asserts
-    /// (beat order, beat count, field presence) run before the scene on the
-    /// host that compares the bits; the other hosts check the scene's output.
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    /// **Not gated, and the reason it was.** Q814 gated this with the bit
+    /// compare that was then its only reader (D150 pins the compare to
+    /// linux-x64): on every other host the reports carried fields nothing
+    /// reads, and the Windows lib-test check fails on exactly that.
+    /// `the_recorded_body_words_resolve_to_the_parts_they_name` reads all
+    /// eleven on every host, so the gate has nothing left to keep and comes
+    /// off; the compare itself stays gated, as `PushBeat` is. The parser's own
+    /// structural asserts (beat order, beat count, field presence) run before
+    /// the scene on the host that compares the bits; the other hosts check the
+    /// scene's output.
     #[derive(Debug)]
     struct RecordedAvatarReport {
         phase: SceneContactPhase,
@@ -21533,9 +21538,12 @@ mod tests {
         impulse: u32,
     }
 
-    /// Gated with the struct it returns and the compare that reads it, for
-    /// the reason the struct's own comment gives.
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    /// Reads one report line of either recording that carries the user words,
+    /// `avatar-contacts` or `prim-contacts`: the eleven fields are the same
+    /// `ContactReport` on both, and only the scene behind them differs. Not
+    /// gated, for the reason [`RecordedAvatarReport`]'s comment gives — it has
+    /// a reader on every host now, where the bit compare that was its only one
+    /// stays gated.
     fn parse_avatar_report(case: &str, line: &str) -> RecordedAvatarReport {
         let mut phase: Option<SceneContactPhase> = None;
         let mut a: Option<u32> = None;
@@ -22002,6 +22010,360 @@ mod tests {
         compare_avatar_reports("pair", &pair_want, &pair_got);
         #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
         compare_avatar_reports("pair", &pair_got);
+    }
+
+    /// One recorded row in the form the dispatch reads. The recorder keeps all
+    /// eleven `ContactReport` fields and the port keeps the same eleven, so the
+    /// conversion is field for field. `impulse` is carried and not read: the
+    /// pin's `CollisionScore` never reads it and neither does the dispatch, so
+    /// this test asserts on the recording's own value rather than on the
+    /// converted report's.
+    fn recorded_scene_report(report: &RecordedAvatarReport) -> SceneContactReport {
+        SceneContactReport {
+            a: report.a,
+            b: report.b,
+            phase: report.phase,
+            point: std::array::from_fn(|axis| f32::from_bits(report.point[axis])),
+            normal: std::array::from_fn(|axis| f32::from_bits(report.normal[axis])),
+            relative_speed: f32::from_bits(report.speed),
+            impulse: f32::from_bits(report.impulse),
+            user_a: report.user_a,
+            child_user_a: report.child_user_a,
+            user_b: report.user_b,
+            child_user_b: report.child_user_b,
+        }
+    }
+
+    /// The local ids the frame resolves from a set of reports, through the
+    /// production call that resolves them: [`SceneContactReport::dispatch_form`]
+    /// and then [`crate::ActorSets::frame_ids`], on a fresh set, so nothing but
+    /// the reports contributes an id.
+    fn recorded_frame_ids(reports: &[SceneContactReport]) -> Vec<u32> {
+        let contacts: Vec<crate::ContactReport> = reports
+            .iter()
+            .map(SceneContactReport::dispatch_form)
+            .collect();
+        let sets = crate::ActorSets::new();
+        sets.frame_ids(&contacts)
+    }
+
+    /// Q842a (P4.20d1): the four user words `prim-contacts.txt` records, read
+    /// through the two production calls that consume them.
+    ///
+    /// `the_frame_names_the_parts_a_contact_reports` drives a four-box scene and
+    /// asks what Ferroan's own `struck_words` fills. This is the other half:
+    /// every recorded row becomes the `SceneContactReport` it describes and is
+    /// put through the dispatch's own conversion and resolution, and the ids the
+    /// frame must answer with are read off the fixture's keys rather than
+    /// written here. What it witnesses is therefore the **consuming** half —
+    /// `dispatch_form`'s field mapping, and `frame_ids` reading the struck child
+    /// (`ChildUserDataA/B`) and not the body's own (`UserDataA/B`), which is
+    /// `JoltScene.cs` 3266-3267 at Pin9 — against the pin's recorded words. A
+    /// port that resolved the wrong column answers with the root's id where the
+    /// pin answers with the child's, and this test reddens on the linkset case.
+    /// The **producing** half is the scene test's; what binds the two is that
+    /// both name the same four local ids.
+    ///
+    /// What each case shows, and the line each cites:
+    ///
+    /// - `pair` against `pair_quiet` is the Persist gate
+    ///   (`JoltPhysicsBackend.cs` 1633-1635, Pin9). The two cases are the same
+    ///   geometry with the same words and differ only in `wants`, and the
+    ///   difference the recording shows is the forwards, counted here rather
+    ///   than written: a watched pair forwards on every beat it touches, a quiet
+    ///   one forwards none, and both carry the same `Begin` and `End` rows,
+    ///   because the gate never touches an edge.
+    /// - `linkset` is `ResolveStruckPart` (1599-1603) on a welded compound: the
+    ///   root answers its own local id on `UserDataA` and the struck child's on
+    ///   `ChildUserDataA`, and the two differ. That is the only place in the
+    ///   record set where one body's two words are not the same id, and it is
+    ///   what `ResolveChildUserData` (2273-2284) exists for. The striker, which
+    ///   has no child there, answers its own id on both, the fallback's shape.
+    /// - `land` is the terrain record (4590-4591): the land answers 0 on both of
+    ///   its words beside a prim that answers its own on both. `frame_ids` keeps
+    ///   the 0, because the pin adds it to `_frameIds` like any other id, and no
+    ///   prim resolves it — which is why the land branch is a collider set and
+    ///   not an actor.
+    /// - the last assert is the mutation the row's evidence asks for, run inside
+    ///   the test rather than by hand: zero all four words on every row and the
+    ///   frame resolves no prim at all. That is the shape the body path had
+    ///   before this item filled it.
+    ///
+    /// **It reads the recording; it does not replay it.** Nothing steps Jolt
+    /// here, so no geometry is reproduced and no report bit is compared beyond
+    /// the words, and the test needs no hold on the physics library. The pin's
+    /// side of the comparison is `cargo xtask jolt record-verify`, which
+    /// regenerates this file at the pin and compares the whole tree byte for
+    /// byte.
+    #[test]
+    fn the_recorded_body_words_resolve_to_the_parts_they_name() {
+        let recording = include_str!("../../../fixtures/jolt-record/prim-contacts.txt");
+        let (_heartbeat, collision_steps) = assert_contact_recording_header(recording);
+        // The gate is observable only across beats, and the slice count is what
+        // makes one heartbeat's forwards several reports wide.
+        assert!(collision_steps > 1, "the fixture steps one slice");
+        let beats: usize = fixture_word(recording, "beats").parse().expect("beats");
+
+        let pair = case_block(recording, "pair");
+        let quiet = case_block(recording, "pair_quiet");
+        let linkset = case_block(recording, "linkset");
+        let land = case_block(recording, "land");
+        assert_eq!(
+            fixture_word(pair, "wants"),
+            "1",
+            "the watched case is not watched"
+        );
+        assert_eq!(
+            fixture_word(quiet, "wants"),
+            "0",
+            "the quiet case is watched, so it cannot show the gate"
+        );
+        // The two pair cases are one scene, so nothing but the gate can differ
+        // between them: every key the recorder writes for their geometry and
+        // their words has to agree.
+        for key in [
+            "high_pos",
+            "high_lin",
+            "high_user_data",
+            "low_pos",
+            "low_motion",
+            "low_user_data",
+        ] {
+            assert_eq!(
+                fixture_word(pair, key),
+                fixture_word(quiet, key),
+                "{key} differs between the two pair cases"
+            );
+        }
+
+        let pair_rows = parse_beats(pair, "pair", beats, parse_avatar_report);
+        let quiet_rows = parse_beats(quiet, "pair_quiet", beats, parse_avatar_report);
+        let linkset_rows = parse_beats(linkset, "linkset", beats, parse_avatar_report);
+        let land_rows = parse_beats(land, "land", beats, parse_avatar_report);
+
+        // The gate, counted off the recording.
+        let forwards = |rows: &[(usize, Vec<RecordedAvatarReport>)]| {
+            rows.iter()
+                .flat_map(|(_, reports)| reports.iter())
+                .filter(|report| report.phase == SceneContactPhase::Persist)
+                .count()
+        };
+        let watched = forwards(&pair_rows);
+        assert!(
+            watched > beats / 2,
+            "the watched pair forwarded {watched} Persist reports over {beats} beats"
+        );
+        assert_eq!(
+            forwards(&quiet_rows),
+            0,
+            "the quiet pair forwarded Persist reports, which the gate at \
+             1633-1635 does not"
+        );
+        // The edges are never gated, so both cases carry them, and they carry
+        // the same ones: same pair, same four words.
+        let edges = |rows: &[(usize, Vec<RecordedAvatarReport>)]| {
+            rows.iter()
+                .flat_map(|(_, reports)| reports.iter())
+                .filter(|report| report.phase != SceneContactPhase::Persist)
+                .map(|report| {
+                    (
+                        report.phase,
+                        report.a,
+                        report.b,
+                        report.user_a,
+                        report.child_user_a,
+                        report.user_b,
+                        report.child_user_b,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let pair_edges = edges(&pair_rows);
+        assert!(
+            !pair_edges.is_empty(),
+            "neither pair case carries an edge, so there is nothing to compare"
+        );
+        assert_eq!(
+            edges(&quiet_rows),
+            pair_edges,
+            "the two pair cases do not carry the same Begin and End rows"
+        );
+
+        // Every field of every row, and the four words on every side.
+        let all_rows = pair_rows
+            .iter()
+            .chain(quiet_rows.iter())
+            .chain(linkset_rows.iter())
+            .chain(land_rows.iter())
+            .flat_map(|(_, reports)| reports.iter());
+        let mut edges_seen = 0usize;
+        let mut impulse_seen = false;
+        for report in all_rows {
+            // `OnContactRemoved` (`JoltPhysicsBackend.cs` 1583-1595, Pin9) builds
+            // its report from a `default`, so an End carries no manifold: a zero
+            // point, a zero normal, a zero relative speed and a zero impulse. A
+            // port that filled those from the last contact would be wrong here.
+            if report.phase == SceneContactPhase::End {
+                edges_seen += 1;
+                assert_eq!(
+                    report.point, [0; 3],
+                    "an End row carries a point, which 1583-1595's default does not"
+                );
+                assert_eq!(
+                    report.normal, [0; 3],
+                    "an End row carries a normal, which 1583-1595's default does not"
+                );
+                assert_eq!(report.speed, 0, "an End row carries a relative speed");
+                assert_eq!(report.impulse, 0, "an End row carries an impulse");
+            } else if report.impulse != 0 {
+                impulse_seen = true;
+            }
+            assert_ne!(report.a, 0, "a solver report has no body on side A");
+            assert_ne!(report.b, 0, "a solver report has no body on side B");
+        }
+        assert!(edges_seen > 0, "no case carries an End row");
+        assert!(
+            impulse_seen,
+            "no report in the recording carries an impulse, so the estimator \
+             never ran and the gate's other half is unobserved"
+        );
+
+        // `pair` and `pair_quiet`: neither side is a compound, so each names
+        // itself on both of its words.
+        let pair_reports: Vec<SceneContactReport> = pair_rows
+            .iter()
+            .flat_map(|(_, reports)| reports.iter())
+            .map(recorded_scene_report)
+            .collect();
+        for report in &pair_reports {
+            assert_eq!(
+                (report.user_a, report.child_user_a),
+                (report.user_a, report.user_a),
+                "a pair side does not name itself on both of its words"
+            );
+            assert_eq!(
+                (report.user_b, report.child_user_b),
+                (report.user_b, report.user_b),
+                "a pair side does not name itself on both of its words"
+            );
+            assert_ne!(report.user_a, 0, "a prim answers 0 on its own word");
+            assert_ne!(report.user_b, 0, "a prim answers 0 on its own word");
+        }
+        let upper: u32 = fixture_word(pair, "high_user_data")
+            .parse()
+            .expect("upper id");
+        let lower: u32 = fixture_word(pair, "low_user_data")
+            .parse()
+            .expect("lower id");
+        let mut want = vec![upper, lower];
+        want.sort_unstable();
+        assert_eq!(
+            recorded_frame_ids(&pair_reports),
+            want,
+            "the frame resolved the wrong ids from a watched prim pair"
+        );
+
+        // `linkset`: the root's two words differ, and the frame resolves the
+        // child and not the root.
+        let linkset_reports: Vec<SceneContactReport> = linkset_rows
+            .iter()
+            .flat_map(|(_, reports)| reports.iter())
+            .map(recorded_scene_report)
+            .collect();
+        for report in &linkset_reports {
+            assert_ne!(
+                report.user_a, report.child_user_a,
+                "the welded body answers the same id on both words, so no child \
+                 was struck and `ResolveStruckPart` had nothing to resolve"
+            );
+            assert_eq!(
+                (report.user_b, report.child_user_b),
+                (report.user_b, report.user_b),
+                "the striker has no child where it was struck, so it answers its \
+                 own id on both words, which is `ResolveStruckPart`'s fallback"
+            );
+        }
+        let root: u32 = fixture_word(linkset, "root_user_data")
+            .parse()
+            .expect("root id");
+        let child: u32 = fixture_word(linkset, "child_1_user_data")
+            .parse()
+            .expect("child id");
+        let striker: u32 = fixture_word(linkset, "striker_user_data")
+            .parse()
+            .expect("striker id");
+        assert_ne!(root, child, "the two children carry the same id");
+        let mut want = vec![striker, child];
+        want.sort_unstable();
+        let got = recorded_frame_ids(&linkset_reports);
+        assert_eq!(
+            got, want,
+            "the frame resolved the welded linkset to {:?}, and the pin adds \
+             `ChildUserDataA` and `ChildUserDataB` of every non-End report \
+             (`JoltScene.cs` 3266-3267, Pin9)",
+            got
+        );
+        assert!(
+            !got.contains(&root),
+            "the frame resolved the welded root by its `UserDataA`, which \
+             `_frameIds` does not read: the struck part is what a delivery names"
+        );
+
+        // `land`: one side is the land on both words and the other is the prim
+        // on both, and the frame keeps the land's 0 because the pin adds it.
+        let land_reports: Vec<SceneContactReport> = land_rows
+            .iter()
+            .flat_map(|(_, reports)| reports.iter())
+            .map(recorded_scene_report)
+            .collect();
+        let box_id: u32 = fixture_word(land, "box_user_data").parse().expect("box id");
+        for report in &land_reports {
+            let side_a = (report.user_a, report.child_user_a);
+            let side_b = (report.user_b, report.child_user_b);
+            assert_ne!(side_a, side_b, "both sides of a land report are the same");
+            assert!(
+                side_a == (0, 0) || side_b == (0, 0),
+                "neither side of a land report answers 0, so the land is not \
+                 named the way 4590-4591 names it"
+            );
+            let prim = if side_a == (0, 0) { side_b } else { side_a };
+            assert_eq!(
+                prim,
+                (box_id, box_id),
+                "the prim beside the land does not name itself on both words"
+            );
+        }
+        let mut want = vec![0, box_id];
+        want.sort_unstable();
+        assert_eq!(
+            recorded_frame_ids(&land_reports),
+            want,
+            "the frame did not keep the land's 0 among the ids it resolves, \
+             which the pin adds like any other (`JoltScene.cs` 3266-3267)"
+        );
+
+        // The mutation the row's evidence asks for, run here: zero all four
+        // words and the frame resolves no prim at all. This is the shape the
+        // body path had before Q842a filled it, and
+        // `the_frame_names_the_parts_a_contact_reports` is the test that reddens
+        // when it comes back.
+        let zeroed: Vec<SceneContactReport> = linkset_reports
+            .iter()
+            .map(|report| SceneContactReport {
+                user_a: 0,
+                child_user_a: 0,
+                user_b: 0,
+                child_user_b: 0,
+                ..*report
+            })
+            .collect();
+        let zeroed_ids = recorded_frame_ids(&zeroed);
+        assert!(
+            zeroed_ids.iter().all(|id| *id == 0),
+            "zeroed words still resolved {:?}, so a report can name a part \
+             without carrying a word",
+            zeroed_ids
+        );
     }
 
     /// The provider parameters and the two providers of the listener
