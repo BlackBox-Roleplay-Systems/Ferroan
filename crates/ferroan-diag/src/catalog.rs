@@ -1407,10 +1407,11 @@ pub const SCRIPT_LANE_JOIN: &str = "script.lane-join";
 /// The region stop's bound on the script save (`script.save-bound`, Q802): the
 /// stop waits this long for the script thread's command loop to answer
 /// `save_scripts`, the pin's master-scheduler stop waiting its 5 s join
-/// (`PhloxMasterScheduler.cs:93`), before it gives up and the region proceeds
-/// without saved state. A script still inside an execute call holds the command
-/// loop, so an expired save answers nothing and the next start begins those
-/// scripts fresh.
+/// (`PhloxMasterScheduler.cs:93`). A script still inside an execute call holds
+/// that loop, and the wait then goes on: the crossing is the readout, not a
+/// give-up, and the loop answers the save once the drive in flight returns, so
+/// the region proceeds with every held session's state written. The observed
+/// value is the elapsed milliseconds.
 pub const SCRIPT_SAVE_BOUND: &str = "script.save-bound";
 pub const SCRIPT_REZ_REQUESTS: &str = "script.rez-requests";
 pub const SCRIPT_QUANTA_RESUMES: &str = "script.quanta-resumes";
