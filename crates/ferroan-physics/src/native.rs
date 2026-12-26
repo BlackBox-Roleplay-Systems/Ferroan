@@ -2000,9 +2000,11 @@ impl ContactLaw {
     /// body: every create path carries it and every destroy that retires a
     /// body id clears it, as `RemoveBody` removes the record (2241). C#
     /// fills the value from the prim's collision-subscription count
-    /// (`JoltPrim.cs` 576, 880 and 2289–2294); that mechanism is a later
-    /// row, so the production create paths carry `false`, as an
-    /// unsubscribed prim's record carries false in C#.
+    /// (`JoltPrim.cs` 576, 880 and 2289–2294). Q842a (P4.20d1) carries the
+    /// part's own [`ScenePrim::wants_contact_events`] through
+    /// [`RegionScene::carry_wants`], so a physical part's record watches from
+    /// the create and a continuing pair is forwarded; the terrain and the
+    /// test-held boxes carry `false`, as their records do in C#.
     fn set_wants(&self, body: u32, wants: bool) {
         self.wants
             .write()
@@ -2144,6 +2146,24 @@ impl ContactLaw {
     /// is not one, as the C# null-conditional read answers false.
     fn is_marker(&self, id: u32) -> bool {
         self.stamps_read().get(&id).is_some_and(|rec| rec.marker)
+    }
+
+    /// `JoltPrim.BodyAwake`'s engine read for a batch of bodies, in one read of
+    /// the record (`JoltPrim.cs` 2274–2277, Pin9): `root._body.IsValid &&
+    /// _backend.IsBodyAwake(root._body)`. The pin asks the engine live; this
+    /// reads the record's flag, which is the same set at every point between
+    /// steps: the activation listener fires synchronously from
+    /// `ActivateBodies` and `DeactivateBodies`, [`Self::drain_activations`]
+    /// consumes what it queued at the end of each update, and nothing changes
+    /// an activation between that drain and the next frame's dispatch. An
+    /// absent body answers false, as `_body.IsValid` does for a body the scene
+    /// does not hold.
+    fn awake_all(&self, bodies: &[u32]) -> Vec<bool> {
+        let guard = self.stamps_read();
+        bodies
+            .iter()
+            .map(|id| guard.get(id).is_some_and(|rec| rec.awake))
+            .collect()
     }
 
     /// `BodyHadContact` (2975–2984, Pin9): the contact the step that ran
@@ -8962,20 +8982,20 @@ impl RegionScene {
     /// and the two fields reach no decision here because `hold_asleep` and the
     /// score publication both skip an avatar (3370–3382, 3409–3415, Pin9).
     ///
-    /// **The list carries no prim, and that is the whole of the ring's
-    /// capability and not a shortcut.** The pin's `_framePrims` resolves a
-    /// struck part by its local id, which only `BuildContact`'s four user words
-    /// carry (`JoltPhysicsBackend.cs` 1688–1706, Pin9), and this port's ring stores
-    /// none of them on a body-vs-body report — see [`SceneContactReport`]. So a
-    /// prim's contact arrives naming child id 0 on both sides, `IsSubscribedPrim`
-    /// resolves nothing for it, and the dispatch's prim branch tells nobody
-    /// however long the list is. The three things a prim actor would still
-    /// change are all inert for the same reason or are discarded: `hold_asleep`
-    /// skips an id `is_subscribed_prim` refuses, the score publication skips an
-    /// avatar and reaches no reader until P3.18a wires the delivery, and
-    /// `IsVolumeDetectPrim` suppression of the *other* side is the one real
-    /// gap — a character touching a volume detector is told where the pin would
-    /// not tell it. docs/found/Q153e.md records that.
+    /// **The list carries characters only.** The pin's frame actor map is
+    /// `_framePrims ∪ _frameAvatars` (`JoltScene.cs` 3277–3293, Pin9), this is
+    /// the avatar half of it and [`Self::frame_prims`] the prim half, which
+    /// Q842a (P4.20d1) adds beside this one. What this list leaves out is every
+    /// prim, and a prim's contact reaches the dispatch's prim branch only
+    /// through the other list. docs/found/Q153e.md records the door before
+    /// Q842a: the ring stored no user words on a body-vs-body report, so a
+    /// prim's contact arrived naming child id 0 on both sides, `IsSubscribedPrim`
+    /// resolved nothing for it, and three things were inert for it — the asleep
+    /// hold, the score publication, and `IsVolumeDetectPrim`'s suppression of
+    /// the *other* side, which told a character standing in a volume detector
+    /// where the pin would not. The four words and this pair of lists close all
+    /// three; whether anything a prim is now told reaches a script is Q842b
+    /// (P4.20d2), and nothing does yet.
     #[must_use]
     pub(crate) fn frame_avatars(&self) -> Vec<crate::Actor> {
         self.characters
@@ -8987,6 +9007,106 @@ impl RegionScene {
                 awake: true,
                 volume_detect: false,
                 avatar: true,
+            })
+            .collect()
+    }
+
+    /// `JoltScene._framePrims` (`JoltScene.cs` 3277–3283, Pin9) for the ids
+    /// [`crate::ActorSets::frame_ids`] collected: one [`crate::Actor`] per id
+    /// this scene resolves to a placed part. A report names a struck part by
+    /// its local id and the dispatch resolves that id through this map, so an
+    /// id that is not here is an id the frame tells nobody about.
+    ///
+    /// An id the scene does not hold resolves to nothing, as
+    /// `_prims.TryGetValue` answers false, and that includes 0: the terrain's
+    /// record carries `UserData = 0u` (`JoltPhysicsBackend.cs` 4590, Pin9), so
+    /// land is named as a collider and never as an actor.
+    ///
+    /// The three fields the pin reads through `_linkRoot ?? this` —
+    /// `IsVolumeDetectPart` (2271), `BodyAwake` (2274–2277) and
+    /// `PhysicalAndAsleep`'s `_isPhysical` (2278–2281) — are the **root's**,
+    /// because a welded child has no body of its own. `subscribed` is the
+    /// struck part's own: `IsSubscribedPrim` (3428–3429) asks
+    /// `p.SubscribedEvents()`, which reads that part's `_subscribedMs`
+    /// (`JoltPrim.cs` 2296), and it is the same value
+    /// [`ScenePrim::wants_contact_events`] carries into the body record. A part
+    /// with no subscription is in the list and answers `subscribed: false`, so
+    /// `IsSubscribedPrim` refuses it and the asleep hold skips it, exactly as
+    /// the pin's does.
+    ///
+    /// **The list is the frame's and not the region's.** Only the ids
+    /// [`crate::ActorSets::frame_ids`] names are resolved, so a region with some
+    /// hundreds of resting objects costs the parts that frame actually touched
+    /// and not the parts it holds — the bound the pin's `_framePrims` takes
+    /// too, since it resolves `_frameIds` and nothing else. What neither side
+    /// bounds is that set itself: it is the frame's contacts plus the tracker's
+    /// own carry-over, which is what the ring's cap and `_contactBufMax` bound.
+    #[must_use]
+    pub(crate) fn frame_prims(&self, ids: &[u32]) -> Vec<crate::Actor> {
+        /// One struck id, resolved to what the pin reads off it.
+        struct Struck {
+            id: u32,
+            /// The body the awake flag is read from: the part's own when it has
+            /// one, its linkset root's when it does not.
+            body: u32,
+            /// The struck part's own subscription.
+            subscribed: bool,
+            /// The root's `_isVolumeDetect` and `_isPhysical`.
+            volume_detect: bool,
+            physical: bool,
+        }
+        let mut struck: Vec<Struck> = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(held) = self.prims.get(id) {
+                // A solo part, or a linkset root: its own body, its own
+                // descriptor.
+                struck.push(Struck {
+                    id: *id,
+                    body: held.id,
+                    subscribed: held.prim.wants_contact_events,
+                    volume_detect: held.prim.sensor,
+                    physical: held.prim.physical,
+                });
+                continue;
+            }
+            // A welded child left `prims` when it was welded, and `linked_to`
+            // names it by the root that now holds it.
+            let Some(root) = self.linked_to.get(id).and_then(|root| self.prims.get(root)) else {
+                continue;
+            };
+            struck.push(Struck {
+                id: *id,
+                body: root.id,
+                // The child's own descriptor: the pin subscribes per part
+                // (`SceneObjectPart` of the child) and tells the struck part.
+                subscribed: root
+                    .children
+                    .iter()
+                    .any(|child| child.local == *id && child.prim.wants_contact_events),
+                volume_detect: root.prim.sensor,
+                physical: root.prim.physical,
+            });
+        }
+        // One read of the record for the whole list, where the pin's loop
+        // makes one `IsBodyAwake` call per actor: the stamp guard is the same
+        // lock either way and a welded linkset's children share one body.
+        let awake = match self.sink.law() {
+            Some(law) => {
+                let bodies: Vec<u32> = struck.iter().map(|part| part.body).collect();
+                law.awake_all(&bodies)
+            }
+            None => Vec::new(),
+        };
+        struck
+            .into_iter()
+            .zip(awake)
+            .map(|(part, awake)| crate::Actor {
+                id: part.id,
+                subscribed: part.subscribed,
+                physical: part.physical,
+                awake,
+                volume_detect: part.volume_detect,
+                avatar: false,
             })
             .collect()
     }
@@ -22429,6 +22549,20 @@ mod tests {
             rotation_axis_locks: 0,
             wants_contact_events: false,
         }
+    }
+
+    /// [`force_test_box`] with the one field the Q842a frame tests vary: a part
+    /// that wants contact events, which is what a physical, non-volume-detect
+    /// part carries in production (`SceneObjectPart.UpdatePhysicsSubscribedEvents`'
+    /// `hassound`, `SceneObjectPart.cs` 5423, Pin9) and what
+    /// [`ScenePrim::wants_contact_events`] carries into the body record. The
+    /// restitution goes to zero beside it, because a stack that bounces does not
+    /// rest and the pair the test wants reported is a resting one.
+    fn contact_box(local: u32, position: [f32; 3], wants: bool) -> crate::ScenePrim {
+        let mut prim = force_test_box(local, local, position, true);
+        prim.restitution = 0.0;
+        prim.wants_contact_events = wants;
+        prim
     }
 
     /// The harness push-scale recording, walked section by section
@@ -68810,6 +68944,200 @@ mod tests {
         assert!(
             carried,
             "the body the delink made carries no record, which `AddBody` does (2157, 2168)"
+        );
+    }
+
+    /// Q842a (P4.20d1): the frame's actor list resolves a prim, and the four
+    /// user words on a body report are the only thing that resolves it.
+    ///
+    /// This makes the five calls `thread.rs`'s `dispatch_avatar_planes` makes,
+    /// in its order, and reads what the last one returns:
+    /// [`RegionScene::drain_contacts`], [`SceneContactReport::dispatch_form`],
+    /// [`crate::ActorSets::frame_ids`] (`JoltScene.cs` 3260–3276, Pin9),
+    /// [`RegionScene::frame_prims`] beside [`RegionScene::frame_avatars`]
+    /// (3277–3293) and [`crate::ActorSets::dispatch`]. The worker keeps the
+    /// planes and drops the sends, because a prim's delivery reaches no script
+    /// until Q842b (P4.20d2); the sends are the only place this ring can be
+    /// read, so this reads them.
+    ///
+    /// Four boxes on the level map, in two objects: a solo box with a second
+    /// dropped onto it, and a pair welded into one linkset. So one frame's
+    /// reports name a prim against land, a prim against a prim and a welded
+    /// child by its own local id, and the dispatch tells each of them. All four
+    /// want contact events, which is what makes the continuing pair forwarded
+    /// at all: the Persist gate (`JoltPhysicsBackend.cs` 1633–1635, Pin9) drops
+    /// a report neither body listens for.
+    ///
+    /// **The land witness is the solo box, not the linkset.** Jolt names one
+    /// sub-shape of a compound in a contact against the terrain, and in a run of
+    /// this scene that sub-shape is the child, so the compound's root is never
+    /// named against land and a land assert on the root would fail whenever the
+    /// child stopped resolving. `solo_land` therefore reads 9601's own delivery,
+    /// which no change to the `linked_to` branch can reach.
+    ///
+    /// **Zeroing the words reddens every assert but `persists`.** A report whose
+    /// `ChildUserDataA/B` are 0 on both sides puts 0 in `frame_ids`, no prim
+    /// resolves 0, `IsSubscribedPrim` (3428–3429) tells nobody and `sends` stays
+    /// empty however long the scene runs; the word asserts fail on their own,
+    /// because a zeroed side is 0 on both of its words and the land assert asks
+    /// for a side that is 0 while the other is not.
+    ///
+    /// `persists` is the third piece's witness and answers to a different
+    /// mutation: the Persist gate forwards a continuing pair only while one body
+    /// listens, and what makes it listen is [`ScenePrim::wants_contact_events`]
+    /// reaching the body record. Passing `false` for `wants` at the `set_wants`
+    /// call inside `RegionScene::carry_wants` reddens that assert alone and
+    /// leaves the other six green, which is the difference between a body the
+    /// ring watches and one it does not: a `Begin` is never gated, so only the
+    /// continuing half goes.
+    ///
+    /// The `place_prim` carry on its own does not redden it, and that is worth
+    /// recording rather than fixing: the weld rebuild re-reads the flag off the
+    /// held part, so a linkset's compound listens even when the create that
+    /// placed it recorded nothing. `carry_wants` is the one funnel every create
+    /// path goes through, so it is where the mutation belongs.
+    #[test]
+    fn the_frame_names_the_parts_a_contact_reports() {
+        let _hold = hold_jolt();
+        let (prim_word, child_word, land_word, solo_land, pair, persists, told) =
+            run_scene(|scene| {
+                scene.set_height_map(&level_map(25.0)).expect("terrain");
+                let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+                // The warm-up step the harness runs before Setup.
+                scene.advance(1, heartbeat, 6).expect("the warm-up");
+                assert_eq!(
+                    scene.sync_prims(
+                        &[],
+                        &[
+                            contact_box(9601, [126.0, 128.0, 25.55], true),
+                            contact_box(9611, [132.0, 128.0, 25.55], true),
+                            contact_box(9613, [134.0, 128.0, 25.55], true),
+                        ],
+                    ),
+                    3
+                );
+                // 9613 is welded into 9611's compound, so it leaves `prims` and
+                // is named by `linked_to` — the branch `RegionScene::frame_prims`
+                // reads for a linkset child, and the one
+                // `ResolveStruckPart`'s sub-shape lookup feeds.
+                assert!(scene.link_prim(9613, 9611), "the link was refused");
+                scene.drain_dirty_links();
+                assert_eq!(
+                    scene.sync_prims(&[], &[contact_box(9602, [126.0, 128.0, 27.5], true)]),
+                    1
+                );
+                let mut sets = crate::ActorSets::new();
+                let mut prim_word = false;
+                let mut child_word = false;
+                let mut land_word = false;
+                let mut solo_land = false;
+                let mut pair = false;
+                let mut persists = 0usize;
+                let mut told = std::collections::BTreeSet::new();
+                // `should_deliver_to_part`'s repeat window reads `Now`, so the
+                // frames carry the time the worker's own clock would.
+                let mut time = 0.0f64;
+                for _ in 0..120 {
+                    scene.advance(1, heartbeat, 6).expect("step");
+                    let drained = scene.drain_contacts();
+                    let contacts: Vec<crate::ContactReport> = drained
+                        .iter()
+                        .map(crate::SceneContactReport::dispatch_form)
+                        .collect();
+                    persists += contacts
+                        .iter()
+                        .filter(|contact| contact.phase == crate::ContactPhase::Persist)
+                        .count();
+                    for report in &drained {
+                        // Both struck parts of a solver report are a local id
+                        // (`ResolveStruckPart`, `JoltPhysicsBackend.cs`
+                        // 1599–1603, Pin9), and the terrain's record carries
+                        // `UserData = 0u` (4590).
+                        if report.child_user_a != 0 && report.child_user_b != 0 {
+                            prim_word = true;
+                        }
+                        if report.child_user_a == 9613 || report.child_user_b == 9613 {
+                            child_word = true;
+                        }
+                        let zero_a = report.user_a == 0 && report.child_user_a == 0;
+                        let zero_b = report.user_b == 0 && report.child_user_b == 0;
+                        if (zero_a && report.child_user_b != 0)
+                            || (zero_b && report.child_user_a != 0)
+                        {
+                            land_word = true;
+                        }
+                    }
+                    let ids = sets.frame_ids(&contacts);
+                    let mut actors = scene.frame_avatars();
+                    actors.extend(scene.frame_prims(&ids));
+                    time += f64::from(heartbeat);
+                    let out = sets.dispatch(&crate::FrameInput {
+                        time,
+                        merge_substeps: true,
+                        overflow: false,
+                        capacity: super::CONTACT_RING_CAP,
+                        actors,
+                        contacts,
+                    });
+                    for send in out.sends {
+                        told.insert(send.prim);
+                        let colliders: Vec<u32> =
+                            send.colliders.iter().map(|(id, _)| *id).collect();
+                        // The land branch, on the box that is alone: a set
+                        // naming collider 0 goes every heartbeat, however
+                        // unchanged (`NamesAnObject`,
+                        // `CollisionFrameTracker.cs` 70–76, Pin9).
+                        if send.prim == 9601 && colliders.contains(&0) {
+                            solo_land = true;
+                        }
+                        if (send.prim == 9601 && colliders.contains(&9602))
+                            || (send.prim == 9602 && colliders.contains(&9601))
+                        {
+                            pair = true;
+                        }
+                    }
+                }
+                Ok((
+                    prim_word, child_word, land_word, solo_land, pair, persists, told,
+                ))
+            });
+        assert!(
+            prim_word,
+            "no body report named a struck part on both sides, which \
+             `BuildContact`'s four user words do (1688–1706, Pin9)"
+        );
+        assert!(
+            child_word,
+            "no report named the welded child by its own local id, which \
+             `ResolveStruckPart`'s sub-shape lookup does (1599–1603, Pin9)"
+        );
+        assert!(
+            land_word,
+            "no report named the terrain as 0 beside a part that is not, \
+             which a prim resting on the land does (4590, Pin9)"
+        );
+        assert!(
+            solo_land,
+            "the box resting alone on the terrain was never told collider 0, so \
+             the land branch of a prim's set never fired"
+        );
+        assert!(
+            pair,
+            "no prim was told the other prim, so `_framePrims` resolved \
+             nothing and the prim branch told nobody (3277–3283, Pin9)"
+        );
+        assert!(
+            told.contains(&9601) && told.contains(&9602) && told.contains(&9613),
+            "the dispatch told {:?}, and all four boxes want contact events; \
+             the welded child is missing when `_framePrims` does not resolve \
+             it through `linked_to` (3277–3283, Pin9)",
+            told
+        );
+        assert!(
+            persists > 0,
+            "the gate forwarded no continuing pair, so neither body's record \
+             watched: `WantsContactEvents` is `_subscribedMs > 0` at create \
+             (`JoltPrim.cs` 576, Pin9) and the gate reads it (1633–1635)"
         );
     }
 
