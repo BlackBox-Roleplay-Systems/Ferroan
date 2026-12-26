@@ -68,6 +68,14 @@ fn settings(fixture: &Value) -> GridSettings {
             .as_str()
             .unwrap_or("false")
             == "true",
+        // The recorded run's config carries no `AllowHypergridMapSearch`, so
+        // the pin's own default at `GridService.cs` 55 stands: a host-bearing
+        // URI in the recorded cases answers as a non-local host with the map
+        // search off.
+        allow_hypergrid_map_search: config["AllowHypergridMapSearch"]
+            .as_str()
+            .unwrap_or("false")
+            == "true",
     }
 }
 

@@ -16,6 +16,7 @@ mod error;
 mod llsd_http;
 mod nodelay;
 mod query;
+pub mod serve;
 mod service;
 mod value;
 mod xml;
@@ -32,11 +33,13 @@ pub use query::{
     build_query_string, parse_query_string, parse_query_string_limited,
     parse_query_with_list_limit, url_decode,
 };
+pub use serve::{ConnectionBudget, Limits, served};
 pub use service::{BodyLimit, FormBody, XmlResponse, form_router, read_body, xml_response};
 pub use value::{Field, FieldMap};
 pub use xml::{build_xml_response, parse_xml_response, parse_xml_response_limited};
 pub use xmlrpc::{
-    Call, Int32Error, ReplyBody, XmlRpcError, XmlValue, parse_call, parse_int32, serialize_reply,
+    Call, Int32Error, ReplyBody, XmlRpcError, XmlValue, parse_call, parse_int32, parse_response,
+    serialize_call, serialize_reply,
 };
 
 /// Tranquillity revision of the committed `fixtures/http` documents.

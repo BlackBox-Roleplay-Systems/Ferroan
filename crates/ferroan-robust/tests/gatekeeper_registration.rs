@@ -1,0 +1,331 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+//! Q37a2a: the gatekeeper's seat on the root dispatch, driven through the
+//! shipped binary.
+//!
+//! `GatekeeperServerConnector.cs` 56–63 reads `[GatekeeperService]` and
+//! leaves the service null when the section is absent, and 89–90 registers
+//! `link_region` and `get_region` on the root when it is there. The arm in
+//! `main.rs` that does the registering is the one piece of this item no other
+//! test reaches — `tests/grid/gatekeeper.rs`'s replay runs the service and the
+//! document builders in-process — so both arms are driven here through the
+//! process itself, from one ini with the section and one without it and nothing
+//! else between them.
+//!
+//! The on arm posts the recording's own bytes. The request is the body
+//! `fixtures/hg-baseline/baselines.json` holds for grid a's `link_region`
+//! "unknown name" probe, and the reply is compared with the body the pin's C#
+//! answered it, after the one substitution the run's own port needs: the
+//! gatekeeper URL the reply's `external_name` carries is the ini's
+//! `GatekeeperURI`, which this test writes as its own listener's address and
+//! the recording wrote as grid a's fixed one. Every other byte stands as it is
+//! — the seven members, the ordinal order the serializer writes them in, the
+//! capitalised `False`, the self-closing `<string />` for the empty image URL
+//! and the nil uuid. A gate deleted, a table emptied or a member renamed
+//! reddens this.
+//!
+//! `get_region` has no recorded probe, so no capture witnesses its bytes and
+//! none is claimed here. What is asserted is that the name is answered rather
+//! than refused, and that the answer carries the two members `GetRegionCore`
+//! writes when the region is null — `message` and `result` in ordinal order,
+//! `result` the lowercase `false` this document spells where `link_region`'s
+//! carries the capitalised pair.
+//!
+//! The store is the Null provider, so no region exists and the lookup the
+//! pin's handler makes answers the null it answers here: `link_region` refuses
+//! with "Region not found" and `get_region` with the teleport destination's
+//! absence. `[GridInfoService]` is in both inis so the root dispatch is
+//! non-empty on the off arm, where the answer under test is the `-32601` fault
+//! and not the listener's own 404.
+
+#[path = "port_harness/mod.rs"]
+mod port_harness;
+
+use port_harness::free_port;
+use std::fs;
+use std::io::{Read as _, Write as _};
+use std::net::{SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+static DIRS: AtomicUsize = AtomicUsize::new(0);
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        // `startup_gate.rs`'s naming: pid, nanoseconds and a per-process
+        // counter, so the Drop only ever removes a directory this run created.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|since| since.as_nanos())
+            .unwrap_or_default();
+        let dir = std::env::temp_dir().join(format!(
+            "ferroan-robust-gatekeeper-{tag}-{}-{nanos}-{}",
+            std::process::id(),
+            DIRS.fetch_add(1, Ordering::SeqCst)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Kills the child when the test ends on any path, so a failing assertion
+/// cannot leave a served process behind.
+struct ChildGuard(Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The recorded pair, as the fixture holds it: the lowercase hex back to text.
+fn fixture() -> serde_json::Value {
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hg-baseline/baselines.json");
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(value["pin"], ferroan_http::REFERENCE_TRANQUILLITY_REVISION);
+    assert_eq!(value["suite"].as_str(), Some("hg-baselines"));
+    value
+}
+
+fn unhex(text: &str) -> String {
+    let bytes: Vec<u8> = text
+        .as_bytes()
+        .chunks(2)
+        .map(|pair| {
+            u8::from_str_radix(std::str::from_utf8(pair).expect("hex"), 16).expect("a hex pair")
+        })
+        .collect();
+    String::from_utf8(bytes).expect("the recording is UTF-8")
+}
+
+/// One of the two grids' recorded `link_region` probes, by its label.
+fn probe(label: &str, grid: usize) -> serde_json::Value {
+    let fixture = fixture();
+    let probes = fixture["grids"][grid]["gatekeeper"]
+        .as_array()
+        .expect("the grids carry their gatekeeper probes");
+    probes
+        .iter()
+        .find(|probe| probe["label"].as_str() == Some(label))
+        .unwrap_or_else(|| panic!("the recording carries no {label} probe"))
+        .clone()
+}
+
+/// The ini both runs share, with the gatekeeper's section as the only
+/// difference between them.
+fn ini(port: u16, gatekeeper: bool) -> String {
+    let section = if gatekeeper {
+        format!(
+            "[GatekeeperService]\n    \
+             GridService = \"OpenSim.Services.GridService.dll:GridService\"\n    \
+             PresenceService = \"OpenSim.Services.PresenceService.dll:PresenceService\"\n    \
+             GatekeeperURI = \"http://127.0.0.1:{port}/\"\n\n"
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "[Network]\n    port = {port}\n    bind_ip_address = \"127.0.0.1\"\n\n\
+         [GridService]\n    \
+         LocalServiceModule = \"OpenSim.Services.GridService.dll:GridService\"\n    \
+         StorageProvider = \"OpenSim.Data.Null.dll\"\n\n\
+         [PresenceService]\n    \
+         LocalServiceModule = \"OpenSim.Services.PresenceService.dll:PresenceService\"\n    \
+         StorageProvider = \"OpenSim.Data.Null.dll\"\n\n\
+         [GridInfoService]\n    login = http://127.0.0.1:{port}/\n    \
+         gridname = Ferroan Test Grid\n    gridnick = ferroan\n\n\
+         {section}"
+    )
+}
+
+/// Write the ini, spawn the process and wait for the listener, refusing the
+/// child's own stderr into the panic when it died first.
+fn serve(tag: &str, gatekeeper: bool) -> (ChildGuard, SocketAddr, TempDir) {
+    let dir = TempDir::new(tag);
+    let port = free_port();
+    fs::write(
+        dir.path("OpenSim.Server.GridServer.ini"),
+        ini(port, gatekeeper),
+    )
+    .unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_ferroan-robust"))
+        .current_dir(&dir.0)
+        .env_remove("LOGDIR")
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(
+            fs::File::create(dir.path("robust.stderr")).unwrap(),
+        ))
+        .spawn()
+        .unwrap();
+    let mut child = ChildGuard(child);
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if TcpStream::connect(addr).is_ok() {
+            break;
+        }
+        if let Some(status) = child.0.try_wait().unwrap() {
+            let mut stderr = String::new();
+            fs::File::open(dir.path("robust.stderr"))
+                .unwrap()
+                .read_to_string(&mut stderr)
+                .unwrap();
+            panic!("the process exited before serving ({status}): {stderr}");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the process never opened the root's port {port}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    (child, addr, dir)
+}
+
+/// One POST of `body` to the root as XML-RPC, and the reply's head and body.
+fn post(addr: SocketAddr, body: &str) -> (String, String) {
+    let request = format!(
+        "POST / HTTP/1.1\r\nHost: {addr}\r\nContent-Type: text/xml\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).unwrap();
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    text.split_once("\r\n\r\n")
+        .map(|(head, reply)| (head.to_string(), reply.to_string()))
+        .expect("a status line and a reply")
+}
+
+fn method_call(name: &str, members: &str) -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?><methodCall>\
+         <methodName>{name}</methodName><params><param><value><struct>\
+         {members}</struct></value></param></params></methodCall>"
+    )
+}
+
+fn member(name: &str, value: &str) -> String {
+    format!("<member><name>{name}</name><value><string>{value}</string></value></member>")
+}
+
+/// The on arm: the recording's request answered with the recording's reply,
+/// and `get_region` answered where the off arm refuses it.
+#[test]
+fn the_section_registers_the_pair_and_answers_the_recording() {
+    let (_child, addr, _dir) = serve("on", true);
+    let port = addr.port();
+
+    // The recorded request, posted unchanged, and the recorded reply it owes.
+    let recorded_probe = probe("link_region unknown name", 0);
+    let request = recorded_probe["body"]
+        .as_str()
+        .expect("the probe carries its body")
+        .to_owned();
+    let (_head, reply) = post(addr, &unhex(&request));
+    let recorded = unhex(
+        recorded_probe["reply"]
+            .as_str()
+            .expect("the probe carries its reply"),
+    );
+    let theirs = "http://127.0.0.1:9010/";
+    let ours = format!("http://127.0.0.1:{port}/");
+    assert_eq!(
+        recorded.matches(theirs).count(),
+        1,
+        "the recording names the gatekeeper URL once, so the substitution below \
+         replaces the URL and nothing else: {recorded}"
+    );
+    assert_eq!(
+        reply,
+        recorded.replace(theirs, &ours),
+        "the shipped binary did not answer the recording's request with the \
+         recording's reply"
+    );
+
+    // `get_region`, which no probe records. The null region answers the two
+    // members `GetRegionCore` writes for it, in ordinal order and with the
+    // lowercase `result` this document spells.
+    let (_head, reply) = post(
+        addr,
+        &method_call(
+            "get_region",
+            &member("region_uuid", "b7d4e2f9-5c18-4a63-9e07-2f8b1d64a3c5"),
+        ),
+    );
+    assert!(
+        reply.starts_with("<?xml version=\"1.0\" encoding=\"utf-8\"?><methodResponse>"),
+        "get_region was not answered as an XML-RPC reply: {reply:?}"
+    );
+    assert!(
+        !reply.contains("-32601"),
+        "the name was registered but not answered: {reply:?}"
+    );
+    assert_eq!(
+        reply,
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?><methodResponse><params><param>\
+         <value><struct>\
+         <member><name>message</name><value><string>The teleport destination could \
+         not be found.</string></value></member>\
+         <member><name>result</name><value><string>false</string></value></member>\
+         </struct></value></param></params></methodResponse>",
+        "the null region's document is not the two members the pin's hashtable \
+         holds"
+    );
+}
+
+/// The off arm: the same root, served by the same mount, refusing both names
+/// while answering the name another connector registered.
+#[test]
+fn without_the_section_the_root_refuses_both_names() {
+    let (_child, addr, _dir) = serve("off", false);
+
+    for name in ["link_region", "get_region"] {
+        let (head, reply) = post(addr, &method_call(name, ""));
+        assert!(
+            head.starts_with("HTTP/1.1 200"),
+            "the root did not answer {name} at all: {head:?}, body: {reply:?}"
+        );
+        assert!(
+            reply.contains("-32601") && reply.contains(name),
+            "the unregistered name is not the pin's fault: {reply:?}"
+        );
+        assert!(
+            !head.to_lowercase().contains("access-control-allow-origin"),
+            "the not-found branch carries no CORS header (`BaseHttpServer.cs` \
+             1262-1269): {head:?}"
+        );
+    }
+
+    // The root is served: a name `GridInfoServerInConnector.cs` 51 registered
+    // answers, so the refusals above are about the gatekeeper's names and not
+    // about a dispatch that mounted nothing.
+    let (_head, reply) = post(addr, &method_call("get_grid_info", ""));
+    assert!(
+        reply.contains("Ferroan Test Grid"),
+        "the grid-info method did not answer on the same root: {reply:?}"
+    );
+}

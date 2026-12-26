@@ -48,6 +48,40 @@ pub(super) fn motion_of(update: ferroan_client::AgentMotionUpdate) -> ferroan_sc
     }
 }
 
+/// The hop's attachments as the frame's own type (Q571i): the pin's `Unpack`
+/// (`ChildAgentDataUpdate.cs` 900–905) reads the same four keys back, and the
+/// frame's crossing receiver lands the groups they name.
+pub(super) fn cross_attachments(
+    attachments: Vec<ferroan_client::CrossAttachment>,
+) -> Vec<ferroan_scene::CrossAttachment> {
+    attachments
+        .into_iter()
+        .map(|entry| ferroan_scene::CrossAttachment {
+            sog: entry.sog,
+            extra: entry.extra,
+            modified: entry.modified,
+            state: entry.state,
+        })
+        .collect()
+}
+
+/// The frame's answered attachments as the circuit's type: the departing
+/// region's worn groups ride the `Departure` reply out to the hop
+/// (`CopyAttachments` 315–345 at the pin).
+pub(super) fn departure_attachments(
+    attachments: Vec<ferroan_scene::CrossAttachment>,
+) -> Vec<ferroan_client::CrossAttachment> {
+    attachments
+        .into_iter()
+        .map(|entry| ferroan_client::CrossAttachment {
+            sog: entry.sog,
+            extra: entry.extra,
+            modified: entry.modified,
+            state: entry.state,
+        })
+        .collect()
+}
+
 pub(super) fn rez_of(added: AddedPrim) -> ferroan_scene::RezRequest {
     ferroan_scene::RezRequest {
         group: added.group,
@@ -118,6 +152,20 @@ pub(super) fn scene_call_with_address(
                 agent,
                 ferroan_scene::LocalTeleport {
                     position: request.position,
+                    // The client path carries no velocity of its own, and zeroes
+                    // what the presence had. The pin lands a viewer's within-region
+                    // request in `EntityTransferModule.TeleportAgentWithinRegion`
+                    // (`EntityTransferModule.cs` 703-776, from
+                    // `HandleTeleportLocationRequest`, `LLClientView.cs` 10776),
+                    // which sets `sp.Velocity = Vector3.Zero` at 764 and then calls
+                    // `sp.Teleport(position)` at 765 - `TeleportWithMomentum(pos,
+                    // Vector3.Zero)` (`ScenePresence.cs` 1838-1841), whose momentum
+                    // write at 1889 is therefore zero. So this passes zero, as the
+                    // move it stands in for does. The velocity this request now
+                    // carries belongs to the script door, `ScenePresence.LocalTeleport`
+                    // (1909), which `osLocalTeleportAgent` reaches and Ferroan has not
+                    // bound; see `docs/found/Q511b.md`.
+                    velocity: [0.0; 3],
                     look_at: request.look_at,
                     half_height: request.half_height,
                     default_landing: request.default_landing,
@@ -149,6 +197,10 @@ pub(super) fn scene_call_with_address(
                         always_run: pose.always_run,
                         animations: scene_animations(pose.animations),
                     },
+                    // `Unpack` (892–908) read the four keys back at the PUT;
+                    // the frame's receiver lands them once the pose is stored
+                    // (Q571i).
+                    attachments: cross_attachments(pose.attachments),
                 },
             ),
             |stored| Ok(pose_reply(stored)),
@@ -203,6 +255,7 @@ pub(super) fn scene_call_with_address(
                 ferroan_client::SceneDeparture {
                     flying: false,
                     pose: ferroan_client::HopPose::default(),
+                    attachments: Vec::new(),
                 },
                 |departure| ferroan_client::SceneDeparture {
                     flying: departure.flying,
@@ -213,6 +266,9 @@ pub(super) fn scene_call_with_address(
                         body_rotation: departure.body_rotation,
                         animations: agent_animations(departure.animations),
                     },
+                    // `CopyAttachments` 315–345: what the departing frame
+                    // wore answers here and rides out as `attach_objects`.
+                    attachments: departure_attachments(departure.attachments),
                 },
             );
             Ok(SceneReply::Departure(departure))
@@ -345,6 +401,14 @@ pub(super) fn scene_call_with_address(
             entries,
         } => queued(frame.parcel_access_update(agent, flags, transaction_id, local_id, entries)),
         SceneCall::ParcelBuyPass { local_id } => queued(frame.parcel_buy_pass(agent, local_id)),
+        // `SetHome` (324, Q658b): the frame's one inbound slot and no answer,
+        // as `ClientOnSetHome` (`LandManagementModule.cs` 2646-2696) returns
+        // nothing. Every outcome is an alert, and the alert comes back from the
+        // set-home worker through `Request::SetHomeAlert` rather than down this
+        // leg, because the chain's last four reads are service calls.
+        SceneCall::SetHome { position, look_at } => {
+            queued(frame.set_home(agent, position, look_at))
+        }
         SceneCall::ModifyTerrain(blocks) => queued(frame.modify_terrain(agent, blocks)),
         SceneCall::ParcelSelectObjects {
             local_id,
@@ -449,6 +513,18 @@ pub(super) fn scene_call_with_address(
             flags,
             local_ids,
         } => queued(frame.object_duplicate(agent, group_id, offset, flags, local_ids)),
+        // `ObjectOwner` (100, Q757): the header's new owner and group and
+        // every local id the packet listed, in its own order. The gate that
+        // refuses a deed and the walk that answers the asker both run in the
+        // frame, so one post carries the whole request. One post, no answer,
+        // as `Scene.ObjectOwner` (`Scene.Inventory.cs` 3581–3653) returns
+        // nothing and `HandleObjectOwner` (`LLClientView.cs` 11536–11547)
+        // invokes it without waiting.
+        SceneCall::ObjectOwner {
+            owner_id,
+            group_id,
+            local_ids,
+        } => queued(frame.object_owner(agent, owner_id, group_id, local_ids)),
         SceneCall::AgentDataUpdateRequest => {
             // The login-scene closure routes this call to the groups bridge
             // before it reaches the frame; the arm keeps the match exhaustive

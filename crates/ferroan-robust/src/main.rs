@@ -162,6 +162,8 @@ use ferroan_services::{
 
 use ferroan_robust::plan::Plan;
 use ferroan_robust::status::{self, StatusRoutes};
+use ferroan_services::grid::{GridService, SystemClock};
+use ferroan_services::regions::RegionStore;
 use tokio::net::TcpListener;
 
 fn main() -> ExitCode {
@@ -238,14 +240,16 @@ impl Listeners {
 
     /// One `/` arm on `port`'s table. The arms are applied in the order this
     /// binary registers them — login's two names and its LLSD arm, then the
-    /// profiles connector's registry, then grid info's — and the XML-RPC
-    /// table's rule is the pin's indexer, so a name two connectors register is
-    /// answered by the later one. That is not the pin's `[ServiceList]` order,
-    /// which registers grid info before login: its entry is line 114 of the
-    /// shipped list and login's 119. No two connectors this build serves
-    /// register one XML-RPC name — `get_grid_info` beside `login_to_simulator`
-    /// and `set_login_level`, the profiles connector's names living in the
-    /// JSON-RPC arm — so the two orders answer the same today.
+    /// profiles connector's registry, then grid info's, then the gatekeeper's
+    /// pair — and the XML-RPC table's rule is the pin's indexer, so a name two
+    /// connectors register is answered by the later one. That is not the pin's
+    /// `[ServiceList]` order, which registers grid info before login: its entry
+    /// is line 114 of the shipped list and login's 119. No two connectors this
+    /// build serves register one XML-RPC name — `get_grid_info` beside
+    /// `login_to_simulator` and `set_login_level`, the gatekeeper's
+    /// `link_region` and `get_region` beside them, the profiles connector's
+    /// names living in the JSON-RPC arm — so the two orders answer the same
+    /// today.
     fn arm(&mut self, port: u16, arm: impl FnOnce(RootDispatch) -> RootDispatch) {
         let listener = self.listener(port);
         let current = std::mem::take(&mut listener.root);
@@ -317,6 +321,10 @@ fn run() -> Result<(), String> {
         }
         let griduser = plan.port("GridUserService");
         let grid = plan.port("GridService");
+        // `GatekeeperServiceInConnector`'s own gate, which lives with the
+        // wiring so `tests/gatekeeper_registration.rs` drives it (Q37a2a). The
+        // plan has no row for the connector, so the gate is the section alone.
+        let gatekeeper = ferroan_robust::gatekeeper_wiring::gatekeeper_enabled(config);
         let presence = plan.port("PresenceService");
         let agentprefs = plan.port("AgentPreferencesService");
         let profiles = plan.port("UserProfilesService");
@@ -370,6 +378,11 @@ fn run() -> Result<(), String> {
         let mut shared_grid_user = None;
         let mut shared_grid = None;
         let mut shared_mapimage_grid = None;
+        // The grid service the gatekeeper answers over, handed down by the grid
+        // block below when the grid connector is selected (Q37a2a).
+        let mut gatekeeper_grid: Option<
+            std::sync::Arc<GridService<dyn RegionStore, SystemClock>>,
+        > = None;
         let mut shared_presence = None;
         let mut shared_avatar = None;
         let mut shared_inventory = None;
@@ -719,6 +732,9 @@ fn run() -> Result<(), String> {
             // this block opens is stashed for the map image block below to
             // take.
             shared_mapimage_grid = Some(http.service().clone());
+            // The gatekeeper answers over this service, so its seat below takes
+            // it from here rather than opening a second one (Q37a2a).
+            gatekeeper_grid = Some(http.service().clone());
             // The six console commands the pin's `GridService` constructor
             // registers when console commands are not suppressed
             // (`GridService.cs` 92–135), on this process's remote console.
@@ -874,6 +890,37 @@ fn run() -> Result<(), String> {
             let table = status::grid_info_root_table(config);
             listeners.arm(mount, |root| root.with_xml_rpc(table));
         }
+        if gatekeeper {
+            // `GatekeeperServerConnector.cs` 89-90's two registrations, into
+            // the table of the listener `[Network] port` opens. The plan has no
+            // row for the connector, so no entry names a listener for it, and
+            // the default listener keeps the seat the one root table held
+            // before the plan (Q821). The pin's `[ServiceList]` lists the
+            // connector after the grid info and the login connectors (122, 127
+            // and 154), so the arm is last of the three; no other connector
+            // names either method, so the table's later-registration rule is
+            // not exercised here.
+            //
+            // The pin's gatekeeper loads `GridService` as a plugin of its own
+            // (`GatekeeperService.cs` 100 and 145) and can serve with the grid
+            // connector unselected, so the service is opened here over the same
+            // store when the block above did not run, and the opener's own
+            // refusal is the answer when `[GridService]` names no module this
+            // build serves.
+            let service = match gatekeeper_grid.take() {
+                Some(service) => service,
+                None => GridHttp::open(config)
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .service()
+                    .clone(),
+            };
+            if let Some(table) = ferroan_robust::gatekeeper_wiring::gatekeeper_root(config, service)?
+            {
+                listeners.arm(port, |root| root.with_xml_rpc(table));
+                tracing::info!("ferroan-robust: gatekeeper answers link_region and get_region on the root");
+            }
+        }
         // `[Network] ConsolePort` of 0 wires the console to the
         // `DefaultServer`, the listener `[Network] port` opens; any other value
         // is a listener `MainServer.GetHttpServer` creates and starts for it and
@@ -892,6 +939,12 @@ fn run() -> Result<(), String> {
             std::sync::Arc::new(move || meters.diag_lines())
         });
         let metrics = status::metrics_listen(config)?;
+        // One connection budget for the whole process, shared by every listener
+        // below, so the cap is on what this process holds open rather than on
+        // what one port holds open. A region behind a proxy or a NAT arrives on
+        // one address, and the per-address cap is what stops one of them from
+        // taking the total.
+        let budget = ferroan_http::ConnectionBudget::new(ferroan_http::Limits::pin());
         // Every listener is bound before any of them serves, the way the
         // factory creates every server and then starts them all
         // (`GridHttpServerFactory.cs` 86-115): a port already in use refuses
@@ -959,7 +1012,12 @@ fn run() -> Result<(), String> {
                     served.join(", ")
                 );
             }
-            bound.push(axum_serve(listener, router));
+            bound.push(axum_serve(
+                listener,
+                router,
+                std::sync::Arc::clone(&budget),
+                format!("listener {listen}:{mount}"),
+            ));
         }
         let mut serving = tokio::task::JoinSet::new();
         for job in bound {
@@ -969,7 +1027,12 @@ fn run() -> Result<(), String> {
             let listener = TcpListener::bind(address)
                 .await
                 .map_err(|error| error.to_string())?;
-            serving.spawn(axum_serve(listener, status::metrics_router(meters)));
+            serving.spawn(axum_serve(
+                listener,
+                status::metrics_router(meters),
+                std::sync::Arc::clone(&budget),
+                "metrics".to_owned(),
+            ));
         }
         while let Some(joined) = serving.join_next().await {
             match joined {
@@ -981,7 +1044,12 @@ fn run() -> Result<(), String> {
     })
 }
 
-async fn axum_serve(listener: TcpListener, router: axum::Router) -> Result<(), String> {
+async fn axum_serve(
+    listener: TcpListener,
+    router: axum::Router,
+    budget: std::sync::Arc<ferroan_http::ConnectionBudget>,
+    route: String,
+) -> Result<(), String> {
     // The served routes read the caller's address — the profiles wire layer's
     // trust gate extracts the peer the pin's server records for every request
     // (`BaseHttpServer.cs`), and the hypergrid handler reads the extension the
@@ -990,8 +1058,15 @@ async fn axum_serve(listener: TcpListener, router: axum::Router) -> Result<(), S
     // extracts nothing ignores the extension. The wire-layer replays carry it
     // as `MockConnectInfo`, which only the extractor falls back to; a route
     // that reads the extension itself has to insert it.
+    //
+    // The listener is the one from `ferroan_http::serve`: it admits each
+    // connection against the process-wide budget and serves it under the
+    // pin's four silence budgets, ending a connection that stops answering with
+    // a bare close and no status line, the way `ContextTimeoutManager` does.
+    // `TCP_NODELAY` is set on every accepted socket there too, so this
+    // listener does not need `accepted_nodelay` in front of it.
     axum::serve(
-        ferroan_http::accepted_nodelay(listener),
+        ferroan_http::served(budget, route, listener),
         router.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .await

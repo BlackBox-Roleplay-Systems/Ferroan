@@ -19,6 +19,44 @@ pub const HTTP_FIELDS: &str = "http.fields";
 pub const HTTP_LIST_ITEMS: &str = "http.list-items";
 pub const HTTP_BUILT_BYTES: &str = "http.built-bytes";
 pub const HTTP_RESPONSE_BODY: &str = "http.response-bytes";
+/// Silence on an accepted connection before its first request line arrives
+/// (`http.header-timeout`, Q822): the pin's `TimeoutFirstLine`
+/// (`HttpClientContext.cs` 42, Pin10 `7dbaf74dd6`), 10 s, measured from
+/// `LastActivityTimeMS` while `FirstRequestLineReceived` is false
+/// (`ContextTimeoutManager.cs` 267-275). The readout's configured value is the
+/// budget in milliseconds and the observed value is the elapsed milliseconds.
+pub const HTTP_HEADER_TIMEOUT: &str = "http.header-timeout";
+/// Silence on an accepted connection after its first request line and before
+/// its header block ends (`http.request-timeout`, Q822): the pin's
+/// `TimeoutRequestReceived` (`HttpClientContext.cs` 43), 30 s, measured from
+/// `LastActivityTimeMS` while `FullRequestReceived` is false
+/// (`ContextTimeoutManager.cs` 278-286).
+pub const HTTP_REQUEST_TIMEOUT: &str = "http.request-timeout";
+/// Silence on a connection whose header block has ended and whose response has
+/// not been written yet (`http.max-idle`, Q822): the pin's `TimeoutMaxIdle`
+/// (`HttpClientContext.cs` 45), 3 minutes, measured from `LastActivityTimeMS`
+/// (`ContextTimeoutManager.cs` 311-316). This is the bound a slow handler runs
+/// under, so it is the one a grid's own database waits have to fit inside.
+pub const HTTP_MAX_IDLE: &str = "http.max-idle";
+/// Silence on an idle keep-alive connection after its response was written
+/// (`http.idle-timeout`, Q822): the pin's `TimeoutKeepAlive`
+/// (`HttpClientContext.cs` 46, 58-65), which `HttpResponse.Send` overwrites
+/// with `m_keepAlive * 1000` on every keep-alive response
+/// (`HttpResponse.cs` 328-346) from the 60 s default at `HttpResponse.cs` 19,
+/// and clamps at `MAXKEEPALIVE`, 120 s (`HttpClientContext.cs` 21).
+pub const HTTP_IDLE_TIMEOUT: &str = "http.idle-timeout";
+/// Open connections one Ferroan process holds across all of its listeners
+/// (`http.connections`, Q822). The pin caps nothing: `OSHttpListener`'s accept
+/// loop has no connection counter and `HttpContextFactory.m_activeContexts` is
+/// written and removed from but its `Count` is never read
+/// (`HttpListener.cs` 123-209, `HttpContextFactory.cs` 15, 49, 63).
+pub const HTTP_CONNECTIONS: &str = "http.connections";
+/// Open connections one peer address holds on one Ferroan process
+/// (`http.connections-per-peer`, Q822). The pin's only per-client concurrency
+/// bound is `BasicDosProtectorOptions.MaxConcurrentSessions`
+/// (`BasicDOSProtector.cs` 266), which no site in the pin sets above its 0
+/// default, so no per-address bound is active there either.
+pub const HTTP_CONNECTIONS_PER_PEER: &str = "http.connections-per-peer";
 pub const INVENTORY_FETCH_FOLDERS: &str = "inventory.fetch-folders";
 pub const INVENTORY_FETCH_ITEMS: &str = "inventory.fetch-items";
 pub const INVENTORY_FETCH_LLSD: &str = "inventory.fetch-llsd";
@@ -665,6 +703,17 @@ pub const REGION_TAKE_JOBS: &str = "region.take-jobs";
 /// admitted `ObjectBuy` block whose sale type sends the item to the inventory
 /// or asset services (a Copy or a Contents buy); an Original buy never queues.
 pub const REGION_BUY_JOBS: &str = "region.buy-jobs";
+/// Set-home requests the frame's queue holds (`region.set-home-jobs`, Q658b).
+/// One request is one admitted `SetStartLocationRequest` (packet 324) whose
+/// parcel and telehub the frame has frozen and whose remaining service calls
+/// the region's worker still owes. The pin runs `ClientOnSetHome`
+/// (`LandManagementModule.cs` 2646-2696) on the viewer's own thread and caps
+/// nothing; Ferroan's frame thread does no I/O (D6), so the hand-off is bounded
+/// and a request past the bound is refused and reported. A refusal is the one
+/// path in that handler the pin has no counterpart for, and it answers the
+/// string the pin answers when a request cannot be honoured (2691) rather than
+/// leaving the viewer with nothing, as the buy pass's refused send does.
+pub const REGION_SET_HOME_JOBS: &str = "region.set-home-jobs";
 /// Notecard assets the frame's queue holds (`region.notecard-assets`, Q537).
 /// One job is one admitted `osMakeNotecard` whose asset is on its way to the
 /// asset service's `Store`. The pin stores synchronously inside the deferred
@@ -681,6 +730,21 @@ pub const REGION_CROSS_JOBS: &str = "region.cross-jobs";
 /// missed sit ray is, so no viewer waits on a seat that was never posted.
 pub const REGION_SIT_INFLIGHT: &str = "region.sit-inflight";
 pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
+/// Decoded `attach_objects` entries one crossing payload may carry
+/// (`region.cross-attachments`, Q571i). The pin's receiver decodes the array
+/// with no cap at all — `AgentData.Unpack`
+/// (`Source/OpenSim.Framework/ChildAgentDataUpdate.cs` 893, the loop at 897 to
+/// 907) runs `scene.DeserializeObject` per element and the owner filter at
+/// `AttachmentsModule.cs` 371 comes after every one of them — so a peer's
+/// payload sets both the decode count and the temporary-object count, and the
+/// only thing bounding it today is the 1 MiB `http.post-body`, which bounds the
+/// bytes and not the elements inside them. Ferroan checks the array's own
+/// length before the first element is decoded, so the refusal stops the decodes
+/// and the add loop together, reports here, lands no attachment and completes
+/// the arrival the way an arrival with no attachments does. The value is four
+/// times `Constants.MaxAgentAttachments` (38), the most the pin's own sender can
+/// produce; the row and the reachability are in `docs/limits/`.
+pub const REGION_CROSS_ATTACHMENTS: &str = "region.cross-attachments";
 pub const REGION_CROSS_IN_BYTES: &str = "region.cross-in-bytes";
 pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
 /// Script-rez jobs the frame's queue holds (`region.script-rez-jobs`, Q450d).
@@ -842,6 +906,28 @@ pub const REGION_INBOUND_RETRY: &str = "region.inbound-retry";
 /// 974, 1027) — so this is a Ferroan bound and the wait is dropped rather than
 /// refused.
 pub const REGION_STOP_BOUND: &str = "region.stop-bound";
+
+/// The longest wait the remote admin's shutdown and restart may ask the process
+/// for, in milliseconds (`region.end-delay`, Q692). One hour, held by
+/// `ferroan_region::region_lifecycle::MAX_DELAY`.
+/// `XmlRpcShutdownMethod` (`RemoteAdminPlugin.cs` 575) hands whatever
+/// `Int32.Parse` returns to `new System.Timers.Timer(timeout)` at 614, so the
+/// pin arms a wait of up to `Int32.MaxValue` milliseconds, and
+/// `XmlRpcRestartMethod` 305–323 sums the `alerts` entries into a second count
+/// with no ceiling at all. Both are refused here, against the interval and not
+/// against the request's own unit.
+/// [docs/limits/region.end-delay.md](../../../docs/limits/region.end-delay.md).
+pub const REGION_END_DELAY: &str = "region.end-delay";
+
+/// The lifecycle actions the region's pending slot holds at once
+/// (`region.lifecycle-pending`, Q692). One.
+/// A second request while one stands is refused rather than stacked or
+/// replaced: the pin's `RestartModule.ScheduleRestart` 121–125 stops the
+/// countdown it holds and reschedules, and `XmlRpcShutdownMethod` 614–620
+/// builds a second timer without stopping the first, so the two methods differ
+/// and neither is a queue.
+/// [docs/limits/region.lifecycle-pending.md](../../../docs/limits/region.lifecycle-pending.md).
+pub const REGION_LIFECYCLE_PENDING: &str = "region.lifecycle-pending";
 pub const REGION_ENTITY_UPDATES: &str = "region.entity-updates";
 pub const REGION_AVATAR_PACKETS: &str = "region.avatar-packets";
 /// Text fields of the `RegionInfo` packet, cut to the one-byte length the
@@ -1099,6 +1185,15 @@ pub const GRID_RANGE_AREA: &str = "grid.range-area";
 /// cap does not make the region do unbounded work per viewer search.
 pub const GRID_NAME_SEARCH_ROWS: &str = "grid.name-search-rows";
 
+/// Aliases one `GatekeeperURIAlias` value may name (Q37a2a;
+/// `crates/ferroan-config/src/grid_info.rs`, behind `GridInfo::is_local_grid`).
+/// The pin splits the value on `,` and keeps every valid host with no cap
+/// (`GridInfo.cs` 411-423 at Pin10), so a long value builds one `OSHHTPHost`
+/// per comma. Ferroan keeps the first 64 and drops the rest, reporting the
+/// drop; the ini file's own byte bound (`config.ini-bytes`) is what caps the
+/// text being split, so the count is the only bound this list needs.
+pub const GRID_GATEKEEPER_ALIASES: &str = "grid.gatekeeper-aliases";
+
 /// Rows one `Friends` read may return. C#'s plugins return every row the query
 /// finds; Ferroan refuses past this, because the reply copies every row.
 pub const FRIENDS_ROWS: &str = "friends.rows";
@@ -1161,6 +1256,17 @@ pub const PHYSICS_VEHICLE_SOLVER_PANELS: &str = "physics.vehicle-solver-panels";
 pub const PHYSICS_SCENE_BODIES: &str = "physics.scene-bodies";
 pub const PHYSICS_SCENE_CHARACTERS: &str = "physics.scene-characters";
 pub const PHYSICS_SCENE_HEIGHTS: &str = "physics.scene-heights";
+/// The region heightmap the hover's ground span is built over, which has to be
+/// a finite `(N+1)`-square field before it can supply ground heights. A rule
+/// rather than a capacity, in the family of [`PHYSICS_PRIM_FINITE`]: when the
+/// walk's span refuses the retained field it reads flat ground instead of the
+/// terrain, and this id is the readout that refusal leaves, so a hover that
+/// stops aiming at the region says why. The pin refuses nothing here —
+/// `TerrainHeightAt` bilinearly samples whatever `_terrainField` holds
+/// (`JoltScene.cs` 197-209 at Pin9) and carries a non-finite sample into the
+/// spring — so the divergence and the fallback it takes are recorded in the
+/// id's own row.
+pub const PHYSICS_HOVER_GROUND: &str = "physics.hover-ground";
 pub const PHYSICS_REQUEST_QUEUE: &str = "physics.request-queue";
 pub const PHYSICS_CAMERA_RAY_BACKLOG: &str = "physics.camera-ray-backlog";
 pub const PHYSICS_MAX_BODIES: &str = "physics.max-bodies";
@@ -1969,8 +2075,49 @@ pub const LOGIN_SECTION_BYTES: &str = "login.section-bytes";
 /// and answers `InternalError`. [D-Q36g1](../../../docs/decisions/D-Q36g1-the-login-list-reads-share-one-bound.md).
 pub const LOGIN_LIST_BYTES: &str = "login.list-bytes";
 
+/// The wait one host-name lookup may take — `Util.getEndPoint`'s
+/// `Dns.GetHostEntry` (`Util.cs` 1857 at Pin10), which has none and which the
+/// login blocks on. A name past the wait answers the pin's null and reports
+/// here, the way the region's neighbour resolution does.
+/// [D-Q825](../../../docs/decisions/D-Q825-one-question-per-host-name.md).
+pub const LOGIN_ENDPOINT_DNS: &str = "login.endpoint-dns";
+
+/// Entries the login's endpoint cache keeps, and the 300 seconds one of them
+/// lasts — `Util.getEndPoint`'s `dnscache` (`Util.cs` 1743, 1840, 1849 and
+/// 1880 at Pin10), an `ExpiringCacheOS` the pin gives no cap. A new name past
+/// the cap drops the soonest entry and reports the drop.
+/// [D-Q825](../../../docs/decisions/D-Q825-one-question-per-host-name.md).
+pub const LOGIN_ENDPOINT_CACHE_ENTRIES: &str = "login.endpoint-cache-entries";
+
+/// Bytes of a region's host name the login's endpoint cache keeps — the
+/// grid database's `serverIP` cell (`IGridService.cs` 473–476 at Pin10), which
+/// the pin remembers at any length. A longer name cannot name a host a
+/// resolver answers, so it answers the pin's null and reports here.
+/// [D-Q825](../../../docs/decisions/D-Q825-one-question-per-host-name.md).
+pub const LOGIN_ENDPOINT_HOST_BYTES: &str = "login.endpoint-host-bytes";
+
+/// Distinct host names the login's endpoint lookup has a question in flight
+/// for at once — `Util.getEndPoint`'s `Dns.GetHostEntry` (`Util.cs` 1857 at
+/// Pin10), which the pin blocks a login thread on and gives no share and no
+/// cap. A login that arrives past the cap answers the pin's null and reports
+/// here without asking the resolver.
+/// [D-Q825](../../../docs/decisions/D-Q825-one-question-per-host-name.md).
+pub const LOGIN_ENDPOINT_INFLIGHT: &str = "login.endpoint-inflight";
+
 /// Bytes in one remote-admin XML-RPC request body.
 pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
+
+/// The entries one `admin_restart` request's `alerts` member may hold
+/// (`remote-admin.alert-count`, Q692). Sixty-four.
+/// `XmlRpcRestartMethod` (`RemoteAdminPlugin.cs` 299) splits the member on
+/// commas and 305–313 sums every entry into the restart's second count, with no
+/// limit on either, so the request body's own bound is the only thing that caps
+/// the work; this caps the list. Sixty-four is above the longest ladder
+/// `RestartModule.ScheduleRestart` 143–152 builds for an hour of countdown —
+/// about forty entries, stepping down by 120, then 30, then 15 — and the sum is
+/// bounded separately by `region.end-delay`.
+/// [docs/limits/remote-admin.alert-count.md](../../../docs/limits/remote-admin.alert-count.md).
+pub const REMOTE_ADMIN_ALERT_COUNT: &str = "remote-admin.alert-count";
 
 /// Registered Xfer files one region may hold (`XferModule.NewFiles`,
 /// `XferModule.cs` 42). The pin's dictionary grows with whatever producers
@@ -2125,6 +2272,36 @@ pub const LIVE_JOLT_NATIVE_BYTES: &str = "live.jolt-native-bytes";
 /// what the build writes and only what the harness reads back to report a
 /// failure; 1 MiB is several times the 146-object compile's own output.
 pub const LIVE_JOLT_RECIPE_OUTPUT: &str = "live.jolt-recipe-output";
+
+/// Bytes one outbound hypergrid reply may hold — the `link_region` answer a
+/// remote grid's gatekeeper returns (`GatekeeperServiceConnector.cs` 73–159 at
+/// Pin10) or its `get_region` answer (218–347). The pin parses both at any size
+/// within its client's `MaxResponseContentBufferSize` of 250 MiB (`WebUtil.cs`
+/// 298); Ferroan bounds each reply's body read at 64 KiB and reports the refusal
+/// under this id, so a remote grid cannot make this server buffer an unbounded
+/// reply. A refusal answers the contact failure the pin's own buffer overflow
+/// answers, the throw `XmlRpcRequest.Send` makes landing in the connector's
+/// catch at 101–106 and 243–248. The largest reply `fixtures/hg-baseline/
+/// baselines.json` records is 807 bytes, so every captured case is far under the
+/// bound. [D249](../../../docs/DECISIONS.md).
+pub const HYPERGRID_REPLY_BYTES: &str = "hypergrid.reply-bytes";
+
+/// Seconds one outbound hypergrid DNS lookup may take — the `ResolveDNS` a
+/// host-bearing `RegionURI` runs before `GridService` asks the hypergrid linker
+/// whether that host is this grid's (`GridService.cs` 543, 601 and 642;
+/// `RegionURI.cs` 476–489). The pin gives `Dns.GetHostEntry` no deadline of its
+/// own (`Util.cs` 1794), so a resolver that never answers holds the
+/// grid-service request open for as long as the operating system's resolver
+/// takes; Ferroan bounds the lookup at the same ten seconds the gatekeeper call
+/// is bounded at and reports the refusal under this id, so a host a remote grid
+/// names cannot hold a request open longer than a link that one starts. The
+/// readout's observed value is the elapsed milliseconds. A refusal answers what
+/// a failed resolution answers: `ResolveDNS` returns false and all three
+/// callers answer null or the empty list, which is the pin's own answer when
+/// `GetHostFromDNS` catches the socket exception at 1796–1799. The figure is the
+/// pin's own 10 s and not a Ferroan choice, but unlike that deadline it bounds
+/// work the pin leaves unbounded, so it carries an id here.
+pub const HYPERGRID_DNS_SECONDS: &str = "hypergrid.dns-seconds";
 
 /// Characters a money-store id may hold, one `varchar(36)` cell
 /// (`money.uuid-chars`, Q38a). Every `balances.user`, every `transactions.UUID`,

@@ -56,6 +56,7 @@ use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use crate::agent_animations::AgentAnimations;
+use crate::cross_attachment::CrossAttachment;
 use crate::teleport::{IS_FLYING, VIA_LOCATION};
 
 /// `TeleportFinishEvent` stores this access byte. The caller passes 13.
@@ -203,6 +204,11 @@ pub struct HopRequest {
     pub pose: HopPose,
     /// The root circuit's category tree. `CopyTo` packs it at factor one.
     pub throttle: crate::throttle::ThrottleShare,
+    /// The attachments worn at departure, packed out as the returning
+    /// `UpdateAgent`'s `attach_objects` (`ChildAgentDataUpdate.Pack` 574). The
+    /// departing region's answer fills this; a hop that left nothing wears in
+    /// nothing.
+    pub attachments: Vec<CrossAttachment>,
 }
 
 pub(crate) enum HopCommand {

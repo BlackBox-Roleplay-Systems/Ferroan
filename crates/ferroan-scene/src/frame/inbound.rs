@@ -445,6 +445,20 @@ pub(super) enum Inbound {
         flags: u32,
         local_ids: Vec<u32>,
     },
+    /// `ObjectOwner` (Q757): the header's `OwnerID` and `GroupID` and every
+    /// `ObjectData.ObjectLocalID`, in packet order with the duplicates kept.
+    /// `HandleObjectOwner` (`LLClientView.cs` 11536–11547) collects the list
+    /// the same way and hands the three to `Scene.ObjectOwner`
+    /// (`Scene.Inventory.cs` 3581–3653), which deduplicates the linksets in
+    /// its own first walk and then sends the asker properties over the raw
+    /// list a second time. `HeaderData.Override` rides the packet and no
+    /// handler reads it, so the post does not carry it.
+    ObjectOwner {
+        agent: Uuid,
+        owner_id: Uuid,
+        group_id: Uuid,
+        local_ids: Vec<u32>,
+    },
     /// `EconomyDataRequest`. `HandleEconomyDataRequest`
     /// (`LLClientView.cs` 11432–11435) reads no field of the packet and fires
     /// the event with the client alone. The frame answers with `EconomyData`
@@ -660,6 +674,18 @@ pub(super) enum Inbound {
     #[cfg(test)]
     XferClockShift {
         ms: i64,
+    },
+    /// `SetStartLocationRequest` (packet 324, Q658b): the viewer asked for the
+    /// parcel it stands on to be its home. The circuit decoded the position and
+    /// the look-at and authenticated the agent, so the post carries those three
+    /// and nothing else. `Scene::apply_set_home` freezes the parcel and the
+    /// telehub and queues the job; the pin's own handler
+    /// (`LandManagementModule.cs` 2646-2696) runs on the viewer's thread and
+    /// makes three service calls, which is why the frame does not answer it.
+    SetHome {
+        agent: Uuid,
+        position: [f32; 3],
+        look_at: [f32; 3],
     },
 }
 
@@ -1245,6 +1271,11 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             entries,
         } => scene.apply_access_list_update(agent, flags, transaction_id, local_id, &entries),
         Inbound::ParcelBuyPass { agent, local_id } => scene.apply_parcel_buy_pass(agent, local_id),
+        Inbound::SetHome {
+            agent,
+            position,
+            look_at,
+        } => scene.apply_set_home(agent, position, look_at),
         Inbound::ModifyTerrain { agent, blocks } => scene.apply_modify_terrain(agent, &blocks, map),
         Inbound::BakeTerrain => scene.apply_bake_terrain(map.as_deref()),
         Inbound::RequestTerrain {
@@ -1342,6 +1373,12 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             flags,
             local_ids,
         } => scene.duplicate_objects(agent, group_id, offset, flags, &local_ids),
+        Inbound::ObjectOwner {
+            agent,
+            owner_id,
+            group_id,
+            local_ids,
+        } => scene.apply_object_owner(agent, owner_id, group_id, &local_ids),
         Inbound::EconomyDataRequest { agent } => {
             // `EconomyDataRequestHandler` (698–706) reads the module's fields
             // and `RegionInfo.ObjectCapacity`. An unregistered module left no
