@@ -368,6 +368,15 @@ mod scene_viewer_time;
 // this file already imports are `ferroan_scripting::scene_ids`'s, which the
 // door does not use.
 mod scene_environment_door;
+// Q569f: the two environment capabilities' frame half, in its own file per the
+// same rule and beside Q803's door — the gets' scene reads, the parcel clear
+// their delete runs and the parcel store their setter runs, behind the gates
+// both setters answer. `frame.rs` carries the `mod` line, the five `Request`
+// variants and the five dispatch arms, and adds no import: the module reaches
+// its own types by full path from `crate::environment_caps`, the one
+// permission fold it reads is Q658a's `Scene::parcel_power` and the one power
+// bit it asks for is `crate::parcels::edit::powers::ALLOW_ENVIRONMENT`.
+mod scene_environment_caps;
 // Q461: the fifteen sun, moon and day names' frame half, in its own file per
 // the row's busy-file rule, beside Q803's door — the first row to read the
 // region's installed environment module from a scene call, where Q803 exposed
@@ -3002,6 +3011,57 @@ pub(crate) enum Request {
     EditPermissions {
         mode: Option<PermissionMode>,
         reply: oneshot::Sender<PermissionMode>,
+    },
+    /// The parcel half of one `ExtEnvironment` delete (Q569f):
+    /// `LandObject.StoreEnvironment(null)` (2152-2168) on the one parcel
+    /// `GetLandObject(parcel)` named — the null cell, the `-1` version, the
+    /// persist route `UpdateLandObject` reaches and the walk over the viewers
+    /// standing on it, each behind the version test at 2163.
+    EnvironmentCapsDelete {
+        parcel: i32,
+        reply: oneshot::Sender<crate::environment_caps::EnvironmentCapsDeleteOutcome>,
+    },
+    /// The scene reads the two environment gets make (Q569f): the presence
+    /// test (460, 682), the estate gate (475, 694) and the parcel lookup
+    /// behind it, keyed by [`EnvironmentCapsParcel`](crate::environment_caps::EnvironmentCapsParcel).
+    EnvironmentCapsRead {
+        agent: Uuid,
+        parcel: crate::environment_caps::EnvironmentCapsParcel,
+        reply: oneshot::Sender<crate::environment_caps::EnvironmentCapsRead>,
+    },
+    /// `SetEnvironmentSettings` 735-753's gates (Q569f): the presence test,
+    /// 742-746's forced-environment test — which has no counterpart and
+    /// [`EnvironmentCapsRegionWrite`](crate::environment_caps::EnvironmentCapsRegionWrite)
+    /// records why — and the parcel under the viewer's own position carrying a
+    /// cell of its own. 729-733's estate gate is the region's and runs before
+    /// the post is made, which is the pin's order and the opposite of
+    /// `EnvironmentCapsWrite`'s.
+    EnvironmentCapsRegionWrite {
+        agent: Uuid,
+        reply: oneshot::Sender<crate::environment_caps::EnvironmentCapsRegionWrite>,
+    },
+    /// `LandObject.StoreEnvironment(VEnv)` on one parcel (Q569f): the value
+    /// carrying twin of `EnvironmentCapsDelete` — the cell 625 stores, the `++`
+    /// at 2160 and the write-back into the environment's own `version` at 2161,
+    /// the persist route `UpdateLandObject` reaches and the walk over the
+    /// viewers standing on it, each behind the version test at 2163.
+    EnvironmentCapsStoreParcel {
+        parcel: i32,
+        environment: crate::ViewerEnvironment,
+        reply: oneshot::Sender<crate::environment_caps::EnvironmentCapsParcelStore>,
+    },
+    /// `SetExtEnvironmentSettings` 517-577's gates (Q569f): the presence test,
+    /// the query's two parse refusals and its track refusal — all three made on
+    /// the region side, because the cap layer owns the request and the frame
+    /// does not read one — and then 552's arm: 554's estate command, or 564's
+    /// `GetLandObject` behind 571's `CanEditParcelProperties` with
+    /// [`ALLOW_ENVIRONMENT`](crate::parcels::edit::powers::ALLOW_ENVIRONMENT).
+    /// The body at 579-674 is the region's and is never posted.
+    EnvironmentCapsWrite {
+        agent: Uuid,
+        query: crate::environment_caps::EnvironmentCapsQuery,
+        estate: bool,
+        reply: oneshot::Sender<crate::environment_caps::EnvironmentCapsWrite>,
     },
     /// The region's environment module, installed before logins (Q803): the
     /// same `Arc` the region's `SimulationState::environment` holds, so the
@@ -11056,6 +11116,34 @@ fn answer(
                 scene.permission_mode = mode;
             }
             let _ = reply.send(scene.permission_mode);
+        }
+        Request::EnvironmentCapsDelete { parcel, reply } => {
+            let _ = reply.send(scene.environment_caps_delete(parcel));
+        }
+        Request::EnvironmentCapsRead {
+            agent,
+            parcel,
+            reply,
+        } => {
+            let _ = reply.send(scene.environment_caps_read(agent, parcel));
+        }
+        Request::EnvironmentCapsRegionWrite { agent, reply } => {
+            let _ = reply.send(scene.environment_caps_region_write(agent));
+        }
+        Request::EnvironmentCapsStoreParcel {
+            parcel,
+            environment,
+            reply,
+        } => {
+            let _ = reply.send(scene.environment_caps_store_parcel(parcel, environment));
+        }
+        Request::EnvironmentCapsWrite {
+            agent,
+            query,
+            estate,
+            reply,
+        } => {
+            let _ = reply.send(scene.environment_caps_write(agent, query, estate));
         }
         Request::EnvironmentModule { module, reply } => {
             scene.environment = Some(module);
@@ -37213,6 +37301,7 @@ mod tests {
     mod dynamic_texture_bounds;
     mod dynamic_texture_replay;
     mod email_part_facts;
+    mod environment_caps;
     mod environment_recording;
     mod environment_replay;
     mod estate_access;
