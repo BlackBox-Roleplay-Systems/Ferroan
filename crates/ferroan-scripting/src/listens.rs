@@ -1038,9 +1038,11 @@ impl ListenManager {
     /// `ferroan-diag` on the D131 bound the match runs under
     /// (`regex.match-timeout`), which is the readout the log line is. The
     /// notice and the save mark need a say path a delivery can speak through,
-    /// and that is the chat wiring's (P4.F3.1, Q364): nothing delivers chat
-    /// to a listen in production yet, so there is no outbox for the notice.
-    /// [`LISTEN_REGEX_TIMED_OUT_NOTICE`] holds the pin's text for that row.
+    /// and the manager has none: a match leaves through [`ListenSink`] and
+    /// nothing else, so raising the shout is the frame's to do and not this
+    /// row's. Q364 (P4.F3.1) gave the chat wiring and Q836 (P4.F3.3a) gave it
+    /// the registrations; the notice is still owed by whichever row speaks it.
+    /// [`LISTEN_REGEX_TIMED_OUT_NOTICE`] holds the pin's text.
     fn time_out(&mut self, item: Uuid, handle: i32) {
         if let Some(entry) = self
             .by_item

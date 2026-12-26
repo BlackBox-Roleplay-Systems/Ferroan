@@ -26,10 +26,12 @@
 //! three calls go over the frame's own request channel in the shape the
 //! generated arm hands the bridge, so a binding, an arm, a handler or a bridge
 //! that answers differently fails. The `held`, `state`, `listen` and
-//! `held-count` lines are what the manager holds and delivers, and no Ferroan
-//! path reads them back — the chat wiring that would deliver a line to a
-//! listen is P4.F3.1 (Q364) — so they replay through [`ListenManager`] itself,
-//! the manager the frame's handlers own, with the registrations the calls made.
+//! `held-count` lines are what the manager holds and delivers, and a handle, a
+//! cap count and a stored filter are not what any chat carries: Q836 (P4.F3.3a)
+//! put the match on the frame's thread and replays the `listens` file's heard
+//! rows through that route in `listen_delivery_replay.rs`, so these replay
+//! through [`ListenManager`] itself, the manager the frame's handlers own, with
+//! the registrations the calls made.
 //!
 //! Every expected value is the recording's, not the C# lines the plan cites.
 //! Every line of the file is parsed strictly against the sixteen families below
