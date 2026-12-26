@@ -6596,6 +6596,9 @@ impl StoredScene {
             anim: false,
             physics: false,
             child_shape: false,
+            // Every arm that stores a `changed` mask also stores, so the effect
+            // this returns never carries one.
+            changed: 0,
         };
         if self.hidden(local_id) {
             return none;

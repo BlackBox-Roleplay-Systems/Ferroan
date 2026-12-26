@@ -1,0 +1,245 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q848's `changed` flags on the frame-to-script channel, driven the way
+//! `changed_replay` drives Q507's SCALE case: through the region-start path the
+//! production region start runs, so the write is a real script's own call and
+//! not a method this crate's test reaches into.
+//!
+//! Each section is one script whose `changed()` handler says the mask it is
+//! handed and whose `state_entry` performs the write. The write therefore runs
+//! the whole path — the engine's binding, the bridge, the frame's scene-call
+//! dispatch arm, the production writer and `Scene::post_part_changed` — and the
+//! mask that comes back is the one the pin's setter would have fired. The
+//! start's own arrival change (1024, `PhloxExecutionScheduler.ArrivalChange`)
+//! sits in every section's queue ahead of the write's, as `changed.txt` shows,
+//! so a section expects the entry, `changed 1024`, then the write's mask.
+//!
+//! **What these sections do and do not witness.** This crate holds no recording
+//! of the flags below: the masks are the pin's `Changed` enum
+//! (`SceneObjectPart.cs` 47-65 at Pin10 `7dbaf74dd6`) read off the setter each
+//! write belongs to, and [`crate::changed`] cites that setter line by line. So
+//! what a section proves is the wiring and the mask the frame posts, and the
+//! values rest on the pin's code rather than on a run of it. `docs/found/Q848.md`
+//! records the flags whose writer this harness cannot reach — the shape edit,
+//! which has no LSL surface and enters through the viewer's appearance packet,
+//! and the media and render-material writes, whose doors need a media gate and
+//! a material asset the blank part does not carry.
+
+use super::*;
+use ferroan_scripting::RegionNote;
+
+/// The part and item ids of these sections.
+const FLAG_ROOT_UUID: u128 = 0x0848_0001;
+const FLAG_ITEM: u128 = 0x0848_0002;
+
+/// The start's own changed mask, which every section carries ahead of the
+/// write's (`changed.txt`'s second said line).
+const ARRIVAL_MASK: &str = "changed 1024";
+
+/// How many says every section owes: its own entry line, the start's arrival
+/// mask and the write's.
+const SAYS_PER_SECTION: usize = 3;
+
+/// One stored part holding the section's running LSL item.
+fn flag_part() -> ObjectPart {
+    let mut part = crate::xml::blank_part();
+    part.uuid = Uuid::from_u128(FLAG_ROOT_UUID);
+    let mut row = crate::xml::blank_item(1);
+    row.item_id = Uuid::from_u128(FLAG_ITEM);
+    row.inv_type = INV_TYPE_LSL;
+    row.running = true;
+    part.items.push(row);
+    part
+}
+
+/// Every note the sink has already handed over, as `changed_replay`'s drain
+/// reads them: a synchronous drive leaves its notes in the channel before its
+/// reply, so a drain follows one that is complete.
+fn drain_ready_notes(rx: &mpsc::Receiver<RegionNote>) -> Vec<HostSay> {
+    let mut says = Vec::new();
+    while let Ok(note) = rx.try_recv() {
+        match note {
+            RegionNote::Says(batch) => says.extend(batch),
+            RegionNote::Ran(_) => {}
+            other => panic!("the sink got {other:?}"),
+        }
+    }
+    says
+}
+
+/// How long a section's remaining says may take to arrive. The pin's
+/// `ScriptSleep(200)` behind an entry write parks the session until the region
+/// clock passes it, so a section is waited for rather than read at a fixed
+/// point; `texture_replay`'s `start_tx_script` and `texture_animation_replay`'s
+/// `start_ta_script` set the same 30 seconds for the same sleep.
+const SECTION_WAIT: Duration = Duration::from_secs(30);
+
+/// Run one section and answer with its whole say stream: the start's own lines,
+/// then the pump for whatever the start left queued, then a wait for the `expected`
+/// says the section owes. A write that ends in the pin's `ScriptSleep(200)`
+/// leaves the session parked on that sleep when the drain ends and its queued
+/// changed events ride the resume drive, so the count — not the drain's
+/// readout — is what the compare rests on.
+fn run_section(script: &str, expected: usize) -> Vec<HostSay> {
+    let frame = TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![flag_part()],
+        }]),
+        None,
+    )
+    .unwrap();
+
+    let item = RegionScriptItem {
+        item_id: Uuid::from_u128(FLAG_ITEM),
+        part_id: Uuid::from_u128(FLAG_ROOT_UUID),
+        asset_id: Uuid::nil(),
+    };
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    frame
+        .start_region_script(item, script.as_bytes(), true, sink, shipped_layout())
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+
+    let thread = frame
+        .script_thread_handle()
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+        .expect("the frame's worker started no script thread");
+    let mut all = drain_ready_notes(&rx);
+    let report = thread.set_region_clock(None).unwrap();
+    assert!(
+        !report.capped,
+        "the drain hit a cap after {} passes and {} drives",
+        report.passes, report.drives
+    );
+    all.extend(drain_ready_notes(&rx));
+    let deadline = Instant::now() + SECTION_WAIT;
+    while all.len() < expected {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !left.is_zero(),
+            "the section said {} of {expected} says within {} seconds",
+            all.len(),
+            SECTION_WAIT.as_secs()
+        );
+        match rx.recv_timeout(left) {
+            Ok(RegionNote::Says(batch)) => all.extend(batch),
+            Ok(RegionNote::Ran(_)) => {}
+            Ok(other) => panic!("the sink got {other:?}"),
+            Err(error) => panic!("the section stopped after {} says: {error}", all.len()),
+        }
+    }
+    all
+}
+
+/// The messages of a say stream, as text, for a compare and a failure message.
+fn messages(says: &[HostSay]) -> Vec<String> {
+    says.iter()
+        .map(|say| {
+            assert_eq!(
+                say.channel, 0,
+                "the section said on channel {}",
+                say.channel
+            );
+            String::from_utf8_lossy(&say.message).into_owned()
+        })
+        .collect()
+}
+
+/// The handler's source, shared by every section so the sections differ only by
+/// the line inside `state_entry`.
+fn section(body: &str) -> String {
+    format!(
+        "default\n{{\n    state_entry()\n    {{\n        llSay(0, \"entry\");\n{body}    }}\n    changed(integer c)\n    {{\n        llSay(0, \"changed \" + (string)(c));\n    }}\n}}\n"
+    )
+}
+
+/// `llSetColor` on face zero raises `Changed.COLOR` (2): the pin's
+/// `SetColor` reaches `UpdateTextureEntry` through `SetFaceColorAlpha`'s two
+/// branches (`SceneObjectPart.cs` 3993 and 4022), which accumulate the RGBA
+/// compare into `Changed.COLOR` and fire it once (5345, 5381).
+#[test]
+fn a_colour_write_raises_changed_color() {
+    let script = section("        llSetColor(<1.0, 0.0, 0.0>, 0);\n");
+    let got = messages(&run_section(&script, SAYS_PER_SECTION));
+    assert_eq!(
+        got,
+        vec![
+            "entry".to_owned(),
+            ARRIVAL_MASK.to_owned(),
+            "changed 2".to_owned()
+        ],
+        "a colour write did not raise COLOR and only COLOR"
+    );
+}
+
+/// `llSetAlpha` on face zero raises `Changed.COLOR` too, as the pin's `SetAlpha`
+/// calls `UpdateTextureEntry` directly (`LSLSystemAPI.cs` 7279 and 7297) and the
+/// RGBA compare is the same one.
+#[test]
+fn an_alpha_write_raises_changed_color() {
+    let script = section("        llSetAlpha(0.5, 0);\n");
+    let got = messages(&run_section(&script, SAYS_PER_SECTION));
+    assert_eq!(
+        got,
+        vec![
+            "entry".to_owned(),
+            ARRIVAL_MASK.to_owned(),
+            "changed 2".to_owned()
+        ],
+        "an alpha write did not raise COLOR and only COLOR"
+    );
+}
+
+/// A colour write that stores nothing raises nothing. The pin's
+/// `UpdateTextureEntry` returns before it fires when its accumulated flags are
+/// zero (`SceneObjectPart.cs` 5369-5370), so the second of two identical writes
+/// is silent: this section says the colour line once, for the write that landed.
+/// A frame that posted on every call rather than on every stored change says it
+/// twice.
+#[test]
+fn a_colour_write_that_stores_nothing_raises_no_changed() {
+    let script = section(
+        "        llSetColor(<1.0, 0.0, 0.0>, 0);\n        llSetColor(<1.0, 0.0, 0.0>, 0);\n",
+    );
+    let got = messages(&run_section(&script, SAYS_PER_SECTION));
+    assert_eq!(
+        got,
+        vec![
+            "entry".to_owned(),
+            ARRIVAL_MASK.to_owned(),
+            "changed 2".to_owned()
+        ],
+        "an unchanged colour write raised a second COLOR"
+    );
+}
+
+/// `llSetTexture` raises `Changed.TEXTURE` (16): the pin's `SetTexture` compares
+/// the texture ids itself and calls `UpdateTextureEntry` only when something
+/// changed (`LSLSystemAPI.cs` 7235-7249), whose per-face texture-id compare
+/// folds into TEXTURE (5336). This is also the one section whose write ends in
+/// the pin's `ScriptSleep(200)` (`LSLSystemAPI.cs` 9522-9526), so its three says
+/// arrive across the resume drive the sleep leaves the session parked on.
+#[test]
+fn a_texture_write_raises_changed_texture() {
+    let script = section("        llSetTexture(\"11111111-2222-3333-4444-555555555555\", 0);\n");
+    let got = messages(&run_section(&script, SAYS_PER_SECTION));
+    assert_eq!(
+        got,
+        vec![
+            "entry".to_owned(),
+            ARRIVAL_MASK.to_owned(),
+            "changed 16".to_owned()
+        ],
+        "a texture write did not raise TEXTURE and only TEXTURE"
+    );
+}
