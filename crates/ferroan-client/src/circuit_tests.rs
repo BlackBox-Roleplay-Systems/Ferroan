@@ -11877,7 +11877,13 @@ async fn a_dialog_reply_on_a_private_channel_reaches_the_entry_and_no_viewer() {
         )
         .await
         .unwrap();
-    let calls = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+    // The recorded calls are copied out inside a block, so no guard is live
+    // when the second packet below is handled: the recorder's own closure locks
+    // the same mutex, and holding a guard across that await would deadlock it.
+    let calls: Vec<SceneCall> = {
+        let recorded_calls = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+        recorded_calls.clone()
+    };
     assert_eq!(
         calls.len(),
         2,
@@ -11891,7 +11897,6 @@ async fn a_dialog_reply_on_a_private_channel_reaches_the_entry_and_no_viewer() {
         "the trigger is not the private channel's reply: {:#?}",
         calls[0]
     );
-    drop(calls);
     assert!(
         matches!(
             state.chat.as_mut().unwrap().rx.try_recv(),
