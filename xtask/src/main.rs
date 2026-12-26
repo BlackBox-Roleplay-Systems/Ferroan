@@ -800,6 +800,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask sit-pose generate|verify
        cargo xtask physics-sit generate|verify
        cargo xtask stand-pose generate|verify
+       cargo xtask local-teleport generate|verify
        cargo xtask wind generate|verify
        cargo xtask region-write generate|verify
        cargo xtask estate-access generate|verify
@@ -1132,6 +1133,18 @@ fn main() -> ExitCode {
         // every figure the pose is computed from read back beside it.
         ["stand-pose", "generate"] => access_oracle::run("stand-pose", "StandPoseOracle", true),
         ["stand-pose", "verify"] => access_oracle::run("stand-pose", "StandPoseOracle", false),
+        // Q511b (P4.G14.1b): the local teleport's velocity, the same shape again —
+        // a TestScene presence driven through the pin's own
+        // `ScenePresence.LocalTeleport` at Pin10, recording the boundary clamp
+        // (1914-1938) and the momentum gate (1993-1997) it leaves the presence
+        // with. The rig is actor-free, so the recorded velocity is the `m_velocity`
+        // the gate wrote and not the no-op actor's own.
+        ["local-teleport", "generate"] => {
+            access_oracle::run("local-teleport", "LocalTeleportOracle", true)
+        }
+        ["local-teleport", "verify"] => {
+            access_oracle::run("local-teleport", "LocalTeleportOracle", false)
+        }
         ["oar-save", "generate"] => access_oracle::run("oar-save", "OarSaveOracle", true),
         ["oar-save", "verify"] => access_oracle::run_oar_save_verify(),
         ["iar", "generate"] => access_oracle::run("iar", "IarOracle", true),

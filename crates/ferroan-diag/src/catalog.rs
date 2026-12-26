@@ -730,6 +730,21 @@ pub const REGION_CROSS_JOBS: &str = "region.cross-jobs";
 /// missed sit ray is, so no viewer waits on a seat that was never posted.
 pub const REGION_SIT_INFLIGHT: &str = "region.sit-inflight";
 pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
+/// Decoded `attach_objects` entries one crossing payload may carry
+/// (`region.cross-attachments`, Q571i). The pin's receiver decodes the array
+/// with no cap at all — `AgentData.Unpack`
+/// (`Source/OpenSim.Framework/ChildAgentDataUpdate.cs` 893, the loop at 897 to
+/// 907) runs `scene.DeserializeObject` per element and the owner filter at
+/// `AttachmentsModule.cs` 371 comes after every one of them — so a peer's
+/// payload sets both the decode count and the temporary-object count, and the
+/// only thing bounding it today is the 1 MiB `http.post-body`, which bounds the
+/// bytes and not the elements inside them. Ferroan checks the array's own
+/// length before the first element is decoded, so the refusal stops the decodes
+/// and the add loop together, reports here, lands no attachment and completes
+/// the arrival the way an arrival with no attachments does. The value is four
+/// times `Constants.MaxAgentAttachments` (38), the most the pin's own sender can
+/// produce; the row and the reachability are in `docs/limits/`.
+pub const REGION_CROSS_ATTACHMENTS: &str = "region.cross-attachments";
 pub const REGION_CROSS_IN_BYTES: &str = "region.cross-in-bytes";
 pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
 /// Script-rez jobs the frame's queue holds (`region.script-rez-jobs`, Q450d).
