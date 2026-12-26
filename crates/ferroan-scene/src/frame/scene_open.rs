@@ -340,6 +340,7 @@ impl TerrainFrame {
         let (delete_tx, delete_rx) = item_delete_channel();
         let (attachment_save_tx, attachment_save_rx) = attachment_save_channel();
         let (terrain_tx, terrain_rx) = terrain_channel();
+        let (terrain_decode_tx, terrain_decode_rx) = terrain_decode_channel();
         let take_waiting = Arc::new(AtomicUsize::new(0));
         let buy_waiting = Arc::new(AtomicUsize::new(0));
         let set_home_waiting = Arc::new(AtomicUsize::new(0));
@@ -502,6 +503,10 @@ impl TerrainFrame {
             update_terrain_every_n_frames: update_terrain,
             terrain_tx,
             _terrain_hold: None,
+            terrain_upload: None,
+            terrain_xfer_ids: crate::xfer_upload::XferIdSource::default(),
+            terrain_decode_tx,
+            _terrain_decode_hold: None,
             take_tx: take_tx.clone(),
             _take_hold: None,
             take_waiting: Arc::clone(&take_waiting),
@@ -626,6 +631,7 @@ impl TerrainFrame {
             attachment_save_rx: Mutex::new(Some(attachment_save_rx)),
             cross_rx: Mutex::new(Some(cross_rx)),
             terrain_rx: Mutex::new(Some(terrain_rx)),
+            terrain_decode_rx: Mutex::new(Some(terrain_decode_rx)),
             inventory_rez_tx,
             inventory_rez_rx: Mutex::new(Some(inventory_rez_rx)),
             script_rez_rx: Mutex::new(Some(script_rez_rx)),
@@ -842,6 +848,19 @@ impl TerrainFrame {
     /// was already taken.
     pub fn terrain_inbox(&self) -> Option<tokio::sync::mpsc::Receiver<crate::TerrainSaveJob>> {
         self.terrain_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
+    /// The region's decode worker takes this once and drains the upload files
+    /// the frame has finished assembling (Q738): it runs
+    /// [`crate::terrain_formats::decode_for`] on each and posts the channel back
+    /// through [`Self::terrain_decoded`], which the frame thread merges. `None`
+    /// when it was already taken.
+    pub fn terrain_decode_inbox(
+        &self,
+    ) -> Option<tokio::sync::mpsc::Receiver<crate::TerrainDecodeJob>> {
+        self.terrain_decode_rx
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .take()

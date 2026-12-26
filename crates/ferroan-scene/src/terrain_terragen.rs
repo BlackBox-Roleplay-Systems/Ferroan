@@ -136,8 +136,11 @@
 //! The loader table itself, `LoadFromStream`'s `Merge` and `SaveToStream`'s
 //! `SupportedHeight > MaxHeight()` gate are P5.18i (Q733), and the download and
 //! upload that feed these bytes are P5.18e (Q737) and P5.18g (Q738). Nothing
-//! here calls them and nothing here is called by production yet, as
-//! [`crate::terrain_image`]'s four are not.
+//! here calls them. The upload is [`load_terrain_terragen`]'s first production
+//! caller — [`crate::terrain_formats::decode_for`] walks the table and the
+//! `.ter` row answers it — while [`save_terrain_terragen`] still has none, the
+//! download naming its file `terrain.raw` and so reaching only the LLRAW row,
+//! as [`crate::terrain_image`]'s savers do not.
 
 use ferroan_diag::{Kind, TERRAIN_TERRAGEN_EDGE, refuse};
 

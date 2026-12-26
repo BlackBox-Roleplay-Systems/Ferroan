@@ -59,8 +59,8 @@
 //! The two methods the row cites walk that table:
 //!
 //! * [`load_from_stream`] is `LoadFromStream` (440-443), the thin overload
-//!   every production caller uses (`EstateManagementModule.cs` 1751,
-//!   `RemoteAdminPlugin.cs` 2687, `ArchiveReadRequest.cs` 1284); it delegates
+//!   every one of the pin's production callers uses (`EstateManagementModule.cs`
+//!   1751, `RemoteAdminPlugin.cs` 2687, `ArchiveReadRequest.cs` 1284); it delegates
 //!   to the five-argument form (450-478) with zero displacement and rotation,
 //!   which [`load_from_stream_displaced`] ports in full: the first row whose
 //!   key the filename ends with decodes the body and [`crate::merge::merge`]
@@ -70,7 +70,12 @@
 //!   loader-level refusal [`TerrainError::JpegLoadUnsupported`] the dispatch
 //!   maps. A name no key matches logs 476 and throws the `TerrainException`
 //!   at 477, [`TerrainError::NoLoader`] here, with the channel untouched.
-//!   Every other loader error propagates as the pin's own catch lets it.
+//!   Every other loader error propagates as the pin's own catch lets it. Those
+//!   three callers are the pin's: the one call in this workspace that loads a
+//!   body is [`decode_for`], the load half on its own, which the region's
+//!   terrain upload runs off the frame thread and merges on it (Q738, P5.18g),
+//!   so `load_from_stream` and `load_from_stream_displaced` have no caller here
+//!   outside this module's tests.
 //! * [`save_to_stream`] is `SaveToStream` (562-580): the first row whose key
 //!   matches **and** whose `SupportedHeight` is above the channel's
 //!   [`Heightmap::max_height`] (568, strict — a channel of exactly 256 m
@@ -104,7 +109,7 @@
 //! nothing about which loader runs; the recorded order is still the table's,
 //! and the port holds it.
 //!
-//! What the port does **not** carry: `UpdateBakedMap` (462, 752-759) and the
+//! What the port does **not** carry: `UpdateBakedMap` (463, 752-759) and the
 //! `lock(m_scene)` around the merge are the frame's — the baked copy is
 //! `Heightmap::baked_copy`'s and the store row write is Q739's
 //! `apply_bake_terrain`, and the `&mut` channel is the lock's type-system
@@ -351,24 +356,27 @@ pub fn load_from_stream(
     load_from_stream_displaced(filename, bytes, channel, [0.0; 3], 0.0, [0.0; 2])
 }
 
-/// `TerrainModule.LoadFromStream` (450-478) in full: the first row whose key
-/// `filename` ends with decodes the body and [`crate::merge::merge`] installs
-/// it at the given displacement, radian rotation and rotation displacement.
-/// The rotation branch's smoothing and its final write without the Z are the
-/// pin's (TerrainChannel.cs 244-290).
+/// The load half of `TerrainModule.LoadFromStream` (450-478) on its own: the
+/// first row whose key `filename` ends with decodes the body into a fresh
+/// channel, and no channel the caller holds is read or written. The selection
+/// rule, the loader dispatch and every refusal are [`load_from_stream_displaced`]'s
+/// — this function is that function's first statement lifted out, not a second
+/// loader — so a filename no key matches is [`TerrainError::NoLoader`] here too,
+/// the `TerrainException` at 476-477.
 ///
-/// The pin holds `lock(m_scene)` across the load and the merge (457-470);
-/// the exclusive borrow of `channel` is the same guarantee here. The pin
-/// updates the baked map at 462 — that half belongs to the frame's wiring
-/// (Q739's `apply_bake_terrain` carries the mechanism), not to this function.
-pub fn load_from_stream_displaced(
-    filename: &str,
-    bytes: &[u8],
-    channel: &mut Heightmap,
-    displacement: [f32; 3],
-    radian_rotation: f32,
-    rotation_displacement: [f32; 2],
-) -> Result<(), TerrainError> {
+/// The split exists because the pin's one call does both halves under
+/// `lock(m_scene)` (457-470) on the thread that received the bytes, and an
+/// uploaded file is bounded only by the caller's own size ceiling
+/// (`xfer-upload.max-bytes`, 218,169,344 bytes), so decoding one inside the
+/// region's frame loop would hold every viewer's frame for the length of the
+/// decode (Q738). The pin's own ordering makes the split free: 461 assigns
+/// `channel` from `loader.Value.LoadStream(stream)` and 462 merges it, so a
+/// loader that throws at 461 never reaches the merge and `m_channel` is
+/// untouched — which is why a broken or cut-off file leaves the old ground as
+/// it was on both sides. Ferroan runs the first half off the frame thread and
+/// the second half on it, under the exclusive borrow that is the same
+/// guarantee the pin's lock is.
+pub fn decode_for(filename: &str, bytes: &[u8]) -> Result<Heightmap, TerrainError> {
     for row in LOADER_TABLE {
         if !filename.ends_with(row.key) {
             continue;
@@ -392,18 +400,41 @@ pub fn load_from_stream_displaced(
                 terrain_image::load_terrain_image(bytes)
             }
         };
-        let loaded = loaded?;
-        merge::merge(
-            channel,
-            &loaded,
-            displacement,
-            radian_rotation,
-            rotation_displacement,
-        );
-        return Ok(());
+        return loaded;
     }
     // 476-477: log, then the TerrainException the pin throws.
     Err(TerrainError::NoLoader)
+}
+
+/// `TerrainModule.LoadFromStream` (450-478) in full: [`decode_for`] reads the
+/// body and [`crate::merge::merge`] installs it at the given displacement,
+/// radian rotation and rotation displacement. The rotation branch's smoothing
+/// and its final write without the Z are the pin's (TerrainChannel.cs 244-290).
+///
+/// The pin holds `lock(m_scene)` across the load and the merge (457-470); the
+/// exclusive borrow of `channel` is the same guarantee over the merge here, and
+/// the decode that precedes it touches no shared state at all — a throw leaves
+/// `channel` exactly as the pin's 461 throw leaves `m_channel`, which is to say
+/// untouched. The pin updates the baked map at 463 — that half belongs to the
+/// frame's wiring (Q739's `apply_bake_terrain` carries the mechanism), not to
+/// this function.
+pub fn load_from_stream_displaced(
+    filename: &str,
+    bytes: &[u8],
+    channel: &mut Heightmap,
+    displacement: [f32; 3],
+    radian_rotation: f32,
+    rotation_displacement: [f32; 2],
+) -> Result<(), TerrainError> {
+    let loaded = decode_for(filename, bytes)?;
+    merge::merge(
+        channel,
+        &loaded,
+        displacement,
+        radian_rotation,
+        rotation_displacement,
+    );
+    Ok(())
 }
 
 /// `TerrainModule.SaveToStream` (562-580): the first row whose key `filename`

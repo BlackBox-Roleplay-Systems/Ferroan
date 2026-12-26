@@ -306,6 +306,13 @@ mod scene_os_terrain_height;
 // `Inbound::RequestTerrain` post and its apply arm in `inbound.rs`. The save,
 // the two alerts, the Xfer registration and the opening packet live there.
 mod scene_terrain_download;
+// Q738's terrain upload's frame half, in its own file for the reason
+// `scene_terrain_download` gives. This file carries only this `mod` line, the
+// `TerrainDecodeJob` task and its channel factory above, the
+// `TerrainFrame::upload_terrain` and `TerrainFrame::xfer_upload_packet` push
+// wrappers below, and the three `Inbound` posts and their apply arms in
+// `inbound.rs`. The place, the alerts, the hand-off and the merge live there.
+mod scene_terrain_upload;
 // Q606's (P5.60b) new scene methods, beside the split's own child modules:
 // the blend arms' decision half and the expiry arm, in their own file while
 // this file is being split, as the split's busy-file rule carries.
@@ -1442,6 +1449,42 @@ pub enum TerrainSaveJob {
     Baked(Heightmap),
 }
 
+/// Decodes the frame has handed off and the region's decode worker has not
+/// taken (`region.terrain-decodes`, Q738). One job is one assembled upload
+/// file, at most [`crate::xfer_upload::MAX_UPLOAD_BYTES`] of it, bound for the
+/// one loader row its name selects.
+///
+/// The pin decodes inside the call that received the last packet
+/// (`EstateManagementModule.cs` 1750-1751, `TerrainModule.LoadFromStream`
+/// 450-478) on the thread that received it, and never queues: a `.raw` of the
+/// largest region the pin admits is 218,169,344 bytes
+/// (`MaxTerrainFileSize` 1799-1803), and decoding one there would hold that
+/// thread for the length of the decode. Ferroan's frame thread does no such
+/// work (D6), so the decode is this task's and the hand-off is bounded at one
+/// job: the region takes one upload at a time
+/// (`EstateManagementModule.cs` 1838-1855), so a second completion inside one
+/// decode is the only way the queue fills, and it is refused and reported
+/// rather than queued without bound.
+pub const TERRAIN_DECODE_JOBS: usize = 1;
+
+/// One job for the region's terrain decode worker: an upload the frame has
+/// finished assembling (Q738). The worker decodes it and posts the channel
+/// back; it never touches the region's live map, which the frame thread owns
+/// and which only an `Inbound` arm borrows mutably.
+#[derive(Debug)]
+pub struct TerrainDecodeJob {
+    /// The viewer whose upload this is, the packet's agent
+    /// (`EstateManagementModule.cs` 1733's `remoteClient`). Carried back on
+    /// the answer so the frame can tell that viewer which outcome it reached.
+    pub agent: Uuid,
+    /// `filename` (1733): the viewer's own file name, which selects the loader
+    /// row by its extension and names the extension the pin's "loaded as a …
+    /// file" alert reports (1753-1754).
+    pub name: String,
+    /// `terrainData` (1733), the whole assembled file.
+    pub bytes: Vec<u8>,
+}
+
 /// `[Startup] UpdateTerrainEveryNFrames` (`Scene.cs` 1158 at Pin10): the
 /// terrain tick's period, default 1000 (`Scene.cs` 388). The pin's `GetInt`
 /// answers the default for a key it cannot parse and divides by zero for a
@@ -2405,6 +2448,15 @@ fn terrain_channel() -> (
     // The guard for the one store worker, sized by [`TERRAIN_SAVE_JOBS`].
     tokio::sync::mpsc::channel(TERRAIN_SAVE_JOBS)
 }
+
+fn terrain_decode_channel() -> (
+    tokio::sync::mpsc::Sender<TerrainDecodeJob>,
+    tokio::sync::mpsc::Receiver<TerrainDecodeJob>,
+) {
+    // The guard for the one decode worker, sized by [`TERRAIN_DECODE_JOBS`].
+    tokio::sync::mpsc::channel(TERRAIN_DECODE_JOBS)
+}
+
 fn cross_channel() -> (
     tokio::sync::mpsc::Sender<crate::crossing::CrossJob>,
     tokio::sync::mpsc::Receiver<crate::crossing::CrossJob>,
@@ -4875,6 +4927,10 @@ pub struct TerrainFrame {
     /// the region's store worker has not taken. Handed out once by
     /// [`Self::terrain_inbox`].
     terrain_rx: Mutex<Option<tokio::sync::mpsc::Receiver<TerrainSaveJob>>>,
+    /// Assembled upload files [`Scene`] has handed off and the region's decode
+    /// worker has not taken (Q738), bounded by [`TERRAIN_DECODE_JOBS`]. Handed
+    /// out once by [`Self::terrain_decode_inbox`].
+    terrain_decode_rx: Mutex<Option<tokio::sync::mpsc::Receiver<TerrainDecodeJob>>>,
     cross_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::crossing::CrossJob>>>,
     /// `RezObject` requests for the region's rez worker, bounded by
     /// [`INVENTORY_REZ_JOBS`].
@@ -7342,6 +7398,60 @@ impl TerrainFrame {
         self.push(Inbound::RequestTerrain {
             agent,
             client_filename,
+        })
+    }
+
+    /// The viewer's terrain `upload filename` (Q738, P5.18g): the `terrain`
+    /// method whose first parameter block is `upload filename` and whose second
+    /// is the viewer's own file name (`LLClientView.cs` 11252-11255). One
+    /// inbound slot, no answer: `HandleUploadTerrain` (`EstateManagementModule.cs`
+    /// 1826-1856) returns nothing to its caller. The region runs the packet's
+    /// estate-command gate (11236) and the estate owner's rights check before
+    /// this post; the frame thread then frees a stale place, begins the upload
+    /// and sends the viewer the `RequestXfer` that opens it.
+    pub fn upload_terrain(&self, agent: Uuid, client_filename: String) -> Result<(), TerrainError> {
+        self.push(Inbound::UploadTerrain {
+            agent,
+            client_filename,
+        })
+    }
+
+    /// One `SendXferPacket` of an upload (Q738): `HandleSendXferPacket`
+    /// (`LLClientView.cs` 10354-10358) routes the packet to the handler the
+    /// region subscribed with, which is `EstateTerrainXferHandler.XferReceive`
+    /// (`EstateTerrainXferHandler.cs` 87-151) when the id is the region's
+    /// upload. One inbound slot, no answer: the machine answers with the confirm,
+    /// the abort, or — when the number the viewer sent had the last-packet bit on
+    /// — the completed file, which the frame thread hands to the region's decode
+    /// worker.
+    pub fn xfer_upload_packet(
+        &self,
+        xfer_id: u64,
+        packet: u32,
+        data: Vec<u8>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::XferUploadPacket {
+            xfer_id,
+            packet,
+            data,
+        })
+    }
+
+    /// The region's decode worker's answer for one upload file (Q738): the
+    /// channel [`crate::terrain_formats::decode_for`] produced, or the loader's
+    /// own refusal. One inbound slot, no answer: the frame thread merges the
+    /// channel into the live map and tells the viewer which of
+    /// `HandleTerrainApplication`'s alerts its body reached (1733-1787).
+    pub fn terrain_decoded(
+        &self,
+        agent: Uuid,
+        name: String,
+        decoded: Result<Heightmap, TerrainError>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::TerrainDecoded {
+            agent,
+            name,
+            decoded,
         })
     }
 
@@ -36486,6 +36596,7 @@ mod tests {
     mod teleports;
     mod teleports_replay;
     mod terrain_download;
+    mod terrain_upload;
     mod text_replay;
     mod texture_animation_replay;
     mod texture_replay;
@@ -36577,6 +36688,7 @@ mod tests {
         let (landmark_tx, landmark_rx) =
             tokio::sync::mpsc::channel(crate::inventory_edits::LANDMARK_JOBS);
         let (terrain_tx, terrain_rx) = terrain_channel();
+        let (terrain_decode_tx, terrain_decode_rx) = terrain_decode_channel();
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let (account_tx, account_rx) = tokio::sync::mpsc::channel(ACCOUNT_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
@@ -36736,6 +36848,10 @@ mod tests {
             update_terrain_every_n_frames: DEFAULT_UPDATE_TERRAIN_FRAMES,
             terrain_tx,
             _terrain_hold: Some(terrain_rx),
+            terrain_upload: None,
+            terrain_xfer_ids: crate::xfer_upload::XferIdSource::default(),
+            terrain_decode_tx,
+            _terrain_decode_hold: Some(terrain_decode_rx),
             take_tx,
             _take_hold: Some(take_rx),
             take_waiting: Arc::new(AtomicUsize::new(0)),
@@ -59285,6 +59401,18 @@ mod tests {
                 // no agent id either: its six `TimeInfo` fields are the phase,
                 // the two legacy constants and the two zero vectors, and the
                 // viewer-time tests read the phase off the feed directly.
+                // The three upload packets (Q738) fall on the viewer's own
+                // `terrain`/`upload filename` ask and on the packets it then
+                // sends, never on an arrival, and carry no agent id: 156's
+                // `XferID` names the id, the viewer's own file name and the four
+                // flags `SendXferRequest` (LLClientView.cs 6047-6057) writes,
+                // 19's names the id and the packet number `SendConfirmXfer`
+                // (6059-6066) confirms, and 157's names the id and the result
+                // `SendAbortXferPacket` (3040-3060) sends. The upload tests read
+                // all three straight off the feed.
+                | AvatarPacket::RequestXfer(_)
+                | AvatarPacket::XferConfirm(_)
+                | AvatarPacket::XferAbort(_)
                 | AvatarPacket::ViewerTime(_) => None,
             })
             .collect()
@@ -61181,6 +61309,7 @@ mod tests {
         let (landmark_tx, landmark_rx) =
             tokio::sync::mpsc::channel(crate::inventory_edits::LANDMARK_JOBS);
         let (terrain_tx, terrain_rx) = terrain_channel();
+        let (terrain_decode_tx, terrain_decode_rx) = terrain_decode_channel();
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let (account_tx, account_rx) = tokio::sync::mpsc::channel(ACCOUNT_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
@@ -61347,6 +61476,10 @@ mod tests {
             update_terrain_every_n_frames: DEFAULT_UPDATE_TERRAIN_FRAMES,
             terrain_tx,
             _terrain_hold: Some(terrain_rx),
+            terrain_upload: None,
+            terrain_xfer_ids: crate::xfer_upload::XferIdSource::default(),
+            terrain_decode_tx,
+            _terrain_decode_hold: Some(terrain_decode_rx),
             take_tx,
             _take_hold: Some(take_rx),
             take_waiting: Arc::new(AtomicUsize::new(0)),

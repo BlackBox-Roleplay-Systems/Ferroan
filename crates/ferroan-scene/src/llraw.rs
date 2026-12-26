@@ -85,13 +85,18 @@
 //! too.
 //!
 //! The loader table itself, `LoadFromStream`'s `Merge` and `SaveToStream`'s
-//! `SupportedHeight > MaxHeight()` gate are P5.18i (Q733), and the download and
-//! upload that feed these bytes are P5.18e (Q737) and P5.18j (Q735).
-//! `save_llraw` has its first production caller in that download:
-//! `Scene::apply_request_terrain` saves `terrain.raw` through it, while
-//! `load_llraw` still has none, as [`crate::raw32::load_raw32_section`] has
-//! none. The offset `LoadFile` (88-150) and the tile-save `SaveFile` overloads
-//! (262-268, 288-291) belong to those rows and are not ported.
+//! `SupportedHeight > MaxHeight()` gate are P5.18i (Q733), and the three rows
+//! that feed these bytes are the terrain download P5.18e (Q737), the Xfer
+//! engine it rides P5.18j (Q735) and the terrain upload P5.18g (Q738).
+//! `save_llraw` has its first production caller in the download:
+//! `Scene::apply_request_terrain` saves `terrain.raw` through it. `load_llraw`
+//! has its first in the upload: the table's `.raw` row answers it,
+//! [`crate::terrain_formats::decode_for`] walks that row, and the region's
+//! decode worker runs `decode_for` over every assembled upload file, so a
+//! viewer's `terrain.raw` is loaded by this function. As
+//! [`crate::raw32::load_raw32_section`] still has none. The offset `LoadFile`
+//! (88-150) and the tile-save `SaveFile` overloads (262-268, 288-291) belong to
+//! those rows and are not ported.
 //! [`is_llraw_name`] is the predicate the table's `.raw` row answers, with the
 //! same ordinal decision [`crate::raw32::is_raw32_name`] records (TB214, D153).
 

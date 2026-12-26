@@ -597,6 +597,19 @@ pub(super) enum Inbound {
         agent: Uuid,
         client_filename: String,
     },
+    /// A viewer's `terrain`/`upload filename` (Q738, P5.18g): the `terrain`
+    /// method whose first parameter block is `upload filename` and whose second
+    /// is the viewer's own file name (`LLClientView.cs` 11252-11255). One post,
+    /// no answer: `HandleUploadTerrain` (`EstateManagementModule.cs`
+    /// 1826-1856) returns nothing to its caller. The packet's estate-command
+    /// gate (11236) and the estate owner's own rights check have already run on
+    /// the region side — the same one the download's arm runs — so the frame
+    /// thread frees a stale place, begins the upload and sends the viewer the
+    /// `RequestXfer` that opens it.
+    UploadTerrain {
+        agent: Uuid,
+        client_filename: String,
+    },
     /// A viewer's `RequestRegionInfo` (141), the Region tab's read (Q714):
     /// `HandleRequestRegionInfo` (`LLClientView.cs` 11352-11356) invokes
     /// `OnRegionInfoRequest`, which `EstateManagementModule`'s
@@ -650,6 +663,34 @@ pub(super) enum Inbound {
     /// `AbortXfer` (`XferModule.cs` 302, Q735): the viewer ended a transfer.
     XferAbort {
         xfer_id: u64,
+    },
+    /// One `SendXferPacket` (High 18) of an upload (Q738): the viewer is sending
+    /// the region a terrain file. `HandleSendXferPacket` (`LLClientView.cs`
+    /// 10354-10358) routes the packet's `ID` to the handler the region
+    /// subscribed, which is `EstateTerrainXferHandler.XferReceive`
+    /// (87-151) when the `ID` is the region's upload. `packet` still carries the
+    /// viewer's high bit, as 10357 passes it, and `data` is the packet's payload
+    /// — one of the circuit's own packet-sized chunks, never the whole file,
+    /// which the machine assembles against the size the first packet declared.
+    /// One post, no answer: the machine answers with the confirm, the abort or
+    /// the completed file.
+    XferUploadPacket {
+        xfer_id: u64,
+        packet: u32,
+        data: Vec<u8>,
+    },
+    /// The region's decode worker's answer to a
+    /// [`crate::TerrainDecodeJob`] (Q738): `TerrainModule.LoadFromStream`'s load
+    /// half, run off the frame thread, as the decoded channel or as the loader's
+    /// own refusal. The frame thread merges it into the live map — the merge
+    /// half, `TerrainModule.cs` 462 — and tells the viewer which of
+    /// `HandleTerrainApplication`'s alerts its body reached (1733-1787). This is
+    /// a post and not a reply because only an `Inbound` arm borrows the map
+    /// mutably, and the merge is the one writer the frame thread has.
+    TerrainDecoded {
+        agent: Uuid,
+        name: String,
+        decoded: Result<Heightmap, TerrainError>,
     },
     /// Tests only (Q735): shift the clock the frame loop's `xfer_tick` hands
     /// the module forward, so a short test reaches the frame loop's own resend
@@ -1268,6 +1309,10 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             agent,
             client_filename,
         } => scene.apply_request_terrain(agent, client_filename, map.as_deref()),
+        Inbound::UploadTerrain {
+            agent,
+            client_filename,
+        } => scene.apply_upload_terrain(agent, client_filename),
         Inbound::ParcelSelectObjects {
             agent,
             local_id,
@@ -1462,7 +1507,26 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
         }
         Inbound::XferAbort { xfer_id } => {
             scene.xfer.abort_xfer(xfer_id);
+            // Q738: `AbortXfer` reaches the download machine and the upload's
+            // place through the same packet — the pin's `HandleAbortXfer`
+            // (`LLClientView.cs` 10366-10370) raises `OnAbortXfer`, which the
+            // xfer module subscribes once per client (`XferModule.cs` 203) and
+            // the estate module subscribes per upload
+            // (`EstateManagementModule.cs` 1846, unsubscribed at 1809) — and
+            // each answers only when the id is its own (`XferModule.cs` 306 and
+            // `EstateManagementModule.cs` 1725).
+            scene.abort_terrain_upload(xfer_id);
         }
+        Inbound::XferUploadPacket {
+            xfer_id,
+            packet,
+            data,
+        } => scene.apply_xfer_upload_packet(xfer_id, packet, &data, map.is_some()),
+        Inbound::TerrainDecoded {
+            agent,
+            name,
+            decoded,
+        } => scene.apply_terrain_decoded(agent, name, decoded, map),
         #[cfg(test)]
         Inbound::XferClockShift { ms } => {
             // The first tick waits 30 s past the open (70), the gate is
