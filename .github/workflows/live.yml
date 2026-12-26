@@ -270,6 +270,7 @@ jobs:
           cargo xtask parcel-freeze-eject verify
           cargo xtask object-media verify
           cargo xtask wind verify
+          cargo xtask landmark verify
           cargo xtask sit-oracle verify
           cargo xtask sit-height verify
           cargo xtask sit-pose verify
