@@ -495,10 +495,12 @@ fn ft_sha256(bytes: &[u8]) -> String {
 // ── The frame and its run ─────────────────────────────────────────────────────
 
 /// The region ini all three sections run under: the startup line that builds the
-/// frame's worker, as the move-hover replay's does. The worker is not what
-/// answers the seven — the guard is the root's own flag word and
-/// `root_uses_physics` reads it alone — but the region start needs it to run the
-/// script at all.
+/// frame's worker, as the move-hover replay's does. The worker is needed to run
+/// the script at all, and the write handlers ask it now: each asks
+/// `Physics::scene_prim_states` per call whether the root holds a body and drops
+/// the call for one it holds none for, so the physical and linkset roots must be
+/// placed — which the region start does when it rezzes them — for the recording's
+/// write log to appear. The root's flag word is no longer the whole guard.
 const FT_INI: &str = "[Startup]\nphysics = Jolt\n";
 
 /// One stored part at the section's start pose, carrying the running LSL item the
