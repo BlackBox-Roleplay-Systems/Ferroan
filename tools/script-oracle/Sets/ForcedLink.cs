@@ -35,8 +35,8 @@
 //   link number resolved through GetLinkNumPart (6946), and LINK_ROOT, which
 //   takes the root out and re-links the rest to its first (6904-6928).
 // - break-all: a three-prim linkset and BreakAllLinksCore's real delink
-//   (6990-6999), then the same call on the solo prim it leaves, which its
-//   `PrimCount < 2` refuses.
+//   (6990-6999), one call, leaving a solo at 1 with both child names gone; the
+//   `PrimCount < 2` silence a second call would owe is the frame's solo scene.
 // - counts: a two-prim linkset with one avatar seated on the child, so the
 //   counts are answered with a sitter present, as the row's oracle asks. Both
 //   forms of both counts, the zero key, a key that does not parse, a key naming
@@ -55,10 +55,10 @@
 //   proved by what the run did *not* do as well as by the text.
 // - switch-off: `AllowOSFunctions = false`, the master switch alone
 //   (OsslGate.cs 115-119). The four count forms answer anyway, because their
-//   pin bodies carry no OsslCheck line at all and the pin's own comments at
-//   14182 and 14185 call them "ungated upstream"; then osForceCreateLink is
-//   refused by the switch and the script stops. This is the one section that
-//   records the two halves of the row's gate shape in a single run.
+//   pin bodies carry no OsslCheck line at all — the pin's own comments at
+//   14182, 14185, 14192 and 14195 call them "ungated upstream" — and then
+//   osForceCreateLink is refused by the switch and the script stops. This is
+//   the one section that records the two halves of the row's gate shape.
 // - threat: `OSFunctionThreatLevel = None`, the lowest level the gate's own
 //   table names under the three writes' TlVeryLow (LSLSystemAPI.cs 12633,
 //   12640, 12647), so the threat test refuses with both levels in the text
@@ -370,8 +370,8 @@ internal static partial class Program
     }
 
     /// <summary>
-    /// The break-all section: three prims pre-linked, the core's real delink and
-    /// then the same call on the solo prim it leaves.
+    /// The break-all section: three prims pre-linked and BreakAllLinksCore's
+    /// real delink, one call, leaving the caller a solo at 1 with both children gone.
     /// </summary>
     private static void RunFlBreakAll(StringBuilder sb, bool yengine)
     {
