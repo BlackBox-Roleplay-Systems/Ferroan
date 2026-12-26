@@ -449,6 +449,7 @@ fn the_no_reply_bit_changes_nothing_on_this_path() {
     // 16 alone runs.
     let mut scene = group_scene();
     let send = EstateDeltaSend {
+        fan_out: None,
         alert: None,
         access: None,
         groups: Some(group_delta(true, false, STRANGER)),
@@ -471,6 +472,7 @@ fn the_no_reply_bit_changes_nothing_on_this_path() {
     let mut scene = group_scene();
     scene.region_info.estate.groups = vec![STRANGER];
     let send = EstateDeltaSend {
+        fan_out: None,
         alert: None,
         access: None,
         groups: Some(group_delta(false, true, STRANGER)),
@@ -491,6 +493,7 @@ fn the_no_reply_bit_changes_nothing_on_this_path() {
     let mut scene = group_scene();
     scene.region_info.estate.groups = full_groups();
     let send = EstateDeltaSend {
+        fan_out: None,
         alert: None,
         access: None,
         groups: Some(group_delta(true, false, ADDED)),
@@ -614,6 +617,7 @@ fn the_group_and_ban_delta_answers_the_pair_then_the_group_list() {
         .estate_access_delta(
             requester,
             crate::estate::EstateDeltaSend {
+                fan_out: None,
                 alert: None,
                 access: None,
                 groups: Some(group_delta(true, false, STRANGER)),
@@ -693,6 +697,7 @@ fn the_group_reply_follows_the_manager_list_through_the_request_door() {
         .estate_access_delta(
             requester,
             crate::estate::EstateDeltaSend {
+                fan_out: None,
                 alert: None,
                 access: None,
                 groups: Some(group_delta(true, false, STRANGER)),
@@ -939,6 +944,7 @@ fn the_recorded_group_rows_replay_through_the_frame() {
 
         // The delta the gate would have routed for these bits.
         let send = EstateDeltaSend {
+            fan_out: None,
             alert: None,
             access: None,
             groups: (bits & (GROUP_ADD | GROUP_REMOVE) != 0).then_some(EstateGroupsDelta {
