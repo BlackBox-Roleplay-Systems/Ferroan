@@ -1239,10 +1239,14 @@ fn the_region_answers_when_a_parcel_environment_sits_beside_it() {
     );
 }
 
-/// The five fixed clocks the row names, each at the target the section recorded:
+/// The five fixed clocks the rig freezes, each at the target the section recorded:
 /// midnight through the clamp's lower arm, the two exact halves through hours the
 /// 12-hour form spells asymmetrically, and the one just under a full minute through
-/// the truncation that separates it from a rounding implementation.
+/// the truncation that separates it from a rounding implementation. The row asks
+/// for three fixed clocks with the pin's environment module and names none of them
+/// — `TASKS.md`'s P4.G23.2 row and the stage-2 plan's section of that name both
+/// say "each at three fixed clocks" — so five is the rig's own choice and a
+/// superset of the three, not a reading of a list the row gives.
 #[test]
 fn the_five_fixed_clocks_answer_what_the_row_asks_of_them() {
     let sections = recording();

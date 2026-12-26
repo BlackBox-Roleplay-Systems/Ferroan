@@ -52,8 +52,10 @@
 //   `docs/found/Q547.md`'s, and Ferroan's own parcel rig — which can install one
 //   — is `crates/ferroan-scene/src/frame/tests/apparent_time_replay.rs`.
 // - clock-midnight, clock-before-noon, clock-noon, clock-afternoon and
-//   clock-just-under-a-minute: the five fixed clocks the row names, each with its
-//   own frozen region environment, its own asset key and its own harness.
+//   clock-just-under-a-minute: the five fixed clocks this rig freezes, each with
+//   its own frozen region environment, its own asset key and its own harness. The
+//   row asks for three fixed clocks with the pin's environment module and names
+//   none of them, so five is this rig's own choice and a superset of the three.
 //
 // **How the clock is fixed, and why that is not the whole answer.**
 // `GetDayFractionTime` (EnvironmentModule.cs 1013-1018) reads
@@ -244,8 +246,9 @@ internal static partial class Program
     private const float ApparentTimeNoModuleFraction = -1.0f;
 
     /// <summary>
-    /// The five fixed clocks the row names, each as the f32 the module must
-    /// answer. `0.479f` and `0.49999997f` are the two the row's arithmetic turns
+    /// The five fixed clocks this rig freezes (the row asks for three and names
+    /// none of them), each as the f32 the module must answer. `0.479f` and
+    /// `0.49999997f` are the two the row's arithmetic turns
     /// on: the first is a time of day whose seconds are not a round number, and
     /// the second is the largest f32 below half a day, whose `24f * f` is
     /// 11.999999046, whose minutes field is 59.999943 and whose seconds field is

@@ -9,7 +9,7 @@
 //! arithmetic: the two bodies and the rendering are
 //! [`ferroan_scripting::apparent_time_seconds`] and
 //! [`ferroan_scripting::apparent_time_string`], their own unit tests fix at the
-//! C# types, and the pin's answers at the row's five fixed clocks are
+//! C# types, and the pin's answers at the recording's five fixed clocks are
 //! `crates/ferroan-scene/tests/apparent_time_recording.rs` against
 //! `fixtures/script-oracle/apparent-time.txt`. [docs/found/Q547.md] records the
 //! reading behind both.
