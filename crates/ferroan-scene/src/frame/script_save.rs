@@ -28,12 +28,14 @@
 //! (`PhloxEngine.cs` 942-981: `OnShutdown` 942-951 and `SaveStateAtStop`
 //! 958-981) at the frame's own scale: `run.rs` drops the request channel first,
 //! so a script parked in a scene call answers its call's failure and the
-//! command loop frees, then this hook waits the bound for the loop to answer
-//! with every held session's payload. A script still inside an execute call
-//! holds the loop until its call returns — a body that will not finish — and an
-//! expired save carries nothing new: the entries an earlier answering save left
-//! in the store stand, and only an item the store holds no entry for begins
-//! fresh (`script.save-bound` reports the wait).
+//! command loop frees, then this hook waits for the loop to answer with every
+//! held session's payload. A script still inside an execute call holds the loop
+//! until its call returns — a body that will not finish — and the hook waits
+//! that drive out instead of giving the save up at the bound: the bound reports
+//! the crossing (`script.save-bound`) and the loop answers when the drive
+//! returns, so the stop writes its entries either way. The pin saves every
+//! script but the stuck one at this same point (`StateManager.cs` 250-262); one
+//! command loop cannot, and `docs/found/Q802.md` records the divergence.
 
 use std::sync::Arc;
 
@@ -47,28 +49,36 @@ use super::*;
 /// silently — a frame that ran no scripts, and a frame whose region installs
 /// no store, have nothing for a restart's walk to read. Every other answer
 /// logs: the saved count on the success path, the refusal's text when the
-/// thread answered, and the expiry's meaning when the bound ran out (the
-/// diag readout `script.save-bound` carries the elapsed milliseconds).
+/// thread answered, and the crossing's meaning when the bound ran out — the
+/// diag readout `script.save-bound` carries the elapsed milliseconds, and the
+/// entries the loop answered with once the drive in flight returned are
+/// written here like any other save's.
+///
+/// Both answers write, which is why the two are one body and not two arms: a
+/// stop whose save crossed its bound writes the stop's state, and the crossing
+/// changes what the log says and nothing else.
 pub(super) fn save_at_stop(clock: &FrameScriptClock) {
     let (Some(thread), Some(store)) = (clock.thread.as_ref(), clock.store.as_ref()) else {
         return;
     };
-    match thread.save_scripts_within(SAVE_BOUND) {
-        BoundedSave::Saved(entries) => {
-            let count = entries.len();
-            store.save(entries);
-            log::info!("ferroan-scene: region stop: saved {count} script state(s) for the restart");
-        }
+    let (entries, crossed) = match thread.save_scripts_within(SAVE_BOUND) {
+        BoundedSave::Saved(entries) => (entries, false),
+        BoundedSave::SavedAfterBound(entries) => (entries, true),
         BoundedSave::Refused(error) => {
             log::warn!("ferroan-scene: region stop: the script save was refused: {error}");
+            return;
         }
-        BoundedSave::Expired => {
-            log::warn!(
-                "ferroan-scene: region stop: the script save crossed its bound; a script \
-                 still inside a call holds the command loop, so nothing new was saved and \
-                 the entries an earlier save left stand"
-            );
-        }
+    };
+    let count = entries.len();
+    store.save(entries);
+    if crossed {
+        log::info!(
+            "ferroan-scene: region stop: the script save crossed its bound; a script still \
+             inside a call held the command loop, and the {count} state(s) written are what \
+             it answered once the call returned"
+        );
+    } else {
+        log::info!("ferroan-scene: region stop: saved {count} script state(s) for the restart");
     }
 }
 
@@ -312,7 +322,119 @@ pub(super) fn restore_at_restart(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    use ferroan_scripting::scene_ids::SCENE_GET_TIME;
+    use ferroan_scripting::{
+        CHANGED_REGION_START, RegionSink, SceneAnswer, SceneBridge, SceneCall, SceneValue,
+        ScriptThread, StartRouting,
+    };
+
     use super::*;
+
+    /// The longest this test waits for the script thread to answer.
+    const WAIT: Duration = Duration::from_secs(30);
+
+    /// A bridge whose call stands in the drive until the park runs out and then
+    /// answers — the window the stop's save crossing names, a script still
+    /// inside an execute call holding the command loop. `llGetTime` is the call
+    /// (Q510's binding answers it through the bridge, as `int_conv.rs`'s kill
+    /// bridge does), and the answer is the pin's fresh-script reading; any other
+    /// call is a shape this test does not run and answers the refusal. The park
+    /// outlasts `SAVE_BOUND`, which is the hook's own, so the drive is still in
+    /// flight when the bound runs out.
+    struct ParkingBridge {
+        park: Duration,
+    }
+
+    impl SceneBridge for ParkingBridge {
+        fn call(&self, call: SceneCall) -> SceneAnswer {
+            std::thread::sleep(self.park);
+            if call.func == SCENE_GET_TIME {
+                SceneAnswer::Value(SceneValue::Float(0.0))
+            } else {
+                SceneAnswer::Failed(format!("the parking bridge has no {}", call.func).into())
+            }
+        }
+    }
+
+    /// A stop whose save crossed its bound writes the store anyway (Q802's
+    /// review round): a script still inside an execute call holds the command
+    /// loop, the hook's wait runs past the bound, reports the crossing and goes
+    /// on waiting, and the payloads the loop answers with once the drive returns
+    /// are the ones the store gets and the next start's walk reads. The shape
+    /// that gave the save up at the bound left this store empty while the stop
+    /// joined the thread that owed the answer. The elapsed assertion is what
+    /// keeps the test from passing on a drive that never parked: the bound is
+    /// the hook's, so a save answered inside it witnesses nothing about the
+    /// crossing.
+    #[test]
+    fn a_stop_whose_save_crossed_its_bound_still_writes_the_store() {
+        let mut thread = Arc::new(ScriptThread::start().unwrap());
+        thread
+            .set_scene_bridge(Arc::new(ParkingBridge {
+                park: SAVE_BOUND + Duration::from_millis(500),
+            }))
+            .unwrap();
+        let store = Arc::new(ScriptStore::new());
+        let mut clock = FrameScriptClock::idle();
+        clock.thread = Some(Arc::clone(&thread));
+        clock.store = Some(Arc::clone(&store));
+
+        // The async form of the start, so a drive is in flight when the hook
+        // runs: the blocking form would have waited this drive out itself.
+        let item = Uuid::from_u128(0x28802);
+        let asset = Uuid::from_u128(0x9000_0000_0000_0000_0000_0000_0000_0021);
+        let (done_tx, done_rx) = mpsc::channel();
+        let sink: RegionSink = Box::new(|_| {});
+        thread
+            .region_start_async(
+                item,
+                asset,
+                b"default { state_entry() { integer t = (integer)(llGetTime() * 0.0); llSay(0, (string)t); } }",
+                CHANGED_REGION_START,
+                false,
+                0,
+                true,
+                sink,
+                StartRouting {
+                    object: Uuid::nil(),
+                    flags: 0,
+                    layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
+                },
+                None,
+                None,
+                None,
+                Box::new(move |result| {
+                    let _ = done_tx.send(result);
+                }),
+            )
+            .unwrap();
+
+        let started = Instant::now();
+        save_at_stop(&clock);
+        let waited = started.elapsed();
+        assert!(
+            waited >= SAVE_BOUND,
+            "the hook returned in {waited:?} without waiting out its bound"
+        );
+
+        let entry = store
+            .take(item)
+            .expect("the crossing save wrote the entry the hook waited for");
+        assert_eq!(entry.asset, asset, "the entry names the item's asset");
+        assert!(!entry.state.is_empty(), "the payload is not empty");
+        assert_eq!(store.len(), 0, "the one held session is the whole store");
+
+        done_rx
+            .recv_timeout(WAIT)
+            .expect("the start's completion ran once the drive finished")
+            .expect("the start ran");
+        drop(clock);
+        let thread = Arc::get_mut(&mut thread).expect("the clock let the thread go");
+        thread.stop().unwrap();
+    }
 
     /// The frame admits both halves of a restore before it copies either, so an
     /// over-cap payload is refused by the frame itself and never reaches the
