@@ -27,11 +27,13 @@
 //!   as `EntityTransferModule.RequestTeleportLandmark` does.
 //!
 //! The two legs this module does **not** carry are the gates and the throttle.
-//! `SlTeleportTarget` (4411-4448) and `IsTeleportAuthorized` (4340-4378) run
-//! before the scan and answer the call, and `SlTeleportThrottleAllows` (4388,
-//! its three constants at 4383) runs once more on this branch — at 4633, after
-//! the miss and before the teleport — and all three belong to the binding row
-//! Q482b, which `WORK_QUEUE.md` gates on this one.
+//! `llTeleportAgent` opens with `SlTeleportTarget` (4411-4448) at 4601, ahead of
+//! the scan, and closes with `SlTeleportThrottleAllows` (4388, its three
+//! constants at 4383) at 4633, after the miss and before the teleport, and both
+//! belong to the binding row Q482b, which `WORK_QUEUE.md` gates on this one.
+//! The land-privilege rule `IsTeleportAuthorized` (4340-4378) is **not** one of
+//! them: this call never reaches it, and it is the two siblings that do —
+//! `llTeleportAgentHome` (4452, at 4463) and `iwTeleportAgent` (4475, at 4482).
 //! [`TerrainFrame::landmark_teleport`] is therefore the narrow internal call
 //! that row binds, in the shape [`TerrainFrame::server_teleport`] is, and
 //! nothing here binds an LSL function.
