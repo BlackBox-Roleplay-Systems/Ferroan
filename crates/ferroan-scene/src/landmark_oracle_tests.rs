@@ -127,7 +127,10 @@ fn unhex(text: &str) -> Vec<u8> {
 
 /// The fixture's spelling of a decoded text: every code point above U+007E as
 /// `<U+XXXX>`, which is what `Escape` in `tools/landmark-oracle/Program.cs`
-/// does so that a recording carrying a substitution stays ASCII.
+/// does so that a recording carrying a substitution stays ASCII. Both sides
+/// walk code points and not UTF-16 code units — the C# side over
+/// `EnumerateRunes()`, this one over `chars()` — so an astral character is one
+/// token on both and the two spellings cannot drift apart.
 fn escape(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for character in text.chars() {

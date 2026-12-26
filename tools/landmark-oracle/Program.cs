@@ -1081,17 +1081,21 @@ static class Program
     /// <summary>
     /// The decoded text with every code point above U+007E spelled
     /// <c>&lt;U+XXXX&gt;</c>, so an invalid byte's U+FFFD is visible in a
-    /// fixture that stays ASCII. The JSON writer escapes what is left.
+    /// fixture that stays ASCII. The walk is over code points and not over the
+    /// string's UTF-16 code units, which is what the Rust replay's
+    /// <c>chars()</c> walks, so an astral character is one token on both sides
+    /// and the two spellings cannot drift apart. The JSON writer escapes what
+    /// is left.
     /// </summary>
     static string Escape(string text)
     {
         var builder = new StringBuilder(text.Length);
-        foreach (var character in text)
+        foreach (var codePoint in text.EnumerateRunes())
         {
-            if (character > 0x7E)
-                builder.Append("<U+").Append(((int)character).ToString("X4", CultureInfo.InvariantCulture)).Append('>');
+            if (codePoint.Value > 0x7E)
+                builder.Append("<U+").Append(codePoint.Value.ToString("X4", CultureInfo.InvariantCulture)).Append('>');
             else
-                builder.Append(character);
+                builder.Append((char)codePoint.Value);
         }
         return builder.ToString();
     }
