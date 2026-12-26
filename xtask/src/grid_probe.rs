@@ -220,9 +220,10 @@ const POSITION_AXES: usize = 3;
 /// repaired here or anywhere else while it stands. The check does not look away
 /// either: it holds the pair it measured instead of adding a tolerance, and any
 /// other number on either side is red — the fixture's own capture must still
-/// carry [`NamedDifference::csharp`], and the run must still answer the number
-/// [`NamedDifference::ferroan_capture`] holds. A leg with no entry here is
-/// compared with C# on every axis and with no tolerance, exactly as before.
+/// carry [`NamedDifference::csharp`], the one literal an entry holds, and the run
+/// must still answer the number the capture [`NamedDifference::ferroan_capture`]
+/// names holds. A leg with no entry here is compared with C# on every axis and
+/// with no tolerance, exactly as before.
 #[derive(Clone, Copy, Debug)]
 struct NamedDifference {
     /// The **fixture** regime the pair was measured in, and not the run's
@@ -245,14 +246,17 @@ struct NamedDifference {
     /// The committed capture of **Ferroan's own** observation on that login,
     /// which holds the number Ferroan's stand-in answers. It sits beside the C#
     /// fixture under `fixtures/root-arrival/` and [`compare_arrival`] reads it
-    /// from there, so neither half of the pair is a number typed into this
-    /// source. The file is a Ferroan run's own first-leg snapshot of the online
-    /// observation, carried over with the `source` and `revision` the probe wrote
-    /// into it, and it witnesses Ferroan's answer and nothing else: the match
-    /// against the pin is proved by the C# fixture beside it, and this file's
-    /// work is to give the stand-in's number a provenance a reader can
-    /// re-measure. `fixtures/root-arrival/README.md` records the run that makes
-    /// it.
+    /// from there, so the number a run is held to on that axis is read out of a
+    /// file and not typed here. The one literal an entry holds is
+    /// [`NamedDifference::csharp`], which cross-checks the committed C# fixture
+    /// and is not a value any run answers. The file is a Ferroan run's own
+    /// first-leg snapshot of the online observation, carried over with the
+    /// `source` and `revision` the probe wrote into it, and it witnesses
+    /// Ferroan's answer and nothing else: the match against the pin is proved by
+    /// the C# fixture beside it, and this file's work is to give the stand-in's
+    /// number a provenance a reader can re-measure.
+    /// `fixtures/root-arrival/README.md` records the run that makes it and the
+    /// reader's own refusals.
     ferroan_capture: &'static str,
     /// The item the stand-in goes away with, named by every refusal and by the
     /// report line a green run writes.
@@ -261,13 +265,15 @@ struct NamedDifference {
     why: &'static str,
 }
 
-/// Every named difference the gate holds. Neither side of an entry is a formula
-/// and neither is a number typed into this source: C#'s is read out of the
-/// committed C# fixture and cross-checked against [`NamedDifference::csharp`],
+/// Every named difference the gate holds. Neither side of an entry is a formula,
+/// and the only number typed into this source is [`NamedDifference::csharp`],
+/// which is a cross-check on the committed C# fixture and not a value any run
+/// answers: that fixture's Z is refused once it has moved away from the literal,
 /// and Ferroan's is read out of the committed capture of a Ferroan run named by
-/// [`NamedDifference::ferroan_capture`]. Both are the f32 halves as the runs
-/// stored them, so a change in either region's arithmetic reddens instead of
-/// being absorbed by arithmetic that moves with it.
+/// [`NamedDifference::ferroan_capture`], which is the number the run answers.
+/// Both are the f32 halves as the runs stored them, so a change in either
+/// region's arithmetic reddens instead of being absorbed by arithmetic that
+/// moves with it.
 const NAMED_DIFFERENCES: &[NamedDifference] = &[NamedDifference {
     regime: Physics::Basic,
     leg: LoginLeg::First,

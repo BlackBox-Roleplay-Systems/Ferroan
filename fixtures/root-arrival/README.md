@@ -91,9 +91,10 @@ module is a third case and is recorded below.
   handed. What differs is the reader: `terrain_login` takes no appearance and
   `movement_z` takes no height, so it answers `0.8` however the login is shaped.
   The gate holds that pair as one named difference and not as a tolerance, on
-  that leg's Z alone and on both sides at once, and neither side is a number
-  typed into `xtask/src/grid_probe.rs`: the pin's is read out of this file's
-  `online_basic` block and cross-checked against the entry, and Ferroan's out of
+  that leg's Z alone and on both sides at once. The only number typed into
+  `xtask/src/grid_probe.rs` is the pin's cross-check, and it is not a value any
+  run answers: this file's `online_basic` block is refused once its Z has moved
+  away from that literal, and the run's Z is compared against
   `ferroan-first-basic.json` below. A fixture regenerated from a C# run whose
   height moved reddens on the pin's own side first, and any other number on
   either side reddens. X and Y stay exact,
@@ -142,9 +143,10 @@ HTTP pairings.
 Rust checks the same online state and compares the captured C# region, handle,
 look and all three coordinates of the stored row against the block its own leg
 and its own regime select, exactly and with no tolerance; the one pair named
-above is the whole of the exception, held on both sides and not waived, and both
-of its numbers are read out of the two committed files in this directory and
-not out of a literal in the gate. A regime the fixture holds no pair for is
+above is the whole of the exception, held on both sides and not waived: the run
+answers the number in `ferroan-first-basic.json`, and this file's C# block is
+cross-checked against the one literal the gate holds. A regime the fixture holds
+no pair for is
 refused by name rather than waived. The HTTP form comparison in
 `xtask/src/grid_capture.rs` still retains every field and the exact field
 ordering while waiving Z, which is pending P2.0e and is a different row; the
