@@ -83,10 +83,20 @@
 //!
 //! - **Single precision throughout.** `hours` is a C# `float`, the argument is
 //!   `24f * f` and not a double product, and every step subtracts and
-//!   multiplies in `f32`. Carrying the chain in `f64` moves the answer at a
-//!   value close to a whole minute or a whole hour, where the extra digits push
-//!   a truncated field across the boundary: this row's recording carries such
-//!   an instant on purpose, and the two routes disagree there.
+//!   multiplies in `f32`. Carrying the chain in `f64` moves the rendered answer
+//!   at a value close to a whole minute or a whole hour, where rounding in one
+//!   precision and not the other lands a truncated field on a boundary, and the
+//!   two part in both directions. **This row's recording carries no such
+//!   instant**: its nine sections hold six distinct fractions across the seven
+//!   that answer a rendered clock — `no-module` returns before the chain and
+//!   `switch-off` is killed inside it — and the two chains render all seven
+//!   alike. The divergence is on the number rather than on the text, and it is
+//!   recorded and not witnessed: `clock-just-under-a-minute` records
+//!   `43199.99609375`, the `f32` product `86400f * 0.49999997f`, where the same
+//!   product in `f64` answers `43199.997425079345703125`, 1.3e-3 of a second
+//!   later, and the replay compares the recorded bits against this crate's `f32`
+//!   chain and against nothing in `f64`. The measurement behind both sentences,
+//!   and the fractions the recording does carry, are in `docs/found/Q547.md`.
 //! - **Truncation at every step, no rounding.** `(int)hours` in C# and `as i32`
 //!   in Rust both truncate toward zero, so a field answers the whole part of
 //!   what is left and never the nearest. `59.999…` answers `59` and not `60`,
