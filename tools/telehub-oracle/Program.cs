@@ -70,8 +70,10 @@
 // `Disconnect` (57-65) clears the stored object only when it is not already
 // zero. A telehub whose group is deleted from the graph while it is still
 // stored therefore keeps answering a stored object id that resolves to nothing:
-// `info-ui-after-removed` records the zero block and `spawn-add-group-removed`
-// records the guard at 73-75 returning to the handler's `break` at 1603.
+// `info-ui-after-removed` records the zero block, and `spawn-add-group-removed`
+// records the same stored state on the command path: the deleted group makes
+// the part read at 1599 answer null, the `return` at 1601 skips the reply, and
+// `AddSpawnPoint`'s guards at 70-75 never run.
 
 using System.Reflection;
 using System.Text.Json;
@@ -292,8 +294,14 @@ static class Program
             Part: "arm", Prelude: "connect"),
 
         // `spawnpoint add` over a telehub that is stored but no longer in the
-        // graph: the guard at 73-75 returns to the `break`, so nothing is stored
-        // and the reply still runs.
+        // graph. `UnlinkSceneObject` marks the group deleted, so the part read
+        // at 1599 answers null (`SceneGraph.cs` 1279-1280 requires
+        // `!ParentGroup.IsDeleted`) and the `return` at 1601 skips the reply:
+        // `AddSpawnPoint` and its guards at 70-75 never run, nothing is stored,
+        // and the column keeps the removed id. Reading the part *before* the
+        // telehub guards is what this case proves — guards first would find a
+        // stored object, find no group behind it, and answer the zero block
+        // where the pin answers nothing.
         new("spawn-add-group-removed", "spawnpoint add", Group: "rest", Stored: "nil",
             Part: "root", Prelude: "connect", After: "remove"),
 
