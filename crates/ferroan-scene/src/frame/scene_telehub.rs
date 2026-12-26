@@ -219,20 +219,26 @@ impl Scene {
     /// telehub answers with the "no telehub" block.
     ///
     /// 78 is `sp.SetLocation(grp.AbsolutePosition, grp.GroupRotation, point)`,
-    /// where the two group reads are the **root's** (931-934, 634-638) and
-    /// `point` is the **addressed part's** `AbsolutePosition` (1602) — so a spawn
-    /// point added from a child of the group is measured from the root and
-    /// placed at the child.
+    /// where `grp` is the group the **stored object** names (73-75) and the two
+    /// group reads are its **root's** (931-934, 634-638), while `point` is the
+    /// **addressed part's** `AbsolutePosition` (1602). So the frame the offset is
+    /// measured in belongs to the connected telehub and not to the part that was
+    /// clicked: a spawn point added from a child of the group is measured from
+    /// that group's root and placed at the child, and one added from a prim in
+    /// **another object** is measured from the telehub and placed at that prim.
+    /// The two readings part company only there, which is why the fixture's
+    /// `spawn-add-other-object*` cases build a second unlinked group.
     fn telehub_spawn_add(&mut self, input: TelehubInput) -> TelehubOutcome {
         // 1599-1601, before any telehub guard.
         let Some(pose) = self.objects.part_pose(input.param1) else {
             return self.telehub_stopped(TelehubStop::PartMissing);
         };
         // 70-71 and 73-75: no telehub, or the stored object is no longer a group
-        // in the scene. Nothing is stored and the reply still runs.
-        if self.telehub_group().is_none() {
+        // in the scene. Nothing is stored and the reply still runs. The group is
+        // kept, because 78 measures the point in **its** frame.
+        let Some(hub) = self.telehub_group() else {
             return self.telehub_answer(&input, false);
-        }
+        };
         // The bound the pin does not have: `RegionSettings.AddSpawnPoint`
         // (`RegionSettings.cs` 495-498) is an unconditional `List.Add` at 497,
         // so a viewer could fill the region's rows without limit and every store
@@ -257,8 +263,13 @@ impl Scene {
             );
             return self.telehub_answer(&input, false);
         }
-        // 77-79: the offset, the append, and the save.
-        let spawn = set_location(pose.root_position, pose.root_rotation, pose.world_position);
+        // 77-79: the offset, the append, and the save. 78's two group arguments
+        // are the connected telehub's own `AbsolutePosition` and `GroupRotation`
+        // — its root's group position and its root's `RotationOffset`
+        // (931-934, 634-638) — and not the addressed part's, so a prim outside
+        // the telehub's linkset is measured from the telehub. `pose` supplies
+        // only the third argument, the part's own `AbsolutePosition` (1602).
+        let spawn = set_location(hub.position, hub.rotation, pose.world_position);
         self.spawn_points.push(spawn);
         self.telehub_answer(&input, true)
     }

@@ -1,11 +1,11 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! Q743's (P5.22) telehub replay: the thirty commands and the twenty-three
-//! conversions `fixtures/telehub/observations.json` recorded from the pin's own
-//! `EstateManagementModule.HandleOnEstateManageTelehub` (1573-1616),
-//! `SendTelehubInfo` (2413-2443), `TelehubManager` (48-91) and `RegionSettings`
-//! (38-70 and 481-517), at the revision Pin10 names.
+//! Q743's (P5.22) telehub replay: the thirty-three commands and the
+//! twenty-three conversions `fixtures/telehub/observations.json` recorded from
+//! the pin's own `EstateManagementModule.HandleOnEstateManageTelehub`
+//! (1573-1616), `SendTelehubInfo` (2413-2443), `TelehubManager` (48-91) and
+//! `RegionSettings` (38-70 and 481-517), at the revision Pin10 names.
 //!
 //! Every expectation in this file is the fixture's and nothing here predicts an
 //! answer. The command cases build a real [`TerrainFrame`] over the stored group
@@ -26,7 +26,14 @@
 //! oracle leaves `SceneObjectPart`'s default on the arm and records only the
 //! root's, because no telehub path reads a child's uuid. [`ARM`] stands in for
 //! it and its local id is resolved through the store the same way the root's
-//! is.
+//! is. The same stands for the second object's child, [`BEACON_ARM`].
+//!
+//! The rig names a second object, [`Rig::beacon`], which the three
+//! `spawn-add-other-object*` cases build beside the telehub and which is **not**
+//! linked to it. Those three are the only cases whose addressed part stands in
+//! another linkset, and they are what makes the frame
+//! `TelehubManager.AddSpawnPoint` (73-78) measures in observable: the connected
+//! telehub's root, and not the addressed part's own.
 //!
 //! Two runs here are not the fixture's.
 //! [`the_spawn_point_bound_is_the_settings_rows_and_one_past`] witnesses
@@ -55,6 +62,9 @@ const PIN10: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
 /// The linked child's uuid, which the fixture does not name. It collides with
 /// nothing the rig carries and with no uuid the other frame replays use.
 const ARM: u128 = 0x743a_0002;
+
+/// The second object's child's uuid, for the same reason as [`ARM`].
+const BEACON_ARM: u128 = 0x743a_0003;
 
 /// `Quaternion.Identity`, the rotation a group carries while the case says
 /// `Group: "rest"` and the one `SendTelehubInfo` 2426 passes to `GetLocation`.
@@ -86,6 +96,15 @@ struct Rig {
     moved: [f32; 3],
     /// The linked child's offset from the root.
     arm: [f32; 3],
+    /// The second object, the one whose root and child the three
+    /// `spawn-add-other-object*` cases address. It stands at `beacon_at`, is
+    /// **not** linked to the telehub, and carries its own child at
+    /// `beacon_arm`.
+    beacon: String,
+    beacon_name: String,
+    beacon_arm_name: String,
+    beacon_at: [f32; 3],
+    beacon_arm: [f32; 3],
     /// A yaw of 0.7 radians, as the four components `CreateFromEulers`
     /// produced: the port rebuilds a rotation from four numbers and has to
     /// start from the same ones.
@@ -116,7 +135,7 @@ impl Offset {
 /// These keys are camelCase and the `expected` columns beside them are not:
 /// the oracle records this one as a C# class whose properties the serializer's
 /// naming policy camel-cases, and the columns as an anonymous object whose
-/// snake_case names the policy leaves alone (`Program.cs` 654-665).
+/// snake_case names the policy leaves alone (`Program.cs` 745-754).
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Info {
@@ -138,7 +157,8 @@ struct CaseInput {
     group: String,
     /// Whether `RegionSettings.TelehubObject` names the telehub beforehand.
     stored: String,
-    /// What `param1` is: the root's local id, the child's, or an absent one.
+    /// What `param1` is: the telehub's root's local id, its linked child's, the
+    /// second object's root's or its child's, or an absent one.
     part: String,
     /// The `param1` a `spawnpoint remove` reads as an int at 1607.
     index: u32,
@@ -321,13 +341,36 @@ fn hub_group(rig: &Rig, turned: bool) -> ObjectGroup {
     }
 }
 
-/// A frame holding the rig's group — or none, for a case whose `Group:` is
-/// `none` — with one viewer attached on the fixture's agent, and whatever the
-/// attach queued already read off the feed.
-fn telehub_frame(rig: &Rig, group: Option<ObjectGroup>) -> (TerrainFrame, Arc<ViewerFeed>) {
-    let frame =
-        TerrainFrame::with_objects(None, Arc::new(group.into_iter().collect::<Vec<_>>()), None)
-            .expect("the frame starts");
+/// The rig's second object: a group of its own at [`Rig::beacon_at`], with a
+/// child of its own at [`Rig::beacon_arm`], and **not** linked to the telehub.
+/// The three `spawn-add-other-object*` cases address it, which is what puts an
+/// addressed part in a linkset the stored object does not name.
+fn beacon_group(rig: &Rig) -> ObjectGroup {
+    let mut root = crate::xml::blank_part();
+    root.uuid = uuid(&rig.beacon);
+    root.name = rig.beacon_name.clone();
+    root.group_position = rig.beacon_at;
+    root.rotation = UNTURNED;
+    root.link_num = 0;
+    let mut arm = crate::xml::blank_part();
+    arm.uuid = Uuid::from_u128(BEACON_ARM);
+    arm.name = rig.beacon_arm_name.clone();
+    arm.group_position = rig.beacon_at;
+    arm.rotation = UNTURNED;
+    arm.link_num = 1;
+    arm.offset = rig.beacon_arm;
+    ObjectGroup {
+        from_item_id: Uuid::nil(),
+        rez_parameter: None,
+        parts: vec![root, arm],
+    }
+}
+
+/// A frame holding the groups the rig describes — or none, for a case whose
+/// `Group:` is `none` — with one viewer attached on the fixture's agent, and
+/// whatever the attach queued already read off the feed.
+fn telehub_frame(rig: &Rig, groups: Vec<ObjectGroup>) -> (TerrainFrame, Arc<ViewerFeed>) {
+    let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).expect("the frame starts");
     let feed = frame.new_feed();
     frame
         .attach(
@@ -365,11 +408,14 @@ fn drain(feed: &ViewerFeed) {
     feed.take_avatar_packets(usize::MAX);
 }
 
-/// The local ids the two parts of the rig's group hold, or none when the case
-/// holds no group at all.
+/// The local ids the rig's parts hold: the two of the telehub's group, and the
+/// two of the second object when the case builds it. None where the case holds
+/// no group at all.
 struct Seats {
     root: Option<u32>,
     arm: Option<u32>,
+    beacon: Option<u32>,
+    beacon_child: Option<u32>,
 }
 
 fn seats(frame: &TerrainFrame, rig: &Rig, present: bool) -> Seats {
@@ -377,12 +423,25 @@ fn seats(frame: &TerrainFrame, rig: &Rig, present: bool) -> Seats {
         return Seats {
             root: None,
             arm: None,
+            beacon: None,
+            beacon_child: None,
         };
     }
     Seats {
         root: Some(local_id(frame, &uuid(&rig.telehub))),
         arm: Some(local_id(frame, &Uuid::from_u128(ARM))),
+        // The second object is built only for the cases that address it, so its
+        // seat is read and not required: a case that does not address it holds
+        // no part under that uuid.
+        beacon: held(frame, &uuid(&rig.beacon)),
+        beacon_child: held(frame, &Uuid::from_u128(BEACON_ARM)),
     }
+}
+
+/// The local id a uuid the frame may or may not hold resolves to, unlike
+/// [`local_id`], which panics for one it must hold.
+fn held(frame: &TerrainFrame, value: &Uuid) -> Option<u32> {
+    frame.objects.local_id_of_uuid(*value)
 }
 
 fn local_id(frame: &TerrainFrame, value: &Uuid) -> u32 {
@@ -394,7 +453,7 @@ fn local_id(frame: &TerrainFrame, value: &Uuid) -> u32 {
 
 /// The `param1` the packet case converted (`LLClientView.cs` 11276-11285), and
 /// the id the oracle handed the handler for the same case (`Program.cs`
-/// 641-644).
+/// 728-733).
 ///
 /// `info ui` converts nothing. `param1` is declared `0u` at 11276 and the
 /// `if (command != "info ui")` at 11278 is its only writer, so the pin hands
@@ -418,13 +477,16 @@ fn param1_of(row: &CaseInput, seats: &Seats, absent: u32) -> u32 {
         return row.index;
     }
     // The rig's answer for a part it holds no group in is zero, which is the
-    // oracle's own `hub?.RootPart.LocalId ?? 0` (617-618) and, on the wire, the
+    // oracle's own `hub?.RootPart.LocalId ?? 0` (702-705) and, on the wire, the
     // id `GetSceneObjectPart` answers nothing for. `Part: "absent"` is the
     // pin's null part proper: a local id recorded in the fixture that no scene
-    // holds.
+    // holds. `"beacon"` and `"beacon-child"` are the second object's two parts,
+    // and the zero is the same rig's answer for a case that built no group.
     match row.part.as_str() {
         "root" => seats.root.unwrap_or(0),
         "arm" => seats.arm.unwrap_or(0),
+        "beacon" => seats.beacon.unwrap_or(0),
+        "beacon-child" => seats.beacon_child.unwrap_or(0),
         "absent" => absent,
         other => panic!("{}: the fixture names an unknown part {other}", row.name),
     }
@@ -446,7 +508,7 @@ fn run(frame: &TerrainFrame, rig: &Rig, word: &str, param1: u32) -> TelehubOutco
 
 /// The commands a case runs before its recorded one, and for each whether it
 /// addresses the linked child rather than the root — the pin's `PreludeWords`
-/// (`tools/telehub-oracle/Program.cs` 673-679). Their replies and their saves
+/// (`tools/telehub-oracle/Program.cs` 762-768). Their replies and their saves
 /// are thrown away, as the recording throws them away.
 fn prelude(row: &CaseInput) -> Vec<(&'static str, bool)> {
     match row.prelude.as_str() {
@@ -463,7 +525,7 @@ fn prelude(row: &CaseInput) -> Vec<(&'static str, bool)> {
 ///
 /// The group branch is the one the recording's move is. The oracle writes
 /// `hub.RootPart.GroupPosition` and `hub.RootPart.RotationOffset` directly
-/// (`tools/telehub-oracle/Program.cs` 629-632), which are the pin's rigid field
+/// (`tools/telehub-oracle/Program.cs` 716-719), which are the pin's rigid field
 /// writes — `SceneObjectPart.UpdateGroupPosition` (4779-4787) and the two
 /// setters at 899-923 and 1012-1016, which store the value and touch physics,
 /// and nothing else. The children's offsets and rotations are left alone, so
@@ -516,21 +578,34 @@ fn refusals(id: &str) -> u64 {
     0
 }
 
-/// The thirty recorded commands, replayed through a real frame.
+/// The thirty-three recorded commands, replayed through a real frame.
 #[test]
 fn the_recorded_commands_are_the_pins_answers() {
     let fixture = fixture();
     let rig = &fixture.rig;
     let telehub = uuid(&rig.telehub);
-    assert_eq!(fixture.cases.len(), 30, "the recording has thirty cases");
+    assert_eq!(
+        fixture.cases.len(),
+        33,
+        "the recording has thirty-three cases"
+    );
 
     for case in &fixture.cases {
         let row = &case.input;
         let expected = &case.expected;
         let name = &row.name;
         let present = row.group != "none";
-        let (frame, feed) =
-            telehub_frame(rig, present.then(|| hub_group(rig, row.group == "turned")));
+        // The rig holds one object or two, in the order the oracle builds them,
+        // because the graph hands out the local ids in that order and `Seats`
+        // reads them back by uuid.
+        let mut groups = Vec::new();
+        if present {
+            groups.push(hub_group(rig, row.group == "turned"));
+        }
+        if matches!(row.part.as_str(), "beacon" | "beacon-child") {
+            groups.push(beacon_group(rig));
+        }
+        let (frame, feed) = telehub_frame(rig, groups);
         let seats = seats(&frame, rig, present);
 
         // The state the case starts from, as `Stored:` and `spawnPoints:` say.
@@ -568,7 +643,7 @@ fn the_recorded_commands_are_the_pins_answers() {
         // What the pin does to the group after the prelude. The rotation a
         // `move` leaves is the one the group started with, and the position a
         // `turn` leaves is the one it started at, because the oracle writes the
-        // one field its `After:` names (`Program.cs` 625-631).
+        // one field its `After:` names (`Program.cs` 716-719).
         let start = if row.group == "turned" {
             rig.turned
         } else {
@@ -753,7 +828,7 @@ fn the_spawn_point_bound_is_the_settings_rows_and_one_past() {
     let fixture = fixture();
     let rig = &fixture.rig;
     let telehub = uuid(&rig.telehub);
-    let (frame, feed) = telehub_frame(rig, Some(hub_group(rig, false)));
+    let (frame, feed) = telehub_frame(rig, vec![hub_group(rig, false)]);
     let root = local_id(&frame, &telehub);
 
     // A connected telehub with the list already at the bound. `connect` clears

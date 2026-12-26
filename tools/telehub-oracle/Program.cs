@@ -57,6 +57,16 @@
 // records exactly that, and `spawn-add-arm-part` records the same command over a
 // linked child, where the offset is real.
 //
+// The frame the measurement runs in is the **stored** object's and not the
+// addressed part's: `grp` at 73-75 is `GetSceneObjectGroup(TelehubObject)`, so
+// every case above, which addresses a prim inside the telehub's own linkset, has
+// the part's root and the telehub's root as one object and the two readings
+// agree. `spawn-add-other-object`, `spawn-add-other-object-turned` and
+// `spawn-add-other-object-child` address `Beacon`, a second unlinked group the
+// rig builds for them, and there the two part company: a port measuring from the
+// part's own linkset root stores a zero row for the first two and the offset
+// inside the beacon's own linkset for the third.
+//
 // Second, `RegionSettings.RemoveSpawnPoint` (501-504) is `List.RemoveAt` with
 // no bounds check and no range validation on the index the handler casts at
 // 1607, so an index past the end throws `ArgumentOutOfRangeException` out of
@@ -102,6 +112,20 @@ static class Program
     /// rotation, which is what makes a spawn point added from the arm non-zero.
     static readonly Vector3 Arm = new(30, 0, 0);
 
+    /// The second object the rig holds, and the only prims in the fixture that
+    /// are **not** in the connected telehub's linkset. `AddSpawnPoint` (73-78)
+    /// resolves the stored object and measures the addressed part's
+    /// `AbsolutePosition` from **that** group's `AbsolutePosition` and
+    /// `GroupRotation`, so a prim here is measured from the telehub at
+    /// `AtRest` and not from its own root: the offset is `(30, -25, 12)` for the
+    /// root and `(18, -17, 16)` for the child, against the `(0, 0, 0)` and
+    /// `(-12, 8, 4)` a port measuring from the part's own linkset root stores.
+    static readonly UUID Beacon = new("00000000-0000-4000-8000-0000000000A3");
+    static readonly Vector3 BeaconAt = new(94, 71, 42);
+    /// The child of that second object, whose own linkset root stands `(-12, 8,
+    /// 4)` from it, so the child's offset from the telehub is `(18, -17, 16)`.
+    static readonly Vector3 BeaconArm = new(-12, 8, 4);
+
     /// A yaw of 0.7 radians. `Group: "turned"` starts a connected telehub turned
     /// and `After: "turn"` turns one that was connected at rest.
     static readonly Quaternion Turned = Quaternion.CreateFromEulers(0, 0, 0.7f);
@@ -129,18 +153,21 @@ static class Program
     const string FixtureRegion = "Fixture";
     const string HubName = "telehub";
     const string ArmName = "arm";
+    const string BeaconName = "beacon";
+    const string BeaconArmName = "beacon-arm";
 
     /// One command case. `Part` names what `param1` is for `connect` and
     /// `spawnpoint add` — "root" is the telehub's own root part, "arm" the
-    /// linked child, "absent" a local id nothing answers — and `Index` is the
-    /// `param1` `spawnpoint remove` reads as an int at 1607. `Group` says whether
-    /// a group is in the graph and whether it starts turned; `Stored` whether
-    /// `RegionSettings.TelehubObject` names the telehub before the command runs;
-    /// `Prelude` the commands that run before the recorded one, whose own replies
-    /// and saves are discarded; `After` the change made to the object between the
-    /// prelude and the recorded command; and `SpawnPoints` the offsets the
-    /// fixture seeds `l_SpawnPoints` with, which is the state a stored row would
-    /// have produced.
+    /// linked child, "beacon" and "beacon-child" the second object's root and
+    /// its child, which build that object into the graph, "absent" a local id
+    /// nothing answers — and `Index` is the `param1` `spawnpoint remove` reads
+    /// as an int at 1607. `Group` says whether a group is in the graph and
+    /// whether it starts turned; `Stored` whether `RegionSettings.TelehubObject`
+    /// names the telehub before the command runs; `Prelude` the commands that
+    /// run before the recorded one, whose own replies and saves are discarded;
+    /// `After` the change made to the object between the prelude and the
+    /// recorded command; and `SpawnPoints` the offsets the fixture seeds
+    /// `l_SpawnPoints` with, which is the state a stored row would have produced.
     record Case(
         string Name,
         string Command,
@@ -292,6 +319,26 @@ static class Program
         // reported distance carries the rounding the stored column does not.
         new("spawn-add-arm-after-turn", "spawnpoint add", Group: "turned", Stored: "hub",
             Part: "arm", Prelude: "connect"),
+
+        // The three cases that separate the pin from a port measuring the offset
+        // from the addressed part's **own** linkset root. Every case above
+        // addresses a prim inside the telehub's own linkset, where the part's
+        // root and the connected telehub's root are one object and the two
+        // readings agree; `AddSpawnPoint` (73-78) resolves the **stored** object
+        // and measures from that group, so these address `Beacon`, a second
+        // unlinked group in the same graph. A port reading the part's own root
+        // stores `(0, 0, 0)` for the two that address the beacon's root and the
+        // offset inside the beacon's own linkset for the one that addresses its
+        // child; the pin stores the offset from the telehub in all three. The
+        // turned case is what fixes the frame as the hub's and not the addressed
+        // part's: the beacon carries no rotation of its own, so the yaw the
+        // recording answers is the at-rest one minus the hub's.
+        new("spawn-add-other-object", "spawnpoint add", Group: "rest", Stored: "hub",
+            Part: "beacon"),
+        new("spawn-add-other-object-turned", "spawnpoint add", Group: "turned", Stored: "hub",
+            Part: "beacon"),
+        new("spawn-add-other-object-child", "spawnpoint add", Group: "rest", Stored: "hub",
+            Part: "beacon-child"),
 
         // `spawnpoint add` over a telehub that is stored but no longer in the
         // graph. `UnlinkSceneObject` marks the group deleted, so the part read
@@ -467,6 +514,11 @@ static class Program
             at_rest = Vec(AtRest),
             moved = Vec(Moved),
             arm = Vec(Arm),
+            beacon = Beacon.ToString(),
+            beacon_name = BeaconName,
+            beacon_arm_name = BeaconArmName,
+            beacon_at = Vec(BeaconAt),
+            beacon_arm = Vec(BeaconArm),
             turned = Quat(Turned),
         };
         string json = JsonSerializer
@@ -608,6 +660,28 @@ static class Program
             // order a link is formed in.
             arm.ParentID = hub.RootPart.LocalId;
         }
+        // The second object, built only for the cases that address it: a group of
+        // its own in the same graph, at `BeaconAt`, with a child of its own. It
+        // is **not** linked to the telehub, which is the whole point — the pin's
+        // `AddSpawnPoint` (73-78) resolves the stored object and measures from
+        // that group, so a prim here is measured from the telehub and not from
+        // the root of the linkset it stands in.
+        SceneObjectGroup beacon = null;
+        SceneObjectPart beaconArm = null;
+        if (c.Part is "beacon" or "beacon-child")
+        {
+            beacon = new SceneObjectGroup(Agent, BeaconAt, Quaternion.Identity,
+                PrimitiveBaseShape.CreateBox());
+            beacon.UUID = Beacon;
+            beacon.RootPart.Name = BeaconName;
+            beaconArm = new SceneObjectPart(Agent, PrimitiveBaseShape.CreateBox(), BeaconAt,
+                Quaternion.Identity, BeaconArm);
+            beaconArm.Name = BeaconArmName;
+            beacon.AddPart(beaconArm);
+            if (!scene.AddNewSceneObject(beacon, false, false))
+                throw new InvalidOperationException("the fixture's second object did not enter the graph");
+            beaconArm.ParentID = beacon.RootPart.LocalId;
+        }
         if (c.Stored is not "nil")
             settings.TelehubObject = Telehub;
         if (c.SpawnPoints is not null)
@@ -626,6 +700,8 @@ static class Program
 
         uint rootId = hub?.RootPart.LocalId ?? 0;
         uint armId = arm?.LocalId ?? 0;
+        uint beaconId = beacon?.RootPart.LocalId ?? 0;
+        uint beaconArmId = beaconArm?.LocalId ?? 0;
         // The prelude runs the same handler and is thrown away: its replies and
         // its saves are not part of what this case records.
         foreach (var (word, fromArm) in PreludeWords(c))
@@ -650,6 +726,8 @@ static class Program
 
         uint param1 = c.Command == "spawnpoint remove" ? c.Index
             : c.Part == "arm" ? armId
+            : c.Part == "beacon" ? beaconId
+            : c.Part == "beacon-child" ? beaconArmId
             : c.Part == "absent" ? AbsentPart
             : rootId;
 

@@ -24,6 +24,19 @@
       0,
       0
     ],
+    "beacon": "00000000-0000-4000-8000-0000000000a3",
+    "beacon_name": "beacon",
+    "beacon_arm_name": "beacon-arm",
+    "beacon_at": [
+      94,
+      71,
+      42
+    ],
+    "beacon_arm": [
+      -12,
+      8,
+      4
+    ],
     "turned": [
       0,
       0,
@@ -770,6 +783,159 @@
             "yaw": 0,
             "pitch": -0.0,
             "distance": 30.000002
+          }
+        ],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "spawn-add-other-object",
+        "command": "spawnpoint add",
+        "group": "rest",
+        "stored": "hub",
+        "part": "beacon",
+        "index": 0,
+        "prelude": "none",
+        "after": "none",
+        "spawnPoints": null
+      },
+      "expected": {
+        "replied": true,
+        "infos": [
+          {
+            "objectId": "00000000-0000-4000-8000-0000000000a2",
+            "objectName": "telehub",
+            "objectNameBytes": "dGVsZWh1YgA=",
+            "pos": [
+              64,
+              96,
+              30
+            ],
+            "rot": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "spawnPoints": [
+              [
+                30,
+                -25,
+                11.999999
+              ]
+            ]
+          }
+        ],
+        "saves": 1,
+        "telehub_object": "00000000-0000-4000-8000-0000000000a2",
+        "spawn_points": [
+          {
+            "yaw": -0.69473827,
+            "pitch": -0.29813,
+            "distance": 40.853397
+          }
+        ],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "spawn-add-other-object-turned",
+        "command": "spawnpoint add",
+        "group": "turned",
+        "stored": "hub",
+        "part": "beacon",
+        "index": 0,
+        "prelude": "none",
+        "after": "none",
+        "spawnPoints": null
+      },
+      "expected": {
+        "replied": true,
+        "infos": [
+          {
+            "objectId": "00000000-0000-4000-8000-0000000000a2",
+            "objectName": "telehub",
+            "objectNameBytes": "dGVsZWh1YgA=",
+            "pos": [
+              64,
+              96,
+              30
+            ],
+            "rot": [
+              0,
+              0,
+              0.3428978,
+              0.9393727
+            ],
+            "spawnPoints": [
+              [
+                6.83983,
+                -38.447582,
+                11.999999
+              ]
+            ]
+          }
+        ],
+        "saves": 1,
+        "telehub_object": "00000000-0000-4000-8000-0000000000a2",
+        "spawn_points": [
+          {
+            "yaw": -1.3947382,
+            "pitch": -0.29813,
+            "distance": 40.853397
+          }
+        ],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "spawn-add-other-object-child",
+        "command": "spawnpoint add",
+        "group": "rest",
+        "stored": "hub",
+        "part": "beacon-child",
+        "index": 0,
+        "prelude": "none",
+        "after": "none",
+        "spawnPoints": null
+      },
+      "expected": {
+        "replied": true,
+        "infos": [
+          {
+            "objectId": "00000000-0000-4000-8000-0000000000a2",
+            "objectName": "telehub",
+            "objectNameBytes": "dGVsZWh1YgA=",
+            "pos": [
+              64,
+              96,
+              30
+            ],
+            "rot": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "spawnPoints": [
+              [
+                18.000002,
+                -17,
+                16.000002
+              ]
+            ]
+          }
+        ],
+        "saves": 1,
+        "telehub_object": "00000000-0000-4000-8000-0000000000a2",
+        "spawn_points": [
+          {
+            "yaw": -0.7568345,
+            "pitch": -0.5737232,
+            "distance": 29.478806
           }
         ],
         "thrown": null
