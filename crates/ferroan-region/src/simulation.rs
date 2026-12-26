@@ -961,6 +961,71 @@ impl SimulationState {
         self.admission_open.store(false, Ordering::Release);
     }
 
+    /// `Scene.Close`'s kick loop (`Scene.cs` 1584–1599): tell every connected
+    /// circuit the simulator is going down, one presence at a time.
+    ///
+    /// The pin walks `ForEachScenePresence` and, for each presence with a
+    /// controlling client, removes its neighbour region and then calls
+    /// `client.Kick("The simulator is going down.")` only when
+    /// `!avatar.IsChildAgent`, followed by `client.SendShutdownConnectionNotice()`
+    /// for every presence. Ferroan's two packets are the two kinds
+    /// `finish_close` already sends in `crates/ferroan-client/src/circuit.rs`:
+    /// `Shutdown` is the reliable `KickUser` carrying that same text and then
+    /// `DisableSimulator`, and `Disable` is the notice alone, so a root takes
+    /// `Shutdown` and a child takes `Disable`, which is the pin's own split on
+    /// `IsChildAgent`.
+    ///
+    /// The pin's first step inside that walk is not performed here, and is
+    /// recorded rather than left for the next reader to find in the pin.
+    /// `avatar.RemoveNeighbourRegion(RegionInfo.RegionHandle)` (`Scene.cs` 1593)
+    /// drops this region's own handle from the presence's known-neighbour map,
+    /// which pairs each handle with the caps path it was added under
+    /// (`ScenePresence.AddNeighbourRegion` and `RemoveNeighbourRegion`,
+    /// `ScenePresence.cs` 2121 and 2151) and which the entity-transfer module
+    /// fills (`EntityTransferModule.cs` 1935 and 2551). Ferroan's counterpart of
+    /// that bookkeeping is the child book, which remembers destinations per root
+    /// circuit generation rather than per presence; a session's own `known_seeds`
+    /// are the `ChildrenCapSeeds` stored for its agent. The kick clears neither.
+    /// No viewer packet is missing by that: the pin's own call only drops the two
+    /// map entries and sends nothing (`ScenePresence.cs` 2151–2162), so the leg
+    /// this kick omits is server-side bookkeeping, not a packet.
+    ///
+    /// Each kind goes down that session's own `cancel` channel — the one
+    /// `begin_root_close` and `close_if_authorized` already send on — so
+    /// the dispatch task ends *that* agent and `dispatch_circuits` goes on taking
+    /// logins until the process ends. That is what lets a runtime stop answer the
+    /// call that asked for it: the process shutdown flips the circuits watch
+    /// instead, in `startup.rs`'s `stage_circuits`, which ends the dispatch and
+    /// with it the listener.
+    ///
+    /// Returns how many circuits were told. A session whose `cancel` sender an
+    /// earlier close already took is not counted and is not told twice: its
+    /// circuit is on its way out under a kind of its own, which is the case the
+    /// pin's own loop skips by returning on a presence whose controlling client
+    /// is gone (1590–1591).
+    pub fn kick_every_circuit(&self) -> usize {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let mut told = 0;
+        for session in sessions.values_mut() {
+            let child = session.is_child();
+            let Some(cancel) = session.cancel.take() else {
+                continue;
+            };
+            let kind = if child {
+                CircuitStop::Disable
+            } else {
+                CircuitStop::Shutdown
+            };
+            if cancel.send(kind).is_ok() {
+                told += 1;
+            }
+        }
+        told
+    }
+
     /// Look up a grid-god level when this agent is not already estate staff.
     /// `None` means the account is not a god, including a failed lookup.
     async fn lookup_level(&self, agent: Uuid) -> Option<i32> {
@@ -2940,6 +3005,7 @@ fn required_str<'a>(
 #[cfg(test)]
 mod tests {
     mod child_neighbours;
+    mod runtime_stop_kick;
     use super::*;
     use std::io::Write;
 
@@ -7442,5 +7508,47 @@ mod tests {
             "a cache read posted a service call"
         );
         task.abort();
+    }
+
+    /// `Scene.Close` walks every presence on the region and splits on
+    /// `IsChildAgent` (`Scene.cs` 1584–1599): a root gets `KickUser` then
+    /// `DisableSimulator`, a child gets `DisableSimulator` alone. Each agent is
+    /// told down its own `cancel`, so one circuit's stop does not end another's
+    /// dispatch task and `dispatch_circuits` keeps taking logins afterwards.
+    #[tokio::test]
+    async fn kick_every_circuit_shuts_a_root_down_and_disables_a_child() {
+        let caps = CapsRegistry::new("http://127.0.0.1:8002").unwrap();
+        let (sender, mut receiver) = mpsc::channel(2);
+        let state = SimulationState::new(
+            &test_config("http://127.0.0.1:8003", Uuid::from_u128(5)),
+            caps,
+            sender,
+        );
+        state.accept(synthetic_agent()).unwrap();
+        let mut root = receiver.recv().await.unwrap();
+        let mut child = synthetic_agent();
+        child.agent_id = Uuid::from_u128(11);
+        child.session_id = Uuid::from_u128(12);
+        child.secure_session_id = Uuid::from_u128(13);
+        child.circuit_code = 14;
+        child.caps_path = Uuid::from_u128(15).to_string();
+        // A teleport child, not a view child: `view_child` needs no flags.
+        child.child = true;
+        state.accept(child).unwrap();
+        let mut child = receiver.recv().await.unwrap();
+        root.mark_root();
+
+        assert_eq!(state.kick_every_circuit(), 2);
+        assert!(
+            matches!(root.replaced().await, CircuitStop::Shutdown),
+            "a root circuit was not told to shut down"
+        );
+        assert!(
+            matches!(child.replaced().await, CircuitStop::Disable),
+            "a child circuit was not told to disable"
+        );
+        // Both senders are gone, so a second stop counts nobody: the kick is
+        // not a repeated CloseAgent on a circuit that has already left.
+        assert_eq!(state.kick_every_circuit(), 0);
     }
 }

@@ -183,6 +183,7 @@ async fn rez_job(
         ray_target,
         ray_end_is_intersection,
         rez_selected,
+        attachment,
     } = request;
 
     // `InventoryService.GetItem`, then `LibraryService.GetItem`
@@ -244,6 +245,7 @@ async fn rez_job(
         propagate,
         bypass,
         region_name: region_name.to_owned(),
+        attachment,
     };
     let answer = match frame.rez_from_inventory(agent, rez) {
         Ok(pending) => match pending.wait().await {
@@ -300,7 +302,11 @@ async fn rez_job(
 /// agent-inventory rez posts: `state_entry`, then `on_rez` with the start
 /// parameter the door passes — 0, `InventoryAccessModule.cs` 1114 — and no
 /// arrival changed (`ArrivalChange`'s `NewRez` default,
-/// `PhloxExecutionScheduler.cs` 619-638). The parcel allows the script
+/// `PhloxExecutionScheduler.cs` 619-638). An attachment's seeds come through
+/// the same door with the pin's 730 `StateSource.AttachedRez`, whose
+/// `ArrivalChange` is that same `default` arm's 0 — and the seat has landed by
+/// the time they start, 725 before 730, because the frame answers the rez
+/// before this walk runs. The parcel allows the script
 /// until Phase 5 supplies parcel script rules, as the walk's answer does.
 ///
 /// `scripts_disabled` is the stored `RegionSettings.DisableScripts`: the
@@ -908,6 +914,7 @@ mod tests {
     /// circuit passes them.
     fn request() -> RezObjectRequest {
         RezObjectRequest {
+            attachment: None,
             agent: AGENT,
             item_id: ITEM_ID,
             group: Uuid::nil(),
