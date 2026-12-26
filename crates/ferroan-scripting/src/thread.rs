@@ -1911,7 +1911,7 @@ struct RegionHeld {
     /// (`RuntimeState.cs` 112). A fresh start is born enabled
     /// (`RuntimeState.cs` 392, the constructor's own assignment); a stop, a
     /// crash and a reset of a stopped script turn it off, and a reset of a
-    /// crashed script turns it on (`ResetNow` 855-868). [`Self::running`]
+    /// crashed script turns it on (`ResetNow` 857-867). [`Self::running`]
     /// is the pin's `GetScriptRunning`, which reads it.
     ///
     /// The pin also loads an item whose stored flag is off stopped and
@@ -1932,7 +1932,7 @@ struct RegionHeld {
     terminated: Option<String>,
     /// The latest start or stop asked for this item and not yet applied,
     /// with the sequence it was asked under: the pin's `m_PendingEnable`
-    /// and `m_EnableSeq` (`PhloxExecutionScheduler.cs` 135-139).
+    /// and `m_EnableSeq` (`PhloxExecutionScheduler.cs` 138-139).
     /// [`Self::running`] reads it before the flag, and
     /// [`process_enable_disable`] applies it and drops the entry.
     pending_enable: Option<(bool, u64)>,
@@ -2069,7 +2069,7 @@ pub struct ScriptLifecycle {
     /// (`RuntimeState.cs` 112), with no pending request over it. The
     /// viewer's checkbox and `phlox status` read this; `running` is the
     /// answer the two name-taking calls get. The pin's `GetStatus`
-    /// (1045-1075) reports it beside `Enabled`, which is the flag
+    /// (1045-1080) reports it beside `Enabled`, which is the flag
     /// conjoined with the parcel rule.
     pub general_enable: bool,
 }
@@ -2936,7 +2936,7 @@ fn apply_reset(
     if !dropped.is_empty() {
         (held.sink)(RegionNote::Ran(dropped));
     }
-    // The reset's last statement of `ResetNow` (900-901): the script goes
+    // The reset's last statement of `ResetNow` (892-900): the script goes
     // back on the run queue only while it is enabled, which is the pin's
     // `script.ScriptState.Enabled` — its own flag conjoined with the
     // parcel rule (`RuntimeState.cs` 351). A reset of a script the owner
@@ -3010,7 +3010,7 @@ fn reset_held(
     // and `held.state` is replaced below.
     let parked = held.state.lane_parked;
     // What the script was when the reset found it decides the reset's two
-    // halves (`ResetNow` 848-850, 860-868, Q799). A script the engine
+    // halves (`ResetNow` 851-867, Q799). A script the engine
     // ended with an error is the pin's `wasCrashed`: the reason clears,
     // the flag goes on and the item's running flag is written back, so
     // the reset is how a crashed script runs again — the SL wiki's crash
@@ -3089,7 +3089,7 @@ fn process_enable_disable(
         let Some(enable) = enable else {
             continue;
         };
-        // `ApplyEnableDisable` 2042-2046: an enable on a script the engine
+        // `ApplyEnableDisable` 2043-2046: an enable on a script the engine
         // ended runs the reset instead, and the reset is the whole of it —
         // [`reset_held`] clears the reason, turns the flag on and re-queues
         // the fresh `state_entry`. A refusal there changes nothing and the
@@ -3110,7 +3110,7 @@ fn process_enable_disable(
 /// taken off the session (Q799).
 ///
 /// Two of the pin's side effects have no door on the script thread and are
-/// not here. `api.OnScriptStopped` (2070) reaches the scene's attachment
+/// not here. `api.OnScriptStopped` (2071) reaches the scene's attachment
 /// event, whose Ferroan inbound (`ScriptStopped`, Q571b) carries the part's
 /// local id and no item, so this thread cannot name the item it stopped;
 /// and `StateManager.ScriptChanged` (2072) asks for the stop's save, which
@@ -3129,7 +3129,7 @@ fn apply_enable_disable(held: &mut RegionHeld, host: &mut Host, enable: bool) {
         }
         return;
     }
-    // The pin gates its stop on the flag already being on (2062): a second
+    // The pin gates its stop on the flag already being on (2061): a second
     // stop changes nothing, and so does a stop of a script that is already
     // off. The flag is written either way, as the pin's `GeneralEnable =
     // false` at 2064 sits inside the guard but can only turn a true to a
@@ -3842,7 +3842,7 @@ fn close_faulted(
         (gone.sink)(RegionNote::Killed {
             message: message.clone(),
         });
-        // `TerminateWithError`'s own three writes (3455-3460): the run state
+        // `TerminateWithError`'s own three writes (3455-3461): the run state
         // goes to `Killed`, the flag goes off and the reason stands, with
         // the interpreter left in `m_AllScripts` so `IsTerminated` answers
         // and a reset — the SL wiki's crash monitor's route — starts the
@@ -4334,7 +4334,7 @@ fn post_region_event(
         // owner's flag conjoined with the parcel rule (`RuntimeState.cs`
         // 351), so a script the owner stopped and one the engine ended are
         // refused by the same guard (Q799): `TerminateWithError` turns the
-        // flag off (3455-3460) and `ApplyEnableDisable`'s stop arm turns it
+        // flag off (3460) and `ApplyEnableDisable`'s stop arm turns it
         // off (2061-2073), and neither script takes a stimulus until a start
         // or a reset puts it back.
         if held.paused || !held.general_enable {
@@ -5949,7 +5949,7 @@ impl ScriptThread {
     /// heap and turns the owner's flag off, and a start turns it on and
     /// puts the session back (`StartAfterStop` 2104-2135). An enable on a
     /// script the engine ended runs [`Self::region_reset`] instead, which is
-    /// the pin's own route for restarting a crashed script (2042-2046).
+    /// the pin's own route for restarting a crashed script (2043-2046).
     ///
     /// The reply is whether the session was there to ask about: `false` for
     /// an item this thread holds no session for, which the pin's
@@ -10374,7 +10374,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
             "the reset left the session's own park standing, or lost the session"
         );
         // The pump runs the fresh `state_entry` the reset posted, as the pin's
-        // `ResetNow` puts the script back on the run queue (890-898).
+        // `ResetNow` puts the script back on the run queue (892-900).
         let report = thread.set_region_clock(Some(t0)).unwrap();
         assert!(
             !report.capped,
