@@ -770,6 +770,16 @@ pub(super) struct Scene {
     /// while the writer's channel is full, and whether its drop on a closed
     /// channel was already reported. The frame never runs the SQL (D39, Q74).
     pub(super) land_queue: crate::persist::LandQueue,
+    /// The local ids an OAR load installed and has not stored yet (Q221), each
+    /// beside the `GlobalID` it named when the load installed it, in install
+    /// order. [`crate::persist::MAX_PENDING_LAND_STORES`] bounds
+    /// [`Scene::land_queue`]'s pending list and a load can install more parcels
+    /// than that, so the stores go out a bounded number at a time from
+    /// `Scene::oar_parcels_tick` in the frame loop and the rest wait here. Empty
+    /// between loads, and the pair is what makes a slot a join renumbered
+    /// (`parcels/join.rs` 493) skip rather than store another parcel's row under
+    /// this one's key.
+    pub(super) oar_parcels: VecDeque<(i32, Uuid)>,
     /// `TerrainModule._modifyLock` (`TerrainModule.cs` 69 at Pin10, the same
     /// at the Pin8 this row cites). The pin's terrain check and tick handlers
     /// gate on `Monitor.TryEnter` (898, 951), as does the only other holder,

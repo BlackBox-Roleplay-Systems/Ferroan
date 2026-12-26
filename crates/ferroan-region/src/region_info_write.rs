@@ -169,6 +169,7 @@ use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use crate::config::ObjectStore;
+use crate::estate_connector::EstateConnector;
 use crate::staff::StaffGate;
 
 /// The cap name `BunchOfCaps.cs` 231 registers.
@@ -415,11 +416,16 @@ pub enum WriteStage {
 /// every client, in the pin's order. The handle ends when the queue closes,
 /// which is shutdown: jobs left in it never run and their callers see the
 /// dropped answer.
+///
+/// The connector (Q725) rides the covenant leg only: [`write_covenant_job`]
+/// posts through it after each id's save, as the pin's
+/// `TriggerRegionInfoChange()` does at `EstateManagementModule.cs` 796.
 pub fn spawn_write_worker(
     frame: Arc<TerrainFrame>,
     inbox: mpsc::Receiver<RegionWriteJob>,
     store: Option<ObjectStore>,
     region: Uuid,
+    connector: Option<Arc<EstateConnector>>,
 ) -> tokio::task::JoinHandle<()> {
     // A channel whose sender is held for the task's life never yields, so the
     // settings leg of [`run_worker`] waits forever and the worker is exactly
@@ -427,7 +433,7 @@ pub fn spawn_write_worker(
     let (hold, settings) = mpsc::channel(1);
     tokio::spawn(async move {
         let _hold = hold;
-        run_worker(frame, inbox, settings, store, region).await
+        run_worker(frame, inbox, settings, store, region, connector).await
     })
 }
 
@@ -452,8 +458,9 @@ pub fn spawn_write_worker_with_settings(
     settings: mpsc::Receiver<ferroan_scene::SettingsSaveJob>,
     store: Option<ObjectStore>,
     region: Uuid,
+    connector: Option<Arc<EstateConnector>>,
 ) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move { run_worker(frame, inbox, settings, store, region).await })
+    tokio::spawn(async move { run_worker(frame, inbox, settings, store, region, connector).await })
 }
 
 /// The worker's loop over both queues.
@@ -463,6 +470,7 @@ async fn run_worker(
     mut settings: mpsc::Receiver<ferroan_scene::SettingsSaveJob>,
     store: Option<ObjectStore>,
     region: Uuid,
+    connector: Option<Arc<EstateConnector>>,
 ) {
     // The replacement leg's sender, held so the fresh channel never closes.
     // Nothing here holds the frame's own, which lives on `Scene`.
@@ -472,7 +480,7 @@ async fn run_worker(
         tokio::select! {
             job = inbox.recv() => {
                 let Some(job) = job else { return };
-                run_job(&frame, job, store.as_ref(), region).await;
+                run_job(&frame, job, store.as_ref(), region, connector.as_ref()).await;
             }
             job = settings.recv() => {
                 match job {
@@ -482,6 +490,7 @@ async fn run_worker(
                             RegionWriteJob::SettingsSave(job),
                             store.as_ref(),
                             region,
+                            connector.as_ref(),
                         )
                         .await
                     }
@@ -504,6 +513,7 @@ async fn run_job(
     job: RegionWriteJob,
     store: Option<&ObjectStore>,
     region: Uuid,
+    connector: Option<&Arc<EstateConnector>>,
 ) {
     match job {
         RegionWriteJob::Info(job) => {
@@ -532,7 +542,7 @@ async fn run_job(
         RegionWriteJob::Covenant(job) => {
             // The (260) covenant path has no answer either, for the same
             // reason (Q724).
-            if let Err(error) = write_covenant_job(frame, &job, store, region).await {
+            if let Err(error) = write_covenant_job(frame, &job, store, region, connector).await {
                 tracing::warn!("ferroan-region: the covenant write failed: {error}");
             }
         }
@@ -813,19 +823,24 @@ async fn save_settings_row(
 /// One (260) `estatechangecovenantid` packet end to end (Q724): every id in
 /// the packet's order, each with the pin's tail — the model move and
 /// `Save()` (`EstateManagementModule.cs` 793-795). The pin's third step,
-/// `TriggerRegionInfoChange()`, fires `OnRegionInfoChange`, whose only
+/// `TriggerRegionInfoChange()` (796), fires `OnRegionInfoChange`, whose only
 /// subscriber is `EstateModule.OnRegionInfoChange`'s covenant check
-/// (`EstateModule.cs` 164-185), and that check's only effect is the estate
-/// connector's post to the estate's other regions — P5.17c, which Ferroan
-/// does not have yet. The trigger is therefore inert here, and unlike the
-/// region-info and terrain tails nothing is fanned out: viewers in the region
-/// are not pushed, the row's own words. A failing id stops the walk, as the
-/// pin's escaping exception does: the ids behind it are not written.
+/// (`EstateModule.cs` 164-184), and that check's only effect is the estate
+/// connector's post to the estate's other regions (Q725): [`run_job`]'s
+/// covenant leg runs `EstateConnector::on_region_info_change` here, after
+/// each id's save, reading the live model the way the pin's check reads the
+/// scene's. A refusal — the queue full, the worker gone — is logged and
+/// carried on from: the save stays landed, as the pin's `FireAndForget`
+/// leaves the write behind it. Unlike the region-info and terrain tails
+/// nothing is fanned out: viewers in the region are not pushed, the row's own
+/// words. A failing id stops the walk, as the pin's escaping exception does:
+/// the ids behind it are not written, and neither is their trigger.
 async fn write_covenant_job(
     frame: &TerrainFrame,
     job: &CovenantWriteJob,
     store: Option<&ObjectStore>,
     region: Uuid,
+    connector: Option<&Arc<EstateConnector>>,
 ) -> Result<(), String> {
     for id in job.ids.iter().copied() {
         let settings = frame
@@ -835,6 +850,16 @@ async fn write_covenant_job(
             .await
             .map_err(|error| error.to_string())?;
         save_covenant_row(store, region, &settings).await?;
+        // `TriggerRegionInfoChange()` (796): the covenant check posts the new
+        // id to the estate's other regions. The connector reads the live
+        // model, so it sees this id and dedups against the known record.
+        if let Some(connector) = connector
+            && let Err(error) = connector.on_region_info_change().await
+        {
+            tracing::warn!(
+                "ferroan-region: the covenant write was not sent to the estate: {error}"
+            );
+        }
     }
     Ok(())
 }
@@ -1581,6 +1606,7 @@ pub(crate) static INFO_WRITES_SERIAL: std::sync::LazyLock<tokio::sync::Mutex<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::estate_connector::{SendJob, connector_with};
     use ferroan_client::{
         CapGrantSet, CapTarget, CapsRegistry, TerrainHeightsMessage, TerrainTextureMessage,
     };
@@ -1718,7 +1744,7 @@ mod tests {
         let agent = Uuid::from_u128(AGENT);
         let frame = present_frame(agent).await;
         let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
-        let _worker = spawn_write_worker(Arc::clone(&frame), inbox, store, stored_region());
+        let _worker = spawn_write_worker(Arc::clone(&frame), inbox, store, stored_region(), None);
         let caps = Arc::new(RegionInfoWriteCaps::new(
             Some(Arc::clone(&frame)),
             CAPACITY,
@@ -3006,7 +3032,13 @@ mod tests {
             .unwrap();
 
         let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
-        let _worker = spawn_write_worker(Arc::clone(&frame), inbox, Some(store), stored_region());
+        let _worker = spawn_write_worker(
+            Arc::clone(&frame),
+            inbox,
+            Some(store),
+            stored_region(),
+            None,
+        );
 
         let corner_zero = Uuid::from_u128(0x6210);
         let corner_two = Uuid::from_u128(0x6212);
@@ -3225,7 +3257,13 @@ mod tests {
             .unwrap();
 
         let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
-        let _worker = spawn_write_worker(Arc::clone(&frame), inbox, Some(store), stored_region());
+        let _worker = spawn_write_worker(
+            Arc::clone(&frame),
+            inbox,
+            Some(store),
+            stored_region(),
+            None,
+        );
 
         let corner_zero = Uuid::from_u128(0x7270);
         jobs.try_send(RegionWriteJob::Console(
@@ -3380,7 +3418,13 @@ mod tests {
             .unwrap();
 
         let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
-        let worker = spawn_write_worker(Arc::clone(&frame), inbox, Some(store), stored_region());
+        let worker = spawn_write_worker(
+            Arc::clone(&frame),
+            inbox,
+            Some(store),
+            stored_region(),
+            None,
+        );
         jobs.try_send(RegionWriteJob::Console(
             ferroan_scene::ConsoleWrite::Heights {
                 corner: ferroan_scene::ALL_CORNERS,
@@ -3526,7 +3570,13 @@ mod tests {
             .unwrap();
 
         let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
-        let _worker = spawn_write_worker(Arc::clone(&frame), inbox, Some(store), stored_region());
+        let _worker = spawn_write_worker(
+            Arc::clone(&frame),
+            inbox,
+            Some(store),
+            stored_region(),
+            None,
+        );
 
         // 250 is past the panel's 100 m, so the clamp and the assignment are
         // told apart, and the two limits are inside the method's ranges so the
@@ -3733,9 +3783,11 @@ mod tests {
     /// `TriggerRegionInfoChange()` (795-796) and no handshake: the row's own
     /// words are "Viewers already in the region are not pushed", and the
     /// trigger's only subscriber is `EstateModule`'s covenant check
-    /// (`EstateModule.cs` 164-185), whose only effect is the connector post
-    /// to the estate's other regions — P5.17c, which Ferroan does not have
-    /// yet. The (203) reply after the write reads the same model, so it
+    /// (`EstateModule.cs` 164-184), whose only effect is the connector post
+    /// to the estate's other regions (Q725) — a post this row's rig carries no
+    /// connector for, so the trigger is inert here and the witness below is
+    /// the row and the model alone. The (203) reply after the write reads the
+    /// same model, so it
     /// carries the stored id and stamp back: the write and the read wired
     /// through the real path, the two halves the row closes on.
     #[tokio::test]
@@ -3775,7 +3827,13 @@ mod tests {
         assert_ne!(before.covenant, Uuid::from_u128(0x72401));
 
         let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
-        let _worker = spawn_write_worker(Arc::clone(&frame), inbox, Some(store), stored_region());
+        let _worker = spawn_write_worker(
+            Arc::clone(&frame),
+            inbox,
+            Some(store),
+            stored_region(),
+            None,
+        );
 
         // A two-id packet: the pin's `foreach` fires one event per block, so
         // the worker writes and saves each, and the last id is what remains.
@@ -3848,6 +3906,60 @@ mod tests {
         drop(dir);
     }
 
+    /// The covenant trigger (Q725) through the same worker: the pin's tail is
+    /// `Save()` then `TriggerRegionInfoChange()` (`EstateManagementModule.cs`
+    /// 795-796), and the trigger's only subscriber is the covenant check, so
+    /// each id's save is followed by one post naming the covenant the model
+    /// carried when that id's turn came. Two ids, two posts, in the packet's
+    /// order. The connector's own dedup and record are `estate_connector`'s
+    /// rows; this is the wiring, and the rig carries no store so the save leg
+    /// skips itself as the pin's subscriber-less `Save()` does.
+    #[tokio::test]
+    async fn a_covenant_packet_triggers_the_connector_after_each_save() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut model = ferroan_scene::region_info::RegionInfoModel::default();
+        model.estate.estate_id = 42;
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
+        let (connector, mut sent) = connector_with(Arc::clone(&frame), stored_region());
+        let _worker = spawn_write_worker(
+            Arc::clone(&frame),
+            inbox,
+            None,
+            stored_region(),
+            Some(connector),
+        );
+
+        let first = Uuid::from_u128(0x72501);
+        let last = Uuid::from_u128(0x72502);
+        jobs.try_send(RegionWriteJob::Covenant(CovenantWriteJob {
+            ids: vec![first, last],
+            at: 1_700_000_456,
+        }))
+        .unwrap();
+
+        for covenant in [first, last] {
+            let job = tokio::time::timeout(std::time::Duration::from_secs(10), sent.recv())
+                .await
+                .expect("the worker ran the trigger")
+                .expect("the queue is open");
+            assert_eq!(
+                job,
+                SendJob::UpdateCovenant {
+                    estate_id: 42,
+                    covenant
+                },
+                "the post names the live estate and the covenant this id landed"
+            );
+        }
+        assert!(sent.try_recv().is_err(), "one id, one post");
+    }
+
     /// Poll the stored row until a covenant write has stamped it `stamp`, and
     /// answer the covenant that write left (Q724). Only `save_covenant_row`
     /// moves that column, so a job that wrote nothing — or that wrote and
@@ -3916,7 +4028,13 @@ mod tests {
             .unwrap();
 
         let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
-        let _worker = spawn_write_worker(Arc::clone(&frame), inbox, Some(store), stored_region());
+        let _worker = spawn_write_worker(
+            Arc::clone(&frame),
+            inbox,
+            Some(store),
+            stored_region(),
+            None,
+        );
 
         // `new_id`: the packet's id replaces the seed's.
         let moved = Uuid::from_u128(0x72401);
@@ -4179,7 +4297,7 @@ mod tests {
         let agent = Uuid::from_u128(AGENT);
         let frame = present_frame(agent).await;
         let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
-        let _worker = spawn_write_worker(Arc::clone(&frame), inbox, None, stored_region());
+        let _worker = spawn_write_worker(Arc::clone(&frame), inbox, None, stored_region(), None);
         let caps = Arc::new(RegionInfoWriteCaps::new(
             Some(Arc::clone(&frame)),
             CAPACITY,
