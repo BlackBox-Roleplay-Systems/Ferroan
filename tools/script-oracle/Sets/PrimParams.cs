@@ -27,10 +27,12 @@
 //
 // The said lines are the script's own exact text: the shared ExactText F and V
 // renderers and the shared RenderList R and Q renderers (Sort.cs), one llSay
-// line per case on channel 0, in case order, and the walk's three ShoutError
-// lines on the debug channel (2147483647) in the order the pin spoke them —
-// each shout sits beside the case whose call ran it, before that case's own
-// say. The R renderer reads every element by llGetListEntryType and renders
+// line per case on channel 0, in case order, and the four ShoutError lines on
+// the debug channel (2147483647) in the order the pin spoke them — three the
+// walk's own stops and the fourth the projector's `Could not find texture` at
+// `LSLSystemAPI.cs:7701`, which `projector_name_missing` runs — each sitting
+// beside the case whose call ran it, before that case's own say.
+// The R renderer reads every element by llGetListEntryType and renders
 // it by the exact form, so a get list's length, element order, element types
 // and float bits all ride the say channel.
 //
