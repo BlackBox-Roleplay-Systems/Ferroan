@@ -692,6 +692,21 @@ pub const REGION_CROSS_JOBS: &str = "region.cross-jobs";
 /// missed sit ray is, so no viewer waits on a seat that was never posted.
 pub const REGION_SIT_INFLIGHT: &str = "region.sit-inflight";
 pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
+/// Decoded `attach_objects` entries one crossing payload may carry
+/// (`region.cross-attachments`, Q571i). The pin's receiver decodes the array
+/// with no cap at all — `AgentData.Unpack`
+/// (`Source/OpenSim.Framework/ChildAgentDataUpdate.cs` 893, the loop at 897 to
+/// 907) runs `scene.DeserializeObject` per element and the owner filter at
+/// `AttachmentsModule.cs` 371 comes after every one of them — so a peer's
+/// payload sets both the decode count and the temporary-object count, and the
+/// only thing bounding it today is the 1 MiB `http.post-body`, which bounds the
+/// bytes and not the elements inside them. Ferroan checks the array's own
+/// length before the first element is decoded, so the refusal stops the decodes
+/// and the add loop together, reports here, lands no attachment and completes
+/// the arrival the way an arrival with no attachments does. The value is four
+/// times `Constants.MaxAgentAttachments` (38), the most the pin's own sender can
+/// produce; the row and the reachability are in `docs/limits/`.
+pub const REGION_CROSS_ATTACHMENTS: &str = "region.cross-attachments";
 pub const REGION_CROSS_IN_BYTES: &str = "region.cross-in-bytes";
 pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
 /// Script-rez jobs the frame's queue holds (`region.script-rez-jobs`, Q450d).
@@ -853,6 +868,28 @@ pub const REGION_INBOUND_RETRY: &str = "region.inbound-retry";
 /// 974, 1027) — so this is a Ferroan bound and the wait is dropped rather than
 /// refused.
 pub const REGION_STOP_BOUND: &str = "region.stop-bound";
+
+/// The longest wait the remote admin's shutdown and restart may ask the process
+/// for, in milliseconds (`region.end-delay`, Q692). One hour, held by
+/// `ferroan_region::region_lifecycle::MAX_DELAY`.
+/// `XmlRpcShutdownMethod` (`RemoteAdminPlugin.cs` 575) hands whatever
+/// `Int32.Parse` returns to `new System.Timers.Timer(timeout)` at 614, so the
+/// pin arms a wait of up to `Int32.MaxValue` milliseconds, and
+/// `XmlRpcRestartMethod` 305–323 sums the `alerts` entries into a second count
+/// with no ceiling at all. Both are refused here, against the interval and not
+/// against the request's own unit.
+/// [docs/limits/region.end-delay.md](../../../docs/limits/region.end-delay.md).
+pub const REGION_END_DELAY: &str = "region.end-delay";
+
+/// The lifecycle actions the region's pending slot holds at once
+/// (`region.lifecycle-pending`, Q692). One.
+/// A second request while one stands is refused rather than stacked or
+/// replaced: the pin's `RestartModule.ScheduleRestart` 121–125 stops the
+/// countdown it holds and reschedules, and `XmlRpcShutdownMethod` 614–620
+/// builds a second timer without stopping the first, so the two methods differ
+/// and neither is a queue.
+/// [docs/limits/region.lifecycle-pending.md](../../../docs/limits/region.lifecycle-pending.md).
+pub const REGION_LIFECYCLE_PENDING: &str = "region.lifecycle-pending";
 pub const REGION_ENTITY_UPDATES: &str = "region.entity-updates";
 pub const REGION_AVATAR_PACKETS: &str = "region.avatar-packets";
 /// Text fields of the `RegionInfo` packet, cut to the one-byte length the
@@ -1983,6 +2020,18 @@ pub const LOGIN_LIST_BYTES: &str = "login.list-bytes";
 
 /// Bytes in one remote-admin XML-RPC request body.
 pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
+
+/// The entries one `admin_restart` request's `alerts` member may hold
+/// (`remote-admin.alert-count`, Q692). Sixty-four.
+/// `XmlRpcRestartMethod` (`RemoteAdminPlugin.cs` 299) splits the member on
+/// commas and 305–313 sums every entry into the restart's second count, with no
+/// limit on either, so the request body's own bound is the only thing that caps
+/// the work; this caps the list. Sixty-four is above the longest ladder
+/// `RestartModule.ScheduleRestart` 143–152 builds for an hour of countdown —
+/// about forty entries, stepping down by 120, then 30, then 15 — and the sum is
+/// bounded separately by `region.end-delay`.
+/// [docs/limits/remote-admin.alert-count.md](../../../docs/limits/remote-admin.alert-count.md).
+pub const REMOTE_ADMIN_ALERT_COUNT: &str = "remote-admin.alert-count";
 
 /// Registered Xfer files one region may hold (`XferModule.NewFiles`,
 /// `XferModule.cs` 42). The pin's dictionary grows with whatever producers

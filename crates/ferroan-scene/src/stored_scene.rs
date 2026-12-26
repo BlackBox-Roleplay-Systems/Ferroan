@@ -124,6 +124,7 @@ use crate::linkset_store::{self, LinksetStore};
 use crate::motion::rotate_by_quat;
 use crate::obb::{quat_mul, rotate_vec};
 use crate::object_change::{self, Applied, Change, EditDecision, LinkPart, ScaleLimits};
+use crate::object_owner::OwnerPlan;
 use crate::objects::{InventoryItem, MAX_REGION_OBJECTS, MAX_TASK_ITEMS};
 use crate::prim_update::{LinksetUpdateFlags, PrimUpdateError, StoredPrimUpdate};
 use crate::viewer_cache::{self, CacheView};
@@ -3508,9 +3509,23 @@ impl StoredScene {
     /// group is leaving, and dropping a hidden part's seat would leave the
     /// sitter the pin stands up (`DeleteGroupFromScene` 3014-3032) seated on a
     /// part that has gone.
+    ///
+    /// A stored row that describes nothing — a group a delete left the region
+    /// with, its mark [`Self::remove_group`] writes — falls through to the
+    /// runtime branch instead of answering `None` beside it. [`Self::admit`]
+    /// is the map's only insert, so the row outlives the group, where the
+    /// pin's own map sheds the uuid at the delete (`SceneGraph.cs` 593's
+    /// `m_scenePartsByID.Remove`). A uuid the scene graph holds again under a
+    /// runtime twin — the crossing back Q571i lands, where 356's delete-first
+    /// takes the old dress out and the new group arrives with the same uuid —
+    /// would otherwise answer absent while the runtime layer carries it, and
+    /// the duplicate gate that reads this beside the landing would miss the
+    /// twin it just took and let a second element of the same batch land.
     pub(crate) fn root_of_uuid(&self, uuid: Uuid) -> Option<u32> {
-        if let Some(local_id) = self.by_uuid.get(&uuid).copied() {
-            return self.describe(local_id).map(|facts| facts.root_local_id);
+        if let Some(local_id) = self.by_uuid.get(&uuid).copied()
+            && let Some(facts) = self.describe(local_id)
+        {
+            return Some(facts.root_local_id);
         }
         let runtime = self.runtime();
         let local_id = runtime
@@ -7106,6 +7121,86 @@ impl StoredScene {
         Some(())
     }
 
+    /// One linkset's `ObjectOwner` commit (Q757): the pin's `Scene.ObjectOwner`
+    /// (`Scene.Inventory.cs` 3581–3653) resolves a listed id to its group, runs
+    /// one of the two branches over that group and then schedules a full update
+    /// for every part of it. This is the branch's body over the store, for the
+    /// one group the frame admitted; the frame runs it once per distinct group
+    /// the packet's list names, and the second properties walk is the frame's
+    /// alone.
+    ///
+    /// The shape is [`Self::set_allowed_drop`]'s — hidden check, the group's
+    /// views, `with_edits` clones, the plan applied, revised blocks, the
+    /// runtime write, the stamp — with the pin's per-part writes replaced by
+    /// [`OwnerPlan::apply`] and the step count taken from
+    /// [`OwnerPlan::steps`] rather than fixed at one, because the god branch's
+    /// `SetGroup` steps every part's `PseudoCRC` itself (`SceneObjectPart.cs`
+    /// 4224) before the schedule does. `None` is the gone, hidden or partless
+    /// local id, which the pin's `GetSceneObjectPart` null guards (3595–3596,
+    /// 3649–3650) answer with a `continue`.
+    pub(crate) fn object_owner(&self, local_id: u32, plan: &OwnerPlan) -> Option<()> {
+        if local_id == 0 || self.hidden(local_id) {
+            return None;
+        }
+        let root = self.root_local(local_id)?;
+        let ids = self.group_local_ids(root)?;
+        let views = ids
+            .iter()
+            .map(|id| self.view(*id))
+            .collect::<Option<Vec<_>>>()?;
+        let mut parts: Vec<ObjectPart> = views
+            .iter()
+            .map(|view| (*self.with_edits(Arc::clone(&view.part))).clone())
+            .collect();
+        // The pin's two branches write every part of `sog.Parts` (3609, 3637),
+        // the root included, and `Parts` is the insertion order with the root
+        // first (2900), which the store's link order already is.
+        plan.apply(&mut parts);
+        // Bounded the way the two other callers in this file that take a root
+        // from `group_local_ids` bound it — `set_item_grant` and
+        // `clear_script_perms`, both `?.first()?`. That method's `Some` carries
+        // no length with it, and the `split_first` on the line below already
+        // answers `None` for the same shape, so the index was the one
+        // unguarded read on the path a packet's id list reaches. Taking the
+        // root from the list `parts` came from also keeps this mark and the
+        // part `from_parts` treats as the root in agreement.
+        let &root_local = ids.first()?;
+        let (root_only, children) = parts.split_first()?;
+        let linkset = LinksetUpdateFlags::from_parts(root_only, children);
+        let attachment = self.attachment(root_local);
+        // `ScheduleGroupForFullUpdate` runs `ScheduleFullUpdate` on the root
+        // and on every other part (`SceneObjectGroup.cs` 4047–4063), and each
+        // of those increments that part's `PseudoCRC` once
+        // (`SceneObjectPart.cs` 3404), so every part is revised with the
+        // branch's own steps even where its content does not move.
+        let steps = plan.steps();
+        for (view, part) in views.iter().zip(parts.iter()) {
+            let revised = match view.update.as_ref() {
+                Ok(block) => block.revise_steps(part, &linkset, root_local, steps, attachment),
+                Err(err) => Err(copy_update_error(err)),
+            };
+            let revised = Arc::new(revised);
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&part.local_id) {
+                prim.part = part.clone();
+                prim.update = revised;
+            } else if self.by_local_id.contains_key(&part.local_id) {
+                runtime.posed.insert(
+                    part.local_id,
+                    PosedPart {
+                        part: Arc::new(part.clone()),
+                        update: revised,
+                    },
+                );
+            }
+        }
+        // The owner and the group are persisted columns, so the stamp is what
+        // carries a deed across a restart.
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root_local, window);
+        Some(())
+    }
+
     /// `llSetInventoryPermMask`'s write (Q448): one task-inventory item's
     /// permission word, found by name under the pin's
     /// `m_host.Inventory.GetInventoryItem(itemName)` (`LSLSystemAPI.cs` 5530
@@ -10518,6 +10613,20 @@ impl StoredScene {
         }
         transit.extend(ids);
         Some(start)
+    }
+
+    /// The `CopyAttachments` counterpart's read (Q571i): the worn group as
+    /// the sender serializes it, with the `HasGroupChanged` mark `Pack` 585
+    /// reads (`ChildAgentDataUpdate.cs`). `begin_crossing`'s guards without
+    /// its in-transit marking — a worn attachment is not walking a border,
+    /// and the transit set belongs to the group's own crossing. `None` is a
+    /// missing or hidden root or a child id, as `begin_crossing`'s is.
+    pub(crate) fn crossing_snapshot(&self, root: u32) -> Option<(crate::ObjectGroup, bool)> {
+        if root == 0 || self.hidden(root) || self.root_local(root) != Some(root) {
+            return None;
+        }
+        let group = self.snapshot_group(root)?;
+        Some((group, self.runtime().dirty.contains(&root)))
     }
 
     /// `CrossAsyncCompleted` for a group that stays (`SceneObjectGroup.cs`

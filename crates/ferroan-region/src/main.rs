@@ -108,6 +108,7 @@ mod startup;
 use circuit_dispatch::dispatch;
 #[cfg(test)]
 use circuit_dispatch::dispatch_circuits;
+use ferroan_region::region_lifecycle;
 use ferroan_region::region_restart;
 #[cfg(test)]
 use scene_call::scene_call;
@@ -188,7 +189,16 @@ fn run() -> Result<(), RunError> {
     // the process; Ferroan's store is in memory and lives within it
     // (`docs/found/Q802.md` records the divergence).
     let script_store = Arc::new(ferroan_scene::script_store::ScriptStore::new());
-    runtime.block_on(region_restart::run_starts(move || {
+    // Q692: the one long-lived worker `region_lifecycle` holds both delayed
+    // actions with. It is spawned once per process and never per request, which
+    // is the row's rule and not a preference: a task started per call would
+    // outlive the reply it was spawned for, and one started per delayed request
+    // would hold a task for the length of that request's wait — up to an hour —
+    // while `region.end-delay` refuses a longer one. `schedule` answers
+    // `Refusal::NoWorker` once the abort below has taken its receiver, so a
+    // request arriving after the loop is refused rather than silently dropped.
+    let lifecycle = runtime.spawn(region_lifecycle::run());
+    let started = runtime.block_on(region_restart::run_starts(move || {
         // Q819: the start is one named function and this loop is the only thing
         // between it and the runtime, so every generation clears the readout the
         // generation before it left. The clear is the start's and not the loop's,
@@ -197,7 +207,13 @@ fn run() -> Result<(), RunError> {
         // under `crates/ferroan-region/src` finds 80 reads across 25 files.
         let store = Arc::clone(&script_store);
         async move { start_region(load, store).await }
-    }))?;
+    }));
+    // The loop has answered, so no start is waiting on a deadline and nothing is
+    // left to fire. The worker is aborted rather than asked to stop: it holds no
+    // state of its own beyond the slot's receiver, and an abort of a task parked
+    // on a `watch` or a `sleep` needs no cleanup.
+    lifecycle.abort();
+    started?;
     Ok(())
 }
 
@@ -8132,12 +8148,13 @@ mod tests {
         // so one squashed needle covers both shapes. Counting constructions
         // rather than matching a whole call keeps the check honest about a
         // trailing comma the two shapes differ in. The needle carries the
-        // create-context link Q689's listener builds and the services link
-        // Q694a's exists body posts through, so it reddens if either is dropped.
+        // create-context link Q689's listener builds, the services link Q694a's
+        // exists body posts through and the two startup keys Q692's restart and
+        // shutdown read, so it reddens if any of the three is dropped.
         let squashed: String = body.chars().filter(|c| !c.is_whitespace()).collect();
         let total = squashed.matches("RemoteAdmin::new(").count();
         let framed = squashed
-            .matches("RemoteAdmin::new(&config.remote_admin)?.with_create_context(create_context.clone()).with_region(admin_region()).with_services(admin_services())")
+            .matches("RemoteAdmin::new(&config.remote_admin)?.with_create_context(create_context.clone()).with_region(admin_region()).with_services(admin_services()).with_startup(admin_startup())")
             .count();
         // Two constructions — `BindPolicy::Shared` on the region's own HTTP
         // server and `BindPolicy::Listen` on a dedicated listener. A count that
@@ -8147,18 +8164,24 @@ mod tests {
             total, 2,
             "serve builds the remote admin twice, for the shared and the dedicated bind"
         );
-        // Every construction carries all three attachments. Skipping
+        // Every construction carries all four attachments. Skipping
         // `.with_region(admin_region())` is the first mutation this refuses: a
         // region-less body answers the same `success` true reply. Skipping Q689's
         // `.with_create_context(create_context.clone())` reddens it the same way
         // and leaves create region unimplemented. Skipping Q694a's leaves
         // `services` at `None`, so exists answers the pin's null-reference text.
+        // Skipping Q692's `.with_startup(admin_startup())` leaves both
+        // `[Startup]` keys at `Default`, so a restart with
+        // `InworldRestartShutsDown` set schedules the region start instead of the
+        // process end and `SkipDelayOnEmptyRegion` never shortens a wait.
         assert_eq!(
             framed, total,
             "every `RemoteAdmin::new` in serve attaches the region through
-             `with_region(admin_region())` and the two services through
-             `with_services(admin_services())`, behind the create-context link
-             Q689 adds; skipping one writes no parcel or answers the throw"
+             `with_region(admin_region())`, the two services through
+             `with_services(admin_services())` and Q692's two startup keys
+             through `with_startup(admin_startup())`, behind the create-context
+             link Q689 adds; skipping one writes no parcel, answers the throw,
+             or restarts the region when the pin ends the process"
         );
         // The region's frame is the loaded one: `frame: None` in the closure is
         // the mutation this refuses, in the shape `serve` now carries it.
