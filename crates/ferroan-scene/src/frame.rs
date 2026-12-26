@@ -29492,12 +29492,21 @@ impl Scene {
                 // face with the reader's own lenient conversion where the pin
                 // uses `Convert.ToInt32` and with `is int` where the pin does,
                 // which is the difference [`crate::prim_params_faces`] 's two
-                // readers carry, and every one of them answers **one entry per
-                // face the selection names**, so `ALL_SIDES` on a six-sided prim
-                // answers six. Each arm consumes the face element it read, as
-                // the `PRIM_LINK_TARGET` arm above consumes its link: a face the
-                // slice does not hold answers nothing and leaves the rule at the
-                // pin's `idx >= data.Length` break.
+                // readers carry. Every one of them answers **one face's worth of
+                // values per face the selection names**, and the worth is not one
+                // entry: glow, fullbright, texgen and the render material one
+                // (9087, 9096, 9130, 19990), colour, bump and shiny and alpha
+                // mode two (9060-9061, 9106-9107, 7435-7436), texture, normal
+                // and the gltf normal four (9074-9077, 7418-7421, 19999-20008),
+                // the emissive five, the metallic-roughness six, specular seven
+                // (7425-7432) and base colour nine (20012-20017 over
+                // 19999-20008). `IW_PRIM_ALPHA` is the one arm that is not per
+                // face at all: 9142 adds a single float for the whole rule, and
+                // on `ALL_SIDES` that float is the sum over the faces. Each arm
+                // consumes the face element it read, as the `PRIM_LINK_TARGET`
+                // arm above consumes its link: a face the slice does not hold
+                // answers nothing and leaves the rule at the pin's
+                // `idx >= data.Length` break.
                 crate::prim_params::IW_PRIM_ALPHA => {
                     self.prim_face_alpha_get(local_id, &slice[idx..], out);
                     idx += 1;

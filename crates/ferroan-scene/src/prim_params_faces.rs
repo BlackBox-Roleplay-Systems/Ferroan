@@ -704,15 +704,17 @@ pub(crate) fn push_texgen(entry: &TextureEntry, sides: i32, face: i32, out: &mut
 
 /// `GetFaceMaterial`'s read (7408-7439) for the three material rules, which share
 /// PRIM_TEXGEN's selection at 9112-9135: **one face's values per face the
-/// selection names**, so `ALL_SIDES` on a six-sided prim answers six of them.
-/// With no region `IMaterialsModule` the pin answers `UUID.Zero` for the face's
-/// material id (7410) and then `mat ??= new FaceMaterial()` (7411-7412), so every
-/// face reads SL's defaults and the face's own stored material is not consulted
-/// at all — which is why this takes no entry and no part, and why the six answers
-/// are alike.
+/// selection names**, so `ALL_SIDES` on a six-sided prim answers six faces'
+/// worth — four entries for PRIM_NORMAL, seven for PRIM_SPECULAR and two for
+/// PRIM_ALPHA_MODE each, 24, 42 and 12 in all. With no region `IMaterialsModule`
+/// the pin answers `UUID.Zero` for the face's material id (7410) and then
+/// `mat ??= new FaceMaterial()` (7411-7412), so every face reads SL's defaults
+/// and the face's own stored material is not consulted at all — which is why
+/// this takes no entry and no part, and why the six faces' answers are alike.
 ///
-/// The three answers per face, and the counts `get_value_count` already gives for
-/// these rules — the last is the count of the whole rule, not of one face:
+/// What each of the three answers per face. `get_value_count` (22530-22538)
+/// gives `1` for each of them, and that one is the count of the rule's *input*
+/// — the face element the walk consumes — not of its answers:
 /// * PRIM_NORMAL — the map (`NULL_KEY`: a zero key answers the nil key with no
 ///   inventory read and no permission read), `<1, 1, 0>`, `<0, 0, 0>` and `0.0`.
 /// * PRIM_SPECULAR — the same four, then `<1, 1, 1>`, `51` and `0`: the light

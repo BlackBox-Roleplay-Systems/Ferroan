@@ -811,11 +811,13 @@ impl Scene {
 
     /// The three material rules' read (9112-9135, over `GetFaceMaterial`
     /// 7408-7439): one face's values **per face the selection names**, so
-    /// `ALL_SIDES` on a six-sided prim answers six of them. With no region
-    /// `IMaterialsModule` the pin answers `UUID.Zero` for the face's material id
-    /// and then a fresh `FaceMaterial`, so every face reads SL's defaults and the
-    /// face's own stored material is not consulted at all — which is why this needs
-    /// the side count and no entry, and why [`push_face_material`] takes no part.
+    /// `ALL_SIDES` on a six-sided prim answers six faces' worth — four entries
+    /// for PRIM_NORMAL, seven for PRIM_SPECULAR and two for PRIM_ALPHA_MODE each.
+    /// With no region `IMaterialsModule` the pin answers `UUID.Zero` for the
+    /// face's material id and then a fresh `FaceMaterial`, so every face reads
+    /// SL's defaults and the face's own stored material is not consulted at all
+    /// — which is why this needs the side count and no entry, and why
+    /// [`push_face_material`] takes no part.
     ///
     /// The face argument is an exact integer, as it is on the setter.
     pub(super) fn prim_face_material_get(
