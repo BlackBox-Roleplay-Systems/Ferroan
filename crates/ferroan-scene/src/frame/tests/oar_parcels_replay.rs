@@ -87,6 +87,14 @@ fn number(value: &Value, field: &str) -> i64 {
         .unwrap_or_else(|| panic!("{field} is not a number: {value}"))
 }
 
+/// A recorded field that is a fraction rather than a count, which
+/// [`number`] cannot read: `passHours` arrives as 1.5 and `as_i64` on it is
+/// None.
+fn fraction(value: &Value, field: &str) -> f32 {
+    value[field]
+        .as_f64()
+        .unwrap_or_else(|| panic!("{field} is not a number: {value}")) as f32
+}
 fn number_at(items: &[Value], at: usize) -> u64 {
     items[at]
         .as_u64()
@@ -753,7 +761,8 @@ async fn a_viewer_in_the_region_hears_the_new_about_land_without_logging_in_agai
 
 /// The fields a restarted row owes, which is what the item asks for: owner,
 /// group, access lists, media, flags and bitmap, beside the name, the
-/// description and the two areas that say which parcel it is.
+/// description, the two areas that say which parcel it is and the sale and
+/// auction group the archive's own parcel carries.
 fn assert_restored(got: &Parcel, pin: &Value) {
     let name = text(pin, "name");
     assert_eq!(got.name, name, "{name}: the name");
@@ -836,6 +845,39 @@ fn assert_restored(got: &Parcel, pin: &Value) {
         got.obscure_music,
         truth(pin, "obscureMusic"),
         "{name}: obscure music"
+    );
+    // The sale and auction group, because the row's columns carry them and the
+    // archive's own parcel does: `local` arrives for sale with an auction id and
+    // an authorised buyer, and nothing on the load path touches any of it —
+    // `IncomingLandObjectFromStorage` (1985-1991) hands the `LandData` to
+    // `AddLandObject` whole, and the clearing at 1744, 1766 and 1789 belongs to
+    // the buy, reclaim and deed paths and not to this one. `every_install_
+    // matches_pin8` compares every field the oracle records, these five of them
+    // in the map; what is here is the store round trip.
+    assert_eq!(
+        got.auction,
+        u32::try_from(number(pin, "auctionId")).expect("an auction id fits"),
+        "{name}: the auction id"
+    );
+    assert_eq!(
+        got.sale_price,
+        i32::try_from(number(pin, "salePrice")).expect("a sale price fits"),
+        "{name}: the sale price"
+    );
+    assert_eq!(
+        got.pass_price,
+        i32::try_from(number(pin, "passPrice")).expect("a pass price fits"),
+        "{name}: the pass price"
+    );
+    assert_eq!(
+        got.pass_hours,
+        fraction(pin, "passHours"),
+        "{name}: the pass hours"
+    );
+    assert_eq!(
+        got.auth_buyer,
+        parse_id(pin, "authBuyerId"),
+        "{name}: the authorised buyer"
     );
     let want: Vec<(Uuid, u32, i32)> = pin["access"]
         .as_array()
