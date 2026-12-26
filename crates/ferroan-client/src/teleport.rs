@@ -227,13 +227,18 @@ impl TeleportRegion {
 /// back into one helper.
 ///
 /// `region_x`/`region_y` stay `u32` rather than widening to the pin's `int`:
-/// every value that can arrive is non-negative, the grid reader refusing a
-/// negative `locX` upstream. Above `int32::MAX` the two part company — the pin's
-/// `Convert.ToInt32` (`IGridService.cs` 332-335) throws on such a cell and the
-/// connector answers null, where this reader keeps it — and that half of the
-/// divergence is recorded in
-/// `crates/ferroan-region/entries/landmark-region-source-q482e.md`. The bounds
-/// are inclusive at zero and exclusive at the size, as the pin's are.
+/// every value that can arrive is `0..=int32::MAX`, the grid reader parsing a
+/// cell as an `i32` and keeping the non-negative ones. A negative `locX` is
+/// therefore never one of them, though the pin keeps its sign and wraps it in
+/// `RegionHandle` and teleports to the row — that divergence is recorded in
+/// `crates/ferroan-region/entries/landmark-region-source-q482e.md`. Above
+/// `int32::MAX` the two agree by refusing: the pin's `Convert.ToInt32`
+/// (`IGridService.cs` 332-335) throws on such a cell and the connector answers
+/// null (`GridServicesConnector.cs` 229-248), the module reading the null as
+/// its miss sentence (`EntityTransferModule.cs` 1653-1656), while this reader
+/// refuses the same cell, its `i32` parse failing — the leg answers the miss
+/// and the circuit sends the pin's own packet. The bounds are inclusive at
+/// zero and exclusive at the size, as the pin's are.
 pub fn compare_region_handles(
     handle: u64,
     position: [f32; 3],
