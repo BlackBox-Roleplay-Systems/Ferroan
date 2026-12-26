@@ -1,0 +1,191 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "section": "AuthenticationService",
+  "key": "AuthenticationServerURI",
+  "principal": "00000694-0000-4000-8000-0000000000b1",
+  "lifetime": 30,
+  "password": "s3cret-pass-not-in-any-log",
+  "config": [
+    {
+      "label": "the section and the key a region reads",
+      "section": "AuthenticationService",
+      "cells": [
+        [
+          "AuthenticationServerURI",
+          "http://127.0.0.1:9000"
+        ]
+      ],
+      "built": true,
+      "server_uri": "http://127.0.0.1:9000",
+      "error": null,
+      "logs": []
+    },
+    {
+      "label": "a trailing slash is kept, because Initialise assigns the cell verbatim",
+      "section": "AuthenticationService",
+      "cells": [
+        [
+          "AuthenticationServerURI",
+          "http://127.0.0.1:9000/"
+        ]
+      ],
+      "built": true,
+      "server_uri": "http://127.0.0.1:9000/",
+      "error": null,
+      "logs": []
+    },
+    {
+      "label": "the cell set through Nini\u0027s Set, which bypasses the ini parser, keeps its surrounding spaces; the route a grid owner uses is config_from_file",
+      "section": "AuthenticationService",
+      "cells": [
+        [
+          "AuthenticationServerURI",
+          "  http://127.0.0.1:9000  "
+        ]
+      ],
+      "built": true,
+      "server_uri": "  http://127.0.0.1:9000  ",
+      "error": null,
+      "logs": []
+    },
+    {
+      "label": "the section is missing",
+      "section": null,
+      "cells": [],
+      "built": false,
+      "server_uri": null,
+      "error": "System.Exception: Authentication connector init error",
+      "logs": [
+        {
+          "level": "Error",
+          "text": "[AUTH CONNECTOR]: AuthenticationService missing from OpenSim.ini"
+        }
+      ]
+    },
+    {
+      "label": "the key is missing from the section",
+      "section": "AuthenticationService",
+      "cells": [],
+      "built": false,
+      "server_uri": null,
+      "error": "System.Exception: Authentication connector init error",
+      "logs": [
+        {
+          "level": "Error",
+          "text": "[AUTH CONNECTOR]: No Server URI named in section AuthenticationService"
+        }
+      ]
+    },
+    {
+      "label": "the key is empty",
+      "section": "AuthenticationService",
+      "cells": [
+        [
+          "AuthenticationServerURI",
+          ""
+        ]
+      ],
+      "built": false,
+      "server_uri": null,
+      "error": "System.Exception: Authentication connector init error",
+      "logs": [
+        {
+          "level": "Error",
+          "text": "[AUTH CONNECTOR]: No Server URI named in section AuthenticationService"
+        }
+      ]
+    }
+  ],
+  "config_from_file": [
+    {
+      "label": "no surrounding whitespace",
+      "file": "[AuthenticationService]\n    AuthenticationServerURI = http://127.0.0.1:9000\n",
+      "built": true,
+      "server_uri": "http://127.0.0.1:9000",
+      "error": null,
+      "logs": []
+    },
+    {
+      "label": "surrounding whitespace",
+      "file": "[AuthenticationService]\n    AuthenticationServerURI =   http://127.0.0.1:9000  \n",
+      "built": true,
+      "server_uri": "http://127.0.0.1:9000",
+      "error": null,
+      "logs": []
+    },
+    {
+      "label": "a trailing slash",
+      "file": "[AuthenticationService]\n    AuthenticationServerURI = http://127.0.0.1:9000/\n",
+      "built": true,
+      "server_uri": "http://127.0.0.1:9000/",
+      "error": null,
+      "logs": []
+    }
+  ],
+  "string_constructor": {
+    "uri": "http://127.0.0.1:9000/",
+    "server_uri": "http://127.0.0.1:9000"
+  },
+  "wire": {
+    "path": "/auth/plain",
+    "content_type": "application/x-www-form-urlencoded",
+    "body": "LIFETIME=30\u0026PRINCIPAL=00000694-0000-4000-8000-0000000000b1\u0026PASSWORD=s3cret-pass-not-in-any-log\u0026METHOD=authenticate",
+    "set_password": {
+      "answer": false,
+      "posts": 0,
+      "logs": []
+    },
+    "answers": [
+      {
+        "label": "a success with a token",
+        "reply": "\u003C?xml version=\u00221.0\u0022?\u003E\n\u003CServerResponse\u003E\n  \u003CResult\u003ESuccess\u003C/Result\u003E\n  \u003CToken\u003E00000694-0000-4000-8000-0000000000c2\u003C/Token\u003E\n\u003C/ServerResponse\u003E\n",
+        "reply_hex": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e537563636573733c2f526573756c743e0a20203c546f6b656e3e30303030303639342d303030302d343030302d383030302d3030303030303030303063323c2f546f6b656e3e0a3c2f536572766572526573706f6e73653e0a",
+        "posts": 1,
+        "answer": "00000694-0000-4000-8000-0000000000c2",
+        "throws": null,
+        "logs": []
+      },
+      {
+        "label": "a refusal",
+        "reply": "\u003C?xml version=\u00221.0\u0022?\u003E\n\u003CServerResponse\u003E\n  \u003CResult\u003EFailure\u003C/Result\u003E\n\u003C/ServerResponse\u003E\n",
+        "reply_hex": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e4661696c7572653c2f526573756c743e0a3c2f536572766572526573706f6e73653e0a",
+        "posts": 1,
+        "answer": "",
+        "throws": null,
+        "logs": []
+      },
+      {
+        "label": "a success with no token cell",
+        "reply": "\u003C?xml version=\u00221.0\u0022?\u003E\n\u003CServerResponse\u003E\n  \u003CResult\u003ESuccess\u003C/Result\u003E\n\u003C/ServerResponse\u003E\n",
+        "reply_hex": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c526573756c743e537563636573733c2f526573756c743e0a3c2f536572766572526573706f6e73653e0a",
+        "posts": 1,
+        "answer": null,
+        "throws": "System.Collections.Generic.KeyNotFoundException",
+        "logs": []
+      },
+      {
+        "label": "a reply with no ServerResponse element",
+        "reply": "\u003Chtml\u003E\u003Cbody\u003Enot a service\u003C/body\u003E\u003C/html\u003E",
+        "reply_hex": "3c68746d6c3e3c626f64793e6e6f74206120736572766963653c2f626f64793e3c2f68746d6c3e",
+        "posts": 1,
+        "answer": null,
+        "throws": "System.Collections.Generic.KeyNotFoundException",
+        "logs": []
+      },
+      {
+        "label": "a reply that is not well-formed XML",
+        "reply": "\u003CServerResponse\u003E\u003CResult\u003ESuccess\u003C/Result\u003E",
+        "reply_hex": "3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e",
+        "posts": 1,
+        "answer": null,
+        "throws": "System.Collections.Generic.KeyNotFoundException",
+        "logs": [
+          {
+            "level": "Debug",
+            "text": "[serverUtils.ParseXmlResponse]: failed error: Unexpected end of file has occurred. The following elements are not closed: ServerResponse. Line 1, position 41.\n --string:\n\u003CServerResponse\u003E\u003CResult\u003ESuccess\u003C/Result\u003E\n"
+          }
+        ]
+      }
+    ]
+  }
+}

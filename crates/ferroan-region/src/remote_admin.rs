@@ -385,16 +385,20 @@ impl StopSlot {
     }
 }
 
-/// The two services `admin_exists_user` reads (P5.76a1, Q694a): the pin reaches
-/// them as `CurrentOrFirstScene.RegionInfo.ScopeID` (1280),
-/// `.UserAccountService` (1282) and `.GridUserService` (1291), and a Ferroan
-/// region reaches the same three through its own configuration.
+/// The services the remote-admin user bodies post to: the two `admin_exists_user`
+/// reads (P5.76a1, Q694a), which the pin reaches as
+/// `CurrentOrFirstScene.RegionInfo.ScopeID` (1280), `.UserAccountService` (1282)
+/// and `.GridUserService` (1291), and the authentication service P5.76a2 (Q694b)
+/// adds for `admin_create_user`'s password step (2587) and
+/// `admin_authenticate_user`'s token (1567). A Ferroan region reaches all of
+/// them through its own configuration.
 ///
-/// Both URIs are ones the region already reads for other callers —
+/// The first two URIs are ones the region already reads for other callers —
 /// `[UserAccountService] UserAccountServerURI` and
 /// `[GridUserService] GridUserServerURI` — and the scope is `[RegionInfo]
-/// ScopeID`, so this adds no client and no configuration section. P5.76a2 adds
-/// the authentication service's.
+/// ScopeID`, so P5.76a1 added neither a client nor a configuration section.
+/// P5.76a2 adds the third key, `[AuthenticationService]
+/// AuthenticationServerURI`, and the client behind it.
 #[derive(Clone)]
 pub struct AdminServices {
     /// `[UserAccountService] UserAccountServerURI`, which
@@ -416,6 +420,14 @@ pub struct AdminServices {
     /// `[GridUserService] GridUserServerURI`, behind
     /// [`crate::grid::GridUserClient`], which posts `METHOD=getgriduserinfo`.
     pub grid_user: crate::grid::GridUserClient,
+    /// `[AuthenticationService] AuthenticationServerURI`, behind
+    /// [`crate::authentication::AuthClient`], which posts `METHOD=authenticate`
+    /// to `{uri}/auth/plain` (P5.76a2, Q694b). `None` when the key is empty,
+    /// which is the pin's `Scene.AuthenticationService` being null because no
+    /// module registered (`Scene.cs` 713–720): `XmlRpcAuthenticateUserMethod`
+    /// then throws its own `no authentication module loaded` (1560–1565) and
+    /// `CreateUser` skips its password step without even a warning (2585).
+    pub auth: Option<crate::authentication::AuthClient>,
 }
 
 /// Bytes in one remote-admin XML-RPC request body (`remote-admin.request-body`).
