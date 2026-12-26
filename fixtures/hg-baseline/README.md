@@ -63,7 +63,7 @@ Every read is bounded before it allocates: a probe reply at `live.hg-reply-bytes
 
 ## Replaying
 
-`crates/ferroan-robust/tests/hg_baseline.rs` replays the ten route steps and the four XML-RPC calls — the surfaces P0.12 and Q29e put in Ferroan — from each grid's `ini` projection on a real listener, and requires the fixture to name the pin `ferroan_http::REFERENCE_TRANQUILLITY_REVISION` builds. The gatekeeper probes, the console operations and the dumps are the pin's own C# behaviour; Ferroan serves no gatekeeper at this pin, and Q37b1/Q37b2 replay them when the gatekeeper surface is ported.
+`crates/ferroan-robust/tests/hg_baseline.rs` replays the ten route steps and the four XML-RPC calls — the surfaces P0.12 and Q29e put in Ferroan — from each grid's `ini` projection on a real listener, and requires the fixture to name the pin `ferroan_http::REFERENCE_TRANQUILLITY_REVISION` builds. The gatekeeper's `link_region` probes are the pin's own C# behaviour and Q37a2a replays them: `crates/ferroan-services/src/grid/gatekeeper/tests.rs` compares each grid's recorded replies against the port's document builders, and `crates/ferroan-robust/tests/gatekeeper_registration.rs` posts grid a's unknown-name request to the shipped binary and compares the reply's bytes. The console operations and the dumps stay unplayed for the rows that port them.
 
 ## The cross leg (Q37a1c)
 

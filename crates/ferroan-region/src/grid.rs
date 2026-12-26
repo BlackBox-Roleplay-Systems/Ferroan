@@ -395,6 +395,33 @@ impl GridUserClient {
         let fields = position_fields("setposition", agent_id, region_id, position, look_at)?;
         service_result(&service_form(&self.endpoint, &fields).await?)
     }
+
+    /// `GridUserServicesConnector.SetHome` (`GridUserServicesConnector.cs`
+    /// 128-137) posts `METHOD=sethome` and hands the rest to the connector's
+    /// shared `Set` (165-170), which writes four fields and no other: `UserID`,
+    /// `RegionID`, `Position` and `LookAt`. `HomeID` is the pin's parameter name
+    /// in `IGridUserService.SetHome` (`IGridUserService.cs` 125) and
+    /// `GridUserService.SetHome` (`GridUserService.cs` 309), on the service
+    /// side; it is not a field of this form. `user_id` is the text
+    /// `GetUserUUI` answered (`UserManagementModule.cs` 968-987, read at
+    /// `LandManagementModule.cs` 2675) and not a parsed `Uuid` — a bare uuid for
+    /// a resident of this grid, `uuid;home url;first last` for a visitor of
+    /// another — which is the whole of the difference from
+    /// [`Self::set_last_position`]; the two methods share every field name and
+    /// its order. The pin's `Set` catches every failure and answers false, so an
+    /// empty reply, a reply with no `result` and a refused call all reach the
+    /// caller as [`GridError`]; the region's worker reads that as the write
+    /// having failed, which is the alert the pin speaks.
+    pub async fn set_home(
+        &self,
+        user_id: &str,
+        region_id: Uuid,
+        position: [f32; 3],
+        look_at: [f32; 3],
+    ) -> Result<(), GridError> {
+        let fields = position_fields_with_user("sethome", user_id, region_id, position, look_at)?;
+        service_result(&service_form(&self.endpoint, &fields).await?)
+    }
 }
 
 fn parse_vector(text: &str) -> Option<[f32; 3]> {
@@ -674,6 +701,21 @@ fn position_fields(
     position: [f32; 3],
     look: [f32; 3],
 ) -> Result<FieldMap, GridError> {
+    position_fields_with_user(method, &agent.to_string(), region, position, look)
+}
+
+/// The four fields the connector's shared `Set` writes
+/// (`GridUserServicesConnector.cs` 165-170), under its names and in its order.
+/// `user` is the text the connector was handed for `UserID`: a parsed uuid for
+/// `loggedout` and `setposition`, the empty string for `loggedoutregion` (118-126)
+/// and the universal-identifier text for `sethome`.
+fn position_fields_with_user(
+    method: &str,
+    user: &str,
+    region: Uuid,
+    position: [f32; 3],
+    look: [f32; 3],
+) -> Result<FieldMap, GridError> {
     let vector = |value: [f32; 3]| {
         format!(
             "<{}, {}, {}>",
@@ -684,7 +726,7 @@ fn position_fields(
     };
     let mut fields = service_fields(method);
     for (key, value) in [
-        ("UserID", agent.to_string()),
+        ("UserID", user.to_owned()),
         ("RegionID", region.to_string()),
         ("Position", vector(position)),
         ("LookAt", vector(look)),
@@ -3417,6 +3459,68 @@ mod tests {
             );
         })
         .await;
+    }
+
+    /// The `sethome` form against the bytes the pin's connector was captured
+    /// sending. `fixtures/http-status/griduser-setposition-200.json` is the HTTP
+    /// oracle's capture of `SetLastPosition` over its loopback responder, and
+    /// `SetHome` and `SetLastPosition` reach the connector's same `Set`
+    /// (`GridUserServicesConnector.cs` 165-170), so the two forms differ in the
+    /// method cell and the identifier cell and nowhere else. The arguments here
+    /// are the capture's own, so any third cell that differs is a field this
+    /// crate invented, dropped or reordered. A resident's identifier is the bare
+    /// uuid `GetUserUUI` answers (`UserManagementModule.cs` 968-987); a
+    /// visitor's is the three-cell universal identifier, whose `;` the pin's
+    /// encoder escapes and whose space becomes `+`.
+    #[tokio::test]
+    async fn sethome_sends_the_pins_four_fields_and_no_placeholder_identity() {
+        use std::sync::{Arc, Mutex};
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            seen.lock().unwrap().push((uri.path().to_owned(), body));
+            async { "<ServerResponse><result>Success</result></ServerResponse>" }
+        });
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let region = "00000000-0000-4000-8000-000000000002".parse().unwrap();
+        let resident = "00000000-0000-4000-8000-000000000001";
+        let visitor = format!("{resident};hg.example.test;Uxi Visitor");
+        for user_id in [resident, visitor.as_str()] {
+            GridUserClient::new(&format!("{base}/"))
+                .set_home(user_id, region, [128., 128., 25.], [0.; 3])
+                .await
+                .unwrap();
+        }
+        serving.abort();
+        let captured: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/http-status/griduser-setposition-200.json"
+        ))
+        .unwrap();
+        let sibling = captured["request"]["body"].as_str().unwrap();
+        assert!(sibling.contains("METHOD=setposition&"));
+        let sethome = sibling.replace("METHOD=setposition&", "METHOD=sethome&");
+        let identifier = format!("&UserID={resident}&");
+        assert_eq!(sethome.matches(&identifier).count(), 1);
+        let visitor_body = sethome.replace(
+            &identifier,
+            &format!("&UserID={resident}%3bhg.example.test%3bUxi+Visitor&"),
+        );
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0], ("/griduser".to_owned(), sethome));
+        assert_eq!(requests[1], ("/griduser".to_owned(), visitor_body));
+        for (_, body) in requests.iter() {
+            assert!(
+                !body.contains("HomeID"),
+                "the connector's Set writes RegionID, and HomeID is the service's parameter name"
+            );
+            assert!(
+                !body.contains("00000000-0000-0000-0000-000000000000"),
+                "no placeholder identity reaches the wire"
+            );
+        }
     }
 
     #[tokio::test]

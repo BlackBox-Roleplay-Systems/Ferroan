@@ -66,7 +66,7 @@ pub use http::OfflineImHttp;
 // `position_text` (Q37f1) — and never writes one, so `from_fields` is not among
 // them.
 pub use message::{DecodeFailure, ParseFailure, StoredMessage, decode, position_text};
-pub use open::OfflineImError;
+pub use open::{CONNECTOR, OfflineImError, SECTION};
 
 // The hypergrid groups service is handed an `IOfflineIMService` and not a
 // handler, so it opens the service itself rather than mounting the connector

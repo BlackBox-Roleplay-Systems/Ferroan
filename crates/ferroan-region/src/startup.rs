@@ -89,6 +89,12 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
     // missing-store returns (D240).
     let (scripts_disabled, mut start_chat, mut object_backup, environment_module, _services) =
         stage_environment(&mut config, &terrain, &region_settings).await?;
+    // Q690: the region's runtime stop, which `admin_delete_region` and
+    // `admin_close_region` run. The slot is built here and the handle installed
+    // after `stage_workers`, which is the stage that yields the simulation the
+    // stop needs; the listener that carries the slot is built before it, so the
+    // slot is what carries the handle across that order.
+    let stop_slot = Arc::new(ferroan_region::remote_admin::StopSlot::new());
     let (
         mut shutdown,
         meters,
@@ -97,7 +103,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         metrics_listener,
         remote_admin_shared,
         remote_admin_listener,
-    ) = stage_listeners(&config, &terrain, &start_chat).await?;
+    ) = stage_listeners(&config, &terrain, &start_chat, &stop_slot).await?;
     let (
         fetch,
         caps,
@@ -115,6 +121,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         mut child_drive,
         mut take_drive,
         mut buy_drive,
+        mut set_home_drive,
         mut appearance_save,
         mut item_delete,
         mut attachment_save,
@@ -147,8 +154,29 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         &object_backup,
     )
     .await?;
+    // Q690: attach the region's stop. `kick` is left out because the sender that
+    // flips the circuits watch ends `stage_circuits`'s dispatch task and with it
+    // the process, and the remote-admin listener is what answers the call that
+    // stops the region; `RegionStop::stop` takes `Scene.Close`'s kick loop over
+    // the sessions instead. `save` is this region's writer through the queue-only
+    // seat: a stop queues the batch `Backup(true)` collected on it and leaves the
+    // writer's task handle to the shutdown, which sends the finish message and
+    // joins it. A store that writes no backups has no writer and the seat is
+    // `None`, the absence `start_object_backup` logged.
+    stop_slot.install(Arc::new(ferroan_region::region_stop::RegionStop::new(
+        config.id,
+        config.name.clone(),
+        terrain.clone(),
+        simulation.clone(),
+        None,
+        start_chat.clone(),
+        object_backup
+            .as_ref()
+            .map(|live| BackupSink::Shared(live.sender())),
+        ferroan_region::region_stop::STOP_BOUND,
+    )));
     let mut environment_store_drive = None;
-    let (mut region_write_drive, estate_connector) = stage_estate(
+    let (mut region_write_drive, mut estate_write_drive, estate_connector) = stage_estate(
         &config,
         &mut simulation,
         &terrain,
@@ -188,13 +216,25 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         estate_connector.clone(),
     )
     .await?;
+    // Q675: the region's one map upload worker. It draws the tile from a
+    // reading the frame thread answers (`ferroan_scene`'s
+    // `map_tile_snapshot`), cuts it into 256 m cells, encodes each at quality
+    // 95 and posts them; the registration request `stage_register` raises is
+    // its first drawing and the refresh interval its later ones. A module that
+    // is off starts nothing and arms no timer, and a region with no frame has
+    // nothing to draw.
+    let mut map_upload = terrain
+        .as_ref()
+        .and_then(|frame| config.map_image.spawn(frame.clone()));
     let (grid, terrain, stop_http, stop_metrics, stop_remote_admin) = stage_register(
         &config,
         &mut simulation,
         &mut object_backup,
+        &mut map_upload,
         &mut child_drive,
         &mut take_drive,
         &mut buy_drive,
+        &mut set_home_drive,
         &mut appearance_save,
         &mut item_delete,
         &mut attachment_save,
@@ -205,6 +245,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         &mut script_rez_drive,
         &mut region_write_drive,
         &mut environment_store_drive,
+        &mut estate_write_drive,
         &mut give_drive,
         &mut remote_load_drive,
         &mut response_drive,
@@ -242,9 +283,11 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         grid,
         &mut simulation,
         &mut object_backup,
+        &mut map_upload,
         &mut child_drive,
         &mut take_drive,
         &mut buy_drive,
+        &mut set_home_drive,
         &mut appearance_save,
         &mut item_delete,
         &mut attachment_save,
@@ -255,6 +298,7 @@ pub(super) async fn serve(mut config: RegionConfig) -> Result<RegionEnd, RunErro
         &mut script_rez_drive,
         &mut region_write_drive,
         &mut environment_store_drive,
+        &mut estate_write_drive,
         &mut remote_load_drive,
         &mut notecard_drive,
         &mut account_drive,
@@ -287,6 +331,10 @@ async fn stage_config(
     RunError,
 > {
     let log_guard = ferroan_log::install(&config.logs)?;
+    // The map image module's one line, held by the configuration read that ran
+    // before this install and written here once the layer exists
+    // (`MapImageService::write_notice`).
+    config.map_image.write_notice();
     if ferroan_region::config::prioritization_scheme_differs(
         config.prioritization_scheme.as_deref(),
     ) {
@@ -526,6 +574,7 @@ async fn stage_listeners(
     config: &RegionConfig,
     terrain: &Option<Arc<TerrainFrame>>,
     start_chat: &Option<Arc<Mutex<ferroan_region::region_scripts::StartChat>>>,
+    stop_slot: &Arc<ferroan_region::remote_admin::StopSlot>,
 ) -> Result<
     (
         tokio::task::JoinHandle<std::io::Result<()>>,
@@ -610,10 +659,14 @@ async fn stage_listeners(
     // The region the P5.75b bodies read (Q691). The pin's plugin reaches its
     // scene through `m_application.SceneManager`; a Ferroan region process
     // hosts one, so the identity and the frame behind it are attached here.
+    // The slot is Q690's: the two destructive bodies run the region's stop
+    // through it, and `serve` installs the handle into it after its workers
+    // exist.
     let admin_region = || ferroan_region::remote_admin::AdminRegion {
         id: config.id,
         name: config.name.clone(),
         frame: terrain.clone(),
+        stop: Arc::clone(stop_slot),
     };
     // The two services the P5.76a1 body posts to (Q694a). The pin reaches them
     // through its scene, so all three are the configuration's own reads:
@@ -866,6 +919,7 @@ async fn stage_workers(
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
+        Option<tokio::task::JoinHandle<()>>,
         Option<ferroan_region::attachment_save::SaveWorker>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
@@ -914,6 +968,32 @@ async fn stage_workers(
             }
         }
     }
+    // Q569e: the viewer-time delivery's wiring, beside the door above and for
+    // the same reason. The pin attaches `UpdateEnvTime` to `OnFrame` at
+    // `EnvironmentModule.RegionLoaded` 208 and reads `m_eventQueue` off the
+    // module's own field at 928, both resolved by the time the region serves;
+    // Ferroan's scene crate cannot build either closure, so the frame is given
+    // the pair [`ferroan_region::light_share_push::viewer_delivery`] bundles
+    // from the same registry the light-share walk closes over per call. The
+    // delivery reads the module the door above installs, so it is installed
+    // after it and before the listener serves.
+    if let Some(frame) = terrain {
+        let delivery = ferroan_region::light_share_push::viewer_delivery(caps);
+        match frame.set_viewer_delivery(delivery) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: the viewer-time delivery was not installed on the frame: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the viewer-time delivery was not installed on the frame: {error}"
+                );
+            }
+        }
+    }
     simulation.bind_circuit(circuit.clone());
     // Child HTTP runs on this task. The scene thread only try_sends a notice.
     // Abort the task on the way out: it holds the frame, and the frame holds
@@ -921,6 +1001,7 @@ async fn stage_workers(
     let mut child_drive = None;
     let mut take_drive = None;
     let mut buy_drive = None;
+    let mut set_home_drive = None;
     let mut appearance_save = None;
     let mut item_delete = None;
     let mut attachment_save = None;
@@ -1067,6 +1148,25 @@ async fn stage_workers(
             }
             None => {
                 tracing::warn!("ferroan-region: the buy queue was already taken");
+            }
+        }
+        // The set-home worker (Q658b). The frame holds the sender and the
+        // slot counter, so a missing worker closes the channel and the
+        // admitted requests drop with their own log line, as the buy worker's
+        // do. The staff gate is the region's own, cloned as the estate rows
+        // clone it: the chain reads `IsAdministrator` and `IsGod` through it
+        // and nothing else here holds one.
+        match frame.set_home_inbox() {
+            Some(inbox) => {
+                set_home_drive = Some(ferroan_region::set_home_drive::spawn(
+                    inbox,
+                    Arc::clone(frame),
+                    config,
+                    simulation.staff_gate(),
+                ));
+            }
+            None => {
+                tracing::warn!("ferroan-region: the set-home queue was already taken");
             }
         }
         // The appearance save worker (Q52). The frame's appearance timer fills
@@ -1599,6 +1699,7 @@ async fn stage_workers(
         child_drive,
         take_drive,
         buy_drive,
+        set_home_drive,
         appearance_save,
         item_delete,
         attachment_save,
@@ -1640,11 +1741,17 @@ async fn stage_estate(
 ) -> Result<
     (
         Option<tokio::task::JoinHandle<()>>,
+        Option<ferroan_region::estate_write::EstateWriter>,
         Option<Arc<ferroan_region::estate_connector::EstateConnector>>,
     ),
     RunError,
 > {
     let mut stored_estate = None;
+    // The estate writer (Q723), built below once the frame's base row and the
+    // store's pool are both in hand. `None` is a region with no estate store to
+    // write to, and the frame's admit then finds the queue it never took closed
+    // and warns; `stage_shutdown` drains whatever this holds.
+    let mut estate_write_drive: Option<ferroan_region::estate_write::EstateWriter> = None;
     match (config.estate_store.as_deref(), config.estate_kind) {
         (Some(connection), Some(kind)) => {
             match ferroan_scene::open_estate_on(connection, kind, config.id).await {
@@ -1782,6 +1889,25 @@ async fn stage_estate(
                 tracing::warn!("ferroan-region: the region info model was not installed: {error}");
             }
         }
+        // The estate row every later estate write overlays onto (Q723). It goes
+        // on beside the model above and before the writer below can take a job,
+        // for the same reason: the first admitted write has a base to overlay and
+        // a store to write it to. A region with no row installs `None` and the
+        // frame then admits nothing — the fresh-grid case, where the pin would
+        // store an `EstateID` 0 that no backend's settings row matches
+        // (docs/found/Q723.md records it).
+        match frame.set_estate_base(stored_full_estate.clone()) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: the estate write base was not installed: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: the estate write base was not installed: {error}");
+            }
+        }
         // The live terrain half of `Scene.RegionInfo.RegionSettings` and the
         // packet a terrain write resends (Q621). Both go on before the worker
         // below can take a job, so the first write already has a model, a
@@ -1905,6 +2031,28 @@ async fn stage_estate(
                 );
             }
         }
+        // The estate writer (Q723): the frame thread admits a whole
+        // `StoredEstate` row into its own bounded queue and this task stores it,
+        // off the frame thread, in the order they were admitted. It takes the
+        // frame's inbox here and once, as it takes the other inboxes, and it
+        // starts after the base row above is installed so no job can precede it.
+        //
+        // The pool is opened here and not shared with the remote-admin create
+        // context's, for the reason `open_writer_pool`'s document gives. A region
+        // with no estate store gets no writer and never takes the inbox, and the
+        // frame then admits nothing at all: the same region installs no base row
+        // above, so the admit returns before it reaches the queue. A live queue no
+        // task serves is not this path either, and neither is a closed one — the
+        // sender sees `Closed` only once the writer task has ended and dropped the
+        // receiver, and that arm logs the loss rather than reporting a bound the
+        // queue never reached.
+        if let Some(pool) = ferroan_region::estate_write::open_writer_pool(config).await
+            && let Some(inbox) = frame.estate_write_inbox()
+        {
+            estate_write_drive = Some(ferroan_region::estate_write::EstateWriter::spawn(
+                pool, inbox,
+            ));
+        }
         if let Some(settings) = region_settings.as_deref() {
             let narrow = settings.water_height as f32;
             let height = if narrow.is_finite() { narrow } else { 0.0 };
@@ -1918,9 +2066,26 @@ async fn stage_estate(
                     tracing::warn!("ferroan-region: water height was not installed: {error}");
                 }
             }
+            // The telehub the set-home chain's last allow reads (Q658b). The
+            // pin's `IsNotZero` guard (2659-2660) refuses a region with no
+            // telehub, and the frame's field is nil until this runs, so a region
+            // with no stored settings row answers no group allow the same way
+            // without the call.
+            match frame.set_telehub_object(settings.telehub_object) {
+                Ok(pending) => {
+                    if let Err(error) = pending.wait().await {
+                        tracing::warn!(
+                            "ferroan-region: the telehub object was not installed: {error}"
+                        );
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!("ferroan-region: the telehub object was not installed: {error}");
+                }
+            }
         }
     }
-    Ok((region_write_drive, estate_connector))
+    Ok((region_write_drive, estate_write_drive, estate_connector))
 }
 
 /// The status and console mounts, the currency attach, the estate
@@ -2119,10 +2284,12 @@ async fn stage_http(
 async fn stage_register(
     config: &RegionConfig,
     mut simulation: &mut SimulationState,
-    mut object_backup: &mut Option<LiveBackup>,
+    object_backup: &mut Option<LiveBackup>,
+    map_upload: &mut Option<tokio::task::JoinHandle<()>>,
     child_drive: &mut Option<tokio::task::JoinHandle<()>>,
     take_drive: &mut Option<tokio::task::JoinHandle<()>>,
     buy_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    set_home_drive: &mut Option<tokio::task::JoinHandle<()>>,
     appearance_save: &mut Option<tokio::task::JoinHandle<()>>,
     item_delete: &mut Option<tokio::task::JoinHandle<()>>,
     attachment_save: &mut Option<ferroan_region::attachment_save::SaveWorker>,
@@ -2133,6 +2300,7 @@ async fn stage_register(
     script_rez_drive: &mut Option<tokio::task::JoinHandle<()>>,
     region_write_drive: &mut Option<tokio::task::JoinHandle<()>>,
     environment_store_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    estate_write_drive: &mut Option<ferroan_region::estate_write::EstateWriter>,
     give_drive: &mut Option<tokio::task::JoinHandle<()>>,
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
     response_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -2158,7 +2326,29 @@ async fn stage_register(
     RunError,
 > {
     let grid = GridClient::new(&config);
+    // Q675: `Scene.RegisterRegionWithGrid` (2401-2426) reaches
+    // `RegenerateMaptile` (6427-6431) before it registers with the grid, and
+    // `WorldMapModule.GenerateMaptile` (1547) uploads the tile it drew, but only
+    // inside `if (m_generateMaptiles)` (2409): a region that does not generate
+    // tiles posts nothing at registration. `RegionConfig` resolves that same
+    // key, so the permit is raised under the pin's condition and not
+    // unconditionally. The post the pin would not make is also a request a
+    // capture sees between the registration request and its reply, and the
+    // login fixture's pairing refuses one that is not alone. The request is a
+    // permit on the worker's own notify, so nothing here waits for a tile and
+    // the grid registration does not; a refusal is logged by `request` itself,
+    // and a module that is off has nothing to log, as the pin's `AddRegion`
+    // gate (132-133) returns before any line.
+    if config.generate_maptiles {
+        config.map_image.request();
+    }
     if let Err(error) = grid.register(&config).await {
+        // The map upload worker goes with it: a tile in flight is abandoned the
+        // way the pin's timer thread dies with the process.
+        if let Some(task) = map_upload.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
         if let Some(task) = child_drive.as_mut() {
             task.abort();
             let _ = task.await;
@@ -2170,6 +2360,13 @@ async fn stage_register(
             let _ = task.await;
         }
         if let Some(task) = buy_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        // The set-home worker goes with it (Q658b): a write in flight is
+        // abandoned the way the pin's synchronous `SetHome` call would die with
+        // the process, and the viewer it was answering is told nothing.
+        if let Some(task) = set_home_drive.as_mut() {
             task.abort();
             let _ = task.await;
         }
@@ -2235,6 +2432,17 @@ async fn stage_register(
             task.abort();
             let _ = task.await;
         }
+        // The estate writer is abandoned here and not drained (Q723). A start
+        // that failed to register serves no viewer, so no estate change was ever
+        // announced to one, and the rows still queued go with every other
+        // worker's queued job. [`EstateWriter::drain`] is the bound a stop with
+        // a region behind it waits under.
+        //
+        // [`EstateWriter::drain`]:
+        // ferroan_region::estate_write::EstateWriter::drain
+        if let Some(mut writer) = estate_write_drive.take() {
+            writer.abort().await;
+        }
         if let Some(task) = give_drive.as_mut() {
             task.abort();
             let _ = task.await;
@@ -2289,9 +2497,9 @@ async fn stage_register(
             task.abort();
             let _ = task.await;
         }
-        if let Err(backup) =
-            finish_object_backup(terrain, &mut object_backup, &mut simulation, None).await
-        {
+        // The owned seat: the batch, the finish message, then the writer joined.
+        let mut seat = object_backup.take().map(BackupSink::Owned);
+        if let Err(backup) = finish_object_backup(terrain, &mut seat, &mut simulation, None).await {
             tracing::error!("ferroan-region: shutdown backup failed: {backup}");
         }
         return Err(error.into());
@@ -2506,10 +2714,12 @@ async fn stage_shutdown(
     meters: &Arc<RegionMeters>,
     grid: GridClient,
     mut simulation: &mut SimulationState,
-    mut object_backup: &mut Option<LiveBackup>,
+    object_backup: &mut Option<LiveBackup>,
+    map_upload: &mut Option<tokio::task::JoinHandle<()>>,
     child_drive: &mut Option<tokio::task::JoinHandle<()>>,
     take_drive: &mut Option<tokio::task::JoinHandle<()>>,
     buy_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    set_home_drive: &mut Option<tokio::task::JoinHandle<()>>,
     appearance_save: &mut Option<tokio::task::JoinHandle<()>>,
     item_delete: &mut Option<tokio::task::JoinHandle<()>>,
     attachment_save: &mut Option<ferroan_region::attachment_save::SaveWorker>,
@@ -2520,6 +2730,7 @@ async fn stage_shutdown(
     script_rez_drive: &mut Option<tokio::task::JoinHandle<()>>,
     region_write_drive: &mut Option<tokio::task::JoinHandle<()>>,
     environment_store_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    estate_write_drive: &mut Option<ferroan_region::estate_write::EstateWriter>,
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
     account_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -2535,6 +2746,13 @@ async fn stage_shutdown(
     terrain_hold: Option<Arc<TerrainFrame>>,
     restart: bool,
 ) -> Result<RegionEnd, RunError> {
+    // The map upload worker goes with it (Q675): a tile in flight is abandoned
+    // the way the pin's timer thread dies with the process, and the refresh
+    // timer that armed it stops with the task.
+    if let Some(task) = map_upload.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
     if let Some(task) = child_drive.as_mut() {
         task.abort();
         let _ = task.await;
@@ -2551,6 +2769,13 @@ async fn stage_shutdown(
         let _ = task.await;
     }
     if let Some(task) = buy_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // The set-home worker too (Q658b), and for the same reason: a home write in
+    // flight is abandoned and the viewer whose request was in flight is told
+    // nothing, as the pin's own crash leaves it.
+    if let Some(task) = set_home_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }
@@ -2696,7 +2921,38 @@ async fn stage_shutdown(
             .unwrap_or_else(|poison| poison.into_inner())
             .close();
     }
-    let saved = finish_object_backup(terrain_hold, &mut object_backup, &mut simulation, None).await;
+    // The owned seat, as `stage_register`'s abort cascade takes it.
+    let mut seat = object_backup.take().map(BackupSink::Owned);
+    let saved = finish_object_backup(terrain_hold, &mut seat, &mut simulation, None).await;
+    // The estate drain (Q723), after the final backup and before the region
+    // answers. Every row the region admitted is already in the queue: the two
+    // flag doors and the access-delta flush admit only as frame requests sent by
+    // the circuit dispatch — which `stage_circuits` drained or aborted before
+    // this stage — or by the HTTP server serving the cap router and the
+    // remote-admin server, both stopped above. The drain signals that admissions
+    // are over; the task serves the queue and leaves on its emptiness, and the
+    // drain joins it under its bound. It does not wait for the frame's sender:
+    // the process still holds `Arc<TerrainFrame>` clones past this point — the
+    // cap set's, the remote-admin mounts' — so the sender drops only when the run
+    // ends, after the drain has answered. A crossing aborts the writer with the
+    // rows still queued and reports `estate.stop-bound`.
+    //
+    // The outcome is not changed by a crossing. The pin's own
+    // `StoreEstateSettings` throws into its handler and the viewer sees the
+    // failure while `Scene.Close()` runs to its last step regardless, so a lost
+    // estate row is a lost row and not a failed close; the readout is the counter
+    // and the writer's own warn inside `drain`, which is where an operator finds
+    // it.
+    if let Some(mut writer) = estate_write_drive.take()
+        && !writer
+            .drain(ferroan_region::estate_write::ESTATE_DRAIN_BOUND)
+            .await
+    {
+        tracing::error!(
+            "ferroan-region: the estate writes the frame admitted were not all stored; \
+             the live estate keeps their changes and the store does not"
+        );
+    }
     finish_region(outcome, deregistered, saved)?;
     // Q819: the stop ran to its end and the error path above did not fire, so
     // the binary may start the region again. What this stop leaves is

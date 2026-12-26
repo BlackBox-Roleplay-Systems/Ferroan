@@ -561,6 +561,7 @@ version = "0.1.0"
 dependencies = [
  "ferroan-diag",
  "ferroan-testkit",
+ "sha2",
 ]
 
 [[package]]
@@ -728,6 +729,7 @@ dependencies = [
  "ferroan-http",
  "ferroan-llsd",
  "ferroan-log",
+ "ferroan-modules",
  "ferroan-outbound",
  "ferroan-protocol",
  "ferroan-scene",
@@ -867,6 +869,7 @@ dependencies = [
  "image",
  "indexmap",
  "md-5",
+ "rand 0.10.4",
  "reqwest",
  "serde_json",
  "sha1",
@@ -876,6 +879,8 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+ "tracing-subscriber",
+ "url",
  "uuid",
  "xml",
 ]

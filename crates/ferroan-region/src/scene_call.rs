@@ -27,6 +27,7 @@ use ferroan_client::ObjectEdit;
 use ferroan_client::PermissionUpdate;
 use ferroan_client::SceneCall;
 use ferroan_client::ShapeUpdate;
+use std::net::SocketAddr;
 
 pub(super) fn motion_of(update: ferroan_client::AgentMotionUpdate) -> ferroan_scene::MotionUpdate {
     ferroan_scene::MotionUpdate {
@@ -45,6 +46,40 @@ pub(super) fn motion_of(update: ferroan_client::AgentMotionUpdate) -> ferroan_sc
         control_flags: update.control_flags,
         flags: update.flags,
     }
+}
+
+/// The hop's attachments as the frame's own type (Q571i): the pin's `Unpack`
+/// (`ChildAgentDataUpdate.cs` 900–905) reads the same four keys back, and the
+/// frame's crossing receiver lands the groups they name.
+pub(super) fn cross_attachments(
+    attachments: Vec<ferroan_client::CrossAttachment>,
+) -> Vec<ferroan_scene::CrossAttachment> {
+    attachments
+        .into_iter()
+        .map(|entry| ferroan_scene::CrossAttachment {
+            sog: entry.sog,
+            extra: entry.extra,
+            modified: entry.modified,
+            state: entry.state,
+        })
+        .collect()
+}
+
+/// The frame's answered attachments as the circuit's type: the departing
+/// region's worn groups ride the `Departure` reply out to the hop
+/// (`CopyAttachments` 315–345 at the pin).
+pub(super) fn departure_attachments(
+    attachments: Vec<ferroan_scene::CrossAttachment>,
+) -> Vec<ferroan_client::CrossAttachment> {
+    attachments
+        .into_iter()
+        .map(|entry| ferroan_client::CrossAttachment {
+            sog: entry.sog,
+            extra: entry.extra,
+            modified: entry.modified,
+            state: entry.state,
+        })
+        .collect()
 }
 
 pub(super) fn rez_of(added: AddedPrim) -> ferroan_scene::RezRequest {
@@ -82,6 +117,21 @@ pub(super) fn rez_of(added: AddedPrim) -> ferroan_scene::RezRequest {
 
 /// One circuit call onto the frame. Nothing here waits for the frame thread.
 pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer {
+    scene_call_with_address(frame, agent, call, None)
+}
+
+/// [`scene_call`] with the owner viewer's circuit address for the arrival seat
+/// (Q374a). Only [`SceneCall::Arrive`] reads it: the address is carried onto the
+/// presence the frame seats, the way the pin's `IsFromOwnersViewerInRegion` reads
+/// the owner viewer's `RemoteEndPoint.Address` (`LSLSystemAPI.cs` 15387). The
+/// region consults the circuit for an arrival alone, so every other caller passes
+/// `None` and no address reaches the frame.
+pub(super) fn scene_call_with_address(
+    frame: &TerrainFrame,
+    agent: Uuid,
+    call: SceneCall,
+    viewer_address: Option<SocketAddr>,
+) -> SceneAnswer {
     match call {
         SceneCall::Pose(pose, owner) => answered(
             frame.post_login(
@@ -102,6 +152,20 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
                 agent,
                 ferroan_scene::LocalTeleport {
                     position: request.position,
+                    // The client path carries no velocity of its own, and zeroes
+                    // what the presence had. The pin lands a viewer's within-region
+                    // request in `EntityTransferModule.TeleportAgentWithinRegion`
+                    // (`EntityTransferModule.cs` 703-776, from
+                    // `HandleTeleportLocationRequest`, `LLClientView.cs` 10776),
+                    // which sets `sp.Velocity = Vector3.Zero` at 764 and then calls
+                    // `sp.Teleport(position)` at 765 - `TeleportWithMomentum(pos,
+                    // Vector3.Zero)` (`ScenePresence.cs` 1838-1841), whose momentum
+                    // write at 1889 is therefore zero. So this passes zero, as the
+                    // move it stands in for does. The velocity this request now
+                    // carries belongs to the script door, `ScenePresence.LocalTeleport`
+                    // (1909), which `osLocalTeleportAgent` reaches and Ferroan has not
+                    // bound; see `docs/found/Q511b.md`.
+                    velocity: [0.0; 3],
                     look_at: request.look_at,
                     half_height: request.half_height,
                     default_landing: request.default_landing,
@@ -133,12 +197,16 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
                         always_run: pose.always_run,
                         animations: scene_animations(pose.animations),
                     },
+                    // `Unpack` (892–908) read the four keys back at the PUT;
+                    // the frame's receiver lands them once the pose is stored
+                    // (Q571i).
+                    attachments: cross_attachments(pose.attachments),
                 },
             ),
             |stored| Ok(pose_reply(stored)),
         ),
-        SceneCall::Arrive(pose, look_at) => answered(
-            frame.arrive(
+        SceneCall::Arrive(pose, look_at) => {
+            let arrival = frame.arrive(
                 agent,
                 ferroan_scene::Presence {
                     position: pose.position,
@@ -148,9 +216,17 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
                     draw_distance: pose.draw_distance,
                 },
                 look_at,
-            ),
-            |stored| Ok(pose_reply(stored)),
-        ),
+            );
+            // Q374a: post the address behind the arrival on the same channel, so
+            // the presence the frame seats exists when it lands; a stopped frame
+            // drops both. The pin compares this to the request's trimmed
+            // `x-remote-ip` (`LSLSystemAPI.cs` 15389–15390) and reads no
+            // forwarded-for header; Q374's predicate is the first reader.
+            if let Some(address) = viewer_address {
+                let _ = frame.set_viewer_address(agent, address);
+            }
+            answered(arrival, |stored| Ok(pose_reply(stored)))
+        }
         SceneCall::InitialLand => answered(frame.initial_land(agent), |()| Ok(SceneReply::Applied)),
         // `ClientSendDetailedEstateData` (Q715): the frame queues the
         // `estateupdateinfo` packet and the four `setaccess` lists onto this
@@ -179,6 +255,7 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
                 ferroan_client::SceneDeparture {
                     flying: false,
                     pose: ferroan_client::HopPose::default(),
+                    attachments: Vec::new(),
                 },
                 |departure| ferroan_client::SceneDeparture {
                     flying: departure.flying,
@@ -189,6 +266,9 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
                         body_rotation: departure.body_rotation,
                         animations: agent_animations(departure.animations),
                     },
+                    // `CopyAttachments` 315–345: what the departing frame
+                    // wore answers here and rides out as `attach_objects`.
+                    attachments: departure_attachments(departure.attachments),
                 },
             );
             Ok(SceneReply::Departure(departure))
@@ -232,6 +312,7 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
         SceneCall::ObjectAdd(request) => queued(frame.object_add(agent, rez_of(request))),
         SceneCall::RezObject(rez) => queued(frame.rez_object(
             ferroan_scene::inventory_rez::RezObjectRequest {
+                attachment: None,
                 agent,
                 item_id: rez.item_id,
                 group: rez.group,
@@ -320,6 +401,14 @@ pub(super) fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> 
             entries,
         } => queued(frame.parcel_access_update(agent, flags, transaction_id, local_id, entries)),
         SceneCall::ParcelBuyPass { local_id } => queued(frame.parcel_buy_pass(agent, local_id)),
+        // `SetHome` (324, Q658b): the frame's one inbound slot and no answer,
+        // as `ClientOnSetHome` (`LandManagementModule.cs` 2646-2696) returns
+        // nothing. Every outcome is an alert, and the alert comes back from the
+        // set-home worker through `Request::SetHomeAlert` rather than down this
+        // leg, because the chain's last four reads are service calls.
+        SceneCall::SetHome { position, look_at } => {
+            queued(frame.set_home(agent, position, look_at))
+        }
         SceneCall::ModifyTerrain(blocks) => queued(frame.modify_terrain(agent, blocks)),
         SceneCall::ParcelSelectObjects {
             local_id,

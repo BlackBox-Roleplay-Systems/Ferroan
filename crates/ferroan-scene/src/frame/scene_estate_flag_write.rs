@@ -55,10 +55,14 @@
 //!    the state it is about to change;
 //! 2. assign the settings ([`EstateFlagWrite::apply`], the nine at 2220-2266
 //!    and the seven at 2289-2298);
-//! 3. `Scene.EstateDataService.StoreEstateSettings` (2268, 2300) — **not
-//!    here**: TASKS.md P5.13f puts the store swap on P2.0e4.w4, so the write
-//!    lands on the live model and nowhere else, exactly as Q741's
-//!    `setregiondebug` leaves its `Save()`;
+//! 3. `Scene.EstateDataService.StoreEstateSettings` (2268, 2300) — Q723 gives
+//!    this its writer. The store is still not *here*, because the frame loop
+//!    thread makes no database round trip (D39):
+//!    [`Scene::admit_estate_write`] queues the whole row the live model now
+//!    holds, over the base the region loaded, and the region's estate writer
+//!    stores it. Admission and storage are therefore two moments, and a queue
+//!    that is full leaves the model changed and the row not, reported under
+//!    `estate.write-queue`;
 //! 4. the parcel environments clear when the override went from allowed to
 //!    disallowed (2270-2273, 2301-2302);
 //! 5. `TriggerEstateInfoChange` (2275, 2304) — no arm, see below;
@@ -139,7 +143,10 @@ impl TerrainFrame {
     /// The write is the in-place mutation of the live model, as Q616's
     /// [`Self::write_region_info`] and Q724's [`Self::write_covenant`] are: the
     /// pin's two handlers assign `Scene.RegionInfo.EstateSettings` and nothing
-    /// else they hold, and the store swap waits on P2.0e4.w4.
+    /// else they hold. Q723 adds the store beside it — the pin's
+    /// `StoreEstateSettings` at 2268 and 2300 — as an admission onto the
+    /// region's estate writer, because the frame thread cannot make the round
+    /// trip itself.
     ///
     /// The answer carries what ran and not the nine settings: the live model is
     /// the record of them and [`Self::region_info_state`] reads it back.
@@ -175,9 +182,17 @@ impl Scene {
         };
         let last_allow_environment_override = self.region_info.estate.allow_environment_override;
 
-        // 2220-2266 and 2289-2298. The store at 2268 and 2300 is not this
-        // row's (P2.0e4.w4), so nothing is written to the estate row here.
+        // 2220-2266 and 2289-2298, then the store at 2268 and 2300 (Q723). The
+        // assignments land on the live model and the admitted write carries the
+        // whole row built from it, so the two agree by construction: the model
+        // is the overlay and the base row the region loaded supplies the three
+        // columns and three lists [`EstateInfo`] has no field for. The admit is
+        // here and not after the clear because the pin's store is at 2268 and
+        // 2300 and its clear at 2270-2273 and 2301-2302. The three columns and
+        // three lists `crate::region_info::EstateInfo` has no field for ride on
+        // the base row, which is why the region installs one.
         write.apply(&mut self.region_info.estate);
+        self.admit_estate_write();
 
         // 2270-2273 and 2301-2302, through `ClearAllParcelEnvironments`
         // (`Scene.cs` 6334-6342) and `ClearAllEnvironments`
