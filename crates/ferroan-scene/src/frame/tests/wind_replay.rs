@@ -400,7 +400,8 @@ fn scene_call_answer(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
     frame
         .request(Request::ScriptScene { call, reply: tx })
         .expect("the frame is running");
-    rx.recv_timeout(WIND_WAIT).expect("the frame did not answer")
+    rx.recv_timeout(WIND_WAIT)
+        .expect("the frame did not answer")
 }
 
 /// The one-vector args every wind and cloud call carries: the offset shape the
@@ -501,10 +502,18 @@ fn the_no_wind_section_matches_the_phlox_recording() {
     let recording = wind_recording();
     let section = recording.section("no-wind-section");
     let uuid = Uuid::from_u128(WIND_NONE_UUID);
-    let frame = wind_frame(false, vec![wind_part(uuid, WIND_HOST_AT, Some(WIND_ITEM_NONE))]);
+    let frame = wind_frame(
+        false,
+        vec![wind_part(uuid, WIND_HOST_AT, Some(WIND_ITEM_NONE))],
+    );
     let (says, notes) = start_wind_script(&frame, uuid, WIND_ITEM_NONE, recording.script);
     assert_says("no-wind-section", &recording.cases, &says, &section.says);
-    assert_says("no-wind-section sink", &recording.cases, &notes, &section.says);
+    assert_says(
+        "no-wind-section sink",
+        &recording.cases,
+        &notes,
+        &section.says,
+    );
 }
 
 /// The pin's null-host rule (D181) that no recording can carry: a scene call
@@ -614,7 +623,10 @@ fn a_call_without_its_vector_is_a_refusal() {
     // argument. What it answers is the volumes section's business; that it is
     // a value is this one's.
     assert!(
-        matches!(scene_call_answer(&frame, call.clone()), SceneAnswer::Value(_)),
+        matches!(
+            scene_call_answer(&frame, call.clone()),
+            SceneAnswer::Value(_)
+        ),
         "the live part did not answer a wind"
     );
     call.args.vectors.clear();
