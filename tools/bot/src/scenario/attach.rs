@@ -46,7 +46,16 @@
 //! it rezzed is taken off the ground, and the account logs out. What it made is
 //! noted as each step completes and the list belongs to the caller, not to the
 //! walk, so a step that fails part way still puts away what the steps before it
-//! created.
+//! created. The list carries the circuit it was made on and is emptied and
+//! re-keyed when the run logs in again, because the second circuit hands out
+//! local ids of its own and a number from the first can name an object this run
+//! never touched; `put_away` refuses a list that is not the open session's
+//! rather than retiring that object with it. The second arrival's own ids are
+//! noted before its count is checked, so a walk that saw the wrong number still
+//! leaves nothing worn behind. The line the run reports carries what the
+//! cleanup did — the handles it sent and the ones the region refused — and not
+//! an `ok`, because whether the region obeyed a detach is something only the
+//! capture compare can see.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -100,8 +109,17 @@ struct Scan {
 }
 
 /// What the run made, so a failure in the middle can put it away.
+///
+/// A local id is the region's, and each circuit hands out its own: the same
+/// number on two sessions can name two different objects, and on a session that
+/// has closed it can name an object this run never touched. [`Made::owner`] is
+/// the agent data of the circuit that handed these ids out, so [`put_away`] can
+/// refuse a list that does not belong to the session it is given instead of
+/// retiring an unrelated object with it.
 #[derive(Default)]
 struct Made {
+    /// The circuit these ids came from, once one has been claimed.
+    owner: Option<Agent>,
     /// Every prim local id this run reported.
     prims: Vec<u32>,
     /// The ones worn when the run stopped.
@@ -109,6 +127,24 @@ struct Made {
 }
 
 impl Made {
+    /// A list belonging to `agent`'s circuit and holding nothing yet. The only
+    /// way to give a list an owner, and it empties the old one with it: after a
+    /// re-login the caller has no business carrying the first circuit's numbers
+    /// across, so the swap has to be an emptying and a re-keying in one step.
+    fn for_session(agent: Agent) -> Made {
+        Made {
+            owner: Some(agent),
+            ..Made::default()
+        }
+    }
+
+    /// Whether these ids are the ones `agent`'s circuit handed out. False for a
+    /// list that never claimed a circuit, and false for one made on a circuit
+    /// that has closed.
+    fn owned_by(&self, agent: Agent) -> bool {
+        self.owner == Some(agent)
+    }
+
     fn note(&mut self, prims: &[SeenObject]) {
         for prim in prims {
             self.prims.push(prim.local_id);
@@ -347,18 +383,52 @@ async fn take_copy(
     Err("the take-copy added no item to Objects".into())
 }
 
-/// Detaches what is still worn and takes what is still on the ground off it.
-/// Best effort: a region that has already closed the session answers with an
-/// error the caller folds into the failure it is reporting.
-async fn put_away(session: &mut Session, made: &Made) -> Result<(), String> {
+/// Detaches what is still worn and takes what is still on the ground off it,
+/// and reports what it did. Best effort: a region that has already closed the
+/// session answers with an error the caller folds into the failure it is
+/// reporting, and a discarded one would print `ok` for a handle the region
+/// never received — which is what the Ferroan run's own line did while the
+/// object stayed worn.
+///
+/// A list made on a circuit other than this session's is refused rather than
+/// used. The region reuses local ids between circuits, so a number the first
+/// session handed out can name an object the second one assigned to somebody
+/// else, and sending `ObjectDetach` or `ObjectDrop` with it would take that
+/// object off its owner or delete it.
+///
+/// What it returns on success is a count of the handles it sent, not a claim
+/// that the region obeyed: the reply to a detach or a delete is an object
+/// update, and reading one back is the capture compare's job, not this one's.
+async fn put_away(session: &mut Session, made: &Made) -> Result<String, String> {
     let agent = session.agent();
+    if !made.owned_by(agent) {
+        return Err("the list belongs to a circuit this session is not".to_owned());
+    }
+    let mut sent = 0usize;
+    let mut refused = Vec::new();
     for local_id in &made.worn {
-        let _ = send(session, &detach(agent, *local_id)).await;
+        sent += 1;
+        if let Err(error) = send(session, &detach(agent, *local_id)).await {
+            refused.push(format!("detach {local_id}: {error}"));
+        }
     }
     for local_id in made.prims.iter().rev() {
-        let _ = send(session, &world::delete_object(agent, *local_id)).await;
+        sent += 1;
+        if let Err(error) = send(session, &world::delete_object(agent, *local_id)).await {
+            refused.push(format!("delete {local_id}: {error}"));
+        }
     }
-    drive(session).await
+    if let Err(error) = drive(session).await {
+        refused.push(format!("the drive after them: {error}"));
+    }
+    if refused.is_empty() {
+        return Ok(format!("{sent} handle(s) sent, none refused"));
+    }
+    Err(format!(
+        "{sent} handle(s) sent, {} refused: {}",
+        refused.len(),
+        refused.join("; ")
+    ))
 }
 
 /// The first walk: two boxes, two copies, and the six packets.
@@ -466,10 +536,21 @@ async fn wear_and_drive(
 
 /// The second walk: the arrival rezzes what the first walk left worn, and the
 /// ground boxes are gone, so exactly one object comes back.
-async fn arrive_wearing(session: &mut Session) -> Result<usize, String> {
+///
+/// The ids it reports are the second circuit's, and they go into `made` before
+/// the count is checked. A walk that saw the wrong number of objects has still
+/// seen objects, and the error path has to detach the one it saw rather than
+/// leave it worn for the next run to trip over. They are noted as worn and not
+/// as ground prims: the arrival rezzes attachments, and a detach that fails is
+/// a leftover where a delete would have destroyed something.
+async fn arrive_wearing(session: &mut Session, made: &mut Made) -> Result<usize, String> {
     let mut known = Known::new();
     let found = wait_prims(session, &mut known, 1).await?;
-    let total = found.len() + settle(session, &mut known).await?.len();
+    let settled = settle(session, &mut known).await?;
+    for prim in found.iter().chain(settled.iter()) {
+        made.wear(prim.local_id);
+    }
+    let total = found.len() + settled.len();
     if total != 1 {
         return Err(format!(
             "the second arrival walk reported {total} objects, not the 1 the first walk left worn"
@@ -480,13 +561,20 @@ async fn arrive_wearing(session: &mut Session) -> Result<usize, String> {
 
 pub(super) async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, String> {
     let (mut session, login) = enter(http, harness, &harness.owner, "last").await?;
-    let mut made = Made::default();
+    let mut made = Made::for_session(session.agent());
     let outcome = async {
         wear_and_drive(http, &mut session, &login, &mut made).await?;
         leave(harness, &mut session, &harness.owner).await?;
         let (second, _) = enter(http, harness, &harness.owner, "last").await?;
         session = second;
-        let worn = arrive_wearing(&mut session).await?;
+        // The second circuit hands out its own local ids, and everything the
+        // first walk made is either already deleted — step 9 took the two ground
+        // boxes away — or about to be rezzed by this arrival and re-noted below.
+        // So the list is emptied and re-keyed at the swap instead of carried
+        // across it: the first circuit's numbers on the second session would
+        // name whatever the region gave them to, which `put_away` refuses.
+        made = Made::for_session(session.agent());
+        let worn = arrive_wearing(&mut session, &mut made).await?;
         leave(harness, &mut session, &harness.owner).await?;
         Ok::<usize, String>(worn)
     }
@@ -496,13 +584,15 @@ pub(super) async fn run(http: &reqwest::Client, harness: &Harness) -> Result<Str
             "attach: pass (the second arrival walk rezzed {worn} object, the one the 112 left worn)"
         )),
         Err(error) => {
-            let away = put_away(&mut session, &made).await;
-            let left = leave(harness, &mut session, &harness.owner).await;
-            Err(format!(
-                "{error} (put away: {}; logged out: {})",
-                outcome_of(away),
-                outcome_of(left)
-            ))
+            // The put-away line carries its own summary rather than an `ok`, so
+            // a red run says how many handles the cleanup sent and names the
+            // ones the region refused.
+            let away = match put_away(&mut session, &made).await {
+                Ok(summary) => summary,
+                Err(text) => text,
+            };
+            let left = outcome_of(leave(harness, &mut session, &harness.owner).await);
+            Err(format!("{error} (put away: {away}; logged out: {left})"))
         }
     }
 }
@@ -584,5 +674,53 @@ mod tests {
         made.unwear(4);
         assert!(made.worn.is_empty());
         assert_eq!(made.prims, vec![4]);
+    }
+
+    #[test]
+    fn a_list_made_on_one_circuit_is_not_put_away_on_another() {
+        let first = Agent {
+            agent_id: Uuid::from_u128(1),
+            session_id: Uuid::from_u128(2),
+            circuit_code: 42,
+        };
+        // The same account logging in again. The agent id is the account's, and
+        // the session id and the circuit code are the region's, a fresh one of
+        // each per login; all three travel in the packets the cleanup sends.
+        let second = Agent {
+            session_id: Uuid::from_u128(3),
+            ..first
+        };
+        let mut made = Made::for_session(first);
+        made.note(&[SeenObject {
+            local_id: 4,
+            full_id: Uuid::from_u128(1),
+            position: [0.0; 3],
+            scale: [0.0; 3],
+            pcode: world::PCODE_PRIM,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        }]);
+        made.wear(4);
+        assert!(made.owned_by(first), "the circuit that made the list");
+
+        // The region hands out local ids per circuit, so on the second session
+        // the number 4 may name an object this run never touched. The list made
+        // on the first is refused there rather than used on it.
+        assert!(!made.owned_by(second), "the closed circuit's own list");
+
+        // The swap empties and re-keys in one step: nothing is left to put away
+        // from the first circuit, and the second circuit's numbers are the ones
+        // the cleanup may use.
+        let mut rekeyed = Made::for_session(second);
+        assert!(rekeyed.prims.is_empty());
+        assert!(rekeyed.worn.is_empty());
+        assert!(rekeyed.owned_by(second));
+        rekeyed.wear(4);
+        assert!(rekeyed.owned_by(second));
+        assert!(!rekeyed.owned_by(first));
+
+        // A list that never claimed a circuit belongs to no session, so a run
+        // that reached the cleanup without one reports the refusal instead of
+        // claiming a clean put away.
+        assert!(!Made::default().owned_by(second));
     }
 }
