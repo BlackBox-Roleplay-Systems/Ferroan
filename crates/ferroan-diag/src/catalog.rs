@@ -1096,6 +1096,36 @@ pub const REGION_ATTACHMENTS: &str = "region.attachments";
 /// refuses outside input owes a readout whether or not the reference leaves
 /// one, and the pin's `LogWarning` is neither a wire nor a log contract.
 pub const REGION_ATTACHMENT_POINT: &str = "region.attachment-point";
+/// Arrival walks one avatar may have in flight (`region.attachment-walks`,
+/// Q571e1). One walk is one `AttachmentsModule.RezAttachments` (399–544) over
+/// one arriving presence: the appearance read, one `GetMultipleItems` for every
+/// worn item (495) and the loop that rezzes what the answer holds (499–542).
+/// The pin's two cannot overlap, because `ScenePresence.CompleteMovement` runs
+/// on the scene's thread and calls `RezAttachments` synchronously (2531–2546),
+/// so a second firing for one presence waits for the first. Ferroan's walk
+/// fetches over the inventory service and cannot run on the frame thread (D39),
+/// so the wait has to be a bound: a relogin, or a Hypergrid arrival that
+/// completes twice, while one walk still holds the avatar's appearance rows is
+/// refused and reported, and the rows stay worn until the first walk lifts or
+/// rezzes them. A refused walk costs the avatar nothing the pin's own wait
+/// would not have cost it.
+pub const REGION_ATTACHMENT_WALKS: &str = "region.attachment-walks";
+/// Wear posts one region may have in flight (`region.attachment-wear-posts`,
+/// Q571e1). One post is one viewer's `RezSingleAttachmentFromInv` (395) or
+/// `RezMultipleAttachmentsFromInv` (396) across the thread boundary D39 draws:
+/// a task of its own, because the circuit's arm posts and drops the answer,
+/// asking the frame for the plan its gates leave and posting what the plan
+/// answers to the region's rez worker. The pin runs both handlers to completion
+/// on the packet's own thread (`LLClientView.cs` 9382–9387 and 9389–9400, over
+/// `AttachmentsModule.cs` 1429–1443 and 1445–1452) and caps nothing of its own;
+/// its only bound is the client stack's job queue, 5000 jobs shared by every
+/// packet kind, which drops one past that (`JobEngine.cs` `QueueJob` 182–216).
+/// Ferroan's frame request channel is unbounded, so nothing else bounds the
+/// task set a flood of either packet leaves: the cap counts the posts in flight
+/// per region, one per packet, and a post past it is refused before the frame's
+/// door is asked and reported here. The viewer's packet still answers applied,
+/// because 9385 and 9399 invoke and drop and there is no answer to withhold.
+pub const REGION_ATTACHMENT_WEAR_POSTS: &str = "region.attachment-wear-posts";
 /// Terrain save jobs the frame's tick has handed off and the region's store
 /// worker has not taken yet (`region.terrain-saves`, Q382). One job is one
 /// tainted heightmap on its way to the region's `terrain` row. The pin's tick
@@ -1427,6 +1457,18 @@ pub const ESTATE_MAX_ACCESS: &str = "estate.max-access";
 /// code-2 list even with the no-reply bit (1024) set, where the allow and ban
 /// branches gate the same write on it.
 pub const ESTATE_MAX_GROUPS: &str = "estate.max-groups";
+/// Estate fan-out jobs the frame has admitted and the region's estate fan-out
+/// worker has not taken yet (`estate.fanout-jobs`, Q719). A delta carrying bit
+/// 1 or 2 (`doOtherEstates`, `EstateManagementModule.cs` 920) asks the pin's
+/// worker to apply the same change to every other estate the owner holds — an
+/// inline walk of `GetEstatesByOwner` and `LoadEstateSettings` (936–956) over
+/// the store's rows, with no queue of its own and no bound on it. Ferroan runs
+/// the walk on a worker of its own, because the store's round trips would stall
+/// the frame loop — the split `region.environment-stores` records — and bounds
+/// the queue at 16, the depth `region.info-writes` gives the sibling estate
+/// writes: a full queue drops the fan-out job and reports here, and the delta's
+/// own estate is committed and answered either way.
+pub const ESTATE_FANOUT_JOBS: &str = "estate.fanout-jobs";
 /// The estate write queue's depth (Q723): how many whole `StoredEstate` rows
 /// the frame thread may have admitted into the region's estate writer and not
 /// yet had stored. The pin has no queue and no bound - `StoreEstateSettings`

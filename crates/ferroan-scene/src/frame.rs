@@ -627,6 +627,11 @@ mod scene_targets;
 // enums, the six dispatch arms and the three literals below are the whole of
 // its edit here, as Q466's and Q483's rows did.
 mod scene_move_hover_buoyancy;
+// Q468's push row: `llPushObject`'s rules, its attenuation and its two
+// deliveries, and the worker forward the push replays read. Q468's own
+// module, not a Q795 move: this file carries only the declaration and the
+// dispatch arm below, the shape Q483's and Q480a's rows set.
+mod scene_push;
 // Q758's group-title row (P5.24a, activate): the frame half of
 // `SendScenePresenceUpdate` (`GroupsModule.cs` 1507–1527) — the activated
 // group title's store on the presence's look and the full-update broadcast
@@ -2620,6 +2625,15 @@ pub(crate) enum Request {
         link: ViewerLink,
         reply: oneshot::Sender<u32>,
     },
+    /// `AttachmentsModule.RezAttachments`'s gates (399–544) for one arrival,
+    /// with `ScenePresence.IsRealLogin` (1694–1697) in front of them (Q571e1).
+    /// The walk's own fetch is 495's `GetMultipleItems`, which is the region's:
+    /// the frame thread does no I/O (D39), so the answer is the plan and the
+    /// region runs the loop over it.
+    AttachmentWalk {
+        agent: Uuid,
+        reply: oneshot::Sender<crate::attachments::AttachmentWalk>,
+    },
     /// The installed module's active state, read back after
     /// [`Request::AttachmentsConfig`] (Q571b): the region's console
     /// registrations and the gate's warning read it.
@@ -2888,11 +2902,13 @@ pub(crate) enum Request {
     /// manager list. The region decides — the gates, the owner drop and the
     /// manager list are `StaffGate`'s (`EstateManagementModule.cs` 816–817,
     /// 927–933, 1202–1262) — and this carries the decision to the viewer and
-    /// the mirror.
+    /// the mirror. The reply carries the verdict (Q719): the gate's fan-out
+    /// facts and the six branch flags, with this estate's id, owner and
+    /// stamp, for the region's fan-out worker.
     EstateAccessDelta {
         agent: Uuid,
         send: crate::estate::EstateDeltaSend,
-        reply: oneshot::Sender<()>,
+        reply: oneshot::Sender<crate::estate::EstateDeltaVerdict>,
     },
     /// `IDialogModule.SendNotificationToUsersInRegion` (Q663):
     /// `m_scene.ForEachRootClient(client => client.SendAgentAlertMessage(
@@ -3691,6 +3707,17 @@ pub(crate) enum Request {
         caller: Uuid,
         reply: oneshot::Sender<bool>,
     },
+    /// `AvatarAppearance.RemoveAttachment(point, item)`
+    /// (`AvatarAppearance.cs` 747–768) as one row of an arrival walk's
+    /// appearance (Q571e1): `RezAttachments` 505 and 511 lift the row of an
+    /// item the fetch did not answer or answered with another owner. The answer
+    /// is whether a record left, which both call sites drop.
+    RemoveStoredAttachment {
+        agent: Uuid,
+        point: i32,
+        item: Uuid,
+        reply: oneshot::Sender<bool>,
+    },
     /// The array the region's stats reporter last published, for the
     /// scene-call replay test (Q459). Test-only: the publish closure writes
     /// the real one, and a replay installs the recording's own array instead
@@ -3736,6 +3763,28 @@ pub(crate) enum Request {
         bot: Uuid,
         owner: Uuid,
         reply: oneshot::Sender<bool>,
+    },
+    /// `AttachmentsModule.RezSingleAttachmentFromInventory` (763–800) for the
+    /// packet 395 carries (Q571e1): the module's gate, its debug line, the
+    /// already-worn test over the appearance and the `0x80` append split, all
+    /// before the internal (1279–1382) builds the `RezObject` at 1303. The
+    /// answer is that request or nothing, and the region posts it to the rez
+    /// worker, which is the module that does the I/O at the pin.
+    RezAttachmentFromInv {
+        agent: Uuid,
+        item_id: Uuid,
+        point: u8,
+        reply: oneshot::Sender<Option<inventory_rez::RezObjectRequest>>,
+    },
+    /// `AttachmentsModule.RezMultipleAttachmentsFromInventory` (802–816) for
+    /// the packet 396 carries (Q571e1): one slot per item in the packet's order,
+    /// each the answer of [`Request::RezAttachmentFromInv`] inside the `foreach`
+    /// at 811–814, and 815's save queue raised on the frame thread. An
+    /// unregistered module answers no slots at all, as 802's return does.
+    RezAttachmentsFromInv {
+        agent: Uuid,
+        items: Vec<(Uuid, u8)>,
+        reply: oneshot::Sender<Vec<Option<inventory_rez::RezObjectRequest>>>,
     },
     /// Rez from the agent's inventory once the worker has the item and the
     /// asset. The reply is whether the item is consumed, and the `on_rez`
@@ -6017,16 +6066,19 @@ impl TerrainFrame {
     /// carrying the changed list. The region has already decided — the
     /// gates, the owner drop and the manager list are the pin's
     /// (`EstateManagementModule.cs` 816–817, 927–933, 1202–1262) — and the
-    /// reply answers once the frame thread has queued both. The pin's
-    /// `remote_client.IsActive` skip (911–912) has no Ferroan arm: the
-    /// circuit posts while its viewer is seated, and [`TerrainFrame::send`]
-    /// drops a packet for a viewer that has gone, as the pin's
-    /// `OutPacket` to a closed client does nothing observable.
+    /// reply answers once the frame thread has queued both, carrying the
+    /// verdict (Q719) the region's fan-out worker applies to the owner's
+    /// other estates: the gate's facts, the branches' six flags, and this
+    /// estate's id, owner and stamp, which the pin reads at request time
+    /// (922–923, 938). The pin's `remote_client.IsActive` skip (911–912) has
+    /// no Ferroan arm: the circuit posts while its viewer is seated, and
+    /// [`TerrainFrame::send`] drops a packet for a viewer that has gone, as
+    /// the pin's `OutPacket` to a closed client does nothing observable.
     pub fn estate_access_delta(
         &self,
         agent: Uuid,
         send: crate::estate::EstateDeltaSend,
-    ) -> Result<Pending<()>, TerrainError> {
+    ) -> Result<Pending<crate::estate::EstateDeltaVerdict>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::EstateAccessDelta { agent, send, reply })?;
         Ok(answer)
@@ -10342,6 +10394,12 @@ fn answer(
             );
             let _ = reply.send(local_id);
         }
+        Request::AttachmentWalk { agent, reply } => {
+            // `AttachmentsModule.RezAttachments`'s gates (399–544) with
+            // `ScenePresence.IsRealLogin` (1694–1697) in front (Q571e1). The
+            // fetch at 495 is the region's, so the answer is the plan.
+            let _ = reply.send(scene.rez_attachments(agent));
+        }
         Request::AttachmentsActive { reply } => {
             // The registration equals the gate's verdict after installation
             // (`installed` sets both halves together), and the answer the
@@ -10675,6 +10733,17 @@ fn answer(
             let mut alerts = Vec::new();
             let mut queued = false;
             let mut groups_queued = false;
+            // The fan-out flags (Q719): each branch answers whether its add
+            // and remove ran past the refusals the pin places before its
+            // `doOtherEstates` loop (972–984, 997–1006, 1027–1038,
+            // 1049–1058, 1097–1121, 1179–1188), and the verdict below reduces
+            // the six for the region's fan-out worker.
+            let mut access_add = false;
+            let mut access_remove = false;
+            let mut group_add = false;
+            let mut group_remove = false;
+            let mut ban_add = false;
+            let mut ban_remove = false;
             // Q723: the pin's `changed` dictionary, which is what makes the
             // flush store at 871. It is a different flag from the three reply
             // dictionaries above — a delta carrying bit 1024 changes the lists
@@ -10688,12 +10757,16 @@ fn answer(
                 let sends = scene.estate_access_list_delta(access);
                 alerts.extend(sends.alerts);
                 queued |= sends.queued;
+                access_add = sends.ran_add;
+                access_remove = sends.ran_remove;
                 estate_changed |= sends.changed;
             }
             if let Some(groups) = &send.groups {
                 let sends = scene.estate_group_delta(groups);
                 alerts.extend(sends.alerts);
                 groups_queued |= sends.queued;
+                group_add = sends.ran_add;
+                group_remove = sends.ran_remove;
                 estate_changed |= sends.changed;
             }
             let bans = send
@@ -10703,6 +10776,8 @@ fn answer(
             if let Some(bans) = &bans {
                 alerts.extend(bans.alerts.iter().cloned());
                 queued |= bans.queued;
+                ban_add = bans.ran_add;
+                ban_remove = bans.ran_remove;
                 estate_changed |= bans.changed;
             }
             for text in &alerts {
@@ -10772,6 +10847,27 @@ fn answer(
                     scene.send(&agent, AvatarPacket::EstateAccessList(Box::new(packet)));
                 }
             }
+            // The verdict (Q719): the pin reads this estate's id, owner and
+            // stamp at request time (922–923, 938, 1114) and walks the owner's
+            // other estates from the store, so the worker re-reads nothing the
+            // frame holds. The estate reads come from the live model after the
+            // branches ran — the pin's precede its loops but follow nothing the
+            // loops write (942–956 reads ids and owners, never the lists the
+            // branches change), and the stamp is this delta's one wall-clock
+            // reading through the frame's seam (Q510), the pin reading its own
+            // clock per row (1114, 1130).
+            let verdict = crate::estate::EstateDeltaVerdict {
+                fan_out: send.fan_out,
+                access_add,
+                access_remove,
+                group_add,
+                group_remove,
+                ban_add,
+                ban_remove,
+                estate_id: scene.region_info.estate.estate_id,
+                owner: scene.region_info.estate.owner,
+                now: unix_seconds(scene.wall_now()),
+            };
             // Q723: the flush's store (871), as an admission onto the region's
             // estate writer. It is here and not where the pin puts it — before
             // the three list sends — because the row is built from the live
@@ -10782,7 +10878,7 @@ fn answer(
             if estate_changed {
                 scene.admit_estate_write();
             }
-            let _ = reply.send(());
+            let _ = reply.send(verdict);
         }
         Request::EstateAlert { message, reply } => {
             let _ = reply.send(scene.estate_alert(&message));
@@ -11620,6 +11716,19 @@ fn answer(
             let answer = scene.remove_bot(bot, caller);
             let _ = reply.send(answer);
         }
+        Request::RemoveStoredAttachment {
+            agent,
+            point,
+            item,
+            reply,
+        } => {
+            // `RezAttachments` 505 and 511's `RemoveAttachment`
+            // (`AvatarAppearance.cs` 747–768), the lift an arrival walk raises
+            // for an item its fetch did not answer or answered with another
+            // owner (Q571e1). The worn group is not touched: neither row has
+            // one.
+            let _ = reply.send(scene.remove_stored_attachment(agent, point, item));
+        }
         #[cfg(test)]
         Request::ReportedStats { values, reply } => {
             crate::sim_stats::lock(&scene.script_clock.stats).set_last_reported(values);
@@ -11640,6 +11749,29 @@ fn answer(
             // lift the navigation door's move reads.
             let answer = scene.resume_bot_movement(bot, owner, map);
             let _ = reply.send(answer);
+        }
+        Request::RezAttachmentFromInv {
+            agent,
+            item_id,
+            point,
+            reply,
+        } => {
+            // `AttachmentsModule.RezSingleAttachmentFromInventory` (763–800)
+            // and the `RezObject` its internal builds at 1303 (Q571e1). The
+            // region posts the answer to the rez worker, which is the module
+            // that does the I/O at the pin.
+            let _ =
+                reply.send(scene.client_on_rez_single_attachment_from_inv(agent, item_id, point));
+        }
+        Request::RezAttachmentsFromInv {
+            agent,
+            items,
+            reply,
+        } => {
+            // `AttachmentsModule.RezMultipleAttachmentsFromInventory` (802–816)
+            // (Q571e1): one slot per item, and 815's save queue on the frame
+            // thread behind them.
+            let _ = reply.send(scene.client_on_rez_multiple_attachments_from_inv(agent, &items));
         }
         Request::RezInventory { agent, rez, reply } => {
             let answer = scene.rez_inventory(agent, *rez);
@@ -21952,6 +22084,9 @@ impl Scene {
             SCENE_LL_VOLUME_DETECT => self.scene_ll_volume_detect(call),
             SCENE_GET_PHYSICS_MATERIAL => self.scene_get_physics_material(call),
             SCENE_SET_PHYSICS_MATERIAL => self.scene_set_physics_material(call),
+            // Q468's push, in its own module `scene_push`: the id, the
+            // target rules, the attenuation and the two deliveries.
+            SCENE_PUSH_OBJECT => self.scene_push_object(call, physics),
             SCENE_SET_SPEED => self.scene_set_speed(call),
             SCENE_SET_OWNER_SPEED => self.scene_set_owner_speed(call),
             // Q511's six `os` teleport bodies, one handler: the three
@@ -35178,7 +35313,8 @@ impl Scene {
     }
 
     /// `ScenePresence.GetAttachmentsCount` (5873) for the presence `agent`.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Q571e1 gives it the caller the pin has at `AttachmentsModule.cs` 410, so
+    /// the no-caller gate is gone.
     fn attachments_count(&self, agent: Uuid) -> usize {
         self.presences
             .get(&agent)
@@ -36505,6 +36641,7 @@ mod tests {
     mod prim_media_replay;
     mod prim_params_replay;
     mod probes;
+    mod push_replay;
     mod region_identity_replay;
     mod remote_load_replay;
     mod return_objects_replay;
@@ -36698,6 +36835,8 @@ mod tests {
             move_forwarded: Vec::new(),
             hover_forwarded: Vec::new(),
             buoyancy_forwarded: Vec::new(),
+            #[cfg(test)]
+            push_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
@@ -60095,6 +60234,7 @@ mod tests {
         let manager = Uuid::from_u128(2);
         let added = Uuid::from_u128(10);
         let send = crate::estate::EstateDeltaSend {
+            fan_out: None,
             groups: None,
             alert: Some("Estate Managers list is full".to_owned()),
             access: None,
@@ -60167,6 +60307,7 @@ mod tests {
         // (the stats report, the coarse minimap) share the feed, so the
         // answer is read by variant, the way `packet_kinds` reads it.
         let send = crate::estate::EstateDeltaSend {
+            fan_out: None,
             groups: None,
             alert: Some("Method EstateAccess Failed, you don't have permissions".to_owned()),
             access: None,
@@ -61309,6 +61450,8 @@ mod tests {
             move_forwarded: Vec::new(),
             hover_forwarded: Vec::new(),
             buoyancy_forwarded: Vec::new(),
+            #[cfg(test)]
+            push_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,

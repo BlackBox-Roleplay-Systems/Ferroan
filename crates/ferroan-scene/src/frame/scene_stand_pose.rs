@@ -98,7 +98,12 @@ impl Scene {
     /// `None` is 3338's `satOnObject == false` (`IsSatOnObject`, 1019): a ground
     /// sit, or a presence with no seat at all. 3344's branch does not run there
     /// and the pin recomputes nothing.
-    fn seated_stand_seat(&self, agent: Uuid) -> Option<(Uuid, [f32; 3])> {
+    ///
+    /// Q468's push reads the same seat for the two places the pin names
+    /// `ParentPart`: the pushee's position at `LSLSystemAPI.cs` 6610-6612 and
+    /// the seat part's `GetWorldRotation` inside the presence's
+    /// `GetWorldRotation` (1062-1073).
+    pub(super) fn seated_stand_seat(&self, agent: Uuid) -> Option<(Uuid, [f32; 3])> {
         let avatar = self.presences.get(&agent)?;
         avatar
             .seat
