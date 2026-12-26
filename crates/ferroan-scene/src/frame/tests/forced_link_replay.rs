@@ -147,9 +147,9 @@ const FL_SWITCH_OFF_OSSL: [&str; 1] = ["AllowOSFunctions = false"];
 const FL_THREAT_OSSL: [&str; 1] = ["OSFunctionThreatLevel = None"];
 
 /// The three stances' refusals of the same write, as the throw carries them and
-/// not as the reason alone. The pin raises `Prefix() + "OSSL Permission Error: "
-/// + why` for a reason and throws `Prefix() + "OSSL Permission Error: All unsafe
-/// OSSL funtions disabled"` for the switch as its own literal
+/// not as the reason alone. The pin raises `Prefix() + "OSSL Permission Error:
+/// " + why` for a reason and throws `Prefix() + "OSSL Permission Error: All
+/// unsafe OSSL funtions disabled"` for the switch as its own literal
 /// (`OsslGate.cs` 121-128), and Ferroan's `OsslGate::check_call` wraps a reason
 /// the same way and throws the switch's literal as it is (`ossl_gate.rs`
 /// 526-547), so the two answer one string either way. `Prefix()` is empty on
@@ -350,7 +350,7 @@ fn fl_recording() -> Vec<FlSection> {
 }
 
 /// The section a line belongs to, panicking on a line before the first section.
-fn fl_current<'a>(sections: &'a mut Vec<FlSection>) -> &'a mut FlSection {
+fn fl_current(sections: &mut [FlSection]) -> &mut FlSection {
     sections
         .last_mut()
         .expect("a forced-link.txt line precedes the first section")
@@ -1037,7 +1037,7 @@ fn fl_run_section(name: &'static str) {
 
     let mut session = fl_start(
         &frame,
-        &section,
+        section,
         layout.prim(layout.carrier),
         layout.item,
         section.asset,
