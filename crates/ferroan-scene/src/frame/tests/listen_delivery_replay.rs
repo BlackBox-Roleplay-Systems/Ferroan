@@ -25,6 +25,12 @@
 //! not hearing its own words. Every expected value is the recording's, and the
 //! caps and the ranges the frame enforces are read out of its `caps` and
 //! `ranges` lines and not typed beside them.
+//!
+//! The chain the run reproduces is the pin's own and in its order:
+//! `PhloxListenManager.DeliverChat` 485-583 at Pin10 `7dbaf74dd6` — the exact
+//! range outside it at 557, a prim not hearing its own words at 537-538 — and
+//! the match leaving through `PostListenEvent` 751-778 into the scheduler's
+//! queue, never as a reply the frame waits for.
 
 use super::*;
 use ferroan_scripting::{CHAT_SAY, RegionNote};
