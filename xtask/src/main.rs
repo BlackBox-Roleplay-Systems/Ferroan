@@ -759,6 +759,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask script-oracle generate|verify   (build alone with `build`; Q810)
        cargo xtask ossl-gate-oracle generate|verify
        cargo xtask npc-oracle generate|verify
+       cargo xtask email-config-oracle generate|verify
+       cargo xtask email-wire-oracle generate|verify
        cargo xtask attachments-oracle generate|verify
        cargo xtask bot-persistence-oracle generate|verify
        cargo xtask access generate|verify
@@ -908,6 +910,18 @@ fn main() -> ExitCode {
         }
         ["npc-oracle", "generate"] => access_oracle::run_into("npc", "NpcOracle", "npc", true),
         ["npc-oracle", "verify"] => access_oracle::run_into("npc", "NpcOracle", "npc", false),
+        ["email-config-oracle", "generate"] => {
+            access_oracle::run_into("email-config", "EmailConfigOracle", "email-config", true)
+        }
+        ["email-config-oracle", "verify"] => {
+            access_oracle::run_into("email-config", "EmailConfigOracle", "email-config", false)
+        }
+        ["email-wire-oracle", "generate"] => {
+            access_oracle::run_into("email-wire", "EmailWireOracle", "email-wire", true)
+        }
+        ["email-wire-oracle", "verify"] => {
+            access_oracle::run_into("email-wire", "EmailWireOracle", "email-wire", false)
+        }
         ["attachments-oracle", "generate"] => {
             access_oracle::run_into("attachments", "AttachmentsOracle", "attachments", true)
         }
