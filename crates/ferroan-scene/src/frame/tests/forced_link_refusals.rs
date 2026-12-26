@@ -33,7 +33,7 @@
 //!
 //! The structure read-back is the whole witness for the breaks, and that is a
 //! fact about the handler and not about this file: `Scene::run_lsl_delink`
-//! (frame.rs 24047-24076) answers `SceneValue::Void` on the empty plan and on
+//! (frame.rs 24228-24257) answers `SceneValue::Void` on the empty plan and on
 //! the committed one alike, so a refused break and a successful break carry the
 //! same answer and only the structure tells them apart.
 
@@ -239,7 +239,7 @@ fn fl_refused(
 ///
 /// The control is the `ll` twin over the same two solos with the same fresh
 /// item, which refuses at the mask gate (6806-6812) and links nothing — Q507's
-/// test at frame.rs 38326-38496 carries that half's answer assertions, and the
+/// test at frame.rs 38518-38688 carries that half's answer assertions, and the
 /// structure is the witness here so the two calls are compared against a scene
 /// that really did refuse. The forced call then answers the success the pin's
 /// body owes: `CreateLinkCore`'s own `ScriptSleep(1000)` at 6876 and no shout,

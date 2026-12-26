@@ -883,7 +883,7 @@ impl FlSession {
 /// the start is still waiting on the script, so the pending resolves to
 /// `Refused` carrying the gate's own text (`region_scripts.rs` 634-637 turns
 /// the wait's answer into that variant), and that is the shape
-/// `frame.rs` 39419-39430 pins for the same start under `AllowOSFunctions =
+/// `frame.rs` 39611-39622 pins for the same start under `AllowOSFunctions =
 /// false`. The refusal is compared against the recording's own ` terminated=`
 /// text and not against a second spelling of it, so the three stopped sections
 /// below prove the gate stopped the script for the reason the pin recorded.
