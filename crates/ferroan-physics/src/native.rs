@@ -69492,6 +69492,121 @@ mod tests {
         );
     }
 
+    /// Q842a (P4.20d1): the sensor sweep is the second production fill of a
+    /// report's four user words, and the pin resolves a struck part on each side
+    /// of its own begin too (`JoltPhysicsBackend.cs` 3565–3566, Pin9
+    /// `41f18f983bb2bfc82e033fed410d361ba57d5aa4`):
+    ///
+    /// ```csharp
+    /// _contactListener.Push(BuildContact(rec, sensorRec, hit.ContactPointOn2, normal, 0f, ContactPhase.Begin,
+    ///     ResolveStruckPart(rec, hit.SubShapeID1.Value), ResolveStruckPart(sensorRec, hit.SubShapeID2.Value),
+    ///     Vector3.Dot(v, -normal)));
+    /// ```
+    ///
+    /// A volume-detect detector welded to a child is tunnelled by a placed box,
+    /// so the begin's side B is the detector: its root's local id on `user_b` and
+    /// the welded child's on `child_user_b`, while side A names the swept part's
+    /// own local id on both words. Without the fill all four read 0.
+    ///
+    /// **What this does not witness, and why.** Jolt hands a query shape cast an
+    /// empty sub-shape id on both sides — `SubShapeID::cEmpty`, `0xFFFF_FFFF`
+    /// (`SubShapeID.h`, vendored with `oxijolt-sys`) — so
+    /// `ContactLaw::child_user_data` masks an all-ones value, and swapping the
+    /// two `struck_words` calls' sub-shape ids leaves this report exactly where
+    /// it was. The pin reads the same two fields off the same `ShapeCastResult`
+    /// and masks them the same way (`ResolveChildUserData`, 2273–2284), so the
+    /// two implementations agree on the input and no test can tell the
+    /// assignment apart. What this test does catch is the fill itself and the
+    /// two bodies: zeroing the four words, or handing `sensor` to the first call
+    /// and `id` to the second, both redden it.
+    #[test]
+    fn the_sensor_sweep_names_the_detector_and_the_part_it_struck() {
+        let _hold = hold_jolt();
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        run_scene(move |scene| {
+            // The detector, the child welded into it and the part that crosses
+            // them. Every part hangs at a zero gravity modifier, so the shot's
+            // path is the straight line `set_prim_linear` gave it and the
+            // detector does not fall out of the way between substeps.
+            let part =
+                |local: u32, position: [f32; 3], shape: crate::AnalyticShape, sensor: bool| {
+                    let mut prim = force_test_box(local, local, position, true);
+                    prim.shape = crate::ScenePrimShape::Analytic(shape);
+                    prim.sensor = sensor;
+                    if let Some(dynamics) = prim.dynamics.as_mut() {
+                        dynamics.gravity_modifier = 0.0;
+                    }
+                    prim.restitution = 0.0;
+                    // A volume-detect part does not subscribe, `hassound` being
+                    // `!VolumeDetectActive && ...` (`SceneObjectPart.cs` 5423,
+                    // Pin10), so this is the detector the pin's own rule leaves
+                    // unsubscribed and the sweep raises its begin for anyway.
+                    prim.wants_contact_events = false;
+                    prim
+                };
+            // The detector is a leaf thin in x and the shot a small sphere, so
+            // one substep carries the shot clean through it: the engine's own
+            // narrow phase never sees the two overlap, reports nothing, and the
+            // sweep is the only thing that raises the begin. With either shape
+            // grown to a metre the substep overlap is the engine's to report and
+            // this test would be reading the other path.
+            let leaf = crate::AnalyticShape::Box {
+                half: [0.05, 0.5, 0.5],
+            };
+            assert_eq!(
+                scene.sync_prims(
+                    &[],
+                    &[
+                        part(9701, [128.0, 130.0, 28.0], leaf, true),
+                        part(9703, [128.0, 128.0, 28.0], leaf, false),
+                        part(
+                            9705,
+                            [126.0, 128.0, 28.0],
+                            crate::AnalyticShape::Sphere { radius: 0.1 },
+                            false
+                        ),
+                    ]
+                ),
+                3
+            );
+            assert!(scene.link_prim(9703, 9701), "the link was refused");
+            scene.drain_dirty_links();
+            // A part placed since the last step is pending activation and the
+            // note gate reads Jolt's active list, so the shot is woken the way
+            // `DrainPendingActivation` wakes it (`JoltScene.cs` 2752–2760,
+            // Pin9) before its speed is set.
+            scene.activate_more();
+            assert!(scene.set_prim_linear(9705, [50.0, 0.0, 0.0]));
+            scene.update(heartbeat, 6)?;
+            assert_eq!(
+                scene.sensor_crossings(),
+                1,
+                "the sweep raised no begin the engine did not"
+            );
+            let reports = scene.drain_contacts();
+            assert_eq!(reports.len(), 1, "the shot raised one report and no other");
+            let report = reports[0];
+            assert_eq!(report.phase, SceneContactPhase::Begin);
+            assert_eq!(
+                (report.user_a, report.child_user_a),
+                (9705, 9705),
+                "the swept part names itself on both words"
+            );
+            assert_eq!(
+                (report.user_b, report.child_user_b),
+                (9701, 9703),
+                "the detector names its root and the child the path crossed"
+            );
+            assert!(
+                report.relative_speed.abs() > 40.0,
+                "the sweep's speed is `Dot(v, -normal)` over the shot's 50 m/s, \
+                 and got {}",
+                report.relative_speed
+            );
+            Ok(())
+        });
+    }
+
     /// Q842a cost: a region of resting objects, timed per phase.
     ///
     /// **Ignored on purpose, and it asserts nothing but that the run finished.**
