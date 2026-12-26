@@ -169,6 +169,7 @@ use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use crate::config::ObjectStore;
+use crate::estate_connector::EstateConnector;
 use crate::staff::StaffGate;
 
 /// The cap name `BunchOfCaps.cs` 231 registers.
@@ -305,11 +306,11 @@ pub struct RegionInfoWriteJob {
 
 /// One job on the region's write queue (Q621): the region-info write Q616
 /// added, one (260) terrain packet, one (260) `setregionterrain` packet
-/// (Q622), one (260) `estatechangecovenantid` packet (Q724), one estate
-/// console setter (Q727), or one script-driven settings save (Q803). All six
-/// paths mutate the same `Scene.RegionInfo.RegionSettings` object and persist
-/// it, so one worker serves all six and they cannot interleave a
-/// read-modify-write.
+/// (Q622), one (260) `estatechangecovenantid` packet (Q724), one (260)
+/// `telehub` packet (Q743), one estate console setter (Q727), or one
+/// script-driven settings save (Q803). All seven paths mutate the same
+/// `Scene.RegionInfo.RegionSettings` object and persist it, so one worker
+/// serves all seven and they cannot interleave a read-modify-write.
 pub enum RegionWriteJob {
     /// `setregioninfo` (260) or `DispatchRegionInfo`.
     Info(RegionInfoWriteJob),
@@ -323,6 +324,16 @@ pub enum RegionWriteJob {
     Water(WaterWrite),
     /// One `estatechangecovenantid` packet (260, Q724).
     Covenant(CovenantWriteJob),
+    /// One `telehub` packet (260, Q743): the command word
+    /// `HandleOnEstateManageTelehub` (`EstateManagementModule.cs` 1577-1612)
+    /// switches on, the `param1` it reads at 11276-11282, and the viewer to
+    /// answer at 1614-1615. One of the six viewer-driven paths — the other five
+    /// being `Info`, `Terrain`, `Water`, `Covenant` and `Console` — and the one
+    /// whose job writes two named columns of `RegionSettings`,
+    /// `TelehubObject` and `l_SpawnPoints` (`RegionSettings.cs` 481-484,
+    /// 486-517), and the only one of the seven whose frame leg answers whether a
+    /// `Save()` ran at all (`ferroan_scene::telehub::TelehubOutcome::saved`).
+    Telehub(ferroan_scene::telehub::TelehubInput),
     /// One estate console setter (Q727): `EstateManagementCommands.cs`
     /// `consoleSetTerrainTexture` (89-127), `consoleSetTerrainPBR` (128-165),
     /// `consoleSetWaterHeight` (166-188) or `consoleSetTerrainHeights`
@@ -333,13 +344,13 @@ pub enum RegionWriteJob {
     /// handshake (122-124, 160-162, 183-185, 238-240).
     Console(ferroan_scene::ConsoleWrite),
     /// One script-driven `RegionSettings.Save()` the frame thread admitted
-    /// (Q803). The sixth path to the one `RegionSettings` object: unlike the
-    /// five above it starts from a *script* and not from a viewer, so the pin's
+    /// (Q803). The seventh path to the one `RegionSettings` object: unlike the
+    /// six above it starts from a *script* and not from a viewer, so the pin's
     /// inline `OnSave?.Invoke(this)` (`RegionSettings.cs` 120-123) runs here
     /// instead, and the frame thread never waits on the row. The job carries
     /// the value the caller put on the door and the caller's answer, and the
     /// leg assigns the one onto the row it opens — the same read-modify-write
-    /// [`save_settings_row`] runs for the five, and with the same two refusals.
+    /// [`save_settings_row`] runs for the six, and with the same two refusals.
     ///
     /// The value is the caller's and not the scene's model, and that is the
     /// pin's own division: `osSetRegionSunSettings` (`LSLSystemAPI.cs`
@@ -415,11 +426,16 @@ pub enum WriteStage {
 /// every client, in the pin's order. The handle ends when the queue closes,
 /// which is shutdown: jobs left in it never run and their callers see the
 /// dropped answer.
+///
+/// The connector (Q725) rides the covenant leg only: [`write_covenant_job`]
+/// posts through it after each id's save, as the pin's
+/// `TriggerRegionInfoChange()` does at `EstateManagementModule.cs` 796.
 pub fn spawn_write_worker(
     frame: Arc<TerrainFrame>,
     inbox: mpsc::Receiver<RegionWriteJob>,
     store: Option<ObjectStore>,
     region: Uuid,
+    connector: Option<Arc<EstateConnector>>,
 ) -> tokio::task::JoinHandle<()> {
     // A channel whose sender is held for the task's life never yields, so the
     // settings leg of [`run_worker`] waits forever and the worker is exactly
@@ -427,7 +443,7 @@ pub fn spawn_write_worker(
     let (hold, settings) = mpsc::channel(1);
     tokio::spawn(async move {
         let _hold = hold;
-        run_worker(frame, inbox, settings, store, region).await
+        run_worker(frame, inbox, settings, store, region, connector).await
     })
 }
 
@@ -452,8 +468,9 @@ pub fn spawn_write_worker_with_settings(
     settings: mpsc::Receiver<ferroan_scene::SettingsSaveJob>,
     store: Option<ObjectStore>,
     region: Uuid,
+    connector: Option<Arc<EstateConnector>>,
 ) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move { run_worker(frame, inbox, settings, store, region).await })
+    tokio::spawn(async move { run_worker(frame, inbox, settings, store, region, connector).await })
 }
 
 /// The worker's loop over both queues.
@@ -463,6 +480,7 @@ async fn run_worker(
     mut settings: mpsc::Receiver<ferroan_scene::SettingsSaveJob>,
     store: Option<ObjectStore>,
     region: Uuid,
+    connector: Option<Arc<EstateConnector>>,
 ) {
     // The replacement leg's sender, held so the fresh channel never closes.
     // Nothing here holds the frame's own, which lives on `Scene`.
@@ -472,7 +490,7 @@ async fn run_worker(
         tokio::select! {
             job = inbox.recv() => {
                 let Some(job) = job else { return };
-                run_job(&frame, job, store.as_ref(), region).await;
+                run_job(&frame, job, store.as_ref(), region, connector.as_ref()).await;
             }
             job = settings.recv() => {
                 match job {
@@ -482,6 +500,7 @@ async fn run_worker(
                             RegionWriteJob::SettingsSave(job),
                             store.as_ref(),
                             region,
+                            connector.as_ref(),
                         )
                         .await
                     }
@@ -504,6 +523,7 @@ async fn run_job(
     job: RegionWriteJob,
     store: Option<&ObjectStore>,
     region: Uuid,
+    connector: Option<&Arc<EstateConnector>>,
 ) {
     match job {
         RegionWriteJob::Info(job) => {
@@ -532,8 +552,18 @@ async fn run_job(
         RegionWriteJob::Covenant(job) => {
             // The (260) covenant path has no answer either, for the same
             // reason (Q724).
-            if let Err(error) = write_covenant_job(frame, &job, store, region).await {
+            if let Err(error) = write_covenant_job(frame, &job, store, region, connector).await {
                 tracing::warn!("ferroan-region: the covenant write failed: {error}");
+            }
+        }
+        RegionWriteJob::Telehub(input) => {
+            // The (260) telehub path answers nothing for the same reason
+            // (Q743): the pin raises a void delegate the packet queue does not
+            // wait on. Its frame leg is the only one of the seven that can
+            // answer that it stored nothing, and [`write_telehub_job`] logs
+            // that refusal here rather than answering it.
+            if let Err(error) = write_telehub_job(frame, &input, store, region).await {
+                tracing::warn!("ferroan-region: the telehub write failed: {error}");
             }
         }
         RegionWriteJob::Water(write) => {
@@ -555,7 +585,7 @@ async fn run_job(
             }
         }
         RegionWriteJob::SettingsSave(job) => {
-            // The one path of the six that answers its caller, and not through
+            // The one path of the seven that answers its caller, and not through
             // a log line alone: a script-driven `Save()` has no HTTP answer and
             // no packet queue to drop into, so the outcome rides the job's own
             // `done` channel and the warning joins it for the readout. The pin
@@ -581,7 +611,7 @@ async fn run_job(
 
 /// One admitted `RegionSettings.Save()` end to end: the row the store holds,
 /// the column the caller named assigned onto it, and the write. The same
-/// read-modify-write and the same two refusals as the five viewer-driven paths
+/// read-modify-write and the same two refusals as the six viewer-driven paths
 /// — no store configured is the pin's `OnSave?.Invoke` with no subscriber, and
 /// a store with no row for this region has nothing to modify — so a skipped
 /// save answers `Ok` and is logged by [`save_settings_row`] rather than
@@ -813,19 +843,24 @@ async fn save_settings_row(
 /// One (260) `estatechangecovenantid` packet end to end (Q724): every id in
 /// the packet's order, each with the pin's tail — the model move and
 /// `Save()` (`EstateManagementModule.cs` 793-795). The pin's third step,
-/// `TriggerRegionInfoChange()`, fires `OnRegionInfoChange`, whose only
+/// `TriggerRegionInfoChange()` (796), fires `OnRegionInfoChange`, whose only
 /// subscriber is `EstateModule.OnRegionInfoChange`'s covenant check
-/// (`EstateModule.cs` 164-185), and that check's only effect is the estate
-/// connector's post to the estate's other regions — P5.17c, which Ferroan
-/// does not have yet. The trigger is therefore inert here, and unlike the
-/// region-info and terrain tails nothing is fanned out: viewers in the region
-/// are not pushed, the row's own words. A failing id stops the walk, as the
-/// pin's escaping exception does: the ids behind it are not written.
+/// (`EstateModule.cs` 164-184), and that check's only effect is the estate
+/// connector's post to the estate's other regions (Q725): [`run_job`]'s
+/// covenant leg runs `EstateConnector::on_region_info_change` here, after
+/// each id's save, reading the live model the way the pin's check reads the
+/// scene's. A refusal — the queue full, the worker gone — is logged and
+/// carried on from: the save stays landed, as the pin's `FireAndForget`
+/// leaves the write behind it. Unlike the region-info and terrain tails
+/// nothing is fanned out: viewers in the region are not pushed, the row's own
+/// words. A failing id stops the walk, as the pin's escaping exception does:
+/// the ids behind it are not written, and neither is their trigger.
 async fn write_covenant_job(
     frame: &TerrainFrame,
     job: &CovenantWriteJob,
     store: Option<&ObjectStore>,
     region: Uuid,
+    connector: Option<&Arc<EstateConnector>>,
 ) -> Result<(), String> {
     for id in job.ids.iter().copied() {
         let settings = frame
@@ -835,6 +870,16 @@ async fn write_covenant_job(
             .await
             .map_err(|error| error.to_string())?;
         save_covenant_row(store, region, &settings).await?;
+        // `TriggerRegionInfoChange()` (796): the covenant check posts the new
+        // id to the estate's other regions. The connector reads the live
+        // model, so it sees this id and dedups against the known record.
+        if let Some(connector) = connector
+            && let Err(error) = connector.on_region_info_change().await
+        {
+            tracing::warn!(
+                "ferroan-region: the covenant write was not sent to the estate: {error}"
+            );
+        }
     }
     Ok(())
 }
@@ -870,6 +915,79 @@ async fn save_covenant_row(
     store_region_settings_on(&store.connection, store.kind, &row)
         .await
         .map_err(|error| format!("the settings store write failed: {error}"))
+}
+
+/// One (260) `telehub` command end to end (Q743): the frame's half of
+/// `HandleOnEstateManageTelehub` (`EstateManagementModule.cs` 1573-1616) and
+/// then the `RegionSettings.Save()` its `TelehubManager` call ends with
+/// (48-91). The two legs are one job because the pin's handler runs them on one
+/// thread with nothing interleaved, and because the frame leg is the only one of
+/// the seven that can answer that it stored nothing: a command whose addressed
+/// part is not in the scene, or a `spawnpoint remove` index the pin's unchecked
+/// `RemoveAt` (`RegionSettings.cs` 503) would have thrown on. Either refusal
+/// stops the save, as the pin's own `return` does, and is logged here in place
+/// of the exception the pin's packet queue would have swallowed.
+///
+/// No fan-out and no trigger that reaches a subscriber, for the reason
+/// [`RegionWriteJob::SettingsSave`] gives. The pin raises nothing after the
+/// save: `OnEstateManageTelehub` is invoked once, at `LLClientView.cs` 11286,
+/// and `TelehubManager`'s four methods call `RegionSettings.Save()` and nothing
+/// else.
+async fn write_telehub_job(
+    frame: &TerrainFrame,
+    job: &ferroan_scene::telehub::TelehubInput,
+    store: Option<&ObjectStore>,
+    region: Uuid,
+) -> Result<(), String> {
+    let outcome = frame
+        .telehub_command(job.clone())
+        .map_err(|error| error.to_string())?
+        .wait()
+        .await
+        .map_err(|error| error.to_string())?;
+    if let Some(stop) = outcome.stopped {
+        tracing::warn!(
+            "ferroan-region: the telehub {stop:?} refused the write, the command stored nothing"
+        );
+        return Ok(());
+    }
+    match outcome.saved {
+        // A command that reached 1614 without running a `Save()` — `info ui`, an
+        // unknown word, a `delete` or a spawn-point command the guards at
+        // `TelehubManager.cs` 59-60, 70-75 and 86-87 returned from — has no row
+        // to write. The reply still went out, from the frame leg, and the two
+        // columns the answer carries are the ones already installed.
+        false => Ok(()),
+        true => save_telehub_row(store, region, &outcome.state).await,
+    }
+}
+
+/// `RegionSettings.Save()` (`TelehubManager.cs` 53, 64, 80 and 90) for the
+/// telehub write: the two columns the command left, `TelehubObject` and
+/// `l_SpawnPoints` (`RegionSettings.cs` 481-484, 486-517), in one
+/// read-modify-write of one row through [`save_settings_row`], on the same
+/// worker and with the same two refusals as the paths beside it.
+///
+/// Both columns ride together because all four `TelehubManager` methods assign
+/// both and save once: `Connect` (50-53) clears the list and assigns the object,
+/// `Disconnect` (62-64) nils the object and clears the list, and the two
+/// spawn-point methods (79 and 89) assign the list and leave the object. A row
+/// written from one column alone would leave the two disagreeing, which is a
+/// state none of the four can leave `RegionSettings` in.
+///
+/// Q219b's OAR load writes `TelehubObject` through
+/// [`RegionWriteJob::SettingsSave`] and not here: an archive carries the column
+/// and no list, and that leg is unchanged by this row.
+async fn save_telehub_row(
+    store: Option<&ObjectStore>,
+    region: Uuid,
+    save: &ferroan_scene::telehub::TelehubSave,
+) -> Result<(), String> {
+    save_settings_row(store, region, "telehub", move |row| {
+        row.telehub_object = save.telehub_object;
+        row.spawn_points = save.spawn_points.clone();
+    })
+    .await
 }
 
 /// The pin's three tail steps, in the pin's order.
@@ -1581,6 +1699,7 @@ pub(crate) static INFO_WRITES_SERIAL: std::sync::LazyLock<tokio::sync::Mutex<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::estate_connector::{SendJob, connector_with};
     use ferroan_client::{
         CapGrantSet, CapTarget, CapsRegistry, TerrainHeightsMessage, TerrainTextureMessage,
     };
@@ -1718,7 +1837,7 @@ mod tests {
         let agent = Uuid::from_u128(AGENT);
         let frame = present_frame(agent).await;
         let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
-        let _worker = spawn_write_worker(Arc::clone(&frame), inbox, store, stored_region());
+        let _worker = spawn_write_worker(Arc::clone(&frame), inbox, store, stored_region(), None);
         let caps = Arc::new(RegionInfoWriteCaps::new(
             Some(Arc::clone(&frame)),
             CAPACITY,
@@ -3006,7 +3125,13 @@ mod tests {
             .unwrap();
 
         let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
-        let _worker = spawn_write_worker(Arc::clone(&frame), inbox, Some(store), stored_region());
+        let _worker = spawn_write_worker(
+            Arc::clone(&frame),
+            inbox,
+            Some(store),
+            stored_region(),
+            None,
+        );
 
         let corner_zero = Uuid::from_u128(0x6210);
         let corner_two = Uuid::from_u128(0x6212);
@@ -3225,7 +3350,13 @@ mod tests {
             .unwrap();
 
         let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
-        let _worker = spawn_write_worker(Arc::clone(&frame), inbox, Some(store), stored_region());
+        let _worker = spawn_write_worker(
+            Arc::clone(&frame),
+            inbox,
+            Some(store),
+            stored_region(),
+            None,
+        );
 
         let corner_zero = Uuid::from_u128(0x7270);
         jobs.try_send(RegionWriteJob::Console(
@@ -3380,7 +3511,13 @@ mod tests {
             .unwrap();
 
         let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
-        let worker = spawn_write_worker(Arc::clone(&frame), inbox, Some(store), stored_region());
+        let worker = spawn_write_worker(
+            Arc::clone(&frame),
+            inbox,
+            Some(store),
+            stored_region(),
+            None,
+        );
         jobs.try_send(RegionWriteJob::Console(
             ferroan_scene::ConsoleWrite::Heights {
                 corner: ferroan_scene::ALL_CORNERS,
@@ -3526,7 +3663,13 @@ mod tests {
             .unwrap();
 
         let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
-        let _worker = spawn_write_worker(Arc::clone(&frame), inbox, Some(store), stored_region());
+        let _worker = spawn_write_worker(
+            Arc::clone(&frame),
+            inbox,
+            Some(store),
+            stored_region(),
+            None,
+        );
 
         // 250 is past the panel's 100 m, so the clamp and the assignment are
         // told apart, and the two limits are inside the method's ranges so the
@@ -3733,9 +3876,11 @@ mod tests {
     /// `TriggerRegionInfoChange()` (795-796) and no handshake: the row's own
     /// words are "Viewers already in the region are not pushed", and the
     /// trigger's only subscriber is `EstateModule`'s covenant check
-    /// (`EstateModule.cs` 164-185), whose only effect is the connector post
-    /// to the estate's other regions — P5.17c, which Ferroan does not have
-    /// yet. The (203) reply after the write reads the same model, so it
+    /// (`EstateModule.cs` 164-184), whose only effect is the connector post
+    /// to the estate's other regions (Q725) — a post this row's rig carries no
+    /// connector for, so the trigger is inert here and the witness below is
+    /// the row and the model alone. The (203) reply after the write reads the
+    /// same model, so it
     /// carries the stored id and stamp back: the write and the read wired
     /// through the real path, the two halves the row closes on.
     #[tokio::test]
@@ -3775,7 +3920,13 @@ mod tests {
         assert_ne!(before.covenant, Uuid::from_u128(0x72401));
 
         let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
-        let _worker = spawn_write_worker(Arc::clone(&frame), inbox, Some(store), stored_region());
+        let _worker = spawn_write_worker(
+            Arc::clone(&frame),
+            inbox,
+            Some(store),
+            stored_region(),
+            None,
+        );
 
         // A two-id packet: the pin's `foreach` fires one event per block, so
         // the worker writes and saves each, and the last id is what remains.
@@ -3848,6 +3999,60 @@ mod tests {
         drop(dir);
     }
 
+    /// The covenant trigger (Q725) through the same worker: the pin's tail is
+    /// `Save()` then `TriggerRegionInfoChange()` (`EstateManagementModule.cs`
+    /// 795-796), and the trigger's only subscriber is the covenant check, so
+    /// each id's save is followed by one post naming the covenant the model
+    /// carried when that id's turn came. Two ids, two posts, in the packet's
+    /// order. The connector's own dedup and record are `estate_connector`'s
+    /// rows; this is the wiring, and the rig carries no store so the save leg
+    /// skips itself as the pin's subscriber-less `Save()` does.
+    #[tokio::test]
+    async fn a_covenant_packet_triggers_the_connector_after_each_save() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut model = ferroan_scene::region_info::RegionInfoModel::default();
+        model.estate.estate_id = 42;
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
+        let (connector, mut sent) = connector_with(Arc::clone(&frame), stored_region());
+        let _worker = spawn_write_worker(
+            Arc::clone(&frame),
+            inbox,
+            None,
+            stored_region(),
+            Some(connector),
+        );
+
+        let first = Uuid::from_u128(0x72501);
+        let last = Uuid::from_u128(0x72502);
+        jobs.try_send(RegionWriteJob::Covenant(CovenantWriteJob {
+            ids: vec![first, last],
+            at: 1_700_000_456,
+        }))
+        .unwrap();
+
+        for covenant in [first, last] {
+            let job = tokio::time::timeout(std::time::Duration::from_secs(10), sent.recv())
+                .await
+                .expect("the worker ran the trigger")
+                .expect("the queue is open");
+            assert_eq!(
+                job,
+                SendJob::UpdateCovenant {
+                    estate_id: 42,
+                    covenant
+                },
+                "the post names the live estate and the covenant this id landed"
+            );
+        }
+        assert!(sent.try_recv().is_err(), "one id, one post");
+    }
+
     /// Poll the stored row until a covenant write has stamped it `stamp`, and
     /// answer the covenant that write left (Q724). Only `save_covenant_row`
     /// moves that column, so a job that wrote nothing — or that wrote and
@@ -3916,7 +4121,13 @@ mod tests {
             .unwrap();
 
         let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
-        let _worker = spawn_write_worker(Arc::clone(&frame), inbox, Some(store), stored_region());
+        let _worker = spawn_write_worker(
+            Arc::clone(&frame),
+            inbox,
+            Some(store),
+            stored_region(),
+            None,
+        );
 
         // `new_id`: the packet's id replaces the seed's.
         let moved = Uuid::from_u128(0x72401);
@@ -4179,7 +4390,7 @@ mod tests {
         let agent = Uuid::from_u128(AGENT);
         let frame = present_frame(agent).await;
         let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
-        let _worker = spawn_write_worker(Arc::clone(&frame), inbox, None, stored_region());
+        let _worker = spawn_write_worker(Arc::clone(&frame), inbox, None, stored_region(), None);
         let caps = Arc::new(RegionInfoWriteCaps::new(
             Some(Arc::clone(&frame)),
             CAPACITY,
@@ -4885,5 +5096,208 @@ mod tests {
             after, rest,
             "the telehub cell, the pin's three inert constants and nothing else moved"
         );
+    }
+
+    /// The two columns the telehub's stored row carries, read off the pin's own
+    /// dump and not transcribed: `fixtures/regionstore/settings.json`, which
+    /// `cargo xtask regionstore settings` wrote at the revision the file records
+    /// in its own `pin` key, for the region [`stored_region`] names. Its
+    /// telehub is `7e1e0000-0000-4000-8000-0000000000b1` and its list holds two
+    /// spawn points in insertion order, so a leg that wrote one column and not
+    /// the other reddens below rather than passing on a value the row already
+    /// held.
+    fn stored_telehub() -> (Uuid, Vec<ferroan_scene::SpawnPoint>) {
+        let dump: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/regionstore/settings.json"))
+                .expect("the pin's own read of the store parses");
+        let object = Uuid::parse_str(dump["telehub_object"].as_str().expect("a uuid"))
+            .expect("the recorded telehub parses");
+        let spawn_points = dump["spawn_points"]
+            .as_array()
+            .expect("an array of spawn points")
+            .iter()
+            .map(|row| ferroan_scene::SpawnPoint {
+                yaw: row["yaw"].as_f64().expect("a number") as f32,
+                pitch: row["pitch"].as_f64().expect("a number") as f32,
+                distance: row["distance"].as_f64().expect("a number") as f32,
+            })
+            .collect();
+        (object, spawn_points)
+    }
+
+    /// A frame holding the two columns the stored row carries, installed the way
+    /// the region installs them at startup: [`TerrainFrame::set_telehub_object`]
+    /// and then [`TerrainFrame::set_telehub_spawn_points`], two requests because
+    /// the first is Q658b's (`scene_telehub.rs` 126-132).
+    async fn installed_telehub_frame(
+        object: Uuid,
+        spawn_points: &[ferroan_scene::SpawnPoint],
+    ) -> TerrainFrame {
+        let frame = TerrainFrame::start_without_map().expect("a frame starts without a heightmap");
+        frame
+            .set_telehub_object(object)
+            .expect("the frame takes the request")
+            .wait()
+            .await
+            .expect("the object installed");
+        frame
+            .set_telehub_spawn_points(spawn_points.to_vec())
+            .expect("the frame takes the request")
+            .wait()
+            .await
+            .expect("the list installed");
+        frame
+    }
+
+    /// The store leg of the (260) telehub write (Q743): the two columns
+    /// `TelehubManager`'s four methods assign before the one `Save()` each ends
+    /// with (`TelehubManager.cs` 53, 64, 80 and 90) travel together, and a
+    /// command with nothing to save stores nothing.
+    ///
+    /// This drives [`write_telehub_job`] and not the worker, for the reason the
+    /// OAR save test above gives about its own arm: the variant's production
+    /// caller is the region's write queue, whose transport and bound
+    /// `telehub.rs`'s three tests carry, and what no test elsewhere reaches is
+    /// this leg's own column choice. The command's frame half is `ferroan-scene`'s
+    /// and `frame/tests/telehub_replay.rs` records it, so the refusal below is
+    /// witnessed as what the store does with it and not as a reason.
+    ///
+    /// `case "delete"` (1592-1595) on a region that has a telehub is the one
+    /// command that reaches the save with both columns changing: `Disconnect`
+    /// nils the object and clears the list (62-64) and then saves, so the stored
+    /// row must come back with the nil and the empty list and with nothing else
+    /// moved. A leg that wrote `TelehubObject` alone would leave the fixture's
+    /// two spawn rows in the store, and one that wrote the list alone would
+    /// leave the telehub connected.
+    #[tokio::test]
+    async fn a_telehub_delete_stores_both_columns_and_nothing_else() {
+        let (_dir, connection) = csharp_settings_db("q743-telehub-delete");
+        let store = ObjectStore {
+            connection: connection.clone(),
+            kind: ObjectStoreKind::Sqlite,
+        };
+        let (object, spawn_points) = stored_telehub();
+        let region = stored_region();
+
+        // The row before, against the pin's read of it.
+        let before = reopen_row(&connection, region).await;
+        assert_eq!(before.telehub_object, object, "the fixture's own telehub");
+        assert_eq!(before.spawn_points, spawn_points, "the fixture's own list");
+
+        let frame = installed_telehub_frame(object, &spawn_points).await;
+        write_telehub_job(
+            &frame,
+            &ferroan_scene::telehub::TelehubInput {
+                agent: Uuid::from_u128(0x743_0002),
+                command: ferroan_scene::telehub::TelehubCommand::Delete,
+                param1: 0,
+            },
+            Some(&store),
+            region,
+        )
+        .await
+        .expect("the job stored the row");
+
+        let after = reopen_row(&connection, region).await;
+        assert_eq!(
+            after.telehub_object,
+            Uuid::nil(),
+            "`Disconnect` nils `TelehubObject` (62)"
+        );
+        assert!(
+            after.spawn_points.is_empty(),
+            "`Disconnect` clears `l_SpawnPoints` (63): {:?}",
+            after.spawn_points
+        );
+
+        // Nothing else in the row moved, except the three inert sun properties
+        // `prepared` substitutes on every settings store (`settings.rs` 488-490,
+        // measured by Q803 and accounted for the same way in the OAR save test
+        // above).
+        let mut rest = before;
+        rest.telehub_object = Uuid::nil();
+        rest.spawn_points = Vec::new();
+        rest.sun_vector = [0.0; 3];
+        rest.fixed_sun = false;
+        rest.sun_position = 0.0;
+        assert_eq!(
+            after, rest,
+            "the two telehub columns, the pin's three inert constants and nothing else moved"
+        );
+    }
+
+    /// **A command with nothing to save leaves the stored row alone.** Two of the
+    /// pin's refusals reach [`write_telehub_job`] with no `Save()` behind them:
+    /// `info ui`, whose case (1579-1580) mutates nothing and runs to the reply at
+    /// 1614, and a `spawnpoint remove` whose index the pin's unchecked `RemoveAt`
+    /// (`RegionSettings.cs` 503) would have thrown on — here
+    /// `TelehubStop::SpawnPointIndex`, which stops the save as the exception
+    /// stops the pin's. A part the scene does not hold takes the same branch, and
+    /// `frame/tests/telehub_replay.rs` records which refusal each word is.
+    ///
+    /// The row is the pin's own and carries a telehub and two spawn points, and
+    /// the state installed above it is deliberately **not** the row's, so "nothing
+    /// was written" is a whole-row equality between two values that differ rather
+    /// than a comparison of a value with itself: a leg that saved on a refusal
+    /// moves the row to what is installed and reddens here on both columns.
+    #[tokio::test]
+    async fn a_telehub_command_with_nothing_to_save_leaves_the_row_alone() {
+        use ferroan_scene::telehub::TelehubCommand;
+
+        let (_dir, connection) = csharp_settings_db("q743-telehub-refused");
+        let store = ObjectStore {
+            connection: connection.clone(),
+            kind: ObjectStoreKind::Sqlite,
+        };
+        let (object, spawn_points) = stored_telehub();
+        let region = stored_region();
+        let before = reopen_row(&connection, region).await;
+        assert_eq!(before.telehub_object, object);
+        assert_eq!(before.spawn_points, spawn_points);
+
+        // A telehub and a list the row does not carry, so the installed state is
+        // observable in the row if anything writes it. The installed list holds
+        // one, so `2` is one past its end and `u32::MAX` is the `(int)` cast at
+        // 1607 arriving negative; both are the index the pin's `RemoveAt` (503)
+        // throws on.
+        let installed = Uuid::from_u128(0x743_0003);
+        let installed_spawns = vec![ferroan_scene::SpawnPoint {
+            yaw: 1.5,
+            pitch: -0.5,
+            distance: 4.25,
+        }];
+        assert_ne!(installed, object, "the install is not the row's own");
+        let frame = installed_telehub_frame(installed, &installed_spawns).await;
+        for (word, command, param1) in [
+            ("info ui", TelehubCommand::InfoUi, 0u32),
+            (
+                "spawnpoint remove one past the end",
+                TelehubCommand::SpawnPointRemove,
+                2,
+            ),
+            (
+                "spawnpoint remove the word 0xFFFFFFFF arrives as",
+                TelehubCommand::SpawnPointRemove,
+                u32::MAX,
+            ),
+        ] {
+            write_telehub_job(
+                &frame,
+                &ferroan_scene::telehub::TelehubInput {
+                    agent: Uuid::from_u128(0x743_0002),
+                    command: command.clone(),
+                    param1,
+                },
+                Some(&store),
+                region,
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{word}: the job failed: {error}"));
+            let after = reopen_row(&connection, region).await;
+            assert_eq!(
+                after, before,
+                "{word}: the pin ran no Save(), so the row is the row it went in as"
+            );
+        }
     }
 }

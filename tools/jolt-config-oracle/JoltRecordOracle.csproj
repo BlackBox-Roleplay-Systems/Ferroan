@@ -49,6 +49,9 @@
     <!-- The vehicle status recorder. It reads RecordingBackend, CapturingConsole
          and PhysicsEnabledOracle, and all three are removed from this project. -->
     <Compile Remove="VehicleStatusOracle.cs" />
+    <!-- The sit status recorder. It reads RecordingBackend, CapturingConsole
+         and PhysicsEnabledOracle, and all three are removed from this project. -->
+    <Compile Remove="SitStatusOracle.cs" />
   </ItemGroup>
 
   <ItemGroup>

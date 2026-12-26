@@ -217,6 +217,16 @@ pub enum AvatarPacket {
     /// (`LLClientView.cs` 6688), like the `RegionInfo` above; the template
     /// marks it `Unencoded`, so the circuit carries it reliable and plain.
     EstateCovenantReply(Box<ferroan_protocol::msgs::EstateCovenantReply>),
+    /// `SendTelehubInfo` (Q743): the `TelehubInfo` (Low 10) the telehub
+    /// floater's (260) command answers, built by
+    /// [`crate::frame`] from the installed `RegionSettings.TelehubObject`, its
+    /// spawn points and the group's own name, position and rotation
+    /// (`EstateManagementModule.cs` 2413–2443 over `LLClientView.cs`
+    /// 6727–6742). C# writes it with `OutPacket` on the `Task` category
+    /// (`LLClientView.cs` 6741), like `EstateCovenantReply` above, so the
+    /// circuit carries it reliable and plain. It carries no `AgentData`, so
+    /// there is no session for the circuit to stamp either.
+    TelehubInfo(Box<ferroan_protocol::msgs::TelehubInfo>),
     /// `SendEstateList` (Q617): one chunk of the estate access list reply —
     /// the `setaccess` method of the estate owner message — built by
     /// [`crate::estate::estate_list_packets`]. C# writes it with `OutPacket`

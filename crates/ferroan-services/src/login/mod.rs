@@ -137,6 +137,7 @@ pub mod adapter;
 pub mod buddy;
 pub mod endpoint;
 pub mod failed;
+pub mod failure_limit;
 pub mod god_kill;
 pub mod handlers;
 pub mod http;
@@ -151,6 +152,7 @@ pub mod startup;
 pub use adapter::{LIST_BYTE_CAP, ServiceStores};
 pub use buddy::{BuddyInfo, BuddyList, convert_friend_list_item};
 pub use failed::FailedLoginResponse;
+pub use failure_limit::{FailureGate, FailureLimitSettings, Verdict, pause_message};
 pub use god_kill::{
     GOD_KILL_DIALOG, GOD_KILL_MESSAGE, GodKillSender, Outcome as GodKillOutcome, Session,
     god_kill_body, god_kill_fields, services_god_agent_id,
