@@ -1179,4 +1179,75 @@ fn the_saved_object_carries_both_written_fields() {
         );
         assert!(part.sit_target_active, "the sit-target bit did not survive");
     }
+
+    // The lone prim, which is the shape the recording's `lone` and `switch-off`
+    // sections run over and not a two-part group with one part removed: the
+    // writer emits a parts list and the reader takes its length from that list,
+    // so a group of one round-trips on its own terms. The figures are the two
+    // host writers' and no assertion above could be satisfied by them, and the
+    // link writers add nothing here because on a lone prim every link number
+    // selects the same part.
+    let mut lone = lone_scene();
+    set_range(&mut lone, LONE_ID, 3.25);
+    set_stand(&mut lone, LONE_ID, [-4.5, 0.125, 6.0]);
+    let lone_root = lone
+        .objects
+        .local_id_of_uuid(id(LONE_ID))
+        .expect("the lone part is stored");
+    let (_, lone_parts) = lone.objects.group_parts(lone_root).expect("the lone group");
+    assert_eq!(lone_parts.len(), 1, "the lone group grew a part");
+    let lone_group = rig_group(
+        lone_parts
+            .iter()
+            .map(|part| part.as_ref().clone())
+            .collect(),
+    );
+    let lone_written = crate::xml::to_xml2(&lone_group);
+    let lone_back =
+        crate::xml::from_xml2(&lone_written).expect("the lone object does not read back");
+    assert_eq!(
+        lone_back.parts.len(),
+        1,
+        "the read-back lone group lost its part"
+    );
+    let lone_part = &lone_back.parts[0];
+    assert_eq!(
+        lone_part.sit_active_range.to_bits(),
+        3.25_f32.to_bits(),
+        "the lone part's saved range did not survive"
+    );
+    assert_eq!(
+        lone_part.stand_offset,
+        [-4.5_f32, 0.125, 6.0],
+        "the lone part's saved stand offset did not survive"
+    );
+    assert_eq!(lone_part.uuid, id(LONE_ID), "the lone uuid did not survive");
+    // The lone part comes back at link number 0 and not at the `LINK_ROOT` the
+    // rig gave it, and that is the pin's figure and not a loss: a single-part
+    // group's root is zero because it is not a linkset, `SceneObjectGroup.cs`
+    // 4754-4758 ("Single prim left", and again at 4576-4579 when an unlink
+    // leaves one behind) with its own comment at 4394, and linking a second prim
+    // turns that zero back into a one at 4397-4398. Ferroan's reader enforces
+    // the same invariant in `finish_parts` (`xml_read.rs` 282), which overwrites
+    // the root's number from the part count whatever the file said. The
+    // assertion is here because the round trip is where the two agree in the
+    // open, and because 1 is what a reader of this file would guess.
+    assert_eq!(
+        lone_part.link_num, 0,
+        "the lone part's link number is not the pin's zero for a single prim"
+    );
+    assert_eq!(
+        lone_part.sit_target_position,
+        [0.0, 0.0, 0.5],
+        "the lone sit target moved"
+    );
+    assert_eq!(
+        lone_part.sit_target_rotation,
+        [0.0, 0.0, 0.0, 1.0],
+        "the lone sit rotation moved"
+    );
+    assert!(
+        lone_part.sit_target_active,
+        "the lone sit-target bit did not survive"
+    );
 }
