@@ -22123,7 +22123,7 @@ impl Scene {
             // read the `SitTargetAvatar` claim `Scene::sit_claims` holds;
             // `llUnSit` stands the named agent through the region's own stand
             // path; and `llSitOnLink` answers the pin's experience gate, which
-            // the region refuses without an experience adapter. The bodies and
+            // refuses a script no experience was ever bound to. The bodies and
             // the value rules are the row's own module
             // `frame/scene_sit_target.rs`, and no body of one lives here. The
             // arms are in name order.
