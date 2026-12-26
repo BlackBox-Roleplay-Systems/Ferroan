@@ -46,12 +46,23 @@ powers over the parcel the avatar sits on: `has_parcel_powers` is the pin's
 `HasParcelPowers` (11149-11164) with the null `powers` argument, so the
 group-power branches never run and "No group role qualifies" (4090) holds,
 leaving the land's owner, a group-owned parcel's group, an estate manager or
-owner, or a god. There is no owner case — the 4082 comment records that the owner
-is no exception and 4083 that Halcyon and YEngine have none either — so a refusal
-is the pin's silence. A null host, an empty or unparseable id, no presence, or a
-presence not seated on an object (`ParentID == 0`) all return without standing
-anyone. The stand runs through the region's own door for the pipeline the seat
-came from — `Scene::clear_seat` for the viewer's record and
+owner, or a god. The point that lookup reads is the sitter's **live**
+`AbsolutePosition` (4091-4092), and `seated_land_point` recomposes the seated
+getter (`ScenePresence.cs` 812-819 — the seat group's root position plus the
+seat offset turned by the root's rotation) from the store on every call. The
+pose is not that point: the sit doors write the getter into it once, and nothing
+rewrites it while the avatar sits, because the seated body takes no movement
+(`motion.rs`'s `seated || object_seat` return). A seat the script moves with
+`llSetPos`, turns with `llSetRot` or a vehicle carries therefore moves the land
+point with it, and a handler reading the pose would test the boarding point. A
+seat the store no longer holds answers `m_pos`, the offset itself (822's
+fall-through for a `ParentPart` the pin cannot resolve), which while seated is
+the seat offset unrotated. There is no owner case — the 4082 comment records
+that the owner is no exception and 4083 that Halcyon and YEngine have none
+either — so a refusal is the pin's silence. A null host, an empty or unparseable
+id, no presence, or a presence not seated on an object (`ParentID == 0`) all
+return without standing anyone. The stand runs through the region's own door for
+the pipeline the seat came from — `Scene::clear_seat` for the viewer's record and
 `Scene::stand_up_presence` for the NPC's (Q199b) — because each releases the
 seat its own pipeline holds, so neither leaves a seat reference behind; nothing
 here stands anyone a third way.
@@ -97,8 +108,11 @@ on the seat's own group for a viewer and for an NPC seated through the NPC
 module's own door, and on the host owner's parcel powers against a stranger's —
 each power of `has_parcel_powers` in its own case, the land's owner, a
 group-owned parcel's group with the mark on and off, the estate's owner or one
-of its managers, and a god — the calls that name no sitter, and `llSitOnLink`'s
--1 and -3. What
+of its managers, and a god — and, for the live land point, the seat walked 6 m
+across a two-parcel split with `llSetPos` in both directions and turned a
+quarter turn with `llSetRot`, each case holding the stand or the refusal the
+recomposed getter gives while the pose still holds the boarding point — the
+calls that name no sitter, and `llSitOnLink`'s -1 and -3. What
 those assert is what the handlers answer, for figures read off the pin; they are
 not a capture of it. The third layer runs the markers themselves:
 `crates/ferroan-scripting/tests/sit_target_bindings.rs` rez's one LSL script
