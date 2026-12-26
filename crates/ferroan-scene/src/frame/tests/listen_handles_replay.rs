@@ -29,9 +29,10 @@
 //! `held-count` lines are what the manager holds and delivers, and a handle, a
 //! cap count and a stored filter are not what any chat carries: Q836 (P4.F3.3a)
 //! put the match on the frame's thread and replays the other recording through
-//! that route in `listen_delivery_replay.rs` — `listens`, whose own script and
-//! `chat` rows go through the frame's say door and whose five `listen` rows are
-//! then read off what the listener said back, that file carrying no `heard` row
+//! that route in `listen_delivery_replay.rs` — `listens`, whose own script
+//! speaks one of its `chat` rows and whose ten others cross the frame's say
+//! door, and whose five `listen` rows are then read off what the listener said
+//! back, that file carrying no `heard` row
 //! — so these replay through [`ListenManager`] itself, the manager the frame's
 //! handlers own, with the registrations the calls made.
 //!

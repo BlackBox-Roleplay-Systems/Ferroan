@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 //! Q836's (P4.F3.3a) production replay of `fixtures/script-oracle/listens.txt`:
-//! the recording's eleven `chat` rows spoken through the region's own say door
-//! and answered by a real script on the frame's region-start thread, whose
-//! `listen` handler reports what the pin posted.
+//! the recording's `chat` rows answered by a real script on the frame's
+//! region-start thread, whose `listen` handler reports what the pin posted. Ten
+//! of the file's eleven rows cross the region's own say door below; the
+//! eleventh is the fixture script's own self-say, which the file posts no
+//! `listen` for, and the run keeps the two apart.
 //!
 //! The other listen module replays the same file's `listen` rows through
 //! [`ListenManager`] and the frame's handlers through a request gated with
@@ -557,8 +559,9 @@ fn listens_reports(notes: &[RegionNote]) -> Vec<ListensHeard> {
         .collect()
 }
 
-/// The eleven chats through the region's own say door, and the five the pin
-/// posted, read off what the listener said back.
+/// The recording's eleven chats — ten through the region's own say door and the
+/// fixture script's own self-say — and the five the pin posted, read off what
+/// the listener said back.
 #[test]
 fn the_listens_recording_replays_through_the_production_path() {
     let recording = listens_recording();
