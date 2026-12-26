@@ -39,8 +39,8 @@ use ferroan_scripting::scene_ids::{
     SCENE_SIT_ON_LINK, SCENE_SIT_TARGET, SCENE_UN_SIT,
 };
 use ferroan_scripting::{
-    EngineLayout, RezError, RezRouting, SceneAnswer, SceneArgs, SceneBridge, SceneCall,
-    SceneOwner, SceneValue, ScriptThread,
+    EngineLayout, RezError, RezRouting, SceneAnswer, SceneArgs, SceneBridge, SceneCall, SceneOwner,
+    SceneValue, ScriptThread,
 };
 
 /// The rezzed script's part, the local id every captured call's owner must
@@ -183,7 +183,10 @@ fn the_six_calls_cross_the_boundary_in_their_markers_slots() {
         SCENE_SIT_ON_LINK,
     ];
     for (call, want) in calls.iter().zip(want_ids) {
-        assert_eq!(call.func, want, "the calls do not arrive in the script's order");
+        assert_eq!(
+            call.func, want,
+            "the calls do not arrive in the script's order"
+        );
         assert_eq!(
             call.owner,
             SceneOwner::Local(OBJECT),
