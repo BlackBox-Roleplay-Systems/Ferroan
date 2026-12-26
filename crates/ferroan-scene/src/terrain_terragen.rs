@@ -193,9 +193,11 @@ pub fn is_terragen_name(filename: &str) -> bool {
 /// as the pin's does.
 ///
 /// The channel starts at zero the way the pin's does — `ClearLand(0f)` — and
-/// every cell is then overwritten by the `ALTW` data, so the base never shows.
-/// Ferroan's [`Heightmap`] starts untainted where the pin's channel comes out
-/// tainted for the written cells, the difference [`crate::height`] documents.
+/// every cell is then overwritten by the `ALTW` data through the channel's
+/// indexer, so the base never shows. A stored cell that is not that zero
+/// taints its 16 m patch, and [`Heightmap::from_loader_cells`] carries those
+/// taints, as [`crate::raw32::load_raw32`] does. A cell the sum leaves
+/// non-finite is dropped by the pin's indexer and taints nothing here either.
 pub fn load_terrain_terragen(bytes: &[u8]) -> Result<Heightmap, TerrainError> {
     let mut body = Body::new(bytes);
     // `bs.ReadBytes(16)` answers the bytes it has; a short read compares
@@ -242,7 +244,7 @@ pub fn load_terrain_terragen(bytes: &[u8]) -> Result<Heightmap, TerrainError> {
                     cells[y * width_us + x] = base + short * scale;
                 }
             }
-            return Ok(Heightmap::from_cells(width, height, cells));
+            return Ok(Heightmap::from_loader_cells(width, height, cells));
         } else {
             // The default arm (204-206): the tag, then one `Int32` of data.
             body.read_i32()?;
@@ -251,9 +253,10 @@ pub fn load_terrain_terragen(bytes: &[u8]) -> Result<Heightmap, TerrainError> {
 }
 
 /// The dummy channel `LoadStream` builds before the magic gate (162-163):
-/// `TerrainChannel(256, 256)` over `ClearLand(0f)`, every cell zero. The
-/// allocation is the bounded default edge — 65536 cells, a constant — never a
-/// body-declared one.
+/// `TerrainChannel(256, 256)` over `ClearLand(0f)`, every cell zero. Nothing
+/// is written into it, so it takes `from_cells` and not
+/// `from_loader_cells`. The allocation is the bounded default edge — 65536
+/// cells, a constant — never a body-declared one.
 fn dummy_channel() -> Heightmap {
     Heightmap::from_cells(DEFAULT_EDGE, DEFAULT_EDGE, vec![0.0f32; 65536])
 }
@@ -563,6 +566,24 @@ mod tests {
 
     fn input(name: &str) -> Vec<u8> {
         std::fs::read(fixture(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
+    }
+
+    /// The taints an `ALTW` load leaves on the channel it returns:
+    /// `Terragen.LoadStream` writes every sample through the channel's
+    /// indexer, so a height that is not the `ClearLand(0f)` base taints its
+    /// 16 m patch. The count is the pin's rule recomputed from the decoded
+    /// cells — a second implementation, not a call into the pass under test.
+    #[test]
+    fn an_altw_load_taints_the_patches_its_non_zero_samples_touched() {
+        let map = load_terrain_terragen(&input("ter-body.bin"))
+            .unwrap_or_else(|error| panic!("the load: {error}"));
+        let expected = crate::height::tainted_patches_from_cells(&map);
+        assert!(expected > 0, "the recording's body is not all zeros");
+        assert_eq!(map.tainted_patches(), expected);
+        // The magic-refusal path answers the dummy channel, which is zero
+        // throughout and so taints nothing.
+        let dummy = load_terrain_terragen(&input("ter-bad-magic.bin")).unwrap();
+        assert_eq!(dummy.tainted_patches(), 0, "the dummy channel is zero");
     }
 
     fn sha256_hex(bytes: &[u8]) -> String {
