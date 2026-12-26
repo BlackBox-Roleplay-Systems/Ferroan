@@ -10,11 +10,18 @@
 // refuses; -1 for a presence that is not there or is a child agent; -2 when the
 // agent is already seated; -1 when no part answers the link; -2 when that part's
 // sit target is occupied; else the two-step sit (`HandleAgentRequestSit` then
-// `HandleAgentSit`) answers 0. The experience gate comes before the sit path,
-// and it needs an experience adapter the region does not have — Ferroan carries
-// no experience grants — so `HasExperiencePermission` answers false for every
-// agent and a parseable id answers -3, the code the pin answers without
-// experiences (the brief's "as the pin answers it without experiences"). The
+// `HandleAgentSit`) answers 0. The experience gate comes before the sit path and
+// refuses a script no experience was ever bound to: `HasExperiencePermission`
+// answers false at a zero agent (21831), a zero script experience (21833) and a
+// null adapter (21836), and the second is what decides it —
+// `GetScriptExperienceId` (21814-21823) reads the script's own inventory item's
+// `ExperienceID` (`PhloxExperienceAdapter.cs` 230-237) and answers Zero when no
+// experience was bound, so a region carrying the NGC experience module answers
+// -3 all the same. Ferroan carries no experience system, so every script here is
+// that script and a parseable id answers -3. The YEngine side of the pin carries
+// a second `llSitOnLink` (`LSL_Api.cs` 19214-19269) on SL's `SIT_*` codes, where
+// the same script answers -1 and a region with no experience module answers 0;
+// this row follows the Phlox body, the engine the script oracle runs. The
 // key crosses through `scene_key`'s buffer form. The frame thread answers this
 // call (D39): the handler in crates/ferroan-scene/src/frame/scene_sit_target.rs
 // carries the gate and the codes; the sit path behind it is Q198/Q199a/Q199b's

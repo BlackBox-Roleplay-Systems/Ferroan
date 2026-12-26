@@ -11,8 +11,10 @@
 //! `PrimSetSitTarget` 4058-4068 (with the comment at 4044-4057),
 //! `llAvatarOnSitTarget` 4069-4074, `llUnSit` 4075-4095, `llLinkSitTarget`
 //! 4096-4101, `llAvatarOnLinkSitTarget` 4103-4112, `llSitOnLink` 21196-21252,
-//! `NormalizedRot` 2028-2032, `HasParcelPowers` 11149-11164 and
-//! `HasExperiencePermission` 21829-21844. The engine declarations are
+//! `NormalizedRot` 2028-2032, `HasParcelPowers` 11149-11164,
+//! `HasExperiencePermission` 21829-21844 and `GetScriptExperienceId`
+//! 21814-21823, with `PhloxExperienceAdapter.GetScriptExperience` 230-237 of
+//! `PhloxExperienceAdapter.cs` beside them. The engine declarations are
 //! `builtins.txt` 17, 18, 263, 477, 478 and 513 of secondlife/slua
 //! `a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1`.
 //!
@@ -203,16 +205,31 @@ impl Scene {
     /// else the two-step sit (`HandleAgentRequestSit` then `HandleAgentSit`)
     /// answers 0.
     ///
-    /// The experience gate comes before the sit path, and it needs an experience
-    /// adapter the region does not have — Ferroan carries per-item
-    /// `experience_id` fields but no experience grants and no adapter, so
-    /// `GetExperienceAdapter()` is null and `HasExperiencePermission` answers
-    /// false for every agent. A parseable id therefore answers -3, the code the
-    /// pin answers without experiences, and the sit path behind it (the -2, -1
-    /// and 0 codes) is unreachable here; this row records that rather than
+    /// The experience gate comes before the sit path, and it refuses a script no
+    /// experience was ever bound to. `HasExperiencePermission` (21829-21844)
+    /// answers false at three points in order — a zero agent (21831), a zero
+    /// script experience (21833) and a null adapter (21836) — and the second is
+    /// the one that decides it here, without depending on the adapter:
+    /// `GetScriptExperienceId` (21814-21823) returns `UUID.Zero` unless the
+    /// adapter is present *and* the script's own inventory item carries a
+    /// non-zero `ExperienceID`, which `PhloxExperienceAdapter.GetScriptExperience`
+    /// (`PhloxExperienceAdapter.cs` 230-237) reads with a Zero fallback. A region
+    /// whose NGC experience module is present therefore still answers -3 for
+    /// every script no experience was bound to, exactly as one without the module
+    /// does, and Ferroan carries no experience system, so no item of its has an
+    /// `ExperienceID`. A parseable id answers -3 and the sit path behind it (the
+    /// -2, -1 and 0 codes) is unreachable here; this row records that rather than
     /// carrying dead branches for it. An id the grammar refuses is distinguished
     /// from the zero key by [`crate::omv_uuid_parsed`]: the refusal is the pin's
-    /// -1, the zero key a parseable id that reaches the gate and answers -3.
+    /// -1, the zero key a parseable id the gate refuses at 21831 and answers -3.
+    ///
+    /// The YEngine side of the pin carries a second `llSitOnLink`,
+    /// `LSL_Api.cs` 19214-19269, on SL's `SIT_*` codes (`LSL_Constants.cs`
+    /// 1092-1099, with `SIT_OK` 1318): there a script with no experience answers
+    /// -1 and a region with no experience module answers 0, not -3. This row
+    /// follows the Phlox body — the engine the script oracle runs, which
+    /// registers the call at TableIndex 640 (`InWorldz.Phlox/Types/Defaults.cs`
+    /// 4524-4530) — and records the other beside it rather than merging the two.
     pub(super) fn scene_sit_on_link(&self, call: &SceneCall) -> SceneAnswer {
         let Some(_host) = self.scene_owner_local(&call.owner) else {
             return SceneAnswer::Value(SceneValue::Int(-1));
@@ -226,8 +243,9 @@ impl Scene {
         if crate::omv_uuid_parsed(text).is_none() {
             return SceneAnswer::Value(SceneValue::Int(-1));
         }
-        // HasExperiencePermission answers false for every agent: no experience
-        // adapter exists in the region, so the gate refuses before the sit path.
+        // The gate refuses a script no experience was bound to (21833, through
+        // GetScriptExperienceId 21814-21823), and every script here is one: the
+        // region carries no experience system, so no item has an ExperienceID.
         SceneAnswer::Value(SceneValue::Int(-3))
     }
 

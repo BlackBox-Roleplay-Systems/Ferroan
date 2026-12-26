@@ -51,13 +51,24 @@ here standing anyone a second way.
 its order are -1 for a null host or an id that does not parse, -3
 (`XP_ERROR_NOT_EXPERIENCE`) when `HasExperiencePermission` (21829-21844)
 refuses, then the sit path's -2 already seated, -1 no part, -2 occupied and 0
-seated. The gate reads `GetExperienceAdapter()` (21835) and answers false when it
-is null (21836), and Ferroan carries per-item `experience_id` fields but no
-experience adapter and no agent grants, so the gate refuses for every agent: a
-parseable id answers -3, the code the pin answers without experiences, and an id
-the grammar refuses — distinguished from the zero key by `omv_uuid_parsed` —
-answers -1. The sit path behind the gate is unreachable here, so the row records
-the gate rather than carrying dead branches for it. A second divergence the row
+seated. The gate refuses a script no experience was ever bound to, at three
+points in order: a zero agent (21831), a zero script experience (21833) and a
+null adapter (21836). The second is what decides it here, and it does not depend
+on the adapter — `GetScriptExperienceId` (21814-21823) returns `UUID.Zero` unless
+the adapter is present *and* the script's own inventory item carries a non-zero
+`ExperienceID`, which `PhloxExperienceAdapter.GetScriptExperience`
+(`PhloxExperienceAdapter.cs` 230-237) reads with a Zero fallback. A region whose
+NGC experience module is present therefore answers -3 for every script no
+experience was bound to, exactly as one without the module does, and Ferroan
+carries no experience system, so no item of its has one: a parseable id answers
+-3, and an id the grammar refuses — distinguished from the zero key by
+`omv_uuid_parsed` — answers -1. The sit path behind the gate is unreachable here,
+so the row records the gate rather than carrying dead branches for it. The pin's
+YEngine side carries a second `llSitOnLink` (`LSL_Api.cs` 19214-19269) on SL's
+`SIT_*` codes (`LSL_Constants.cs` 1092-1099, with `SIT_OK` 1318), where the same
+script answers -1 and a region with no experience module answers 0; the row
+follows the Phlox body, the engine the script oracle runs, and records the other
+beside it rather than merging the two. A second divergence the row
 does not carry: the pin's comment at 4056 records that the region stores do not
 save the sit-target state, so after a restart such a target is off, while
 Ferroan's object serialization writes it and the region persists it, so whether a
