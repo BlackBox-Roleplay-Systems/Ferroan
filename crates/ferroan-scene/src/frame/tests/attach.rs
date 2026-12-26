@@ -2216,3 +2216,516 @@ fn a_second_post_replaces_the_first() {
         "the presence wears the second post's rows and not the first's"
     );
 }
+
+// --- the arrival walk and the two client rezzes (Q571e1) ---------------------
+
+/// The four doors the region's arrival walk reaches, each driven through the
+/// frame's own [`answer`] — the dispatch the frame thread runs — so what these
+/// read is the shipped arm's verdict and not a `Scene` method's.
+/// [`TerrainFrame::attachment_walk`],
+/// [`TerrainFrame::remove_stored_attachment`],
+/// [`TerrainFrame::rez_attachment_from_inv`] and
+/// [`TerrainFrame::rez_attachments_from_inv`] are the same four `Request`s
+/// behind a `Pending`, and the region's own harness drives those end to end.
+fn arrival_walk(scene: &mut Scene, agent: Uuid) -> crate::attachments::AttachmentWalk {
+    let (reply, done) = pending();
+    assert!(answer(
+        Request::AttachmentWalk { agent, reply },
+        scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    done.blocking_wait().unwrap()
+}
+
+fn lift_row(scene: &mut Scene, agent: Uuid, point: i32, item: Uuid) -> bool {
+    let (reply, done) = pending();
+    assert!(answer(
+        Request::RemoveStoredAttachment {
+            agent,
+            point,
+            item,
+            reply,
+        },
+        scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    done.blocking_wait().unwrap()
+}
+
+fn single_rez(
+    scene: &mut Scene,
+    agent: Uuid,
+    item_id: Uuid,
+    point: u8,
+) -> Option<crate::inventory_rez::RezObjectRequest> {
+    let (reply, done) = pending();
+    assert!(answer(
+        Request::RezAttachmentFromInv {
+            agent,
+            item_id,
+            point,
+            reply,
+        },
+        scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    done.blocking_wait().unwrap()
+}
+
+fn batch_rez(
+    scene: &mut Scene,
+    agent: Uuid,
+    items: &[(Uuid, u8)],
+) -> Vec<Option<crate::inventory_rez::RezObjectRequest>> {
+    let (reply, done) = pending();
+    assert!(answer(
+        Request::RezAttachmentsFromInv {
+            agent,
+            items: items.to_vec(),
+            reply,
+        },
+        scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    done.blocking_wait().unwrap()
+}
+
+/// Whether the presence's save queue is armed, read the way
+/// `the_wear_writes_the_appearance_record_and_arms_the_save` reads it.
+fn save_armed(scene: &Scene, agent: Uuid) -> bool {
+    scene
+        .appearance
+        .get(&agent)
+        .is_some_and(|timing| timing.save.is_some())
+}
+
+/// 489–493's id list is the appearance's own rows in their order and at their
+/// raw points, two of them at one point: the pin's `GetAttachments` is a
+/// flattened dictionary walk whose own comment notes the duplicate points
+/// (`AvatarAppearance.cs` 568–580), and 534 passes the row's point through
+/// unmasked, the mask being `AttachObjectInternal`'s at 632.
+#[test]
+fn an_arrival_walk_answers_the_rows_the_presence_wears() {
+    let mut scene = pre_arrival_scene();
+    assert!(
+        install_attach_module(&mut scene, attach_config(true, true)),
+        "the module is active past the gate"
+    );
+    let rows = vec![
+        stored_row(4, 0x00a1),
+        stored_row(4, 0x00a2),
+        stored_row(6, 0x00b3),
+    ];
+    post_rows(&mut scene, rows.clone());
+    arrive(&mut scene);
+
+    assert_eq!(
+        arrival_walk(&mut scene, wearer()),
+        crate::attachments::AttachmentWalk::Walk { items: rows },
+        "the plan carries every row the presence wears, both at point 4 and in \
+         the order the arrival drained them"
+    );
+}
+
+/// 2532's `IsNPC || IsRealLogin(m_teleportFlags)` stands in front of every
+/// gate, and its false arm is 2547's else: resume what the presence already
+/// wears and send the appearance. Ferroan holds no script event trigger for the
+/// frame thread to call, so the arm answers `NotRealLogin` and the region adds
+/// no line for it.
+#[test]
+fn an_arrival_walk_for_a_viewer_that_never_rooted_answers_not_real_login() {
+    let mut scene = pre_arrival_scene();
+    assert!(install_attach_module(&mut scene, attach_config(true, true)));
+    post_rows(&mut scene, vec![stored_row(4, 0x00a1)]);
+    arrive(&mut scene);
+    scene
+        .viewers
+        .get_mut(&wearer())
+        .expect("the viewer")
+        .link
+        .teleport_flags = 0;
+
+    assert_eq!(
+        arrival_walk(&mut scene, wearer()),
+        crate::attachments::AttachmentWalk::NotRealLogin,
+        "a teleport without the login bit is a hop, and 2532 does not walk one"
+    );
+}
+
+/// The other half of 1694–1697's mask, and the only branch that tells
+/// `IsRealLogin` apart from `(flags & ViaLogin) != 0`: a Hypergrid arrival
+/// completes its movement carrying `ViaHGLogin` beside `ViaLogin`
+/// (`Constants.cs` 128 and 152), so the pin's
+/// `(teleportFlags & (ViaLogin | ViaHGLogin)) == ViaLogin` is false for it and
+/// 2532 raises no walk. The case above cannot see this term, because neither
+/// mask answers false for zero, so without one here the mask could lose
+/// `ViaHGLogin` and every test in the crate stay green while a Hypergrid
+/// arrival walked.
+#[test]
+fn an_arrival_walk_for_a_hypergrid_login_answers_not_real_login() {
+    let mut scene = pre_arrival_scene();
+    assert!(install_attach_module(&mut scene, attach_config(true, true)));
+    post_rows(&mut scene, vec![stored_row(4, 0x00a1)]);
+    arrive(&mut scene);
+    // `ViaLogin` (1 << 7) and `ViaHGLogin` (1 << 30) together, the pair a
+    // Hypergrid arrival's movement completes with.
+    scene
+        .viewers
+        .get_mut(&wearer())
+        .expect("the viewer")
+        .link
+        .teleport_flags = (1 << 7) | (1 << 30);
+
+    assert_eq!(
+        arrival_walk(&mut scene, wearer()),
+        crate::attachments::AttachmentWalk::NotRealLogin,
+        "a Hypergrid arrival carries both bits, 1694–1697's mask leaves the \
+         second set and 2532 raises no walk for it"
+    );
+}
+
+/// 401–402's `if (!Enabled) return;`, which the region's own gate already carries
+/// (`InventoryAccessModule` unregistered closes it, 111–121). A region with no
+/// module installed answers `Disabled` and the walk fetches nothing.
+#[test]
+fn an_arrival_walk_with_no_module_answers_disabled() {
+    let mut scene = pre_arrival_scene();
+    post_rows(&mut scene, vec![stored_row(4, 0x00a1)]);
+    arrive(&mut scene);
+    assert!(!scene.attachments.enabled(), "nothing installed the module");
+
+    assert_eq!(
+        arrival_walk(&mut scene, wearer()),
+        crate::attachments::AttachmentWalk::Disabled,
+        "401 runs ahead of 410–416 and of 451's read"
+    );
+}
+
+/// 410–416's gate reads the presence's **seated** count and not its appearance,
+/// so a viewer the circuit has already dressed is not walked again however many
+/// rows the appearance holds. This is the relogin and Hypergrid double
+/// completion `ScenePresence.CompleteMovement` cannot reach twice, because
+/// `MakeRootAgent` returns false the second time (2374–2381).
+#[test]
+fn an_arrival_walk_for_an_avatar_that_already_wears_answers_already_rezzed() {
+    let (mut scene, _feed, _save) = one_group_scene();
+    let local = root_of_uuid(
+        &scene,
+        Uuid::from_u128(0x1111_1111_2222_4333_8444_5555_5555_5551),
+    );
+    attach_post(&mut scene, wearer(), local, 1);
+    assert!(
+        scene.presences[&wearer()].attachments.count() > 0,
+        "the wearer is seated on one group"
+    );
+
+    assert_eq!(
+        arrival_walk(&mut scene, wearer()),
+        crate::attachments::AttachmentWalk::AlreadyRezzed,
+        "410–416 refuses a second walk for an avatar that already wears"
+    );
+}
+
+/// 2532's `IsNPC` half stands in front of 2547's else as well, and the pin's NPC
+/// arm at 453–487 rezzes from assets for a presence that holds no inventory.
+/// Ferroan has no NPC module, so the frame answers `Npc` and the region's walk
+/// fetches nothing: this arm is why an NPC arrival cannot reach the fetch.
+#[test]
+fn an_arrival_walk_for_an_npc_presence_answers_npc() {
+    let mut scene = pre_arrival_scene();
+    assert!(install_attach_module(&mut scene, attach_config(true, true)));
+    post_rows(&mut scene, vec![stored_row(4, 0x00a1)]);
+    arrive(&mut scene);
+    scene
+        .presences
+        .get_mut(&wearer())
+        .expect("the arrival's presence")
+        .presence = crate::npc::PresenceType::Npc;
+
+    assert_eq!(
+        arrival_walk(&mut scene, wearer()),
+        crate::attachments::AttachmentWalk::Npc,
+        "453–487's arm is cited and not ported, and the frame answers it rather \
+         than fetching rows an NPC presence holds no inventory to answer"
+    );
+}
+
+/// 505 and 511's `sp.Appearance.RemoveAttachment(attachPoint, itemID)`
+/// (`AvatarAppearance.cs` 747–768), whose two call sites both drop the answer.
+/// The lift is at the row's exact point and for its exact item, and the answer
+/// says whether a record left — which is how the region tells a row it lifted
+/// from one the appearance never held.
+#[test]
+fn a_lift_takes_the_row_at_its_own_point_and_answers_which_record_left() {
+    let mut scene = pre_arrival_scene();
+    post_rows(
+        &mut scene,
+        vec![
+            stored_row(4, 0x00a1),
+            stored_row(4, 0x00a2),
+            stored_row(6, 0x00b3),
+        ],
+    );
+    arrive(&mut scene);
+
+    assert!(
+        !lift_row(&mut scene, wearer(), 5, stored_row_item(0x00a1)),
+        "a point the row is not at lifts nothing"
+    );
+    assert!(
+        !lift_row(&mut scene, wearer(), 4, stored_row_item(0x00b3)),
+        "an item the row does not hold lifts nothing"
+    );
+    assert!(
+        lift_row(&mut scene, wearer(), 4, stored_row_item(0x00a1)),
+        "505's lift answers the record that left"
+    );
+    assert_eq!(
+        worn_rows(&scene, wearer()),
+        vec![
+            (4, stored_row_item(0x00a2), Uuid::nil()),
+            (6, stored_row_item(0x00b3), Uuid::nil()),
+        ],
+        "the lift took one of the two records at point 4 and left the other"
+    );
+    assert!(lift_row(&mut scene, wearer(), 4, stored_row_item(0x00a2)));
+    assert!(lift_row(&mut scene, wearer(), 6, stored_row_item(0x00b3)));
+    assert!(
+        worn_rows(&scene, wearer()).is_empty(),
+        "and the point key leaves with its last item, as 751–766's `TryGetValue` leaves it"
+    );
+}
+
+/// 796–797's append split before 799's call, and 1303–1305's `RezObject`
+/// arguments: no ray, a nil target, the intersection flag set, nothing selected,
+/// a nil group and the item the packet carried. Every field is compared and not
+/// the request's shape, because a wrong implementation that dropped the append
+/// bit or left the point unmasked would still answer a request.
+#[test]
+fn a_single_rez_masks_the_point_and_reads_the_append_bit() {
+    let (mut scene, _feed, _save) = one_group_scene();
+    let item = Uuid::from_u128(0x571e_1000_0000_4000_8000_0000_0000_00a1);
+
+    for (raw, expected) in [
+        (
+            5u8,
+            crate::inventory_rez::AttachmentRez {
+                point: 5,
+                append: false,
+            },
+        ),
+        (
+            5u8 | 0x80,
+            crate::inventory_rez::AttachmentRez {
+                point: 5,
+                append: true,
+            },
+        ),
+    ] {
+        let request = single_rez(&mut scene, wearer(), item, raw)
+            .unwrap_or_else(|| panic!("796–797 ran for the raw point {raw}"));
+        assert_eq!(
+            request,
+            crate::inventory_rez::RezObjectRequest {
+                agent: wearer(),
+                item_id: item,
+                group: Uuid::nil(),
+                ray_start: [0.0; 3],
+                ray_end: [0.0; 3],
+                ray_target: Uuid::nil(),
+                ray_end_is_intersection: true,
+                rez_selected: false,
+                attachment: Some(expected),
+            },
+            "case {raw:#04x}: the request 1303 builds, with the point masked and the append bit read off it"
+        );
+    }
+}
+
+/// 777–794's already-worn test reads the **appearance** and not the presence's
+/// seated list, which is the pin's own reason for it: a viewer's startup attach
+/// calls are ignored against the appearance while the objects are already on the
+/// presence. The answer is the pin's null, which 9385's caller drops.
+#[test]
+fn a_single_rez_of_an_item_the_appearance_already_holds_answers_nothing() {
+    let mut scene = pre_arrival_scene();
+    assert!(install_attach_module(&mut scene, attach_config(true, true)));
+    post_rows(&mut scene, vec![stored_row(4, 0x00a1)]);
+    arrive(&mut scene);
+
+    assert!(
+        single_rez(&mut scene, wearer(), stored_row_item(0x00a1), 5).is_none(),
+        "789–793 refuses the item the appearance already holds, and 782–786's \
+         already-worn test runs ahead of 796's split"
+    );
+}
+
+/// 765–766's `if (!Enabled) return null;`, which runs ahead of the debug line,
+/// of the already-worn test and of the `RezObject` the internal builds at 1303.
+/// The item rezzed is one the appearance does **not** hold, and that is what
+/// makes the reading 763's: rezzed the row this test posted instead, 777–794
+/// would answer the same `None` a few lines later, and a method that had lost
+/// 763's return would still pass it. The arrival seats the wearer as well, so
+/// 1435–1440's presence test is passed and 765–766 is what answers.
+#[test]
+fn a_single_rez_with_no_module_answers_nothing() {
+    let mut scene = pre_arrival_scene();
+    post_rows(&mut scene, vec![stored_row(4, 0x00a1)]);
+    arrive(&mut scene);
+    assert!(!scene.attachments.enabled(), "nothing installed the module");
+
+    assert!(
+        single_rez(&mut scene, wearer(), stored_row_item(0x00b2), 5).is_none(),
+        "763's return is the first thing the method does, and it refuses an item \
+         777–794 would let through to the 1303 RezObject"
+    );
+}
+
+/// 802–816: one slot per pair in the packet's own order, each the answer of
+/// 763–800 inside the `foreach`, and a refused pair the `None` at its own index
+/// rather than a shorter answer — which is what lets the region post the rest in
+/// order. 815's save queue is raised on the frame thread behind the loop, so the
+/// seat the worker answers behind lands inside the deadline.
+#[test]
+fn a_batch_answers_one_slot_per_item_in_the_packets_order_and_arms_the_save() {
+    let mut scene = pre_arrival_scene();
+    assert!(install_attach_module(&mut scene, attach_config(true, true)));
+    let held = stored_row_item(0x00a1);
+    let fresh = stored_row_item(0x00b2);
+    post_rows(&mut scene, vec![stored_row(4, 0x00a1)]);
+    arrive(&mut scene);
+    assert!(
+        !save_armed(&scene, wearer()),
+        "the arrival arms no save of its own, so the batch's is the one read"
+    );
+
+    let answered = batch_rez(&mut scene, wearer(), &[(held, 5), (fresh, 6)]);
+
+    assert_eq!(
+        answered.len(),
+        2,
+        "802–816's `foreach` answers one slot per pair, including the refused one"
+    );
+    assert!(
+        answered[0].is_none(),
+        "the pair whose item the appearance already holds is 813's per-item null"
+    );
+    let request = answered[1].clone().expect("the second pair's own slot");
+    assert_eq!(
+        request.item_id, fresh,
+        "the slots stay in the packet's order"
+    );
+    assert_eq!(
+        request.attachment,
+        Some(crate::inventory_rez::AttachmentRez {
+            point: 6,
+            append: false,
+        }),
+        "and each pair carries its own point"
+    );
+    assert!(
+        save_armed(&scene, wearer()),
+        "815's `QueueAppearanceSave` runs on the frame thread behind the loop"
+    );
+}
+
+/// 804–805's return answers **no slots at all**, which is not two `None`s: the
+/// region's loop skips a `None` and posts the rest, so an empty answer and a
+/// vector of refusals are different facts and 815's save is behind the return.
+/// The arrival runs first and seats the wearer, so 1447–1451's presence test is
+/// passed and 804–805 is what answers; without it the handler's own refusal would
+/// give this case the same two assertions and witness nothing of the gate.
+#[test]
+fn a_batch_with_no_module_answers_no_slots_and_arms_no_save() {
+    let mut scene = pre_arrival_scene();
+    let items = [(stored_row_item(0x00a1), 5u8), (stored_row_item(0x00b2), 6)];
+    arrive(&mut scene);
+    assert!(!scene.attachments.enabled(), "nothing installed the module");
+    assert!(
+        scene.presences.contains_key(&wearer()),
+        "the arrival seated the wearer, so the refusal under test is 804–805's"
+    );
+
+    let answered = batch_rez(&mut scene, wearer(), &items);
+
+    assert!(
+        answered.is_empty(),
+        "804–805's return carries no slots for the pairs that never ran"
+    );
+    assert!(
+        !save_armed(&scene, wearer()),
+        "815 is behind 804–805's return and never runs"
+    );
+}
+
+/// 1435–1440: `remoteClient.SceneAgent is not ScenePresence sp`, answered with a
+/// `LogError` and null. The scene is the one the region's call order leaves
+/// before it posts — a viewer attached and no presence — and the module is
+/// installed, so 765–766 would let the request through and the `None` can only be
+/// the handler's. The second half is what makes that reading: the same request
+/// once the arrival has seated the wearer is 1303's, so a handler that had lost
+/// 1435–1440 answers `Some` in the first place and reddens the first assertion.
+#[test]
+fn a_single_rez_from_an_agent_the_frame_holds_no_presence_for_answers_nothing() {
+    let mut scene = pre_arrival_scene();
+    assert!(install_attach_module(&mut scene, attach_config(true, true)));
+    let item = stored_row_item(0x00b2);
+    assert!(
+        !scene.presences.contains_key(&wearer()),
+        "the viewer is attached and not arrived, so 1435's test has nothing to find"
+    );
+
+    assert!(
+        single_rez(&mut scene, wearer(), item, 5).is_none(),
+        "1435–1440 refuses ahead of 763's gate, and 9385's caller drops the null"
+    );
+
+    arrive(&mut scene);
+
+    assert!(
+        single_rez(&mut scene, wearer(), item, 5).is_some(),
+        "the same request once the wearer is seated is the 1303 request"
+    );
+}
+
+/// 1447–1451: the batch handler's else arm logs and calls nothing, so 811–814's
+/// loop and 815's save queue are both behind the refusal. The save is the
+/// assertion that carries the weight: `queue_appearance_save` skips only a child
+/// presence, so a batch that reached it for an agent with no presence would arm
+/// an appearance row write for an agent nothing removes, and the empty answer
+/// alone would not show it.
+#[test]
+fn a_batch_from_an_agent_the_frame_holds_no_presence_for_answers_no_slots() {
+    let mut scene = pre_arrival_scene();
+    assert!(install_attach_module(&mut scene, attach_config(true, true)));
+    let items = [(stored_row_item(0x00a1), 5u8), (stored_row_item(0x00b2), 6)];
+    assert!(!scene.presences.contains_key(&wearer()));
+
+    let answered = batch_rez(&mut scene, wearer(), &items);
+
+    assert!(
+        answered.is_empty(),
+        "1447's else arm calls nothing, so 813's loop never runs"
+    );
+    assert!(
+        !save_armed(&scene, wearer()),
+        "815 is behind 1447–1451, so no appearance row write is armed for an \
+         agent the frame holds no presence for"
+    );
+}

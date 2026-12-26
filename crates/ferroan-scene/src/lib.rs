@@ -196,6 +196,7 @@ pub mod sound;
 mod store;
 mod stored_scene;
 mod targets;
+pub mod telehub;
 mod terrain_brush;
 pub mod terrain_formats;
 pub mod terrain_handshake;

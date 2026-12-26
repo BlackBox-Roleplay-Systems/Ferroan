@@ -118,9 +118,10 @@ use ferroan_protocol::msgs::{
     ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
     ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
     RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
-    RequestXfer, RezObject, ScriptAnswerYes, SetAlwaysRun, SetStartLocationRequest, SoundTrigger,
-    StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode,
-    force_object_select, logout_reply, packet_ack, start_ping_check,
+    RequestXfer, RezMultipleAttachmentsFromInv, RezObject, RezSingleAttachmentFromInv,
+    ScriptAnswerYes, SetAlwaysRun, SetStartLocationRequest, SoundTrigger, StartPingCheck,
+    TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, force_object_select,
+    logout_reply, packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -652,6 +653,26 @@ pub enum SceneCall {
     /// session, which the packet's `AgentData` carries at the two offsets the
     /// template marks.
     ParcelObjectOwners { local_id: i32 },
+    /// `RezSingleAttachmentFromInv` (395, Q571e1): the item id the viewer asked
+    /// to wear from its inventory and the `AttachmentPt` the packet carries with
+    /// its `0x80` append bit still on, which the frame splits as
+    /// `AttachmentsModule.cs` 796–797 does. The circuit's own agent travels
+    /// beside it and not in the call, because the packet's `AgentData` already
+    /// carried the agent and the session and the template's id check covers
+    /// both (`message_template.msg` 8539–8558). One post, no answer:
+    /// `HandlerRezSingleAttachmentFromInv` (`LLClientView.cs` 9382–9387) invokes
+    /// `OnRezSingleAttachmentFromInv` and drops its `ISceneEntity`, and the
+    /// module's handler (1429–1443) sends nothing itself.
+    RezSingleAttachmentFromInv(Uuid, u8),
+    /// `RezMultipleAttachmentsFromInv` (396, Q571e1): every `(item id,
+    /// AttachmentPt)` pair the packet carries, in its own order. One post per
+    /// packet and not per block, as `HandleRezMultipleAttachmentsFromInv`
+    /// (`LLClientView.cs` 9389–9400) builds one list and invokes once; the
+    /// module's handler (1445–1452) calls `RezMultipleAttachmentsFromInventory`
+    /// (802–816), which loops the pairs at 813 and arms the save once at 815.
+    /// `HeaderData.TotalObjects` is not carried: the pin's handler loops
+    /// `rez.ObjectData` and never reads the count. One post, no answer.
+    RezMultipleAttachmentsFromInv(Vec<(Uuid, u8)>),
     /// `FreezeUser` (Q658a): the packet's `Data.Flags` and `Data.TargetID`.
     /// `LLClientView.HandleFreezeUser` (8922-8932) reads no id of its own — it
     /// invokes the handler with `c.m_agentId` and those two fields — so the
@@ -967,6 +988,18 @@ pub enum SceneCall {
     /// one `estateupdateinfo` packet onto this viewer's own feed, so a refused
     /// post waits on nothing.
     EstateChangeInfo(crate::estate_owner_message::EstateChangeInfoMessage),
+    /// `EstateOwnerMessage` with the method `telehub` (Q743,
+    /// LLClientView.cs 11273–11288): the telehub floater's command. The word
+    /// of parameter 0 and the guarded `param1` of 11280–11284 are converted
+    /// here, as every other (260) case's are. One post, no answer: the region
+    /// gates it on `CanIssueEstateCommand` (11274) and its arm is
+    /// `HandleOnEstateManageTelehub` (`EstateManagementModule.cs`
+    /// 1573–1616), which runs the command and then answers the one viewer with
+    /// a `TelehubInfo` packet — `SendTelehubInfo` (2413–2443) over
+    /// `LLClientView.SendTelehubInfo` (6727–6742), on the task category. A
+    /// refused post waits on nothing, as [`SceneCall::EstateChangeInfo`]'s
+    /// does not.
+    Telehub(crate::estate_owner_message::TelehubMessage),
     /// The stored pose. A missing record is [`SceneReply::Missing`].
     Read,
 }
@@ -1964,6 +1997,16 @@ impl State {
                 // the packet class sets. The packet carries no `AgentData`, so
                 // there is no session to stamp.
                 AvatarPacket::EstateCovenantReply(packet) => encode_payload(packet.as_ref())?,
+                // `SendTelehubInfo` (Q743) ends with
+                // `OutPacket(packet, ThrottleOutPacketType.Task)`
+                // (`LLClientView.cs` 6741), which is the task outbox and
+                // reliable, and the template marks Low 10 `Unencoded` with the
+                // packet class leaving `Header.Zerocoded` off, so
+                // `encode_payload`'s two rules give plain exactly as they do
+                // for `EstateCovenantReply` above. The frame built this one
+                // from the installed telehub state and it carries no
+                // `AgentData`, so there is no session to stamp.
+                AvatarPacket::TelehubInfo(packet) => encode_payload(packet.as_ref())?,
                 // `SendEstateList` (Q617) ends with
                 // `OutPacket(packet, ThrottleOutPacketType.Task)`
                 // (`LLClientView.cs` 6562–6563), which is the task outbox and
@@ -4015,6 +4058,52 @@ impl State {
                     .collect();
                 self.post_scene(expect.agent_id, SceneCall::ObjectDeselect(ids));
             }
+        } else if packet.id == RezSingleAttachmentFromInv::ID {
+            // `HandlerRezSingleAttachmentFromInv` (LLClientView.cs 9382–9387)
+            // casts the packet and invokes `OnRezSingleAttachmentFromInv` with
+            // the two `ObjectData` fields it reads, and unlike its neighbour at
+            // 397 it carries no agent check of its own — the packet's `AgentData`
+            // does that work, and the module's own presence test
+            // (`AttachmentsModule.cs` 1435–1440) is the frame's, which answers
+            // null for an agent it holds no presence for. Ferroan's circuit
+            // decodes and posts either way and the frame body's own presence
+            // test and enabled gate refuse, as the attach arm records.
+            // NeedValidateIDs already checked the packet's agent and session:
+            // 395 is `NotTrusted` and carries both
+            // (`message_template.msg` 8540–8545).
+            if let Ok(request) = packet.decode::<RezSingleAttachmentFromInv>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::RezSingleAttachmentFromInv(
+                        request.object_data.item_id,
+                        request.object_data.attachment_pt,
+                    ),
+                );
+            }
+        } else if packet.id == RezMultipleAttachmentsFromInv::ID {
+            // `HandleRezMultipleAttachmentsFromInv` (LLClientView.cs
+            // 9389–9400) returns while its event has no subscriber, then loops
+            // `rez.ObjectData` into one `KeyValuePair<UUID, uint>` list and
+            // invokes once, so one post carries every pair and not one per
+            // block. `HeaderData.TotalObjects` is not read there and is not
+            // carried here; the count byte that does precede the blocks is
+            // decode's own, so an over-claimed one fails decode and the `if let
+            // Ok` below posts nothing rather than posting a short batch. The
+            // module's presence test (1447–1451) is the frame's, as above.
+            // NeedValidateIDs already checked the packet's agent and session:
+            // 396 is `NotTrusted` and carries both (`message_template.msg`
+            // 8561–8566).
+            if let Ok(request) = packet.decode::<RezMultipleAttachmentsFromInv>() {
+                let items = request
+                    .object_data
+                    .iter()
+                    .map(|block| (block.item_id, block.attachment_pt))
+                    .collect();
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::RezMultipleAttachmentsFromInv(items),
+                );
+            }
         } else if packet.id == ObjectAttach::ID {
             // `HandleObjectAttach` (LLClientView.cs 9414–9422) invokes
             // `OnObjectAttach` once per packet with `ObjectData[0]` and no
@@ -4544,6 +4633,23 @@ impl State {
                 // link in the chain below.
                 if let Some(change) = crate::estate_owner_message::estate_change_info(&message) {
                     self.post_scene(expect.agent_id, SceneCall::EstateChangeInfo(change));
+                }
+                // Q743: `telehub` (11273-11288) is the pin's next gated estate
+                // write in the same switch. It reads `ParamList[0]` as the
+                // command word and, for every command but `info ui`,
+                // `ParamList[1]` through `Convert.ToUInt32` inside a
+                // `try`/`catch` that leaves `param1` at zero when the word is
+                // missing or will not convert, and raises
+                // `OnEstateManageTelehub`. The gate at 11274 is the region's,
+                // as the other cases' are. A packet with no parameter block at
+                // all throws `IndexOutOfRangeException` on `ParamList[0]`
+                // outside that `catch`, into the job queue, which logs and
+                // continues (JobEngine.cs 218-252) and raises nothing; the
+                // recognizer answers `None` for it. The names are mutually
+                // exclusive and each case returns, so this is a recognizer of
+                // its own and not a link in the chain below.
+                if let Some(command) = crate::estate_owner_message::telehub(&message) {
+                    self.post_scene(expect.agent_id, SceneCall::Telehub(command));
                 }
                 if crate::estate_owner_message::refresh_map_visibility(&message) {
                     self.post_scene(expect.agent_id, SceneCall::RefreshMapVisibility);
@@ -8426,6 +8532,8 @@ mod tests {
                 | SceneCall::ParcelGodForceOwner { .. }
                 | SceneCall::ParcelGodMark { .. }
                 | SceneCall::ParcelObjectOwners { .. }
+                | SceneCall::RezSingleAttachmentFromInv(_, _)
+                | SceneCall::RezMultipleAttachmentsFromInv(_)
                 | SceneCall::ParcelFreeze { .. }
                 | SceneCall::ParcelEject { .. }
                 | SceneCall::ObjectAttach { .. }
@@ -8470,7 +8578,11 @@ mod tests {
                 // Q809's permission answer is a post with no answer, like the
                 // five above it.
                 | SceneCall::ScriptAnswer { .. }
-                | SceneCall::EstateChangeInfo(_) => Ok(SceneReply::Applied),
+                | SceneCall::EstateChangeInfo(_)
+                // Q743's telehub command is a post with no answer either: the
+                // pin's delegate returns void, and the viewer's reply is the
+                // `TelehubInfo` packet the frame puts on this client's feed.
+                | SceneCall::Telehub(_) => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                     flying: false,
