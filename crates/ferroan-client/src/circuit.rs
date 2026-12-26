@@ -81,8 +81,9 @@ use crate::entity_feed::{
 };
 use crate::names::{CircuitNames, RegionNames, Requested, UserName};
 use crate::server_teleport::{
-    HomeOutcome, HomeSource, ServerTeleportCommand, ServerTeleportHub, ServerTeleportSeat,
-    TeleportNameDestination, TeleportNameOutcome, TeleportNameSource,
+    HomeOutcome, HomeSource, LandmarkRegionOutcome, LandmarkRegionSource, ServerTeleportCommand,
+    ServerTeleportHub, ServerTeleportSeat, TeleportLandmarkDestination, TeleportNameDestination,
+    TeleportNameOutcome, TeleportNameSource,
 };
 use crate::source_hop::{HopCommand, HopOut, HopPose, HopRequest, SourceHop};
 use crate::teleport::{self, FAIL_INCOMPLETE, FAIL_PROCESS, GODLIKE, IS_FLYING, VIA_LOCATION};
@@ -237,6 +238,24 @@ const MAX_HOME_READS: usize = 16;
 /// number and the same reasoning: the seat queue's, four times the pin's
 /// `SlTeleportBurst = 4`.
 const MAX_NAME_READS: usize = 16;
+
+/// Landmark reads running now for this circuit, against the region-by-uuid
+/// lookup a `ServerTeleport::Landmark` spec needs (Q482e). The same argument
+/// as [`MAX_NAME_READS`']s applies one step further along the pin's path:
+/// `EntityTransferModule.RequestTeleportLandmark` runs
+/// `GridService.GetRegionByUUID(UUID.Zero, lm.RegionID)` synchronously on the
+/// caller's thread (`EntityTransferModule.cs` 1652 at Pin10 `7dbaf74dd6`),
+/// and that caller is the viewer's own packet thread — the module subscribes
+/// the method to `OnTeleportLandmarkRequest` (539) and
+/// `HandleTeleportLandmarkRequest` invokes it (`LLClientView.cs` 10754) — so
+/// only that one viewer's packets can be reading at once. Ferroan's seat
+/// decouples the frame's push from the loop's drain, the queue's bound does
+/// not bound a drained read, and the circuit runs the read off its own loop
+/// (D6), so the in-flight count needs its own bound. Sixteen is the seat
+/// queue's own number and the two siblings', four times the pin's
+/// `SlTeleportBurst = 4` (`LSLSystemAPI.cs` 4383). A command past the cap is
+/// dropped with a readout and no packet.
+const MAX_LANDMARK_READS: usize = 16;
 
 /// `[ClientStack.LindenUDP]` timing values. RTO settings use milliseconds in
 /// Tranquillity configuration; inactivity settings use seconds. Zero RTO values
@@ -1532,6 +1551,13 @@ struct State {
     /// Name reads running now for this circuit, against [`MAX_NAME_READS`],
     /// on the same slot-and-task shape as [`Self::home_reads`].
     name_reads: Arc<AtomicUsize>,
+    /// The region's region-by-uuid read for `ServerTeleport::Landmark`
+    /// (Q482e). Absent in tests and on a circuit the region has not armed.
+    landmark_source: Option<Arc<dyn LandmarkRegionSource>>,
+    /// Landmark reads running now for this circuit, against
+    /// [`MAX_LANDMARK_READS`], on the same slot-and-task shape as
+    /// [`Self::name_reads`].
+    landmark_reads: Arc<AtomicUsize>,
     /// Set before the source hop is spawned. Cleared when that task settles.
     in_transit: bool,
     /// A far hop asked this circuit to stop without a viewer kick.
@@ -1700,6 +1726,8 @@ impl State {
             home_reads: Arc::new(AtomicUsize::new(0)),
             name_source: None,
             name_reads: Arc::new(AtomicUsize::new(0)),
+            landmark_source: None,
+            landmark_reads: Arc::new(AtomicUsize::new(0)),
             in_transit: false,
             leave: false,
             hop_agent: Uuid::nil(),
@@ -5100,12 +5128,14 @@ impl State {
     }
 
     /// One command from the agent's server-teleport seat (Q482c): the spec the
-    /// frame queued, or the home resolution the seat's task pushed back.
-    /// `Home` is the one command with an async leg of its own — the pin's
-    /// `TeleportHome` reads `GridUserInfo` before it calls `Teleport`
-    /// (`EntityTransferModule.cs` 1722-1753) — and that read runs off this
-    /// loop, as the source hop's transfer does, with the answer pushed back
-    /// onto the same queue.
+    /// frame queued, or a resolution the seat's task pushed back. Three specs
+    /// carry an async leg of their own, because the pin reads the grid before
+    /// it reaches `Teleport`: `Home` reads `GridUserInfo`
+    /// (`EntityTransferModule.cs` 1722-1753), `RegionName` reads
+    /// `GetRegionByName` (`Scene.cs` 5402-5419, Q511) and `Landmark` reads
+    /// `GetRegionByUUID` (`EntityTransferModule.cs` 1652, Q482e). Each read
+    /// runs off this loop, as the source hop's transfer does, with the answer
+    /// pushed back onto the same queue.
     async fn server_teleport_command(
         &mut self,
         sock: &impl DatagramIo,
@@ -5151,6 +5181,26 @@ impl State {
                 };
                 self.teleport_name(name, scope, destination).await
             }
+            ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::Landmark {
+                region_id,
+                region_handle,
+                position,
+                look_at,
+            }) => {
+                // The landmark's own handle and position ride with the answer:
+                // the pin reduces them against the row the grid answers
+                // (`EntityTransferModule.cs` 1660), and the circuit does not
+                // hold that row. The flags do not ride: the spec carries none,
+                // the pin's two being the module's own (1663, 1667), and
+                // [`Self::teleport_landmark_resolved`] adds them.
+                let destination = TeleportLandmarkDestination {
+                    region_id,
+                    region_handle,
+                    position,
+                    look_at,
+                };
+                self.teleport_landmark(destination).await
+            }
             ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::Home) => {
                 self.teleport_home(sock, to, expect).await
             }
@@ -5163,6 +5213,13 @@ impl State {
                 outcome,
             } => {
                 self.teleport_name_resolved(sock, to, expect, name, destination, outcome)
+                    .await
+            }
+            ServerTeleportCommand::LandmarkResolved {
+                destination,
+                outcome,
+            } => {
+                self.teleport_landmark_resolved(sock, to, expect, destination, outcome)
                     .await
             }
             // The estate handler's pre-start (Q663): `SendTeleportStart(16)`
@@ -5305,6 +5362,207 @@ impl State {
             destination.position,
             destination.look_at,
             destination.flags,
+        )
+        .await
+    }
+
+    /// `EntityTransferModule.RequestTeleportLandmark` ahead of its two
+    /// `RequestTeleportLocation` calls (`EntityTransferModule.cs` 1643-1668 at
+    /// Pin10 `7dbaf74dd6`, Q482e): the grid lookup runs on a spawned task
+    /// whose answer returns on this seat, the [`Self::teleport_name`] shape and
+    /// for the same reason — the pin reaches the lookup from the viewer's own
+    /// packet thread (`LLClientView.cs` 10754 invoking the method the module
+    /// subscribed at 539) and not from a thread Ferroan may block, and
+    /// Ferroan's frame loop and circuit loop must not block on HTTP (D6). One
+    /// task per command, its concurrent count bounded by
+    /// [`MAX_LANDMARK_READS`] and each task ended by its answer.
+    /// The three the sibling commands take and this one does not: the spawn
+    /// sends nothing, and the answer comes back on the seat for
+    /// [`Self::teleport_landmark_resolved`] to reduce and send from.
+    ///
+    /// The pin's guard at 1649 refuses on `IsInTransit` before the read and
+    /// sends nothing, and this leg repeats it: an agent already in transit
+    /// spends no grid read and the viewer gets no packet. Two other guards
+    /// answer the same state with a sentence and both sit behind 1649, out of
+    /// reach on this path — `Scene.RequestTeleportLocation`'s handle overload
+    /// (`Scene.cs` 5444-5448, which 1662 and 1666 call) and `Teleport`'s
+    /// `SetInTransit` refusal (643-651). A third is the *script* path's and
+    /// not the viewer's: `Scene.RequestTeleportLandmark` (5453-5473) answers
+    /// `FAIL_INCOMPLETE` at 5466-5469, but `LSL_Api.cs` 5704 is what reaches
+    /// it, while the viewer's `OnTeleportLandmarkRequest` goes to the module's
+    /// own two-argument overload (1638-1641) and never to the wrapper.
+    ///
+    /// This is the one place the landmark leg and [`Self::teleport_name`]
+    /// part company, and the pin is why: the name leg's own path answers the
+    /// state with `FAIL_INCOMPLETE` before its read (`Scene.cs` 5396-5400),
+    /// which is the sentence [`Self::teleport_to`] sends after it, so the name
+    /// leg's packet is the pin's whichever side of the read the check sits on.
+    /// The landmark leg's is silence, and repeating the guard before the read
+    /// is what keeps it so.
+    ///
+    /// [`Self::teleport_to`]'s post-read in-transit check stays: an agent that
+    /// becomes in transit *while* the read runs is refused there with
+    /// `FAIL_INCOMPLETE`, the packet the pin's 5444 answers for that state.
+    ///
+    /// The `IsNPC` half of the same guard has no counterpart to read here.
+    /// Ferroan seats an NPC with no viewer circuit
+    /// (`ferroan_scene::npc::PresenceType::Npc`), so an NPC never opens a
+    /// circuit, never seats on the hub and never reaches this arm; the check
+    /// would be unreachable rather than wrong, and inventing a presence flag
+    /// on the circuit to carry it would cross the frame/circuit line D39 draws.
+    async fn teleport_landmark(
+        &mut self,
+        destination: TeleportLandmarkDestination,
+    ) -> Result<(), CircuitError> {
+        // The child refusal the pin's guard at 1649 carries: a child agent is
+        // a copy and the module returns silently, telling its own client
+        // nothing here. `Teleport`'s own child leg (619-627) is what answers
+        // the packet, after the read.
+        if self
+            .return_slot
+            .as_ref()
+            .is_some_and(|slot| slot.is_child())
+        {
+            return Ok(());
+        }
+        // The same guard's `IsInTransit` half (1649), also silent and also
+        // before the read. Its own packet-bearing counterparts are behind it
+        // on this path (5444-5448, 643-651); see the doc above.
+        if self.in_transit {
+            return Ok(());
+        }
+        let (Some(source), Some(tx)) = (
+            self.landmark_source.clone(),
+            self.teleport_seat.as_ref().map(ServerTeleportSeat::sender),
+        ) else {
+            // The region installs the seat and the sources together; without
+            // either the call has nowhere to resolve. The pin's null-region
+            // leg sends "Landmark region not found" (1653-1657), but that is
+            // the grid's answer and not the region's: a circuit the region has
+            // not armed has no seat to push an answer onto either, so this
+            // drops the same way the name leg's does, and the frame's caller
+            // already carries its answer.
+            return Ok(());
+        };
+        let landmark_reads = self.landmark_reads.clone();
+        let waiting = landmark_reads.fetch_add(1, Ordering::AcqRel);
+        if waiting >= MAX_LANDMARK_READS {
+            landmark_reads.fetch_sub(1, Ordering::AcqRel);
+            ferroan_diag::drop_bound(
+                ferroan_diag::CLIENT_SERVER_TELEPORT_LANDMARK_READS,
+                Kind::Hard,
+                MAX_LANDMARK_READS as u64,
+                waiting as u64 + 1,
+                "server teleport",
+            );
+            return Ok(());
+        }
+        tokio::spawn(async move {
+            // The slot frees when the task ends on any path: the answer sent,
+            // the seat closed under it, or the serve that ended while the read
+            // ran. The destination rides along so the answer lands on the spec
+            // it belongs to, and the region id goes to the read out of it.
+            struct Slot(Arc<AtomicUsize>);
+            impl Drop for Slot {
+                fn drop(&mut self) {
+                    self.0.fetch_sub(1, Ordering::AcqRel);
+                }
+            }
+            let _slot = Slot(landmark_reads);
+            let outcome = source.region_by_uuid(destination.region_id).await;
+            match tx.try_send(ServerTeleportCommand::LandmarkResolved {
+                destination,
+                outcome,
+            }) {
+                Ok(()) => {}
+                // The queue is full of commands or answers the loop has not
+                // drained: the limit, and the readout for it.
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    ferroan_diag::drop_bound(
+                        ferroan_diag::CLIENT_SERVER_TELEPORT_QUEUE,
+                        Kind::Hard,
+                        crate::server_teleport::SERVER_TELEPORT_QUEUE as u64,
+                        crate::server_teleport::SERVER_TELEPORT_QUEUE as u64 + 1,
+                        "server teleport",
+                    );
+                }
+                // The seat ended while the read ran: the serve is over, and
+                // with it the agent's place here. Dropped silently, as
+                // `teleport_name`'s own push-back is.
+                Err(mpsc::error::TrySendError::Closed(_)) => {}
+            }
+        });
+        Ok(())
+    }
+
+    /// The landmark resolution's answer: the pin's two branches at
+    /// `EntityTransferModule.cs` 1660-1667. A grid miss is its own
+    /// `SendTeleportFailed("Landmark region not found")` (1656). A row the
+    /// grid answers is reduced through `Util.CompareRegionHandles` against
+    /// *that row's* rectangle — the landmark's own handle and position in, the
+    /// row's world location and size as the rectangle (`Util.cs` 484-496) —
+    /// and the reduced offset (1662) or the landmark's own position (1666)
+    /// then rides `RequestTeleportLocation` with the row's handle and the
+    /// pin's own `SetLastToTarget | ViaLandmark` (1663, 1667) — a pair this
+    /// arm adds, because the spec carries no flags and the pin's two are the
+    /// module's and not the script's. The circuit does the reduction because
+    /// the grid source supplies the rectangle and the circuit holds the one
+    /// rule. A failed read sends nothing, which is where
+    /// this leg parts from the pin: the pin's connector catches its own
+    /// transport failure and answers null (`GridServicesConnector.cs`
+    /// 229-248), and a null is the miss at 1653, so the pin sends the same
+    /// sentence it sends for a grid that has no such region.
+    /// [`LandmarkRegionOutcome::Failed`] carries that reading and the reason;
+    /// this arm follows the two sibling doors rather than settling it alone.
+    async fn teleport_landmark_resolved(
+        &mut self,
+        sock: &impl DatagramIo,
+        to: SocketAddr,
+        expect: &CircuitExpect,
+        destination: TeleportLandmarkDestination,
+        outcome: LandmarkRegionOutcome,
+    ) -> Result<(), CircuitError> {
+        let (handle, position) = match outcome {
+            LandmarkRegionOutcome::Found {
+                handle,
+                world_x,
+                world_y,
+                size_x,
+                size_y,
+            } => {
+                let reduced = teleport::compare_region_handles(
+                    destination.region_handle,
+                    destination.position,
+                    world_x,
+                    world_y,
+                    size_x,
+                    size_y,
+                );
+                // `else //region may had move to other grid slot. assume the lm
+                // position is good` (1665): the compare failed, so the
+                // landmark's own position is the destination.
+                (handle, reduced.unwrap_or(destination.position))
+            }
+            LandmarkRegionOutcome::NotFound => {
+                return self
+                    .send_teleport_failed(sock, to, expect, teleport::LANDMARK_NO_REGION)
+                    .await;
+            }
+            LandmarkRegionOutcome::Failed => return Ok(()),
+        };
+        self.teleport_to(
+            sock,
+            to,
+            expect,
+            handle,
+            position,
+            destination.look_at,
+            // The module's own pair, not the caller's: both branches of
+            // 1660-1667 hand `RequestTeleportLocation`
+            // `SetLastToTarget | ViaLandmark` (1663, 1667), whatever flags the
+            // script behind the landmark passed. The home leg adds its own pair
+            // the same way (`EntityTransferModule.TeleportHome` 1753-1754).
+            teleport::SET_LAST_TO_TARGET | teleport::VIA_LANDMARK,
         )
         .await
     }
@@ -6356,6 +6614,9 @@ struct CircuitInner {
     /// The region's region-by-name read for `ServerTeleport::RegionName`
     /// (Q511). Empty with the hub.
     name_source: Mutex<Option<Arc<dyn TeleportNameSource>>>,
+    /// The region's region-by-uuid read for `ServerTeleport::Landmark`
+    /// (Q482e). Empty with the hub.
+    landmark_source: Mutex<Option<Arc<dyn LandmarkRegionSource>>>,
 }
 
 impl Drop for CircuitInner {
@@ -6758,6 +7019,7 @@ impl CircuitServer {
                 teleport_hub: Mutex::new(None),
                 home_source: Mutex::new(None),
                 name_source: Mutex::new(None),
+                landmark_source: Mutex::new(None),
             }),
         })
     }
@@ -6926,17 +7188,20 @@ impl CircuitServer {
     /// Seat server-initiated teleports on every later serve (Q482c): `hub` is
     /// the region's seat map, whose deliver function the frame's teleport sink
     /// points at, `home` resolves `ServerTeleport::Home`'s `GridUserInfo`
-    /// read (`EntityTransferModule.TeleportHome` 1722, 1742) and `name`
-    /// resolves `ServerTeleport::RegionName`'s `GetRegionByName` read
-    /// (`Scene.cs` 5407, Q511). The region installs all three before logins
-    /// are enabled, the way it installs the parcel sink; a hub installed later
-    /// seats only the serves that start after it. An installed hub or source
-    /// is left as it was.
+    /// read (`EntityTransferModule.TeleportHome` 1722, 1742), `name` resolves
+    /// `ServerTeleport::RegionName`'s `GetRegionByName` read (`Scene.cs` 5407,
+    /// Q511) and `landmark` resolves `ServerTeleport::Landmark`'s
+    /// `GetRegionByUUID` read (`EntityTransferModule.RequestTeleportLandmark`
+    /// 1652, Q482e). The region installs all four before logins are enabled,
+    /// the way it installs the parcel sink; a hub installed later seats only
+    /// the serves that start after it. An installed hub or source is left as
+    /// it was.
     pub fn install_server_teleport(
         &self,
         hub: ServerTeleportHub,
         home: Arc<dyn HomeSource>,
         name: Arc<dyn TeleportNameSource>,
+        landmark: Arc<dyn LandmarkRegionSource>,
     ) {
         let mut slot = self
             .inner
@@ -6961,6 +7226,14 @@ impl CircuitServer {
             .unwrap_or_else(|poison| poison.into_inner());
         if name_slot.is_none() {
             *name_slot = Some(name);
+        }
+        let mut landmark_slot = self
+            .inner
+            .landmark_source
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if landmark_slot.is_none() {
+            *landmark_slot = Some(landmark);
         }
     }
 
@@ -7325,6 +7598,12 @@ impl CircuitServer {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .clone();
+        let landmark = self
+            .inner
+            .landmark_source
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
         serve_socket_reporting(
             &session,
             expect,
@@ -7347,6 +7626,7 @@ impl CircuitServer {
                 teleport_hub,
                 home,
                 name,
+                landmark,
                 throttles: Some(Arc::clone(&self.inner.throttles)),
                 peers: Some(Arc::clone(&self.inner.peers)),
                 #[cfg(test)]
@@ -7378,6 +7658,9 @@ struct ServeExtra<'a> {
     /// The region's region-by-name read for `ServerTeleport::RegionName`
     /// (Q511). Absent with `home`.
     name: Option<Arc<dyn TeleportNameSource>>,
+    /// The region's region-by-uuid read for `ServerTeleport::Landmark`
+    /// (Q482e). Absent with `home`.
+    landmark: Option<Arc<dyn LandmarkRegionSource>>,
     throttles: Option<Arc<ThrottleBoard>>,
     /// The region's viewer-address board, published on `UseCircuitCode` so the
     /// scene can read the owner viewer's circuit address back (Q374a). Absent in
@@ -7423,6 +7706,7 @@ async fn serve_socket(
             teleport_hub: None,
             home: None,
             name: None,
+            landmark: None,
             throttles: None,
             peers: None,
             #[cfg(test)]
@@ -7499,6 +7783,7 @@ async fn serve_socket_reporting(
     state.pending_hub = extra.teleport_hub;
     state.home_source = extra.home;
     state.name_source = extra.name;
+    state.landmark_source = extra.landmark;
     #[cfg(test)]
     if let Some(seated) = extra.seated {
         state.peer = Some(seated.peer);
@@ -8092,6 +8377,7 @@ impl SeatedSend {
                     teleport_hub: None,
                     home: None,
                     name: None,
+                    landmark: None,
                     throttles: None,
                     peers: None,
                     seated: Some(SeatedViewer { peer, seat }),

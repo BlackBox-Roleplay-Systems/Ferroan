@@ -5632,6 +5632,7 @@ async fn a_full_inbox_does_not_starve_a_stop() {
                 teleport_hub: None,
                 home: None,
                 name: None,
+                landmark: None,
                 throttles: None,
                 peers: None,
                 seated: None,
@@ -17060,6 +17061,563 @@ impl TeleportNameSource for CountingName {
         self.calls.fetch_add(1, Ordering::AcqRel);
         Box::pin(std::future::ready(TeleportNameOutcome::Failed))
     }
+}
+
+// ---- Q482e: the landmark door, the region-by-uuid read behind `Landmark` ----
+
+/// A landmark source that answers with whatever the test queued, in order, and
+/// counts every read, the shape [`StubName`] has for the name leg.
+#[derive(Clone)]
+struct StubLandmark {
+    outcomes: Arc<Mutex<VecDeque<LandmarkRegionOutcome>>>,
+    calls: Arc<AtomicUsize>,
+    /// Every `region_id` the read was asked for, in order: the pin passes the
+    /// landmark's own `RegionID` and the null scope
+    /// (`EntityTransferModule.cs` 1652 at Pin10), and the scope is not this
+    /// trait's parameter, so the id is the only argument worth observing.
+    asked: Arc<Mutex<Vec<Uuid>>>,
+}
+
+impl StubLandmark {
+    fn new(outcomes: Vec<LandmarkRegionOutcome>) -> Self {
+        Self {
+            outcomes: Arc::new(Mutex::new(outcomes.into())),
+            calls: Arc::new(AtomicUsize::new(0)),
+            asked: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+}
+
+impl LandmarkRegionSource for StubLandmark {
+    fn region_by_uuid(
+        &self,
+        region_id: Uuid,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = LandmarkRegionOutcome> + Send + '_>>
+    {
+        self.calls.fetch_add(1, Ordering::AcqRel);
+        self.asked
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(region_id);
+        let outcome = self
+            .outcomes
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .pop_front()
+            .unwrap_or(LandmarkRegionOutcome::Failed);
+        Box::pin(std::future::ready(outcome))
+    }
+}
+
+/// A landmark source whose reads stay in flight until the test releases the
+/// gate, as [`HeldName`] is for the name leg.
+struct HeldLandmark {
+    calls: Arc<AtomicUsize>,
+    gate: tokio::sync::broadcast::Sender<()>,
+}
+
+impl LandmarkRegionSource for HeldLandmark {
+    fn region_by_uuid(
+        &self,
+        _region_id: Uuid,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = LandmarkRegionOutcome> + Send + '_>>
+    {
+        self.calls.fetch_add(1, Ordering::AcqRel);
+        let mut gate = self.gate.subscribe();
+        Box::pin(async move {
+            let _ = gate.recv().await;
+            LandmarkRegionOutcome::Failed
+        })
+    }
+}
+
+/// A landmark source that counts its reads and answers `Failed` at once, the
+/// shape [`CountingName`] has for the name leg.
+struct CountingLandmark {
+    calls: Arc<AtomicUsize>,
+}
+
+impl LandmarkRegionSource for CountingLandmark {
+    fn region_by_uuid(
+        &self,
+        _region_id: Uuid,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = LandmarkRegionOutcome> + Send + '_>>
+    {
+        self.calls.fetch_add(1, Ordering::AcqRel);
+        Box::pin(std::future::ready(LandmarkRegionOutcome::Failed))
+    }
+}
+
+/// The landmark's own region identifier, the argument the read takes.
+const LANDMARK_REGION_ID: Uuid = Uuid::from_u128(21);
+/// `AssetLandmark.RegionHandle` the two reducing tests carry: world location
+/// (1088, 1056), which is 64 m east and 32 m north of the row the grid answers
+/// and so reduces inside it.
+const LANDMARK_HANDLE: u64 = (1088u64 << 32) | 1056;
+/// `AssetLandmark.Position` inside that rectangle: the pin reduces it to
+/// `[94, 72, 25]` (1660-1662) and keeps it whole when the reduction fails
+/// (1665-1667).
+const LANDMARK_POSITION: [f32; 3] = [30.0, 40.0, 25.0];
+const LANDMARK_LOOK: [f32; 3] = [1.0, 0.0, 0.0];
+/// The handle the grid's row carries, `Util.UIntsToLong` over the seated
+/// region's own world location (`IGridService.cs` 496-499). It is the
+/// destination, and it is this region's handle, so `teleport_to` takes its
+/// local path — the one the name leg's found test proves and a far handle
+/// would answer with a hop instead.
+const LANDMARK_ROW_HANDLE: u64 = (1024u64 << 32) | 1024;
+/// The row's rectangle, in the `Found` answer the two reducing tests queue.
+const LANDMARK_ROW: LandmarkRegionOutcome = LandmarkRegionOutcome::Found {
+    handle: LANDMARK_ROW_HANDLE,
+    world_x: 1024,
+    world_y: 1024,
+    size_x: 256.,
+    size_y: 256.,
+};
+
+/// One `ServerTeleport::Landmark` command through the door, the way the serve
+/// loop's seat arm delivers it.
+fn landmark_command(region_handle: u64, position: [f32; 3]) -> ServerTeleportCommand {
+    ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::Landmark {
+        region_id: LANDMARK_REGION_ID,
+        region_handle,
+        position,
+        look_at: LANDMARK_LOOK,
+    })
+}
+
+async fn send_landmark_command(
+    state: &mut State,
+    io: &FakeIo,
+    expect: &CircuitExpect,
+    region_handle: u64,
+    position: [f32; 3],
+) {
+    state
+        .server_teleport_command(
+            io,
+            peer(),
+            expect,
+            landmark_command(region_handle, position),
+        )
+        .await
+        .unwrap();
+}
+
+/// The spawned read's answer, off the seat's own queue, as [`name_answer`] is.
+async fn landmark_answer(state: &mut State) -> ServerTeleportCommand {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        state
+            .teleport_seat
+            .as_mut()
+            .expect("the seat")
+            .rx
+            .recv()
+            .await
+    })
+    .await
+    .expect("the spawned read answered")
+    .expect("the seat is open")
+}
+
+/// The `client.server-teleport-landmark-reads` drops the process-wide metrics
+/// carry, read the way [`name_read_drop_count`] reads its own.
+fn landmark_read_drop_count(metrics: &str) -> u64 {
+    let prefix = format!(
+        "ferroan_limit_hits_total{{limit=\"{}\",action=\"drop\"}} ",
+        ferroan_diag::CLIENT_SERVER_TELEPORT_LANDMARK_READS
+    );
+    metrics
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+        .unwrap_or(0)
+}
+
+/// The seated region the landmark tests use: world location (1024, 1024) and
+/// the 256 m square [`TeleportRegion::flat`] gives, which the flat shape
+/// cannot express and the reduction needs — a rectangle at the origin would
+/// reduce every landmark handle to itself and prove nothing about the
+/// difference between the landmark's position and the offset.
+fn seated_landmark_region() -> crate::teleport::TeleportRegion {
+    crate::teleport::TeleportRegion {
+        world_x: 1024,
+        world_y: 1024,
+        ..crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0])
+    }
+}
+
+/// The landmark door's reducing branch (`EntityTransferModule.cs` 1660-1663):
+/// the row the grid answers carries the handle the teleport goes to and the
+/// rectangle the landmark's position is reduced against, and the packet carries
+/// the **offset** and not the landmark's own position — 64 m east and 32 m
+/// north of the row's origin, so `[30, 40, 25]` lands at `[94, 72, 25]`. The
+/// flags are the module's own pair, `SetLastToTarget | ViaLandmark`
+/// (`Constants.cs` 116, 120), which the spec carries no room for and this arm
+/// adds.
+#[tokio::test]
+async fn the_landmark_door_lands_the_reduced_offset_and_the_modules_flags() {
+    use ferroan_protocol::msgs::{TeleportLocal, TeleportStart};
+    let (mut state, expect, io) = seated_teleport(seated_landmark_region());
+    let places = Arc::new(Mutex::new(HashMap::new()));
+    state.login_scene = Some(recording_scene(Arc::clone(&places)));
+    let hub = ServerTeleportHub::new();
+    state.teleport_seat = Some(hub.seat(expect.agent_id));
+    let source = StubLandmark::new(vec![LANDMARK_ROW]);
+    let calls = Arc::clone(&source.calls);
+    let asked = Arc::clone(&source.asked);
+    state.landmark_source = Some(Arc::new(source));
+
+    send_landmark_command(&mut state, &io, &expect, LANDMARK_HANDLE, LANDMARK_POSITION).await;
+    let command = landmark_answer(&mut state).await;
+    match &command {
+        ServerTeleportCommand::LandmarkResolved {
+            destination,
+            outcome,
+        } => {
+            assert_eq!(*outcome, LANDMARK_ROW);
+            // The landmark's own handle and position ride back whole: the
+            // reduction reads them against a rectangle the circuit does not
+            // hold, and a second frame call for the same agent cannot
+            // substitute its own destination between the command and the
+            // answer.
+            assert_eq!(destination.region_id, LANDMARK_REGION_ID);
+            assert_eq!(destination.region_handle, LANDMARK_HANDLE);
+            assert_eq!(destination.position, LANDMARK_POSITION);
+            assert_eq!(destination.look_at, LANDMARK_LOOK);
+        }
+        other => panic!("the seat carries the read's answer: {other:?}"),
+    }
+    state
+        .server_teleport_command(&io, peer(), &expect, command)
+        .await
+        .unwrap();
+    release_throttled(&mut state, &io).await;
+    assert_eq!(message_ids(&io), vec![TeleportStart::ID, TeleportLocal::ID]);
+    let bytes = io.sent.lock().unwrap().last().unwrap().clone();
+    let local = parse_packet(&bytes)
+        .unwrap()
+        .decode::<TeleportLocal>()
+        .unwrap();
+    // The offset, not the landmark's position: `1088 - 1024 + 30` and
+    // `1056 - 1024 + 40`, both inside the row's 256 m square.
+    assert_eq!(local.info.position.to_array(), [94.0, 72.0, 25.0]);
+    assert_eq!(local.info.look_at.to_array(), LANDMARK_LOOK);
+    assert_eq!(
+        local.info.teleport_flags,
+        crate::teleport::SET_LAST_TO_TARGET | crate::teleport::VIA_LANDMARK,
+        "the module's pair, which the spec carries no field for"
+    );
+    assert_eq!(state.arrival.position, [94.0, 72.0, 25.0]);
+    assert_eq!(
+        *places.lock().unwrap(),
+        HashMap::from([(expect.agent_id, [94.0, 72.0, 25.0])])
+    );
+    assert_eq!(
+        *asked.lock().unwrap(),
+        vec![LANDMARK_REGION_ID],
+        "the read is asked for the landmark's own region id"
+    );
+    assert_eq!(calls.load(Ordering::Acquire), 1, "one read, one answer");
+}
+
+/// The landmark door's other branch (1665-1667): a landmark whose region has
+/// moved since it was written carries a handle the row no longer answers, the
+/// compare fails, and the pin keeps the landmark's own position —
+/// `else //region may had move to other grid slot. assume the lm position is
+/// good`. The packet then carries `[30, 40, 25]` whole, which is also inside
+/// the seated region, so the local path still answers.
+#[tokio::test]
+async fn the_landmark_door_keeps_the_landmark_position_when_the_reduction_fails() {
+    use ferroan_protocol::msgs::{TeleportLocal, TeleportStart};
+    let (mut state, expect, io) = seated_teleport(seated_landmark_region());
+    // The local path needs the scene to answer the move, as the name leg's
+    // found test installs it: without one `teleport_to` answers
+    // `Could not process the teleport` when `teleport_scene` refuses, and
+    // proves nothing here.
+    state.login_scene = Some(recording_scene(Arc::new(Mutex::new(HashMap::new()))));
+    state.teleport_seat = Some(ServerTeleportHub::new().seat(expect.agent_id));
+    state.landmark_source = Some(Arc::new(StubLandmark::new(vec![LANDMARK_ROW])));
+
+    // A handle 1024 m east and 2048 m north of the row: `2048 - 1024 + 30` is
+    // outside the row's square, so the compare fails.
+    let moved = (2048u64 << 32) | 3072;
+    send_landmark_command(&mut state, &io, &expect, moved, LANDMARK_POSITION).await;
+    let command = landmark_answer(&mut state).await;
+    state
+        .server_teleport_command(&io, peer(), &expect, command)
+        .await
+        .unwrap();
+    release_throttled(&mut state, &io).await;
+    assert_eq!(message_ids(&io), vec![TeleportStart::ID, TeleportLocal::ID]);
+    let bytes = io.sent.lock().unwrap().last().unwrap().clone();
+    let local = parse_packet(&bytes)
+        .unwrap()
+        .decode::<TeleportLocal>()
+        .unwrap();
+    assert_eq!(
+        local.info.position.to_array(),
+        LANDMARK_POSITION,
+        "the compare failed, so the landmark's own position is the destination"
+    );
+    assert_eq!(
+        local.info.teleport_flags,
+        crate::teleport::SET_LAST_TO_TARGET | crate::teleport::VIA_LANDMARK,
+        "the failed branch carries the same pair (1667)"
+    );
+}
+
+/// The landmark door's two non-teleport answers, and the one packet each of
+/// them may send. A grid miss is the pin's own sentence with no interpolation —
+/// `SendTeleportFailed("Landmark region not found")`
+/// (`EntityTransferModule.cs` 1656 at Pin10), unlike the name leg's, which
+/// `Scene.cs` 5415 builds with the script's name in it. A failed read sends
+/// nothing, which is where this leg parts from the pin: C#'s connector catches
+/// its own transport failure and answers null (`GridServicesConnector.cs`
+/// 229-248), and a null is the miss at 1653, so the pin sends the same
+/// sentence. [`LandmarkRegionOutcome::Failed`] records that split and the
+/// circuit follows the two sibling doors rather than settling it alone.
+#[tokio::test]
+async fn the_landmark_door_sends_the_pins_sentence_and_is_silent_when_the_read_fails() {
+    use ferroan_protocol::msgs::TeleportFailed;
+    let cases: Vec<(LandmarkRegionOutcome, Option<&str>)> = vec![
+        (
+            LandmarkRegionOutcome::NotFound,
+            Some("Landmark region not found"),
+        ),
+        (LandmarkRegionOutcome::Failed, None),
+    ];
+    for (outcome, reason) in cases {
+        let (mut state, expect, io) = seated_teleport(seated_landmark_region());
+        state.teleport_seat = Some(ServerTeleportHub::new().seat(expect.agent_id));
+        let source = StubLandmark::new(vec![outcome]);
+        let calls = Arc::clone(&source.calls);
+        let asked = Arc::clone(&source.asked);
+        state.landmark_source = Some(Arc::new(source));
+        send_landmark_command(&mut state, &io, &expect, LANDMARK_HANDLE, LANDMARK_POSITION).await;
+        let command = landmark_answer(&mut state).await;
+        assert!(
+            matches!(command, ServerTeleportCommand::LandmarkResolved { outcome: seen, .. } if seen == outcome),
+            "the seat carries the read's answer: {command:?}"
+        );
+        state
+            .server_teleport_command(&io, peer(), &expect, command)
+            .await
+            .unwrap();
+        release_throttled(&mut state, &io).await;
+        match reason {
+            Some(reason) => {
+                assert_eq!(message_ids(&io), vec![TeleportFailed::ID]);
+                let bytes = io.sent.lock().unwrap().last().unwrap().clone();
+                let failed = parse_packet(&bytes)
+                    .unwrap()
+                    .decode::<TeleportFailed>()
+                    .unwrap();
+                assert_eq!(failed.info.agent_id, expect.agent_id);
+                // A literal, so the sentence the production sends is checked
+                // against the pin's own and not assumed by it.
+                assert_eq!(ferroan_protocol::field_str(&failed.info.reason), reason);
+            }
+            None => assert!(message_ids(&io).is_empty(), "the failed read is silent"),
+        }
+        assert_eq!(
+            *asked.lock().unwrap(),
+            vec![LANDMARK_REGION_ID],
+            "the miss is answered for the region the landmark named"
+        );
+        assert_eq!(calls.load(Ordering::Acquire), 1, "one read per command");
+    }
+}
+
+/// The landmark door's concurrent-read bound
+/// (`client.server-teleport-landmark-reads`), the argument
+/// [`the_name_door_bounds_its_concurrent_reads`] makes one step further along
+/// the pin's path: a command drained into a read has left the seat queue, so
+/// the queue's own bound does not bound the reads, and the circuit counts its
+/// in-flight reads and drops the command past the cap with a readout and no
+/// packet. Sixteen reads hold on the gate; the seventeenth spawns none.
+#[tokio::test]
+async fn the_landmark_door_bounds_its_concurrent_reads() {
+    let (mut state, expect, io) = seated_teleport(seated_landmark_region());
+    state.teleport_seat = Some(ServerTeleportHub::new().seat(expect.agent_id));
+    let (gate, _receiver) = tokio::sync::broadcast::channel::<()>(16);
+    let landmark = Arc::new(HeldLandmark {
+        calls: Arc::new(AtomicUsize::new(0)),
+        gate: gate.clone(),
+    });
+    let calls = Arc::clone(&landmark.calls);
+    state.landmark_source = Some(landmark);
+
+    for _ in 0..MAX_LANDMARK_READS {
+        send_landmark_command(&mut state, &io, &expect, LANDMARK_HANDLE, LANDMARK_POSITION).await;
+    }
+    let before = landmark_read_drop_count(&ferroan_diag::metrics());
+    // The seventeenth is past the cap: dropped with a readout, no packet, and
+    // no read spawned for it.
+    send_landmark_command(&mut state, &io, &expect, LANDMARK_HANDLE, LANDMARK_POSITION).await;
+    assert!(
+        message_ids(&io).is_empty(),
+        "the dropped command sends no packet"
+    );
+    for _ in 0..1000 {
+        if landmark_read_drop_count(&ferroan_diag::metrics()) > before {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        landmark_read_drop_count(&ferroan_diag::metrics()),
+        before + 1,
+        "the dropped read reports its own limit id"
+    );
+    // Every spawned read arrives and waits on the gate...
+    for _ in 0..1000 {
+        if calls.load(Ordering::Acquire) >= MAX_LANDMARK_READS {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        calls.load(Ordering::Acquire),
+        MAX_LANDMARK_READS,
+        "the cap holds: no read spawned past it"
+    );
+    // ...and the gate releases them: every read frees its slot.
+    gate.send(()).unwrap();
+    for _ in 0..MAX_LANDMARK_READS {
+        let command = landmark_answer(&mut state).await;
+        assert!(matches!(
+            command,
+            ServerTeleportCommand::LandmarkResolved {
+                outcome: LandmarkRegionOutcome::Failed,
+                ..
+            }
+        ));
+    }
+    for _ in 0..1000 {
+        if state.landmark_reads.load(Ordering::Acquire) == 0 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        state.landmark_reads.load(Ordering::Acquire),
+        0,
+        "every read freed its slot"
+    );
+}
+
+/// The three legs that answer before any read, as
+/// [`the_name_door_refuses_a_child_and_a_missing_source_before_the_read`] makes
+/// them: the in-transit agent, the child refusal, both carried by the pin's
+/// guard at `EntityTransferModule.cs` 1649 — which returns silently and so
+/// sends no packet, unlike `Teleport`'s own child leg (620-627) and the
+/// in-transit sentence `Scene.cs` 5444-5448 answers for a door that reaches
+/// it — and the call with neither a landmark source nor a seat, which has
+/// nowhere to resolve. All three are silent, and the seat and the source are
+/// installed in the second and third cases on purpose so that a wiring which
+/// dropped a guard would fall through to a read that counts and reddens the
+/// assertion.
+#[tokio::test]
+async fn the_landmark_door_refuses_before_the_read_and_is_silent() {
+    // No source and no seat: the command has nowhere to resolve.
+    let (mut state, expect, io) = seated_teleport(seated_landmark_region());
+    send_landmark_command(&mut state, &io, &expect, LANDMARK_HANDLE, LANDMARK_POSITION).await;
+    assert!(
+        message_ids(&io).is_empty(),
+        "an unresolvable call is silent"
+    );
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        state.landmark_reads.load(Ordering::Acquire),
+        0,
+        "an unresolvable call takes no slot"
+    );
+
+    // A child, with the seat and a counting source installed beside it.
+    let slot = crate::return_hop::ReturnSlot::new(true);
+    let config = ArrivalConfig {
+        teleport: Some(seated_landmark_region()),
+        return_slot: Some(slot),
+        ..ArrivalConfig::default()
+    };
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), config);
+    state.peer = Some(peer());
+    state.teleport_seat = Some(ServerTeleportHub::new().seat(expect.agent_id));
+    let calls = Arc::new(AtomicUsize::new(0));
+    state.landmark_source = Some(Arc::new(CountingLandmark {
+        calls: Arc::clone(&calls),
+    }));
+    let io = FakeIo::default();
+    send_landmark_command(&mut state, &io, &expect, LANDMARK_HANDLE, LANDMARK_POSITION).await;
+    assert!(
+        message_ids(&io).is_empty(),
+        "a child agent is told nothing by this leg"
+    );
+    // The read leaves on a spawned task, so the count is only a proof after the
+    // runtime has had the chance to run it: a guard that were dropped would
+    // spawn, take the circuit's slot and count here.
+    for _ in 0..1000 {
+        if calls.load(Ordering::Acquire) > 0 || state.landmark_reads.load(Ordering::Acquire) > 0 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        calls.load(Ordering::Acquire),
+        0,
+        "the child guard runs before the read"
+    );
+    assert_eq!(
+        state.landmark_reads.load(Ordering::Acquire),
+        0,
+        "the child guard takes no slot"
+    );
+
+    // An agent already in transit, with the seat and a counting source
+    // installed beside it. The pin's guard at 1649 returns here and sends
+    // nothing; the sentence-bearing guards are behind it on this path
+    // (`Scene.cs` 5444-5448, reached from 1662 and 1666, and `Teleport`'s
+    // `SetInTransit` at 643-651), so a wiring that dropped this one would
+    // spend the read and then answer `TeleportFailed` the pin never sends.
+    let (mut state, expect, io) = seated_teleport(seated_landmark_region());
+    state.in_transit = true;
+    state.teleport_seat = Some(ServerTeleportHub::new().seat(expect.agent_id));
+    let calls = Arc::new(AtomicUsize::new(0));
+    state.landmark_source = Some(Arc::new(CountingLandmark {
+        calls: Arc::clone(&calls),
+    }));
+    send_landmark_command(&mut state, &io, &expect, LANDMARK_HANDLE, LANDMARK_POSITION).await;
+    assert!(
+        message_ids(&io).is_empty(),
+        "an in-transit agent is told nothing, as 1649 tells it nothing"
+    );
+    for _ in 0..1000 {
+        if calls.load(Ordering::Acquire) > 0 || state.landmark_reads.load(Ordering::Acquire) > 0 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        calls.load(Ordering::Acquire),
+        0,
+        "the in-transit guard runs before the read"
+    );
+    assert_eq!(
+        state.landmark_reads.load(Ordering::Acquire),
+        0,
+        "the in-transit guard takes no slot"
+    );
 }
 
 // The Q735 Xfer decode arms: the three viewer messages the circuit posts to
