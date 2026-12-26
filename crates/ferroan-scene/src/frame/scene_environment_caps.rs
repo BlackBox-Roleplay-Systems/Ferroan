@@ -368,7 +368,7 @@ impl Scene {
     /// yet. The bare `child_agent()` flag is not: it leaves a login that has
     /// posted its pose and not arrived looking rooted, where the pin's flag is
     /// still set, and [`Scene::presence_is_root`] (`crates/ferroan-scene/src/frame.rs`
-    /// 31364-31368) is the same predicate this one is built from.
+    /// 31668-31672) is the same predicate this one is built from.
     ///
     /// `IsNPC` is `PresenceType.Npc` over the presence's own kind
     /// (`ScenePresence.cs` 137, set from the constructor's argument at 1189),

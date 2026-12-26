@@ -131,7 +131,7 @@ fn cap_of(name: &str, parcel: i32) -> (String, usize) {
 
 /// The parcel `test_parcel_cover` seeded, carrying `cell` at `version`. The
 /// version is set rather than left at the `-1` the `Parcel` initialiser writes
-/// (parcels.rs 229), because 2154's read and 2163's comparison are the two
+/// (parcels.rs 230), because 2154's read and 2163's comparison are the two
 /// halves of what the delete's `moved` means.
 fn cover(cell: Option<&str>, version: i32) -> Arc<ParcelMap> {
     let mut map = crate::parcels::test_parcel_cover(REGION, 0);
@@ -207,7 +207,7 @@ fn owned(
 }
 
 /// The viewer's login membership map takes `group` at `powers`, the state the
-/// region installs at attach and `login_groups` (frame.rs 35138-35143) answers
+/// region installs at attach and `login_groups` (frame.rs 35582-35587) answers
 /// — the map 571's `CanEditParcelProperties` reads through
 /// `PermissionsModule.IsGroupMember`. Unlike `ban_enforcement.rs`'s helper of
 /// the same name this one carries a power, because 571 asks for one bit and the
@@ -457,7 +457,7 @@ fn the_delete_of_a_version_that_did_not_move_walks_no_viewer() {
 }
 
 /// A parcel that never carried an environment: the fresh `Parcel`
-/// initialiser's `-1` with a null cell (parcels.rs 229), which the store load
+/// initialiser's `-1` with a null cell (parcels.rs 230), which the store load
 /// writes the same way (`SQLiteSimulationData.cs` 2077-2081). Found, stored,
 /// and neither call below it run.
 #[test]
@@ -842,7 +842,7 @@ fn the_region_write_of_an_absent_viewer_answers_absent() {
 #[derive(Clone, Copy, Debug)]
 enum Seat {
     /// A login the arrival has not sampled. `Request::Pose` seats the presence
-    /// with its actor down (`frame.rs` 11566-11573), which is the pin's
+    /// with its actor down (`frame.rs` 11815-11822), which is the pin's
     /// constructor state — `IsChildAgent = true` at `ScenePresence.cs` 1185 — and
     /// not `MakeRootAgent`'s at 1484, so `CompleteMovement` has not run. This is
     /// the state that tells `Body::is_child` from `child_agent()` alone: the
