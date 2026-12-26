@@ -9236,6 +9236,178 @@ mod tests {
         task.await.unwrap().unwrap();
     }
 
+    /// The drop counter for one limit id, read out of the metrics render: the
+    /// readout `refuse_hits` above takes for `udp.derez-transactions`, for a
+    /// bound that drops rather than refuses.
+    fn bound_hits(limit: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"drop\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The answer `GroupsModule.ActivateGroup` (788-799) gives for one group,
+    /// the shape `an_activate_group_is_answered_with_the_387_the_title_post_and_the_389`
+    /// builds inline: the active group's own data, its title, and its one
+    /// membership row.
+    fn activate_answer(group: Uuid) -> super::SceneGroupUpdate {
+        super::SceneGroupUpdate {
+            agent_data: super::SceneAgentData {
+                first_name: "Chat".to_string(),
+                last_name: "Bot".to_string(),
+                group_title: "Member".to_string(),
+                group_name: "East".to_string(),
+                active_group_id: group,
+                group_powers: 33554440,
+            },
+            title: "Member".to_string(),
+            memberships: vec![super::SceneGroupMembership {
+                group_id: group,
+                group_name: "East".to_string(),
+                group_powers: 33554440,
+                accept_notices: true,
+                group_insignia_id: Uuid::from_u128(0xbb),
+                contribution: 7,
+                list_in_profile: true,
+            }],
+        }
+    }
+
+    /// The in-flight bound `docs/limits/client.group-requests.md` names: eight
+    /// bridges per circuit, and a ninth request posted while all eight are
+    /// running is refused before its bridge is spawned, answers nothing, and
+    /// reports the bound once.
+    ///
+    /// The bound is Ferroan's and not the pin's. `HandleActivateGroup`
+    /// (`LLClientView.cs` 11806-11813) is a null-module test and one call, and
+    /// 8680 registers the 368 async with no count behind it, so the pin runs as
+    /// many of these as a client posts at once; AGENTS.md section 6 bounds them
+    /// here instead, and `a_uuid_group_name_request_past_the_bound_is_refused_whole`
+    /// above is the same readout for the 64-block bound beside it.
+    ///
+    /// The cap is only reachable while bridges run together, so the scene holds
+    /// every activate answer on a gate the test opens afterwards: a scene that
+    /// answered at once would let each bridge finish before the next request
+    /// arrived and the count would never climb past one. Nine packets carry
+    /// nine different group ids, and the 351 is not the request used here
+    /// because its ten-second quiet window would suppress eight of the nine and
+    /// the test would witness that bound instead of this one.
+    #[tokio::test]
+    async fn a_ninth_group_request_is_refused_while_eight_bridges_hold() {
+        use ferroan_protocol::msgs::{ActivateGroup, AgentDataUpdate};
+        let server = CircuitServer::bind().await.unwrap();
+        let asked: Arc<Mutex<Vec<Uuid>>> = Arc::new(Mutex::new(Vec::new()));
+        let counted = Arc::clone(&asked);
+        // A gate and not an event: the test opens it after every request has
+        // been posted, so a bridge that only reaches its await then still finds
+        // the permits it is owed.
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let held = Arc::clone(&gate);
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            // The id is copied out of the call before the future takes it, so
+            // nothing the answer holds borrows the call this closure was given.
+            let group = match &call {
+                SceneCall::ActivateGroup(group) => Some(*group),
+                _ => None,
+            };
+            if let Some(group) = group {
+                counted.lock().unwrap().push(group);
+                let gate = Arc::clone(&held);
+                return crate::circuit::SceneAnswer::wait(async move {
+                    let _permit = gate.acquire().await;
+                    Ok(SceneReply::GroupUpdate(activate_answer(group)))
+                });
+            }
+            let result: crate::circuit::SceneResult = match call {
+                // The title post the circuit makes between the two sends.
+                SceneCall::GroupTitle(_) => Ok(SceneReply::Applied),
+                _ => Ok(SceneReply::Missing),
+            };
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(60)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+
+        // Read before the ninth request goes out, so the delta below is this
+        // test's own refusal and not another test's.
+        let refused_before = bound_hits(ferroan_diag::CLIENT_GROUP_REQUESTS);
+        let groups: Vec<Uuid> = (0..=super::MAX_GROUP_REQUESTS)
+            .map(|index| Uuid::from_u128(0x40 + u128::try_from(index).unwrap()))
+            .collect();
+        assert_eq!(groups.len(), super::MAX_GROUP_REQUESTS + 1);
+        let ninth = groups[super::MAX_GROUP_REQUESTS];
+        let mut seq = 2u32;
+        for group in &groups {
+            let mut request = ActivateGroup::default();
+            request.agent_data.agent_id = agent.agent_id;
+            request.agent_data.session_id = agent.session_id;
+            request.agent_data.group_id = *group;
+            send(&sock, addr, seq, &request, true).await;
+            seq += 1;
+        }
+
+        // Wait for the count to stop moving rather than for it to reach eight:
+        // a cap that did not hold would post its ninth bridge a moment later,
+        // and stopping at eight would read that as the refusal it is not. Half
+        // a second unmoved is the window.
+        let mut last = usize::MAX;
+        let mut still = 0;
+        for _ in 0..120 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let now = asked.lock().unwrap().len();
+            still = if now == last { still + 1 } else { 0 };
+            last = now;
+            if still >= 5 {
+                break;
+            }
+        }
+        let asked = asked.lock().unwrap().clone();
+        assert_eq!(
+            asked.len(),
+            super::MAX_GROUP_REQUESTS,
+            "the cap admits eight bridges for the nine requests posted"
+        );
+        assert!(
+            !asked.contains(&ninth),
+            "the ninth request's own group never reaches the scene"
+        );
+        assert_eq!(
+            bound_hits(ferroan_diag::CLIENT_GROUP_REQUESTS),
+            refused_before + 1,
+            "the refusal reports `client.group-requests` once"
+        );
+
+        // Open the gate. The answer channel holds eight, so eight answers fit
+        // and the send arm's own bound is not what fires here.
+        for _ in 0..super::MAX_GROUP_REQUESTS {
+            gate.add_permits(1);
+        }
+        let answered = drain(&sock, &mut buf, Duration::from_secs(2), |packet| {
+            (packet.id == AgentDataUpdate::ID).then_some(())
+        })
+        .await;
+        assert_eq!(
+            answered.len(),
+            super::MAX_GROUP_REQUESTS,
+            "the eight admitted bridges answer with their 387 and the ninth sends nothing"
+        );
+
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, seq, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
     /// `GroupTitlesRequest` (375) answers one 376 carrying every title, the
     /// packet's own `AgentID`, `GroupID` and `RequestID`, and each title cut
     /// through `Util.StringToBytes256` — `LLClientView.HandleGroupTitlesRequest`
