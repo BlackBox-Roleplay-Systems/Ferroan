@@ -604,6 +604,11 @@ mod scene_detected_pose;
 mod scene_engine_identity;
 mod scene_inventory_edits;
 mod scene_inventory_getters;
+// Q482e's landmark leg: `llTeleportAgent`'s landmark branch is the pin's one
+// scene-side body that reads an asset for a teleport, so the scan, the door
+// admission and the answer's decode live in their own module and this file
+// carries only the `mod` line, the two declarations and the dispatch arms.
+mod scene_landmark_teleport;
 mod scene_link_inventory;
 mod scene_object_animation;
 // Q757's own module, in the same run: the `ObjectOwner` post into the inbound
@@ -631,6 +636,15 @@ mod scene_camera_constants;
 // busy; the declarations and the dispatch arms below are the only edits it
 // carries, as the Q795c split asks and Q490's and Q495's rows did.
 mod scene_agent_information;
+// Q562's agent-queries row: the five of P4.G27.6's nine `iw*` calls whose
+// answer the frame already owns — `iwActiveGroup`, `iwAvatarOnLink`,
+// `iwGetAgentList`, `iwGetAppearanceParam` and `iwIsPlusUser`, ids
+// 56200-56204. New methods of this row land there and not in this file, which
+// is busy; the declaration and the one dispatch arm below are the whole of its
+// edit here, as Q483's and Q495's rows did. The four calls the row leaves reach
+// a service or an asset rather than the scene, and `docs/found/Q562.md` names
+// each and what it owes.
+mod scene_agent_queries;
 // Q153c's avatar pose owner: the one decision of who writes an avatar's
 // position, the character seat, and the reconcile, feed and answer legs. New
 // code of this row lands there and not in this file, which is busy; the
@@ -694,6 +708,18 @@ mod scene_telehub;
 // fields and replies name: `SavedScript` for the take variant's reply and
 // `ScriptStore` for the install variant's field.
 mod script_save;
+// Q837's touch row (P4.20a), not a Q795 move: the three viewer grab packets —
+// `ObjectGrab`, `ObjectGrabUpdate` and `ObjectDeGrab` — post through the frame
+// to the script thread's `touch_start`, `touch` and `touch_end`. The handlers,
+// the apply arms and the detect record live in their own `impl TerrainFrame`
+// and `impl Scene`, and this file carries only the declaration and the
+// `GrabSurface` re-export, the shape Q466's, Q483's and Q757's rows set. The
+// pin's gate and pass rule over the held sessions is the scripting crate's
+// `post_object_touch` (Q272's seam), and the drag movement the pin runs beside
+// them is another row's, owned by none — `docs/found/Q837.md` names what the
+// row leaves out.
+mod scene_grab;
+pub use scene_grab::GrabSurface;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -3303,11 +3329,24 @@ pub(crate) enum Request {
     },
     /// One landmark fetch's answer, posted by the region's landmark worker
     /// with the job it took (Q448). The frame parses the landmark's text and
-    /// answers the asker's prim through the dataserver fan-out; the worker does
-    /// not wait. A stopped frame refuses the post.
+    /// answers the asker's prim through the dataserver fan-out, or moves the
+    /// agent a teleport job asked for (Q482e); the worker does not wait. A
+    /// stopped frame refuses the post.
     LandmarkFetched {
         job: crate::inventory_edits::LandmarkJob,
         fetch: crate::inventory_edits::LandmarkFetch,
+    },
+    /// `llTeleportAgent`'s landmark leg (Q482e), the request-shaped form of the
+    /// scan the pin runs before its read: find the named item in the asking
+    /// script's prim, admit the asset read through the landmark door, and answer
+    /// on a later frame. The gates and the throttle that run around it are
+    /// Q482b's.
+    LandmarkTeleport {
+        asker: Uuid,
+        asker_part: u32,
+        agent: Uuid,
+        name: Box<str>,
+        look_at: [f32; 3],
     },
     Layers {
         reply: oneshot::Sender<Vec<TerrainLayer>>,
@@ -7445,6 +7484,32 @@ impl TerrainFrame {
         self.request(Request::LandmarkFetched { job, fetch })
     }
 
+    /// `llTeleportAgent`'s landmark leg (Q482e), the request-shaped form of the
+    /// frame's internal rule: the named item is found in the asking script's
+    /// prim, its asset is read through the landmark door without the frame
+    /// waiting, and the agent is moved where the landmark names on a later
+    /// frame. A miss shouts the pin's one sentence and spends no queue slot.
+    /// The gates and the throttle that run around the body are Q482b's binding;
+    /// this is the one narrow internal call, in the shape
+    /// [`TerrainFrame::server_teleport`] is, and no LSL function is bound here.
+    /// A stopped frame refuses the post.
+    pub fn landmark_teleport(
+        &self,
+        asker: Uuid,
+        asker_part: u32,
+        agent: Uuid,
+        name: Box<str>,
+        look_at: [f32; 3],
+    ) -> Result<(), TerrainError> {
+        self.request(Request::LandmarkTeleport {
+            asker,
+            asker_part,
+            agent,
+            name,
+            look_at,
+        })
+    }
+
     /// Install the sink a given copy's bulk-update element is queued through.
     /// The region points it at one agent's event queue before logins are
     /// enabled. A missing sink logs and drops the element.
@@ -11473,6 +11538,15 @@ fn answer(
         }
         Request::LandmarkFetched { job, fetch } => {
             scene.landmark_fetched(job, fetch);
+        }
+        Request::LandmarkTeleport {
+            asker,
+            asker_part,
+            agent,
+            name,
+            look_at,
+        } => {
+            scene.landmark_teleport(asker, asker_part, agent, &name, look_at);
         }
         Request::Layers { reply } => {
             let _ = reply.send(layers.to_vec());
@@ -22809,6 +22883,18 @@ impl Scene {
             SCENE_GET_AGENT_LIST => self.scene_get_agent_list(call),
             SCENE_IS_FRIEND => self.scene_is_friend(call),
             SCENE_GET_VISUAL_PARAMS => self.scene_get_visual_params(call),
+            // Q562's agent-queries row — the five `iw*` calls of P4.G27.6 the
+            // frame can answer at ids 56200-56204. One arm and one call, as the
+            // identity, names and agent-data rows above: the bodies are the
+            // `impl Scene` methods in `frame/scene_agent_queries.rs`, the four
+            // scope constants are Q483's rather than a second copy, and the five
+            // ids arrive through the glob at the top of this file (Q806), so
+            // this arm adds no name list to it.
+            SCENE_ACTIVE_GROUP
+            | SCENE_AVATAR_ON_LINK
+            | SCENE_GET_AGENT_LIST_IW
+            | SCENE_GET_APPEARANCE_PARAM
+            | SCENE_IS_PLUS_USER => self.scene_agent_queries(call),
             // The three creation stamps are gated and `osGetPSTWallclock` is
             // not: each stamp's body opens with `OsslCheck(TlLow, ...)`
             // (`LSLSystemAPI.cs` 11938, 11945 and 11952 at Pin10) and the wall
@@ -37031,6 +37117,7 @@ fn step_avatars(
 mod tests {
     mod agent_data_scene_replay;
     mod agent_info_replay;
+    mod agent_queries_replay;
     mod agent_rot_replay;
     mod animation_replay;
     mod apparent_time_replay;
@@ -37159,6 +37246,7 @@ mod tests {
     mod save_appearance_replay;
     mod scale_replay;
     mod scene_admin;
+    mod scene_grab_replay;
     mod script_accounting_replay;
     mod script_rez_queue;
     mod set_home;
