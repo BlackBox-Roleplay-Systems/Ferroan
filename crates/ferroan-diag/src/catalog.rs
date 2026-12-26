@@ -789,6 +789,28 @@ pub const REGION_GIVE_WALK_FOLDERS: &str = "region.give-walk-folders";
 /// (`region.give-walk-items`, Q626): the rows the walk's packets accumulate
 /// before the frame delivers them. The same stop as the walk-folder ceiling's.
 pub const REGION_GIVE_WALK_ITEMS: &str = "region.give-walk-items";
+/// Group ids one region's group chat session dictionaries track (Q753). The
+/// pin's two dictionaries (`GroupsMessagingModule.cs` 78-79) have no bound and
+/// their keys never leave: `ResetAgentGroupChatSessions` (815-822) removes an
+/// agent from every list and leaves every group key behind, so the count grows
+/// with every distinct group any agent in the region ever opened a session in,
+/// until the process restarts. A group over the bound is not tracked and is
+/// invited nowhere, with this reported once; the events the viewer sees are
+/// unaffected.
+pub const REGION_GROUP_CHAT_SESSIONS: &str = "region.group-chat-sessions";
+/// Agents one group's group chat session lists hold (Q753). The pin has no
+/// bound. Both lists hold only agents who opened or sent in a session in this
+/// region. An agent over the bound is not tracked, so a later `SessionSend`
+/// to them re-invites instead of delivering; this is reported once.
+pub const REGION_GROUP_CHAT_MEMBERS: &str = "region.group-chat-members";
+/// Group chat session packets one region holds in flight (Q753). The pin runs
+/// `GroupsMessagingModule.OnInstantMessage` (649-725) on the client's async
+/// job queue, whose two connector calls are synchronous there, and bounds the
+/// queue at 5000 jobs per client (`JobEngine.cs` 66, 182-216). Ferroan's two
+/// calls are async, so the packet rides a spawned task and this bounds the
+/// tasks. A packet past the bound is dropped with this reported: the viewer
+/// gets no answer from the pin either, so nothing it can read changes.
+pub const REGION_GROUP_CHAT_POSTS: &str = "region.group-chat-posts";
 /// Remote-load starts the frame's queue holds (`region.remote-load-jobs`,
 /// Q452). One job is one admitted `llRemoteLoadScriptPin` start whose copied
 /// item has landed; the pin rez's on the calling run itself

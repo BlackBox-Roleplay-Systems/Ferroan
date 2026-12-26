@@ -470,14 +470,20 @@ pub enum SceneCall {
     RezObject(InventoryRez),
     /// `ImprovedInstantMessage` whose dialog is `InventoryOffered` (4)
     /// (Q625). One post, no answer. The module's other dialogs are
-    /// [`Self::InventoryResponse`] (Q665) and the rest post nothing, as the
-    /// pin's `switch` falls through for them.
+    /// [`Self::InventoryResponse`] (Q665), the group chat session's four are
+    /// [`Self::GroupChat`] (Q753) and the rest post nothing, as the pin's
+    /// `switch` falls through for them.
     InventoryOffer(ferroan_scene::inventory_transfer::OfferPacket),
     /// `ImprovedInstantMessage` whose dialog is one of the module's other
     /// three arms — `InventoryAccepted` (5), `InventoryDeclined` (6),
     /// `TaskInventoryAccepted` (10) or `TaskInventoryDeclined` (11) (Q665).
     /// One post, no answer.
     InventoryResponse(ferroan_scene::inventory_transfer::ResponsePacket),
+    /// `ImprovedInstantMessage` whose dialog is one of a group chat session's
+    /// four — `SessionAdd` (13), `SessionGroupStart` (15), `SessionSend` (17)
+    /// or `SessionDrop` (18) (Q753). One post, no answer: what a session costs
+    /// the viewer is two event-queue elements, and neither is a packet.
+    GroupChat(crate::group_chat::Packet),
     /// `ObjectName`. One post, no answer.
     ObjectName(Vec<(u32, String)>),
     /// `ObjectDescription`. One post, no answer.
@@ -3931,10 +3937,11 @@ impl State {
             // own: `valid_packet_ids` above ran the template's `NeedValidateIDs`
             // check, which is what `LLClientView.ValidIDs` does, so the sender
             // is `expect.agent_id` and the packet's own agent id is the same
-            // value. The offer (Q625) and the module's three other arms
-            // (Q665: accept 5, decline 6, task accept 10, task decline 11) have
-            // a Ferroan path; the module's remaining dialogs post nothing, as
-            // the pin's `switch` falls through for them.
+            // value. The offer (Q625), the module's three other arms
+            // (Q665: accept 5, decline 6, task accept 10, task decline 11) and
+            // a group chat session's four (Q753) have a Ferroan path; the
+            // remaining dialogs post nothing, as the pin's `switch` falls
+            // through for them.
             if let Ok(request) = packet.decode::<ImprovedInstantMessage>() {
                 let block = &request.message_block;
                 let dialog = block.dialog;
@@ -3991,6 +3998,32 @@ impl State {
                                 bucket: block.binary_bucket.clone(),
                             },
                         ),
+                    );
+                } else if crate::group_chat::is_session_dialog(dialog) {
+                    // Q753: a group chat session's four dialogs. The pin builds
+                    // its `GridInstantMessage` at `LLClientView.cs` 9135-9146
+                    // and raises `OnInstantMessage` at 9148, so
+                    // `im.fromAgentID` is the packet's own
+                    // `AgentData.AgentID` (9136) — the id `valid_packet_ids`
+                    // above already matched against this circuit, and not a
+                    // field a sender could put in the block — while
+                    // `im.toAgentID` is `MessageBlock.ToAgentID` (9138) and
+                    // `im.imSessionID` is `MessageBlock.ID` (9142), the same
+                    // session field the inventory acceptor reads at 3954.
+                    //
+                    // All four are posted and the module decides. Its
+                    // `OnInstantMessage` (649-725) acts on 15 and 17; 13 and 18
+                    // are read only by `ProcessMessageFromGroupSession`
+                    // (550-597), which at this pin is reached from the
+                    // fan-out (P5.23g) and never from a viewer's own packet.
+                    self.post_scene(
+                        expect.agent_id,
+                        SceneCall::GroupChat(crate::group_chat::Packet {
+                            dialog,
+                            from_agent: expect.agent_id,
+                            to_agent: block.to_agent_id,
+                            session: block.id,
+                        }),
                     );
                 }
             }
@@ -8578,6 +8611,9 @@ mod tests {
                 // Q809's permission answer is a post with no answer, like the
                 // five above it.
                 | SceneCall::ScriptAnswer { .. }
+                // Q753's group chat session dialogs are posts too: the module
+                // answers them on the event queue, not with a scene reply.
+                | SceneCall::GroupChat(_)
                 | SceneCall::EstateChangeInfo(_)
                 // Q743's telehub command is a post with no answer either: the
                 // pin's delegate returns void, and the viewer's reply is the
