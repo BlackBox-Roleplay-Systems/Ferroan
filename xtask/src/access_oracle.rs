@@ -349,6 +349,25 @@ fn configure_dotnet(command: &mut Command) {
     crate::dotnet_ci::shield(command);
 }
 
+/// The exit code the C# script-oracle tool answers with when it stopped on
+/// host contention (Q840): a fixed TCP port it binds or probes, or the
+/// whole-host lock the two sets that use them take turns with, is held by
+/// another program on this computer. The C# twin is `HostLock.ContentionExitCode`
+/// in `tools/script-oracle/HostLock.cs`; the two must agree.
+const ORACLE_HOST_CONTENTION_EXIT: i32 = 3;
+
+/// The note the runner prints when the oracle exited with the contention code.
+/// The run recorded nothing — it stopped before writing or comparing a single
+/// byte — so the stop is not a difference to the recording and the fixtures are
+/// not at fault. Every other code keeps the runner's existing reading.
+fn host_contention_note(code: Option<i32>) -> Option<&'static str> {
+    if code == Some(ORACLE_HOST_CONTENTION_EXIT) {
+        Some("oracle: exit code 3 is the oracle's host-contention code — a fixed port or the host lock is held by another program on this host; the run recorded nothing, so this is not a difference to the recording and the fixtures are not at fault")
+    } else {
+        None
+    }
+}
+
 fn dotnet(
     root: &Path,
     reference: &Path,
@@ -401,6 +420,14 @@ fn dotnet(
         Ok(status) if status.success() => true,
         Ok(status) => {
             eprintln!("oracle: dotnet exited with {status}");
+            // Only the run action carries the C# tool's exit codes; a build
+            // failure is an MSBuild failure and keeps the runner's existing
+            // reading (Q840).
+            if action == "run" {
+                if let Some(note) = host_contention_note(status.code()) {
+                    eprintln!("{note}");
+                }
+            }
             false
         }
         Err(error) => {
@@ -536,5 +563,17 @@ mod tests {
         assert!(sit_version_agreement(pin, pin).is_ok());
         assert!(sit_version_agreement("<Project/>", oracle).is_err());
         assert!(sit_version_agreement(pin, "<Project/>").is_err());
+    }
+
+    #[test]
+    fn the_contention_exit_code_is_named_and_no_other_code_is() {
+        // The C# tool's twin of this code is HostLock.ContentionExitCode
+        // (tools/script-oracle/HostLock.cs); both name 3 (Q840).
+        assert!(host_contention_note(Some(ORACLE_HOST_CONTENTION_EXIT)).is_some());
+        assert!(host_contention_note(Some(3)).is_some());
+        assert!(host_contention_note(Some(0)).is_none());
+        assert!(host_contention_note(Some(1)).is_none());
+        assert!(host_contention_note(Some(2)).is_none());
+        assert!(host_contention_note(None).is_none());
     }
 }
