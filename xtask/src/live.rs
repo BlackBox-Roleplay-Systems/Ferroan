@@ -3687,6 +3687,60 @@ mod tests {
         );
     }
 
+    /// Q830: the function the gate calls, driven over a log file on disk and not
+    /// over a hand-written string. The truth table above is the predicate's; this
+    /// is the refusal a run actually gets, and the sentence it carries, which is
+    /// what an operator reads when a Ferroan run fails for want of the line.
+    #[test]
+    fn the_pose_owner_check_refuses_a_run_whose_log_names_the_other_owner() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q830-pose-owner");
+        let cwd = dir.path();
+        let log = cwd.join("region.log");
+        let ready = "INITIALIZATION COMPLETE FOR Ferroan Test - LOGINS ENABLED\n";
+        let characters = format!(
+            "2026-12-26 22:26:16,495 INFO  ferroan-scene: {POSE_OWNER_CHARACTERS} - the region ini's [Startup] physics is Jolt\n"
+        );
+        let stand_in = format!(
+            "2026-12-26 22:26:16,495 INFO  ferroan-scene: {POSE_OWNER_STAND_IN} - the region ini's [Startup] physics is absent or not Jolt\n"
+        );
+
+        // The offset the gate exists for: a run whose ini names Jolt, and whose
+        // region logged the stand-in instead.
+        fs::write(&log, format!("{ready}{stand_in}")).unwrap();
+        let window = snapshot_region_logs(&log, cwd).unwrap();
+        let error = require_pose_owner(&log, cwd, "Ferroan Test", &window, POSE_OWNER_CHARACTERS)
+            .expect_err("a run whose ini names Jolt cannot be satisfied by the stand-in line");
+        assert!(
+            error.contains("only `") && error.contains(POSE_OWNER_STAND_IN),
+            "the refusal does not name the owner the log carried: {error}"
+        );
+        assert!(
+            error.contains(POSE_OWNER_CHARACTERS),
+            "the refusal does not name the owner the run's ini resolves to: {error}"
+        );
+
+        // The same reader accepts the line the region really wrote, so the refusal
+        // above is an offset and not a check that fails every log.
+        fs::write(&log, format!("{ready}{characters}")).unwrap();
+        let window = snapshot_region_logs(&log, cwd).unwrap();
+        require_pose_owner(&log, cwd, "Ferroan Test", &window, POSE_OWNER_CHARACTERS)
+            .expect("the line the region wrote is the witness for that run");
+
+        // A start that logged no owner at all made no decision to read.
+        fs::write(&log, ready).unwrap();
+        let window = snapshot_region_logs(&log, cwd).unwrap();
+        let error = require_pose_owner(&log, cwd, "Ferroan Test", &window, POSE_OWNER_STAND_IN)
+            .expect_err("a start that logged no owner is not a witness");
+        assert!(error.contains("neither owner"), "{error}");
+
+        // Two answers to one question are no answer, and the sentence says which.
+        fs::write(&log, format!("{characters}{stand_in}")).unwrap();
+        let window = snapshot_region_logs(&log, cwd).unwrap();
+        let error = require_pose_owner(&log, cwd, "Ferroan Test", &window, POSE_OWNER_CHARACTERS)
+            .expect_err("two owners are two answers to one question");
+        assert!(error.contains("both owners"), "{error}");
+    }
+
     #[test]
     fn the_region_ini_has_the_const_keys_and_the_report_omits_the_password() {
         let standalone = |capture, public_port, private_port, asset_include, physics| {
