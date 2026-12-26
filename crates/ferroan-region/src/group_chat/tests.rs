@@ -1,16 +1,26 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! Q753's group chat session tests, in two halves and one deliberate gap.
+//! Q753's group chat session tests, in two halves.
 //!
 //! The gate and the session state machine are tested here, against the
 //! committed groups seed, because both turn on a fact the groups service
-//! answers and not on a packet. The two event-queue elements are **not**
-//! witnessed here: `crates/ferroan-region/tests/group_chat_session.rs`
-//! compares them against the bytes `tools/group-chat-oracle` recorded from the
-//! pin's own module, and an assertion about a key order made by the encoder
-//! that writes it is a round trip, which AGENTS.md 6 refuses. The one order
-//! assertion below is transcribed from the C# calls and says so.
+//! answers and not on a packet. The two event-queue elements' bytes are
+//! witnessed against the pin in `crates/ferroan-region/tests/group_chat_session.rs`,
+//! which compares the element builders with the bytes `tools/group-chat-oracle`
+//! recorded from the pin's own module; an assertion about a key order made by
+//! the encoder that writes it would be a round trip, which AGENTS.md 6 refuses,
+//! and the one order assertion below is transcribed from the C# calls and says
+//! so.
+//!
+//! The last test closes the gap the first-pass review found in that split: it
+//! drives a start through `on_instant_message` over the seeded connector and
+//! compares the bytes the agent's queue *stores* with that same recorded
+//! fixture. That is not a round trip — the expected bytes are the pin's own
+//! record with the rig's three constants replaced, each replacement asserted to
+//! find exactly the occurrences the shape says — and it is the only witness of
+//! which encoder 672's reply goes through, because every other assertion on the
+//! queue in this file reads its length.
 //!
 //! Every expectation names the line of
 //! `Addons/OpenSim.Addons.Groups/GroupsMessagingModule.cs` at Pin10
@@ -20,12 +30,14 @@
 
 use std::path::PathBuf;
 
+use base64::Engine;
 use ferroan_client::{
     CapsRegistry, DIALOG_SESSION_ADD, DIALOG_SESSION_DROP, DIALOG_SESSION_GROUP_START,
     DIALOG_SESSION_SEND, GroupChatPacket,
 };
 use ferroan_config::Config;
 use ferroan_services::groups::{ALL_POWERS, JOIN_CHAT};
+use serde_json::Value;
 use uuid::Uuid;
 
 use super::{
@@ -1042,4 +1054,190 @@ fn the_two_elements_are_built_in_the_pins_order() {
     let queued = caps.queued_events(member()).expect("the queue reads");
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0], wrapped[6..wrapped.len() - 7].to_vec());
+}
+
+/// The pin `fixtures/group-chat/session.json` records, and the one case whose
+/// two elements the driven path below is compared against. The fixture's own
+/// field guide is `fixtures/group-chat/README.md` and the rig's notes are
+/// `tools/group-chat-oracle/README.md`.
+const PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+const START_CASE: &str = "start, member may chat";
+
+/// 253's `AddEmptyMap("updates", sb)` wrote the self-closing form and
+/// [`ferroan_llsd`]'s writer holds no marker for which C# call produced an
+/// empty map, so this is the one key the pin's document and Ferroan's differ
+/// at. TB444 records it and the integration test names it; the substitution
+/// below is asserted to find it exactly once, so it cannot carry a second
+/// difference.
+const PIN_EMPTY_MAP: &str = "<key>updates</key><map />";
+const FERROAN_EMPTY_MAP: &str = "<key>updates</key><map></map>";
+
+/// The pin's recorded document for each of the two elements one start queues,
+/// and the three rig constants those bytes carry and the committed seed does
+/// not.
+struct Recorded {
+    group: String,
+    agent: String,
+    name: String,
+    reply: String,
+    list: String,
+}
+
+fn recorded() -> Recorded {
+    let path = fixture("group-chat/session.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+        panic!(
+            "{}: {error}. Run `cargo xtask group-chat generate`.",
+            path.display()
+        )
+    });
+    let fixture: Value = serde_json::from_str(&text).expect("the fixture parses");
+    assert_eq!(fixture["pin"].as_str(), Some(PIN), "the fixture moved pins");
+    let case = fixture["cases"]
+        .as_array()
+        .expect("the fixture's cases are an array")
+        .iter()
+        .find(|row| row["label"].as_str() == Some(START_CASE))
+        .unwrap_or_else(|| panic!("the fixture records no case {START_CASE:?}"));
+    let document = |message: &str| {
+        let bytes = case["queued"]
+            .as_array()
+            .expect("the case queued elements")
+            .iter()
+            .find(|row| row["message"].as_str() == Some(message))
+            .unwrap_or_else(|| panic!("the pin queued no {message}"))["bytes_base64"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the {message} row carries bytes_base64"));
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(bytes)
+            .expect("the recorded bytes decode");
+        String::from_utf8(bytes).expect("the recorded bytes are UTF-8")
+    };
+    Recorded {
+        group: case["group"].as_str().expect("the group").to_string(),
+        agent: case["from_agent"].as_str().expect("the agent").to_string(),
+        name: case["group_name"]
+            .as_str()
+            .expect("the group name")
+            .to_string(),
+        reply: document("ChatterBoxSessionStartReply"),
+        list: document("ChatterBoxSessionAgentListUpdates"),
+    }
+}
+
+/// One substitution into the pin's recorded document, with the occurrence count
+/// the element's own shape says asserted first: a constant the bytes do not
+/// carry, or one they carry twice where the shape says once, fails here and not
+/// as a byte diff somewhere else in the document.
+fn swapped(text: &str, from: &str, to: &str, times: usize) -> String {
+    assert_eq!(
+        text.matches(from).count(),
+        times,
+        "the pin's document carries {from} {times} time(s), and not more"
+    );
+    text.replacen(from, to, times)
+}
+
+/// 672 and 679 driven through the real path, and the bytes the agent's queue
+/// stores compared against the bytes the pin's own module recorded for the same
+/// two elements.
+///
+/// This is the witness for the choice of encoder at 672, which the module doc
+/// calls the likely mistake and which no other test in the row can see: every
+/// other assertion on a queue this module filled reads its length or its
+/// emptiness, and `crates/ferroan-region/tests/group_chat_session.rs` builds
+/// the two elements directly instead of driving the module. Storing the reply
+/// through `enqueue` instead of `enqueue_inner` puts the builder family's
+/// `<integer />` where 739's `OSD.FromInteger(0)` reached the pin's wire as
+/// `<integer>0</integer>`, and leaves every one of those tests green.
+///
+/// The comparison is not a round trip, which AGENTS.md 6 refuses: the expected
+/// bytes are the pin's own record with the rig's three constants replaced by
+/// this test's, and each replacement is counted. The agent list cannot witness
+/// the choice on its own — it carries no integer, and the two forms differ on
+/// `Integer(0)` alone (`ferroan-llsd`'s `Form::Builder` against its
+/// `Form::Bytes`) — so the reply's one integer is the only byte either encoder
+/// writes differently, and 739 is the only place this module's path produces
+/// one.
+#[tokio::test]
+async fn the_driven_start_stores_the_bytes_the_pin_enqueued() {
+    let region = seeded(true).await;
+    let caps = seated(&[member()]);
+    let chat = GroupChat::new(gate(""), region.client(), caps.clone());
+    assert_eq!(
+        chat.on_instant_message(member(), &start(member(), east()))
+            .await,
+        Outcome::Started,
+        "the member did not open the session"
+    );
+
+    let stored = caps.queued_events(member()).expect("the queue reads");
+    assert_eq!(stored.len(), 2, "672 then 679 queue two elements");
+    let reply = std::str::from_utf8(&stored[0]).expect("the queue stores UTF-8");
+    let list = std::str::from_utf8(&stored[1]).expect("the queue stores UTF-8");
+
+    // 672's reply first, then 679's list, both to `remoteClient.AgentId` and in
+    // that order, which is the order the queue stored them.
+    assert!(
+        reply.starts_with("<map><key>message</key><string>ChatterBoxSessionStartReply</string>"),
+        "672 did not store the start reply first: {reply}"
+    );
+    assert!(
+        list.starts_with(
+            "<map><key>message</key><string>ChatterBoxSessionAgentListUpdates</string>"
+        ),
+        "679 did not store the agent list second: {list}"
+    );
+
+    // The two forms the encoder choice turns on, both read off the pin's
+    // recorded document: 589's `SerializeLLSDInnerXmlString` wrote 739's
+    // `OSD.FromInteger(0)` as this, and the `LLSDxmlEncode2` int overload that
+    // `enqueue` stores would write the self-closing form instead.
+    assert!(
+        reply.contains("<key>type</key><integer>0</integer>"),
+        "739's zero did not reach the wire as the serializer wrote it: {reply}"
+    );
+    assert!(
+        !reply.contains("<integer />"),
+        "the builder family's zero reached the wire where 589's serializer wrote one: {reply}"
+    );
+    // `Enqueue(byte[], UUID)` (`EventQueueGetModule.cs` 231-256) stores the
+    // document 589 serialized and nothing around it: the recorded bytes carry no
+    // `<llsd>` element, and neither stored element does.
+    for element in &stored {
+        let text = std::str::from_utf8(element).expect("the queue stores UTF-8");
+        assert!(
+            !text.contains("<llsd"),
+            "the queue stored a wrapper: {text}"
+        );
+    }
+
+    // 666's answer is the name the reply carries, read off the same connector
+    // the module read it from and not typed here.
+    let groups = region.client();
+    let name = groups
+        .group_record(Uuid::nil(), east(), None)
+        .await
+        .expect("the lookup answers")
+        .expect("the seed stores East")
+        .group_name;
+    let recorded = recorded();
+    // 743-744 write the group id twice and 738 the group's name once; 238 keys
+    // the update by the agent's text and 254 writes the group id once.
+    let east_text = east().to_string();
+    let member_text = member().to_string();
+    let mut expected_reply = swapped(&recorded.reply, &recorded.group, &east_text, 2);
+    expected_reply = swapped(&expected_reply, &recorded.name, &name, 1);
+    let mut expected_list = swapped(&recorded.list, &recorded.agent, &member_text, 1);
+    expected_list = swapped(&expected_list, &recorded.group, &east_text, 1);
+    expected_list = swapped(&expected_list, PIN_EMPTY_MAP, FERROAN_EMPTY_MAP, 1);
+    assert_eq!(
+        reply, expected_reply,
+        "672 through 729-750 stored something else"
+    );
+    assert_eq!(
+        list, expected_list,
+        "679 through 232-257 stored something else"
+    );
+    region.finish().await;
 }

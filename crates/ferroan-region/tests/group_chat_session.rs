@@ -23,7 +23,9 @@
 //! that queues them — `OnInstantMessage`'s start arm at 659-682, the gate, the
 //! two dictionaries and the bound stops — is witnessed in
 //! `crates/ferroan-region/src/group_chat/tests.rs`, which drives
-//! `on_instant_message` over the seeded connector and reads the queues back.
+//! `on_instant_message` over the seeded connector and compares the bytes the
+//! agent's queue stores against this same fixture, with the rig's constants
+//! replaced by the seed's.
 
 use std::path::PathBuf;
 
