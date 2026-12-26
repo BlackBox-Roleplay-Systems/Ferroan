@@ -207,10 +207,22 @@ trace.Append("pin ").Append(wantPin).Append('\n');
     h.PumpExeFor(Settle());
     bool saidNothing = h.SaidOn.Count == 0;
     string status = h.StatusOf(item);
+    // The parcel mask (GetScriptRunning 924-939): a pause by the parcel is not
+    // the owner's, so it does not untick the box, and the read answers the owner's
+    // flag with the parcel bit masked out. Read here, beside the status and before
+    // any later act, so the two cannot come from different moments.
+    bool parcelRunning = h.Engine.GetScriptState(item);
     trace.Append("scenario parcel-paused\n");
     trace.Append("source ").Append(PausedSource).Append('\n');
     trace.Append("paused yes\n");
     trace.Append("local-disable ").Append(Token(status, "LocalDisable=")).Append('\n');
+    // The two reads side by side, from the one status: GetScriptRunning's answer
+    // and the scheduler's Enabled, which is the flag conjoined with the whole hold
+    // (RuntimeState.cs 347-353) and gates the drives. A parcel pause takes the
+    // second and leaves the first.
+    trace.Append("parcel-enabled ").Append(Token(status, "Enabled=")).Append('\n');
+    trace.Append("parcel-running ").Append(YesNo(parcelRunning)).Append('\n');
+    trace.Append("parcel-terminated ").Append(Token(status, "terminated=")).Append('\n');
     if (saidNothing)
     {
         trace.Append("said\n");

@@ -33,6 +33,13 @@
 //!   `TerminateWithError` (3452-3478) and `ResetNow`'s `wasCrashed` arm
 //!   (861-867), which is the route the SL wiki's crash monitor restarts one by.
 //!
+//! A fifth read is held beside them, because the capture had to grow to hold it:
+//! [`a_parcel_pause_does_not_untick_the_owners_box`] over the parcel mask in
+//! `GetScriptRunning` (938), which answers the owner's flag with the parcel bit
+//! masked out while the scheduler's `Enabled` takes the whole hold. Without a
+//! recorded `parcel-running` beside `parcel-enabled`, a `running()` that conjoined
+//! the pause would pass every test here.
+//!
 //! The kill's own readout is the decision Q799's brief settled: a script the
 //! engine ended keeps its session, so `region_state` still answers it. That
 //! changes what the recording Q336 replays holds, and
@@ -58,7 +65,7 @@ use ferroan_scripting::{
     CHANGED_REGION_START, DEBUG_CHANNEL, EngineLayout, RegionEvent, RegionNote, RegionSink,
     RegionStart, ScriptLifecycle, ScriptThread, StartRouting,
 };
-use trace_fixture::{scenario, Scenario};
+use trace_fixture::{Scenario, scenario};
 use uuid::Uuid;
 
 /// The frozen clock's reading every run starts at, as `reset_outside_run.rs`
@@ -129,9 +136,7 @@ fn pin_count(trace: &Scenario, key: &str) -> usize {
 /// How many of a session's says begin with a prefix: the capture's `runs`,
 /// `reset-runs` and `started-runs` counted the same way.
 fn said_count(said: &[String], prefix: &str) -> usize {
-    said.iter()
-        .filter(|text| text.starts_with(prefix))
-        .count()
+    said.iter().filter(|text| text.starts_with(prefix)).count()
 }
 
 /// One item on one thread: the identity the scheduler keys it by, the notes it
@@ -151,6 +156,18 @@ impl Side {
     /// The item's start: rezzed and run, as the harness does with the item's
     /// Running flag ticked, then settled so the first drive has run.
     fn start(thread: &ScriptThread, source: &str, tag: u128) -> Side {
+        Side::start_on(&thread, source, tag, true)
+    }
+
+    /// The same start on a parcel that does not allow scripts. `region_start`'s
+    /// `run` is the parcel's answer and nothing else: the session is compiled and
+    /// queued and the owner's flag is born on, which is the pair the capture's
+    /// `parcel-paused` scenario records beside its `local-disable Parcel`.
+    fn start_paused(thread: &ScriptThread, source: &str, tag: u128) -> Side {
+        Side::start_on(&thread, source, tag, false)
+    }
+
+    fn start_on(thread: &ScriptThread, source: &str, tag: u128, run: bool) -> Side {
         let (tx, rx) = mpsc::channel::<RegionNote>();
         let sink: RegionSink = Box::new(move |note| {
             let _ = tx.send(note);
@@ -163,7 +180,7 @@ impl Side {
                 Uuid::from_u128(tag.wrapping_add(0x0799_0000)),
                 source.as_bytes(),
                 CHANGED_REGION_START,
-                true,
+                run,
                 sink,
                 routing(),
                 None,
@@ -243,7 +260,9 @@ impl Side {
                 // The ran trace is not this row's subject: an event completion
                 // says nothing about the four reads or the three acts.
                 RegionNote::Ran(_) => {}
-                RegionNote::Fault(message) => panic!("the session faulted without a kill: {message}"),
+                RegionNote::Fault(message) => {
+                    panic!("the session faulted without a kill: {message}")
+                }
             }
         }
     }
@@ -399,7 +418,10 @@ fn a_reset_of_a_running_script_runs_state_entry_again() {
     // The capture clears its lists before the reset, so the window it records is
     // the reset's own: one `state_entry` over globals that went back to zero.
     run.clear_said();
-    assert!(run.reset(&thread), "the door answered false for a held session");
+    assert!(
+        run.reset(&thread),
+        "the door answered false for a held session"
+    );
 
     assert_eq!(
         run.said,
@@ -417,10 +439,7 @@ fn a_reset_of_a_running_script_runs_state_entry_again() {
         pin_bool(&trace, "running"),
         "a reset of a running script left it stopped"
     );
-    assert_eq!(
-        lifecycle.general_enable,
-        pin_flag(&trace, "general-enable")
-    );
+    assert_eq!(lifecycle.general_enable, pin_flag(&trace, "general-enable"));
     assert!(!lifecycle.terminated);
     assert!(run.killed.is_empty());
     thread.stop().unwrap();
@@ -539,6 +558,83 @@ fn an_applied_stop_answers_what_the_capture_applied_to() {
     thread.stop().unwrap();
 }
 
+/// The parcel's pause and the owner's box are two reads and the pin keeps them
+/// apart. `GetScriptRunning` (924-939) answers the owner's flag with the parcel bit
+/// masked out — `on && (LocalDisable & ~LocalDisableFlag.Parcel) == None` at 938,
+/// over the flag enum at `RuntimeState.cs` 305-335 — and the comment above it at
+/// 921-922 gives the reason: a pause by the parcel is not the owner's, so it does
+/// not untick the box, while any other hold (`StateLoadFailed`, `CrossingWait`)
+/// does. `IsParcelPaused`
+/// (949-954) is the bit itself, and the scheduler's `Enabled`
+/// (`RuntimeState.cs` 347-353), which is the flag conjoined with the *whole* hold
+/// and gates the drives, is a third read again.
+///
+/// The capture records all three for one script: `parcel-running yes` beside
+/// `parcel-enabled False` and `local-disable Parcel`, with `general-enable=True` in
+/// the lifetime line and nothing said. A `running()` that conjoined `!self.paused` —
+/// the wrong reading of `Enabled` as the owner's box — answers `false` here, and a
+/// read that took the parcel bit for a hold it does not mask answers `false` too.
+/// Ferroan carries the parcel as the only hold bit it has, so the masked hold is
+/// empty for every session and the answer is the pending request or the flag
+/// (`RegionHeld::running` in `src/thread.rs`); a second hold bit joins that mask
+/// rather than the flag. The refusal of a stimulus while the pause stands is held in
+/// `region_trace.rs`'s `a_paused_start_matches_the_trace_outcome`, over the capture's
+/// empty `said` and `queued-events 1`, which is also why this scenario records no
+/// stimulus of its own.
+#[test]
+fn a_parcel_pause_does_not_untick_the_owners_box() {
+    let trace = scenario("parcel-paused");
+    let source = trace.source_text();
+    let mut thread = ScriptThread::start().unwrap();
+    let run = Side::start_paused(&thread, source, 0x0799_0060);
+
+    let lifecycle = run.lifecycle(&thread);
+    let lifetime = trace.requires("lifetime");
+    assert!(
+        lifetime.contains("interpreter=created"),
+        "the capture does not record the held interpreter: {lifetime}"
+    );
+    assert!(
+        lifetime.contains("general-enable=True"),
+        "the capture does not record the owner's flag on: {lifetime}"
+    );
+    assert_eq!(
+        trace.requires("local-disable"),
+        "Parcel",
+        "the capture does not record the parcel's hold"
+    );
+    assert_eq!(
+        trace.requires("parcel-enabled"),
+        "False",
+        "the capture's Enabled is not the conjoined hold"
+    );
+
+    assert!(
+        lifecycle.loaded,
+        "IsLoaded does not answer the held interpreter"
+    );
+    assert_eq!(
+        lifecycle.running,
+        pin_bool(&trace, "parcel-running"),
+        "the parcel's pause unticked the owner's box"
+    );
+    assert!(
+        lifecycle.general_enable,
+        "the owner's flag went off with the parcel's pause"
+    );
+    assert!(
+        !lifecycle.terminated,
+        "a parcel pause is not a termination: the capture records no reason"
+    );
+    assert_eq!(
+        trace.requires("parcel-terminated"),
+        "-",
+        "the capture records a termination reason for a paused script"
+    );
+    assert!(run.said.is_empty(), "the paused script says nothing");
+    thread.stop().unwrap();
+}
+
 /// The engine's kill and the reset that answers it. `TerminateWithError`
 /// (3452-3478) writes the run state, turns the flag off, records the reason and
 /// leaves the interpreter in `m_AllScripts`; `ResetNow`'s `wasCrashed` arm
@@ -570,10 +666,7 @@ fn a_crashed_script_stays_terminated_and_a_reset_starts_it() {
         "the kill's shout, carrying the engine's message, is not among {:?}",
         run.shouted
     );
-    assert_eq!(
-        !run.shouted.is_empty(),
-        pin_bool(&trace, "killed-shout")
-    );
+    assert_eq!(!run.shouted.is_empty(), pin_bool(&trace, "killed-shout"));
     assert_eq!(
         run.said.iter().any(|text| text == "after"),
         pin_bool(&trace, "killed-line-after"),

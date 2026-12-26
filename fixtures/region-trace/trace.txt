@@ -21,6 +21,9 @@ scenario parcel-paused
 source default { state_entry() { llSay(0, "entered"); } changed(integer change) { llSay(1, (string)change); } }
 paused yes
 local-disable Parcel
+parcel-enabled False
+parcel-running yes
+parcel-terminated -
 said
 queued-events 1
 lifetime interpreter=created all-scripts=1 general-enable=True run-state=Running
