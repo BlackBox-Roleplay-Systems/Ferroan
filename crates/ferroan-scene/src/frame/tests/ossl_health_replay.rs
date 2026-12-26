@@ -42,17 +42,23 @@
 //!   section of this recording wears a prim, because the pin's harness seats no
 //!   attachment either, so the wait is not on trial in any of them.
 //!
-//! # What the raw rig cannot witness, and what stands in
+//! # What a live frame would witness, and what stands in for it
 //!
-//! * **The `send` lines.** A raw scene has no viewer, so nothing collects a
-//!   packet list; the live frame's `ViewerFeed` is the witness for that and
-//!   Q474's `dh_await_sent` is its precedent. What stands in is a tie the
-//!   recording makes about itself and this file checks at parse time: every
-//!   `send` of a section equals that section's own `health` line, and the
-//!   replay compares that `health` on the presence. Each of these sections
-//!   moves the health once, so the tie carries the whole claim — a wrong send
-//!   in the recording fails the parse, and the value the pin sent is the value
-//!   the replay proves.
+//! * **The `send` lines, off a seated viewer and not off a frame.** An
+//!   unseated `Scene::send` finds no viewer and drops the packet, which is why
+//!   Q474's replay compares its sends on the lane rig and not on the raw one.
+//!   This rig seats one instead: [`oh_seat_viewer`] attaches an open-circuit
+//!   viewer through the frame's own `Request::Attach`, the shape Q519's
+//!   `attach_terrain_viewer` uses in the sibling replay, and every driven
+//!   section compares what its run left on that feed against what the pin
+//!   recorded — the `sends` count and each `send` value, the zero the two gate
+//!   sections record, and nothing for the two that move no health and so carry
+//!   no `sends` line at all. A frame is still not what witnesses them: seating
+//!   a viewer adds no loop, so the health the first bullet names does not move.
+//!   The parse-time tie stands beside the comparison — every `send` of a
+//!   section equals that section's own `health` line — so the number the pin
+//!   sent, the number the presence holds and the number the feed carries are
+//!   one number.
 //! * **The `status` lines.** `SchedulerHarness.StatusOf`
 //!   (`Tests/InWorldz.Phlox.Tests/SchedulerHarness.cs` 347-351 at Pin10) writes
 //!   the pin scheduler's own seven-field record — `Found`, `RunState`,
@@ -881,6 +887,88 @@ fn oh_rate(scene: &Scene) -> f32 {
     scene.presences[&oh_agent()].health.heal_rate()
 }
 
+/// One open-circuit viewer on the section's scene, through the frame's own
+/// `Request::Attach`. The seat is what makes `Scene::send` reach a feed instead
+/// of dropping the packet, and the presence is the section's own and is not
+/// touched, so the rig's vulnerable direction stands. Q519's
+/// `attach_terrain_viewer` is the same seat in the sibling replay.
+fn oh_seat_viewer(scene: &mut Scene, agent: Uuid) -> Arc<ViewerFeed> {
+    let feed = Arc::new(ViewerFeed::new(AvatarBoard::default()));
+    let link = ViewerLink {
+        feed: Arc::clone(&feed),
+        seeds_sent: Arc::new(AtomicBool::new(false)),
+        circuit_open: Arc::new(AtomicBool::new(true)),
+        look: look_of("Health"),
+        teleport_flags: 1 << 7,
+        rights: DeleteRights::default(),
+        viewer_god: false,
+    };
+    let (tx, rx) = oneshot::channel();
+    assert!(
+        answer(
+            Request::Attach {
+                agent,
+                link,
+                reply: tx
+            },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ),
+        "the section's scene stopped on the viewer attach"
+    );
+    rx.blocking_recv()
+        .expect("the viewer attach did not answer");
+    feed
+}
+
+/// The health messages a run left on the seated viewer's feed, in the order the
+/// scene sent them: Ferroan's `AvatarPacket::Health` against the pin's
+/// `ControllingClient.SendHealth`.
+fn oh_health_sent(feed: &ViewerFeed) -> Vec<f32> {
+    feed.take_avatar_packets(usize::MAX)
+        .into_iter()
+        .filter_map(|packet| match packet {
+            AvatarPacket::Health(health) => Some(health),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What the section sent against what the pin recorded sending: the count and
+/// every value, or nothing at all where the recording carries no `sends` line.
+///
+/// The two sections that carry none — `heal-rate` and `readers` — are the ones
+/// that move no health, so the pin had nothing to send and neither has Ferroan.
+/// An empty list is therefore the expectation there and not an absence of one.
+fn oh_compare_sends(what: &str, section: &OhSection, sent: &[f32]) {
+    match section.send_count {
+        Some(recorded) => {
+            assert_eq!(
+                sent.len(),
+                recorded,
+                "the {what} section sent {} health messages, the pin recorded {}",
+                sent.len(),
+                recorded
+            );
+            for (index, value) in sent.iter().enumerate() {
+                assert_eq!(
+                    *value, section.sends[index],
+                    "the {what} section's send {index} is not the health the pin sent"
+                );
+            }
+        }
+        None => assert!(
+            sent.is_empty(),
+            "the {what} section moved no health and sent {} health messages",
+            sent.len()
+        ),
+    }
+}
+
 /// The says a run handed over.
 fn oh_says(log: &OhSays) -> Vec<(i32, Vec<u8>)> {
     log.lock()
@@ -968,10 +1056,13 @@ fn oh_compare(what: &str, got: &[(i32, Vec<u8>)], want: &[(i32, Vec<u8>)]) {
     }
 }
 
-/// The one script a moving section runs, and the three things every section of
-/// that shape records: its says, its run state and the health it left. The
-/// section's own gate lines and region flag build the scene, and its `script`
-/// line is checked against the SHA-256 of the source the section ran.
+/// The one script a moving section runs, and what every section of that shape
+/// records: its says, its run state and the health it left. The section's own
+/// gate lines and region flag build the scene, and its `script` line is checked
+/// against the SHA-256 of the source the section ran. The health messages the
+/// run sent are compared against the recording's own `sends` and `send` lines
+/// inside [`oh_run_section_with_rate`] and not returned, because the comparison
+/// is the witness and no test reads the list.
 ///
 /// Two inputs the recording carries no line for. `vulnerable`: only the `scene`
 /// section writes `invulnerable` (`OsslHealth.cs` 244), so each test passes the
@@ -1041,6 +1132,9 @@ fn oh_run_section_with_rate(
     let thread = Arc::new(ScriptThread::start().expect("the script thread started"));
     let says: OhSays = Arc::new(Mutex::new(Vec::new()));
     let killed: OhKilled = Arc::new(Mutex::new(None));
+    // The seat goes on before the run and the feed is read after it, so the
+    // only health messages in it are the ones this section's calls wrote.
+    let feed = oh_seat_viewer(&mut scene, oh_agent());
     // Whether the pin stopped this section's script, read off the section's own
     // `state` line and not named by the caller, so no section can be handed a
     // refusal it did not record.
@@ -1055,6 +1149,8 @@ fn oh_run_section_with_rate(
         &says,
         &killed,
     );
+    let sent = oh_health_sent(&feed);
+    oh_compare_sends(section_name, section, &sent);
     OhRun {
         says: oh_says(&says),
         state: oh_runstate(&thread),
@@ -1476,7 +1572,7 @@ fn the_gate_threat_section_refuses_at_the_level_and_stops_the_script() {
     assert_eq!(
         section.send_count,
         Some(0),
-        "the refused call sent a health"
+        "the recording carries a send for a call the gate refused"
     );
 }
 
@@ -1567,6 +1663,6 @@ fn the_gate_switch_off_section_refuses_by_the_master_switch() {
     assert_eq!(
         section.send_count,
         Some(0),
-        "the refused call sent a health"
+        "the recording carries a send for a call the gate refused"
     );
 }
