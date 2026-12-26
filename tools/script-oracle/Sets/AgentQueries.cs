@@ -307,6 +307,15 @@ internal static partial class Program
             "dump(iwGetAgentList(" + AgentQueriesScopeRegion + ", ZERO_VECTOR, ZERO_VECTOR, [OBJECT_NAME, OBJECT_OWNER]))"),
         AgentQ("present", "list_region_unparsable_param",
             "dump(iwGetAgentList(" + AgentQueriesScopeRegion + ", ZERO_VECTOR, ZERO_VECTOR, [\"no\", OBJECT_NAME]))"),
+        // 11736 branches on the parameter list's own `Length` and not on the
+        // count `Convert.ToInt32` leaves behind, and `AvatarDetails` skips every
+        // element it cannot convert (11496), so a list whose elements all refuse
+        // conversion takes the details arm and adds no entry at all: the agent
+        // drops out of the answer and the answer is the empty list. The case
+        // above mixes a refused element with a converted one and so cannot see
+        // the difference between the two reads of `Length`.
+        AgentQ("present", "list_region_all_unparsable_params",
+            "dump(iwGetAgentList(" + AgentQueriesScopeRegion + ", ZERO_VECTOR, ZERO_VECTOR, [\"no\", \"" + AgentQueriesNotAKey + "\"]))"),
         AgentQ("present", "list_region_excludenpc",
             "dump(iwGetAgentList(" + (AgentQueriesScopeRegion + AgentQueriesExcludeNpc) + ", ZERO_VECTOR, ZERO_VECTOR, []))"),
         AgentQ("present", "list_invalid_scope_zero",

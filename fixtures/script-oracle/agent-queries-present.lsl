@@ -32,6 +32,7 @@ default
         llSay(0, "list_region " + dump(iwGetAgentList(4, ZERO_VECTOR, ZERO_VECTOR, [])));
         llSay(0, "list_region_details " + dump(iwGetAgentList(4, ZERO_VECTOR, ZERO_VECTOR, [OBJECT_NAME, OBJECT_OWNER])));
         llSay(0, "list_region_unparsable_param " + dump(iwGetAgentList(4, ZERO_VECTOR, ZERO_VECTOR, ["no", OBJECT_NAME])));
+        llSay(0, "list_region_all_unparsable_params " + dump(iwGetAgentList(4, ZERO_VECTOR, ZERO_VECTOR, ["no", "not a key"])));
         llSay(0, "list_region_excludenpc " + dump(iwGetAgentList(67108868, ZERO_VECTOR, ZERO_VECTOR, [])));
         llSay(0, "list_invalid_scope_zero " + dump(iwGetAgentList(0, ZERO_VECTOR, ZERO_VECTOR, [])));
         llSay(0, "list_invalid_scope_three " + dump(iwGetAgentList(3, ZERO_VECTOR, ZERO_VECTOR, [])));
