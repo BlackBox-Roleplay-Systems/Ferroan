@@ -849,19 +849,22 @@ impl EnvironmentCaps {
         evmap: &ferroan_llsd::Map,
         environment: &mut ViewerEnvironment,
     ) -> Result<(), CapAnswer> {
-        // 592: `string id = tmp.AsString()`. A `day_asset` that is not a string
-        // answers the module's documented `OSD.AsString` model — the empty
-        // string for an undef, an array or a map, and the rendered number or
-        // boolean otherwise (`viewer_environment.rs`'s `as_string`) — and
-        // Ferroan's asset service takes a `Uuid` and not the text, so every one
-        // of those forms and every string that is not a uuid names no asset and
-        // takes the miss at 594-600. The fetch is bounded by `asset.remote-body`,
-        // 16 MiB, which is the bound the row names for an outside read and the
-        // reason no new limit id is owed for it.
-        let Some(text) = evmap.get("day_asset").and_then(as_text) else {
+        // 592: `string id = tmp.AsString()`, which types nothing and renders
+        // **every** variant a body can carry, so this read is
+        // [`Llsd::to_osd_string`] and not [`as_text`]: 603 types `day_name`
+        // with `is OSDString` and 592 types nothing. [`Llsd::to_osd_string`] is
+        // the conversion `experience_caps.rs` measures against the pin's own
+        // `AsString` over every variant its parsers produce. A `<uuid>` element
+        // is the variant that decides it: its rendering is the dashed id 593
+        // fetches, where [`as_text`] answered nothing and took 594-600's miss
+        // for an asset the pin serves. The rest render to text that is not an
+        // id and take that miss the same way. The fetch is bounded by
+        // `asset.remote-body`, 16 MiB, which is the bound the row names for an
+        // outside read and the reason no new limit id is owed for it.
+        let Some(text) = evmap.get("day_asset").map(Llsd::to_osd_string) else {
             return Err(status(StatusCode::NOT_FOUND, Vec::new()));
         };
-        let Ok(id) = Uuid::parse_str(text) else {
+        let Ok(id) = Uuid::parse_str(&text) else {
             return Err(status(StatusCode::NOT_FOUND, Vec::new()));
         };
         let Some(client) = self.assets.get().and_then(|assets| assets.as_ref()) else {
@@ -1098,12 +1101,13 @@ fn ext_query(exchange: &CapExchange) -> EnvironmentCapsQuery {
     EnvironmentCapsQuery::Parsed { parcel, track }
 }
 
-/// `OSDMap.TryGetValue`'s string read at 592 and 602: the value when it is an
-/// LLSD string and nothing when it is not. A non-string `day_asset` renders to
-/// text that names no asset under the `OSD.AsString` model
-/// [`ViewerEnvironment::from_asset_osd`]'s own document gives, and a
-/// non-string `day_name` is the `null` 605-606's `else` answers, so both reads
-/// agree on this shape rather than needing a second one.
+/// 603's `tmp is OSDString` and nothing else: the string when it is one, and
+/// when it is not the `null` 605-606's `else` answers and 606 hands
+/// `FromAssetOSD`. An absent `day_name` leaves 602's `TryGetValue` `out` at the
+/// default null, which the two agree on. This is `day_name`'s read alone and
+/// not 592's: 592 types nothing, renders every variant through
+/// [`Llsd::to_osd_string`], and so fetches an asset for a `<uuid>` `day_asset`
+/// element that this function answers nothing for.
 fn as_text(value: &Llsd) -> Option<&str> {
     match value {
         Llsd::String(text) => Some(text.as_str()),
@@ -2135,6 +2139,17 @@ mod tests {
         request(EXT_ENVIRONMENT_CAP, "PUT", "", VIEWER, body.into_bytes())
     }
 
+    /// [`day_asset_request`] with the id in a `<uuid>` element rather than a
+    /// `<string>` one, which `ferroan-llsd`'s reader builds a [`Llsd::Uuid`]
+    /// from and 592's untyped `AsString` renders back to the dashed id.
+    fn day_asset_uuid_request(id: Uuid, day_name: &str) -> CapExchange {
+        let body = format!(
+            "<llsd><map><key>environment</key><map><key>day_asset</key><uuid>{id}</uuid>\
+             <key>day_name</key><string>{day_name}</string></map></map></llsd>"
+        );
+        request(EXT_ENVIRONMENT_CAP, "PUT", "", VIEWER, body.into_bytes())
+    }
+
     /// 604-611's third 404, and the one the review found: an asset that parses and
     /// whose `daycycle` read throws. `ViewerEnvironment.cs` 426 lets the throw out
     /// of `FromOSD`, 608's catch answers 404 at 610 and `return`s at 611 — before
@@ -2202,6 +2217,83 @@ mod tests {
         assert!(
             frames.contains_key("Dawn"),
             "the frame the asset named is the one held, and the seed's `dawn` is not"
+        );
+        drop(hold);
+    }
+
+    /// 592's untyped read end to end, and the divergence the review's last NIT
+    /// named. A `<uuid>` `day_asset` element renders through
+    /// [`Llsd::to_osd_string`] to the dashed id 593 fetches, so the arm answers
+    /// what `the_day_asset_arm_answers_404_when_the_daycycle_read_throws`'s
+    /// second half answers for the same asset in a `<string>` element: 652-653's
+    /// 200 and 665-673's body, and the asset's own cycle stored under the
+    /// request's name. 603's `is OSDString` is `day_name`'s test and not 592's,
+    /// and `as_text` at 592 took 594-600's miss for an asset the pin serves.
+    ///
+    /// The second request is the other half, and the guard against widening the
+    /// wrong read: the same asset with the name in a `<uuid>` element stores the
+    /// document's own `AssetCycle`, because 603 types it as not-a-string, 606
+    /// hands `FromAssetOSD` the `null` and 435-436 declines to rename for it. A
+    /// read that rendered every variant would put the uuid's text in `Cycle.Name`
+    /// and redden there.
+    #[tokio::test]
+    async fn the_day_asset_arm_fetches_a_uuid_element_as_it_fetches_a_string() {
+        let (dir, environment) = loaded_cell_module().await;
+        let frame = frame_with(None, true).await;
+        let hold = seated(&frame, VIEWER).await;
+        let base = mock_day_asset_server(vec![(WHOLE_ASSET, whole_daycycle())]).await;
+        let caps = wired_with_assets(
+            frame,
+            Some(store_in(&dir)),
+            gate_for(VIEWER),
+            environment,
+            Some(asset_client(&base)),
+        );
+
+        let answer = caps
+            .handle(day_asset_uuid_request(WHOLE_ASSET, "Dawn"))
+            .await;
+        assert_eq!(answer.status, StatusCode::OK, "PUT: 652-653");
+        assert_eq!(answer.body, PIN_EXT_SUCCESS, "PUT: 665-673");
+        let stored = slot(&caps).await.to_osd();
+        let cycle = stored
+            .as_map()
+            .and_then(|map| map.get("day_cycle"))
+            .and_then(Llsd::as_map)
+            .unwrap_or_else(|| panic!("the stored environment is a day cycle"));
+        assert_eq!(
+            cycle.get("name"),
+            Some(&Llsd::String("Dawn".to_owned())),
+            "435-436 renamed the cycle to the request's own day_name, so 593 \
+             fetched the id 592's element rendered"
+        );
+
+        let body = format!(
+            "<llsd><map><key>environment</key><map><key>day_asset</key>\
+             <uuid>{WHOLE_ASSET}</uuid><key>day_name</key>\
+             <uuid>00000000-0000-0000-0000-000000000001</uuid></map></map></llsd>"
+        );
+        let answer = caps
+            .handle(request(
+                EXT_ENVIRONMENT_CAP,
+                "PUT",
+                "",
+                VIEWER,
+                body.into_bytes(),
+            ))
+            .await;
+        assert_eq!(answer.status, StatusCode::OK, "PUT: 652-653");
+        let stored = slot(&caps).await.to_osd();
+        let cycle = stored
+            .as_map()
+            .and_then(|map| map.get("day_cycle"))
+            .and_then(Llsd::as_map)
+            .unwrap_or_else(|| panic!("the stored environment is a day cycle"));
+        assert_eq!(
+            cycle.get("name"),
+            Some(&Llsd::String("AssetCycle".to_owned())),
+            "603 typed a uuid `day_name` as not-a-string, 606 handed the null \
+             and 435-436 left the document's own name standing"
         );
         drop(hold);
     }
