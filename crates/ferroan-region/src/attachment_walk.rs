@@ -352,7 +352,7 @@ mod tests {
     use ferroan_scene::{AvatarLook, DeleteRights, Presence, ViewerLink};
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;
-    use tokio::sync::oneshot;
+    use tokio::sync::oneshot::{self, error::TryRecvError};
 
     fn agent(tail: u128) -> Uuid {
         Uuid::from_u128(0x571e_2000_0000_4000_8000_0000_0000_0000 | tail)
@@ -403,7 +403,9 @@ mod tests {
     /// into an observation: the readings below are then taken of a walk that is
     /// inside the fetch, and not of one that has not got there yet — a walk the
     /// frame skips reads 1 there too, for as long as the runtime has not polled
-    /// it far enough to end it.
+    /// it far enough to end it. That wait ends on a fact and never on a clock,
+    /// so a walk that ends before it gets there is a failure and not a wait that
+    /// blocks forever.
     struct HeldWalk {
         /// The client one walk fetches with, pointed at the listener below.
         client: InventoryClient,
@@ -452,12 +454,38 @@ mod tests {
         /// turn of the clock: [`arrive_wearing_one`] has read back the frame's
         /// answer, so the walk fetches, and the fetch connects to the listener
         /// bound here. The wait ends when it has.
-        async fn at_the_fetch(&mut self) {
-            self.arrived
+        ///
+        /// It ends on one of three facts and on no clock, which is what keeps a
+        /// regression a red assertion and not a hung job. The connection has
+        /// arrived and the walk is held inside the fetch. The listener's task
+        /// ended first, which is the accept failing. Or the book holds nothing
+        /// for this avatar any more, which is the walk having ended before it
+        /// got there — the one case this wait cannot be left to find out on its
+        /// own, because a walk that never fetches never trips the client's
+        /// timeout either and the acceptor would wait on a connection that is
+        /// not coming. Each turn yields, so the walk gets the runtime's turn to
+        /// reach one of the three.
+        async fn at_the_fetch(&mut self, walks: &AttachmentWalks, agent: Uuid) {
+            let mut arrived = self
+                .arrived
                 .take()
-                .expect("this walk was already witnessed at the fetch")
-                .await
-                .expect("the listener's task ended before the fetch connected");
+                .expect("this walk was already witnessed at the fetch");
+            loop {
+                match arrived.try_recv() {
+                    Ok(()) => return,
+                    Err(TryRecvError::Closed) => {
+                        panic!("the listener's task ended before the fetch connected");
+                    }
+                    Err(TryRecvError::Empty) => {}
+                }
+                assert_ne!(
+                    walks.held(agent),
+                    0,
+                    "{agent}'s walk ended before it reached the fetch, so what holds it is \
+                     not the fetch and this wait would block forever"
+                );
+                tokio::task::yield_now().await;
+            }
         }
 
         /// Let the walk go: the connection the fetch is holding is closed, so
@@ -610,11 +638,12 @@ mod tests {
     /// went and the second is 0 whenever the runtime polled the task in between
     /// — the test then passes or fails on the clock (Q835).
     ///
-    /// The waiting is on an event and not on a turn of the clock: the fetch's
-    /// connection arriving is what [`HeldWalk::at_the_fetch`] waits for, and
+    /// The waiting is on facts and not on a turn of the clock: the fetch's
+    /// connection arriving is what [`HeldWalk::at_the_fetch`] returns on, and
     /// [`arrive_wearing_one`] has already read back the frame's answer that
-    /// makes it certain. A walk the frame skips never connects, and the test
-    /// waits for it instead of reading 1 for a walk that has not ended yet.
+    /// makes it certain. A walk that ends before it gets there is read off the
+    /// book on the same turn and fails the test, rather than leaving a wait that
+    /// blocks forever behind it.
     #[tokio::test]
     async fn one_avatar_s_walk_does_not_stop_another_s() {
         let frame = bare_frame();
@@ -638,8 +667,8 @@ mod tests {
         // Both walks are inside their fetch and held there, so the readings
         // below are of walks that cannot end and not of walks that have not got
         // far enough to end yet.
-        first_hold.at_the_fetch().await;
-        second_hold.at_the_fetch().await;
+        first_hold.at_the_fetch(&walks, first).await;
+        second_hold.at_the_fetch(&walks, second).await;
 
         walks.end(first).await;
         assert_eq!(walks.held(first), 0, "the departure took its own walk");
