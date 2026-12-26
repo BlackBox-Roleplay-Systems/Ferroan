@@ -19,8 +19,8 @@
 //! restore's completion form, `restore_script_async`, the shape the frame's
 //! restart arm rides so a parked drive cannot deadlock the loop that owes it
 //! an answer. The tests at the file's end cover both halves' answers: the
-//! free loop, the stopped thread, the bound that runs out with the save
-//! answering after it, and the restore that returns while the loop is parked.
+//! free loop, the stopped thread, the bound that runs out with the wait given up,
+//! its writer landing the state, and the restore that returns while the loop is parked.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
