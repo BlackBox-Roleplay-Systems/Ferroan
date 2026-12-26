@@ -450,6 +450,14 @@ pub(super) fn scene_call_with_address(
         SceneCall::DetachAttachmentIntoInv(item) => {
             queued(frame.detach_attachment_into_inv(agent, item))
         }
+        // The viewer's two wear requests (395 and 396, Q571e1). The
+        // login-scene closure routes both to `rez_single_attachment_post` and
+        // `rez_multiple_attachments_post`, which ask the frame for the plan its
+        // gates leave and post the rez that plan answers; the arms keep the
+        // match exhaustive and post nothing if they are reached directly, as
+        // `SceneCall::AgentDataUpdateRequest` does for the groups bridge.
+        SceneCall::RezSingleAttachmentFromInv(_, _) => SceneAnswer::Ready(Ok(SceneReply::Applied)),
+        SceneCall::RezMultipleAttachmentsFromInv(_) => SceneAnswer::Ready(Ok(SceneReply::Applied)),
         SceneCall::EconomyDataRequest => queued(frame.economy_data_request(agent)),
         SceneCall::MoneyBalance {
             client_session,
