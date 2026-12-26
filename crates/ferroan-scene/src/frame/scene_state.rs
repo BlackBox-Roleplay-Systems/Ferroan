@@ -838,6 +838,15 @@ pub(super) struct Scene {
     /// and before the next request is answered — the same iteration, so a
     /// script's next call reads what this one wrote.
     pub(super) pending_height_mutation: Option<super::scene_os_terrain_height::HeightMutation>,
+    /// One admin heightmap install that a gated request answered and the
+    /// frame loop has not yet applied (Q734): `XmlRpcLoadHeightmapMethod`'s
+    /// replace or merge — the channel assignment and the merge
+    /// (`TerrainModule.cs` 373-374 and 462). The running map is a local of
+    /// the frame loop and `answer` holds it immutably, so the install waits
+    /// here and [`super::run`] applies it after `answer` and after a queued
+    /// height mutation — the same iteration, and one slot is enough because
+    /// the loop answers one request per iteration.
+    pub(super) pending_terrain_install: Option<super::scene_admin_heightmap::HeightmapInstall>,
     /// `LSLSystemAPI.m_lastOsTerrainFlush` (`LSLSystemAPI.cs` 13484, Q519):
     /// the last flush stamp per running script session, the 60-second
     /// throttle the pin's `osTerrainFlush` runs before its gate. Every stamp
