@@ -317,7 +317,7 @@ fn the_recorded_conversions_are_the_transcriptions_own() {
 /// `ParentGroup.RootPart.GroupPosition` for a member — which is what makes
 /// `part_pose`'s `root_position` the group's position after a move and leaves a
 /// spawn point added from the child at the same distance whether the group is
-/// at rest, turned or moved. `admit` (`stored_scene.rs` 2459-2520) assigns the
+/// at rest, turned or moved. `admit` (`stored_scene.rs` 2538-2703) assigns the
 /// local ids and the `parent_id` itself, root first, so the link numbers below
 /// are the only link facts this sets.
 fn hub_group(rig: &Rig, turned: bool) -> ObjectGroup {

@@ -64,7 +64,7 @@
 //! the pin's `Invoke` is a void delegate the packet queue does not wait on
 //! (`LLClientView.cs` 8641 registers `HandleEstateOwnerMessage` with `doAsync`)
 //! and `post_scene` drops the answer (`crates/ferroan-client/src/circuit.rs`
-//! 4852-4857, `let _ = scene(agent, call)`), so no viewer reads it. A full
+//! 4919-4923, `let _ = scene(agent, call)`), so no viewer reads it. A full
 //! queue drops the job and reports the bound under the id the region-info write
 //! already reports (`region.info-writes`, [docs/limits/region.info-writes.md]).
 //! The pin bounds a queue here too and a far larger one: this handler runs on
@@ -77,7 +77,7 @@
 //! The frame's leg runs inside the worker — `region_info_write.rs` 549 into
 //! `write_telehub_job`, which calls `TerrainFrame::telehub_command` — and the
 //! `TelehubInfo` packet is sent from there (`ferroan-scene`'s
-//! `frame/scene_telehub.rs` 329), so a job that never arrives means no mutation
+//! `frame/scene_telehub.rs` 340), so a job that never arrives means no mutation
 //! and no packet, which is what the pin loses. The two bounds differ in what
 //! each queue counts and in whose slowness fills it: the pin's is per viewer,
 //! holds every packet that client sends and fills only under that client's own
@@ -362,7 +362,7 @@ mod tests {
     /// `region.info-writes`, and `estate_telehub` answers the circuit `Applied`
     /// whether or not the job arrived — and that answer is not a packet:
     /// `post_scene` drops it (`crates/ferroan-client/src/circuit.rs`
-    /// 4852-4857), so it reaches no viewer and witnesses nothing about one. The
+    /// 4919-4923), so it reaches no viewer and witnesses nothing about one. The
     /// two bounds count different things — 5000 packets per viewer against 16
     /// stored-row writes per region — and [docs/found/Q743.md](../../../docs/found/Q743.md)
     /// records the divergence.
