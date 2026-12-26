@@ -24,10 +24,15 @@
 // `throttle.lsl` is the bucket's whole story on one script and one bucket: four
 // calls answered and the fifth refused, arming the lockout; two calls inside it,
 // 3 s and 6 s in, refused without moving the bucket; a leg 4.1 s past the
-// arming that answers four of five — the witness that the readings inside the
-// lockout left the refill's base alone, since had either of them advanced it
-// the leg would have had three tokens and not four; and one call 11 s later,
-// past the second lockout, answered. Nine teleports and four shouts.
+// arming that answers four of five, which holds only if neither of those two
+// refusals inside the lockout pushed the lockout out — this leg would then
+// have been refused outright — and neither moved the refill's base off the
+// arming, since with the base left at the 6 s call the 4.1 s it sees is 2.93
+// periods and two of five would have been answered. The order of the pin's two
+// checks is not what this leg witnesses: one that refilled before testing the
+// lockout answers the same four, the tokens having capped at the burst by the
+// 6 s call. And one call 11 s later, past the second lockout, answered. Nine
+// teleports and four shouts.
 // `landmark-missing.lsl` is the other half of the row's question about a
 // refused teleport: five calls whose landmark the inventory does not hold, each
 // answered by the pin with its own "Could not find landmark" shout and no token
@@ -212,11 +217,14 @@ internal static partial class Program
         // The row's whole story in thirteen calls. The burst answers four and
         // refuses the fifth, which arms the 10 s lockout; the two legs inside it
         // are refused without moving the bucket, and the leg past it answers four
-        // of five — which only happens if the readings inside the lockout left
-        // the refill's base alone, because had either of them advanced it the
-        // leg past would have had three tokens and not four. Eleven seconds more
-        // put the last call past the second lockout, where one is answered. Nine
-        // teleports and four shouts.
+        // of five — which holds only if neither of those refusals pushed the
+        // lockout out, nor moved the refill's base off the arming, since with
+        // the base left at the 6 s call the 4,100 ms it sees is 2.93 periods and
+        // two would have been answered. The order of the pin's two checks is not
+        // what this leg witnesses: one that refilled before testing the lockout
+        // answers the same four, the tokens having capped at the burst by the
+        // 6 s call. Eleven seconds more put the last call past the second
+        // lockout, where one is answered. Nine teleports and four shouts.
         new TtSection("throttle", new TtLeg[]
         {
             // Four answered, the fifth refused and the lockout armed to 10 s out.
@@ -231,8 +239,9 @@ internal static partial class Program
             new TtLeg("inside-late", 3_000, new[] { TtFn.Agent }),
             // Past the lockout by 100 ms. The refill from the burst's own reading
             // is seven periods, so the bucket is at its burst and four are
-            // answered; had the two calls above advanced the reading, three would
-            // be.
+            // answered; had the two calls above moved the reading off the
+            // arming with their tokens unspent, 4,100 ms is 2.93 periods and two
+            // would be.
             new TtLeg("expired", 4_100, new[]
             {
                 TtFn.Agent, TtFn.Agent, TtFn.Agent, TtFn.Agent, TtFn.Agent,
