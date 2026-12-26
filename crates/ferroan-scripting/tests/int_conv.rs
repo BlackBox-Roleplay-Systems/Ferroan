@@ -165,7 +165,7 @@ fn int_recording() -> IntRecording {
 /// the two said lines in order, and the termination reason the pin recorded
 /// for the stopped script — the status line's last field, the engine's
 /// message the pin carries in the shout (`TerminateWithError`,
-/// `PhloxExecutionScheduler.cs` 3452-3476).
+/// `PhloxExecutionScheduler.cs` 3452-3478).
 struct KillRecording {
     asset: String,
     says: Vec<(i32, Vec<u8>)>,
@@ -695,7 +695,7 @@ fn a_kill_on_a_later_drive_matches_the_phlox_recording() {
     // The session's fate, which Q799's decision changed and which the pin
     // decides: a script the engine ended keeps its session, as
     // `TerminateWithError` keeps the interpreter in `m_AllScripts`
-    // (`PhloxExecutionScheduler.cs` 3452-3476), so `IsTerminated` answers and
+    // (`PhloxExecutionScheduler.cs` 3452-3478), so `IsTerminated` answers and
     // a reset starts it again — the route the SL wiki's crash monitor uses and
     // the one the pin's own
     // `StoppedScriptResetTests.LlResetOtherScriptOfACrashedScriptRestartsIt`

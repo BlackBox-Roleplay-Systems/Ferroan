@@ -309,7 +309,7 @@ trace.Append("pin ").Append(wantPin).Append('\n');
     h.ClearSaid(second);
     h.Scene.EventManager.TriggerStopScript(h.Prim.LocalId, second);
     // Wait for the apply, not the request: GetScriptRunning answers the request
-    // before the flag moves (923-938), so the flag is what the wait is for.
+    // before the flag moves (924-939), so the flag is what the wait is for.
     if (!h.PumpUntil(() => h.StatusOf(second).Contains("GeneralEnable=False", StringComparison.Ordinal), Wait()))
     {
         Console.Error.WriteLine("sibling-stopped never stopped: " + h.StatusOf(second));
@@ -351,9 +351,9 @@ trace.Append("pin ").Append(wantPin).Append('\n');
 }
 
 // ── reset-while-running: the viewer's Reset on a running script restarts it ──
-// Scene.ProcessScriptReset (Scene.PacketHandlers.cs 479-491) reaches
+// Scene.ProcessScriptReset (Scene.PacketHandlers.cs 480-491) reaches
 // EventManager.TriggerScriptReset, the engine's ResetScript
-// (PhloxExecutionScheduler.cs 785-791) and its queued ProcessResets. The
+// (PhloxExecutionScheduler.cs 785-790) and its queued ProcessResets. The
 // globals come back, so the talker counts from 1 again.
 {
     using var h = new SchedulerHarness();
@@ -515,8 +515,8 @@ trace.Append("pin ").Append(wantPin).Append('\n');
 // flag's own value (Q799) ──
 // ChangeEnabledStatus (PhloxExecutionScheduler.cs 774-783) records the request on
 // m_EnableDisableQueue and m_PendingEnable and wakes the scheduler; the apply is
-// ProcessEnableDisable's (2010-2076) on the scheduler thread. GetScriptRunning
-// (923-938) looks the request up before the flag — "this thread applies a request
+// ProcessEnableDisable's (2010-2075) on the scheduler thread. GetScriptRunning
+// (924-939) looks the request up before the flag — "this thread applies a request
 // before it drops the entry, so a read that finds no entry sees the applied
 // flag". The harness stops the master thread and DoWork is pumped by hand, so
 // the window between the request and its apply is open here and can be read.

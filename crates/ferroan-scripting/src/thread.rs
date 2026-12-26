@@ -455,7 +455,7 @@ pub enum RegionNote {
     Fault(String),
     /// The script was killed by an unhandled error, as the pin's
     /// `TerminateWithError` kills it (`PhloxExecutionScheduler.cs`
-    /// 3452-3476): the pin's shout has already gone over as a
+    /// 3452-3478): the pin's shout has already gone over as a
     /// [`RegionNote::Says`] on [`DEBUG_CHANNEL`], and `message` is the
     /// engine's error message the pin carries in the shout, its
     /// `e.Message` (Q336). The session stays held with the reason recorded,
@@ -895,7 +895,7 @@ enum Command {
     /// (`PhloxExecutionScheduler.cs` 774-783), which records the request
     /// and wakes the scheduler rather than applying it, so a read taken
     /// before the next `DoWork` answers the request it has not applied
-    /// yet (`GetScriptRunning` 924-940). The reply says whether the
+    /// yet (`GetScriptRunning` 924-939). The reply says whether the
     /// session was there to ask about.
     RegionSetEnabled {
         item: Uuid,
@@ -1917,7 +1917,7 @@ struct RegionHeld {
     /// The pin also loads an item whose stored flag is off stopped and
     /// held fresh (`PhloxExecutionScheduler.cs` 395-405, `m_HeldFresh`),
     /// and a load with the flag off answers `held_fresh` at
-    /// [`ApplyEnableDisable`]'s 2050-2060. Ferroan's frame refuses such an
+    /// [`ApplyEnableDisable`]'s 2043-2060. Ferroan's frame refuses such an
     /// item before the start instead, so no session this thread holds is
     /// born stopped and the fresh-hold set stays empty; the row that
     /// replaces that refusal with the pin's loaded-and-held branch carries
@@ -1925,8 +1925,8 @@ struct RegionHeld {
     general_enable: bool,
     /// Why the engine ended the script, the pin's
     /// `RuntimeState.TerminatedReason` (`RuntimeState.cs` 342). `Some` is
-    /// the pin's `IsTerminated` (`PhloxExecutionScheduler.cs` 942-947); a
-    /// reset clears it and starts the script again (`ResetNow` 862-868).
+    /// the pin's `IsTerminated` (`PhloxExecutionScheduler.cs` 942-946); a
+    /// reset clears it and starts the script again (`ResetNow` 861-867).
     /// The session stays held while this holds, as the pin's interpreter
     /// stays in `m_AllScripts` — the decision Q799's brief settled.
     terminated: Option<String>,
@@ -2022,7 +2022,7 @@ impl RegionHeld {
         }
     }
 
-    /// `GetScriptRunning` (`PhloxExecutionScheduler.cs` 924-940): a start
+    /// `GetScriptRunning` (`PhloxExecutionScheduler.cs` 924-939): a start
     /// or stop asked for and not yet applied answers first, else the
     /// owner's flag, and the answer is that value conjoined with the
     /// parcel-masked hold. The pin's comment at 927-929 gives the order
@@ -2051,18 +2051,18 @@ impl RegionHeld {
 /// own state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScriptLifecycle {
-    /// `IsLoaded` (`PhloxExecutionScheduler.cs` 957-961): the scheduler
+    /// `IsLoaded` (`PhloxExecutionScheduler.cs` 957-960): the scheduler
     /// holds an interpreter for the item.
     pub loaded: bool,
-    /// `GetScriptRunning` (924-940): the owner's Running box, a pending
+    /// `GetScriptRunning` (924-939): the owner's Running box, a pending
     /// enable answering first. This is what `llGetScriptState` reads and
     /// what the viewer's checkbox reflects.
     pub running: bool,
-    /// `IsTerminated` (942-947): the engine ended the script with an
+    /// `IsTerminated` (942-946): the engine ended the script with an
     /// error. A terminated script stays stopped until a reset
-    /// (`TerminateWithError` 3452-3476, `ResetNow` 862-868).
+    /// (`TerminateWithError` 3452-3478, `ResetNow` 861-867).
     pub terminated: bool,
-    /// `IsParcelPaused` (949-955): the parcel rule pauses the script. A
+    /// `IsParcelPaused` (949-954): the parcel rule pauses the script. A
     /// parcel pause does not untick the owner's box.
     pub parcel_paused: bool,
     /// The owner's flag itself, `RuntimeState.GeneralEnable`
@@ -2839,7 +2839,7 @@ fn reset_warning(asset: Uuid, facts: Option<&GateFacts>) -> HostSay {
 }
 
 /// The scheduler half of the pin's `ResetNow` (`PhloxExecutionScheduler.cs`
-/// 841-902), after the shim ran the engine half inside the drive (Q245): the
+/// 841-903), after the shim ran the engine half inside the drive (Q245): the
 /// sleep heap and run queue forget the session (`UnregisterFromNotifications`
 /// and `RuntimeState.Reset`'s `NextWakeup = 0` cancel what the script had
 /// parked), the timer state resets (`RuntimeState.Reset`'s `TimerInterval = 0`,
@@ -2897,7 +2897,7 @@ fn apply_reset(
     // stops the ones still in flight (`StopHttpRequestsInCore`, 829-836,
     // `HttpRequestModule.StopHttpRequest` 465-486), all of it before the
     // throttle counts and the queue clears (`ResetNow`,
-    // `PhloxExecutionScheduler.cs` 841-902). The frame's hook is the door's
+    // `PhloxExecutionScheduler.cs` 841-903). The frame's hook is the door's
     // `forget`, run here on the script thread where the pin runs it on its
     // scheduler thread — synchronously, because the release snapshots the
     // outstanding set at the reset: a queued note or a polled drain would
@@ -3025,7 +3025,7 @@ fn reset_held(
     // `RuntimeState.Reset` ends the engine half with `GeneralEnable = true`
     // (`RuntimeState.cs` 414), which the two arms above it then correct:
     // the stopped arm puts the flag back off (860) and the crashed arm
-    // clears the reason and leaves the flag on (862-868). The reason is
+    // clears the reason and leaves the flag on (861-867). The reason is
     // cleared here whatever the arm, as the pin's `ResetNow` does before
     // it branches on `wasCrashed` for the shout and the running flag.
     held.terminated = None;
@@ -3106,7 +3106,7 @@ fn process_enable_disable(
 }
 
 /// One session's half of the pin's `ApplyEnableDisable`
-/// (`PhloxExecutionScheduler.cs` 2038-2076), with its request already
+/// (`PhloxExecutionScheduler.cs` 2038-2075), with its request already
 /// taken off the session (Q799).
 ///
 /// Two of the pin's side effects have no door on the script thread and are
@@ -3121,7 +3121,7 @@ fn apply_enable_disable(held: &mut RegionHeld, host: &mut Host, enable: bool) {
     let was_on = held.general_enable;
     held.general_enable = enable;
     if enable {
-        // `ApplyEnableDisable` 2050-2060: a script the hold set is born
+        // `ApplyEnableDisable` 2043-2060: a script the hold set is born
         // fresh and owes nothing, and Ferroan holds no session born stopped,
         // so the only arm here is the one the pin's `StartAfterStop` takes.
         if !was_on {
@@ -3809,7 +3809,7 @@ fn find_item_by_held_id(started: &HashMap<Uuid, RegionHeld>, held_id: u64) -> Op
 /// (Q336), and the lane forgets the item. A fault that is not a kill takes
 /// the session with it and retires its run-time mark (Q510); a kill keeps
 /// the session, as the pin's `TerminateWithError` keeps the interpreter in
-/// `m_AllScripts` (`PhloxExecutionScheduler.cs` 3452-3476) — see the
+/// `m_AllScripts` (`PhloxExecutionScheduler.cs` 3452-3478) — see the
 /// decision recorded at [`RegionHeld::terminated`]. A faulted start leaves
 /// nothing held either way, and every delivery path faults the same way.
 fn close_faulted(
@@ -4335,7 +4335,7 @@ fn post_region_event(
         // 351), so a script the owner stopped and one the engine ended are
         // refused by the same guard (Q799): `TerminateWithError` turns the
         // flag off (3455-3460) and `ApplyEnableDisable`'s stop arm turns it
-        // off (2062-2075), and neither script takes a stimulus until a start
+        // off (2061-2073), and neither script takes a stimulus until a start
         // or a reset puts it back.
         if held.paused || !held.general_enable {
             return Ok(());
@@ -5944,7 +5944,7 @@ impl ScriptThread {
     /// wakes it rather than applying it, so the answer to
     /// [`Self::region_lifecycle`] taken before the next pass is the request
     /// and not the flag. The apply is `ProcessEnableDisable`'s
-    /// (`ApplyEnableDisable` 2038-2076), on the script thread between two
+    /// (`ApplyEnableDisable` 2038-2075), on the script thread between two
     /// drives: a stop takes the session off the run queue and the sleep
     /// heap and turns the owner's flag off, and a start turns it on and
     /// puts the session back (`StartAfterStop` 2104-2135). An enable on a
@@ -5961,7 +5961,7 @@ impl ScriptThread {
     /// checkbox takes: it changes the owner's flag and leaves the item's
     /// stored `ScriptRunning` alone, as `EventManager.TriggerStartScript` →
     /// `PhloxEngine.OnStartScript` → `ChangeEnabledStatus` does
-    /// (`PhloxEngine.cs` 1010-1015) without reaching
+    /// (`PhloxEngine.cs` 1010-1014) without reaching
     /// `SetItemRunningFlag` (1000-1008). `llSetScriptState` changes both,
     /// and that door is Q509a's.
     pub fn region_set_enabled(&self, item: Uuid, enable: bool) -> Result<bool, ScheduleError> {
@@ -8389,7 +8389,7 @@ fn script_main(
                                                 // half inside the drive, but the
                                                 // scheduler half — `ResetNow`'s
                                                 // (`PhloxExecutionScheduler.cs`
-                                                // 841-902) throttle count, the
+                                                // 841-903) throttle count, the
                                                 // run queue or the throttle's
                                                 // sleep for the fresh
                                                 // `state_entry` — runs here from
@@ -16058,7 +16058,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
-    /// `GetScriptRunning`'s own order (924-940), held where the command loop's
+    /// `GetScriptRunning`'s own order (924-939), held where the command loop's
     /// serialisation cannot reach it: a start or stop asked for and not yet
     /// applied answers first, over the flag's own value, which is the pin's
     /// "A start or stop asked for and not yet applied answers first".

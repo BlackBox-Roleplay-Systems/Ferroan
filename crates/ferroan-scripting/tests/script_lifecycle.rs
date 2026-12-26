@@ -11,16 +11,16 @@
 //!
 //! * **the sibling goes quiet** —
 //!   [`the_stopped_sibling_goes_quiet_and_its_sibling_keeps_running`], over
-//!   `ApplyEnableDisable`'s stop arm (2062-2075): one of two scripts in a prim
+//!   `ApplyEnableDisable`'s stop arm (2061-2073): one of two scripts in a prim
 //!   is stopped and the other keeps running. A rule that stopped every script
 //!   in the prim, or that stopped the session instead of its runs, is red here.
 //! * **`state_entry` runs again after the reset** —
 //!   [`a_reset_of_a_running_script_runs_state_entry_again`] and
 //!   [`a_stopped_script_reset_stays_stopped_and_a_start_runs_state_entry_once`],
-//!   over `ResetNow` (841-902) and the pin's own
+//!   over `ResetNow` (841-903) and the pin's own
 //!   `Tests/InWorldz.Phlox.Tests/StoppedScriptResetTests.cs`.
 //! * **a pending enable answers first** — `GetScriptRunning`'s own order
-//!   (923-938), captured as the `pending-enable` scenario. Ferroan's command loop
+//!   (924-939), captured as the `pending-enable` scenario. Ferroan's command loop
 //!   takes one command per pass and applies a request before it drops the entry,
 //!   so a read taken from outside a drive always sees the applied flag;
 //!   [`an_applied_stop_answers_what_the_capture_applied_to`] holds the applied
@@ -30,8 +30,8 @@
 //!   pin's own harness, which stops its scheduler and pumps `DoWork` by hand.
 //! * **a crashed script is reset and runs** —
 //!   [`a_crashed_script_stays_terminated_and_a_reset_starts_it`], over
-//!   `TerminateWithError` (3452-3476) and `ResetNow`'s `wasCrashed` arm
-//!   (862-868), which is the route the SL wiki's crash monitor restarts one by.
+//!   `TerminateWithError` (3452-3478) and `ResetNow`'s `wasCrashed` arm
+//!   (861-867), which is the route the SL wiki's crash monitor restarts one by.
 //!
 //! The kill's own readout is the decision Q799's brief settled: a script the
 //! engine ended keeps its session, so `region_state` still answers it. That
@@ -81,7 +81,7 @@ fn routing() -> StartRouting {
 }
 
 /// The message the kill carries, which `TerminateWithError` records as the
-/// script's `TerminatedReason` (3458): the .NET `DivideByZeroException` text the
+/// script's `TerminatedReason` (3461): the .NET `DivideByZeroException` text the
 /// pin's throw gives. The capture records only that the kill's shout went out
 /// (`killed-shout yes`), because the shout carries the item's random asset id;
 /// the message itself is held here and nowhere in the fixture.
@@ -294,7 +294,7 @@ impl Side {
 }
 
 /// The row's own evidence, first: one of two scripts in a prim is stopped, and
-/// the sibling keeps running. `ApplyEnableDisable`'s stop arm (2062-2075) takes
+/// the sibling keeps running. `ApplyEnableDisable`'s stop arm (2061-2073) takes
 /// the one script off the run queue and turns its own flag off; nothing here is
 /// a property of the prim, so a rule that stopped both, or that stopped the
 /// thread's whole held set, fails on the sibling's `n 11`.
@@ -381,7 +381,7 @@ fn the_stopped_sibling_goes_quiet_and_its_sibling_keeps_running() {
     thread.stop().unwrap();
 }
 
-/// `ResetNow` on a script that is running (841-902): the engine's half runs, the
+/// `ResetNow` on a script that is running (841-903): the engine's half runs, the
 /// globals go back and a fresh `state_entry` runs once over them, so the count
 /// reads `up 1` and not `up 2`. This is the pin's
 /// `ViewerResetOfARunningScriptStillRestartsIt`.
@@ -430,7 +430,7 @@ fn a_reset_of_a_running_script_runs_state_entry_again() {
 /// reset of a stopped script resets it and leaves it stopped — no
 /// `state_entry` — and the tick of Running then runs the queued one once, from
 /// fresh globals. `ResetNow`'s `wasStopped` arm (857-890) is the first half and
-/// `ApplyEnableDisable`'s enable arm (2050-2060) the second.
+/// `ApplyEnableDisable`'s enable arm (2043-2060) the second.
 #[test]
 fn a_stopped_script_reset_stays_stopped_and_a_start_runs_state_entry_once() {
     let trace = scenario("reset-while-stopped");
@@ -498,8 +498,8 @@ fn a_stopped_script_reset_stays_stopped_and_a_start_runs_state_entry_once() {
 
 /// The capture's `pending-enable`, and the half of it Ferroan has no readout
 /// for. `ChangeEnabledStatus` (774-783) records the request and wakes the
-/// scheduler; the apply is `ProcessEnableDisable` (2038-2076) on the scheduler
-/// thread, and `GetScriptRunning` (923-938) looks the request up before the
+/// scheduler; the apply is `ProcessEnableDisable` (2038-2075) on the scheduler
+/// thread, and `GetScriptRunning` (924-939) looks the request up before the
 /// flag's own value — "this thread applies a request before it drops the entry,
 /// so a read that finds no entry sees the applied flag". The harness opens that
 /// window because it stops the master thread and pumps `DoWork` by hand.
@@ -540,9 +540,9 @@ fn an_applied_stop_answers_what_the_capture_applied_to() {
 }
 
 /// The engine's kill and the reset that answers it. `TerminateWithError`
-/// (3452-3476) writes the run state, turns the flag off, records the reason and
+/// (3452-3478) writes the run state, turns the flag off, records the reason and
 /// leaves the interpreter in `m_AllScripts`; `ResetNow`'s `wasCrashed` arm
-/// (862-868) clears the reason, turns the flag on and re-queues, which is the
+/// (861-867) clears the reason, turns the flag on and re-queues, which is the
 /// route the SL wiki's crash monitor restarts a crashed script by.
 #[test]
 fn a_crashed_script_stays_terminated_and_a_reset_starts_it() {
