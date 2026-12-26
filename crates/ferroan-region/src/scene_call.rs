@@ -569,6 +569,17 @@ pub(super) fn scene_call_with_address(
             // saved and offered to a viewer who never asked.
             SceneAnswer::Ready(Err(SceneRefused))
         }
+        SceneCall::UploadTerrain(_) => {
+            // The same routing for Q738's `terrain`/`upload filename`, which
+            // the pin's `terrain` case (LLClientView.cs 11235-11262) gates on
+            // the same ask as the download at 11236 — `HandleUploadTerrain`
+            // (EstateManagementModule.cs 1826-1856) runs no gate of its own.
+            // The arm keeps the match exhaustive and refuses if it is reached
+            // directly, where the gate has not run and a viewer who may not
+            // issue estate commands would get a `RequestXfer` and a place
+            // held in the region.
+            SceneAnswer::Ready(Err(SceneRefused))
+        }
         // `RequestRegionInfo` (141, Q714) reaches the frame directly, with no
         // gate ahead of it. `HandleRequestRegionInfo`
         // (`LLClientView.cs` 11352-11356) invokes `OnRegionInfoRequest` and
@@ -646,6 +657,20 @@ pub(super) fn scene_call_with_address(
         } => queued(frame.xfer_request(agent, xfer_id, file_name, task_throttle, ping_ms)),
         SceneCall::XferConfirm { xfer_id, packet } => queued(frame.xfer_confirm(xfer_id, packet)),
         SceneCall::XferAbort { xfer_id } => queued(frame.xfer_abort(xfer_id)),
+        // Q738's upload: the viewer's `SendXferPacket` reaches the terrain
+        // upload machine through the frame the same way the download's chunks
+        // reach Q735's. The pin's `HandleSendXferPacket`
+        // (`LLClientView.cs` 10354-10358) runs no gate at all — it invokes
+        // `OnXferReceive`, whose one subscriber is the upload itself
+        // (`EstateManagementModule.cs` 1845) and whose handler matches the id
+        // (`EstateTerrainXferHandler.cs` 89-90) — so this arm carries none
+        // either, and a chunk for an id nothing is waiting on is the frame's to
+        // drop.
+        SceneCall::XferUploadPacket {
+            xfer_id,
+            packet,
+            data,
+        } => queued(frame.xfer_upload_packet(xfer_id, packet, data)),
     }
 }
 

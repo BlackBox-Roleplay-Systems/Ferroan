@@ -79,6 +79,7 @@ pub mod staff;
 pub mod status;
 pub mod take_drive;
 pub mod teleport_console;
+pub mod terrain_decode;
 pub mod terrain_save;
 pub mod url_host;
 pub mod viewer_bakes;
