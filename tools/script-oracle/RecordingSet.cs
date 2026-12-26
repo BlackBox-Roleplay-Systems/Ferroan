@@ -64,6 +64,20 @@ internal abstract class RecordingSet
     /// </summary>
     public virtual bool ClockRecorded => false;
 
+    /// <summary>
+    /// Whether the set uses something of which the host has only one — a fixed
+    /// TCP port it binds or probes, or a fixed path under the host's temp
+    /// directory (<see cref="HostLock"/>). Such a set answers true, and the tool
+    /// holds the one whole-host lock for the whole of its <see cref="Record"/>:
+    /// from before the set's first bind until its last listener is closed, so two
+    /// runs started on one computer take turns over those sets and run every
+    /// other set side by side (Q840). The system releases the lock when the
+    /// holding process dies; a waiting run says once a minute who holds it and
+    /// stops past its bound with <see cref="HostContentionException"/>, which is
+    /// host contention and not a difference to the recording.
+    /// </summary>
+    public virtual bool NeedsHostLock => false;
+
     /// <summary>Every recording set in this assembly, in ordinal order of name. Two sets with one name fail.</summary>
     public static List<RecordingSet> Discover()
     {
