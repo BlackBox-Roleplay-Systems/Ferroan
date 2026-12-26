@@ -1030,6 +1030,51 @@ int ferroan_executor_region_handler_active(const FerroanRegion *region);
 int ferroan_executor_region_inject_unmarked_sleep(FerroanRegion *region, float seconds,
                                                   char *err, size_t err_cap);
 
+/*
+ * The reset from outside a drive (Q850, P4.G12.12a0): reload the held
+ * session's script to its default state between two of the host's drives,
+ * on the script thread that owns it. This is the pin's queued route —
+ * `Scene.ProcessScriptReset` (Scene.PacketHandlers.cs 480-491) →
+ * `TriggerScriptReset` → `PhloxEngine.OnScriptReset` (936-940) →
+ * `ResetScript` (785-790), enqueued and applied on the scheduler thread in
+ * `ProcessResets` (3019-3031) from `DoWork` (1365), between one slice and
+ * the next — and not its in-call route (`ApiResetScript`, PhloxEngine.cs
+ * 2401-2405), which Ferroan's `ll_reset_script` binding and the drive's own
+ * post-dispatch branch already hold.
+ *
+ * The engine half is `Script::reset()`, the same call the in-drive route
+ * runs, so the order of `RuntimeState.Reset` (RuntimeState.cs 410-447)
+ * exists once: fresh globals, the default state's `state_entry` pending,
+ * the queue, the wakeup, the timer, the running event, the permission
+ * grant, the listens, the start parameter and the run time all back at
+ * their defaults. The session is not recompiled and its source is not
+ * copied — the image the session keeps forks the fresh instance. The report
+ * is the drive's reset report: `reset` says the engine half ran, `listens`
+ * the session's live registrations after the release, `sleep` and
+ * `finished` where the fresh state left the drive, and `min_delay_ms` the
+ * floor the pin's `Reset` leaves alone (RuntimeState.cs 133). The host runs
+ * `ResetNow`'s scheduler half on it.
+ *
+ * A session inside a drive is refused (1): the engine asserts no execution
+ * in flight (Script.cpp 199), and the pin's answer there is the in-call
+ * route. A session waiting in the middle of a handler is not refused,
+ * because `ResetNow` (PhloxExecutionScheduler.cs 841-902) reads no run
+ * state: `RuntimeState.Reset` puts `RunState` back to `Running` (413) and
+ * nulls `RunningEvent` (429), and 892-900 puts the script back on the run
+ * queue. The script thread is the caller, as it is of every region entry,
+ * and the thread's command loop runs only between execute calls, so the
+ * executing guard is the second line the save and sleep entries take.
+ *
+ * Returns 0 when the reset ran, 1 on a refusal or a null argument (text in
+ * err). Every out pointer is written before the call returns and zeroed on
+ * a refusal, so a caller reading the report after an error reads none of
+ * it rather than the previous drive's. No size crosses in, so no bound is
+ * owed; `err_cap` is the capacity the shim writes.
+ */
+int ferroan_executor_region_reset(FerroanRegion *region, int *reset, int *listens, float *sleep,
+                                  int *finished, int32_t *min_delay_ms, char *err,
+                                  size_t err_cap);
+
 /* Longest OSSL gate denial text, in bytes. Keep this equal to
  * OSSL_DENIAL_BYTES in src/executor.rs. */
 #define FERROAN_EXECUTOR_OSSL_DENIAL_BYTES 1024
