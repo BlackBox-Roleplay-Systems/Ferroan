@@ -181,6 +181,37 @@ enum LinkCore {
     Refused,
 }
 
+/// The key a count call addresses, or `None` where the pin's guard answers 0.
+///
+/// The pin carries this guard twice, word for word: 14188 for
+/// `osGetPrimCount(string)` and 14198 for `osGetSittingAvatarsCount(string)`,
+/// each `!UUID.TryParse(object_id, out UUID id) || id == UUID.Zero || World ==
+/// null`. The two bodies differ only in what they count, so the port carries
+/// the guard once and the two calls cannot answer one key by two rules.
+///
+/// The parse is [`crate::objects::omv_uuid_parsed`], OpenMetaverse's
+/// `UUID.TryParse` (`OpenMetaverse.Types/UUID.cs` 846-1056) as this crate ports
+/// it for a key argument a script supplies: ASCII space padding either side, the
+/// dashed or the bare 32-digit form, and nothing else, so a tab, a brace and a
+/// `urn:uuid:` prefix fail as the pin's `TryParse` fails them. It is the helper
+/// the frame's other key rows run — `scene_name_facts`' `name_fact_key` and
+/// `scene_identity_getters`' three — for the same `UUID.TryParse` on the same
+/// shape of argument, which is what keeps the key rows from drifting on what a
+/// key is.
+///
+/// [`create_link_core`] resolves its target with [`try_parse_uuid`] instead, and
+/// the two are one rule written twice rather than two rules: that one transcribes
+/// the C#'s control flow and is the parser `scene_create_link` already runs on
+/// this same core's target, so the forced twin has to match it or the two doors
+/// onto one core would answer one text differently; this one is the crate's
+/// public form of the same parse. `frame/tests/forced_link_refusals.rs` runs both
+/// over the nineteen spellings the pinned C# recorded for `UUID.TryParse` and
+/// asserts they answer it alike, so neither is free to tighten or loosen alone.
+fn counts_key(target: &[u8]) -> Option<Uuid> {
+    crate::objects::omv_uuid_parsed(&String::from_utf8_lossy(target))
+        .filter(|key| *key != Uuid::nil())
+}
+
 impl Scene {
     /// The Q541 dispatch: the eight scene bindings of the row.
     ///
@@ -342,13 +373,16 @@ impl Scene {
             return LinkCore::Silent;
         };
         // 6851: `!UUID.TryParse(target, out targetUUID) || targetUUID == UUID.Zero`.
-        // The parse is [`try_parse_uuid`], the engine-proven port of the
-        // pin's `UUID.TryParse` — leading and trailing spaces and the
-        // hyphenated or bare spelling all carried, as
+        // The parse is [`try_parse_uuid`], the transcription of the pin's
+        // `UUID.TryParse` (`UUID.cs` 846-1056): leading and trailing spaces, and
+        // the hyphenated or the bare spelling, all carried — as
         // `frame/scene_link_object_message.rs` 215-217 records for the same
         // shape of argument — and it is the parser `scene_create_link` runs on
         // this same core's target, so the forced twin and the `ll` twin answer
-        // the same text the same way.
+        // one text one way. The two count calls below read their key through
+        // [`counts_key`], this crate's other port of the same pin call; that
+        // function names why one file carries two, and the refusals' spelling
+        // table holds both to the answers the pinned C# recorded.
         let Some(target) = try_parse_uuid(target_text).filter(|target| *target != Uuid::nil())
         else {
             return LinkCore::Refused;
@@ -630,6 +664,9 @@ impl Scene {
     /// carries the two separately, and Ferroan carries them separately too, in
     /// the row that owns each. Ungated as above, and the seated avatars are not
     /// added.
+    ///
+    /// The key is [`counts_key`]'s, which names the parse and why the create
+    /// core's target is resolved by a second port of the same pin call.
     fn scene_os_get_prim_count_key(&self, call: &SceneCall) -> SceneAnswer {
         let answered = |count: usize| SceneAnswer::Value(SceneValue::Int(count as i32));
         let Some(target) = call.args.texts.first() else {
@@ -639,9 +676,7 @@ impl Scene {
             return SceneAnswer::Failed("osGetPrimCount arrived without its key".into());
         };
         // 14188's `!UUID.TryParse(...) || id == UUID.Zero || World == null`.
-        let Some(key) = crate::objects::omv_uuid_parsed(&String::from_utf8_lossy(target))
-            .filter(|key| *key != Uuid::nil())
-        else {
+        let Some(key) = counts_key(target) else {
             return answered(0);
         };
         let Some(local) = self.objects.local_id_of_uuid(key) else {
@@ -684,6 +719,9 @@ impl Scene {
     /// `ParentGroup.GetSittingAvatarsCount()`. Ungated, and the sit order is
     /// [`Scene::identity_sitters`]'s as in
     /// [`Self::group_link_number`]; a count is order-free besides.
+    ///
+    /// The key is [`counts_key`]'s, the one the prim count reads, so the two
+    /// answer a spelling alike.
     fn scene_os_get_sitting_avatars_count_key(&self, call: &SceneCall) -> SceneAnswer {
         let Some(target) = call.args.texts.first() else {
             // The generated arm checked the marker's counts before the bridge
@@ -691,9 +729,8 @@ impl Scene {
             // produce.
             return SceneAnswer::Failed("osGetSittingAvatarsCount arrived without its key".into());
         };
-        let Some(key) = crate::objects::omv_uuid_parsed(&String::from_utf8_lossy(target))
-            .filter(|key| *key != Uuid::nil())
-        else {
+        // 14198's guard, the same text 14188 carries; [`counts_key`] names why.
+        let Some(key) = counts_key(target) else {
             return SceneAnswer::Value(SceneValue::Int(0));
         };
         let Some(local) = self.objects.local_id_of_uuid(key) else {
