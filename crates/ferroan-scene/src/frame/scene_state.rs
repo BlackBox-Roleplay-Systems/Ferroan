@@ -536,6 +536,19 @@ pub(super) struct Scene {
     /// same standing as [`Scene::move_forwarded`]'s, for the actor writes.
     #[cfg(test)]
     pub(super) buoyancy_forwarded: Vec<(u32, f32)>,
+    /// Tests only: every push the Q468 `llPushObject` handler
+    /// (`scene_push.rs`) forwarded to the worker through
+    /// [`Scene::send_push`], in call order, ones the worker refused to take
+    /// included, as [`Scene::vehicle_forwarded`]'s are. The pin's own rule
+    /// refusals forward nothing, and the replays prove those by the absence
+    /// of a record. The worker's controller keeps the push and the step
+    /// consumes it, and nothing in a scene reads either back, so like
+    /// [`submit_inertia`]'s and [`Scene::forward_vehicle`]'s records this is
+    /// the only observation that the forward ran — the pin's own recorder
+    /// (`PushObjectTests.cs`'s `Recorder` actor) keeps what the handler's
+    /// counterpart would hand it, and the replay compares the two.
+    #[cfg(test)]
+    pub(super) push_forwarded: Vec<super::scene_push::PushForward>,
     /// `RegionInfo.RegionSettings.AllowDamage`. False until the region installs
     /// the stored row, as `RegionSettings.cs` 148–152 defaults it.
     pub(super) allow_damage: bool,
