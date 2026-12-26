@@ -43,8 +43,11 @@ pub(super) fn next_tick(due: Instant, started: Instant) -> Instant {
 /// parts changed only their size or shape re-cooks them where they are
 /// (`JoltPrim.cs` 1141–1168): a lone part keeps its body and its handle, a
 /// welded part keeps its place in its root's compound, and the old shape's
-/// contacts go with the swap. Any other changed root loses the bodies it had
-/// and gets the ones its parts make now.
+/// contacts go with the swap. A root whose parts changed only their
+/// buoyancy keeps the bodies and gives them the new value in place
+/// (`JoltPrim.cs` 1784–1808), as a `llSetBuoyancy`'s stored overlay
+/// reaching a later edit leaves it. Any other changed root loses the bodies
+/// it had and gets the ones its parts make now.
 ///
 /// The placement's own answer corrects the record (Q199a): `physics_placed`
 /// keeps only the parts the worker holds after a sync that placed fewer than
@@ -72,8 +75,9 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
     let mut place = Vec::new();
     let mut materials = Vec::new();
     let mut recook = Vec::new();
+    let mut buoyancies = Vec::new();
     // The roots whose record this call wrote from what it asked the worker to
-    // place. The sync's own answer corrects those records below; the three
+    // place. The sync's own answer corrects those records below; the
     // keep-the-bodies branches above do not need it, because the bodies they
     // keep were vouched for by an earlier sync and the worker still holds
     // them under the same locals.
@@ -111,6 +115,24 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                 scene.physics_placed.insert(root, prims);
                 continue;
             }
+            if buoyancy_only(&old, &prims) {
+                // `JoltPrim.Buoyancy` (`JoltPrim.cs` 1784–1808) rewrites the
+                // body's stored value and its gravity factor in place, with a
+                // wake: the body stays where the fall left it, as a
+                // material-only edit leaves it where it is. The changed pairs
+                // go to the worker after the loop, the seam's own unchanged
+                // skip answering the roots a handler already forwarded.
+                buoyancies.extend(
+                    old.iter()
+                        .zip(&prims)
+                        .filter(|(was, now)| was != now)
+                        .map(|(_, now)| {
+                            (now.local, now.dynamics.map(|d| d.buoyancy).unwrap_or(0.0))
+                        }),
+                );
+                scene.physics_placed.insert(root, prims);
+                continue;
+            }
             remove.extend(old.iter().map(|prim| prim.local));
         }
         if !prims.is_empty() {
@@ -138,6 +160,18 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
             ),
             Ok(_) => {}
             Err(error) => log::error!("ferroan-scene: physics re-cook: {error}"),
+        }
+    }
+    if !buoyancies.is_empty() {
+        // One seam call per changed part: the buoyancy setter has no batch
+        // form, and the changed pairs of one root are its members, bounded
+        // by the region's part cap. A refusal is the worker's own
+        // `physics.prim-finite` report and note; the log line covers the
+        // answers that carry none.
+        for (local, value) in buoyancies {
+            if let Err(error) = physics.set_scene_prim_buoyancy(local, value) {
+                log::error!("ferroan-scene: physics buoyancy: {error}");
+            }
         }
     }
     if remove.is_empty() && place.is_empty() {
@@ -758,6 +792,15 @@ pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) 
     // subscribes to: the rate gate, the prune, the generation and the packet
     // every open viewer gets.
     scene.send_wind();
+    // Q569e: the frame's second `OnFrame` subscriber, `EnvironmentModule.
+    // UpdateEnvTime` (`EnvironmentModule.cs` 931-939, attached at 208), which
+    // the 2.5 s gate lets through and which walks the viewers when it does.
+    // Its own gate is the whole cost on the frames it refuses — the empty-region
+    // return comes first, so a region with no viewer takes no guard and parses no
+    // cell at all. The wind packet and this one are independent: neither reads
+    // what the other wrote, and the pin's two subscribers are registered by two
+    // modules whose relative order no viewer can observe.
+    scene.update_env_time();
     scene.note_occupancy();
     // Q219b: one frame's share of an OAR object load the region admitted. The
     // pin has no counterpart here — `DearchiveRegion` runs its clear and its

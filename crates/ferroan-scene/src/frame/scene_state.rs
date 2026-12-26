@@ -31,6 +31,17 @@ use ferroan_scripting::ListenManager;
 pub(super) struct Scene {
     pub(super) presences: HashMap<Uuid, Avatar>,
     pub(super) viewers: HashMap<Uuid, Viewer>,
+    /// The stored `_ap_` rows an attached viewer has not arrived with yet
+    /// (Q571e). The region posts them between [`Request::Attach`] and the
+    /// arrival that builds the presence, because the pin's appearance carries
+    /// them from the presence's construction and both readers of them — the
+    /// startup wear's already-worn check and the arrival rez — run after that.
+    /// [`Request::Arrive`] drains the entry into the model the presence is
+    /// built with, and a departure takes the entry with the viewer and the
+    /// presence beside it, so this holds one entry per attached agent that has
+    /// not arrived and nothing else — the same shape [`Self::viewers`] and
+    /// [`Self::presences`] hold, and no bound of its own.
+    pub(super) pending_attachments: HashMap<Uuid, Vec<crate::attachments::StoredAttachment>>,
     pub(super) board: AvatarBoard,
     pub(super) local_ids: Arc<LocalIds>,
     pub(super) watch: Arc<ChildWatch>,
@@ -169,6 +180,16 @@ pub(super) struct Scene {
     /// this thread: `light_share_push`'s three all scope it to their store and
     /// drop it before they post the refresh.
     pub(super) environment: Option<crate::environment_door::SharedEnvironment>,
+    /// The region's viewer-time wiring, installed before logins (Q569e): the
+    /// two closures the per-tick delivery reads and the scene crate cannot
+    /// build, as [`RefreshSpec`](crate::light_share::RefreshSpec)'s two fields
+    /// are for Q569d's walk — the caps registration behind `GetViewerCaps`
+    /// (`EnvironmentModule.cs` 924, 957) and the viewer's own event queue
+    /// behind `WindlightRefreshEvent` (928). `None` before the region installs
+    /// it, and both the delivery and the parcel-entry handler answer it as no
+    /// wiring: the pin's two subscribers do not exist before `RegionLoaded`
+    /// (208-209) attaches them.
+    pub(super) viewer_delivery: Option<crate::viewer_time::ViewerDelivery>,
     /// The pin's `m_lastMapRegenTime` static (LLClientView.cs 11015): the
     /// two-minute map regeneration cooldown every client's
     /// `refreshmapvisibility` shares (Q740). The region is one process with
@@ -428,6 +449,12 @@ pub(super) struct Scene {
     pub(super) interest: CullSettings,
     /// `RegionInfo.RegionSettings.WaterHeight`. Twenty until a stored row is installed.
     pub(super) water_height: f32,
+    /// `RegionInfo.RegionSettings.TelehubObject` (Q658b), which the set-home
+    /// chain's group arm resolves to a group before it tests whether that group
+    /// stands on the parcel (`LandManagementModule.cs` 2659-2660, 2673). Nil
+    /// until a stored row is installed, so a region with no telehub answers no
+    /// group allow, as the pin's `IsNotZero` guard does.
+    pub(super) telehub_object: Uuid,
     /// `RegionInfo.RegionSettings.AllowLandResell`, which
     /// `LandObject.CanResell` (737-742) reads on every sale edit. True until
     /// a stored row is installed: the pin's field initializer is true
@@ -490,6 +517,25 @@ pub(super) struct Scene {
     /// this is the only observation that the forward ran.
     #[cfg(test)]
     pub(super) vehicle_forwarded: Vec<(u32, VehicleForward)>,
+    /// Tests only: every `(root, write)` pair the `llMoveToTarget` and
+    /// `llStopMoveToTarget` handlers (Q466a) forwarded to the worker's move
+    /// seam, in call order. The worker's seam keeps the stored request until
+    /// the region's drive reads it, and nothing in a scene reads it back, so
+    /// like [`Scene::float_on_water_forwarded`]'s record this is the
+    /// observation that the handler ran the forward the pin's body runs.
+    #[cfg(test)]
+    pub(super) move_forwarded: Vec<(u32, MoveWrite)>,
+    /// Tests only: every `(root, write)` pair the `llSetHoverHeight`,
+    /// `llGroundRepel` and `llStopHover` handlers (Q466a) forwarded to the
+    /// worker's hover seam, in call order — the same standing as
+    /// [`Scene::move_forwarded`]'s, for the hover writes.
+    #[cfg(test)]
+    pub(super) hover_forwarded: Vec<(u32, HoverWrite)>,
+    /// Tests only: every `(root, value)` pair the `llSetBuoyancy` handler
+    /// (Q466a) forwarded to the worker's buoyancy seam, in call order — the
+    /// same standing as [`Scene::move_forwarded`]'s, for the actor writes.
+    #[cfg(test)]
+    pub(super) buoyancy_forwarded: Vec<(u32, f32)>,
     /// `RegionInfo.RegionSettings.AllowDamage`. False until the region installs
     /// the stored row, as `RegionSettings.cs` 148–152 defaults it.
     pub(super) allow_damage: bool,
@@ -795,6 +841,18 @@ pub(super) struct Scene {
     /// snapshots anything; [`crate::buy::BuyInbox`] frees one as the worker
     /// takes the job.
     pub(super) buy_waiting: Arc<AtomicUsize>,
+    /// Admitted set-home requests bound for the region's set-home worker
+    /// (Q658b).
+    pub(super) set_home_tx: tokio::sync::mpsc::Sender<crate::set_home::SetHomeJob>,
+    /// Keeps the set-home channel open when no region task has taken the
+    /// receiver. The value is held for its drop, so nothing reads it.
+    pub(super) _set_home_hold: Option<tokio::sync::mpsc::Receiver<crate::set_home::SetHomeJob>>,
+    /// Set-home requests accepted and not yet taken by the set-home worker —
+    /// the `region.set-home-jobs` count. A [`SetHomeSlot`] is reserved *after*
+    /// the frame has read the parcel at the request's position and tested for
+    /// a telehub, so a request the pin turns away spends none;
+    /// [`crate::set_home::SetHomeInbox`] frees one as the worker takes the job.
+    pub(super) set_home_waiting: Arc<AtomicUsize>,
     /// Cache-missed notecard fetches bound for the region's notecard worker
     /// (Q375).
     pub(super) notecard_tx: tokio::sync::mpsc::Sender<NotecardJob>,
@@ -1213,6 +1271,50 @@ impl BuySlot {
 }
 
 impl Drop for BuySlot {
+    fn drop(&mut self) {
+        if let Some(waiting) = self.0.as_ref() {
+            waiting.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// One `region.set-home-jobs` slot, the [`BuySlot`] pattern for the set-home
+/// queue (Q658b). The frame reserves it after the parcel lookup and the
+/// telehub test at the request's position, so a request the pin turns away
+/// allocates nothing and spends no slot. Dropping it — the request refused, or
+/// the queue dropped the job — frees the slot;
+/// [`SetHomeSlot::keep`] hands it to the queued job, whose
+/// [`crate::set_home::SetHomeInbox`] frees it when the set-home worker takes
+/// the job.
+pub(super) struct SetHomeSlot(Option<Arc<AtomicUsize>>);
+
+impl SetHomeSlot {
+    /// Take a slot, or refuse and report when [`SET_HOME_JOBS`] requests are
+    /// already accepted and untaken.
+    pub(super) fn take(waiting: &Arc<AtomicUsize>) -> Option<Self> {
+        let held = waiting.fetch_add(1, Ordering::AcqRel);
+        if held < SET_HOME_JOBS {
+            return Some(Self(Some(Arc::clone(waiting))));
+        }
+        waiting.fetch_sub(1, Ordering::AcqRel);
+        refuse(
+            REGION_SET_HOME_JOBS,
+            Kind::Hard,
+            SET_HOME_JOBS as u64,
+            held as u64 + 1,
+            "set home",
+        );
+        None
+    }
+
+    /// Hand the slot to the queued job: the set-home worker's inbox frees it on
+    /// receipt, so the frame keeps nothing.
+    pub(super) fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for SetHomeSlot {
     fn drop(&mut self) {
         if let Some(waiting) = self.0.as_ref() {
             waiting.fetch_sub(1, Ordering::AcqRel);

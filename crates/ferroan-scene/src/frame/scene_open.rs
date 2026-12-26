@@ -321,6 +321,7 @@ impl TerrainFrame {
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
+        let (set_home_tx, set_home_rx) = set_home_channel();
         let (notecard_asset_tx, notecard_asset_rx) =
             tokio::sync::mpsc::channel(NOTECARD_ASSET_JOBS);
         let (landmark_tx, landmark_rx) =
@@ -341,6 +342,7 @@ impl TerrainFrame {
         let (terrain_tx, terrain_rx) = terrain_channel();
         let take_waiting = Arc::new(AtomicUsize::new(0));
         let buy_waiting = Arc::new(AtomicUsize::new(0));
+        let set_home_waiting = Arc::new(AtomicUsize::new(0));
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let notecard_waiting = Arc::new(AtomicUsize::new(0));
         let (account_tx, account_rx) = tokio::sync::mpsc::channel(ACCOUNT_JOBS);
@@ -356,6 +358,7 @@ impl TerrainFrame {
         let scene = Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
+            pending_attachments: HashMap::new(),
             board: board.clone(),
             local_ids: Arc::clone(&local_ids),
             watch: Arc::clone(&watch),
@@ -376,6 +379,7 @@ impl TerrainFrame {
             region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),
             environment: None,
+            viewer_delivery: None,
             map_regen: crate::map_refresh::MapRegenCooldown::default(),
             maptile_regenerations: 0,
             region_info: crate::region_info::RegionInfoModel::default(),
@@ -415,6 +419,7 @@ impl TerrainFrame {
             use_trash_on_delete: true,
             interest,
             water_height: rez::DEFAULT_WATER_HEIGHT,
+            telehub_object: Uuid::nil(),
             water_pending: None,
             inertia_pending: Vec::new(),
             pending_script_brushes: Vec::new(),
@@ -424,6 +429,12 @@ impl TerrainFrame {
             float_on_water_forwarded: Vec::new(),
             #[cfg(test)]
             vehicle_forwarded: Vec::new(),
+            #[cfg(test)]
+            move_forwarded: Vec::new(),
+            #[cfg(test)]
+            hover_forwarded: Vec::new(),
+            #[cfg(test)]
+            buoyancy_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
@@ -498,6 +509,9 @@ impl TerrainFrame {
             buy_tx,
             _buy_hold: None,
             buy_waiting: Arc::clone(&buy_waiting),
+            set_home_tx,
+            _set_home_hold: None,
+            set_home_waiting: Arc::clone(&set_home_waiting),
             notecard_tx: notecard_tx.clone(),
             _notecard_hold: None,
             notecard_waiting: Arc::clone(&notecard_waiting),
@@ -603,6 +617,7 @@ impl TerrainFrame {
             backup_rx: Mutex::new(Some(backup_rx)),
             take_rx: Mutex::new(Some(take_rx)),
             buy_rx: Mutex::new(Some(buy_rx)),
+            set_home_rx: Mutex::new(Some(set_home_rx)),
             notecard_rx: Mutex::new(Some(notecard_rx)),
             account_rx: Mutex::new(Some(account_rx)),
             notecard_asset_rx: Mutex::new(Some(notecard_asset_rx)),
@@ -628,6 +643,7 @@ impl TerrainFrame {
             response_rx: Mutex::new(Some(response_rx)),
             take_waiting,
             buy_waiting,
+            set_home_waiting,
             notecard_waiting,
             name_places,
             name_waiters,
@@ -701,6 +717,18 @@ impl TerrainFrame {
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
             .map(|rx| crate::buy::BuyInbox::new(rx, Arc::clone(&self.buy_waiting)))
+    }
+
+    /// The region's set-home worker takes this once and answers each admitted
+    /// request (Q658b). Every job the inbox takes back its
+    /// `region.set-home-jobs` slot, so the frame's reservation keeps counting
+    /// the jobs accepted and untaken.
+    pub fn set_home_inbox(&self) -> Option<crate::set_home::SetHomeInbox> {
+        self.set_home_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+            .map(|rx| crate::set_home::SetHomeInbox::new(rx, Arc::clone(&self.set_home_waiting)))
     }
 
     /// The region's notecard worker takes this once and fetches each admitted
