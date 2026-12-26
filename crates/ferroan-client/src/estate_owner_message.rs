@@ -523,10 +523,10 @@ pub fn restart(message: &msgs::EstateOwnerMessage) -> Option<Vec<i32>> {
     }
     let mut seconds = Vec::new();
     for block in message.param_list.as_slice() {
-        if let Some(value) = try_parse_single_omv(&bytes_to_string(&block.parameter)) {
-            if value.is_finite() {
-                seconds.push(value as i32);
-            }
+        if let Some(value) =
+            try_parse_single_omv(&bytes_to_string(&block.parameter)).filter(|v| v.is_finite())
+        {
+            seconds.push(value as i32);
         }
     }
     Some(seconds)
@@ -548,9 +548,7 @@ pub fn teleport_home_user(message: &msgs::EstateOwnerMessage) -> Option<Uuid> {
     if bytes_to_string(&message.method_data.method) != "teleporthomeuser" {
         return None;
     }
-    let Some(block) = message.param_list.as_slice().get(1) else {
-        return None;
-    };
+    let block = message.param_list.as_slice().get(1)?;
     uuid_try_parse(&bytes_to_string(&block.parameter))
 }
 
@@ -583,9 +581,7 @@ pub fn kick_estate(message: &msgs::EstateOwnerMessage) -> Option<Uuid> {
     if bytes_to_string(&message.method_data.method) != "kickestate" {
         return None;
     }
-    let Some(block) = message.param_list.as_slice().first() else {
-        return None;
-    };
+    let block = message.param_list.as_slice().first()?;
     uuid_try_parse(&bytes_to_string(&block.parameter))
 }
 
