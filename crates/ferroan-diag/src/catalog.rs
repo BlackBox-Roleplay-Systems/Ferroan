@@ -1410,6 +1410,18 @@ pub const ESTATE_MAX_ACCESS: &str = "estate.max-access";
 /// code-2 list even with the no-reply bit (1024) set, where the allow and ban
 /// branches gate the same write on it.
 pub const ESTATE_MAX_GROUPS: &str = "estate.max-groups";
+/// Estate fan-out jobs the frame has admitted and the region's estate fan-out
+/// worker has not taken yet (`estate.fanout-jobs`, Q719). A delta carrying bit
+/// 1 or 2 (`doOtherEstates`, `EstateManagementModule.cs` 920) asks the pin's
+/// worker to apply the same change to every other estate the owner holds — an
+/// inline walk of `GetEstatesByOwner` and `LoadEstateSettings` (936–956) over
+/// the store's rows, with no queue of its own and no bound on it. Ferroan runs
+/// the walk on a worker of its own, because the store's round trips would stall
+/// the frame loop — the split `region.environment-stores` records — and bounds
+/// the queue at 16, the depth `region.info-writes` gives the sibling estate
+/// writes: a full queue drops the fan-out job and reports here, and the delta's
+/// own estate is committed and answered either way.
+pub const ESTATE_FANOUT_JOBS: &str = "estate.fanout-jobs";
 /// The estate write queue's depth (Q723): how many whole `StoredEstate` rows
 /// the frame thread may have admitted into the region's estate writer and not
 /// yet had stored. The pin has no queue and no bound - `StoreEstateSettings`
