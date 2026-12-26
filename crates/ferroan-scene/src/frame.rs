@@ -603,6 +603,11 @@ mod scene_set_home;
 // request and its arm and the two literals below are the whole of its edit
 // here, as Q483's and Q490's rows did.
 mod scene_targets;
+// Q464's forces row (P4.G8.1): the seven constant-force, torque and impulse
+// calls. New methods of this row land there and not in this file, which is
+// busy; the declaration and the seven dispatch arms are the whole of its edit
+// here, as Q466's and Q483's rows did.
+mod scene_forces;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -21293,6 +21298,22 @@ impl Scene {
             SCENE_ROT_LOOK_AT => self.scene_rot_look_at(call),
             SCENE_TARGET_OMEGA => self.scene_target_omega(call),
 
+            // Q464's seven force calls (P4.G8.1), in name order. The three
+            // stores answer the pin's `void` and the two reads the root's stored
+            // vector, zero for a group the store no longer holds; the two
+            // impulses answer the pin's `void` and store nothing. Every body is
+            // in the row's own module `frame/scene_forces.rs`, and no body of
+            // one lives here. The worker rides the four arms that reach an actor
+            // (Q530's `physics`), or `None` on the direct-call path, which has no
+            // worker to ask and stores the pair without forwarding it.
+            SCENE_APPLY_IMPULSE => self.scene_apply_impulse(call, physics),
+            SCENE_APPLY_ROTATIONAL_IMPULSE => self.scene_apply_rotational_impulse(call, physics),
+            SCENE_GET_FORCE => self.scene_get_force(call),
+            SCENE_GET_TORQUE => self.scene_get_torque(call),
+            SCENE_SET_FORCE => self.scene_set_force(call, physics),
+            SCENE_SET_FORCE_AND_TORQUE => self.scene_set_force_and_torque(call, physics),
+            SCENE_SET_TORQUE => self.scene_set_torque(call, physics),
+
             // Q466's four waypoint calls (P4.G8.3): the two registers answer the
             // handle the region's one id allocator gave them, and -1 for the
             // gone part the pin's null host answers; the two removes answer the
@@ -36035,6 +36056,7 @@ mod tests {
     mod estate_bans;
     mod estate_flag_write;
     mod estate_groups;
+    mod forces;
     mod frame_names_replay;
     mod gltf_replay;
     mod grid_info_replay;

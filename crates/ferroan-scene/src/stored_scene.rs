@@ -823,6 +823,87 @@ pub(crate) struct RotTarget {
     pub script: Option<Uuid>,
 }
 
+/// The constant force and torque `llSetForce` and `llSetTorque` left on one
+/// group root (Q464, P4.G8.1): the pin's `SceneObjectPart.m_force` and
+/// `m_torque` (`SceneObjectPart.cs` 404-405 at Pin10 `7dbaf74dd6`), which
+/// `SetForce` (3809-3818) and `SetTorque` (3823-3832) store on the root and
+/// `Force` (1760-1781) and `Torque` (1783-1804) read back, and which
+/// `llGetForce` and `llGetTorque` answer (`LSLSystemAPI.cs` 2289-2293 and
+/// 2142). Both vectors are in region axes: a local force arrives already turned
+/// by the caller (`LSLSystemAPI.cs` 2279 and 2303), so what is stored is the
+/// vector the read answers and not the script's argument.
+///
+/// Keyed by the **root's** local id, as `sale` and `linkset` are: the pin's two
+/// writes root-forward before they store and its two reads root-forward too, so
+/// a child prim's address answers and writes the root's pair and a child never
+/// carries one of its own.
+///
+/// The pair does not survive an archive round trip in Ferroan, and the gap is
+/// the archive row's and not this one's. The pin **does** persist both:
+/// `SceneObjectSerializer.cs` 1759-1760 writes a `Force` and a `Torque` element
+/// for every part, through the two property getters and so root-forward for a
+/// child, and 501-502 with 1196-1203 read them back through the two property
+/// setters, so a restore lands on `m_force` and pushes it to a live actor as
+/// well (1779 and 1802). That route is the `Force` property and not
+/// `SetScriptForce`, and the property clears the actor's local flag
+/// (`JoltPrim.cs` 1898, 1848), so a restored vector reaches a new body without
+/// the flag it was given under. Ferroan's writer emits the two elements as fixed
+/// zeros (`crate::xml` 470-471) and its reader lists them among the elements the
+/// object model does not keep (`crate::xml_read` 462-463), so neither half
+/// carries a stored force today.
+/// [docs/found/Q464.md](../../../docs/found/Q464.md) carries the survey and what
+/// each half would owe.
+///
+/// An entry is present only while one of the two is not zero, and a write that
+/// leaves both zero retires it. The pin stores the zero and answers it, and the
+/// two agree on the answer while the map stays bounded by the roots a script has
+/// a force running on rather than by every root it ever touched. It retires with
+/// the root's runtime state at every site that drops one, beside `look_at`, for
+/// the reason `look_at`'s own note gives: local ids come from one region-wide
+/// allocator and are never reused, so a root that leaves and another that takes
+/// its id must not inherit the first one's force.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct ScriptForces {
+    /// `m_force`, in region axes, in newtons.
+    pub force: [f32; 3],
+    /// `m_torque`, in region axes.
+    pub torque: [f32; 3],
+}
+
+/// One forward a Q464 (P4.G8.1) force handler decided to send to the worker,
+/// recorded test-build only in [`StoredScene::script_force_forwards`]. The
+/// worker keeps its own copy of a constant force and torque
+/// ([`ferroan_physics::Physics::set_scene_prim_script_force`]) and an impulse
+/// is consumed by the next step and stored nowhere at all, so on a frame with no
+/// worker — every unit-test frame, and the direct-call path — this record is the
+/// only observation that the handler ran the forward, in the shape the Q533
+/// float-on-water record and the Q472 vehicle record give theirs
+/// (`frame/scene_state.rs`'s `float_on_water_forwarded` and `vehicle_forwarded`).
+///
+/// It is the handler's *decision*, made whether or not a worker is present: the
+/// pin's `PhysActor` is a field of the part and always there once the group is
+/// physical, while Ferroan's worker is a handle the frame may not hold, and the
+/// two answers differ only on the path that has no worker to differ with.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ForceForward {
+    /// `Physics::set_scene_prim_script_force`, from `llSetForce` or
+    /// `llSetForceAndTorque`.
+    Force { root: u32, force: [f32; 3], local: bool },
+    /// `Physics::set_scene_prim_script_torque`, from `llSetTorque` or
+    /// `llSetForceAndTorque`.
+    Torque { root: u32, torque: [f32; 3], local: bool },
+    /// `Physics::add_scene_prim_force`, from `llApplyImpulse`. Its `push` is
+    /// the pin's own `false` at `SceneObjectGroup.applyImpulse` 3639, which is
+    /// why the variant carries no flag: the group method takes the impulse and
+    /// nothing else, so there is no argument for a local flag to reach.
+    Impulse { root: u32, force: [f32; 3] },
+    /// `Physics::add_scene_prim_angular_force`, from
+    /// `llApplyRotationalImpulse`, with the pin's own `false` at
+    /// `SceneObjectGroup.ApplyAngularImpulse` 3652.
+    AngularImpulse { root: u32, torque: [f32; 3] },
+}
+
 /// A prim rezzed after startup. The admitted groups stay the startup set.
 struct RuntimePrim {
     part: ObjectPart,
@@ -914,6 +995,13 @@ struct RuntimeObjects {
     /// the map would otherwise grow by one entry per armed-then-removed root
     /// with no bound of its own.
     look_at: HashMap<u32, LookAtArm>,
+    /// The constant force and torque `llSetForce` and `llSetTorque` left on a
+    /// root (Q464): the pin's `SceneObjectPart.m_force` and `m_torque`, keyed by
+    /// the root's local id and retired beside `look_at` at every site that drops
+    /// a root's runtime state. No column carries it, so it is absent for every
+    /// root the region admitted and for every restored one
+    /// ([`ScriptForces`]).
+    script_forces: HashMap<u32, ScriptForces>,
     /// The waypoint targets a script has registered on a root (Q466): the
     /// pin's `m_targets`, `m_rotTargets` and `m_targetsByScript` on
     /// `SceneObjectGroup` (562-564 at Pin10), which live on the group and not
@@ -1835,6 +1923,13 @@ pub(crate) struct StoredScene {
     /// take refusal tests read it to prove a refused call copies no group.
     #[cfg(test)]
     take_prepared: std::sync::atomic::AtomicUsize,
+    /// Every forward the Q464 force handlers decided to send to the worker, in
+    /// call order ([`ForceForward`]). Test builds only, and behind a lock of its
+    /// own rather than the runtime one: the handlers run on the frame thread and
+    /// the read-back on the test thread, and the runtime lock is held across the
+    /// stored-scene read the same handler makes, so sharing it would nest.
+    #[cfg(test)]
+    script_force_forwards: Mutex<Vec<ForceForward>>,
 }
 
 /// One part `GetBoundsRadius` reads. A re-entry enqueues `CancelKill`, so the
@@ -2591,6 +2686,8 @@ impl StoredScene {
             clock: viewer_cache::Clock::default(),
             #[cfg(test)]
             take_prepared: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            script_force_forwards: Mutex::new(Vec::new()),
         };
         // Q668, the read half of the column bridge: every admitted root's
         // `prims.linksetdata` cell is read into the overlay here, which is
@@ -4920,6 +5017,7 @@ impl StoredScene {
             runtime.anims.remove(id);
             runtime.look_at.remove(id);
             runtime.targets.remove(id);
+            runtime.script_forces.remove(id);
             overrides.forget(*id);
             runtime.parts.insert(
                 *id,
@@ -4983,6 +5081,7 @@ impl StoredScene {
         runtime.anims.remove(&id);
         runtime.look_at.remove(&id);
         runtime.targets.remove(&id);
+        runtime.script_forces.remove(&id);
         // The linkset store is not retired here (Q440): the pin's delink
         // path touches no store — `LinkPartsToGroup` 4335-4350 is its only
         // site in `SceneObjectGroup.cs`, and it ran at `commit_link` — so a
@@ -5979,6 +6078,102 @@ impl StoredScene {
     ) -> Option<(Option<PhysicsInertia>, Option<String>)> {
         let part = self.view(root)?.part;
         Some((part.phys_inertia.clone(), part.raw.phys_inertia.clone()))
+    }
+
+    /// `SceneObjectPart.Force` (1760-1781) as `llGetForce` answers it (Q464,
+    /// P4.G8.1): the group root's stored vector, in region axes, and zero for a
+    /// part the region no longer holds or a root with no entry. The pin's guard
+    /// is `m_host?.ParentGroup == null` (`LSLSystemAPI.cs` 2291), and
+    /// [`Self::hidden`] answers for every id [`Self::remove_group`] marked; a
+    /// script does not run on a group the region has deleted, so the two agree
+    /// on every call the pin can answer.
+    ///
+    /// The address may be any part of the group and the answer is always the
+    /// root's, as the pin's root-forwarding getter does: a child prim's own
+    /// `m_force` is never written and never read.
+    pub(crate) fn root_script_force(&self, local_id: u32) -> [f32; 3] {
+        self.script_forces(local_id).map_or([0.0; 3], |held| held.force)
+    }
+
+    /// `SceneObjectPart.Torque` (1783-1804) as `llGetTorque` answers it (Q464),
+    /// through `SceneObjectGroup.GetTorque` (3657-3660), which reads
+    /// `RootPart.Torque`. The same resolution and the same zero as
+    /// [`Self::root_script_force`].
+    pub(crate) fn root_script_torque(&self, local_id: u32) -> [f32; 3] {
+        self.script_forces(local_id).map_or([0.0; 3], |held| held.torque)
+    }
+
+    fn script_forces(&self, local_id: u32) -> Option<ScriptForces> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        let root = self.root_local(local_id)?;
+        self.runtime().script_forces.get(&root).copied()
+    }
+
+    /// `SceneObjectPart.SetForce` (3809-3818) as `llSetForce` reaches it (Q464):
+    /// the region-axes vector the root stores for `llGetForce`. The pin's method
+    /// root-forwards before it stores and then hands the pair to the actor
+    /// (`PhysActor?.SetScriptForce`, 3817); the hand-off is the frame's, through
+    /// the physics worker's own seam, and this is the store. The guards ahead of
+    /// it — the deleted group, the attachment, the physics flag and the missing
+    /// actor — are the LSL layer's and live in the handler, not here.
+    ///
+    /// A vector that leaves the root's pair both zero retires its entry, as
+    /// [`ScriptForces`] states; `false` is a part the region no longer holds.
+    pub(crate) fn set_root_script_force(&self, local_id: u32, force: [f32; 3]) -> bool {
+        self.write_script_forces(local_id, Some(force), None)
+    }
+
+    /// `SceneObjectPart.SetTorque` (3823-3832) as `llSetTorque` reaches it
+    /// (Q464), with the same resolution, the same retirement and the same
+    /// division of labour as [`Self::set_root_script_force`].
+    pub(crate) fn set_root_script_torque(&self, local_id: u32, torque: [f32; 3]) -> bool {
+        self.write_script_forces(local_id, None, Some(torque))
+    }
+
+    fn write_script_forces(
+        &self,
+        local_id: u32,
+        force: Option<[f32; 3]>,
+        torque: Option<[f32; 3]>,
+    ) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let Some(root) = self.root_local(local_id) else {
+            return false;
+        };
+        let mut runtime = self.runtime();
+        let mut held = runtime.script_forces.get(&root).copied().unwrap_or_default();
+        held.force = force.unwrap_or(held.force);
+        held.torque = torque.unwrap_or(held.torque);
+        if held.force == [0.0; 3] && held.torque == [0.0; 3] {
+            runtime.script_forces.remove(&root);
+        } else {
+            runtime.script_forces.insert(root, held);
+        }
+        true
+    }
+
+    /// Record one forward the Q464 force handlers decided to send to the worker
+    /// ([`ForceForward`]). Test builds only; the production build carries no
+    /// field and this call is not compiled.
+    #[cfg(test)]
+    pub(crate) fn note_script_force_forward(&self, forward: ForceForward) {
+        if let Ok(mut held) = self.script_force_forwards.lock() {
+            held.push(forward);
+        }
+    }
+
+    /// Every forward [`Self::note_script_force_forward`] took, in call order.
+    /// Test builds only.
+    #[cfg(test)]
+    pub(crate) fn script_force_forwards(&self) -> Vec<ForceForward> {
+        self.script_force_forwards
+            .lock()
+            .map(|held| held.clone())
+            .unwrap_or_default()
     }
 
     pub(crate) fn set_selected(&self, local_id: u32, selected: bool) -> bool {
@@ -8927,6 +9122,7 @@ impl StoredScene {
                     runtime.anims.remove(id);
                     runtime.look_at.remove(id);
                     runtime.targets.remove(id);
+                    runtime.script_forces.remove(id);
                     runtime.linkset.remove(id);
                     runtime.link_of.remove(id);
                     runtime.attachments.remove(id);
@@ -8954,6 +9150,7 @@ impl StoredScene {
             runtime.collision_groups.remove(&root_local_id);
             runtime.look_at.remove(&root_local_id);
             runtime.targets.remove(&root_local_id);
+            runtime.script_forces.remove(&root_local_id);
             runtime.linkset.remove(&root_local_id);
             self.actor_overrides().forget(root_local_id);
             let removed = runtime.parts.remove(&root_local_id).is_some();
@@ -8997,6 +9194,7 @@ impl StoredScene {
             runtime.anims.remove(&id);
             runtime.look_at.remove(&id);
             runtime.targets.remove(&id);
+            runtime.script_forces.remove(&id);
             runtime.linkset.remove(&id);
             runtime.attachments.remove(&id);
             // Q474: this admitted-only path retires the damage overlay too.
