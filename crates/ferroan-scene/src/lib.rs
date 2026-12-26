@@ -156,6 +156,10 @@ pub mod oar;
 pub mod oar_owners;
 mod obb;
 mod object_change;
+// Q757's own module: the `ObjectOwner` packet's gate, its two plans and the
+// wire-CRC step counts, beside `object_permissions`' action gate and
+// `parcels::ownership`' deed gate as the same rule asks.
+mod object_owner;
 pub mod object_permissions;
 pub mod object_properties;
 mod objects;
@@ -303,11 +307,12 @@ pub use ferroan_scripting::{
 };
 pub use frame::{
     BanLines, CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate,
-    DeleteRights, HeightmapInstall, HeightmapInstallRefusal, HopReturn, Leaving, LocalTeleport,
-    MovedAway, OAR_OBJECTS_CLEARED_PER_TICK, OAR_OBJECTS_PER_TICK, OarObjectApplied,
-    OarObjectInbox, OarObjectState, OarObjectsRefusal, ParcelSender, Pending, Presence,
-    PresenceRow, SceneXmlFormat, SceneXmlLoadRefusal, Seat, StatsSnapshot, TELEPORT_IS_FLYING,
-    TeleportStored, TerrainFrame, TerrainSaveJob, ViewerLink, landed_z, object_chat_packet,
+    CrossAttachment, DeleteRights, HeightmapInstall, HeightmapInstallRefusal, HopReturn,
+    Leaving, LocalTeleport, MovedAway, OAR_OBJECTS_CLEARED_PER_TICK, OAR_OBJECTS_PER_TICK,
+    OarObjectApplied, OarObjectInbox, OarObjectState, OarObjectsRefusal, ParcelSender,
+    Pending, Presence, PresenceRow, SceneXmlFormat, SceneXmlLoadRefusal, Seat,
+    StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored, TerrainFrame, TerrainSaveJob,
+    ViewerLink, landed_z, object_chat_packet,
 };
 pub use frame_health::{FrameHealth, HealthReadout, HealthStamps};
 pub use height::{Heightmap, REVISION_V2_GZIP, heightmap_with_pending_save, movement_z};
