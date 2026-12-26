@@ -17,12 +17,13 @@
 //! against it, so no bound, field order or length rule here rests on a reading
 //! of the C#.
 //!
-//! The two `ScriptDialog` senders build the one packet and the builders differ
-//! in what their request carries: `llDialog`'s sends the owner's resolved name
-//! pair, the script's texture key and the walked labels at the 24-rule, while
-//! `llTextBox`'s sends the body's own zero image key (13460), no owner names —
-//! the module the pin reaches resolves them through the group record and the
-//! account service, neither of which Ferroan holds — and its one
+//! The two `ScriptDialog` senders build the one packet and both write the
+//! owner's resolved name pair, which the pin's module takes from the group
+//! record for a group-owned root or the account service otherwise and Ferroan
+//! takes off the owner's presence, an owner the region holds no name for
+//! sending nothing. They differ in what else the request carries: `llDialog`'s
+//! sends the script's texture key and the walked labels at the 24-rule, while
+//! `llTextBox`'s sends the body's own zero image key (13460) and its one
 //! `!!llTextBox!!` marker through the 255-rule (13471) rather than the 24 the
 //! walked labels take (3277). At thirteen characters the marker fits both
 //! bounds, so the recording cannot tell the two rules apart; the builder

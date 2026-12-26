@@ -505,10 +505,12 @@ pub enum AvatarPacket {
     /// both `llDialog` and `llTextBox` reach, built by
     /// [`crate::dialog_wire::script_dialog`] and
     /// [`crate::dialog_wire::text_box_dialog`]. The two senders differ in what
-    /// their request carries — the owner's name pair, the script's texture key
-    /// and the walked labels for `llDialog`, the body's own zero image key
-    /// (13460), no owner names and the one `!!llTextBox!!` marker (13471) for
-    /// `llTextBox` — and both write on the `Task` category. The template marks
+    /// their request carries beyond the owner's resolved name pair both write,
+    /// the pair Ferroan reads off the owner's presence — the script's texture
+    /// key and the walked labels at the 24-rule for `llDialog`, the body's own
+    /// zero image key (13460) and the one `!!llTextBox!!` marker at the
+    /// 255-rule (13471) for `llTextBox` — and both write on the `Task` category.
+    /// The template marks
     /// 190 `Trusted Zerocoded` (`message_template.msg` 4279), which the
     /// packet class carries, so the circuit's `encode_payload` answers zero
     /// coding and a reliable packet as the wire's. The packet carries no
