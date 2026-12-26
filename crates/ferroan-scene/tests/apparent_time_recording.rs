@@ -169,7 +169,7 @@ const BEFORE: &str = "before";
 /// doc comment, that channel 0 is where every avatar in range reads a script's
 /// local chat — so a `said` line on this channel is the engine's and not the
 /// script's. Every `llSay` in the set's source is `llSay(0, …)` (`ApparentTime.cs`
-/// 198-201) and the rig reads a case's answer by filtering on channel 0 (602),
+/// 200-203) and the rig reads a case's answer by filtering on channel 0 (605),
 /// which is the same split this file makes.
 const DEBUG_CHANNEL: u32 = 2147483647;
 
@@ -1382,7 +1382,7 @@ fn the_switch_off_section_is_a_refusal_and_carries_no_reading() {
     );
     // The script's own lines and the engine's shout are two records of one run and
     // the split between them is the pin's: `llSay(0, …)` is the script
-    // (`ApparentTime.cs` 198-201) and `ShoutError` is the engine's, on
+    // (`ApparentTime.cs` 200-203) and `ShoutError` is the engine's, on
     // `DEBUG_CHANNEL` (`LSLSystemAPI.cs` 658-663). This test read every `said` line
     // in the section as `before` until the recording existed, and that was wrong in
     // the direction that matters — it took the engine's refusal for a line the
