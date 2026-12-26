@@ -217,12 +217,11 @@ impl Scene {
     ) -> EnvironmentCapsRead {
         // 460 and 682: `m_scene.GetScenePresence(agentID)`, and the test is
         // null and nothing else. A child agent and an NPC are both answers
-        // here — the pin's `IsChildAgent` and `IsNPC` tests belong to the two
-        // setters (554, 571 and 729), which are not this row's — and the three
-        // presences Q569e's walk skips (`IsDeleted`, `IsInTransit`, `IsNPC`)
-        // are not state this map holds, as
-        // [`send_land_update_over_me`](Self::send_land_update_over_me)'s
-        // document records for the same three.
+        // here. The pin's `IsChildAgent` and `IsNPC` disjuncts belong to the
+        // two setters alone (518, 736), which read them through
+        // [`Self::seatable_presence`] — and read both out of this map, an NPC
+        // off [`Avatar::presence`], so the split between the four handlers is
+        // the pin's own and not a state the map does not hold.
         //
         // `sp.Environment` (469, 690) is the pin's first source and this port
         // has no field for it: the four writers in the tree are
@@ -352,6 +351,36 @@ impl Scene {
         }
     }
 
+    /// 518's and 736's `sp is null || sp.IsChildAgent || sp.IsNPC`, the whole
+    /// of the test both setters run: `None` is that refusal, and the presence
+    /// it answers is 748's `GetLandObject` argument's own pose.
+    ///
+    /// The two gets do **not** read this. 461 and 683 test the null alone, so
+    /// [`Self::environment_caps_read`]'s `absent` stays the null test and a
+    /// child agent and an NPC both read as present to a get, exactly as the
+    /// pin reads them.
+    ///
+    /// `IsChildAgent` is the pin's one flag — true from the `ScenePresence`
+    /// constructor (`ScenePresence.cs` 1185), cleared by `MakeRootAgent`
+    /// (1484) and set again by `MakeChildAgent` (1789) — and
+    /// [`Body::is_child`] (`crates/ferroan-scene/src/motion.rs` 613-618) is
+    /// its window here, the child flag or an actor the arrival has not sampled
+    /// yet. The bare `child_agent()` flag is not: it leaves a login that has
+    /// posted its pose and not arrived looking rooted, where the pin's flag is
+    /// still set, and [`Scene::presence_is_root`] (`crates/ferroan-scene/src/frame.rs`
+    /// 31364-31368) is the same predicate this one is built from.
+    ///
+    /// `IsNPC` is `PresenceType.Npc` over the presence's own kind
+    /// (`ScenePresence.cs` 137, set from the constructor's argument at 1189),
+    /// which [`Avatar::presence`] carries. It is a disjunct of its own and not
+    /// a consequence of the first: a created NPC is a root presence the pin
+    /// refuses by `IsNPC` alone.
+    fn seatable_presence(&self, agent: Uuid) -> Option<&Avatar> {
+        self.presences.get(&agent).filter(|avatar| {
+            !avatar.body.is_child() && avatar.presence != crate::npc::PresenceType::Npc
+        })
+    }
+
     /// 517-577, `SetExtEnvironmentSettings`'s gates, in the pin's order and
     /// returning at the first refusal.
     pub(super) fn environment_caps_write(
@@ -360,15 +389,11 @@ impl Scene {
         query: EnvironmentCapsQuery,
         estate: bool,
     ) -> EnvironmentCapsWrite {
-        // 517-522: `m_scene.GetScenePresence(agentID)`, then
-        // `sp is null || sp.IsChildAgent || sp.IsNPC`. Only the null half is
-        // answerable — a child agent and an NPC are both presences this map
-        // holds without marking them, the two disjuncts
-        // [`EnvironmentCapsRead`]'s `absent` already records for the gets — and
-        // the answer is 520-521's `Could not locate your avatar`. It runs ahead
-        // of the query block at 524, which is the whole reason `estate` is read
+        // 517-522: the presence test, all three of its disjuncts, and the
+        // answer is 520-521's `Could not locate your avatar`. It runs ahead of
+        // the query block at 524, which is the whole reason `estate` is read
         // below and not here.
-        if !self.presences.contains_key(&agent) {
+        if self.seatable_presence(agent).is_none() {
             return EnvironmentCapsWrite::Absent;
         }
         // 524-547, the region's parse of the query, which the frame does not
@@ -478,12 +503,11 @@ impl Scene {
     /// [`Self::environment_caps_write`]'s.
     pub(super) fn environment_caps_region_write(&self, agent: Uuid) -> EnvironmentCapsRegionWrite {
         // 735-740: `m_scene.GetScenePresence(agentID)`, then
-        // `sp is null || sp.IsChildAgent || sp.IsNPC`. Only the null half is
-        // answerable, as it is in both methods above, and the pin answers 404 at
-        // 738 and `return`s at 739 — before its error block at 796 and with
+        // `sp is null || sp.IsChildAgent || sp.IsNPC`, and the pin answers 404
+        // at 738 and `return`s at 739 — before its error block at 796 and with
         // `fail_reason` still the empty string 727 initialised — so this is the
         // one refusal of the four with no body at all.
-        let Some(avatar) = self.presences.get(&agent) else {
+        let Some(avatar) = self.seatable_presence(agent) else {
             return EnvironmentCapsRegionWrite::Absent;
         };
         // 742-746: `sp.Environment is not null` refuses with "The environment you

@@ -837,6 +837,159 @@ fn the_region_write_of_an_absent_viewer_answers_absent() {
     );
 }
 
+/// The three states 518's and 736's `sp.IsChildAgent || sp.IsNPC` name over a
+/// presence the map does hold, and that the two gets' null test does not carry.
+#[derive(Clone, Copy, Debug)]
+enum Seat {
+    /// A login the arrival has not sampled. `Request::Pose` seats the presence
+    /// with its actor down (`frame.rs` 11566-11573), which is the pin's
+    /// constructor state — `IsChildAgent = true` at `ScenePresence.cs` 1185 — and
+    /// not `MakeRootAgent`'s at 1484, so `CompleteMovement` has not run. This is
+    /// the state that tells `Body::is_child` from `child_agent()` alone: the
+    /// culled-child flag is still at its `Avatar::new` default and reads root,
+    /// while `is_child()`'s `!actor` half reads the child the pin reads.
+    Posted,
+    /// `MakeChildAgent` (1789): a root presence downgraded after a teleport, the
+    /// flag back on and the actor still up, holding the cap URL it was granted
+    /// before the downgrade.
+    Downgraded,
+    /// `AddNpc`'s: `PresenceType.Npc`, which `ScenePresence.cs` 137 turns into
+    /// `IsNPC`. A created NPC is a root presence, so this disjunct is not a
+    /// consequence of the two above and neither predicate's child half reaches
+    /// it.
+    Npc,
+}
+
+/// A scene with `VIEWER` attached and posed and **not** arrived, so the presence
+/// is in the state `Seat::Posted` names. `scene_at` runs `arrive_in` as well,
+/// which is `CompleteMovement` and clears the pin's flag.
+fn scene_posted(map: Option<Arc<ParcelMap>>) -> Scene {
+    let mut scene = bare_scene();
+    scene.parcels = map;
+    scene.region_info.estate.allow_environment_override = true;
+    let (_feed, _open) = open_viewer(&mut scene, VIEWER, true);
+    let (reply, _posed) = oneshot::channel();
+    assert!(answer(
+        Request::Pose {
+            agent: VIEWER,
+            pose: pose_at(WEST),
+            owner: Uuid::nil(),
+            reply,
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    scene
+}
+
+fn seat(scene: &mut Scene, state: Seat) {
+    let avatar = scene
+        .presences
+        .get_mut(&VIEWER)
+        .expect("the presence `scene_at` and `scene_posted` seat");
+    match state {
+        Seat::Posted => {}
+        Seat::Downgraded => avatar.body.set_child(true),
+        Seat::Npc => avatar.presence = crate::npc::PresenceType::Npc,
+    }
+}
+
+/// The three states over one scene each. `Seat::Posted` cannot come from
+/// `scene_at`, which arrives the viewer and so clears the flag; the other two are
+/// applied to an arrived, rooted presence, so neither the child half nor the NPC
+/// half of 518 is carried by the other and each disjunct has a state that turns
+/// on it alone.
+fn seated(state: Seat, map: Option<Arc<ParcelMap>>) -> Scene {
+    let mut scene = if matches!(state, Seat::Posted) {
+        scene_posted(map)
+    } else {
+        scene_at(map, true, &[(VIEWER, WEST)])
+    };
+    seat(&mut scene, state);
+    scene
+}
+
+/// 517-522 refuses a child agent and an NPC before it reads the query or the
+/// estate answer, and 461 and 683 do not: the two gets test the null alone, so
+/// all three states read as present to a get and are refused by the setter. That
+/// split is the pin's own, and the sweep is over the query and the estate answer
+/// both, because 517-522 runs ahead of 524-547 and of 552-557 and the refusal
+/// must arrive as `Absent` and not as `Decode`, `Track`, `Estate` or `Open`.
+///
+/// The cover carries the cell in one pass and no cell in the other, so the cell
+/// behind 461 is witnessed as read for the seated state and not as an accident of
+/// the map.
+#[test]
+fn a_child_agent_and_an_npc_are_refused_by_the_extended_setter_and_read_by_both_gets() {
+    let text = cell("single");
+    for state in [Seat::Posted, Seat::Downgraded, Seat::Npc] {
+        for with_cell in [true, false] {
+            let map = if with_cell {
+                cover(Some(text.as_str()), 3)
+            } else {
+                cover(None, -1)
+            };
+            let scene = seated(state, Some(map));
+
+            for query in [
+                EnvironmentCapsQuery::Decode,
+                EnvironmentCapsQuery::Track,
+                REGION_QUERY,
+                PARCEL_QUERY,
+            ] {
+                for estate in [true, false] {
+                    let answer = scene.environment_caps_write(VIEWER, query, estate);
+                    assert!(
+                        matches!(answer, EnvironmentCapsWrite::Absent),
+                        "518 refuses {state:?} before the query {query:?} and the estate \
+                         answer {estate}; got {answer:?}"
+                    );
+                }
+            }
+
+            let facts = scene.environment_caps_read(VIEWER, EnvironmentCapsParcel::Id(1));
+            assert!(!facts.absent, "460 is a null test and 461 admits {state:?}");
+            assert_eq!(
+                facts.parcel_environment.is_some(),
+                with_cell,
+                "the cell behind 461 is read for {state:?} and not for the map"
+            );
+            let settings = scene.environment_caps_read(VIEWER, EnvironmentCapsParcel::Region);
+            assert!(
+                !settings.absent,
+                "682 is a null test and 683 admits {state:?}"
+            );
+        }
+    }
+}
+
+/// 735-740 refuses the same three states, and it runs before 748-753's parcel
+/// lookup, so the answer is `Absent` and not `Cell` or `Open` whichever the map
+/// holds under the seat — including no map at all, where 748 answers null and the
+/// settings setter would otherwise open at 754.
+#[test]
+fn the_settings_setter_refuses_the_three_states_before_the_parcel_lookup() {
+    let text = cell("single");
+    for state in [Seat::Posted, Seat::Downgraded, Seat::Npc] {
+        for map in [
+            Some(cover(Some(text.as_str()), 3)),
+            Some(cover(None, -1)),
+            None,
+        ] {
+            let scene = seated(state, map);
+            assert_eq!(
+                scene.environment_caps_region_write(VIEWER),
+                EnvironmentCapsRegionWrite::Absent,
+                "736 refuses {state:?} whatever the parcel under [64, 64] held"
+            );
+        }
+    }
+}
+
 /// 748-753: `GetLandObject(sp.AbsolutePosition.X, sp.AbsolutePosition.Y)`, and a
 /// parcel under the viewer carrying a cell is `The parcel where you are has own
 /// environment set.` The lookup resolves the presence's own pose, so the answer

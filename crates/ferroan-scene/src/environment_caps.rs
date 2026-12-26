@@ -245,11 +245,11 @@ pub enum EnvironmentCapsWrite {
         cell: Option<Box<ViewerEnvironment>>,
     },
     /// 517-522: `GetScenePresence` answered null, or answered a child agent or
-    /// an NPC, and the handler answers `Could not locate your avatar`. The two
-    /// extra disjuncts of 518 are not state this port's presence map holds, and
-    /// the two gets have no such omission to share — 461 and 683 test the null
-    /// alone — so only the null half is answerable here and the other two fall
-    /// through.
+    /// an NPC, and the handler answers `Could not locate your avatar`. All three
+    /// disjuncts of 518 are answerable and all take this one answer. The two
+    /// gets have no such refusal to share — 461 and 683 test the null alone — so
+    /// a child agent and an NPC both read as present to a get and are refused by
+    /// a setter, which is the pin's own split.
     Absent,
     /// 528 or 536: `Int32.TryParse` refused the `parcelid` or the `trackno`.
     Decode,
@@ -329,10 +329,10 @@ pub enum EnvironmentCapsRegionWrite {
     /// 779's store, and the bound the deserialisation owes is the region's.
     Open,
     /// 735-740: `GetScenePresence` answered null, or answered a child agent or
-    /// an NPC. The pin answers 404 at 738 and `return`s at 739 — before its
-    /// error block at 796 and with `fail_reason` still the empty string 727
-    /// initialised — so this is the one refusal of the two handlers' with no
-    /// body at all, and the cap layer answers the status and not an LLSD map.
+    /// an NPC, and all three take this one answer. The pin answers 404 at 738
+    /// and `return`s at 739 — before its error block at 796, with `fail_reason`
+    /// still the empty string 727 initialised — so this is the one refusal with
+    /// no body at all, and the cap layer answers the status, not an LLSD map.
     Absent,
     /// 748-753: the parcel the viewer stands on has its own cell, so
     /// `LandData.Environment is not null` at 749 and the handler answers `The
