@@ -647,6 +647,13 @@ mod scene_move_hover_buoyancy;
 // module, not a Q795 move: this file carries only the declaration and the
 // dispatch arm below, the shape Q483's and Q480a's rows set.
 mod scene_push;
+// Q743's telehub row (P5.22): the five `HandleOnEstateManageTelehub` commands
+// and the `TelehubInfo` reply. New methods of this row land there and not in
+// this file, which is busy; the declaration, the two `Request` variants and
+// their arms, the two install methods and their call sites are the whole of its
+// edit here, as Q466's and Q483's rows did. The types and the two spawn-point
+// conversions are `crate::telehub`.
+mod scene_telehub;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -4266,6 +4273,16 @@ pub(crate) enum Request {
         run: bool,
         reply: oneshot::Sender<()>,
     },
+    /// One (260) `telehub` command (Q743), which
+    /// `HandleOnEstateManageTelehub` (`EstateManagementModule.cs` 1573-1616)
+    /// runs on the command word and answers with `SendTelehubInfo` at
+    /// 2413-2443. The answer carries the two columns a `Save()` would persist
+    /// and the region's write worker stores them, or the refusal that made the
+    /// pin's own handler store nothing.
+    Telehub {
+        input: crate::telehub::TelehubInput,
+        reply: oneshot::Sender<crate::telehub::TelehubOutcome>,
+    },
     /// `RegionInfo.RegionSettings.TelehubObject`, which the set-home chain's
     /// group arm reads: `ClientOnSetHome` (`LandManagementModule.cs`
     /// 2659-2660) resolves the uuid to a group and 2673 tests whether that
@@ -4273,6 +4290,13 @@ pub(crate) enum Request {
     /// region with no telehub answers no group allow.
     TelehubObject {
         uuid: Uuid,
+        reply: oneshot::Sender<()>,
+    },
+    /// `RegionInfo.RegionSettings.l_SpawnPoints` (Q743), installed at startup
+    /// beside [`Request::TelehubObject`] and read by the telehub reply, which
+    /// turns each row into a world direction at `SendTelehubInfo` 2424-2427.
+    TelehubSpawnPoints {
+        spawn_points: Vec<crate::settings::SpawnPoint>,
         reply: oneshot::Sender<()>,
     },
     Teleport {
@@ -12348,11 +12372,32 @@ fn answer(
             }
             let _ = reply.send(());
         }
+        Request::Telehub { input, reply } => {
+            // Q743. The region's write worker runs one command per job, after
+            // the `CanIssueEstateCommand` gate and the queue send, so this arm
+            // is the frame's whole half of `HandleOnEstateManageTelehub`
+            // (1573-1616): the switch and the reply. A viewer whose circuit is
+            // gone gets the packet nothing, as `Scene::send` drops it.
+            let outcome = scene.telehub_command(input);
+            let _ = reply.send(outcome);
+        }
         Request::TelehubObject { uuid, reply } => {
             // The region installs the stored row's telehub before logins, as it
             // does the water height. What reads it back is the set-home
             // handler, which freezes `telehub_here` from it.
             scene.telehub_object = uuid;
+            let _ = reply.send(());
+        }
+        Request::TelehubSpawnPoints {
+            spawn_points,
+            reply,
+        } => {
+            // Q743. The region installs the stored row's spawn points at
+            // startup, beside the telehub object above, as it does the water
+            // height. What reads them back is the telehub reply, which turns
+            // each row into a world direction (`SendTelehubInfo` 2424-2427) and
+            // the set-home group arm, which reads the object they belong to.
+            scene.spawn_points = spawn_points;
             let _ = reply.send(());
         }
         Request::Teleport {
@@ -36685,6 +36730,7 @@ mod tests {
     mod stored_arrival;
     mod sun_moon_day_replay;
     mod targets_replay;
+    mod telehub_replay;
     mod teleports;
     mod teleports_replay;
     mod terrain_download;
@@ -36852,6 +36898,7 @@ mod tests {
             interest,
             water_height: rez::DEFAULT_WATER_HEIGHT,
             telehub_object: Uuid::nil(),
+            spawn_points: Vec::new(),
             water_pending: None,
             inertia_pending: Vec::new(),
             pending_script_brushes: Vec::new(),
@@ -59490,7 +59537,8 @@ mod tests {
                 // no agent id either: its six `TimeInfo` fields are the phase,
                 // the two legacy constants and the two zero vectors, and the
                 // viewer-time tests read the phase off the feed directly.
-                | AvatarPacket::ViewerTime(_) => None,
+                | AvatarPacket::ViewerTime(_)
+                | AvatarPacket::TelehubInfo(_) => None,
             })
             .collect()
     }
@@ -61468,6 +61516,7 @@ mod tests {
             },
             water_height: rez::DEFAULT_WATER_HEIGHT,
             telehub_object: Uuid::nil(),
+            spawn_points: Vec::new(),
             water_pending: None,
             inertia_pending: Vec::new(),
             pending_script_brushes: Vec::new(),
