@@ -96,7 +96,7 @@ impl TeleportCall {
     /// without the `Script error: ` prefix `ShoutError` adds and without its
     /// 1,024-byte cap, which a fixed literal of this length is far under. The
     /// channel is the debug channel the pin's `ShoutError` speaks on,
-    /// [`crate::thread::DEBUG_CHANNEL`].
+    /// [`crate::DEBUG_CHANNEL`].
     pub fn shout(self) -> &'static str {
         match self {
             Self::Agent | Self::AgentLandmark => {

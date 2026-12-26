@@ -15,19 +15,19 @@
 // reading only while nothing replaces the source. Freezing the engine clock
 // would stop the `llSleep` the legs are paced by and leave the bucket running
 // on the wall clock behind it, which is the divergence the row exists to
-// remove rather than record. The legs are therefore paced by real sleeps with
-// at least a second of margin over every boundary a line turns on: the burst
-// and the refusal run with no sleep at all and need only to stay inside one
-// 1,400 ms refill period, and each lockout leg sleeps 11 s over a 10 s lockout,
-// which no host stall can turn into a wrong answer because a stall only makes
-// the sleep longer.
+// remove rather than record. The legs are therefore paced by real sleeps, and
+// a stall only ever makes a sleep longer, so every boundary a line must land
+// *past* is safe by construction and the tight side is every boundary it must
+// land *inside*: the burst's five calls inside one 1,400 ms refill period, and
+// the two legs 3 s and 6 s into a 10 s lockout, with 1.4 s and 4 s of margin.
 //
 // `throttle.lsl` is the bucket's whole story on one script and one bucket: four
-// calls answered, the fifth refused and arming the lockout, a sixth refused
-// inside it, an 11 s sleep, a seventh answered — which is the witness that the
-// refusal inside the lockout did not extend it, since an extending one would
-// have pushed the expiry past the seventh call — three more answered, an
-// eleventh refused, and a twelfth answered after another 11 s.
+// calls answered and the fifth refused, arming the lockout; two calls inside it,
+// 3 s and 6 s in, refused without moving the bucket; a leg 4.1 s past the
+// arming that answers four of five — the witness that the readings inside the
+// lockout left the refill's base alone, since had either of them advanced it
+// the leg would have had three tokens and not four; and one call 11 s later,
+// past the second lockout, answered. Nine teleports and four shouts.
 // `landmark-missing.lsl` is the other half of the row's question about a
 // refused teleport: five calls whose landmark the inventory does not hold, each
 // answered by the pin with its own "Could not find landmark" shout and no token
@@ -206,32 +206,40 @@ internal static partial class Program
     /// </summary>
     private static readonly TtSection[] TtSections =
     {
-        // Six calls, four of them answered: the burst, then the fifth refused and
-        // the lockout armed, then the sixth refused inside it. An 11 s sleep puts
-        // the next leg past the 10 s lockout, where the bucket is at its burst
-        // again, so five calls answer four and refuse one; and another 11 s puts
-        // the last past the second lockout, where one call is answered. Nine
-        // teleports and three shouts.
+        // The row's whole story in thirteen calls. The burst answers four and
+        // refuses the fifth, which arms the 10 s lockout; the two legs inside it
+        // are refused without moving the bucket, and the leg past it answers four
+        // of five — which only happens if the readings inside the lockout left
+        // the refill's base alone, because had either of them advanced it the
+        // leg past would have had three tokens and not four. Eleven seconds more
+        // put the last call past the second lockout, where one is answered. Nine
+        // teleports and four shouts.
         new TtSection("throttle", new TtLeg[]
         {
-            // Four answered, the fifth refused and the lockout armed, the sixth
-            // refused inside it and not allowed to extend it.
+            // Four answered, the fifth refused and the lockout armed to 10 s out.
             new TtLeg("burst", 0, new[]
-            {
-                TtFn.Agent, TtFn.Agent, TtFn.Agent, TtFn.Agent,
-                TtFn.Agent, TtFn.Agent,
-            }),
-            // Past the 10 s lockout and the bucket is at its burst again, so
-            // four are answered, the fifth refused and the lockout armed again.
-            new TtLeg("expired", 11_000, new[]
             {
                 TtFn.Agent, TtFn.Agent, TtFn.Agent, TtFn.Agent, TtFn.Agent,
             }),
-            // And past the second lockout the twelfth call is answered.
+            // Inside the lockout, 3 s in: refused, and it must not be answered
+            // as the bucket simply being empty again.
+            new TtLeg("inside", 3_000, new[] { TtFn.Agent }),
+            // Inside it still, 6 s in, which the call above did not push out.
+            new TtLeg("inside-late", 3_000, new[] { TtFn.Agent }),
+            // Past the lockout by 100 ms. The refill from the burst's own reading
+            // is seven periods, so the bucket is at its burst and four are
+            // answered; had the two calls above advanced the reading, three would
+            // be.
+            new TtLeg("expired", 4_100, new[]
+            {
+                TtFn.Agent, TtFn.Agent, TtFn.Agent, TtFn.Agent, TtFn.Agent,
+            }),
+            // And past the second lockout the thirteenth call is answered.
             new TtLeg("expired-again", 11_000, new[] { TtFn.Agent }),
         }, 9, new[]
         {
             TtShoutThrottledAgent, TtShoutThrottledAgent, TtShoutThrottledAgent,
+            TtShoutThrottledAgent,
         }),
         // Five calls whose landmark the inventory does not hold: the pin answers
         // each with its own shout and never reaches the bucket, so the burst is
@@ -305,7 +313,16 @@ internal static partial class Program
         foreach (TtLeg leg in section.Legs)
         {
             if (leg.SleepBeforeMs > 0)
+            {
+                // `TtSecs` writes one decimal place, so a sleep that is not a
+                // whole hundred milliseconds would be written shorter than the
+                // story says and the leg would wait less than it has to.
+                Require(leg.SleepBeforeMs % 100 == 0,
+                    "the " + section.Slug + " section's " + leg.Name
+                        + " leg sleeps " + leg.SleepBeforeMs
+                        + " ms, which the script's one decimal cannot carry");
                 sb.Append("        llSleep(" + TtSecs(leg.SleepBeforeMs) + ");\n");
+            }
             foreach (TtFn fn in leg.Calls)
                 sb.Append("        " + TtStatement(fn) + "\n");
         }
