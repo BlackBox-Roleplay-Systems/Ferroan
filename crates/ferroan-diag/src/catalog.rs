@@ -1562,6 +1562,13 @@ pub const EMAIL_SEND_SECONDS: &str = "email.send-seconds";
 /// refusal under this id, the readout's observed value being the bytes read
 /// without a terminator.
 pub const EMAIL_REPLY_LINE_BYTES: &str = "email.reply-line-bytes";
+/// Bytes one whole inbound SMTP reply may occupy, its lines together (Q370b).
+/// `email.reply-line-bytes` caps one line and says nothing about how many lines
+/// a reply holds: a host answering `250-a` forever never ends the reply, so the
+/// continuation lines Ferroan keeps would grow until the dialogue bound ran
+/// out. The reply carries a bound of its own and reports the refusal under this
+/// id, the readout's observed value being the bytes of every line read so far.
+pub const EMAIL_REPLY_BYTES: &str = "email.reply-bytes";
 pub const SCRIPT_HTTP_URL_BYTES: &str = "script-http.url-bytes";
 pub const SCRIPT_HTTP_REQUEST_BYTES: &str = "script-http.request-bytes";
 pub const SCRIPT_HTTP_HEADER_COUNT: &str = "script-http.header-count";

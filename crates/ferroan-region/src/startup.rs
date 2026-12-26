@@ -618,11 +618,12 @@ async fn stage_environment(
 /// The notify wakes the worker out of its select and the abort ends it between
 /// awaits, the ending every other drive here takes in `stage_shutdown`; this one
 /// is not threaded through that stage because the region's close has already run
-/// by the time the caller's scope ends, and mail still held at that point is
-/// dropped and counted under `email.egress-queue` by the worker's own exit. The
-/// pin has no outbound queue to lose it from — its `SendEmail` sends inline and
-/// its `Close()` is empty (`EmailModule.cs` 242-244) — and
-/// `docs/found/Q370b.md` records the difference.
+/// by the time the caller's scope ends. Mail still held at that point is dropped
+/// and counted under `email.egress-queue`, and the count is the worker's own: it
+/// rides on a guard inside its future, so the abort — which drops that future
+/// without polling it again — cannot skip it. The pin has no outbound queue to
+/// lose it from — its `SendEmail` sends inline and its `Close()` is empty
+/// (`EmailModule.cs` 242-244) — and `docs/found/Q370b.md` records the difference.
 struct EmailEgress {
     task: tokio::task::JoinHandle<()>,
     shutdown: Arc<tokio::sync::Notify>,

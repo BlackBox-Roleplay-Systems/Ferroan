@@ -2213,13 +2213,13 @@ fn email_after_gate(settings: &mut EmailSettings, read: &EmailRead<'_>) -> bool 
         .map(str::to_owned);
     settings.config.host_name =
         email_string(read, "host_domain_header_from", &settings.config.host_name);
-    if let Some(text) = sender.as_deref() {
-        if crate::email::mailbox_strict(text).is_none() {
-            settings.logs.push(EmailLog::error(format!(
-                "[EMAIL]: Invalid SMTP_SERVER_FROM {text}"
-            )));
-            return false;
-        }
+    if let Some(text) = sender.as_deref()
+        && crate::email::mailbox_strict(text).is_none()
+    {
+        settings.logs.push(EmailLog::error(format!(
+            "[EMAIL]: Invalid SMTP_SERVER_FROM {text}"
+        )));
+        return false;
     }
     settings.config.smtp_from = sender;
     // The name the transport gives in `EHLO`. MailKit sends the machine's own and
@@ -8033,8 +8033,7 @@ mod tests {
                 .config
                 .smtp_from
                 .as_deref()
-                .map(crate::email::mailbox_strict)
-                .flatten();
+                .and_then(crate::email::mailbox_strict);
             assert_eq!(
                 parsed.as_ref().map(|mailbox| mailbox.text.as_str()),
                 state["from"].as_str(),

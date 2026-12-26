@@ -97,10 +97,11 @@ const DIVERGED: [(&str, &str); 6] = [
     ),
     (
         "non-ascii",
-        "Ferroan writes every byte outside printable ASCII as `?` and declares no \
-         `Content-Transfer-Encoding`, where MimeKit RFC 2047-encodes the subject \
-         and quoted-printable-encodes the body; Ferroan loses the text and the pin \
-         keeps it, `docs/found/Q370b.md` records it",
+        "Ferroan writes the subject reduced, every byte outside printable ASCII \
+         as `?`, and the body as raw UTF-8 with no transfer encoding, where \
+         MimeKit RFC 2047-encodes the subject and quoted-printable-encodes the \
+         body; Ferroan loses the subject's text where the pin keeps it, \
+         `docs/found/Q370b.md` records it",
     ),
     (
         "long-subject",
@@ -388,10 +389,7 @@ async fn read_data(stream: &mut TcpStream) -> Vec<u8> {
     const END: &[u8] = b"\r\n.\r\n";
     let mut data = Vec::new();
     let mut chunk = [0u8; 1024];
-    loop {
-        let Ok(read) = stream.read(&mut chunk).await else {
-            break;
-        };
+    while let Ok(read) = stream.read(&mut chunk).await {
         if read == 0 {
             break;
         }
@@ -743,7 +741,7 @@ fn assert_accounted(case: &Value, run: &Run, id: &str) {
             assert!(
                 run.egress.contains("queued: 0"),
                 "{id}: the transport's queue was not empty — {egress}",
-                egress = &run.egress
+                egress = run.egress
             );
         }
         other => panic!("the recording gained `{other}`, which no table names"),

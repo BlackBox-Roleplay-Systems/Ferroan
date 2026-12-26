@@ -18,8 +18,8 @@
 //! full queue or a message past the byte bound drops the mail and reports it, and
 //! the connect and the whole dialogue each carry a deadline
 //! (`docs/limits/email.egress-queue.md`, `email.egress-bytes.md`,
-//! `email.connect-seconds.md`, `email.send-seconds.md` and
-//! `email.reply-line-bytes.md`).
+//! `email.connect-seconds.md`, `email.send-seconds.md`,
+//! `email.reply-line-bytes.md` and `email.reply-bytes.md`).
 //!
 //! Nothing here logs a mail's text, and nothing here can print the password:
 //! [`Secret`] carries no `Debug`, so [`SmtpSettings`] and [`Egress`] carry no
@@ -63,6 +63,13 @@ pub const SEND_SECONDS: u64 = 60;
 /// Bytes one inbound SMTP reply line may occupy
 /// (`docs/limits/email.reply-line-bytes.md`).
 pub const REPLY_LINE_BYTES: usize = 4096;
+
+/// Bytes one whole inbound reply may occupy, its lines together
+/// (`docs/limits/email.reply-bytes.md`). The line bound above does not bound a
+/// reply: a host answering `250-a` forever sends one line after another and none
+/// of them ends the reply, so without this the lines [`Reader::read_reply`]
+/// keeps grow until [`SEND_SECONDS`] runs out.
+pub const REPLY_BYTES: usize = 64 * 1024;
 
 /// Bytes read from the socket at a time.
 const READ_CHUNK: usize = 512;
@@ -246,6 +253,7 @@ pub enum Failure {
     Data,
     Message,
     ReplyLine,
+    ReplyBytes,
 }
 
 impl Failure {
@@ -266,6 +274,7 @@ impl Failure {
             Self::Data => "the server refused DATA",
             Self::Message => "the server refused the message",
             Self::ReplyLine => "the server's reply ran past the line bound",
+            Self::ReplyBytes => "the server's reply ran past the reply bound",
         }
     }
 }
@@ -354,6 +363,14 @@ impl Egress {
     /// still held at that point is dropped and counted, because the pin's
     /// `Close()` leaves the module's own queues to its disposal and an outbound
     /// message the pin never queued has no equivalent to keep.
+    ///
+    /// The count rides on `HeldReporter`, a guard inside the future, and not on
+    /// the statements after the loop. The region's close notifies and then
+    /// aborts the handle in one synchronous block (`crate::startup`'s
+    /// `EmailEgress::drop`), and an aborted task's future is dropped without being
+    /// polled again, so a report written after the loop would be skipped on the
+    /// one path it exists for. A guard is dropped however its future ends: by the
+    /// stop, by the sender closing, or by the cancellation.
     pub fn spawn(
         &self,
         mut rx: mpsc::Receiver<Queued>,
@@ -363,14 +380,18 @@ impl Egress {
         let depth = self.depth.clone();
         let bytes = self.bytes.clone();
         let deadlines = self.deadlines;
+        let held_report = HeldReporter {
+            depth: Arc::clone(&depth),
+        };
         tokio::spawn(async move {
+            let _held_report = held_report;
             let stopped = shutdown.notified();
             tokio::pin!(stopped);
             loop {
                 // `biased`, and the stop first: when the region closes with mail
                 // still queued, both branches are ready and an unordered `select!`
                 // would deliver another message before noticing. The region's close
-                // ends the worker, so the held count below is the whole queue.
+                // ends the worker, so the held count is the whole queue.
                 tokio::select! {
                     biased;
                     _ = &mut stopped => break,
@@ -382,17 +403,32 @@ impl Egress {
                     }
                 }
             }
-            let held = depth.load(Ordering::Acquire);
-            if held > 0 {
-                drop_bound(
-                    ferroan_diag::EMAIL_EGRESS_QUEUE,
-                    Kind::Hard,
-                    EGRESS_QUEUE as u64,
-                    held as u64,
-                    ROUTE,
-                );
-            }
         })
+    }
+}
+
+/// Counts the mail the egress queue still held when its worker's future ended.
+///
+/// A `Drop` guard and not a statement after the worker's loop, so that the count
+/// is written when the task is cancelled as well as when it stops of its own;
+/// see [`Egress::spawn`]. The queue's depth is the counter, and a worker that
+/// drained it holds nothing to report.
+struct HeldReporter {
+    depth: Arc<AtomicUsize>,
+}
+
+impl Drop for HeldReporter {
+    fn drop(&mut self) {
+        let held = self.depth.load(Ordering::Acquire);
+        if held > 0 {
+            drop_bound(
+                ferroan_diag::EMAIL_EGRESS_QUEUE,
+                Kind::Hard,
+                EGRESS_QUEUE as u64,
+                held as u64,
+                ROUTE,
+            );
+        }
     }
 }
 
@@ -468,7 +504,7 @@ async fn dialogue(
     settings: &SmtpSettings,
     queued: &Queued,
 ) -> Result<(), Failure> {
-    expect(reader, 220, Failure::Greeting).await?;
+    await_code(reader, 220, Failure::Greeting).await?;
     let mut advertised = ehlo(reader, settings).await?;
     if advertised.starttls {
         advertised = upgrade(reader, settings).await?;
@@ -481,12 +517,12 @@ async fn dialogue(
         .write_line(format!("RCPT TO:<{}>", envelope(&queued.to_address)))
         .await
         .map_err(|_| Failure::Connect)?;
-    expect(reader, 250, Failure::RcptTo).await?;
+    await_code(reader, 250, Failure::RcptTo).await?;
     reader
         .write_line("DATA".to_owned())
         .await
         .map_err(|_| Failure::Connect)?;
-    expect(reader, 354, Failure::Data).await?;
+    await_code(reader, 354, Failure::Data).await?;
     reader
         .write_all(&queued.encoded)
         .await
@@ -503,7 +539,7 @@ async fn dialogue(
         .await
         .map_err(|_| Failure::Message)?;
     reader.flush().await.map_err(|_| Failure::Message)?;
-    expect(reader, 250, Failure::Message).await?;
+    await_code(reader, 250, Failure::Message).await?;
     reader.write_line("QUIT".to_owned()).await.ok();
     Ok(())
 }
@@ -561,7 +597,7 @@ async fn ehlo(reader: &mut Reader, settings: &SmtpSettings) -> Result<Advertised
 /// extension keyword case-insensitive and MailKit compares it that way, so a
 /// server answering `250-starttls` is read the same as one answering
 /// `250-STARTTLS`.
-fn split_keyword<'a>(line: &'a [u8]) -> (String, &'a [u8]) {
+fn split_keyword(line: &[u8]) -> (String, &[u8]) {
     let mut rest = line;
     if rest.first().is_some_and(|b| *b == b'-' || *b == b' ') {
         rest = &rest[1..];
@@ -587,7 +623,7 @@ async fn upgrade(reader: &mut Reader, settings: &SmtpSettings) -> Result<Adverti
         .write_line("STARTTLS".to_owned())
         .await
         .map_err(|_| Failure::Connect)?;
-    expect(reader, 220, Failure::Handshake).await?;
+    await_code(reader, 220, Failure::Handshake).await?;
     let Some(wire) = reader.wire.take() else {
         return Err(Failure::Handshake);
     };
@@ -637,7 +673,7 @@ async fn authenticate(
         .write_line(format!("AUTH PLAIN {token}"))
         .await
         .map_err(|_| Failure::Connect)?;
-    expect(reader, 235, Failure::AuthRejected).await?;
+    await_code(reader, 235, Failure::AuthRejected).await?;
     Ok(())
 }
 
@@ -654,7 +690,7 @@ async fn mail_from(
         .write_line(command)
         .await
         .map_err(|_| Failure::Connect)?;
-    expect(reader, 250, Failure::MailFrom).await?;
+    await_code(reader, 250, Failure::MailFrom).await?;
     Ok(())
 }
 
@@ -808,9 +844,17 @@ impl Reader {
 
     /// Read a whole reply: the code of its first line and the text of every
     /// line, continuations followed to the one that ends them.
+    ///
+    /// [`REPLY_LINE_BYTES`] bounds one line and says nothing about how many lines
+    /// a reply may hold, so the reply carries a second bound of its own
+    /// ([`REPLY_BYTES`], `docs/limits/email.reply-bytes.md`): a host answering
+    /// `250-a` forever never ends the reply, and without the second bound the
+    /// lines kept here grow until the dialogue deadline runs out. The check is
+    /// before the push, so the bytes that cross the bound are never held.
     async fn read_reply(&mut self) -> Result<Reply, Failure> {
         let mut code = 0u16;
         let mut lines = Vec::new();
+        let mut held = 0usize;
         loop {
             let line = self.line().await?;
             let head = &line[..line.len().min(3)];
@@ -823,6 +867,17 @@ impl Reader {
             }
             let rest = line.get(3..).unwrap_or(b"");
             let continues = rest.first() == Some(&b'-');
+            held += line.len();
+            if held >= REPLY_BYTES {
+                refuse(
+                    ferroan_diag::EMAIL_REPLY_BYTES,
+                    Kind::Hard,
+                    REPLY_BYTES as u64,
+                    held as u64,
+                    ROUTE,
+                );
+                return Err(Failure::ReplyBytes);
+            }
             lines.push(rest.to_vec());
             if !continues {
                 return Ok(Reply { code, lines });
@@ -833,12 +888,25 @@ impl Reader {
 
 /// One SMTP reply: the code and the text of each of its lines, separator still
 /// attached so the caller can tell a continuation from the last one.
+///
+/// No `Debug` on purpose. The lines are the mail host's own text and the same
+/// rule that keeps a mail's text out of a formatted output keeps this out of
+/// one, so a test that wants the refusal compares the [`Failure`] and not the
+/// reply.
 struct Reply {
     code: u16,
     lines: Vec<Vec<u8>>,
 }
 
-async fn expect(reader: &mut Reader, code: u16, failure: Failure) -> Result<(), Failure> {
+/// Read one reply and require its code, answering `failure` when it is not the
+/// code asked for.
+///
+/// Not called `expect`: this is a free function over a reply the mail host
+/// wrote, not [`Result::expect`], and a name that reads as one makes an audit of
+/// "no `unwrap` or `expect` on external input" spend its time clearing eight
+/// lines that are none of that. Nothing here unwraps — the refusal is the
+/// `Failure` the caller names.
+async fn await_code(reader: &mut Reader, code: u16, failure: Failure) -> Result<(), Failure> {
     let reply = reader.read_reply().await?;
     if reply.code != code {
         return Err(failure);
@@ -1090,10 +1158,23 @@ mod tests {
     /// Every counter these tests read is process-wide and libtest runs the tests in
     /// one binary in parallel threads, so the tests that compare a difference take
     /// this lock and read across their own body alone.
-    static COUNTERS: Mutex<()> = Mutex::new(());
+    ///
+    /// A `tokio` mutex because four of the eight bodies below are `async`, and a
+    /// `std` guard held across an await parks the runtime thread that holds it
+    /// while it waits for another test — which is what `clippy::await_holding_lock`
+    /// is about. It is still one lock for all eight, not two: the four that are
+    /// not `async` take it through [`counters`] and `blocking_lock`, which is the
+    /// same mutex and the same wait and is legal off a runtime worker.
+    static COUNTERS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-    fn counters() -> std::sync::MutexGuard<'static, ()> {
-        COUNTERS.lock().unwrap_or_else(|poison| poison.into_inner())
+    fn counters() -> tokio::sync::MutexGuard<'static, ()> {
+        COUNTERS.blocking_lock()
+    }
+
+    /// The same lock for a body that is `async`: [`counters`] would block the
+    /// runtime thread while it waits.
+    async fn counters_async() -> tokio::sync::MutexGuard<'static, ()> {
+        COUNTERS.lock().await
     }
 
     fn settings() -> SmtpSettings {
@@ -1314,7 +1395,7 @@ mod tests {
     }
 
     #[test]
-    fn the_five_bounds_are_the_figures_their_limit_files_record() {
+    fn the_six_bounds_are_the_figures_their_limit_files_record() {
         assert_eq!(
             CONNECT_SECONDS as usize,
             limit_figure(ferroan_diag::EMAIL_CONNECT_SECONDS)
@@ -1329,6 +1410,7 @@ mod tests {
             REPLY_LINE_BYTES,
             limit_figure(ferroan_diag::EMAIL_REPLY_LINE_BYTES)
         );
+        assert_eq!(REPLY_BYTES, limit_figure(ferroan_diag::EMAIL_REPLY_BYTES));
         // The deadlines the transport runs under are that pair, so shortening one in
         // a test below cannot move the production bound.
         let deadlines = Deadlines::default();
@@ -1439,7 +1521,7 @@ mod tests {
     /// delivers on rather than escaped by the one before it.
     #[tokio::test]
     async fn mail_held_when_the_region_closes_is_dropped_and_reported() {
-        let _counters = counters();
+        let _counters = counters_async().await;
         for trial in 0..20 {
             let (egress, queue) = Egress::new(settings_on(closed_port()));
             let shutdown = Arc::new(Notify::new());
@@ -1470,6 +1552,38 @@ mod tests {
         }
     }
 
+    /// The same outcome on the path the region's close actually takes.
+    /// `crate::startup`'s `EmailEgress::drop` notifies and then aborts the handle
+    /// in one synchronous block, and an aborted task's future is dropped without
+    /// being polled again, so a count written after the worker's loop would never
+    /// run. The test above awaits the handle and so witnesses the loop's own
+    /// exit; this one cancels it and witnesses that the count survives the
+    /// cancellation.
+    #[tokio::test]
+    async fn mail_held_when_the_worker_is_cancelled_is_still_reported() {
+        let _counters = counters_async().await;
+        let (egress, queue) = Egress::new(settings_on(closed_port()));
+        for _ in 0..3 {
+            assert!(egress.submit(&record("recipient@example.com", "hello", "a line\n")));
+        }
+        let before = hit(ferroan_diag::EMAIL_EGRESS_QUEUE, "drop");
+        let handle = egress.spawn(queue, Arc::new(Notify::new()));
+        // Nothing awaited between the two, which is the shape of the real close.
+        handle.abort();
+        let _ = handle.await;
+        wait_for_hit(ferroan_diag::EMAIL_EGRESS_QUEUE, "drop", before, 1).await;
+        assert_eq!(
+            hit(ferroan_diag::EMAIL_EGRESS_QUEUE, "drop") - before,
+            1,
+            "the cancelled worker left no readout under the queue's depth"
+        );
+        let printed = format!("{egress:?}");
+        assert!(
+            printed.contains("queued: 3"),
+            "the cancelled worker took mail off the queue: {printed}"
+        );
+    }
+
     /// A connect that is not answered inside its deadline is refused under
     /// `docs/limits/email.connect-seconds.md` and the mail is dropped.
     ///
@@ -1482,7 +1596,7 @@ mod tests {
     /// move the production bound.
     #[tokio::test]
     async fn a_connect_past_its_deadline_is_refused_and_reported() {
-        let _counters = counters();
+        let _counters = counters_async().await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let mut pending = Vec::new();
@@ -1515,7 +1629,7 @@ mod tests {
     /// stalled host cannot hold the region's one transport task.
     #[tokio::test]
     async fn a_host_that_accepts_and_stalls_is_refused_and_reported() {
-        let _counters = counters();
+        let _counters = counters_async().await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         // Accept and hold every connection open without writing a greeting.
@@ -1546,7 +1660,7 @@ mod tests {
     /// mail.
     #[tokio::test]
     async fn a_reply_line_past_its_bound_is_refused_and_reported() {
-        let _counters = counters();
+        let _counters = counters_async().await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -1571,6 +1685,56 @@ mod tests {
             1,
             "the bound left no readout under the reply line's id"
         );
+        server.await.unwrap();
+    }
+
+    /// A host that answers every line as a continuation never ends the reply, and
+    /// every one of those lines is inside the bound above, so a line bound alone
+    /// would let the reader keep them without limit until the dialogue deadline
+    /// ran out. The reply's own bound stops it, reports the bytes it read, and
+    /// drops the mail.
+    #[tokio::test]
+    async fn a_reply_that_never_ends_is_refused_and_reported() {
+        let _counters = counters_async().await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            // Every line is half `REPLY_LINE_BYTES` as the reader sees it, so each
+            // is inside the bound above and it is the reply's own bound that stops
+            // this: thirty-two of them cross it and forty leaves the figure room to
+            // move. A write that fails means the reader has stopped and gone, which
+            // is the outcome under test and not an error here.
+            for _ in 0..40 {
+                let mut line = b"250-a".to_vec();
+                line.extend_from_slice(&vec![b'x'; REPLY_LINE_BYTES / 2 - 5]);
+                line.extend_from_slice(b"\r\n");
+                if stream.write_all(&line).await.is_err() {
+                    break;
+                }
+            }
+            let _ = stream.flush().await;
+        });
+        let stream = TcpStream::connect(addr).await.unwrap();
+        let mut reader = Reader {
+            wire: Some(Wire::Plain(stream)),
+            buf: Vec::new(),
+        };
+        let before = hit(ferroan_diag::EMAIL_REPLY_BYTES, "refuse");
+        let failure = reader.read_reply().await.err();
+        assert_eq!(
+            failure.as_ref(),
+            Some(&Failure::ReplyBytes),
+            "a reply that never ends was not refused under the reply's own bound"
+        );
+        assert_eq!(
+            hit(ferroan_diag::EMAIL_REPLY_BYTES, "refuse") - before,
+            1,
+            "the bound left no readout under the reply's id"
+        );
+        // Gone before the server is awaited, so a server still writing into a
+        // socket nobody reads ends on the failed write rather than on the test.
+        drop(reader);
         server.await.unwrap();
     }
 
@@ -1619,6 +1783,8 @@ mod tests {
 
     /// Every failure line is a fixed string, so the line the transport logs about a
     /// failure cannot carry the mail's text or the password whatever the server said.
+    /// The list below names every variant of [`Failure`]; one added without an arm
+    /// here is untested rather than failing, so it grows with the enum.
     #[test]
     fn every_failure_line_is_a_fixed_string() {
         for failure in [
@@ -1634,6 +1800,7 @@ mod tests {
             Failure::Data,
             Failure::Message,
             Failure::ReplyLine,
+            Failure::ReplyBytes,
         ] {
             let text = failure.text();
             assert!(!text.is_empty(), "{failure:?} has no line");
