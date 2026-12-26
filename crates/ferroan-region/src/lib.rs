@@ -82,6 +82,7 @@ pub mod set_home_drive;
 pub mod settings;
 pub mod simulation;
 pub mod simulation_client;
+pub mod smtp;
 pub mod source_hop;
 pub mod staff;
 pub mod status;
