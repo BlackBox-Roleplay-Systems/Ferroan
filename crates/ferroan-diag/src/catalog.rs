@@ -263,6 +263,19 @@ pub const CONSOLE_PROMPT_OPEN: &str = "console.prompt-open";
 pub const CONSOLE_PROMPT_WAIT: &str = "console.prompt-wait";
 pub const TERRAIN_EDGE: &str = "terrain.edge";
 pub const TERRAIN_BLOB: &str = "terrain.blob";
+/// Bytes one file-level heightmap load may read (`terrain.file-bytes`, Q734).
+/// `TerrainModule.LoadFromFile` (355-400 at Pin10) hands the caller's own name
+/// to the loaders' `LoadFile`, which opens it and reads it whole with no
+/// ceiling, and the remote admin's `admin_load_heightmap` passes that name
+/// through unchanged. Ferroan charges the file's declared length before it
+/// opens the file at all and bounds the read itself one byte past the ceiling,
+/// so a name pointing at a multi-gigabyte path is refused before the region
+/// allocates it. The value is the 250 MiB this repository gives the other two
+/// whole outside bodies it keeps — `iar.local-file-bytes` over a local archive
+/// and `remote-admin.url-fetch-bytes` over a fetched one, the latter being the
+/// same heightmap load's URL branch — so a heightmap file may weigh no more
+/// than the body the URL branch may fetch.
+pub const TERRAIN_FILE_BYTES: &str = "terrain.file-bytes";
 pub const TERRAIN_IMAGE_BYTES: &str = "terrain.image-bytes";
 pub const TERRAIN_IMAGE_EDGE: &str = "terrain.image-edge";
 pub const TERRAIN_TERRAGEN_EDGE: &str = "terrain.terragen-edge";
@@ -1079,6 +1092,36 @@ pub const REGION_ATTACHMENTS: &str = "region.attachments";
 /// refuses outside input owes a readout whether or not the reference leaves
 /// one, and the pin's `LogWarning` is neither a wire nor a log contract.
 pub const REGION_ATTACHMENT_POINT: &str = "region.attachment-point";
+/// Arrival walks one avatar may have in flight (`region.attachment-walks`,
+/// Q571e1). One walk is one `AttachmentsModule.RezAttachments` (399–544) over
+/// one arriving presence: the appearance read, one `GetMultipleItems` for every
+/// worn item (495) and the loop that rezzes what the answer holds (499–542).
+/// The pin's two cannot overlap, because `ScenePresence.CompleteMovement` runs
+/// on the scene's thread and calls `RezAttachments` synchronously (2531–2546),
+/// so a second firing for one presence waits for the first. Ferroan's walk
+/// fetches over the inventory service and cannot run on the frame thread (D39),
+/// so the wait has to be a bound: a relogin, or a Hypergrid arrival that
+/// completes twice, while one walk still holds the avatar's appearance rows is
+/// refused and reported, and the rows stay worn until the first walk lifts or
+/// rezzes them. A refused walk costs the avatar nothing the pin's own wait
+/// would not have cost it.
+pub const REGION_ATTACHMENT_WALKS: &str = "region.attachment-walks";
+/// Wear posts one region may have in flight (`region.attachment-wear-posts`,
+/// Q571e1). One post is one viewer's `RezSingleAttachmentFromInv` (395) or
+/// `RezMultipleAttachmentsFromInv` (396) across the thread boundary D39 draws:
+/// a task of its own, because the circuit's arm posts and drops the answer,
+/// asking the frame for the plan its gates leave and posting what the plan
+/// answers to the region's rez worker. The pin runs both handlers to completion
+/// on the packet's own thread (`LLClientView.cs` 9382–9387 and 9389–9400, over
+/// `AttachmentsModule.cs` 1429–1443 and 1445–1452) and caps nothing of its own;
+/// its only bound is the client stack's job queue, 5000 jobs shared by every
+/// packet kind, which drops one past that (`JobEngine.cs` `QueueJob` 182–216).
+/// Ferroan's frame request channel is unbounded, so nothing else bounds the
+/// task set a flood of either packet leaves: the cap counts the posts in flight
+/// per region, one per packet, and a post past it is refused before the frame's
+/// door is asked and reported here. The viewer's packet still answers applied,
+/// because 9385 and 9399 invoke and drop and there is no answer to withhold.
+pub const REGION_ATTACHMENT_WEAR_POSTS: &str = "region.attachment-wear-posts";
 /// Terrain save jobs the frame's tick has handed off and the region's store
 /// worker has not taken yet (`region.terrain-saves`, Q382). One job is one
 /// tainted heightmap on its way to the region's `terrain` row. The pin's tick
@@ -1451,6 +1494,27 @@ pub const ESTATE_WRITE_QUEUE: &str = "estate.write-queue";
 /// aborts the task, because a stop that waited forever on a store that will
 /// not answer is a region that will not stop.
 pub const ESTATE_STOP_BOUND: &str = "estate.stop-bound";
+/// Jobs the estate connector's send queue holds (`estate.post-queue`, Q725).
+/// One job is one admitted send — a covenant change, an estate-list change, an
+/// estate message or a teleport home — whose targeting and posts the connector's
+/// one long-lived worker runs. The pin bounds nothing here: `SendUpdateCovenant`
+/// spawns per call through `Util.FireAndForget` (`EstateConnector.cs` 93-104 at
+/// Pin10 `7dbaf74dd6`) and the other four post on the caller's thread
+/// (144-189), so a slow estate grows the pin's thread count and no queue.
+/// A full queue refuses the post: the diag readout, a warning and the
+/// structured error the trigger's caller hears, and nothing is sent.
+pub const ESTATE_POST_QUEUE: &str = "estate.post-queue";
+/// The reply one estate-connector POST may read (`estate.post-reply-bytes`,
+/// Q725). The pin's `MakeRequest` reads the whole answer under a 250 MB
+/// `MaxResponseContentBufferSize` (`WebUtil.cs` 298 at Pin10
+/// `7dbaf74dd6`) with no length check of its own; the estate receiver answers
+/// the pin's `BoolResult` XML, about a hundred bytes, so Ferroan bounds the
+/// read at 65,536 and refuses past it. The observable answer is the pin's
+/// either way — an oversized read throws inside the pin's `ReadToEnd` and lands
+/// in `Call`'s catch (`EstateConnector.cs` 216-219), which logs at Debug and
+/// leaves the method's false at 221, and so does the refusal here — the bound
+/// changes the readout and the memory, not the verdict.
+pub const ESTATE_POST_REPLY_BYTES: &str = "estate.post-reply-bytes";
 pub const IM_MESSAGE_BYTES: &str = "im.message-bytes";
 pub const IM_NAME_BYTES: &str = "im.name-bytes";
 pub const IM_BUCKET_BYTES: &str = "im.bucket-bytes";
@@ -1488,6 +1552,8 @@ pub const PHYSICS_AVATAR_CONTACT_REPORTS: &str = "physics.avatar-contact-reports
 pub const PHYSICS_AVATAR_STRIKE_CAST_HITS: &str = "physics.avatar-strike-cast-hits";
 /// Prims one `jolt vehiclestatus` report may hold.
 pub const PHYSICS_VEHICLE_STATUS_PRIMS: &str = "physics.vehicle-status-prims";
+/// Avatars one `jolt sitstatus` report may hold, in either table it reads.
+pub const PHYSICS_SIT_STATUS_AVATARS: &str = "physics.sit-status-avatars";
 pub const EMAIL_ADDRESS_CHARS: &str = "email.address-chars";
 pub const EMAIL_MESSAGE_CHARS: &str = "email.message-chars";
 pub const EMAIL_QUEUE: &str = "email.queue";
@@ -2057,6 +2123,26 @@ pub const LOGIN_SECTION_BYTES: &str = "login.section-bytes";
 /// and answers `InternalError`. [D-Q36g1](../../../docs/decisions/D-Q36g1-the-login-list-reads-share-one-bound.md).
 pub const LOGIN_LIST_BYTES: &str = "login.list-bytes";
 
+/// Entries either of the two tables the wrong-password limit keeps — one per
+/// address and account, one per address over every account
+/// (`crates/ferroan-services/src/login/failure_limit.rs`). The pin has no such
+/// table at all: `LLLoginServiceInConnector.cs` at Pin10 reads the four DoS
+/// keys (93–99) and leaves `XmlRpcBasicDOSProtector`'s registration commented
+/// out (108–110), and the protector it would have built holds two unbounded
+/// dictionaries cleared by a timer (`BasicDOSProtector.cs` 42–45, 57–93).
+/// Ferroan bounds both tables, expires their entries by time, and when one is
+/// full evicts the weakest entry — fewest failures first — so a flood of
+/// invented names does not push out the entry of a real attacker; the drop is
+/// reported under this id. The entry count is not the whole bound: the two
+/// names an entry names are attacker-chosen text inside a body bounded only at
+/// [`HTTP_POST_BODY`]'s 1 MiB, and a week-long window would hold 4096 of them
+/// long after the traffic stopped, so each is kept as the first sixteen bytes
+/// of its SHA-256 and never as its text — 32 bytes of name per entry at the
+/// cap — and the whole name is digested rather than a prefix of it, so two
+/// names that differ only past a long shared prefix stay two accounts.
+/// [D-Q832](../../../docs/decisions/D-Q832-login-failure-limit.md).
+pub const LOGIN_FAILURE_KEYS: &str = "login.failure-keys";
+
 /// The wait one host-name lookup may take — `Util.getEndPoint`'s
 /// `Dns.GetHostEntry` (`Util.cs` 1857 at Pin10), which has none and which the
 /// login blocks on. A name past the wait answers the pin's null and reports
@@ -2100,6 +2186,41 @@ pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
 /// bounded separately by `region.end-delay`.
 /// [docs/limits/remote-admin.alert-count.md](../../../docs/limits/remote-admin.alert-count.md).
 pub const REMOTE_ADMIN_ALERT_COUNT: &str = "remote-admin.alert-count";
+
+/// Bytes one remote-admin heightmap URL fetch may hold
+/// (`remote-admin.url-fetch-bytes`, Q734). The pin's
+/// `WebUtil.OpenHttpStream` (`WebUtil.cs` 402-420 at Pin10) hands the loader a
+/// `BufferedStream` over the response and bounds nothing: the
+/// `MaxResponseContentBufferSize` of 262,144,000 (`WebUtil.cs` 344-345) is
+/// `HttpClient`'s buffered-read figure and the streaming read never charges
+/// against it, so the terrain loaders decode whatever length the server
+/// sends. Ferroan charges the fetched bytes against this bound — the pin's own
+/// declared figure — reading one chunk past it before refusing, the shape
+/// `remote_asset.rs`'s `read_limited` sets. Charged on the refusal, under the
+/// route `remote-admin`.
+pub const REMOTE_ADMIN_URL_FETCH_BYTES: &str = "remote-admin.url-fetch-bytes";
+
+/// Seconds one remote-admin heightmap URL fetch may take
+/// (`remote-admin.url-fetch-timeout`, Q734). The pin's `Timeout` of 100,000
+/// ms (`WebUtil.cs` 344, passed at 404) bounds the request up to the response
+/// headers — `ResponseHeadersRead` at 409 — and the body read the terrain
+/// loader makes afterwards is unbounded in time as it is in size, so a
+/// slow-drip server holds the request forever at the pin. Ferroan puts the
+/// same 100 seconds over the whole fetch and read. Charged on the refusal,
+/// under the route `remote-admin`.
+pub const REMOTE_ADMIN_URL_FETCH_TIMEOUT: &str = "remote-admin.url-fetch-timeout";
+
+/// Bytes one remote-admin scene XML document may hold
+/// (`remote-admin.scene-xml-bytes`, Q734). `admin_load_xml` reads the whole
+/// file — or, for the `http:` names v1 accepts and any absolute name v2's
+/// `XmlTextReader` accepts, fetches it — and `XmlDocument.Load` parses the
+/// lot with no cap (`SceneXmlLoader.cs` 44-80 and 235-285 at Pin10). Ferroan
+/// charges the document text against this bound before parsing a node. The
+/// value is the repository's other whole-scene XML charge — `oar.object-xml-bytes`
+/// over one load's kept member text and `oar.object-bytes` on one member —
+/// and sits above the 50,000,000-byte `object.xml-bytes` one node parses
+/// under. Charged on the refusal, under the route `remote-admin`.
+pub const REMOTE_ADMIN_SCENE_XML_BYTES: &str = "remote-admin.scene-xml-bytes";
 
 /// Registered Xfer files one region may hold (`XferModule.NewFiles`,
 /// `XferModule.cs` 42). The pin's dictionary grows with whatever producers
