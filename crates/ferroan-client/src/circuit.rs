@@ -5305,7 +5305,7 @@ impl State {
                     position,
                     look_at,
                 };
-                self.teleport_landmark(destination).await
+                self.teleport_landmark(sock, to, expect, destination).await
             }
             ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::Home) => {
                 self.teleport_home(sock, to, expect).await
@@ -5486,25 +5486,29 @@ impl State {
     /// sends nothing, and the answer comes back on the seat for
     /// [`Self::teleport_landmark_resolved`] to reduce and send from.
     ///
-    /// The pin's guard at 1649 refuses on `IsInTransit` before the read and
-    /// sends nothing, and this leg repeats it: an agent already in transit
-    /// spends no grid read and the viewer gets no packet. Two other guards
-    /// answer the same state with a sentence and both sit behind 1649, out of
-    /// reach on this path — `Scene.RequestTeleportLocation`'s handle overload
-    /// (`Scene.cs` 5444-5448, which 1662 and 1666 call) and `Teleport`'s
-    /// `SetInTransit` refusal (643-651). A third is the *script* path's and
-    /// not the viewer's: `Scene.RequestTeleportLandmark` (5453-5473) answers
-    /// `FAIL_INCOMPLETE` at 5466-5469, but `LSL_Api.cs` 5704 is what reaches
-    /// it, while the viewer's `OnTeleportLandmarkRequest` goes to the module's
-    /// own two-argument overload (1638-1641) and never to the wrapper.
+    /// The script path this leg serves reaches the pin through
+    /// `Scene.RequestTeleportLandmark` (5453-5472 at Pin10 `7dbaf74dd6`), the
+    /// wrapper `llTeleportAgent`'s landmark leg calls (`LSLSystemAPI.cs`
+    /// 4634) and `LSL_Api.cs` 5704 calls too: an agent already in transit is
+    /// answered `FAIL_INCOMPLETE` (5466-5469) and the method returns before
+    /// the module, so no grid read starts for it. The wrapper does not look
+    /// at the child flag, so the sentence goes out for a child in transit as
+    /// well; the module's own guards (1648-1650) answer the same state — and
+    /// `IsChildAgent` — silently, and sit behind the wrapper on this path.
+    /// This leg repeats the wrapper's order: the sentence before the read,
+    /// the child's silence after it. The viewer's `OnTeleportLandmarkRequest`
+    /// goes to the module's two-argument overload (1638-1641) and never to
+    /// the wrapper, but no viewer landmark request rides this branch, so the
+    /// wrapper's order is the one this door measures.
     ///
-    /// This is the one place the landmark leg and [`Self::teleport_name`]
-    /// part company, and the pin is why: the name leg's own path answers the
-    /// state with `FAIL_INCOMPLETE` before its read (`Scene.cs` 5396-5400),
-    /// which is the sentence [`Self::teleport_to`] sends after it, so the name
-    /// leg's packet is the pin's whichever side of the read the check sits on.
-    /// The landmark leg's is silence, and repeating the guard before the read
-    /// is what keeps it so.
+    /// The name leg and this one answer the state with the same sentence;
+    /// where the check sits differs with the pin's two paths. The name leg's
+    /// `Scene.RequestTeleportLocation` overload answers `FAIL_INCOMPLETE`
+    /// before its read (`Scene.cs` 5395-5399), and [`Self::teleport_to`]
+    /// sends it after its read, so the name leg's packet is the pin's
+    /// whichever side of the read the check sits on; this leg's wrapper
+    /// answers before the module at all, and the check sits here so an agent
+    /// in transit spends no grid read.
     ///
     /// [`Self::teleport_to`]'s post-read in-transit check stays: an agent that
     /// becomes in transit *while* the read runs is refused there with
@@ -5518,23 +5522,33 @@ impl State {
     /// on the circuit to carry it would cross the frame/circuit line D39 draws.
     async fn teleport_landmark(
         &mut self,
+        sock: &impl DatagramIo,
+        to: SocketAddr,
+        expect: &CircuitExpect,
         destination: TeleportLandmarkDestination,
     ) -> Result<(), CircuitError> {
-        // The child refusal the pin's guard at 1649 carries: a child agent is
-        // a copy and the module returns silently, telling its own client
-        // nothing here. `Teleport`'s own child leg (619-627) is what answers
-        // the packet, after the read.
+        // The `Scene` wrapper's guard, ahead of the module's: this leg's
+        // script path reaches `Scene.RequestTeleportLandmark`
+        // (`Scene.cs` 5453-5472 at Pin10), which answers an agent already in
+        // transit with `FAIL_INCOMPLETE` (5466-5469) and returns before the
+        // module, so no grid read starts. The wrapper does not look at the
+        // child flag, so the sentence goes out for a child in transit too;
+        // see the doc above.
+        if self.in_transit {
+            return self
+                .send_teleport_failed(sock, to, expect, FAIL_INCOMPLETE)
+                .await;
+        }
+        // The child refusal the pin's guard at 1649 carries and the wrapper
+        // leaves to it: a child agent that is not in transit is a copy and
+        // the module returns silently, telling its own client nothing here.
+        // `Teleport`'s own child leg (619-627) is what answers the packet,
+        // after the read.
         if self
             .return_slot
             .as_ref()
             .is_some_and(|slot| slot.is_child())
         {
-            return Ok(());
-        }
-        // The same guard's `IsInTransit` half (1649), also silent and also
-        // before the read. Its own packet-bearing counterparts are behind it
-        // on this path (5444-5448, 643-651); see the doc above.
-        if self.in_transit {
             return Ok(());
         }
         let (Some(source), Some(tx)) = (

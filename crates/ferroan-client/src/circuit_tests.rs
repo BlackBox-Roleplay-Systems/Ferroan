@@ -17622,17 +17622,20 @@ async fn the_landmark_door_bounds_its_concurrent_reads() {
     );
 }
 
-/// The three legs that answer before any read, as
-/// [`the_name_door_refuses_a_child_and_a_missing_source_before_the_read`] makes
-/// them: the in-transit agent, the child refusal, both carried by the pin's
-/// guard at `EntityTransferModule.cs` 1649 — which returns silently and so
-/// sends no packet, unlike `Teleport`'s own child leg (620-627) and the
-/// in-transit sentence `Scene.cs` 5444-5448 answers for a door that reaches
-/// it — and the call with neither a landmark source nor a seat, which has
-/// nowhere to resolve. All three are silent, and the seat and the source are
-/// installed in the second and third cases on purpose so that a wiring which
-/// dropped a guard would fall through to a read that counts and reddens the
-/// assertion.
+/// The two legs that answer before any read and send nothing, as
+/// [`the_name_door_refuses_a_child_and_a_missing_source_before_the_read`]
+/// makes them: the child refusal the pin's guard at `EntityTransferModule.cs`
+/// 1649 carries for a child that is not in transit — which returns silently
+/// and so sends no packet, unlike `Teleport`'s own child leg (620-627) — and
+/// the call with neither a landmark source nor a seat, which has nowhere to
+/// resolve. Both are silent, and the seat and the source are installed in
+/// the second case on purpose so that a wiring which dropped a guard would
+/// fall through to a read that counts and reddens the assertion. The
+/// in-transit agent is not one of them: the script path this door serves
+/// reaches `Scene.RequestTeleportLandmark`, which answers that state before
+/// the module (`Scene.cs` 5466-5469), and
+/// [`the_landmark_door_answers_the_in_transit_agent_before_the_read`]
+/// measures the sentence.
 #[tokio::test]
 async fn the_landmark_door_refuses_before_the_read_and_is_silent() {
     // No source and no seat: the command has nowhere to resolve.
@@ -17694,13 +17697,24 @@ async fn the_landmark_door_refuses_before_the_read_and_is_silent() {
         0,
         "the child guard takes no slot"
     );
+}
 
+/// The landmark door's in-transit refusal, ahead of the read: the script
+/// path this leg serves reaches `Scene.RequestTeleportLandmark`
+/// (`Scene.cs` 5453-5472 at Pin10), which answers an agent already in
+/// transit with its own sentence (5466-5469) and returns before the module —
+/// so no grid read starts. `Scene` does not look at the child flag, so the
+/// sentence goes out for a child in transit too. The seat and a counting
+/// source are installed on purpose in both cases: a wiring that dropped the
+/// guard, or one that ran the child guard first as the module's own 1649
+/// would order it, would fall through to a read that counts and reddens the
+/// assertion, or answer a child in transit with the silence the wrapper
+/// does not carry.
+#[tokio::test]
+async fn the_landmark_door_answers_the_in_transit_agent_before_the_read() {
+    use ferroan_protocol::msgs::TeleportFailed;
     // An agent already in transit, with the seat and a counting source
-    // installed beside it. The pin's guard at 1649 returns here and sends
-    // nothing; the sentence-bearing guards are behind it on this path
-    // (`Scene.cs` 5444-5448, reached from 1662 and 1666, and `Teleport`'s
-    // `SetInTransit` at 643-651), so a wiring that dropped this one would
-    // spend the read and then answer `TeleportFailed` the pin never sends.
+    // installed beside it.
     let (mut state, expect, io) = seated_teleport(seated_landmark_region());
     state.in_transit = true;
     state.teleport_seat = Some(ServerTeleportHub::new().seat(expect.agent_id));
@@ -17709,10 +17723,22 @@ async fn the_landmark_door_refuses_before_the_read_and_is_silent() {
         calls: Arc::clone(&calls),
     }));
     send_landmark_command(&mut state, &io, &expect, LANDMARK_HANDLE, LANDMARK_POSITION).await;
-    assert!(
-        message_ids(&io).is_empty(),
-        "an in-transit agent is told nothing, as 1649 tells it nothing"
+    assert_eq!(message_ids(&io), vec![TeleportFailed::ID]);
+    let bytes = io.sent.lock().unwrap().last().unwrap().clone();
+    let failed = parse_packet(&bytes)
+        .unwrap()
+        .decode::<TeleportFailed>()
+        .unwrap();
+    assert_eq!(failed.info.agent_id, expect.agent_id);
+    // The pin's own sentence (`Scene.cs` 5468 at Pin10, the two spaces and
+    // all), a literal so the constant is checked rather than assumed.
+    assert_eq!(
+        ferroan_protocol::field_str(&failed.info.reason),
+        "Previous teleport process incomplete.  Please retry shortly."
     );
+    // The read leaves on a spawned task, so the count is only a proof after
+    // the runtime has had the chance to run it: a guard that were dropped
+    // would spawn, take the circuit's slot and count here.
     for _ in 0..1000 {
         if calls.load(Ordering::Acquire) > 0 || state.landmark_reads.load(Ordering::Acquire) > 0 {
             break;
@@ -17731,6 +17757,56 @@ async fn the_landmark_door_refuses_before_the_read_and_is_silent() {
         state.landmark_reads.load(Ordering::Acquire),
         0,
         "the in-transit guard takes no slot"
+    );
+
+    // A child already in transit: `Scene` does not look at the child flag,
+    // so the same sentence goes out and the same read does not start.
+    let slot = crate::return_hop::ReturnSlot::new(true);
+    let config = ArrivalConfig {
+        teleport: Some(seated_landmark_region()),
+        return_slot: Some(slot),
+        ..ArrivalConfig::default()
+    };
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), config);
+    state.peer = Some(peer());
+    state.in_transit = true;
+    state.teleport_seat = Some(ServerTeleportHub::new().seat(expect.agent_id));
+    let calls = Arc::new(AtomicUsize::new(0));
+    state.landmark_source = Some(Arc::new(CountingLandmark {
+        calls: Arc::clone(&calls),
+    }));
+    let io = FakeIo::default();
+    send_landmark_command(&mut state, &io, &expect, LANDMARK_HANDLE, LANDMARK_POSITION).await;
+    assert_eq!(message_ids(&io), vec![TeleportFailed::ID]);
+    let bytes = io.sent.lock().unwrap().last().unwrap().clone();
+    let failed = parse_packet(&bytes)
+        .unwrap()
+        .decode::<TeleportFailed>()
+        .unwrap();
+    assert_eq!(failed.info.agent_id, expect.agent_id);
+    assert_eq!(
+        ferroan_protocol::field_str(&failed.info.reason),
+        "Previous teleport process incomplete.  Please retry shortly."
+    );
+    for _ in 0..1000 {
+        if calls.load(Ordering::Acquire) > 0 || state.landmark_reads.load(Ordering::Acquire) > 0 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        calls.load(Ordering::Acquire),
+        0,
+        "the child guard does not swallow the in-transit sentence"
+    );
+    assert_eq!(
+        state.landmark_reads.load(Ordering::Acquire),
+        0,
+        "the in-transit child takes no slot"
     );
 }
 
