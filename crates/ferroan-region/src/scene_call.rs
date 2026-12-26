@@ -518,6 +518,27 @@ pub(super) fn scene_call_with_address(
             queued(frame.object_link(agent, parent, children))
         }
         SceneCall::ObjectDelink(local_ids) => queued(frame.object_delink(agent, local_ids)),
+        // Q837's three grab packets (P4.20a): the circuit decodes the touched
+        // part and the packet's first surface block, and the frame's apply
+        // arms post the pin's `touch_start`, `touch` and `touch_end` to the
+        // script thread without waiting. One post, no answer, as the pin's
+        // handlers return void.
+        SceneCall::ObjectGrab { local_id, surface } => {
+            queued(frame.object_grab(agent, local_id, grab_surface_of(surface)))
+        }
+        SceneCall::ObjectGrabUpdate {
+            object_id,
+            grab_position,
+            surface,
+        } => queued(frame.object_grab_update(
+            agent,
+            object_id,
+            grab_position,
+            grab_surface_of(surface),
+        )),
+        SceneCall::ObjectDeGrab { local_id, surface } => {
+            queued(frame.object_de_grab(agent, local_id, grab_surface_of(surface)))
+        }
         SceneCall::ObjectDuplicate {
             group_id,
             offset,
@@ -541,6 +562,16 @@ pub(super) fn scene_call_with_address(
             // before it reaches the frame; the arm keeps the match exhaustive
             // and answers with no group if it is reached directly.
             SceneAnswer::Ready(Ok(SceneReply::Missing))
+        }
+        SceneCall::GroupChat(_) => {
+            // Q753: the same routing. A group chat session's four dialogs are
+            // answered by the module over the caps registry's event queues and
+            // carry no reply, so reaching the frame means no module was
+            // installed — which is the shipped configuration, `[Groups]
+            // MessagingModule` unset. The pin raises `OnInstantMessage` with no
+            // handler in that case and the viewer is given nothing, so the
+            // answer is the post's own: accepted, nothing to read back.
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
         }
         SceneCall::SetRegionInfo(_) => {
             // The login-scene closure routes this call to the region's write
@@ -779,4 +810,56 @@ pub(super) fn edits_of(edits: Vec<ObjectEdit>) -> Vec<ferroan_scene::PrimEdit> {
             data: edit.data,
         })
         .collect()
+}
+
+/// The circuit's decoded `SurfaceInfo` block as the frame's own type (Q837):
+/// the scene crate cannot name the client's, the client depends on the scene,
+/// not the other way, so the two types stand side by side with the same six
+/// fields and the post converts one to the other, field for field.
+pub(super) fn grab_surface_of(
+    surface: Option<ferroan_client::ObjectSurface>,
+) -> Option<ferroan_scene::GrabSurface> {
+    surface.map(|surface| ferroan_scene::GrabSurface {
+        uv_coord: surface.uv_coord,
+        st_coord: surface.st_coord,
+        face_index: surface.face_index,
+        position: surface.position,
+        normal: surface.normal,
+        binormal: surface.binormal,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    /// The converter keeps the six fields apart, each carrying its own value.
+    /// Neither of the two suites that reach this path can: the pin library's
+    /// grab datagrams fill every vector with `1 2 3`, so a swap of `UVCoord`
+    /// and `STCoord` here is invisible to them, and the scene's replay builds
+    /// `GrabSurface` directly and never crosses this function. The pin takes
+    /// the two by name (`LLClientView.cs` 9890–9915) and `DetectParams`'
+    /// write-only `SurfaceTouchArgs` setter stores `STCoord` as `touchST` and
+    /// `UVCoord` as `touchUV` (`Helpers.cs` 169–188, at 181–182).
+    #[test]
+    fn the_grab_surface_converter_keeps_the_six_fields_apart() {
+        let from = ferroan_client::ObjectSurface {
+            uv_coord: [1.0, 2.0, 3.0],
+            st_coord: [4.0, 5.0, 6.0],
+            face_index: 7,
+            position: [8.0, 9.0, 10.0],
+            normal: [11.0, 12.0, 13.0],
+            binormal: [14.0, 15.0, 16.0],
+        };
+        assert_eq!(
+            super::grab_surface_of(Some(from)),
+            Some(ferroan_scene::GrabSurface {
+                uv_coord: [1.0, 2.0, 3.0],
+                st_coord: [4.0, 5.0, 6.0],
+                face_index: 7,
+                position: [8.0, 9.0, 10.0],
+                normal: [11.0, 12.0, 13.0],
+                binormal: [14.0, 15.0, 16.0],
+            })
+        );
+        assert_eq!(super::grab_surface_of(None), None);
+    }
 }

@@ -444,6 +444,46 @@ pub(super) enum Inbound {
         agent: Uuid,
         local_ids: Vec<u32>,
     },
+    /// `ObjectGrab` (117, Q837): the viewer's hand on the object — the
+    /// touched part's local id and the packet's first `SurfaceInfo` block.
+    /// `HandleObjectGrab` (`LLClientView.cs` 9890–9915) converts every block
+    /// and `ProcessObjectGrab` (`Scene.PacketHandlers.cs` 315–353) takes
+    /// `surfaceArgs[0]` only, so the post carries the first. The packet's
+    /// grab offset is not carried: the pin's `OnObjectGrab`
+    /// (`PhloxEngine.cs` 1115–1126) builds the detect params with
+    /// `Vector3.Zero` anyway (1123), and the movement that reads an offset is
+    /// another row's, owned by none. One post, no answer.
+    ObjectGrab {
+        agent: Uuid,
+        local_id: u32,
+        surface: Option<GrabSurface>,
+    },
+    /// `ObjectGrabUpdate` (118, Q837): the held drag's position update — the
+    /// touched part's uuid, the position the packet names and its first
+    /// surface block. The pin's `ProcessObjectGrabUpdate`
+    /// (`Scene.PacketHandlers.cs` 355–398) computes the detect's grab offset
+    /// as `pos - part.AbsolutePosition` (381), so the frame needs the
+    /// position and resolves the part by the uuid; `GrabOffsetInitial` and
+    /// `TimeSinceLast` are not carried — the movement that reads them
+    /// (`CanMoveObject`/`GrabMovement`, 366–368) is another row's, owned by
+    /// none, as `ObjectGrab`'s offset is. One post, no answer.
+    ObjectGrabUpdate {
+        agent: Uuid,
+        object_id: Uuid,
+        grab_position: [f32; 3],
+        surface: Option<GrabSurface>,
+    },
+    /// `ObjectDeGrab` (119, Q837): the viewer let go — the touched part's
+    /// local id and the packet's first surface block. `HandleObjectDeGrab`
+    /// (`LLClientView.cs` 9946–9971) and `ProcessObjectDeGrab`
+    /// (`Scene.PacketHandlers.cs` 400–429) read nothing else; the hold's own
+    /// release (`ReleaseGrab`/`ReleaseSpin`, 408–409) is the movement this
+    /// row leaves out. One post, no answer.
+    ObjectDeGrab {
+        agent: Uuid,
+        local_id: u32,
+        surface: Option<GrabSurface>,
+    },
     /// `ObjectDuplicate`. One post carries every block; `group_id` is the
     /// packet's raw group, folded through the membership cache here as
     /// `IsGroupMember` does in the client.
@@ -1380,6 +1420,22 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             children,
         } => scene.link_objects(agent, parent, &children),
         Inbound::ObjectDelink { agent, local_ids } => scene.delink_objects(agent, &local_ids),
+        Inbound::ObjectGrab {
+            agent,
+            local_id,
+            surface,
+        } => scene.apply_object_grab(agent, local_id, surface),
+        Inbound::ObjectGrabUpdate {
+            agent,
+            object_id,
+            grab_position,
+            surface,
+        } => scene.apply_object_grab_update(agent, object_id, grab_position, surface),
+        Inbound::ObjectDeGrab {
+            agent,
+            local_id,
+            surface,
+        } => scene.apply_object_de_grab(agent, local_id, surface),
         Inbound::ObjectDuplicate {
             agent,
             group_id,
