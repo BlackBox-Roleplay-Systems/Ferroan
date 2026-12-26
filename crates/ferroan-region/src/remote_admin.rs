@@ -68,14 +68,18 @@
 //! `admin_close_region`, `admin_modify_region` and `admin_region_query` are
 //! P5.75a's (Q690), each body citing its own `RemoteAdminPlugin.cs` range;
 //! `admin_exists_user` is P5.76a1's (Q694a), which [`RemoteAdmin::user_exists`]
-//! ports over the two region clients this surface already had; and
+//! ports over the two region clients this surface already had;
 //! `admin_shutdown` and `admin_restart` are P5.75c's (Q692), which schedule one
-//! pending end through [`crate::region_lifecycle`] and take no request lock.
-//! Every other name in [`METHOD_NAMES`] belongs to a later row: P5.76a2 to a5
-//! manage the rest of the users, P5.77 loads and saves an OAR, P5.77b reads
-//! the access list and runs a console command, and P5.77a does the XML and the
-//! heightmap. A registered name whose body has not landed answers what the pin
-//! answers when a method throws —
+//! pending end through [`crate::region_lifecycle`] and take no request lock; and
+//! `admin_load_heightmap`, `admin_save_heightmap`, `admin_load_xml` and
+//! `admin_save_xml` are P5.77a's (Q734), which [`RemoteAdmin::load_heightmap`],
+//! [`RemoteAdmin::save_heightmap`], [`RemoteAdmin::load_xml`] and
+//! [`RemoteAdmin::save_xml`] port over [`crate::terrain_formats`],
+//! [`crate::admin_fetch`] and the frame's four admin doors. Every other name in
+//! [`METHOD_NAMES`] belongs to a later row: P5.76a2 to a5 manage the rest of
+//! the users, P5.77 loads and saves an OAR, and P5.77b reads the access list
+//! and runs a console command. A registered name whose body has not landed
+//! answers what the pin answers when a method throws —
 //! `InvokeXmlRpcMethod`'s catch at 232–239, so `success` false and a
 //! message. The message is Ferroan's own and is recorded in
 //! [docs/found/Q688.md](../../../docs/found/Q688.md); the shape is the
@@ -124,12 +128,18 @@ use std::io::Read;
 use std::pin::Pin;
 use std::time::Duration;
 
-use ferroan_diag::{self, Kind, REMOTE_ADMIN_ALERT_COUNT, REMOTE_ADMIN_REQUEST_BODY};
+use ferroan_diag::{
+    self, Kind, REMOTE_ADMIN_ALERT_COUNT, REMOTE_ADMIN_REQUEST_BODY, REMOTE_ADMIN_SCENE_XML_BYTES,
+};
 use ferroan_http::xmlrpc::XmlValue;
 use ferroan_llsd::xml::{self, Element};
-use ferroan_scene::{PresenceRow, ServerTeleport, TerrainError, TerrainFrame};
+use ferroan_scene::{
+    HeightmapInstall, HeightmapInstallRefusal, PresenceRow, SceneXmlFormat, SceneXmlLoadRefusal,
+    ServerTeleport, TerrainError, TerrainFrame, terrain_formats,
+};
 use uuid::Uuid;
 
+use crate::admin_fetch;
 use crate::config::RemoteAdminSettings;
 use crate::region_info_write::parse_double_en_us;
 use crate::xmlrpc::{construct_uuid_option, try_parse_uuid};
@@ -140,6 +150,12 @@ const ADMIN_ALERT_USER: &str = "admin_alert_user";
 const ADMIN_BROADCAST: &str = "admin_broadcast";
 /// `XmlRpcDialogMethod` (458–481), registered as `admin_dialog` (132).
 const ADMIN_DIALOG: &str = "admin_dialog";
+/// `XmlRpcLoadHeightmapMethod` (483–519), registered as
+/// `admin_load_heightmap` (134). P5.77a (Q734).
+const ADMIN_LOAD_HEIGHTMAP: &str = "admin_load_heightmap";
+/// `XmlRpcSaveHeightmapMethod` (521–556), registered as
+/// `admin_save_heightmap` (135). P5.77a (Q734).
+const ADMIN_SAVE_HEIGHTMAP: &str = "admin_save_heightmap";
 /// `XmlRpcResetLand` (2265–2309), registered as `admin_reset_land` (137).
 const ADMIN_RESET_LAND: &str = "admin_reset_land";
 /// `XmlRpcGetOpenSimVersion` (2365–2375), registered as
@@ -174,6 +190,12 @@ const ADMIN_SHUTDOWN: &str = "admin_shutdown";
 /// `XmlRpcRestartMethod` (261–399), registered as `admin_restart` (133).
 /// P5.75c (Q692).
 const ADMIN_RESTART: &str = "admin_restart";
+/// `XmlRpcLoadXMLMethod` (1829–1881), registered as `admin_load_xml` (151).
+/// P5.77a (Q734).
+const ADMIN_LOAD_XML: &str = "admin_load_xml";
+/// `XmlRpcSaveXMLMethod` (1883–1932), registered as `admin_save_xml` (152).
+/// P5.77a (Q734).
+const ADMIN_SAVE_XML: &str = "admin_save_xml";
 
 /// `Constants.TeleportFlags.ViaLocation` (`Constants.cs` 122, `1 << 4`), the
 /// flag `XmlRpcTeleportAgentMethod` passes at 2258.
@@ -184,6 +206,17 @@ const TELEPORT_FLAG_VIA_LOCATION: u32 = 1 << 4;
 /// on a null value throws the same text, so the name pair at 2222–2223 reaches
 /// it through [`dotnet_to_string`].
 const NULL_REFERENCE: &str = "Object reference not set to an instance of an object.";
+
+/// Ferroan's own whole-document bound on an admin XML load:
+/// `remote-admin.scene-xml-bytes`
+/// ([docs/limits/remote-admin.scene-xml-bytes.md](../../../docs/limits/remote-admin.scene-xml-bytes.md)).
+/// The pin parses the whole document with no bound (`SceneXmlLoader.cs`
+/// `LoadPrimsFromXml` 44–80 and `LoadPrimsFromXml2` 235–240), so the bound is
+/// charged here before the frame parses a node, on the file and the URL
+/// source alike. The value is the repository's other whole-scene XML charge,
+/// `oar.object-xml-bytes`, imported from `ferroan-scene` so the two cannot
+/// drift; `docs/found/Q734.md` records the bound as Ferroan's own.
+const MAX_SCENE_XML_BYTES: usize = ferroan_scene::MAX_OAR_OBJECT_XML_BYTES;
 
 /// The region the P5.75b and P5.76 method bodies read (Q691, Q693).
 ///
@@ -609,6 +642,14 @@ pub struct RemoteAdmin {
     /// [TB428](../../../docs/tranquillity-bugs/tb428-a-restart-with-no-startup-section.md)
     /// records and which Ferroan does not reproduce.
     startup: RestartStartup,
+    /// `m_requestLock` (54): the load-XML method's lock (1836), the only one
+    /// of the four P5.77a bodies that takes one — the save method (1883) and
+    /// the two heightmap methods (483, 521) run without a lock. The guard
+    /// covers what the pin's `lock` block covers: the checks, the source
+    /// read, the frame answer and the completion line the pin logs inside
+    /// the block (1879). The `Arc` carries the pin's single static lock
+    /// across [`Clone`], which tokio's mutex is not.
+    request_lock: Arc<tokio::sync::Mutex<()>>,
     /// Tests only (Q696's self-review): arms the reset door's refusal seam, so
     /// the body's frame-gone branch — the one reply shape the pin never emits —
     /// is reachable by a capture without a public stop API no production path
@@ -637,6 +678,7 @@ impl RemoteAdmin {
             region: None,
             services: None,
             startup: RestartStartup::default(),
+            request_lock: Arc::new(tokio::sync::Mutex::new(())),
             #[cfg(test)]
             door_refused: false,
         })
@@ -927,6 +969,8 @@ impl RemoteAdmin {
                 ))),
             },
             ADMIN_DIALOG => self.dialog(members).await,
+            ADMIN_LOAD_HEIGHTMAP => self.load_heightmap(members).await,
+            ADMIN_SAVE_HEIGHTMAP => self.save_heightmap(members).await,
             ADMIN_RESET_LAND => self.reset_land(members),
             ADMIN_GET_OPENSIM_VERSION => self.version().await,
             ADMIN_GET_AGENT_COUNT => self.agent_count(members).await,
@@ -949,6 +993,8 @@ impl RemoteAdmin {
             // neither body.
             ADMIN_SHUTDOWN => self.shutdown(members).await,
             ADMIN_RESTART => self.restart(members).await,
+            ADMIN_LOAD_XML => self.load_xml(members).await,
+            ADMIN_SAVE_XML => self.save_xml(members).await,
             _ => Err(Throw::new(format!(
                 "method {name} is not implemented in this build"
             ))),
@@ -2664,6 +2710,524 @@ impl RemoteAdmin {
         Ok(vec![("success".to_owned(), Value::Boolean(true))])
     }
 
+    /// `XmlRpcLoadHeightmapMethod` (483–519, Pin10 `7dbaf74dd6`), registered
+    /// as `admin_load_heightmap` (134), P5.77a (Q734): the heightmap the
+    /// `filename` member names, loaded — a URL through [`crate::admin_fetch`],
+    /// otherwise a file — through the Q733 and Q215 terrain readers
+    /// ([`crate::terrain_formats`]) and installed through the frame's door.
+    /// The readers are the single ones: no second decoder lives here, and the
+    /// fetch is the bounded one commit 2 added.
+    ///
+    /// The pin's shape: the request line (485), `CheckStringParameters` for
+    /// `filename` (497), `CheckRegionParams` (498), the scene lookup
+    /// (500–501), `accepted` true (507), the `LoadHeightmap` helper (509 →
+    /// 2665–2698), `success` true (511) and the completion line twice — the
+    /// helper's (2695) and the method's (518) — both of which fire. The
+    /// helper's own `TryGetScene` (2669–2675) and module lookup (2677–2678)
+    /// are redundant against the body's scene lookup: [`RemoteAdmin::region_for`]
+    /// answers the miss and the frame is the module, so its miss log (2673)
+    /// and its "terrain module not available" throw (2678) are unreachable
+    /// here; `docs/found/Q734.md` records both.
+    ///
+    /// The pin carries no lock and no catch in this method: a loader
+    /// exception propagates to `InvokeXmlRpcMethod`'s catch (232–239) with
+    /// `accepted` already set, which is what [`accepted_throw`] carries.
+    async fn load_heightmap(
+        &self,
+        members: &[(String, Value)],
+    ) -> Result<Vec<(String, Value)>, Throw> {
+        // 485: the request line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Load height maps request started"
+        );
+        // 497: `CheckStringParameters` for `filename`.
+        let file = check_string_param(members, "filename")?;
+        // 498: `CheckRegionParams` — the fold the count body carries
+        // (2460–2473).
+        check_region_params(members)?;
+        // 500–501: `GetSceneFromRegionParams`; the module the helper looks
+        // up (2677–2678) is this frame.
+        let (_region, frame) = self.region_for(members)?;
+        // 505: the file text; 507: `accepted` rides every throw from here.
+        // 2667: the terrain line, logged inside the helper before its branch.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Terrain Loading: {file}"
+        );
+        if admin_fetch::is_absolute_url(&file) {
+            // 2679–2688: the URL branch. The pin logs the URL line (2681),
+            // creates a `Uri` (2683) whose false arm does nothing silently —
+            // unreachable here, because the predicate above is the parse and
+            // the fetch parses the same name — then takes everything after
+            // the last `/` as the file type (2686), query string and all, and
+            // streams it (2687). The fetch is [`crate::admin_fetch`]'s,
+            // bounded where the pin bounds its headers only; the divergences
+            // are recorded in `docs/found/Q734.md`.
+            tracing::info!(
+                target: "ferroan::remote-admin",
+                "Terrain path is URL"
+            );
+            let file_type = match file.rfind('/') {
+                Some(at) => &file[at + 1..],
+                None => &file[..],
+            };
+            let bytes = admin_fetch::fetch(&file)
+                .await
+                .map_err(|error| accepted_throw(error.to_string()))?;
+            let decoded = terrain_formats::decode_from_stream(file_type, &bytes)
+                .map_err(|error| decode_error(error, file_type, true))?;
+            // 462: the merge into the live channel — this path carries no
+            // size gate — and the frame's null channel stands in for the
+            // null-reference the pin's `m_channel.Merge` would throw.
+            let pending = frame
+                .admin_install_heightmap(HeightmapInstall::Merge(decoded))
+                .map_err(|error| {
+                    tracing::warn!(
+                        target: "ferroan::remote-admin",
+                        "the heightmap merge could not be posted to the frame: {error}"
+                    );
+                    accepted_throw(SCENE_NOT_RUNNING)
+                })?;
+            match pending.wait().await {
+                Ok(Ok(())) => {
+                    // 472: the module's success line, naming the file type
+                    // its two-argument overload forwarded (440–443).
+                    tracing::info!(
+                        target: "ferroan::remote-admin",
+                        "[TERRAIN]: File ({file_type}) loaded successfully"
+                    );
+                }
+                Ok(Err(refusal)) => return Err(install_refusal(refusal)),
+                Err(error) => {
+                    tracing::warn!(
+                        target: "ferroan::remote-admin",
+                        "the heightmap merge could not be read from the frame: {error}"
+                    );
+                    return Err(accepted_throw(SCENE_NOT_RUNNING));
+                }
+            }
+        } else {
+            // 2690–2692: the file branch. The size gate (366–371) is the
+            // frame's, and its verdict is the pin's throw wrapped at 387–391
+            // with its own log line; the assignment (373–374) waits for the
+            // run loop's drain, so this body answers the gate's verdict, not
+            // the applied map.
+            let decoded = terrain_formats::load_from_file(&file)
+                .map_err(|error| decode_error(error, &file, false))?;
+            let (width, height) = (decoded.width(), decoded.height());
+            let pending = frame
+                .admin_install_heightmap(HeightmapInstall::Replace(decoded))
+                .map_err(|error| {
+                    tracing::warn!(
+                        target: "ferroan::remote-admin",
+                        "the heightmap install could not be posted to the frame: {error}"
+                    );
+                    accepted_throw(SCENE_NOT_RUNNING)
+                })?;
+            match pending.wait().await {
+                Ok(Ok(())) => {
+                    // 372: the debug line the pin logs between the gate and
+                    // the assignment; 393: the module's success line, after
+                    // its lock.
+                    tracing::debug!(
+                        target: "ferroan::remote-admin",
+                        "[TERRAIN]: Loaded terrain, wd/ht: {width}/{height}"
+                    );
+                    tracing::info!(
+                        target: "ferroan::remote-admin",
+                        "[TERRAIN]: File ({file}) loaded successfully"
+                    );
+                }
+                Ok(Err(refusal)) => return Err(install_refusal(refusal)),
+                Err(error) => {
+                    tracing::warn!(
+                        target: "ferroan::remote-admin",
+                        "the heightmap install could not be read from the frame: {error}"
+                    );
+                    return Err(accepted_throw(SCENE_NOT_RUNNING));
+                }
+            }
+        }
+        // 2695 and 518: the completion line twice — the pin logs the same
+        // text in the helper and in the method, and both fire on success.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Load height maps request complete"
+        );
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Load height maps request complete"
+        );
+        // 507 + 511: `accepted` and `success`.
+        Ok(vec![
+            ("accepted".to_owned(), Value::Boolean(true)),
+            ("success".to_owned(), Value::Boolean(true)),
+        ])
+    }
+
+    /// `XmlRpcSaveHeightmapMethod` (521–556, Pin10 `7dbaf74dd6`), registered
+    /// as `admin_save_heightmap` (135), P5.77a (Q734): the region's live
+    /// heightmap written to the `filename` member through the Q733 terrain
+    /// writer ([`crate::terrain_formats`]), read through the frame's snapshot
+    /// door.
+    ///
+    /// The pin's shape: the request line (523), the two checks (530–531), the
+    /// scene lookup (533–534), the terrain line (539), `accepted` true (541),
+    /// the module lookup whose "terrain module not available" throw (543–544)
+    /// is unreachable against this frame, `SaveToFile` (546), `success` true
+    /// (548) and the completion line (555). The save carries no lock and no
+    /// catch of its own: the module's catch takes `IOException` only
+    /// (420–423), logs it and falls through to the failure line (425–426), so
+    /// a caught write failure still answers `success` true — the missing
+    /// parent's `DirectoryNotFoundException` included, which extends
+    /// `IOException` — and the one exception the catch does not take,
+    /// `UnauthorizedAccessException` (a `SystemException`), propagates with
+    /// `accepted` already set, which is what [`accepted_throw`] carries.
+    async fn save_heightmap(
+        &self,
+        members: &[(String, Value)],
+    ) -> Result<Vec<(String, Value)>, Throw> {
+        // 523: the request line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Save height maps request started"
+        );
+        // 530: `CheckStringParameters` for `filename`.
+        let file = check_string_param(members, "filename")?;
+        // 531: `CheckRegionParams`.
+        check_region_params(members)?;
+        // 533–534: `GetSceneFromRegionParams`; the region's name rides the
+        // module's two log lines (415 and 425–426).
+        let (region, frame) = self.region_for(members)?;
+        // 538–539: the terrain line, before the write runs.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Terrain Saving: {file}"
+        );
+        // 541: `accepted` rides every throw from here. 546: `SaveToFile`
+        // reads `m_channel` (406–427), whose Ferroan counterpart is the
+        // frame's snapshot: the pin's module always holds a channel after
+        // `AddRegion` (243–250), and a Ferroan region whose store holds no
+        // terrain row answers the null reference the pin's gate (412) would
+        // throw on a null channel; `docs/found/Q734.md` records both.
+        let pending = frame.admin_heightmap_snapshot().map_err(|error| {
+            tracing::warn!(
+                target: "ferroan::remote-admin",
+                "the heightmap snapshot could not be read from the frame: {error}"
+            );
+            accepted_throw(SCENE_NOT_RUNNING)
+        })?;
+        let map = match pending.wait().await {
+            Ok(Some(map)) => map,
+            Ok(None) => return Err(accepted_throw(NULL_REFERENCE)),
+            Err(error) => {
+                tracing::warn!(
+                    target: "ferroan::remote-admin",
+                    "the heightmap snapshot could not be read from the frame: {error}"
+                );
+                return Err(accepted_throw(SCENE_NOT_RUNNING));
+            }
+        };
+        // 546: the write. The writer answers the one exception the pin's
+        // catch does not take (420) — `UnauthorizedAccessException`, a
+        // `SystemException` — as its .NET text, which travels verbatim; every
+        // caught `IOException`, the missing parent's `DirectoryNotFoundException`
+        // included, is the `Io` arm's message.
+        match terrain_formats::save_to_file(&file, &map) {
+            Ok(terrain_formats::FileSave::Saved) => {
+                // 415: the success line, after the write.
+                tracing::info!(
+                    target: "ferroan::remote-admin",
+                    "[TERRAIN]: Saved terrain from {} to {file}",
+                    region.name
+                );
+            }
+            Ok(terrain_formats::FileSave::Io(message)) => {
+                // 420–423: the catch logs the write's own message...
+                tracing::error!(
+                    target: "ferroan::remote-admin",
+                    "[TERRAIN]: Unable to save to {file}, {message}"
+                );
+                // ...and falls through to the failure line at 425–426.
+                save_failure_line(&region.name, &file);
+            }
+            Ok(terrain_formats::FileSave::Unsupported) => {
+                // 412: the extension the name carries has no writer in the
+                // table, so the walk falls through to the failure line with
+                // the pin's own extension list (426).
+                save_failure_line(&region.name, &file);
+            }
+            Err(error) => {
+                // The pin's throw text the catch does not take: the writer
+                // answers it verbatim, `IoText` included (`error.rs`'s own
+                // doc names this site).
+                return Err(accepted_throw(error.to_string()));
+            }
+        }
+        // 548 + 555: `success` rides the failure lines too — the pin's catch
+        // swallows the write failure and the method ends at 548 either way.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Save height maps request complete"
+        );
+        Ok(vec![
+            ("accepted".to_owned(), Value::Boolean(true)),
+            ("success".to_owned(), Value::Boolean(true)),
+        ])
+    }
+
+    /// `XmlRpcLoadXMLMethod` (1829–1881, Pin10 `7dbaf74dd6`), registered as
+    /// `admin_load_xml` (151), P5.77a (Q734): the wrapper — the pin's request
+    /// line (1831), its `m_requestLock` (1836) and its catch (1872–1877) —
+    /// with the body itself in [`Self::load_xml_body`]. The completion line
+    /// (1879) sits inside the `lock` block after the try/catch, so a rethrow
+    /// skips it; the success-only shape follows.
+    async fn load_xml(&self, members: &[(String, Value)]) -> Result<Vec<(String, Value)>, Throw> {
+        // 1831: the request line, before the lock — the one line the lock
+        // does not cover.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Received Load XML Administrator Request"
+        );
+        // 1836: the pin's lock, which covers the checks, the source read, the
+        // frame answer and the completion line below. This is the only one of
+        // the four P5.77a bodies that takes one.
+        let _lock = self.request_lock.lock().await;
+        match self.load_xml_body(members).await {
+            Ok(rows) => {
+                // 1879: the completion line, inside the lock and on success
+                // alone — the rethrow above it skips the line as the pin's
+                // does.
+                tracing::info!(
+                    target: "ferroan::remote-admin",
+                    "Load XML Administrator Request complete"
+                );
+                Ok(rows)
+            }
+            Err(Throw {
+                members: mut thrown,
+                message,
+            }) => {
+                // 1872–1877: the catch writes both false and rethrows; the
+                // members the body set before it threw stand.
+                thrown.push(("loaded".to_owned(), Value::Boolean(false)));
+                thrown.push(("switched".to_owned(), Value::Boolean(false)));
+                Err(Throw {
+                    members: thrown,
+                    message,
+                })
+            }
+        }
+    }
+
+    /// The load body (1840–1870): the two checks, the version switch, the
+    /// source the serialiser's reader reaches, the whole-document charge and
+    /// the frame's walk. The walk is answered within this request — unlike
+    /// the heightmap install, the XML load holds no borrowed map, so the
+    /// frame loop applies it before answering and the body answers the load's
+    /// own verdict.
+    async fn load_xml_body(
+        &self,
+        members: &[(String, Value)],
+    ) -> Result<Vec<(String, Value)>, Throw> {
+        // 1840: `CheckStringParameters` for `filename`.
+        let filename = check_string_param(members, "filename")?;
+        // 1841: `CheckRegionParams`.
+        check_region_params(members)?;
+        // 1843–1844: `GetSceneFromRegionParams`.
+        let (_region, frame) = self.region_for(members)?;
+        // 1846: the filename text, checked non-empty at 1840. 1848:
+        // `switched` rides the success and the catch clears it.
+        // 1850–1854: the version, the raw `(string)` cast.
+        let version = xml_version(members)?;
+        // 1856–1868: the switch — 1859 loads the original format, 1863 the
+        // XML2 format, and 1867 the default arm answers the throw.
+        let format = xml_format(&version)?;
+        // The source, per version: v1's gate (`SceneXmlLoader.cs` 49) is a
+        // case-sensitive `http:` prefix or a file that exists, and neither
+        // answers the throw at 78; v2's reader (235–240) carries no gate and
+        // opens the name with `XmlTextReader`, whose string constructor
+        // resolves it as a URI: the `http` and `https` schemes are fetched, a
+        // `file:` scheme loads the file it names, and every other name stands
+        // as the path it is. Both fetches are [`crate::admin_fetch`]'s,
+        // bounded where the pin bounds its headers only; the divergences are
+        // recorded in `docs/found/Q734.md`. A fetch failure answers the plain
+        // throw, not [`accepted_throw`]: this method never writes `accepted`,
+        // which the two heightmap bodies set before their work (507 and 541),
+        // and the wrapper's catch writes both members false on any throw.
+        let document = match format {
+            SceneXmlFormat::Original => {
+                if filename.starts_with("http:") {
+                    admin_fetch::fetch(&filename)
+                        .await
+                        .map_err(|error| Throw::new(error.to_string()))?
+                } else if std::path::Path::new(&filename).is_file() {
+                    read_xml_file(&filename)?
+                } else {
+                    // 78: neither source.
+                    return Err(Throw::new(format!(
+                        "Could not open file {filename} for reading"
+                    )));
+                }
+            }
+            SceneXmlFormat::Xml2 => {
+                if admin_fetch::is_http_url(&filename) {
+                    admin_fetch::fetch(&filename)
+                        .await
+                        .map_err(|error| Throw::new(error.to_string()))?
+                } else {
+                    read_xml_file(&xml2_source(&filename))?
+                }
+            }
+        };
+        // The charge: Ferroan's own bound (the pin parses with none), under
+        // its own limit id, before the frame parses a node.
+        if document.len() > MAX_SCENE_XML_BYTES {
+            ferroan_diag::refuse(
+                REMOTE_ADMIN_SCENE_XML_BYTES,
+                Kind::Hard,
+                MAX_SCENE_XML_BYTES as u64,
+                document.len() as u64,
+                "remote-admin",
+            );
+            return Err(Throw::new(format!(
+                "the scene XML document is {} bytes, past the remote-admin.scene-xml-bytes bound",
+                document.len()
+            )));
+        }
+        // 1859/1863 → `SceneManager.cs` 236–240 and 261–265, thin
+        // forwarders to the serialiser; the frame's walk is it.
+        let pending = frame.admin_load_xml(document, format).map_err(|error| {
+            tracing::warn!(
+                target: "ferroan::remote-admin",
+                "the scene XML document could not be loaded through the frame: {error}"
+            );
+            Throw::new(SCENE_NOT_RUNNING)
+        })?;
+        match pending.wait().await {
+            Ok(Ok(())) => Ok(vec![
+                // 1848 + 1870.
+                ("switched".to_owned(), Value::Boolean(true)),
+                ("loaded".to_owned(), Value::Boolean(true)),
+            ]),
+            Ok(Err(SceneXmlLoadRefusal::NullNode)) => {
+                // The v1 reset walk dereferences every node it reads
+                // (`SceneXmlLoader.cs` 44–80, whose `newIDS` reset at 65 is
+                // the pin's null crash); the v2 walk skips its nulls
+                // (`SceneGraph.cs` 446–450), so only v1 answers this, and
+                // the pin's runtime answers it as the null reference.
+                Err(Throw::new(NULL_REFERENCE))
+            }
+            Ok(Err(SceneXmlLoadRefusal::Parse(text))) => {
+                // The parser's text stands as the reply's error; the pin's
+                // `XmlException` texts vary by reader, and cases 37 and 38
+                // record the pin's prose beside Ferroan's parser's own as a
+                // standing divergence pinned by label (`docs/found/Q734.md`
+                // names both sides).
+                Err(Throw::new(text))
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: "ferroan::remote-admin",
+                    "the scene XML document could not be loaded through the frame: {error}"
+                );
+                Err(Throw::new(SCENE_NOT_RUNNING))
+            }
+        }
+    }
+
+    /// `XmlRpcSaveXMLMethod` (1883–1932, Pin10 `7dbaf74dd6`), registered as
+    /// `admin_save_xml` (152), P5.77a (Q734): the wrapper — the pin's request
+    /// line (1885), its catch (1924–1929) and its success-only completion
+    /// line (1931) — with the body in [`Self::save_xml_body`]. The save takes
+    /// no lock: the pin's `m_requestLock` covers the load method only (1836).
+    async fn save_xml(&self, members: &[(String, Value)]) -> Result<Vec<(String, Value)>, Throw> {
+        // 1885: the request line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Received Save XML Administrator Request"
+        );
+        match self.save_xml_body(members).await {
+            Ok(rows) => {
+                // 1931: the completion line, on success alone.
+                tracing::info!(
+                    target: "ferroan::remote-admin",
+                    "Save XML Administrator Request complete"
+                );
+                Ok(rows)
+            }
+            Err(Throw {
+                members: mut thrown,
+                message,
+            }) => {
+                // 1924–1929: the catch writes both false and rethrows.
+                thrown.push(("saved".to_owned(), Value::Boolean(false)));
+                thrown.push(("switched".to_owned(), Value::Boolean(false)));
+                Err(Throw {
+                    members: thrown,
+                    message,
+                })
+            }
+        }
+    }
+
+    /// The save body (1890–1922): the two checks, the version switch, the
+    /// frame's walk and the serialiser's own write of the document the walk
+    /// answers.
+    async fn save_xml_body(
+        &self,
+        members: &[(String, Value)],
+    ) -> Result<Vec<(String, Value)>, Throw> {
+        // 1890: `CheckStringParameters` for `filename`.
+        let filename = check_string_param(members, "filename")?;
+        // 1891: `CheckRegionParams`.
+        check_region_params(members)?;
+        // 1893–1896: `GetSceneFromRegionParams`. 1898: the filename text.
+        // 1900: `switched` rides the success and the catch clears it.
+        let (_region, frame) = self.region_for(members)?;
+        // 1902–1906: the version, the same raw cast the load body carries.
+        let version = xml_version(members)?;
+        // 1908–1920: the switch — 1911 saves the original format, 1915 the
+        // XML2 format, and 1919 the default arm answers the throw.
+        let format = xml_format(&version)?;
+        // 1911/1915 → `SceneManager.cs` 224–228 and 246–250, thin
+        // forwarders to the serialiser; the frame's walk writes the
+        // document's text.
+        let pending = frame.admin_save_xml(format).map_err(|error| {
+            tracing::warn!(
+                target: "ferroan::remote-admin",
+                "the scene XML document could not be saved through the frame: {error}"
+            );
+            Throw::new(SCENE_NOT_RUNNING)
+        })?;
+        let document = match pending.wait().await {
+            Ok(document) => document,
+            Err(error) => {
+                tracing::warn!(
+                    target: "ferroan::remote-admin",
+                    "the scene XML document could not be saved through the frame: {error}"
+                );
+                return Err(Throw::new(SCENE_NOT_RUNNING));
+            }
+        };
+        // The serialiser's own write: `SavePrimsToXml` (82–101) and
+        // `SavePrimListToXml2` (166–185), both a `FileStream(fileName,
+        // FileMode.Create)` over the text. The open's two exception shapes
+        // leave as .NET's own texts — the pin's bare catch (1924–1929) takes
+        // both, where the heightmap save's catch (420) takes only
+        // `IOException` — and every other errno is the bare strerror text;
+        // the blocking write follows [`crate::create_region`]'s own
+        // precedent.
+        std::fs::write(&filename, document.as_bytes())
+            .map_err(|error| Throw::new(xml_write_failure(&error, &filename)))?;
+        // 1922: `saved`.
+        Ok(vec![
+            ("switched".to_owned(), Value::Boolean(true)),
+            ("saved".to_owned(), Value::Boolean(true)),
+        ])
+    }
+
     /// `GetSceneFromRegionParams` (2475–2505): the region a `region_id` or a
     /// `region_name` names and the scene it holds, or the pin's throw text.
     ///
@@ -2774,7 +3338,9 @@ impl RemoteAdmin {
 }
 
 /// `CheckRegionParams` (2460–2473): at least one usable region parameter, or the
-/// one throw in this file whose failure carries a member into the reply.
+/// one throw in this file whose failure carries a member into the reply. The
+/// heightmap and scene-XML bodies (Q734) call here as well, so every body that
+/// takes the pair shares one member and one message.
 ///
 /// The fold is the one [`optional_string`] carries — an absent key, a `<nil/>`
 /// member and an empty string alike fail
@@ -4078,6 +4644,226 @@ fn check_string_param(members: &[(String, Value)], key: &str) -> Result<String, 
         Some(Value::String(text)) => Ok(text.clone()),
         Some(other) => Err(Throw::new(cast_fault(other, "System.String"))),
     }
+}
+
+/// The `accepted` true a heightmap body sets before the work that can throw
+/// (507 and 541). The pin carries no catch in either method, so an uncaught
+/// loader exception propagates to `InvokeXmlRpcMethod`'s catch (232–239) with
+/// `accepted` already set; the [`Throw`] carries the member the same way.
+fn accepted_throw(message: impl Into<String>) -> Throw {
+    Throw {
+        members: vec![("accepted".to_owned(), Value::Boolean(true))],
+        message: message.into(),
+    }
+}
+
+/// The `(string)requestData["xml_version"]` read (1850–1854 and 1902–1906):
+/// the default `"1"` for an absent key, the empty text for a `<nil/>` member
+/// — what null reads as in the `String.Format` at 1867 and 1919 — the text
+/// as it stands, and the cast fault for a value neither text nor `<nil/>`.
+/// This is not [`check_string_param`]: an empty member is not "is empty"
+/// here, it rides to the switch's default arm.
+fn xml_version(members: &[(String, Value)]) -> Result<String, Throw> {
+    match find(members, "xml_version") {
+        None => Ok("1".to_owned()),
+        Some(Value::Nil) => Ok(String::new()),
+        Some(Value::String(text)) => Ok(text.clone()),
+        Some(other) => Err(Throw::new(cast_fault(other, "System.String"))),
+    }
+}
+
+/// The version switch (1856–1868 and 1908–1920): `"1"` is the original XML
+/// walk, `"2"` the XML2 walk, and anything else the default arm's text with
+/// the version interpolated — the empty read formats as "unknown Xml format".
+fn xml_format(version: &str) -> Result<SceneXmlFormat, Throw> {
+    match version {
+        "1" => Ok(SceneXmlFormat::Original),
+        "2" => Ok(SceneXmlFormat::Xml2),
+        other => Err(Throw::new(format!("unknown Xml{other} format"))),
+    }
+}
+
+/// A decode refusal as the pin's throw, with the log lines the terrain module
+/// writes beside it. `stream` picks the path's own texts: the file path
+/// (`TerrainModule.LoadFromFile` 355–400) catches `NotImplementedException`
+/// at 377–381 and `FileNotFoundException` at 382–386 and wraps both, and its
+/// image row answers the `IOException` the pin's `LoadFile` throws
+/// (`GenericSystemDrawing.cs` 66–67) with no log at all; the stream path
+/// (`LoadFromStream` 450–478) catches only the first (465–469), and its image
+/// row answers the `IOException` the pin's `LoadStream` throws at 106–107.
+/// `IoText` is the caught text the pin interpolates verbatim (390, and
+/// `error.rs`'s own doc names this site); the variants no pin text was
+/// established for answer Ferroan's own Display, the pin's loaders answering
+/// `IOException` texts that vary by loader. `docs/found/Q734.md` records the
+/// owed comparisons.
+fn decode_error(error: TerrainError, file: &str, stream: bool) -> Throw {
+    match error {
+        TerrainError::FileMissing => {
+            // 384's log and 385's throw — the throw text is the pin's own
+            // unterminated one, missing its closing parenthesis at 385.
+            tracing::error!(
+                target: "ferroan::remote-admin",
+                "[TERRAIN]: Unable to load heightmap, file not found. (A directory permissions error may also cause this)"
+            );
+            accepted_throw(format!(
+                "unable to load heightmap: file {file} not found (or permissions do not allow access"
+            ))
+        }
+        TerrainError::NoLoader => {
+            // 398 and 399 on the file path, 476 and 477 on the stream path —
+            // the same two lines both.
+            tracing::error!(
+                target: "ferroan::remote-admin",
+                "[TERRAIN]: Unable to load heightmap, no file loader available for that format."
+            );
+            accepted_throw(format!(
+                "unable to load heightmap from file {file}: no loader available for that format"
+            ))
+        }
+        TerrainError::ParserUnsupported(loader) => {
+            // 379 and 380 on the file path, 467 and 468 on the stream path —
+            // the same two lines both.
+            tracing::error!(
+                target: "ferroan::remote-admin",
+                "[TERRAIN]: Unable to load heightmap, the {loader} parser does not support file loading. (May be save only)"
+            );
+            accepted_throw(format!(
+                "unable to load heightmap: parser {loader} does not support loading"
+            ))
+        }
+        TerrainError::ImageDecode => {
+            // The pin's `IOException` the loaders throw with no log and no
+            // wrap: the file row's text names the file, the stream row's does
+            // not.
+            if stream {
+                accepted_throw("Failed to decode image from stream")
+            } else {
+                accepted_throw(format!("Failed to load image from {file}"))
+            }
+        }
+        // `IoText` is the pin's own text verbatim; the rest answer Ferroan's
+        // own Display above (docs/found/Q734.md).
+        other => accepted_throw(other.to_string()),
+    }
+}
+
+/// The gate's verdict as the pin's throw: `LoadFromFile`'s size refusal
+/// (366–371) logged at 389 and wrapped at 387–391, and the merge's null
+/// channel (462) as the null-reference the pin's runtime throws. The merge
+/// path never answers `WrongSize` — 462 carries no gate — and the file path
+/// never answers `NoChannel`, its gate naming the region's own target; each
+/// arm answers the other's text so neither variant is unhandled.
+fn install_refusal(refusal: HeightmapInstallRefusal) -> Throw {
+    match refusal {
+        HeightmapInstallRefusal::WrongSize { width, height } => {
+            let message = format!("wrong size, use a file with size {width} x {height}");
+            tracing::error!(
+                target: "ferroan::remote-admin",
+                "[TERRAIN]: Unable to load heightmap: {message}"
+            );
+            accepted_throw(format!("Unable to load heightmap: {message}"))
+        }
+        HeightmapInstallRefusal::NoChannel => accepted_throw(NULL_REFERENCE),
+    }
+}
+
+/// The name [`read_xml_file`] opens for the v2 reader when the name is not an
+/// `http` or `https` URL: `XmlTextReader`'s string constructor (237) resolves
+/// the name as a URI, so a `file:` scheme names the file behind it — percent
+/// decoded through the URL grammar, which is what turns `file:///a%20b` into
+/// `/a b` — and every other name stands as the path it is. A `file:` name the
+/// grammar will not map to a path (a host that is not localhost, a
+/// non-hierarchical shape, and on Windows a host-less name that carries no
+/// drive letter, whose mapping that grammar reserves for `file:///C:/a%20b`)
+/// stands as the path it is too, and answers the reader's own not-found text
+/// rather than a parse of its parts. The mapping is the host's own: the test
+/// in `p577a_rules` carries one arm per host for that reason.
+fn xml2_source(filename: &str) -> String {
+    reqwest::Url::parse(filename)
+        .ok()
+        .filter(|url| url.scheme() == "file")
+        .and_then(|url| url.to_file_path().ok())
+        .and_then(|path| path.to_str().map(str::to_owned))
+        .unwrap_or_else(|| filename.to_owned())
+}
+
+/// The XML file read behind v1's gate's second source (`SceneXmlLoader.cs`
+/// 49) and v2's ungated reader (235–240): the bytes, or the failure text
+/// [`xml_read_failure`] maps. The read stops one byte past
+/// `remote-admin.scene-xml-bytes`, so the body's charge guards an allocation
+/// and not only a parse: v2 carries no `is_file()` gate, and a name that
+/// opens but never ends would otherwise be read until the process dies. The
+/// charge then answers the refusal, with the cut's length in its text.
+fn read_xml_file(filename: &str) -> Result<Vec<u8>, Throw> {
+    let mut file = std::fs::File::open(filename)
+        .map_err(|error| Throw::new(xml_read_failure(&error, filename)))?;
+    let mut document = Vec::new();
+    file.by_ref()
+        .take((MAX_SCENE_XML_BYTES + 1) as u64)
+        .read_to_end(&mut document)
+        .map_err(|error| Throw::new(xml_read_failure(&error, filename)))?;
+    Ok(document)
+}
+
+/// The XML read failure's text: `XmlTextReader` over a name that resolves to
+/// no file answers `FileNotFoundException`'s "Could not find file '{0}'.", a
+/// permission the open refuses answers `UnauthorizedAccessException`'s
+/// "Access to the path '{0}' is denied.", and every other errno the caught
+/// `IOException`'s bare strerror text. The not-found text is the pin's own,
+/// measured at the pin: case 30 of
+/// `fixtures/remote-admin/xml-heightmap.json` records it and the replay
+/// requires it byte for byte; the permission text is read off .NET's message.
+fn xml_read_failure(error: &std::io::Error, filename: &str) -> String {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => format!("Could not find file '{filename}'."),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::IsADirectory => {
+            format!("Access to the path '{filename}' is denied.")
+        }
+        _ => strerror_text(error),
+    }
+}
+
+/// The XML write failure's text: the serialiser's `FileStream(fileName,
+/// FileMode.Create)` open (`SceneXmlLoader.cs` 82–101 and 166–185) answers
+/// the `UnauthorizedAccessException` of "Access to the path '{filename}' is
+/// denied." and the `DirectoryNotFoundException` of "Could not find a part
+/// of the path '{filename}'.", and every other errno the bare strerror text.
+/// Unlike the heightmap save's module catch (420), which takes only
+/// `IOException`, the method's bare catch (1924–1929) takes both and the
+/// dispatcher reports the message verbatim as the `error` member.
+fn xml_write_failure(error: &std::io::Error, filename: &str) -> String {
+    match error.kind() {
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::IsADirectory => {
+            format!("Access to the path '{filename}' is denied.")
+        }
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => {
+            format!("Could not find a part of the path '{filename}'.")
+        }
+        _ => strerror_text(error),
+    }
+}
+
+/// The `strerror` text of an `io::Error` with Rust's " (os error N)" suffix
+/// cut, because the pin interpolates .NET's message — the bare strerror text
+/// — and never the number. (`terrain_formats`' private `io_message` is the
+/// same cut; the region crate cannot reach it.)
+fn strerror_text(error: &std::io::Error) -> String {
+    let text = error.to_string();
+    match text.rfind(" (os error ") {
+        Some(at) => text[..at].to_owned(),
+        None => text,
+    }
+}
+
+/// The heightmap save's failure line (425–426): the module's fall-through
+/// after the caught write failure (420–423) and the no-writer arm of its
+/// loader walk (412), naming the valid extensions the writer table holds.
+fn save_failure_line(region_name: &str, file: &str) {
+    tracing::error!(
+        target: "ferroan::remote-admin",
+        "[TERRAIN]: Could not save terrain from {region_name} to {file}. Valid file extensions are {}",
+        terrain_formats::supported_file_extensions()
+    );
 }
 
 /// Ferroan's own message for a frame the body could not reach after its guard
@@ -7470,5 +8256,923 @@ mod p575c_rules {
         );
 
         stopped(worker).await;
+    }
+}
+
+/// P5.77a (Q734): the four admin bodies — `admin_load_heightmap`,
+/// `admin_save_heightmap`, `admin_load_xml` and `admin_save_xml` — over a
+/// seated frame, a scratch directory and a loopback server. What these carry
+/// is the bodies' own faces: the member sets and their order of clearing, the
+/// checks' texts, the version switch's three refusals, the source gates'
+/// texts, the whole-document charge and its diagnostics counter, the loader
+/// refusals the bodies wrap, and the frame doors' answers as they reach the
+/// reply. The evidence channel — C# loads the files Ferroan wrote, and the
+/// other way round — is the oracle's recording, not these tests, and so is
+/// every save face that needs a seated map: no public frame constructor
+/// carries one (`frame/scene_open.rs` 21–29), so the save's `Saved`,
+/// `Unsupported` and `Io` arms are witnessed by the frame's own tests
+/// (`frame/tests/scene_admin.rs`) and the oracle, and the body's save face
+/// here is the null-channel one a map-less region answers.
+#[cfg(test)]
+mod p577a_rules {
+    use super::p575b_rules::{admin_request, call, string_member};
+    use super::*;
+    use ferroan_testkit::TempDir;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    const REGION_ID: &str = "00000691-0000-4000-8000-000000000002";
+    const REGION_NAME: &str = "Ferroan Heightmaps";
+
+    /// A listener seated on a frame of its own: the four bodies read the
+    /// region through [`RemoteAdmin::region_for`] (2475–2505), and the frame
+    /// answers every door. The frame starts without a map, so the heightmap
+    /// gate's target is `walk::DEFAULT_EXTENT` — the same 256 the pin's
+    /// `[Startup]` forces (P2.0d) — the merge's null channel and the save's
+    /// null-reference face both stand, and the XML doors hold an empty scene.
+    fn seated() -> RemoteAdmin {
+        let frame = Arc::new(TerrainFrame::start_without_map().expect("a frame"));
+        RemoteAdmin::new(&RemoteAdminSettings {
+            enabled: true,
+            port: 0,
+            bind_ip_address: String::new(),
+            access_password: "s3cret-pass".to_owned(),
+            access_ip_addresses: Vec::new(),
+            enabled_methods: "all".to_owned(),
+            region_limit: None,
+            create_region_enable_voice: None,
+            create_region_public: None,
+            region_file_template: None,
+        })
+        .expect("a listener")
+        .with_region(AdminRegion {
+            id: Uuid::parse_str(REGION_ID).expect("an id"),
+            name: REGION_NAME.to_owned(),
+            frame: Some(frame),
+            stop: Arc::new(StopSlot::new()),
+        })
+    }
+
+    /// One v1 group and one v2 group, the shapes the frame's own tests load
+    /// (`frame/tests/scene_admin.rs` 15–29): the v1 form nests the part under
+    /// `RootPart` beside `OtherParts`, the v2 form writes it directly.
+    fn v1_group() -> String {
+        "<SceneObjectGroup><RootPart><SceneObjectPart><UUID>\
+         71234567-89ab-cdef-0123-456789abcdef</UUID></SceneObjectPart>\
+         </RootPart><OtherParts /></SceneObjectGroup>"
+            .to_owned()
+    }
+
+    fn v2_group() -> String {
+        "<SceneObjectGroup><SceneObjectPart><UUID>\
+         71234567-89ab-cdef-0123-456789abcdef</UUID></SceneObjectPart>\
+         </SceneObjectGroup>"
+            .to_owned()
+    }
+
+    fn scene_doc(group: &str) -> Vec<u8> {
+        format!("<scene>\n{group}\n</scene>\n").into_bytes()
+    }
+
+    /// The reply's boolean member, read one member at a time because the
+    /// reply sorts members by key (the pin's `Hashtable` order is not
+    /// reproducible).
+    fn has_boolean(reply: &str, name: &str, one: bool) -> bool {
+        let flag = if one {
+            "<boolean>1</boolean>"
+        } else {
+            "<boolean>0</boolean>"
+        };
+        reply.contains(&format!("<name>{name}</name><value>{flag}"))
+    }
+
+    fn has_string(reply: &str, name: &str, text: &str) -> bool {
+        reply.contains(&format!(
+            "<name>{name}</name><value><string>{text}</string>"
+        ))
+    }
+
+    /// A listener on an ephemeral loopback port, with the base URL to fetch
+    /// — the shape `admin_fetch`'s own tests carry.
+    async fn listener() -> (TcpListener, String) {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        let base = format!("http://{}", listener.local_addr().expect("an address"));
+        (listener, base)
+    }
+
+    /// Reads a GET's request head, up to its `\r\n\r\n` terminator, so the
+    /// reply is written after the request has left — the shape
+    /// `admin_fetch`'s own tests carry, and the reason a reply written before
+    /// the request races the connection does not answer.
+    async fn read_request_head(socket: &mut tokio::net::TcpStream) {
+        let mut buf = [0u8; 1024];
+        let mut received = Vec::new();
+        loop {
+            let Ok(Ok(count)) =
+                tokio::time::timeout(Duration::from_secs(5), socket.read(&mut buf)).await
+            else {
+                return;
+            };
+            if count == 0 {
+                return;
+            }
+            received.extend_from_slice(&buf[..count]);
+            if received.windows(4).any(|window| window == b"\r\n\r\n") || received.len() > 8192 {
+                return;
+            }
+        }
+    }
+
+    /// Serves one canned reply on the listener, then closes it.
+    async fn serve(listener: TcpListener, head: String, body: Vec<u8>) {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            return;
+        };
+        read_request_head(&mut socket).await;
+        if socket.write_all(head.as_bytes()).await.is_err()
+            || socket.write_all(&body).await.is_err()
+        {
+            return;
+        }
+        let _ = socket.flush().await;
+    }
+
+    /// The refuse count the diagnostics hold for `id`, read the way
+    /// `admin_fetch`'s bound tests read it.
+    fn hits(id: &str) -> u64 {
+        ferroan_diag::metrics()
+            .lines()
+            .find(|line| {
+                line.contains(&format!("limit=\"{id}\"")) && line.contains("action=\"refuse\"")
+            })
+            .and_then(|line| line.rsplit_once(' '))
+            .and_then(|(_, count)| count.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The serial guard on the `remote-admin.scene-xml-bytes` reporting site.
+    /// The counter behind it is process-wide and libtest runs these tests in
+    /// parallel, so every test that drives a refusal of the id — reading its
+    /// delta or not — takes this guard: a mover left unguarded reddens the
+    /// measuring test on one run and greens on the next. The guard is tokio's
+    /// because these tests await under it, and a std guard held across an
+    /// await is the lint the workspace turns into an error.
+    static BOUND_GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    async fn bound_guard() -> tokio::sync::MutexGuard<'static, ()> {
+        BOUND_GUARD.lock().await
+    }
+
+    /// The v1 load reads the file (49's second source) and answers the pin's
+    /// members: `switched` (1848) and `loaded` (1870), and no `success` —
+    /// this body never writes one — and no `accepted`, which only the two
+    /// checks set, and only false. The version member is absent, which is
+    /// the pin's default "1" (1850).
+    #[tokio::test]
+    async fn the_v1_load_reads_a_file_and_answers_the_pin_s_members() {
+        let dir = TempDir::new("ferroan-q734-v1-load");
+        let file = dir.path().join("scene.xml");
+        std::fs::write(&file, scene_doc(&v1_group())).expect("a scene file");
+        let reply = call(
+            &seated(),
+            &admin_request(
+                ADMIN_LOAD_XML,
+                &format!(
+                    "{}{}",
+                    string_member("region_id", REGION_ID),
+                    string_member("filename", file.to_str().expect("utf-8"))
+                ),
+            ),
+        )
+        .await;
+        assert!(has_boolean(&reply, "switched", true), "{reply}");
+        assert!(has_boolean(&reply, "loaded", true), "{reply}");
+        assert!(!reply.contains("<name>success</name>"), "{reply}");
+        assert!(!reply.contains("<name>accepted</name>"), "{reply}");
+    }
+
+    /// v1's gate (`SceneXmlLoader.cs` 49): a case-sensitive `http:` prefix —
+    /// `https:` is not it — or a file that exists, and neither answers the
+    /// throw at 78. The catch (1872–1877) writes both false.
+    #[tokio::test]
+    async fn the_v1_gate_refuses_https_and_a_missing_file() {
+        let dir = TempDir::new("ferroan-q734-v1-gate");
+        let missing = dir.path().join("gone.xml");
+        for name in [
+            "https://127.0.0.1:1/scene.xml".to_owned(),
+            missing.to_str().expect("utf-8").to_owned(),
+        ] {
+            let reply = call(
+                &seated(),
+                &admin_request(
+                    ADMIN_LOAD_XML,
+                    &format!(
+                        "{}{}{}",
+                        string_member("region_id", REGION_ID),
+                        string_member("filename", &name),
+                        string_member("xml_version", "1")
+                    ),
+                ),
+            )
+            .await;
+            assert!(
+                has_string(
+                    &reply,
+                    "error",
+                    &format!("Could not open file {name} for reading")
+                ),
+                "{name}: {reply}"
+            );
+            assert!(has_boolean(&reply, "loaded", false), "{reply}");
+            assert!(has_boolean(&reply, "switched", false), "{reply}");
+        }
+    }
+
+    /// The fetch's own failure: a URL whose port is closed answers the fetch
+    /// refusal in either version, and the reply is the catch's (1872–1877):
+    /// both members false and the error text, with no `accepted` — this
+    /// method never writes the member, which only the two heightmap bodies
+    /// set before their work (507 and 541). No recorded case drives an XML
+    /// URL fetch failure (case 32 is the gate's own throw, and the
+    /// recording's fetch failures are heightmap cases), so the unit test is
+    /// the whole witness.
+    #[tokio::test]
+    async fn an_unreachable_url_in_either_version_answers_the_catch_and_no_accepted() {
+        let url = "http://127.0.0.1:1/scene.xml";
+        for version in ["1", "2"] {
+            let reply = call(
+                &seated(),
+                &admin_request(
+                    ADMIN_LOAD_XML,
+                    &format!(
+                        "{}{}{}",
+                        string_member("region_id", REGION_ID),
+                        string_member("filename", url),
+                        string_member("xml_version", version)
+                    ),
+                ),
+            )
+            .await;
+            assert!(
+                reply.contains("<name>error</name>"),
+                "version {version}: the fetch's own refusal is the error: {reply}"
+            );
+            assert!(has_boolean(&reply, "loaded", false), "{reply}");
+            assert!(has_boolean(&reply, "switched", false), "{reply}");
+            assert!(
+                !reply.contains("<name>accepted</name>"),
+                "version {version}: only the two heightmap bodies set `accepted`: {reply}"
+            );
+        }
+    }
+
+    /// v2's ungated reader (235–240) over a missing file: `XmlTextReader`
+    /// answers .NET's `FileNotFoundException` text, which case 30 of the
+    /// recording measures at the pin and the replay requires byte for byte.
+    #[tokio::test]
+    async fn the_v2_load_of_a_missing_file_answers_the_not_found_text() {
+        let dir = TempDir::new("ferroan-q734-v2-missing");
+        let missing = dir.path().join("gone.xml");
+        let reply = call(
+            &seated(),
+            &admin_request(
+                ADMIN_LOAD_XML,
+                &format!(
+                    "{}{}{}",
+                    string_member("region_id", REGION_ID),
+                    string_member("filename", missing.to_str().expect("utf-8")),
+                    string_member("xml_version", "2")
+                ),
+            ),
+        )
+        .await;
+        assert!(
+            has_string(
+                &reply,
+                "error",
+                &format!("Could not find file '{}'.", missing.display())
+            ),
+            "{reply}"
+        );
+        assert!(has_boolean(&reply, "loaded", false), "{reply}");
+        assert!(has_boolean(&reply, "switched", false), "{reply}");
+    }
+
+    /// The v2 reader opens the name with `XmlTextReader` (237), whose string
+    /// constructor resolves it as a URI, so a `file:` scheme loads the file
+    /// it names: the recording's case 34 measures the pin doing exactly that,
+    /// and the acceptance stands. v1's gate does not resolve the scheme —
+    /// `File.Exists` reads the name as the literal path it is — so the same
+    /// URL under v1 answers the gate's throw, which the v1 gate test above
+    /// covers with a bare name.
+    #[tokio::test]
+    async fn the_v2_load_of_a_file_url_loads_the_file_it_names() {
+        let dir = TempDir::new("ferroan-q734-v2-file-url");
+        let file = dir.path().join("scene.xml");
+        std::fs::write(&file, scene_doc(&v2_group())).expect("a scene file");
+        let url = format!("file://{}", file.display());
+        let reply = call(
+            &seated(),
+            &admin_request(
+                ADMIN_LOAD_XML,
+                &format!(
+                    "{}{}{}",
+                    string_member("region_id", REGION_ID),
+                    string_member("filename", &url),
+                    string_member("xml_version", "2")
+                ),
+            ),
+        )
+        .await;
+        assert!(has_boolean(&reply, "switched", true), "{reply}");
+        assert!(has_boolean(&reply, "loaded", true), "{reply}");
+    }
+
+    /// [`xml2_source`] resolves a `file:` name through the URL grammar and
+    /// leaves every other name as the path it is: the percent decoding, the
+    /// localhost host, the host the grammar will not map, bare and relative
+    /// names, a fetched scheme and a name that is not a URL at all.
+    ///
+    /// The `file:` rows are each host's own mapping and not one mapping. The
+    /// resolver is `Url::to_file_path`, whose Windows builder maps a host-less
+    /// name only through a drive letter and a named host to a UNC path, while
+    /// every other host maps the same name to its POSIX path; one arm of one
+    /// host cannot assert both. The drive-letter row below is the mapping .NET
+    /// answers for the same name — `LocalPath` `C:\tmp\a b.xml` for
+    /// `file:///C:/tmp/a%20b.xml`, measured on dotnet 10.0.15 — and the other
+    /// three Windows rows are read off that builder (`url` 2.5.8,
+    /// `file_url_segments_to_pathbuf_windows`) and not measured on a Windows
+    /// host. The non-Windows arm is measured on Linux, which macOS takes the
+    /// same code path through.
+    #[test]
+    fn the_xml2_source_resolves_file_urls_and_leaves_other_names_alone() {
+        #[cfg(not(windows))]
+        {
+            assert_eq!(xml2_source("file:///tmp/a%20b.xml"), "/tmp/a b.xml");
+            assert_eq!(
+                xml2_source("file://localhost/tmp/scene.xml"),
+                "/tmp/scene.xml"
+            );
+            assert_eq!(
+                xml2_source("file://host/share/x.xml"),
+                "file://host/share/x.xml"
+            );
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(xml2_source("file:///C:/tmp/a%20b.xml"), r"C:\tmp\a b.xml");
+            assert_eq!(
+                xml2_source("file:///tmp/a%20b.xml"),
+                "file:///tmp/a%20b.xml"
+            );
+            assert_eq!(
+                xml2_source("file://localhost/tmp/scene.xml"),
+                "file://localhost/tmp/scene.xml"
+            );
+            assert_eq!(
+                xml2_source("file://host/share/x.xml"),
+                r"\\host\share\x.xml"
+            );
+        }
+        assert_eq!(xml2_source("/tmp/scene.xml"), "/tmp/scene.xml");
+        assert_eq!(xml2_source("scene.xml"), "scene.xml");
+        assert_eq!(xml2_source("http://host/x.xml"), "http://host/x.xml");
+        assert_eq!(xml2_source("not a url"), "not a url");
+    }
+
+    /// The version switch's three refusals (1850–1868): an unknown version is
+    /// the default arm's text with the version interpolated, a `<nil/>`
+    /// member reads null which `String.Format` prints as the empty text, and
+    /// a value the `(string)` cast at 1852 refuses faults before the switch.
+    /// The catch writes both false on all three.
+    #[tokio::test]
+    async fn the_unknown_version_answers_the_default_arm_and_the_cast_refuses() {
+        let dir = TempDir::new("ferroan-q734-version");
+        let file = dir.path().join("scene.xml");
+        std::fs::write(&file, scene_doc(&v2_group())).expect("a scene file");
+        let file_member = string_member("filename", file.to_str().expect("utf-8"));
+        for (member, expected) in [
+            (
+                string_member("xml_version", "3"),
+                "unknown Xml3 format".to_owned(),
+            ),
+            (
+                "<member><name>xml_version</name><value><nil/></value></member>".to_owned(),
+                "unknown Xml format".to_owned(),
+            ),
+            (
+                "<member><name>xml_version</name><value><i4>7</i4></value></member>".to_owned(),
+                "Unable to cast object of type 'System.Int32' to type 'System.String'.".to_owned(),
+            ),
+        ] {
+            let reply = call(
+                &seated(),
+                &admin_request(
+                    ADMIN_LOAD_XML,
+                    &format!(
+                        "{}{}{}",
+                        string_member("region_id", REGION_ID),
+                        file_member,
+                        member
+                    ),
+                ),
+            )
+            .await;
+            assert!(has_string(&reply, "error", &expected), "{reply}");
+            assert!(has_boolean(&reply, "loaded", false), "{reply}");
+            assert!(has_boolean(&reply, "switched", false), "{reply}");
+        }
+    }
+
+    /// The checks run before the switch (1840–1841), and
+    /// `CheckStringParameters` writes `accepted` false before its throw
+    /// (2437); the body's catch then writes both of its own false members
+    /// (1875–1876).
+    #[tokio::test]
+    async fn the_missing_filename_answers_the_checks_and_the_catch_members() {
+        let reply = call(
+            &seated(),
+            &admin_request(ADMIN_LOAD_XML, &string_member("region_id", REGION_ID)),
+        )
+        .await;
+        assert!(
+            has_string(&reply, "error", "missing string parameter filename"),
+            "{reply}"
+        );
+        assert!(has_boolean(&reply, "accepted", false), "{reply}");
+        assert!(has_boolean(&reply, "loaded", false), "{reply}");
+        assert!(has_boolean(&reply, "switched", false), "{reply}");
+    }
+
+    /// The URL source on both versions: v1's gate fetches a case-sensitive
+    /// `http:` prefix (49), v2's reader fetches the `http` and `https`
+    /// schemes (235–240), and both run through [`crate::admin_fetch`],
+    /// bounded where the pin bounds its headers only.
+    #[tokio::test]
+    async fn the_url_source_loads_on_both_versions() {
+        for (version, group) in [("1", v1_group()), ("2", v2_group())] {
+            let (server, base) = listener().await;
+            let document = scene_doc(&group);
+            tokio::spawn(serve(
+                server,
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                    document.len()
+                ),
+                document,
+            ));
+            let reply = call(
+                &seated(),
+                &admin_request(
+                    ADMIN_LOAD_XML,
+                    &format!(
+                        "{}{}{}",
+                        string_member("region_id", REGION_ID),
+                        string_member("filename", &format!("{base}/scene.xml")),
+                        string_member("xml_version", version)
+                    ),
+                ),
+            )
+            .await;
+            assert!(has_boolean(&reply, "switched", true), "v{version}: {reply}");
+            assert!(has_boolean(&reply, "loaded", true), "v{version}: {reply}");
+        }
+    }
+
+    /// The whole-document charge
+    /// (`docs/limits/remote-admin.scene-xml-bytes.md`): a document past the
+    /// bound refuses before the frame parses a node, and the refusal reports
+    /// through ferroan-diag under the limit id. The file is sparse, so the
+    /// test neither writes nor holds 64 MiB of real data beyond the read
+    /// itself.
+    #[tokio::test]
+    async fn the_scene_xml_bound_refuses_before_the_frame_parses() {
+        let _guard = bound_guard().await;
+        let before = hits(REMOTE_ADMIN_SCENE_XML_BYTES);
+        let dir = TempDir::new("ferroan-q734-bound");
+        let file = dir.path().join("huge.xml");
+        let huge = std::fs::File::create(&file).expect("a file");
+        huge.set_len(u64::try_from(MAX_SCENE_XML_BYTES).expect("fits") + 1)
+            .expect("a sparse file");
+        drop(huge);
+        let reply = call(
+            &seated(),
+            &admin_request(
+                ADMIN_LOAD_XML,
+                &format!(
+                    "{}{}{}",
+                    string_member("region_id", REGION_ID),
+                    string_member("filename", file.to_str().expect("utf-8")),
+                    string_member("xml_version", "2")
+                ),
+            ),
+        )
+        .await;
+        assert!(
+            has_string(
+                &reply,
+                "error",
+                &format!(
+                    "the scene XML document is {} bytes, past the remote-admin.scene-xml-bytes bound",
+                    MAX_SCENE_XML_BYTES + 1
+                )
+            ),
+            "{reply}"
+        );
+        assert_eq!(
+            hits(REMOTE_ADMIN_SCENE_XML_BYTES),
+            before + 1,
+            "the refusal reports the byte bound"
+        );
+        assert!(has_boolean(&reply, "loaded", false), "{reply}");
+        assert!(has_boolean(&reply, "switched", false), "{reply}");
+    }
+
+    /// The bound guards the read itself, not only the charge: the file read
+    /// stops one byte past it, so a document twice past the bound answers the
+    /// cut's length and not the file's own. Before the bound the reply named
+    /// the file's whole length, and a name that opens but never ends — v2
+    /// carries no `is_file()` gate — would have been read until the process
+    /// died. The file is sparse, so the test neither writes nor holds 128 MiB
+    /// of real data.
+    #[tokio::test]
+    async fn a_document_twice_past_the_bound_answers_the_cut_not_the_file() {
+        let _guard = bound_guard().await;
+        let before = hits(REMOTE_ADMIN_SCENE_XML_BYTES);
+        let dir = TempDir::new("ferroan-q734-read-bound");
+        let file = dir.path().join("huge.xml");
+        let huge = std::fs::File::create(&file).expect("a file");
+        huge.set_len(u64::try_from(MAX_SCENE_XML_BYTES).expect("fits") * 2)
+            .expect("a sparse file");
+        drop(huge);
+        let reply = call(
+            &seated(),
+            &admin_request(
+                ADMIN_LOAD_XML,
+                &format!(
+                    "{}{}{}",
+                    string_member("region_id", REGION_ID),
+                    string_member("filename", file.to_str().expect("utf-8")),
+                    string_member("xml_version", "2")
+                ),
+            ),
+        )
+        .await;
+        assert!(
+            has_string(
+                &reply,
+                "error",
+                &format!(
+                    "the scene XML document is {} bytes, past the remote-admin.scene-xml-bytes bound",
+                    MAX_SCENE_XML_BYTES + 1
+                )
+            ),
+            "{reply}"
+        );
+        assert_eq!(
+            hits(REMOTE_ADMIN_SCENE_XML_BYTES),
+            before + 1,
+            "the refusal reports the byte bound"
+        );
+        assert!(has_boolean(&reply, "loaded", false), "{reply}");
+    }
+
+    /// The save writes the pin's own text in both formats — the empty
+    /// scene's two documents, which the frame's own tests measure against
+    /// `SavePrimsToXml` 87–98 and `SavePrimListToXml2` 193–217 — and the
+    /// open's failure answers the .NET text the serialiser's `FileStream`
+    /// would (82–101, 166–185), with both false from the catch (1925–1926).
+    #[tokio::test]
+    async fn the_save_writes_the_pins_documents_and_maps_the_open_failure() {
+        let dir = TempDir::new("ferroan-q734-save");
+        for (version, name, expected) in [
+            ("1", "v1.xml", "<scene>\n\n</scene>\n\n"),
+            ("2", "v2.xml", "<scene>\n</scene>\n"),
+        ] {
+            let file = dir.path().join(name);
+            let reply = call(
+                &seated(),
+                &admin_request(
+                    ADMIN_SAVE_XML,
+                    &format!(
+                        "{}{}{}",
+                        string_member("region_id", REGION_ID),
+                        string_member("filename", file.to_str().expect("utf-8")),
+                        string_member("xml_version", version)
+                    ),
+                ),
+            )
+            .await;
+            assert!(has_boolean(&reply, "switched", true), "{reply}");
+            assert!(has_boolean(&reply, "saved", true), "{reply}");
+            assert!(!reply.contains("<name>success</name>"), "{reply}");
+            assert_eq!(
+                std::fs::read(&file).expect("the saved file"),
+                expected.as_bytes(),
+                "the v{version} document"
+            );
+        }
+        let missing = dir.path().join("gone").join("x.xml");
+        let reply = call(
+            &seated(),
+            &admin_request(
+                ADMIN_SAVE_XML,
+                &format!(
+                    "{}{}{}",
+                    string_member("region_id", REGION_ID),
+                    string_member("filename", missing.to_str().expect("utf-8")),
+                    string_member("xml_version", "1")
+                ),
+            ),
+        )
+        .await;
+        assert!(
+            has_string(
+                &reply,
+                "error",
+                &format!("Could not find a part of the path '{}'.", missing.display())
+            ),
+            "{reply}"
+        );
+        assert!(has_boolean(&reply, "saved", false), "{reply}");
+        assert!(has_boolean(&reply, "switched", false), "{reply}");
+    }
+
+    /// The v2 round trip the item asks for: what the save writes, the load
+    /// reads back, on one file. The frame's own tests carry the group-level
+    /// round trip (`frame/tests/scene_admin.rs` 256–299); this is the
+    /// bodies' half of it, the file in between.
+    #[tokio::test]
+    async fn the_v2_save_and_load_round_trip_through_one_file() {
+        let dir = TempDir::new("ferroan-q734-round");
+        let file = dir.path().join("round.xml");
+        let request = |method: &str| {
+            admin_request(
+                method,
+                &format!(
+                    "{}{}{}",
+                    string_member("region_id", REGION_ID),
+                    string_member("filename", file.to_str().expect("utf-8")),
+                    string_member("xml_version", "2")
+                ),
+            )
+        };
+        let save = call(&seated(), &request(ADMIN_SAVE_XML)).await;
+        assert!(has_boolean(&save, "saved", true), "{save}");
+        let load = call(&seated(), &request(ADMIN_LOAD_XML)).await;
+        assert!(has_boolean(&load, "loaded", true), "{load}");
+    }
+
+    /// The file path's gate (366–371): the region's target stands in for
+    /// `RegionInfo`'s forced 256 (P2.0d) — the frame started without a map —
+    /// so the repository's 256-metre RAW32 body passes and a 512-metre one is
+    /// the size refusal, wrapped at 387–391 with its own log line. The
+    /// wrong-size file is 512 metres and not smaller because RAW32's loader
+    /// trims the byte length to a multiple of 256 with a minimum of 256: a
+    /// file below that square fails to decode and never reaches the gate
+    /// (`raw32.rs`'s module doc — "a file shorter than that square fails").
+    /// `accepted` true rides every one of them (507), and `success` false is
+    /// the catch shape (232–239) the pin's uncaught throw reaches.
+    #[tokio::test]
+    async fn the_heightmap_file_path_answers_the_gate() {
+        let dir = TempDir::new("ferroan-q734-hm-gate");
+        let big = dir.path().join("body.r32");
+        std::fs::write(
+            &big,
+            include_bytes!("../../../fixtures/terrain-formats/body.r32"),
+        )
+        .expect("the body fixture");
+        // The smallest wrong-size square RAW32's trim accepts: a 256 multiple
+        // at or above the loader's 256 minimum.
+        let wrong = dir.path().join("wrong.r32");
+        std::fs::write(&wrong, vec![0u8; 512 * 512 * 4]).expect("a wrong-size map");
+        let request = |file: &std::path::Path| {
+            admin_request(
+                ADMIN_LOAD_HEIGHTMAP,
+                &format!(
+                    "{}{}",
+                    string_member("region_id", REGION_ID),
+                    string_member("filename", file.to_str().expect("utf-8"))
+                ),
+            )
+        };
+        let reply = call(&seated(), &request(&big)).await;
+        assert!(has_boolean(&reply, "accepted", true), "{reply}");
+        assert!(has_boolean(&reply, "success", true), "{reply}");
+
+        let reply = call(&seated(), &request(&wrong)).await;
+        assert!(
+            has_string(
+                &reply,
+                "error",
+                "Unable to load heightmap: wrong size, use a file with size 256 x 256"
+            ),
+            "{reply}"
+        );
+        assert!(has_boolean(&reply, "accepted", true), "{reply}");
+        assert!(has_boolean(&reply, "success", false), "{reply}");
+    }
+
+    /// The file path's loader refusals: a name no key matches is the
+    /// no-loader throw (398–399) even though the file exists, a missing
+    /// `.r32` is the not-found throw with the pin's own unterminated text
+    /// (384–385), and the checks answer before any of it with `accepted`
+    /// false (2437) — the heightmap methods carry no catch of their own, so
+    /// no `loaded` or `switched` member exists here.
+    #[tokio::test]
+    async fn the_heightmap_file_path_maps_the_loader_failures() {
+        let dir = TempDir::new("ferroan-q734-hm-fail");
+        let txt = dir.path().join("height.txt");
+        std::fs::write(&txt, b"not a heightmap").expect("a file");
+        let request = |file: &std::path::Path| {
+            admin_request(
+                ADMIN_LOAD_HEIGHTMAP,
+                &format!(
+                    "{}{}",
+                    string_member("region_id", REGION_ID),
+                    string_member("filename", file.to_str().expect("utf-8"))
+                ),
+            )
+        };
+        let reply = call(&seated(), &request(&txt)).await;
+        assert!(
+            has_string(
+                &reply,
+                "error",
+                &format!(
+                    "unable to load heightmap from file {}: no loader available for that format",
+                    txt.display()
+                )
+            ),
+            "{reply}"
+        );
+        assert!(has_boolean(&reply, "accepted", true), "{reply}");
+
+        let missing = dir.path().join("gone.r32");
+        let reply = call(&seated(), &request(&missing)).await;
+        assert!(
+            has_string(
+                &reply,
+                "error",
+                &format!(
+                    "unable to load heightmap: file {} not found (or permissions do not allow access",
+                    missing.display()
+                )
+            ),
+            "{reply}"
+        );
+        assert!(has_boolean(&reply, "accepted", true), "{reply}");
+
+        let reply = call(
+            &seated(),
+            &admin_request(ADMIN_LOAD_HEIGHTMAP, &string_member("region_id", REGION_ID)),
+        )
+        .await;
+        assert!(
+            has_string(&reply, "error", "missing string parameter filename"),
+            "{reply}"
+        );
+        assert!(has_boolean(&reply, "accepted", false), "{reply}");
+        assert!(!reply.contains("<name>loaded</name>"), "{reply}");
+    }
+
+    /// A Windows host's own path is a file and not a URL, and which branch a
+    /// name takes is this side's decision on every host: the pin's gate
+    /// (`Uri.IsWellFormedUriString(file, UriKind.Absolute)`, 2679) answers
+    /// false for a DOS drive path — measured on dotnet 10.0.15 on a Linux host
+    /// for `C:\Users\example\AppData\Local\Temp\body.r32`, `c:/foo`,
+    /// `a://host/x` and `a:foo` — so `LoadFromFile` (2690) runs there. The
+    /// name below therefore reaches the file branch's not-found throw, which
+    /// names it back, on this host as well, and not the URL branch's transport
+    /// text. A one-letter scheme read as a URL is what made a Windows temp
+    /// path answer the fetch's refusal on `windows-latest`, whose own job log
+    /// carries that text for a real temp path, where the pin answers a file
+    /// load; this test is red on that reading here too, and it is the witness
+    /// the host-bound source test cannot be on a Linux CI job.
+    #[tokio::test]
+    async fn a_windows_drive_path_takes_the_file_branch_on_every_host() {
+        let file = r"C:\Users\example\AppData\Local\Temp\ferroan-q734\body.r32";
+        let reply = call(
+            &seated(),
+            &admin_request(
+                ADMIN_LOAD_HEIGHTMAP,
+                &format!(
+                    "{}{}",
+                    string_member("region_id", REGION_ID),
+                    string_member("filename", file)
+                ),
+            ),
+        )
+        .await;
+        assert!(
+            has_string(
+                &reply,
+                "error",
+                &format!(
+                    "unable to load heightmap: file {file} not found (or permissions do not allow access"
+                )
+            ),
+            "{reply}"
+        );
+        assert!(has_boolean(&reply, "accepted", true), "{reply}");
+    }
+
+    /// The URL path's three faces (2679–2692): a served `.r32` body reaches
+    /// the merge, whose null channel is the pin's null-reference (462) with
+    /// `accepted` true already set (507); a name with a query string carries
+    /// the file-type quirk (2686 — everything after the last `/`, query and
+    /// all) into the no-loader throw; and a non-success status is the pin's
+    /// `EnsureSuccessStatusCode` text through [`crate::admin_fetch`].
+    #[tokio::test]
+    async fn the_heightmap_url_path_carries_the_filetype_quirk_and_the_fetch_text() {
+        let bytes = include_bytes!("../../../fixtures/terrain-formats/body.r32").to_vec();
+        let request = |url: &str| {
+            admin_request(
+                ADMIN_LOAD_HEIGHTMAP,
+                &format!(
+                    "{}{}",
+                    string_member("region_id", REGION_ID),
+                    string_member("filename", url)
+                ),
+            )
+        };
+
+        // The served body: the merge's null channel answers the null-reference.
+        let (server, base) = listener().await;
+        tokio::spawn(serve(
+            server,
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", bytes.len()),
+            bytes.clone(),
+        ));
+        let reply = call(&seated(), &request(&format!("{base}/body.r32"))).await;
+        assert!(has_string(&reply, "error", NULL_REFERENCE), "{reply}");
+        assert!(has_boolean(&reply, "accepted", true), "{reply}");
+        assert!(has_boolean(&reply, "success", false), "{reply}");
+
+        // The query-string file type: "body.r32?v=1" matches no loader key.
+        let (server, base) = listener().await;
+        tokio::spawn(serve(
+            server,
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", bytes.len()),
+            bytes.clone(),
+        ));
+        let reply = call(&seated(), &request(&format!("{base}/body.r32?v=1"))).await;
+        assert!(
+            has_string(
+                &reply,
+                "error",
+                "unable to load heightmap from file body.r32?v=1: no loader available for that format"
+            ),
+            "{reply}"
+        );
+        assert!(has_boolean(&reply, "accepted", true), "{reply}");
+
+        // The non-success status: the pin's EnsureSuccessStatusCode text.
+        let (server, base) = listener().await;
+        tokio::spawn(serve(
+            server,
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\n".to_owned(),
+            b"no".to_vec(),
+        ));
+        let reply = call(&seated(), &request(&format!("{base}/body.r32"))).await;
+        assert!(
+            has_string(
+                &reply,
+                "error",
+                "Response status code does not indicate success: 404 (Not Found)."
+            ),
+            "{reply}"
+        );
+        assert!(has_boolean(&reply, "accepted", true), "{reply}");
+    }
+
+    /// The save's null channel: the pin's module always holds one after
+    /// `AddRegion` (243–250), and its gate at 412 would throw the
+    /// null-reference on a null `m_channel`; a Ferroan region whose store
+    /// holds no terrain row answers the same, with `accepted` true already
+    /// set (541) — and the file the save would have written is not written.
+    #[tokio::test]
+    async fn the_heightmap_save_without_a_map_answers_the_null_reference() {
+        let dir = TempDir::new("ferroan-q734-hm-save");
+        let file = dir.path().join("out.r32");
+        let reply = call(
+            &seated(),
+            &admin_request(
+                ADMIN_SAVE_HEIGHTMAP,
+                &format!(
+                    "{}{}",
+                    string_member("region_id", REGION_ID),
+                    string_member("filename", file.to_str().expect("utf-8"))
+                ),
+            ),
+        )
+        .await;
+        assert!(has_string(&reply, "error", NULL_REFERENCE), "{reply}");
+        assert!(has_boolean(&reply, "accepted", true), "{reply}");
+        assert!(has_boolean(&reply, "success", false), "{reply}");
+        assert!(!file.exists(), "the null channel must not reach the writer");
     }
 }

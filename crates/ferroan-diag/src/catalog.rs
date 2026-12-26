@@ -263,6 +263,19 @@ pub const CONSOLE_PROMPT_OPEN: &str = "console.prompt-open";
 pub const CONSOLE_PROMPT_WAIT: &str = "console.prompt-wait";
 pub const TERRAIN_EDGE: &str = "terrain.edge";
 pub const TERRAIN_BLOB: &str = "terrain.blob";
+/// Bytes one file-level heightmap load may read (`terrain.file-bytes`, Q734).
+/// `TerrainModule.LoadFromFile` (355-400 at Pin10) hands the caller's own name
+/// to the loaders' `LoadFile`, which opens it and reads it whole with no
+/// ceiling, and the remote admin's `admin_load_heightmap` passes that name
+/// through unchanged. Ferroan charges the file's declared length before it
+/// opens the file at all and bounds the read itself one byte past the ceiling,
+/// so a name pointing at a multi-gigabyte path is refused before the region
+/// allocates it. The value is the 250 MiB this repository gives the other two
+/// whole outside bodies it keeps — `iar.local-file-bytes` over a local archive
+/// and `remote-admin.url-fetch-bytes` over a fetched one, the latter being the
+/// same heightmap load's URL branch — so a heightmap file may weigh no more
+/// than the body the URL branch may fetch.
+pub const TERRAIN_FILE_BYTES: &str = "terrain.file-bytes";
 pub const TERRAIN_IMAGE_BYTES: &str = "terrain.image-bytes";
 pub const TERRAIN_IMAGE_EDGE: &str = "terrain.image-edge";
 pub const TERRAIN_TERRAGEN_EDGE: &str = "terrain.terragen-edge";
@@ -2151,6 +2164,41 @@ pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
 /// bounded separately by `region.end-delay`.
 /// [docs/limits/remote-admin.alert-count.md](../../../docs/limits/remote-admin.alert-count.md).
 pub const REMOTE_ADMIN_ALERT_COUNT: &str = "remote-admin.alert-count";
+
+/// Bytes one remote-admin heightmap URL fetch may hold
+/// (`remote-admin.url-fetch-bytes`, Q734). The pin's
+/// `WebUtil.OpenHttpStream` (`WebUtil.cs` 402-420 at Pin10) hands the loader a
+/// `BufferedStream` over the response and bounds nothing: the
+/// `MaxResponseContentBufferSize` of 262,144,000 (`WebUtil.cs` 344-345) is
+/// `HttpClient`'s buffered-read figure and the streaming read never charges
+/// against it, so the terrain loaders decode whatever length the server
+/// sends. Ferroan charges the fetched bytes against this bound — the pin's own
+/// declared figure — reading one chunk past it before refusing, the shape
+/// `remote_asset.rs`'s `read_limited` sets. Charged on the refusal, under the
+/// route `remote-admin`.
+pub const REMOTE_ADMIN_URL_FETCH_BYTES: &str = "remote-admin.url-fetch-bytes";
+
+/// Seconds one remote-admin heightmap URL fetch may take
+/// (`remote-admin.url-fetch-timeout`, Q734). The pin's `Timeout` of 100,000
+/// ms (`WebUtil.cs` 344, passed at 404) bounds the request up to the response
+/// headers — `ResponseHeadersRead` at 409 — and the body read the terrain
+/// loader makes afterwards is unbounded in time as it is in size, so a
+/// slow-drip server holds the request forever at the pin. Ferroan puts the
+/// same 100 seconds over the whole fetch and read. Charged on the refusal,
+/// under the route `remote-admin`.
+pub const REMOTE_ADMIN_URL_FETCH_TIMEOUT: &str = "remote-admin.url-fetch-timeout";
+
+/// Bytes one remote-admin scene XML document may hold
+/// (`remote-admin.scene-xml-bytes`, Q734). `admin_load_xml` reads the whole
+/// file — or, for the `http:` names v1 accepts and any absolute name v2's
+/// `XmlTextReader` accepts, fetches it — and `XmlDocument.Load` parses the
+/// lot with no cap (`SceneXmlLoader.cs` 44-80 and 235-285 at Pin10). Ferroan
+/// charges the document text against this bound before parsing a node. The
+/// value is the repository's other whole-scene XML charge — `oar.object-xml-bytes`
+/// over one load's kept member text and `oar.object-bytes` on one member —
+/// and sits above the 50,000,000-byte `object.xml-bytes` one node parses
+/// under. Charged on the refusal, under the route `remote-admin`.
+pub const REMOTE_ADMIN_SCENE_XML_BYTES: &str = "remote-admin.scene-xml-bytes";
 
 /// Registered Xfer files one region may hold (`XferModule.NewFiles`,
 /// `XferModule.cs` 42). The pin's dictionary grows with whatever producers

@@ -9,6 +9,14 @@ pub enum TerrainError {
     Edge,
     #[error("terrain blob exceeds the byte cap")]
     Blob,
+    /// A file-level load's named file is past
+    /// [`MAX_HEIGHTMAP_FILE_BYTES`](crate::terrain_formats::MAX_HEIGHTMAP_FILE_BYTES),
+    /// refused before a byte of it is kept. Ferroan's own refusal and not the
+    /// pin's: `LoadFromFile` (355-400) reads the whole file with no ceiling.
+    /// It reports through `terrain.file-bytes`, the payload the length that
+    /// crossed it (Q734).
+    #[error("terrain file is {bytes} bytes, past the byte cap")]
+    FileTooLarge { bytes: u64 },
     /// A `link_message` post's `str` is longer than
     /// [`ferroan_scripting::POST_LINK_TEXT_BYTES`]. Refused before the frame
     /// walks the targeted prim's items, because the script thread enforces the
@@ -47,6 +55,40 @@ pub enum TerrainError {
     /// reports `terrain.edge` before the allocation the pin makes.
     #[error("LLRAW terrain could not be decoded")]
     Llraw,
+    /// The file-level load's path held no file. `TerrainModule.LoadFromFile`
+    /// (355-400 at Pin10) opens through the loaders' `LoadFile` — `RAW32.cs`
+    /// 48-57's `FileInfo.Open`, and the Terragen and LLRAW rows likewise — so
+    /// a missing name is a `FileNotFoundException`, which the catch at 382-386
+    /// logs and wraps as
+    /// `TerrainException("unable to load heightmap: file {filename} not found
+    /// (or permissions do not allow access")`. The image rows never reach that
+    /// catch: `SKBitmap.Decode(filename)` answers null on a missing file
+    /// (`GenericSystemDrawing.cs` 62-70, measured on net10.0 at the pin's
+    /// SkiaSharp 4.157.0), so the loader throws its own `IOException` — which
+    /// none of the three catches covers and the dispatch reports verbatim —
+    /// and [`TerrainError::ImageDecode`] is that row's answer. The
+    /// remote-admin body formats the wrapped text; this variant only says the
+    /// file was not there (Q734).
+    #[error("terrain file was not found")]
+    FileMissing,
+    /// An open or write failure the pin lets through with .NET's own message.
+    /// On the **load** path this carries all three shapes — the
+    /// `UnauthorizedAccessException` of "Access to the path '{0}' is denied.",
+    /// the `DirectoryNotFoundException` of "Could not find a part of the path
+    /// '{0}'.", and the `strerror` text of any other `IOException` — because
+    /// `LoadFromFile`'s three catches (377, 382, 387) are typed and take none
+    /// of them, so each reaches the body and is thrown as the reply's `error`.
+    /// On the **save** path it carries only the `UnauthorizedAccessException`:
+    /// `SaveToFile`'s `catch (IOException)` (420-423) takes the
+    /// `DirectoryNotFoundException` and every other `IOException`, which ride
+    /// [`FileSave::Io`](crate::terrain_formats::FileSave::Io) instead — logged
+    /// at 422, fallen through to 425-426 and answered `success` true all the
+    /// same (TB436) — so the body throws none of those texts as a reply's
+    /// `error`. The payload is the finished message, with the filename already
+    /// interpolated and Rust's ` (os error N)` suffix already cut, because the
+    /// pin interpolates neither (Q734).
+    #[error("{0}")]
+    IoText(String),
     /// The body decoded as no format the pin's Skia carries a codec for. The
     /// pin throws `IOException("Failed to decode image from stream")` here
     /// (`GenericSystemDrawing.cs` 106-107), and that is what a conformant
