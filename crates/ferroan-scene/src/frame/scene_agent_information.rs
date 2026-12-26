@@ -96,10 +96,10 @@ impl Scene {
     /// The `llGetAgentList` scopes and the OpenSim-only flag (`SlConst.cs`
     /// 28-30; the flag's "OpenSim's flag, not an SL constant" comment is the
     /// pin's own, `LSLSystemAPI.cs` 11682).
-    const AGENT_LIST_PARCEL: i32 = 1;
-    const AGENT_LIST_PARCEL_OWNER: i32 = 2;
-    const AGENT_LIST_REGION: i32 = 4;
-    const AGENT_LIST_EXCLUDENPC: i32 = 0x4000000;
+    pub(super) const AGENT_LIST_PARCEL: i32 = 1;
+    pub(super) const AGENT_LIST_PARCEL_OWNER: i32 = 2;
+    pub(super) const AGENT_LIST_REGION: i32 = 4;
+    pub(super) const AGENT_LIST_EXCLUDENPC: i32 = 0x4000000;
     /// SL's maximum: the pin breaks after the add that reaches it (11668).
     const AGENT_LIST_CAP: usize = 100;
 
