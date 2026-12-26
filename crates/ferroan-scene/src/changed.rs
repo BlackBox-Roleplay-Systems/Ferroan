@@ -84,7 +84,7 @@ pub(crate) const CHANGED_COLOR: i32 = 2;
 pub(crate) const CHANGED_SHAPE: i32 = 4;
 
 /// `Changed.TEXTURE` (`SceneObjectPart.cs` 54): a face's texture id, or any of
-/// the ten other per-face fields, differs.
+/// the eleven other per-face fields, differs.
 ///
 /// The pin's compare covers `TextureID` plus Bump, Fullbright, Glow,
 /// MediaFlags, OffsetU, OffsetV, RepeatU, RepeatV, Rotation, Shiny and

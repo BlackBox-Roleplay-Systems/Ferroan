@@ -1943,7 +1943,7 @@ mod tests {
     }
 
     /// The three edits whose pin setter triggers nothing carry zero: the click
-    /// action, `UpdateExtraParam` (`SceneObjectPart.cs` 4769–4778, which sets
+    /// action, `UpdateExtraParam` (`SceneObjectPart.cs` 4768–4777, which sets
     /// `HasGroupChanged` and schedules the anim update and fires no flag), and
     /// the legacy `Material` property (1806), whose MATERIAL raisers are the two
     /// script-engine calls `frame/scene_render_material.rs` covers. The fourth is
