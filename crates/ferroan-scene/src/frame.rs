@@ -41572,6 +41572,79 @@ mod tests {
         );
     }
 
+    /// Q464: a replaced body receives the stored pair. The pin's `AddToPhysics`
+    /// (`SceneObjectPart.cs` 5136–5146) re-pushes `pa.Force` and `pa.Torque`
+    /// onto a new root actor that applies dynamics and is not a vehicle — the
+    /// vectors live on the part, so they survive a body recreate. The pair here
+    /// goes on the overlay directly, the shape the handlers' store leaves it,
+    /// and a phantom flag edit stamps the root: the sync removes the old body
+    /// and places a new one, and the re-push hands the new body the pair.
+    /// Twelve heartbeats later the body spins and moves in X; a sync that
+    /// replaced the body without the re-push leaves both at zero, and a sync
+    /// that never replaced it would leave the old body — which the store above
+    /// never reached, the overlay write being no seam call — in place.
+    #[test]
+    fn a_replaced_body_receives_the_stored_pair() {
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .unwrap();
+        // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
+        let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+        let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+        physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+        let mut group = box_group(0x51A0, Uuid::from_u128(0x51A1), [128.5, 64.5, 40.0]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        sync_prim_bodies(&physics, &mut scene, true);
+        let root = scene.objects.physics_roots()[0];
+        // The pair a script stored, in region axes as the handlers store it.
+        scene.objects.set_root_script_force(root, [500.0, 0.0, 0.0]);
+        scene
+            .objects
+            .set_root_script_torque(root, [0.0, 0.0, 500.0]);
+        // The edit that really changes: phantom on a physical root keeps the
+        // dynamics and stamps the root, so the sync removes the old body and
+        // places a new one — the branch a name or a buoyancy edit never takes.
+        let effect = scene.objects.apply_flag_edit(&crate::PrimFlagEdit::Flags {
+            local_id: root,
+            use_physics: true,
+            temporary: false,
+            phantom: true,
+            extra: None,
+        });
+        assert!(effect.stored, "the flag edit is stored: {effect:?}");
+        sync_prim_bodies(&physics, &mut scene, false);
+        for _ in 0..12 {
+            physics.heartbeat(1.0 / 11.0).unwrap();
+        }
+        let state = physics
+            .scene_prim_state(root)
+            .expect("the state read answers")
+            .expect("the worker holds the replaced body");
+        assert_ne!(
+            state.angular, [0.0; 3],
+            "the stored torque never reached the replaced body"
+        );
+        assert_ne!(
+            state.velocity[0], 0.0,
+            "the stored force never reached the replaced body"
+        );
+        // The re-push reads the overlay and does not consume it.
+        assert_eq!(scene.objects.root_script_force(root), [500.0, 0.0, 0.0]);
+        assert_eq!(scene.objects.root_script_torque(root), [0.0, 0.0, 500.0]);
+    }
+
     /// Q466a: the sync forwards the stored buoyancy, and the body answers it.
     /// A box placed at the restore height and given `llSetBuoyancy` 1.0 before
     /// its first heartbeat has never moved: the sync keeps its body — the keep

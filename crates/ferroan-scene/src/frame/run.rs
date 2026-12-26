@@ -47,7 +47,12 @@ pub(super) fn next_tick(due: Instant, started: Instant) -> Instant {
 /// buoyancy keeps the bodies and gives them the new value in place
 /// (`JoltPrim.cs` 1784–1808), as a `llSetBuoyancy`'s stored overlay
 /// reaching a later edit leaves it. Any other changed root loses the bodies
-/// it had and gets the ones its parts make now.
+/// it had and gets the ones its parts make now, and a root the worker then
+/// holds gets the stored force pair pushed into the new bodies — the pin's
+/// `SceneObjectPart.AddToPhysics` 5136–5146 re-pushes `pa.Force` and
+/// `pa.Torque` when dynamics apply to a new root actor, the property route
+/// that clears the actor's local flag, the pair surviving the recreate on the
+/// part (`SceneObjectPart.cs` 404-405) and not on the body.
 ///
 /// The placement's own answer corrects the record (Q199a): `physics_placed`
 /// keeps only the parts the worker holds after a sync that placed fewer than
@@ -179,6 +184,12 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
     }
     let wanted = place.len();
     let place_locals: Vec<u32> = place.iter().map(|prim| prim.local).collect();
+    // Whether the worker answered the placement, which is what the re-push
+    // below waits for: a body the sync placed starts with the worker's own
+    // zero vector, and the stored pair has to be pushed into it. An `Err`
+    // leaves it false — a sync the stopped worker did not answer vouches for
+    // no bodies, and the claims the error arm retracts go with them.
+    let mut placed_ok = false;
     match physics.sync_scene_prims(remove, place) {
         Ok(placed) if placed < wanted => {
             log::warn!("ferroan-scene: {placed} of {wanted} prims are in the physics scene");
@@ -187,8 +198,11 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
             // and the record above claims them all. Correct it to the
             // worker's own answer for the batch (Q199a).
             reconcile_placed(physics, scene, &placed_roots, &place_locals);
+            placed_ok = true;
         }
-        Ok(_) => {}
+        Ok(_) => {
+            placed_ok = true;
+        }
         Err(error) => {
             log::error!("ferroan-scene: physics prims: {error}");
             // Only an answer that means the worker is gone takes the batch's
@@ -209,6 +223,46 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                 for root in &placed_roots {
                     scene.physics_placed.remove(root);
                 }
+            }
+        }
+    }
+    if placed_ok {
+        // The re-push of the stored pair into the bodies just placed (Q464):
+        // `SceneObjectPart.AddToPhysics` 5136–5146 assigns `pa.Force = Force;
+        // pa.Torque = Torque;` on a new root actor that applies dynamics and is
+        // not a vehicle — the property route, which clears the actor's local
+        // flag (`JoltPrim.cs` 1898, 1848) — and the vectors survive a body
+        // recreate because they live on the part, not on the body. The roots
+        // the keep, re-cook and buoyancy branches above left out are not
+        // re-pushed: those branches keep the worker's entry and its
+        // `ScriptState` together — `remove_prim` takes the state with the
+        // entry, and these branches remove nothing. The `local` flag is false
+        // for the property route's own reason: the stored vector is in region
+        // axes and the actor turns it into the body's frame.
+        for root in &placed_roots {
+            let Some(prims) = scene.physics_placed.get(root) else {
+                continue;
+            };
+            let Some(root_prim) = prims.iter().find(|prim| prim.local == *root) else {
+                continue;
+            };
+            // The pin's `applyDynamics` is the part's physics flag: a root
+            // placed without dynamics has no actor to push into.
+            if !root_prim.physical {
+                continue;
+            }
+            let force = scene.objects.root_script_force(*root);
+            let torque = scene.objects.root_script_torque(*root);
+            if force == [0.0; 3] && torque == [0.0; 3] {
+                // No overlay entry is nothing stored to re-push, and a new
+                // body's zero vector is that pair already.
+                continue;
+            }
+            if let Err(error) = physics.set_scene_prim_script_force(*root, force, false) {
+                log::error!("ferroan-scene: the stored force did not reach the new body: {error}");
+            }
+            if let Err(error) = physics.set_scene_prim_script_torque(*root, torque, false) {
+                log::error!("ferroan-scene: the stored torque did not reach the new body: {error}");
             }
         }
     }
