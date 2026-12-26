@@ -283,6 +283,33 @@ pub async fn estates_by_name(pool: &Pool, name: &str) -> Result<Vec<u32>, Estate
     }
 }
 
+/// `GetEstatesByOwner(UUID)`: the ids of the estates whose `EstateOwner` is
+/// the given owner — SQLite 460-482, MySQL 494-521 and PostgreSQL 520-543,
+/// each one query against the stored owner column, with no `ORDER BY`, so
+/// the order is the store's row order as [`estates_by_name`]'s is. The pin's
+/// fan-out walks this list at 939 and skips this estate's own id (942-943)
+/// (Q719). The three stores take the parameter in their own form: SQLite's
+/// `AddWithValue` takes the UUID object (470), the provider writing it as
+/// the hyphenated text the column holds — the same conversion the write
+/// path's bind makes, and the text this port binds directly — MySQL binds
+/// `ownerID.ToString()` (505), the hyphenated text, and PostgreSQL binds the
+/// UUID natively (529), which is where the pin throws instead (TB260:
+/// Npgsql cannot write the OpenMetaverse `UUID`, so the pin's own
+/// PostgreSQL fan-out never changes an estate) and this port's walk works
+/// there. More than [`LIST_ROWS`] matches is refused through the
+/// `estate.list-rows` bound, which the pin's unbounded list has none of.
+pub async fn estates_by_owner(pool: &Pool, owner: Uuid) -> Result<Vec<u32>, EstateError> {
+    if let Some(sqlite) = pool.sqlite() {
+        estates_by_owner_sqlite(sqlite, owner).await
+    } else if let Some(mysql) = pool.mysql() {
+        estates_by_owner_mysql(mysql, owner).await
+    } else if let Some(postgres) = pool.postgres() {
+        estates_by_owner_postgres(postgres, owner).await
+    } else {
+        Err(EstateError::Refused)
+    }
+}
+
 /// `CreateNewEstate()` for the row the create flow stores: `DoCreate` inserts
 /// the fresh settings row — SQLite 186-228 with `max(MAX(EstateID), 100)`
 /// plus one, MySQL 194-247 and PostgreSQL 201-243 with the store's own
@@ -1429,6 +1456,63 @@ fn bounded_estate_ids(rows: Vec<(Option<String>,)>) -> Result<Vec<u32>, EstateEr
     rows.into_iter()
         .map(|(text,)| parse_u32(text.as_deref().unwrap_or_default(), SETTINGS, COLUMNS[0]))
         .collect()
+}
+
+async fn estates_by_owner_sqlite(
+    pool: &sqlx::SqlitePool,
+    owner: Uuid,
+) -> Result<Vec<u32>, EstateError> {
+    // `SQLiteEstateData.GetEstatesByOwner` 460-482: the query at 464, the
+    // UUID parameter at 470 written by the provider as the hyphenated text
+    // the column holds — the text [`uuid_text`] gives and the write path's
+    // bind carries.
+    let rows: Vec<(Option<String>,)> = sqlx::query_as(&format!(
+        "SELECT CAST(EstateID AS TEXT) AS id FROM estate_settings \
+         WHERE EstateOwner = ?1 LIMIT {LIST_FETCH}"
+    ))
+    .bind(uuid_text(owner))
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    bounded_estate_ids(rows)
+}
+
+async fn estates_by_owner_mysql(
+    pool: &sqlx::MySqlPool,
+    owner: Uuid,
+) -> Result<Vec<u32>, EstateError> {
+    // `MySQLEstateData.GetEstatesByOwner` 494-521: the query at 504, the
+    // `ownerID.ToString()` parameter at 505 — the hyphenated text — and the
+    // `=` comparing under the column's collation, as [`estates_by_name_mysql`]
+    // does.
+    let rows: Vec<(Option<String>,)> = sqlx::query_as(&format!(
+        "SELECT CAST(EstateID AS CHAR) AS id FROM estate_settings \
+         WHERE EstateOwner = ? LIMIT {LIST_FETCH}"
+    ))
+    .bind(uuid_text(owner))
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    bounded_estate_ids(rows)
+}
+
+async fn estates_by_owner_postgres(
+    pool: &sqlx::PgPool,
+    owner: Uuid,
+) -> Result<Vec<u32>, EstateError> {
+    // `PGSQLEstateData.GetEstatesByOwner` 520-543: the query at 523 compares
+    // exactly — no `lower` on either side, unlike `GetEstates` — and binds
+    // the UUID natively at 529, the form this file's PG write path uses and
+    // the form the pin's Npgsql cannot write (TB260).
+    let rows: Vec<(Option<String>,)> = sqlx::query_as(&format!(
+        "SELECT \"EstateID\"::text AS id FROM estate_settings \
+         WHERE \"EstateOwner\" = $1 LIMIT {LIST_FETCH}"
+    ))
+    .bind(owner)
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    bounded_estate_ids(rows)
 }
 
 async fn create_new_estate_sqlite(pool: &sqlx::SqlitePool) -> Result<StoredEstate, EstateError> {
@@ -2653,6 +2737,193 @@ mod tests {
             "the oversize list reports estate.list-rows exactly once"
         );
         drop(pool);
+    }
+
+    /// Three estates over two owners: each one created through
+    /// [`create_new_estate`] — the store's own create, which is what puts a row
+    /// there for [`write_estate`] to re-write, a write refusing an id no row
+    /// holds — and then written with its owner set, so every backend's own
+    /// column list and bind carries the owner. The first two belong to the
+    /// walker, the third to a stranger. Returns the two ids to walk for and the
+    /// three estate ids in the order they were created, which the tests compare
+    /// against rather than spelling out.
+    async fn seed_two_owners(pool: &Pool) -> (Uuid, Uuid, Vec<u32>) {
+        let owner = Uuid::from_u128(0x0e57_a7e3_0000_4000_8000_0000_0000_0001);
+        let stranger = Uuid::from_u128(0x0e57_a7e3_0000_4000_8000_0000_0000_0002);
+        let mut ids = Vec::new();
+        for estate_owner in [owner, owner, stranger] {
+            let mut estate = create_new_estate(pool).await.unwrap();
+            estate.owner = estate_owner;
+            write_estate(pool, &estate).await.unwrap();
+            ids.push(estate.estate_id);
+        }
+        (owner, stranger, ids)
+    }
+
+    /// [`estates_by_owner`], the fan-out's owner walk (Q719).
+    /// `SQLiteEstateData.GetEstatesByOwner` 460-482 compares the hyphenated
+    /// owner text the column holds, so this requires one owner's ids and no
+    /// other's, and an owner holding nothing answering the empty list the
+    /// pin's `otherEstates` stays. The estate the delta is on is in the list —
+    /// the query does not know it, and the walk skips that id itself
+    /// (942-943) rather than the query leaving it out. No `ORDER BY` rides the
+    /// query, so the order is the store's row order and the walk reads none of
+    /// it; each side is sorted before the comparison.
+    #[tokio::test]
+    async fn the_owner_walk_returns_the_ids_of_one_owners_estates() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-owner");
+        let path = dir.path().join("estate.db");
+        let pool = open_pool(&path).await;
+        let (owner, stranger, ids) = seed_two_owners(&pool).await;
+        assert_eq!(
+            ids,
+            vec![101, 102, 103],
+            "the create floor's first three ids, in the order seeded"
+        );
+        let mut walked = estates_by_owner(&pool, owner).await.unwrap();
+        walked.sort_unstable();
+        assert_eq!(
+            walked,
+            ids[..2].to_vec(),
+            "the owner's two estates, and the stranger's not"
+        );
+        let mut theirs = estates_by_owner(&pool, stranger).await.unwrap();
+        theirs.sort_unstable();
+        assert_eq!(theirs, ids[2..].to_vec(), "the stranger's one estate alone");
+        // An owner with no estate is the empty list, not a refusal: the walk
+        // then changes nothing, as the pin's empty `otherEstates` does.
+        assert!(
+            estates_by_owner(&pool, Uuid::from_u128(0x99))
+                .await
+                .unwrap()
+                .is_empty(),
+            "an owner holding no estate walks nothing"
+        );
+        drop(pool);
+    }
+
+    #[tokio::test]
+    // The counter lock is the test-only serializer the estate bound tests use,
+    // as in `an_oversized_list_or_text_cell_is_refused_on_write_and_on_load`:
+    // this raises `estate.list-rows`, and without the lock it would also break
+    // the exact deltas in the tests beside it.
+    #[allow(clippy::await_holding_lock)]
+    async fn the_owner_walk_refuses_a_list_past_the_bound() {
+        // Serializes the tests that raise the estate bound ids.
+        let _limits = crate::parcels::limits_lock();
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-owner-limit");
+        let path = dir.path().join("estate.db");
+        let pool = open_pool(&path).await;
+        let sqlite = pool.sqlite().unwrap();
+        let owner = Uuid::from_u128(0x0e57_a7e3_0000_4000_8000_0000_0000_0001);
+        // One statement, one past [`LIST_ROWS`]: the pin's list is unbounded,
+        // so this bound is Ferroan's own and the query's `LIMIT LIST_FETCH`
+        // must refuse rather than truncate at the fetch. The CTE emits every
+        // value from 200 to `last` inclusive, so `last` is 200 plus the count.
+        let last = 200 + LIST_ROWS as i64;
+        let inserted = sqlx::query(&format!(
+            "WITH RECURSIVE n(i) AS (SELECT 200 UNION ALL SELECT i + 1 FROM n WHERE i < {last}) \
+             INSERT INTO estate_settings (EstateID, EstateName, EstateOwner) \
+             SELECT i, 'bulk', ?1 FROM n"
+        ))
+        .bind(uuid_text(owner))
+        .execute(sqlite)
+        .await
+        .unwrap()
+        .rows_affected();
+        assert_eq!(
+            inserted,
+            (LIST_ROWS as u64) + 1,
+            "the seeded owner holds one more estate than the bound allows"
+        );
+        let before = crate::parcels::limit_hits(ferroan_diag::ESTATE_LIST_ROWS, "refuse");
+        let error = estates_by_owner(&pool, owner).await.unwrap_err();
+        assert!(matches!(
+            error,
+            EstateError::Limit(ferroan_diag::ESTATE_LIST_ROWS)
+        ));
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::ESTATE_LIST_ROWS, "refuse"),
+            before + 1,
+            "the owner walk reports estate.list-rows exactly once"
+        );
+        drop(pool);
+    }
+
+    /// The MySQL owner walk against a live backend, as the create test: skipped
+    /// unless `FERROAN_ESTATE_ADO_MYSQL` names one. The backend must hold the
+    /// `EstateStore` schema the recording ran against; the test empties it,
+    /// seeds [`seed_two_owners`]' three rows and requires the same two id sets
+    /// the SQLite test does, through the `ownerID.ToString()` bind at 505 and
+    /// the `=` comparing under the column's collation. Read-only but for the
+    /// seed, so no auto-increment is restarted.
+    #[tokio::test]
+    async fn mysql_the_owner_walk_returns_the_ids_of_one_owners_estates() {
+        let Ok(connection) = std::env::var("FERROAN_ESTATE_ADO_MYSQL") else {
+            eprintln!("FERROAN_ESTATE_ADO_MYSQL unset; MySQL estate owner walk skipped");
+            return;
+        };
+        let pool = Pool::open(ferroan_db::Backend::Mysql, &connection, &["EstateStore"])
+            .await
+            .expect("the MySQL pool");
+        let db = pool.mysql().expect("the MySQL pool handle");
+        for table in RESET_TABLES {
+            sqlx::query(&format!("DELETE FROM {table}"))
+                .execute(db)
+                .await
+                .unwrap();
+        }
+        let (owner, stranger, ids) = seed_two_owners(&pool).await;
+        assert_eq!(ids.len(), 3, "the three seeded estates");
+        let mut walked = estates_by_owner(&pool, owner).await.expect("the walk");
+        walked.sort_unstable();
+        assert_eq!(
+            walked,
+            ids[..2].to_vec(),
+            "the owner's two, not the stranger's"
+        );
+        let mut theirs = estates_by_owner(&pool, stranger)
+            .await
+            .expect("the stranger");
+        theirs.sort_unstable();
+        assert_eq!(theirs, ids[2..].to_vec(), "the stranger's one alone");
+        pool.close().await;
+    }
+
+    /// The PostgreSQL owner walk, as the MySQL test: skipped unless
+    /// `FERROAN_ESTATE_ADO_POSTGRES` names one. This is the bind the pin
+    /// cannot make — 529 passes the `UUID` natively where Npgsql writes an
+    /// OpenMetaverse `UUID` and throws (TB260), so the pin's own fan-out never
+    /// changes an estate on PostgreSQL and this walk does.
+    #[tokio::test]
+    async fn postgres_the_owner_walk_returns_the_ids_of_one_owners_estates() {
+        let Ok(connection) = std::env::var("FERROAN_ESTATE_ADO_POSTGRES") else {
+            eprintln!("FERROAN_ESTATE_ADO_POSTGRES unset; PostgreSQL estate owner walk skipped");
+            return;
+        };
+        let pool = Pool::open(ferroan_db::Backend::Postgres, &connection, &["EstateStore"])
+            .await
+            .expect("the PostgreSQL pool");
+        let db = pool.postgres().expect("the PostgreSQL pool handle");
+        sqlx::query(&format!("TRUNCATE {}", RESET_TABLES.join(", ")))
+            .execute(db)
+            .await
+            .unwrap();
+        let (owner, stranger, ids) = seed_two_owners(&pool).await;
+        assert_eq!(ids.len(), 3, "the three seeded estates");
+        let mut walked = estates_by_owner(&pool, owner).await.expect("the walk");
+        walked.sort_unstable();
+        assert_eq!(
+            walked,
+            ids[..2].to_vec(),
+            "the owner's two, not the stranger's"
+        );
+        let mut theirs = estates_by_owner(&pool, stranger)
+            .await
+            .expect("the stranger");
+        theirs.sort_unstable();
+        assert_eq!(theirs, ids[2..].to_vec(), "the stranger's one alone");
+        pool.close().await;
     }
 }
 
