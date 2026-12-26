@@ -10608,7 +10608,8 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     // their full names (D167): Q530's six inertia calls, Q531's four
     // engine-identity and volume detect calls (P4.G18.2), Q546's three
     // creation stamps and `osGetPSTWallclock`, Q535's six inventory-name
-    // getters (P4.G19.1) and Q536's eight link inventory calls (P4.G19.2).
+    // getters (P4.G19.1), Q536's eight link inventory calls (P4.G19.2) and
+    // Q541's eight forced link and count calls (P4.G21.2).
     // They replace the placeholders `register_ossl` wrote the way the pure
     // ones do, and a script the region did not start on a part is refused by
     // the Rust entry with its own text, so the registration is the same here
@@ -12516,7 +12517,8 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     // their full names (D167): Q530's six inertia calls, Q531's four
     // engine-identity and volume detect calls (P4.G18.2), Q546's three
     // creation stamps and `osGetPSTWallclock`, Q535's six inventory-name
-    // getters (P4.G19.1) and Q536's eight link inventory calls (P4.G19.2).
+    // getters (P4.G19.1), Q536's eight link inventory calls (P4.G19.2) and
+    // Q541's eight forced link and count calls (P4.G21.2).
     // They replace the placeholders `register_ossl` wrote the way the pure
     // ones do, and a script the region did not start on a part is refused by
     // the Rust entry with its own text, so the registration is the same here
@@ -18344,7 +18346,8 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     // their full names (D167): Q530's six inertia calls, Q531's four
     // engine-identity and volume detect calls (P4.G18.2), Q546's three
     // creation stamps and `osGetPSTWallclock`, Q535's six inventory-name
-    // getters (P4.G19.1) and Q536's eight link inventory calls (P4.G19.2).
+    // getters (P4.G19.1), Q536's eight link inventory calls (P4.G19.2) and
+    // Q541's eight forced link and count calls (P4.G21.2).
     // They replace the placeholders `register_ossl` wrote the way the pure
     // ones do, and a script the region did not start on a part is refused by
     // the Rust entry with its own text, so the registration is the same here
