@@ -3407,21 +3407,6 @@ pub(crate) enum Request {
         caller: ThreadId,
         reply: Sender<Option<DamageWait>>,
     },
-    /// `llTransferOwnership`'s three-argument body (Q451): the lane worker's
-    /// parked call, with the host the script runs on, the agent's text
-    /// unparsed and the flags and the options' derived integer as the wire
-    /// carries them. `item` is the script's own inventory item, which the
-    /// handler posts the pin's take-refusal shout to — the lane's outcome
-    /// carries no shout slot, so the refusal's chat line is the frame's to
-    /// post. The reply is the pin's answer code.
-    TransferOwnership {
-        host: Uuid,
-        agent: Vec<u8>,
-        flags: i32,
-        options_nonempty: bool,
-        item: Uuid,
-        reply: Sender<i32>,
-    },
     /// `MakeChildAgent`: child, no actor, and `made_child` when a viewer is
     /// attached. The position stays where it is.
     MakeChild {
@@ -4511,6 +4496,21 @@ pub(crate) enum Request {
         agent: Uuid,
         request: LocalTeleport,
         reply: oneshot::Sender<TeleportStored>,
+    },
+    /// `llTransferOwnership`'s three-argument body (Q451): the lane worker's
+    /// parked call, with the host the script runs on, the agent's text
+    /// unparsed and the flags and the options' derived integer as the wire
+    /// carries them. `item` is the script's own inventory item, which the
+    /// handler posts the pin's take-refusal shout to — the lane's outcome
+    /// carries no shout slot, so the refusal's chat line is the frame's to
+    /// post. The reply is the pin's answer code.
+    TransferOwnership {
+        host: Uuid,
+        agent: Vec<u8>,
+        flags: i32,
+        options_nonempty: bool,
+        item: Uuid,
+        reply: Sender<i32>,
     },
     /// `Scene.m_useTrashOnDelete` (`Scene.cs` 272, `[Startup] UseTrashOnDelete`).
     UseTrashOnDelete {
@@ -11555,22 +11555,6 @@ fn answer(
             let wait = scene.ll_set_health(host, target, health, caller);
             let _ = reply.send(wait);
         }
-        // Q451's three-argument transfer call (P4.G6.5): the lane worker's
-        // parked call asks the frame thread for the pin's chain, and the
-        // frame answers the code the handler ran. The handler is the row's
-        // own module `scene_derez_transfer_ownership`, and the row's one
-        // request — the scene-call bridge carries the three inline forms.
-        Request::TransferOwnership {
-            host,
-            agent,
-            flags,
-            options_nonempty,
-            item,
-            reply,
-        } => {
-            let answer = scene.ll_transfer_ownership(host, agent, flags, options_nonempty, item);
-            let _ = reply.send(answer);
-        }
         Request::MakeChild { agent, reply } => {
             if let Some(avatar) = presences.get_mut(&agent) {
                 avatar.body.set_child(true);
@@ -12947,6 +12931,22 @@ fn answer(
             });
         }
 
+        // Q451's three-argument transfer call (P4.G6.5): the lane worker's
+        // parked call asks the frame thread for the pin's chain, and the
+        // frame answers the code the handler ran. The handler is the row's
+        // own module `scene_derez_transfer_ownership`, and the row's one
+        // request — the scene-call bridge carries the three inline forms.
+        Request::TransferOwnership {
+            host,
+            agent,
+            flags,
+            options_nonempty,
+            item,
+            reply,
+        } => {
+            let answer = scene.ll_transfer_ownership(host, agent, flags, options_nonempty, item);
+            let _ = reply.send(answer);
+        }
         Request::UseTrashOnDelete { use_trash, reply } => {
             scene.use_trash_on_delete = use_trash;
             let _ = reply.send(());
