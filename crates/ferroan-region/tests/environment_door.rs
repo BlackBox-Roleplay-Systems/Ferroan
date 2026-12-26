@@ -268,6 +268,7 @@ async fn two_saves_in_a_row_keep_their_order() {
             kind: ObjectStoreKind::Sqlite,
         }),
         STORED_REGION,
+        None,
     );
 
     let (first_tx, first) = oneshot::channel();
@@ -358,6 +359,7 @@ async fn the_save_runs_on_the_workers_and_not_on_the_frames() {
             kind: ObjectStoreKind::Sqlite,
         }),
         STORED_REGION,
+        None,
     );
     assert!(
         done.await.expect("the save answers").is_ok(),
@@ -392,6 +394,7 @@ async fn a_failed_save_is_reported_and_the_row_is_untouched() {
             kind: ObjectStoreKind::Sqlite,
         }),
         STORED_REGION,
+        None,
     );
     let (done_tx, done) = oneshot::channel();
     frame
@@ -423,8 +426,14 @@ async fn a_save_with_no_store_answers_ok_and_stores_nothing() {
     let frame = Arc::new(TerrainFrame::start_without_map().expect("a frame"));
     let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
     let settings = frame.settings_save_inbox().expect("the queue is there");
-    let worker =
-        spawn_write_worker_with_settings(Arc::clone(&frame), inbox, settings, None, STORED_REGION);
+    let worker = spawn_write_worker_with_settings(
+        Arc::clone(&frame),
+        inbox,
+        settings,
+        None,
+        STORED_REGION,
+        None,
+    );
     let (done_tx, done) = oneshot::channel();
     frame
         .save_region_settings(true, Some(done_tx))
@@ -478,6 +487,7 @@ async fn the_save_writes_the_pins_sun_constants_and_leaves_the_rest_of_the_row()
             kind: ObjectStoreKind::Sqlite,
         }),
         STORED_REGION,
+        None,
     );
     let (done_tx, done) = oneshot::channel();
     frame
@@ -922,6 +932,7 @@ async fn the_worker_still_serves_the_viewer_driven_jobs_with_a_settings_leg() {
             kind: ObjectStoreKind::Sqlite,
         }),
         STORED_REGION,
+        None,
     );
 
     // An id the C#-written row does not carry, so the poll below cannot pass on
@@ -1079,6 +1090,7 @@ async fn the_workers_settings_leg_closing_does_not_stop_the_write_queue() {
             kind: ObjectStoreKind::Sqlite,
         }),
         STORED_REGION,
+        None,
     );
 
     // Let the worker reach its first `select!` with the write queue still
