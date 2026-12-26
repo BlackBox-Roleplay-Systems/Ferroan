@@ -80,6 +80,7 @@ struct Expected {
     clear: Vec<Clear>,
     parcels: Option<Vec<Value>>,
     kept: usize,
+    install: Option<Install>,
     calls: Vec<String>,
 }
 
@@ -87,6 +88,29 @@ struct Expected {
 #[serde(rename_all = "camelCase")]
 struct Clear {
     setup_default_parcel: bool,
+}
+
+/// What the pin's land channel holds after a load installed it:
+/// `LandChannel.Clear` (874-897) and `TriggerIncomingLandDataFromStorage`
+/// (1905-1984) over the load's answer. `null` is the answer for a load that
+/// never reached `Clear` — an empty file list (886-890) or a throw before it —
+/// and is itself the witness that such a load leaves the region's parcels
+/// alone.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Install {
+    setup_default_parcel: bool,
+    /// Parcels `TriggerIncomingLandDataFromStorage` was handed at 1028: the
+    /// archive's and then the merge's kept ones.
+    offered: usize,
+    /// `TriggerLandObjectRemoved` fired once per parcel `Clear` collected.
+    removed: Vec<String>,
+    /// `TriggerLandObjectAdded` fired once per parcel `AddLandObject` took, in
+    /// the order it took them — the local id order.
+    added: Vec<String>,
+    parcels: Vec<Value>,
+    /// `m_landIDList` run-length encoded, row by row from the south west.
+    grid: Vec<[u32; 2]>,
 }
 
 /// The services the oracle registered, logging each call as it does.
@@ -137,7 +161,15 @@ fn b64(bytes: &[u8]) -> String {
 /// The oracle's record of one `LandData`. An id that is neither a file's nor
 /// an existing parcel's is `random`.
 fn record(parcel: &OarParcel, known: &HashSet<Uuid>) -> Value {
-    let p = &parcel.data;
+    record_parcel(&parcel.data, &parcel.bitmap, known, json!(parcel.data.claim_date))
+}
+
+/// [`record`] over a parcel the region holds rather than one a load read, with
+/// the claim date spelled by the caller. The parcels an install generates take
+/// `Util.UnixTimeSinceEpoch` (`LandManagementModule.cs` 322 and 1957), which is
+/// the wall clock and cannot sit in a fixture the verifier rebuilds and compares
+/// byte for byte, so the oracle records the word `generated` for those.
+fn record_parcel(p: &Parcel, bitmap: &[u8], known: &HashSet<Uuid>, claim: Value) -> Value {
     let id = if known.contains(&p.id) {
         p.id.to_string()
     } else {
@@ -158,7 +190,7 @@ fn record(parcel: &OarParcel, known: &HashSet<Uuid>) -> Value {
     put("auctionId", json!(p.auction));
     put("authBuyerId", json!(p.auth_buyer.to_string()));
     put("category", json!(p.category));
-    put("claimDate", json!(p.claim_date));
+    put("claimDate", claim);
     put("claimPrice", json!(p.claim_price));
     put("salePrice", json!(p.sale_price));
     put("status", json!(p.status));
@@ -188,7 +220,7 @@ fn record(parcel: &OarParcel, known: &HashSet<Uuid>) -> Value {
     put("simwideArea", json!(p.simwide_area));
     put("environment", json!(p.environment.is_some()));
     put("environmentVersion", json!(p.environment_version));
-    put("bitmap", json!(b64(&parcel.bitmap)));
+    put("bitmap", json!(b64(bitmap)));
     put(
         "access",
         json!(
@@ -376,6 +408,204 @@ async fn every_parcel_load_matches_pin8() {
         for (index, (got, want)) in got.iter().zip(want).enumerate() {
             assert_parcel(&format!("{name} parcel {index}"), got, want);
         }
+    }
+}
+
+/// The claim time [`installed_oar`] is given. No archive parcel carries it, so
+/// a parcel whose claim date is it is one the install generated and the fixture
+/// spells its date `generated`.
+const CLAIM_SENTINEL: i32 = i32::MAX;
+
+/// The two record fields D80 settles differently. The pin's auto-extend branch
+/// (`LandManagementModule.cs` 1923-1945) grows a lone parcel's grid and leaves
+/// `Area` and `SimwideArea` alone, so both read the footprint the parcel
+/// arrived with; Ferroan derives them from the expanded footprint (D80, TB97).
+const EXPANDED_AREAS: [&str; 2] = ["area", "simwideArea"];
+
+/// A record with the named fields taken out, for the comparison D80 settles.
+fn without(value: &Value, keys: &[&str]) -> Value {
+    let Some(map) = value.as_object() else {
+        return value.clone();
+    };
+    let mut map = map.clone();
+    for key in keys {
+        map.remove(*key);
+    }
+    Value::Object(map)
+}
+
+/// The map a region seeded with the case's old parcels holds before any load.
+/// [`ParcelMap::insert`] refuses an overlap the way `AddLandObject` does
+/// (769-793), so a row that overlaps one already seeded is not in the map and
+/// `Clear` does not remove it: that is the seed the pin's own leg records, and
+/// what a region started from these same rows would have held.
+fn starting_map(fixture: &Fixture, input: &Input) -> ParcelMap {
+    // INFALLIBLE: every region size the fixture names is inside check_edge.
+    let mut map = ParcelMap::empty([input.region_size; 2]).expect("region size");
+    map.set_estate(
+        Some(if input.zero_estate_owner {
+            Uuid::nil()
+        } else {
+            fixture.estate_owner
+        }),
+        Vec::new(),
+        false,
+    );
+    if input.existing.is_some() {
+        for parcel in existing_parcels(fixture) {
+            map.insert(super::super::StoredParcel {
+                data: parcel.data,
+                bitmap: parcel.bitmap,
+            });
+        }
+    }
+    map
+}
+
+/// `m_landIDList` the way the oracle reads it: row by row from the south west,
+/// each run a local id and its length. [`ParcelMap::cells`] is indexed
+/// `y * width + x` (`Self::at_cell`), which is the pin's `grid[x, y]` read
+/// y-outer and x-inner, so the two are the same walk and 0 is an unclaimed cell
+/// in both.
+fn grid_runs(map: &ParcelMap) -> Vec<[u32; 2]> {
+    let mut runs: Vec<[u32; 2]> = Vec::new();
+    for &cell in map.cells.iter() {
+        match runs.last_mut() {
+            Some(last) if last[0] == cell => last[1] += 1,
+            _ => runs.push([cell, 1]),
+        }
+    }
+    runs
+}
+
+/// The same archive through the pin's install leg: [`installed_oar`] over the
+/// map the region already holds, against what `LandChannel.Clear` and
+/// `TriggerIncomingLandDataFromStorage` left the pinned region's.
+#[tokio::test]
+async fn every_install_matches_pin8() {
+    let fixture: Fixture = serde_json::from_str(FIXTURE).unwrap();
+    assert_eq!(fixture.revision, ferroan_diag::TRANQUILLITY_PIN);
+    let mut known: HashSet<Uuid> = fixture.file_ids.values().copied().collect();
+    known.extend(fixture.existing.iter().map(|row| row.global_id));
+    let named = |id: Uuid| {
+        if known.contains(&id) {
+            id.to_string()
+        } else {
+            "random".to_owned()
+        }
+    };
+
+    for case in &fixture.cases {
+        let name = case.input.name.as_str();
+        if KNOWN_DIFFERENCES.contains(&name) {
+            // The load reads a different parcel there (TB203), so an install
+            // would run over an answer the pin's leg never saw.
+            continue;
+        }
+        let (result, _) = run_case(&fixture, &case.input).await;
+        let start = starting_map(&fixture, &case.input);
+        let Some(want) = case.expected.install.as_ref() else {
+            // Pin8 never reached Clear: an empty file list (886-890) or a throw
+            // before it. Ferroan's load does all its fallible work before it
+            // answers, so nothing is installed either.
+            assert!(
+                matches!(result, Err(_) | Ok(ParcelLoad::Unchanged)),
+                "{name}: Pin8 never reached Clear and Ferroan installed"
+            );
+            continue;
+        };
+        let load = result.unwrap_or_else(|error| panic!("{name}: {error}"));
+        let Some(installed) = installed_oar(&start, &load, CLAIM_SENTINEL) else {
+            panic!("{name}: Pin8 installed and Ferroan left the map alone");
+        };
+        let ParcelLoad::Replace {
+            loaded,
+            kept,
+            setup_default,
+        } = &load
+        else {
+            panic!("{name}: Pin8 replaced the parcels");
+        };
+        assert_eq!(
+            *setup_default, want.setup_default_parcel,
+            "{name}: Clear's argument"
+        );
+        assert_eq!(
+            loaded.len() + kept.len(),
+            want.offered,
+            "{name}: parcels offered at 1028"
+        );
+        assert!(
+            loaded
+                .iter()
+                .chain(kept)
+                .all(|parcel| parcel.data.claim_date != CLAIM_SENTINEL),
+            "{name}: an archive parcel carries the claim sentinel"
+        );
+        // `Clear` fires one removal per parcel it collected (891-895), in the
+        // order the land list holds them.
+        let removed: Vec<String> = start
+            .parcels()
+            .iter()
+            .map(|parcel| named(parcel.id))
+            .collect();
+        assert_eq!(removed, want.removed, "{name}: Clear's removals");
+        // `TriggerLandObjectAdded` fires once per parcel `AddLandObject` took
+        // (1976-1978), in local id order, which is the order the map holds.
+        let added: Vec<String> = installed
+            .parcels()
+            .iter()
+            .map(|parcel| named(parcel.id))
+            .collect();
+        assert_eq!(added, want.added, "{name}: the adds");
+        assert_eq!(
+            installed.parcels().len(),
+            want.parcels.len(),
+            "{name}: installed parcel count"
+        );
+        for (index, (parcel, pin)) in
+            installed.parcels().iter().zip(&want.parcels).enumerate()
+        {
+            let bitmap = match installed.stored_bitmap(parcel.local_id) {
+                Some(bytes) => bytes.to_vec(),
+                // A generated parcel has no row, and the pin's SetLandBitmap
+                // (1342-1346) syncs LandData.Bitmap from the live grid before
+                // the add fires.
+                None => installed.cells_bitmap(parcel.local_id),
+            };
+            let claim = if parcel.claim_date == CLAIM_SENTINEL {
+                json!("generated")
+            } else {
+                json!(parcel.claim_date)
+            };
+            let got = record_parcel(parcel, &bitmap, &known, claim);
+            let label = format!("{name} installed parcel {index}");
+            // D80: a lone parcel that owns every cell of the grid and arrived
+            // with a stored row is the one the pin's auto-extend branch grew,
+            // and the pin leaves its area at the footprint it arrived with.
+            // Ferroan derives it from the expanded one, so these are the two
+            // fields the comparison goes around.
+            let local_id = u32::try_from(parcel.local_id).unwrap_or(u32::MAX);
+            let lone = installed.parcels().len() == 1
+                && installed.stored_bitmap(parcel.local_id).is_some()
+                && installed.cells.iter().all(|cell| *cell == local_id);
+            if lone && !same(&got["area"], &pin["area"]) {
+                assert!(
+                    same(&got["area"], &json!(installed.cells.len() * 16)),
+                    "{name}: D80 derives the area from the expanded footprint, got {} and Pin8 {}",
+                    got["area"],
+                    pin["area"]
+                );
+                assert_parcel(
+                    &label,
+                    &without(&got, &EXPANDED_AREAS),
+                    &without(pin, &EXPANDED_AREAS),
+                );
+            } else {
+                assert_parcel(&label, &got, pin);
+            }
+        }
+        assert_eq!(grid_runs(&installed), want.grid, "{name}: the grid");
     }
 }
 
