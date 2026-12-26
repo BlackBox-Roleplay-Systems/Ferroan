@@ -268,4 +268,31 @@ mod tests {
         assert_eq!(apparent_time_seconds(Some(0.25)), 21600.0);
         assert_eq!(apparent_time_seconds(Some(0.0)), 0.0);
     }
+
+    /// The recording carries no fraction where the two precisions part, so this
+    /// is the test single precision rests on. Over the six distinct fractions
+    /// its nine sections hold, the `f32` chain and the same chain in `f64`
+    /// render alike, and the seconds answer does not part either:
+    /// `86400f * 0.49999997f` is `43199.99609375` in `f32` and
+    /// `43199.997425079346` in `f64`, and the wider product narrows to that
+    /// same `f32`, so a chain widened to `f64` and narrowed once at the end
+    /// answers every recorded number and every recorded string. The two
+    /// fractions below are where `docs/found/Q547.md`'s census measures the
+    /// chains parting, and the expectations are the pin's `OsslTimeToString`
+    /// (`LSLSystemAPI.cs` 14117-14123) read at them and recorded in that bullet:
+    /// one second and nine seconds into the day, each as the `f32` nearest it.
+    #[test]
+    fn the_recording_carries_no_fraction_where_the_two_precisions_part() {
+        // The `f32` nearest 1/86400 and the `f32` nearest 9/86400, the two the
+        // census bullet writes out by bits so the claim can be checked by eye.
+        let one_second = f32::from_bits(0x37422e45);
+        let nine_seconds = f32::from_bits(0x38da740e);
+        assert_eq!(one_second, (1.0f64 / 86400.0f64) as f32);
+        assert_eq!(nine_seconds, (9.0f64 / 86400.0f64) as f32);
+        // `f32` truncates each field; `f64` answers `00:00:00` and `00:00:09`,
+        // which is the divergence and the reason neither chain can be checked
+        // against the recording alone.
+        assert_eq!(apparent_time_string(Some(one_second), true), b"00:00:01");
+        assert_eq!(apparent_time_string(Some(nine_seconds), true), b"00:00:08");
+    }
 }

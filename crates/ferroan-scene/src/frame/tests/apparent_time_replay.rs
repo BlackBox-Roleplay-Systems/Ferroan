@@ -70,10 +70,19 @@ const APPARENT_IDENTITY: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 /// The flat ground under the part. No call in this row samples it.
 const APPARENT_GROUND: f32 = 20.0;
 
-/// The region's day the rig installs: Q461's `SunMoonDayRegionDayLength` and
-/// `SunMoonDayRegionDayOffset` (`tools/script-oracle/Sets/SunMoonDay.cs`), so
-/// the frame replay and the pin's recording run the same cycle and a fraction
-/// means the same thing in both.
+/// The region's day this test installs: the length and the offset Q461's rig
+/// sets (`tools/script-oracle/Sets/SunMoonDay.cs` 122-123, `7200` and `1800`),
+/// taken for the reason the four instants below need one — a 7200-second day
+/// makes `((now + 1800) % 7200) / 7200` an exact quarter at each of them, so
+/// the four answers are round numbers and not a solved fraction. **This row's
+/// recording does not run that cycle.** Its rig installs
+/// `ApparentTimeFrozenDayLength = int.MaxValue` with an offset solved per
+/// section (`tools/script-oracle/Sets/ApparentTime.cs` 214-226, whose own note
+/// says "Q461's two day cycles are the pair this replaces"), and
+/// `fixtures/script-oracle/apparent-time.txt` carries no `7200` at all. What
+/// the two share is the meaning of a fraction — a fraction of one region day,
+/// which the pin scales by `86400f` for the seconds and by `24f` for the
+/// rendered clock — and not a cycle length.
 const APPARENT_DAY_LENGTH: i32 = 7200;
 const APPARENT_DAY_OFFSET: i32 = 1800;
 
@@ -467,16 +476,38 @@ fn the_region_day_answers_the_same_reading_from_all_four() {
 /// `GetEnvironment(pos)` (987-994) or `GetEnvironment(x, y)` (997-1004), the two
 /// forms that read the land channel; the word "Region" in two of the four names
 /// marks no distinction the code makes. Had the frame read the parcel, the
-/// seconds below would be the cell's and not the region's.
+/// seconds below would be the cell's and not the region's — which is only a
+/// contrast worth drawing if the cell is live, so the test reads the pin's
+/// land-channel lookup on the very map and the very position the frame is built
+/// from and requires the cell's own day before it asks the four names anything.
 #[test]
 fn a_parcel_with_its_own_environment_answers_the_regions_day() {
-    let frame = apparent_frame(Some(parcel_cell(
-        r#"{"day_length":9000,"day_offset":1234}"#,
-    )));
-    install(
-        &frame,
-        region_module(APPARENT_DAY_LENGTH, APPARENT_DAY_OFFSET),
+    let parcels = parcel_cell(r#"{"day_length":9000,"day_offset":1234}"#);
+    let module = region_module(APPARENT_DAY_LENGTH, APPARENT_DAY_OFFSET);
+
+    // `GetEnvironment(Vector3)` (987-994) and `GetEnvironment(x, y)` (997-1004)
+    // are one method here, [`EnvironmentModule::get_environment_at`], and this
+    // is the lookup neither of Q547's four names reaches. A cell that did not
+    // resolve — one the map does not cover, or one the parser refuses — would
+    // answer the region's 7200 and 1800 and the four assertions below would
+    // then prove nothing the file's other tests do not.
+    let (cell_length, cell_offset) = {
+        let at = module
+            .get_environment_at(&parcels, APPARENT_AT[0], APPARENT_AT[1])
+            .expect("the parcel lookup the pin's land-channel forms make");
+        (at.day_length, at.day_offset)
+    };
+    assert_eq!(
+        cell_length, 9000,
+        "the parcel cell did not resolve to its own day length"
     );
+    assert_eq!(
+        cell_offset, 1234,
+        "the parcel cell did not resolve to its own day offset"
+    );
+
+    let frame = apparent_frame(Some(parcels));
+    install(&frame, module);
     freeze(&frame, APPARENT_NOON);
 
     assert_eq!(
