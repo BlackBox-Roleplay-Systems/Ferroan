@@ -579,6 +579,11 @@ mod scene_inventory_edits;
 mod scene_inventory_getters;
 mod scene_link_inventory;
 mod scene_object_animation;
+// Q757's own module, in the same run: the `ObjectOwner` post into the inbound
+// queue and the frame's apply behind it, while this file is being split
+// (Q795c). The port of the pin's `Scene.ObjectOwner` body and of its deed gate
+// is `object_owner`.
+mod scene_object_owner;
 mod scene_position;
 mod scene_region_identity;
 mod scene_remote_load;
@@ -36426,6 +36431,7 @@ mod tests {
     mod creation_replay;
     mod crossing_attachments;
     mod damage_health_replay;
+    mod deed_object;
     mod detach;
     mod detected_identity_replay;
     mod detected_pose_replay;
