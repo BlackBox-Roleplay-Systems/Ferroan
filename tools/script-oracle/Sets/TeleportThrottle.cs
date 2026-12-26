@@ -202,7 +202,10 @@ internal static partial class Program
     /// <summary>
     /// The three sections, in the order the recording runs them. Each leg's
     /// sleep is what the *previous* leg left the bucket to wait out, so the
-    /// first leg of every section sleeps nothing.
+    /// first leg of every section sleeps nothing, and a leg boundary is always a
+    /// real sleep: two groups of calls with nothing between them are one leg,
+    /// because the script text carries an `llSleep` per boundary and the run holds
+    /// the two against each other leg for leg.
     /// </summary>
     private static readonly TtSection[] TtSections =
     {
@@ -241,22 +244,18 @@ internal static partial class Program
             TtShoutThrottledAgent, TtShoutThrottledAgent, TtShoutThrottledAgent,
             TtShoutThrottledAgent,
         }),
-        // Five calls whose landmark the inventory does not hold: the pin answers
-        // each with its own shout and never reaches the bucket, so the burst is
-        // still full behind them and the five spent nothing. The leg after them
-        // then answers four of five and refuses the fifth. Four teleports and six
-        // shouts, five of them the landmark's.
+        // Ten calls and no sleep between them, so one leg. The first five ask for
+        // a landmark the inventory does not hold: the pin answers each with its own
+        // shout and never reaches the bucket, so the burst is still full behind
+        // them and the five spent nothing. The next five then answer four and
+        // refuse the fifth. Four teleports and six shouts, five of them the
+        // landmark's.
         new TtSection("landmark-missing", new TtLeg[]
         {
-            // Five calls the pin answers with its own shout, before the throttle.
-            new TtLeg("missing", 0, new[]
+            new TtLeg("calls", 0, new[]
             {
                 TtFn.MissingLandmark, TtFn.MissingLandmark, TtFn.MissingLandmark,
                 TtFn.MissingLandmark, TtFn.MissingLandmark,
-            }),
-            // The burst is still full, which is what the five above spent nothing.
-            new TtLeg("burst", 0, new[]
-            {
                 TtFn.Agent, TtFn.Agent, TtFn.Agent, TtFn.Agent, TtFn.Agent,
             }),
         }, 4, new[]
@@ -264,18 +263,18 @@ internal static partial class Program
             TtShoutMissingLandmark, TtShoutMissingLandmark, TtShoutMissingLandmark,
             TtShoutMissingLandmark, TtShoutMissingLandmark, TtShoutThrottledAgent,
         }),
-        // Four through `llTeleportAgent` empty the bucket, and the fifth through
+        // One leg of five calls and no sleep between them. Four through
+        // `llTeleportAgent` empty the bucket, and the fifth through
         // `llTeleportAgentGlobalCoords` is refused by the same bucket: one bucket
         // per script, shared by the functions rather than kept per function or
         // per prim. Four teleports and one shout, and that shout is the
         // GlobalCoords form's own.
         new TtSection("shared", new TtLeg[]
         {
-            new TtLeg("agent", 0, new[]
+            new TtLeg("calls", 0, new[]
             {
-                TtFn.Agent, TtFn.Agent, TtFn.Agent, TtFn.Agent,
+                TtFn.Agent, TtFn.Agent, TtFn.Agent, TtFn.Agent, TtFn.GlobalCoords,
             }),
-            new TtLeg("global-coords", 0, new[] { TtFn.GlobalCoords }),
         }, 4, new[] { TtShoutThrottledGlobal }),
     };
 
@@ -347,6 +346,17 @@ internal static partial class Program
     private static string TtRun(string revision, bool yengine)
     {
         TtSection[] sections = TtSections;
+        // A leg boundary is a real sleep, and the replay holds the script text
+        // against the recording leg for leg, so a leg after the first that sleeps
+        // nothing would put a `leg` line in the recording with no `llSleep` to
+        // match it. Checked before any engine runs, because it costs nothing to
+        // say now and two minutes to find out later.
+        foreach (TtSection section in sections)
+            for (int i = 1; i < section.Legs.Length; i++)
+                Require(section.Legs[i].SleepBeforeMs > 0,
+                    "the " + section.Slug + " section's leg " + i
+                        + " sleeps nothing, so it is part of the leg before it");
+
         var runs = new (string Engine, string Body)[sections.Length];
         for (int i = 0; i < sections.Length; i++)
             runs[i] = TtSectionRun(sections[i], i, yengine);
