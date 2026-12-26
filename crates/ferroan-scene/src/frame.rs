@@ -3003,16 +3003,6 @@ pub(crate) enum Request {
         message: String,
         reply: oneshot::Sender<usize>,
     },
-    /// `RestartModule.DoOneNotice`'s countdown notice (Q726):
-    /// `m_Scene.ForEachRootClient(client => client.SendAlertMessage(msg_id,
-    /// msg_id, extra))` (`RestartModule.cs` 203–217) — the restart notice to
-    /// every root client, built from this region's name, which the walk reads
-    /// off the live model, and the seconds to the next rung. The reply counts
-    /// the roots offered, as [`Request::EstateAlert`] counts.
-    RestartNotice {
-        seconds: i32,
-        reply: oneshot::Sender<usize>,
-    },
     /// What `estate show` (245-263) reads off the live `Scene.RegionInfo`: the
     /// region name, the two map-tile coordinates the four setters' filter
     /// compares against, and the estate settings' three printed fields.
@@ -3845,6 +3835,16 @@ pub(crate) enum Request {
     /// [`Self::GiveAlert`] does.
     ResponseForward {
         job: inventory_transfer::ResponseJob,
+    },
+    /// `RestartModule.DoOneNotice`'s countdown notice (Q726):
+    /// `m_Scene.ForEachRootClient(client => client.SendAlertMessage(msg_id,
+    /// msg_id, extra))` (`RestartModule.cs` 203–217) — the restart notice to
+    /// every root client, built from this region's name, which the walk reads
+    /// off the live model, and the seconds to the next rung. The reply counts
+    /// the roots offered, as [`Request::EstateAlert`] counts.
+    RestartNotice {
+        seconds: i32,
+        reply: oneshot::Sender<usize>,
     },
     /// `BotManager.ResumeBotMovement` (`BotManager.cs` 1280–1298, Q635): the
     /// gate, the pause flag, and either the re-sent move toward
@@ -11117,9 +11117,6 @@ fn answer(
         Request::EstateAlert { message, reply } => {
             let _ = reply.send(scene.estate_alert(&message));
         }
-        Request::RestartNotice { seconds, reply } => {
-            let _ = reply.send(scene.restart_notice(seconds));
-        }
         Request::EstateConsole { reply } => {
             // 248-249 read `Scene.RegionInfo` and its `EstateSettings`, and the
             // four setters' filter (96-99, 135-138, 173-176, 197-200) reads
@@ -11983,6 +11980,9 @@ fn answer(
         }
         Request::ResponseForward { job } => {
             scene.deliver_response_forward(&job);
+        }
+        Request::RestartNotice { seconds, reply } => {
+            let _ = reply.send(scene.restart_notice(seconds));
         }
         Request::ResumeBotMovement { bot, owner, reply } => {
             // `BotManager.ResumeBotMovement` (`BotManager.cs` 1280–1298)
