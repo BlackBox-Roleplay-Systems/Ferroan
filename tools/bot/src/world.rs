@@ -734,9 +734,7 @@ mod tests {
     const AVATARS_CAPTURE: &[u8] = include_bytes!("../../../fixtures/avatars/avatars.cap");
 
     /// `Vector4.UnitW`: the plane a region writes when it has not computed one.
-    const UNIT_W: [u8; 16] = [
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x3f,
-    ];
+    const UNIT_W: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x3f];
 
     fn captured_packets() -> impl Iterator<Item = IncomingPacket> {
         ferroan_capture::read_capture(AVATARS_CAPTURE)
@@ -814,7 +812,9 @@ mod tests {
     /// position, and a block whose flag is clear is a prim and has none.
     #[test]
     fn the_terse_block_plane_sits_between_the_flag_and_the_position() {
-        let marker = [0xde, 0xad, 0xbe, 0xef, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x3f];
+        let marker = [
+            0xde, 0xad, 0xbe, 0xef, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x3f,
+        ];
         let mut data = vec![0u8; 6 + 16 + 12];
         data[0..4].copy_from_slice(&7u32.to_le_bytes());
         data[5] = 1;

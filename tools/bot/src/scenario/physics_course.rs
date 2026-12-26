@@ -126,8 +126,17 @@ pub async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, St
     let (samples, dropped) = watcher.seen.take_pose_samples().unwrap_or_default();
     let count = rezzed.len();
     let written = write_samples(harness, &samples, dropped);
-    let cleared = clear_course(&mut walker.session, &mut watcher.session, &mut rezzed).await;
-    let check = check.and(written).and(cleared);
+    let (confirmed, cleared) =
+        clear_course(&mut walker.session, &mut watcher.session, &mut rezzed).await;
+    // Said whatever the walk decided, and carried into the failure below as
+    // well: "the prims are gone" has to be witnessed by a run that failed, not
+    // only by one that passed.
+    let cleanup = format!("{confirmed} of {count} deletes confirmed on both circuits");
+    let mut problems: Vec<String> = Vec::new();
+    problems.extend(check.err());
+    problems.extend(written.err());
+    problems.extend(cleared.err());
+    let verdict = verdict(problems, &cleanup);
 
     let (_seen, leaving_kills) = super::finish_observed_walk(
         harness,
@@ -135,15 +144,26 @@ pub async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, St
         &harness.chat,
         walker,
         &harness.owner,
-        check,
+        verdict,
         false,
     )
     .await?;
     Ok(format!(
-        "physics-course: pass ({count} prims rezzed and deleted, {} pose samples, \
+        "physics-course: pass ({cleanup}, {} pose samples, \
          {dropped} dropped, {leaving_kills} leaving kills)\nlive: run passed",
         samples.len()
     ))
+}
+
+/// The run's verdict, built from every part and not from the first failure
+/// alone. A run that failed part-way still has to say whether its prims are
+/// gone, and the cleanup sentence is the only place that is witnessed, so it
+/// is appended to the failure rather than dropped by it.
+fn verdict(problems: Vec<String>, cleanup: &str) -> Result<(), String> {
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(format!("{} (after {cleanup})", problems.join("; ")))
 }
 
 /// Both circuits have to know the walker before the course is placed: the
@@ -246,7 +266,12 @@ async fn walk_course(
     watcher.seen.peer_terse = None;
     let mut latest = walker.seen.own_position.unwrap_or(start);
     for index in 0..SCRIPT_STEPS {
-        let update = world::agent_update(walker.session.agent(), latest, facing, world::CONTROL_AT_POS);
+        let update = world::agent_update(
+            walker.session.agent(),
+            latest,
+            facing,
+            world::CONTROL_AT_POS,
+        );
         walker
             .session
             .send(&update, false)
@@ -285,6 +310,7 @@ fn advanced(position: Vec3, start: Vec3, forward: Vec3) -> bool {
 
 /// Delete every piece this run rezzed and wait for its kill on both circuits.
 ///
+/// Returns how many deletes both circuits confirmed, and every failure found.
 /// Every piece is attempted even after one fails, and every failure is reported,
 /// because a run that leaves three of four standing is worse than one that
 /// reports three problems. Drains `rezzed` as it goes, so the caller's own
@@ -293,8 +319,9 @@ async fn clear_course(
     walker: &mut Session,
     watcher: &mut Session,
     rezzed: &mut Vec<(&'static str, SeenObject)>,
-) -> Result<(), String> {
+) -> (usize, Result<(), String>) {
     let agent = walker.agent();
+    let mut confirmed = 0;
     let mut failures = Vec::new();
     while let Some((name, prim)) = rezzed.first().copied() {
         let outcome = async {
@@ -306,15 +333,16 @@ async fn clear_course(
             super::wait_kill(walker, watcher, prim.local_id).await
         }
         .await;
-        if let Err(error) = outcome {
-            failures.push(format!("{name}: {error}"));
+        match outcome {
+            Ok(_) => confirmed += 1,
+            Err(error) => failures.push(format!("{name}: {error}")),
         }
         rezzed.remove(0);
     }
     if failures.is_empty() {
-        Ok(())
+        (confirmed, Ok(()))
     } else {
-        Err(failures.join("; "))
+        (confirmed, Err(failures.join("; ")))
     }
 }
 
@@ -471,5 +499,45 @@ mod tests {
             "the refused samples are reported, not hidden:\n{text}"
         );
         assert_eq!(text.lines().count(), 6, "the header and no rows:\n{text}");
+    }
+
+    /// A failure in the middle still reports the cleanup. This is the sentence
+    /// the "prims are gone after a forced failure" evidence is read from, so a
+    /// verdict that dropped it on the way out would leave that evidence
+    /// unwitnessed while every passing run still looked right.
+    #[test]
+    fn a_failure_still_reports_that_the_course_is_gone() {
+        let cleanup = "4 of 4 deletes confirmed on both circuits";
+        assert_eq!(verdict(Vec::new(), cleanup), Ok(()));
+        let one = verdict(
+            vec!["the walker did not travel 1 m forward".to_string()],
+            cleanup,
+        )
+        .expect_err("one problem is a failure");
+        assert!(
+            one.contains(cleanup),
+            "the failure carries the cleanup: {one}"
+        );
+        assert!(one.contains("did not travel"), "{one}");
+        let both = verdict(
+            vec![
+                "step at [1, 2, 3]: timed out".to_string(),
+                "wall at [4, 5, 6]: timed out".to_string(),
+            ],
+            cleanup,
+        )
+        .expect_err("two problems are a failure");
+        assert!(
+            both.contains("step at") && both.contains("wall at"),
+            "{both}"
+        );
+        assert!(
+            both.contains(cleanup),
+            "both failures still carry it: {both}"
+        );
+        assert!(
+            both.contains("; "),
+            "every failure is reported and not only the first: {both}"
+        );
     }
 }
