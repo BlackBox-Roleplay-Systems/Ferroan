@@ -663,7 +663,7 @@ fn a_place_inside_the_two_minute_bound_holds_and_one_past_it_is_freed() {
 /// (1728) — and a packet for another transfer, or for one already finished,
 /// leaves it alone and tells nobody. `HandleAbortXfer`
 /// (`LLClientView.cs` 10366-10370) is the route, and the download machine's own
-/// abort runs beside it on the same post (`inbound.rs` 1508-1516).
+/// abort runs beside it on the same post (`inbound.rs` 1514-1526).
 #[test]
 fn an_abort_ends_the_upload_only_on_its_own_id() {
     let mut scene = bare_scene();
@@ -686,7 +686,14 @@ fn an_abort_ends_the_upload_only_on_its_own_id() {
         .id;
 
     // Another transfer's id: 1725's test fails, so nothing happens at all.
-    apply_inbound(Inbound::XferAbort { xfer_id: id + 1 }, &mut scene, None);
+    apply_inbound(
+        Inbound::XferAbort {
+            agent: AGENT,
+            xfer_id: id + 1,
+        },
+        &mut scene,
+        None,
+    );
     assert!(
         packets(&feed).is_empty(),
         "an abort for another id sends nothing and leaves the place (1725)"
@@ -702,7 +709,14 @@ fn an_abort_ends_the_upload_only_on_its_own_id() {
     );
 
     // The upload's own id: the place goes and the viewer is told.
-    apply_inbound(Inbound::XferAbort { xfer_id: id }, &mut scene, None);
+    apply_inbound(
+        Inbound::XferAbort {
+            agent: AGENT,
+            xfer_id: id,
+        },
+        &mut scene,
+        None,
+    );
     let seen = packets(&feed);
     assert_eq!(
         alerts(&seen),
@@ -720,10 +734,124 @@ fn an_abort_ends_the_upload_only_on_its_own_id() {
 
     // A second abort on the same id, now that the upload is over: 1725's null
     // test, and the place is not there to end.
-    apply_inbound(Inbound::XferAbort { xfer_id: id }, &mut scene, None);
+    apply_inbound(
+        Inbound::XferAbort {
+            agent: AGENT,
+            xfer_id: id,
+        },
+        &mut scene,
+        None,
+    );
     assert!(
         packets(&feed).is_empty(),
         "an abort after the upload ended tells nobody"
+    );
+}
+
+/// 1846 subscribes `AbortTerrainXferHandler` on the client that asked, and
+/// `DropTerrainUploader` takes that subscription off again at 1809, so an
+/// `AbortXfer` any other viewer sends fires no handler and leaves the owner's
+/// upload alone whatever id it carries — the pin's absent subscription on that
+/// client doing the work, and not a test in the handler. The download beside it
+/// is the pin's other case: `XferModule.NewClient` 201-203 subscribes
+/// `AbortXfer` on every client, so the download answers any client's id
+/// (`XferModule.cs` 306) and `docs/found/Q735.md` 11 registers that; this is the
+/// upload's half only, and changing the download's would diverge from both. The
+/// mutant this kills frees the owner's place and sends them 1728's alert for a
+/// packet they never sent, which no other test in this file can see because
+/// every abort it posts is the owner's.
+#[test]
+fn a_strangers_abort_for_the_regions_upload_id_leaves_the_place_alone() {
+    let mut scene = bare_scene();
+    let feed = open_stored_viewer(&mut scene, AGENT);
+    let stranger = open_stored_viewer(&mut scene, OTHER);
+    let _ = packets(&feed);
+    let _ = packets(&stranger);
+
+    apply_inbound(
+        Inbound::UploadTerrain {
+            agent: AGENT,
+            client_filename: CLIENT_NAME.to_owned(),
+        },
+        &mut scene,
+        None,
+    );
+    let id = asks(&packets(&feed))
+        .first()
+        .copied()
+        .expect("the upload's ask")
+        .xfer_id
+        .id;
+
+    // The owner has taken no packet, and the place is aged back so that a stamp
+    // the stranger's abort moved would move by the whole age and not by the
+    // millisecond two posts in one test share.
+    let before = aged_back(&mut scene);
+    assert_eq!(taken(&scene), 0, "the owner has taken no packet");
+
+    // The upload's own id, sent by somebody else. 1846's absent subscription on
+    // that client is what answers it, so 1725's id test and 1727's drop both
+    // stay unrun.
+    apply_inbound(
+        Inbound::XferAbort {
+            agent: OTHER,
+            xfer_id: id,
+        },
+        &mut scene,
+        None,
+    );
+
+    assert!(
+        packets(&stranger).is_empty(),
+        "1846's subscription is on the owner, so the stranger is told nothing"
+    );
+    assert!(
+        packets(&feed).is_empty(),
+        "and the owner is told nothing either: the packet fired no handler at all"
+    );
+    assert_eq!(
+        scene.terrain_upload_stamp().expect("the place is held"),
+        before,
+        "the place is untouched, so its stamp is as it was"
+    );
+    assert_eq!(
+        scene
+            .terrain_upload
+            .as_ref()
+            .expect("the place is still held")
+            .upload
+            .xfer_id(),
+        id,
+        "and the place still holds the owner's upload on its own id"
+    );
+
+    // The owner's own abort on that same id then ends it, on 1727's drop and
+    // 1728's alert — so the stranger's packet cost the upload nothing.
+    apply_inbound(
+        Inbound::XferAbort {
+            agent: AGENT,
+            xfer_id: id,
+        },
+        &mut scene,
+        None,
+    );
+    let seen = packets(&feed);
+    assert_eq!(
+        alerts(&seen),
+        [ABORTED_ALERT],
+        "1728's text, and none of it earned by the stranger"
+    );
+    assert!(
+        asks(&seen).is_empty() && confirms(&seen).is_empty() && aborts(&seen).is_empty(),
+        "no packet besides the alert"
+    );
+    assert!(
+        scene.terrain_upload.is_none(),
+        "1727's `DropTerrainUploader`, now and only now"
+    );
+    assert!(
+        packets(&stranger).is_empty(),
+        "and the stranger is told nothing at the end either"
     );
 }
 
@@ -1555,7 +1683,10 @@ fn a_second_completion_inside_one_decode_is_refused_and_reports_the_bound() {
         "the refusal reports region.terrain-decode-jobs"
     );
 
-    drop(maybe_map);
+    // The two `upload` calls above are the last use of the borrow, so NLL has
+    // already released `map` for the readings below and no explicit release is
+    // owed: `drop` over an `Option<&mut Heightmap>` is clippy's `drop_non_drop`
+    // and drops nothing.
     assert!(
         map.cells().iter().all(|&cell| cell == 0.0),
         "the ground is as it was: neither file reached the merge"

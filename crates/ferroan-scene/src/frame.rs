@@ -6689,10 +6689,10 @@ impl TerrainFrame {
         self.push(Inbound::XferConfirm { xfer_id, packet })
     }
 
-    /// [`Inbound::XferAbort`] (`XferModule.cs` 302, Q735): the viewer ended
-    /// a transfer.
-    pub fn xfer_abort(&self, xfer_id: u64) -> Result<(), TerrainError> {
-        self.push(Inbound::XferAbort { xfer_id })
+    /// [`Inbound::XferAbort`] (`XferModule.cs` 302, Q735): the viewer ended a
+    /// transfer, and `agent` is the client it arrived on for the upload's half.
+    pub fn xfer_abort(&self, agent: Uuid, xfer_id: u64) -> Result<(), TerrainError> {
+        self.push(Inbound::XferAbort { agent, xfer_id })
     }
 
     /// Tests only (Q735): shift the clock the frame loop's `xfer_tick` hands

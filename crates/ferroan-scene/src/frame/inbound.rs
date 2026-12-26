@@ -661,7 +661,13 @@ pub(super) enum Inbound {
         packet: u32,
     },
     /// `AbortXfer` (`XferModule.cs` 302, Q735): the viewer ended a transfer.
+    /// `agent` is the client the circuit received it on: the download machine's
+    /// subscription is on every client (`XferModule.NewClient` 201-203) and so
+    /// answers any, while the upload's is on the one that asked
+    /// (`EstateManagementModule.cs` 1846) and carries the agent for it to
+    /// compare (Q738).
     XferAbort {
+        agent: Uuid,
         xfer_id: u64,
     },
     /// One `SendXferPacket` (High 18) of an upload (Q738): the viewer is sending
@@ -1505,17 +1511,18 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
                 scene.deliver_xfer_chunks(chunks);
             }
         }
-        Inbound::XferAbort { xfer_id } => {
+        Inbound::XferAbort { agent, xfer_id } => {
             scene.xfer.abort_xfer(xfer_id);
             // Q738: `AbortXfer` reaches the download machine and the upload's
             // place through the same packet — the pin's `HandleAbortXfer`
-            // (`LLClientView.cs` 10366-10370) raises `OnAbortXfer`, which the
-            // xfer module subscribes once per client (`XferModule.cs` 203) and
-            // the estate module subscribes per upload
-            // (`EstateManagementModule.cs` 1846, unsubscribed at 1809) — and
-            // each answers only when the id is its own (`XferModule.cs` 306 and
-            // `EstateManagementModule.cs` 1725).
-            scene.abort_terrain_upload(xfer_id);
+            // (`LLClientView.cs` 10366-10370) raises `OnAbortXfer` on the client
+            // the packet arrived on, which the xfer module subscribes on every
+            // client (`XferModule.cs` 203) and the estate module subscribes only
+            // on the one that asked (`EstateManagementModule.cs` 1846,
+            // unsubscribed at 1809) — so the download answers any client's id
+            // (`XferModule.cs` 306) and the upload answers one client's, and only
+            // on its own id (`EstateManagementModule.cs` 1725).
+            scene.abort_terrain_upload(agent, xfer_id);
         }
         Inbound::XferUploadPacket {
             agent,

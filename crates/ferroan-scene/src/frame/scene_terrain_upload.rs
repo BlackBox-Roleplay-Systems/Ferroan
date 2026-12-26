@@ -337,16 +337,27 @@ impl Scene {
     }
 
     /// `AbortTerrainXferHandler` (`EstateManagementModule.cs` 1721-1731): the
-    /// viewer ended a transfer. The place goes only when the id is the upload's
+    /// viewer ended a transfer. 1846 subscribes this handler on the client that
+    /// asked, so `agent`, the client the packet arrived on, is compared with the
+    /// place's viewer first and a packet from anyone else fires nothing at all,
+    /// whatever id it carries — the pin's absent subscription on that client
+    /// doing the work. The place then goes only when the id is the upload's
     /// (1725) — a packet for another transfer, or for one already finished,
     /// leaves it alone and the viewer is told nothing — and then the place is
-    /// dropped (1727) and the viewer is told (1728). `HandleAbortXfer`
-    /// (`LLClientView.cs` 10366-10370) is the route, and the download machine's
-    /// own abort runs beside it on the same post.
-    pub(super) fn abort_terrain_upload(&mut self, xfer_id: u64) {
+    /// dropped (1727) and 1728 tells `remoteClient`, which 1846 makes the
+    /// place's viewer and this sends to. `HandleAbortXfer` (`LLClientView.cs`
+    /// 10366-10370) is the route, and the download machine's own abort runs
+    /// beside it on the same post and answers any client's, because
+    /// `XferModule.NewClient` 201-203 subscribes it on every client (Q735).
+    pub(super) fn abort_terrain_upload(&mut self, agent: Uuid, xfer_id: u64) {
         let Some(place) = self.terrain_upload.as_ref() else {
             return;
         };
+        // 1846 subscribes on the client that asked, so another viewer's abort
+        // reaches no handler and leaves the place alone.
+        if agent != place.client {
+            return;
+        }
         if !place.upload.ends_on_abort(xfer_id) {
             return;
         }

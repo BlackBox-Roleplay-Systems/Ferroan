@@ -27,7 +27,11 @@ carries no gate, because `HandleSendXferPacket` (10354-10358) runs none, and it 
 agent the circuit received the packet on, because 1845 subscribes the upload's handler on
 that one client and the frame therefore answers a packet only for the viewer the region's
 single place belongs to. `Inbound::XferAbort` runs the download machine's `abort_xfer` and
-the upload's `abort_terrain_upload` in order, each answering only its own id.
+the upload's `abort_terrain_upload` in order, and the two answer differently: the download
+answers any client's id, because `XferModule.NewClient` (201-203) subscribes it on every
+client and Q735 registered that, while the upload answers one client's, and only on its own
+id (1725), because 1846 subscribes its handler on the client that asked and 1809 takes that
+subscription off again.
 
 The decode worker is this crate's, `src/terrain_decode.rs`: one `tokio::spawn`ed task,
 started once at `src/startup.rs` 1291-1296 beside the store worker and aborted in both

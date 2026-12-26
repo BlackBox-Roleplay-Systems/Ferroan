@@ -656,7 +656,7 @@ pub(super) fn scene_call_with_address(
             ping_ms,
         } => queued(frame.xfer_request(agent, xfer_id, file_name, task_throttle, ping_ms)),
         SceneCall::XferConfirm { xfer_id, packet } => queued(frame.xfer_confirm(xfer_id, packet)),
-        SceneCall::XferAbort { xfer_id } => queued(frame.xfer_abort(xfer_id)),
+        SceneCall::XferAbort { xfer_id } => queued(frame.xfer_abort(agent, xfer_id)),
         // Q738's upload: the viewer's `SendXferPacket` reaches the terrain
         // upload machine through the frame the same way the download's chunks
         // reach Q735's. The pin's `HandleSendXferPacket`

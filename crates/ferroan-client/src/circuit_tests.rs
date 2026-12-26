@@ -17596,7 +17596,7 @@ async fn an_xfer_download_walks_out_through_the_circuit_and_back() {
                 Ok(SceneReply::Applied)
             }
             SceneCall::XferAbort { xfer_id } => {
-                routed.xfer_abort(*xfer_id).unwrap();
+                routed.xfer_abort(agent, *xfer_id).unwrap();
                 Ok(SceneReply::Applied)
             }
             other => panic!("unexpected scene call {other:?}"),

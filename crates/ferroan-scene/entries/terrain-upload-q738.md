@@ -22,10 +22,10 @@ the load. The place is one per region and the second viewer is told to wait its 
 (1851-1854, two spaces after the period); a place whose viewer left or that received
 nothing for `TerrainUploadIdle`, two minutes (1793), is given up when the next upload
 asks (1831-1836), logged as 1834 does and freed as `DropTerrainUploader` (1805-1813)
-does; an abort ends the upload only on its own id (1725) and alerts
-`Terrain Upload aborted by the client` (1728); a completed file frees the place *before*
-the load (1737-1739), answers `Terrain Upload Complete. Loading....` (1742), and hands
-the file to the region's decode worker under the viewer's own name. The size the machine
+does; an abort ends the upload only for the client 1846 subscribed and only on its own id
+(1725), and alerts `Terrain Upload aborted by the client` (1728); a completed file frees the
+place *before* the load (1737-1739), answers `Terrain Upload Complete. Loading....` (1742), and
+hands the file to the region's decode worker under the viewer's own name. The size the machine
 begins with is `MaxTerrainFileSize()` (1799-1803) over this region's own geometry,
 `max(13 * points, 16L << 20) + 65536`, re-derived in `max_terrain_file_size` and not read
 off Q736's ceiling constant, which is a different figure; the two refusals that follow
