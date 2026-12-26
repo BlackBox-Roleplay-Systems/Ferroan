@@ -3521,10 +3521,8 @@ mod tests {
             ..ShapeFloats::default()
         };
         let on_entry = [
-            0xa2, 0x05, 0x70, 0x17,
-            0x00, 0x00, 0x80, 0x3f,
-            0x00, 0x00, 0x00, 0x40,
-            0x00, 0x00, 0x40, 0x40,
+            0xa2, 0x05, 0x70, 0x17, 0x00, 0x00, 0x80, 0x3f, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00,
+            0x40, 0x40,
         ];
         assert_eq!(super::flexi_payload(&on), on_entry, "the flexi entry");
         // The same payload framed the way `ExtraParamsToBytes` frames every
@@ -3556,12 +3554,14 @@ mod tests {
             ..ShapeFloats::default()
         };
         let clamp_entry = [
-            0x5e, 0xde, 0x70, 0x22,
-            0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00,
+            0x5e, 0xde, 0x70, 0x22, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00,
         ];
-        assert_eq!(super::flexi_payload(&clamp), clamp_entry, "the clamped entry");
+        assert_eq!(
+            super::flexi_payload(&clamp),
+            clamp_entry,
+            "the clamped entry"
+        );
         assert_eq!(
             super::apply_extra_param(&[0], 0x10, true, &super::flexi_payload(&clamp))
                 .expect("a sixteen-byte payload"),
@@ -3582,20 +3582,14 @@ mod tests {
             ..ShapeFloats::default()
         };
         let light_entry = [
-            0x66, 0xb2, 0xe5, 0xbf,
-            0x00, 0x00, 0xa0, 0x40,
-            0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x3f,
+            0x66, 0xb2, 0xe5, 0xbf, 0x00, 0x00, 0xa0, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x3f,
         ];
         assert_eq!(super::light_payload(&light), light_entry, "the light entry");
         assert_eq!(
             super::apply_extra_param(&[0], 0x20, true, &super::light_payload(&light))
                 .expect("a sixteen-byte payload"),
-            [
-                vec![1, 0x20, 0, 0x10, 0, 0, 0],
-                light_entry.to_vec()
-            ]
-            .concat(),
+            [vec![1, 0x20, 0, 0x10, 0, 0, 0], light_entry.to_vec()].concat(),
             "the light entry the blob carries, its kind 0x20 over length 0x10"
         );
 
@@ -3612,10 +3606,8 @@ mod tests {
         assert_eq!(
             super::light_payload(&light_clamp),
             [
-                0xff, 0x00, 0x7f, 0xff,
-                0xcd, 0xcc, 0xcc, 0x3d,
-                0x00, 0x00, 0x00, 0x00,
-                0x00, 0x00, 0x00, 0x40,
+                0xff, 0x00, 0x7f, 0xff, 0xcd, 0xcc, 0xcc, 0x3d, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x40,
             ],
             "the clamped light entry"
         );
