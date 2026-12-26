@@ -102,9 +102,10 @@
 //! check` compiles it.
 //! [`ListenManager`] holds the region's listens and delivers
 //! chat to them under the shipped caps (P4.7), and the P4.19c recording is
-//! its pass; [`ListenRouter`] is the region-owned unit the channel-0 object
-//! say path delivers through: the manager and the per-script event queues a
-//! delivered listen posts to, one owner on the script thread.
+//! its pass. Q836 (P4.F3.3a) gave it one owner and one route: the region
+//! frame runs the match on the frame thread, and a matched event leaves
+//! through [`ListenSink`] to [`ScriptThread::post_listen`], which never
+//! waits, so the frame never waits for the script thread.
 //! The memory account runs on that thread. Ordinary evaluation installs the
 //! memory functions, and the mailbox copies a source only after its one slot
 //! is free. The script stats account runs there too:
@@ -246,8 +247,8 @@ pub use listens::{
     DEFAULT_MAX_LISTEN_EVENTS_PER_SECOND, DEFAULT_MAX_LISTENS_PER_REGION,
     DEFAULT_MAX_LISTENS_PER_SCRIPT, DEFAULT_SAY_DISTANCE, DEFAULT_SHOUT_DISTANCE,
     DEFAULT_WHISPER_DISTANCE, LISTEN_FILTER_BYTES, LISTEN_REGEX_TIMED_OUT_NOTICE,
-    LISTEN_TEXT_BYTES, ListenEvent, ListenHost, ListenLimits, ListenManager, ListenRouter,
-    ListenSink, OS_LISTEN_REGEX_MESSAGE, OS_LISTEN_REGEX_NAME,
+    LISTEN_TEXT_BYTES, ListenEvent, ListenHost, ListenLimits, ListenManager, ListenSink,
+    OS_LISTEN_REGEX_MESSAGE, OS_LISTEN_REGEX_NAME,
 };
 pub use number::format_f32;
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
