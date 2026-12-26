@@ -26,6 +26,15 @@
 //! caps and the ranges the frame enforces are read out of its `caps` and
 //! `ranges` lines and not typed beside them.
 //!
+//! The module's second run is the one the recording cannot carry, because every
+//! speaker the file places is a prim: an avatar's words. It seats the file's own
+//! `Inside` and `Edge` speakers as avatars under their own keys and drives
+//! `TerrainFrame::viewer_chat` on channel 0, on a private channel, and from the
+//! avatar the say range puts outside it, so the channel a listen hears, the pose
+//! the range is measured from and the line an agent with no presence raises are
+//! each witnessed, and the lines and the script are this run's own and not the
+//! fixture's.
+//!
 //! The chain the run reproduces is the pin's own and in its order:
 //! `PhloxListenManager.DeliverChat` 485-583 at Pin10 `7dbaf74dd6` — the exact
 //! range outside it at 557, a prim not hearing its own words at 537-538 — and
@@ -55,6 +64,33 @@ const LISTENS_PART: u128 = 0x6666;
 const LISTENS_OWNER: u128 = 0x2222;
 const LISTENS_ITEM: u128 = 0x1e3301;
 const LISTENS_ASSET: u128 = 0x1e3302;
+
+/// The two agents the avatar run seats and the one it does not. The first two
+/// take the keys the file gives its `Inside` and `Edge` speakers, so the key
+/// argument the run reports is the file's own string and not a key invented
+/// here; the third is an agent no presence answers, which is the line the
+/// frame's viewer door refuses fail-closed.
+const LISTENS_NEAR: u128 = 0x9999;
+const LISTENS_FAR: u128 = 0xaaaa;
+const LISTENS_UNSEATED: u128 = 0x5151;
+
+/// The script the avatar run starts. The recording carries no avatar speaker,
+/// so no fixture registers for one: the two wildcard registrations are this
+/// run's own, on channel 0 and on a private channel, and the reporting line is
+/// the one the fixture's own splice writes into its empty handler.
+const LISTENS_AVATAR_LSL: &str = r#"default
+{
+    state_entry()
+    {
+        llListen(0, "", NULL_KEY, "");
+        llListen(5, "", NULL_KEY, "");
+    }
+    listen(integer channel, string name, key id, string message)
+    {
+        llSay(0, (string)channel + "|" + name + "|" + (string)id + "|" + message);
+    }
+}
+"#;
 
 /// The families the file may open a line with. A line outside this set fails
 /// instead of passing unseen.
@@ -157,6 +193,14 @@ fn listens_parse(at: &str, text: &str) -> f32 {
 fn listens_key(at: &str, text: &str) -> Uuid {
     text.parse()
         .unwrap_or_else(|error| panic!("the {at} row's {text} is not a key: {error}"))
+}
+
+/// The squared distance between two positions, which is what the pin's range
+/// test compares (`PhloxListenManager.cs` 557 at Pin10, `DistanceSquared`
+/// against the squared range).
+fn listens_squared(from: [f32; 3], to: [f32; 3]) -> f32 {
+    let delta = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+    delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]
 }
 
 fn listens_recording() -> Listens {
@@ -264,6 +308,15 @@ fn listens_recording() -> Listens {
     }
 }
 
+/// One of the file's speakers, by the name its own `speaker` row gives it.
+fn listens_speaker<'a>(recording: &'a Listens, name: &str) -> &'a ListensPrim {
+    recording
+        .speakers
+        .iter()
+        .find(|prim| prim.name == name)
+        .unwrap_or_else(|| panic!("the file places no {name} speaker"))
+}
+
 /// The region's config, built from the caps and the ranges the file's own
 /// `caps` and `ranges` lines carry, so the run enforces the numbers the pin
 /// enforced.
@@ -326,16 +379,11 @@ fn listens_group(prim: &ListensPrim, stored_item: bool) -> ObjectGroup {
     }
 }
 
-/// The run: the frame over the recording's five prims, the fixture script
-/// started on it, and the sink's notes drained once the start has answered and
-/// the queue has settled.
-fn listens_run(recording: &Listens) -> (TerrainFrame, mpsc::Receiver<RegionNote>) {
-    let mut groups: Vec<ObjectGroup> = Vec::new();
-    for prim in std::iter::once(&recording.listener).chain(recording.speakers.iter()) {
-        let stored_item = prim.key == recording.listener.key;
-        groups.push(listens_group(prim, stored_item));
-    }
-    let frame = TerrainFrame::with_object_settings(
+/// The frame over the groups handed it, under the caps and the ranges the
+/// recording's own `caps` and `ranges` lines carry, so a run enforces the
+/// numbers the pin enforced and not numbers typed beside them.
+fn listens_frame(ini: &str, groups: Vec<ObjectGroup>) -> TerrainFrame {
+    TerrainFrame::with_object_settings(
         None,
         None,
         Arc::new(groups),
@@ -344,9 +392,15 @@ fn listens_run(recording: &Listens) -> (TerrainFrame, mpsc::Receiver<RegionNote>
         true,
         true,
         String::new(),
-        ferroan_config::Config::parse(&listens_ini(recording)).expect("the ini parses"),
+        ferroan_config::Config::parse(ini).expect("the ini parses"),
     )
-    .expect("the frame starts");
+    .expect("the frame starts")
+}
+
+/// The script started on the frame's one stored part, and the region sink's
+/// receiver: every note the script makes arrives there, which is how a run reads
+/// what the frame posted to it.
+fn listens_start(frame: &TerrainFrame, lsl: &str) -> mpsc::Receiver<RegionNote> {
     let (tx, rx) = mpsc::sync_channel::<RegionNote>(64);
     let sink: ferroan_scripting::RegionSink = Box::new(move |note| {
         let _ = tx.send(note);
@@ -358,7 +412,7 @@ fn listens_run(recording: &Listens) -> (TerrainFrame, mpsc::Receiver<RegionNote>
                 part_id: Uuid::from_u128(LISTENS_PART),
                 asset_id: Uuid::from_u128(LISTENS_ASSET),
             },
-            listens_run_lsl().as_bytes(),
+            lsl.as_bytes(),
             true,
             sink,
             shipped_layout(),
@@ -366,6 +420,19 @@ fn listens_run(recording: &Listens) -> (TerrainFrame, mpsc::Receiver<RegionNote>
         .expect("the start opens")
         .blocking_wait()
         .expect("the start answers");
+    rx
+}
+
+/// The run: the frame over the recording's five prims and the fixture script
+/// started on its listener.
+fn listens_run(recording: &Listens) -> (TerrainFrame, mpsc::Receiver<RegionNote>) {
+    let mut groups: Vec<ObjectGroup> = Vec::new();
+    for prim in std::iter::once(&recording.listener).chain(recording.speakers.iter()) {
+        let stored_item = prim.key == recording.listener.key;
+        groups.push(listens_group(prim, stored_item));
+    }
+    let frame = listens_frame(&listens_ini(recording), groups);
+    let rx = listens_start(&frame, &listens_run_lsl());
     (frame, rx)
 }
 
@@ -510,6 +577,159 @@ fn the_listens_recording_replays_through_the_production_path() {
         recording.heard,
         "the listens the production path posted are not the ones the pin recorded, \
          out of the {} notes the run made",
+        notes.len()
+    );
+}
+
+/// An avatar's words through the door `ChatFromViewer` reaches, on channel 0 and
+/// on a private channel, answered by a real script on the frame's thread. The
+/// pin raises the script engine's event before it serves the avatars
+/// (`ChatModule.OnChatFromClient` 164 ahead of the channel return at 167 at
+/// Pin10), so a listen hears an avatar on every channel; and the range is
+/// measured from the position the pin reads off the scene agent
+/// (`LLClientView.cs` 9078 at Pin10), which on Ferroan is the presence.
+///
+/// The recording carries no avatar speaker — every speaker it places is a prim —
+/// so the three lines and the script are this run's own and the fixture's four
+/// registrations are not. What the file does carry is used as it carries it: the
+/// listener, the two positions, the two keys, and the say range its own `ranges`
+/// line makes the exact one fall outside.
+#[test]
+fn an_avatars_words_reach_a_listen_on_zero_and_on_a_private_channel() {
+    let recording = listens_recording();
+    let listener = &recording.listener;
+    let inside = listens_speaker(&recording, "Inside");
+    let edge = listens_speaker(&recording, "Edge");
+
+    // The file's own pair is the range discriminator, read out of the file and
+    // not typed beside it: one speaker inside the say range and one at the exact
+    // range, which the pin's `>=` at 557 puts outside it.
+    let say_sq = (recording.ranges.1 * recording.ranges.1) as f32;
+    assert!(
+        listens_squared(listener.at, inside.at) < say_sq,
+        "the file's {} speaker is not inside the say range its own row witnesses",
+        inside.name
+    );
+    assert!(
+        listens_squared(listener.at, edge.at) >= say_sq,
+        "the file's {} speaker is not outside the say range its own row witnesses",
+        edge.name
+    );
+
+    let frame = listens_frame(
+        &listens_ini(&recording),
+        vec![listens_group(listener, true)],
+    );
+    let rx = listens_start(&frame, LISTENS_AVATAR_LSL);
+
+    let near = Uuid::from_u128(LISTENS_NEAR);
+    let far = Uuid::from_u128(LISTENS_FAR);
+    let unseated = Uuid::from_u128(LISTENS_UNSEATED);
+    for (agent, prim) in [(near, inside), (far, edge)] {
+        let pose = pose_at(prim.at);
+        login(&frame, agent, pose);
+        frame
+            .arrive(agent, pose, EAST)
+            .expect("the arrival opens")
+            .blocking_wait()
+            .expect("the arrival answers");
+    }
+
+    // The pose the range is measured from is the presence's, so it is read back
+    // before any line is spoken: an avatar the frame moved would make the two
+    // rows below come out the wrong way and this is where that would show.
+    for (agent, prim) in [(near, inside), (far, edge)] {
+        assert_eq!(
+            read(&frame, agent).position,
+            prim.at,
+            "the avatar seated at the file's {} position is not there",
+            prim.name
+        );
+    }
+
+    // The line from an agent the scene holds no presence for. The pin refuses
+    // the avatars once the seat is gone and serves the listens off the position
+    // the line carries, while Ferroan's presence is that agent, so this side
+    // refuses the whole line fail-closed and answers the fan-out with the seated
+    // alone — the same refusal read from both halves.
+    let places = frame
+        .viewer_chat(
+            crate::chat::ViewerChat {
+                speaker: unseated,
+                name: "Nobody".to_owned(),
+                kind: CHAT_SAY,
+                channel: 0,
+                message: "no presence".to_owned(),
+            },
+            &[near, far, unseated],
+        )
+        .expect("the door answers")
+        .blocking_wait()
+        .expect("the door runs");
+    assert_eq!(
+        places.len(),
+        2,
+        "the fan-out answered an agent the scene holds no presence for"
+    );
+
+    // The three lines that have a speaker: channel 0, a private channel, and the
+    // private channel from the avatar the say range puts outside it.
+    for (speaker, prim, channel, message) in [
+        (near, inside, 0, "on zero"),
+        (near, inside, 5, "on five"),
+        (far, edge, 5, "out of range"),
+    ] {
+        frame
+            .viewer_chat(
+                crate::chat::ViewerChat {
+                    speaker,
+                    name: prim.name.clone(),
+                    kind: CHAT_SAY,
+                    channel,
+                    message: message.to_owned(),
+                },
+                &[near, far],
+            )
+            .expect("the door answers")
+            .blocking_wait()
+            .expect("the door runs");
+    }
+
+    let notes = listens_notes(&rx);
+    let says = listens_says(&notes);
+    let mut got: Vec<ListensHeard> = Vec::new();
+    for line in &says {
+        let parts: Vec<&str> = line.split('|').collect();
+        assert_eq!(
+            parts.len(),
+            4,
+            "the listener said {line:?}, which is not the reported shape"
+        );
+        got.push(ListensHeard {
+            channel: listens_number("the listener's report", parts[0]),
+            name: parts[1].to_owned(),
+            key: parts[2].to_owned(),
+            message: parts[3].to_owned(),
+        });
+    }
+    assert_eq!(
+        got,
+        vec![
+            ListensHeard {
+                channel: 0,
+                name: inside.name.clone(),
+                key: inside.key.to_string(),
+                message: "on zero".to_owned(),
+            },
+            ListensHeard {
+                channel: 5,
+                name: inside.name.clone(),
+                key: inside.key.to_string(),
+                message: "on five".to_owned(),
+            },
+        ],
+        "the listens an avatar's words posted are not the ones the pin's chain \
+         would post, out of the {} notes the run made",
         notes.len()
     );
 }
