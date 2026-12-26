@@ -192,8 +192,24 @@ impl ParcelRegion {
         }
     }
 
-    /// Sequence 0 for one parcel. Snap, the request result and the agent's
-    /// environment version stay at the notify values.
+    /// Sequence 0 for one parcel. Snap and the request result stay at the
+    /// notify values, and the agent's environment version is the pin's own
+    /// default.
+    ///
+    /// `ScenePresence.EnvironmentVersion` is declared `-1`
+    /// (`ScenePresence.cs` 89) and the only writers of it are the
+    /// `Environment` setter's three arms (`ScenePresence.cs` 101, 105, 107),
+    /// which the pin reaches from `MakeChildAgent`'s clear at 1778 and from
+    /// Q463's `osReplaceAgentEnvironment` (`OSSL_Api.cs` 6209, 6228, 6233), and
+    /// not from P5.80f's `SetEnvironmentSettings`, which tests
+    /// `sp.Environment` at 742 and refuses a presence that has one; nothing on
+    /// this side writes it yet, so every element this builds carries the
+    /// declaration. `0` was the same answer observationally — `LLClientView.cs`
+    /// 6874 tests `> 0` and both literals fail it — and not the same answer in
+    /// the field: a reader comparing this against the pin, and the first writer
+    /// comparing its own assignment against what it replaced, both want the
+    /// declared value.
+    /// `docs/found/Q569e.md` records the finding Q569 left here.
     pub fn element(self, prims: PrimCounts) -> ParcelPropertiesSend {
         ParcelPropertiesSend {
             sequence_id: 0,
@@ -204,7 +220,7 @@ impl ParcelRegion {
             object_capacity: self.object_capacity,
             object_bonus: self.object_bonus,
             prims,
-            agent_environment_version: 0,
+            agent_environment_version: -1,
         }
     }
 }
@@ -226,7 +242,11 @@ pub struct ParcelPropertiesSend {
     /// `RegionSettings.ObjectBonus`, the double both capacity formulas use.
     pub object_bonus: f64,
     pub prims: PrimCounts,
-    /// `ScenePresence.EnvironmentVersion`.
+    /// `ScenePresence.EnvironmentVersion`, the agent's own. `LLClientView.cs`
+    /// 6874 reads it as `> 0` and answers `-1` at 6875 when it is; the parcel's
+    /// own `LandData.EnvironmentVersion` (`LandData.cs` 741, `-1` by
+    /// declaration) is what 6877 sends otherwise, and it is
+    /// [`Parcel::environment_version`], not this field, that carries it.
     pub agent_environment_version: i32,
 }
 
@@ -558,11 +578,52 @@ impl ParcelMap {
     /// parcel is loaded. Later encodes read the stored box.
     pub fn update_geometry(&mut self, heightmap: Option<&Heightmap>) {
         let (cells_x, cells_y) = self.cell_size();
-        for index in 0..self.parcels.len() {
-            let local_id = self.parcels[index].local_id;
-            let (min, max) = aabb(&self.cells, cells_x, cells_y, local_id, heightmap);
-            self.parcels[index].aabb_min = min;
-            self.parcels[index].aabb_max = max;
+        // One pass over the grid, not one pass per parcel. Every cell carries
+        // one parcel's id and the grid holds each parcel's cells exactly once,
+        // so the extents are collected here and each parcel reads its own. The
+        // shape this replaces called [`aabb`] per parcel, and `aabb` reads the
+        // whole grid to find one parcel's cells: `parcels × cells` reads, which
+        // at the two bounds already on this path is 65,536 × 1,048,576 =
+        // 6.9 × 10^10 — minutes of the frame thread on a single region open,
+        // and the whole of the estate clear's bound test's runtime (Q828). The
+        // grid is at most 1,048,576 cells because `terrain.edge` stops a region
+        // edge at 4,096 m and a cell is 4 m, and the parcel count is at most
+        // 65,536 under `region.parcels`, so this pass is bounded by those two
+        // and adds no bound of its own. The answer is the same box the
+        // per-parcel scan gives: the same extent per id, and the same
+        // [`parcel_box`] transformation.
+        let mut extents: HashMap<u32, [i32; 4]> = HashMap::with_capacity(self.parcels.len());
+        if cells_x != 0 && cells_y != 0 {
+            for (y, row) in self.cells.chunks(cells_x).enumerate() {
+                let y = i32::try_from(y).unwrap_or(i32::MAX);
+                for (x, &id) in row.iter().enumerate() {
+                    let x = i32::try_from(x).unwrap_or(i32::MAX);
+                    // Every id the grid carries, 0 included, so a parcel whose
+                    // `local_id` the grid also marks gets the extent `aabb`'s
+                    // scan gives it and nothing else changes box (Q828).
+                    let extent =
+                        extents
+                            .entry(id)
+                            .or_insert([i32::MAX, i32::MAX, i32::MIN, i32::MIN]);
+                    extent[0] = extent[0].min(x);
+                    extent[1] = extent[1].min(y);
+                    extent[2] = extent[2].max(x);
+                    extent[3] = extent[3].max(y);
+                }
+            }
+        }
+        let region = region_metres(cells_x, cells_y);
+        for parcel in &mut self.parcels {
+            let (min, max) = match extents.get(&(parcel.local_id as u32)) {
+                Some(&[min_x, min_y, max_x, max_y]) => {
+                    parcel_box(min_x, min_y, max_x, max_y, region, heightmap)
+                }
+                // A parcel the grid marks no cell for has no box, the extent
+                // `aabb` answers when its scan finds no cell (Q828).
+                None => ([0.0; 3], [0.0; 3]),
+            };
+            parcel.aabb_min = min;
+            parcel.aabb_max = max;
         }
     }
 
@@ -1031,7 +1092,30 @@ fn aabb(
     if min_x == i32::MAX {
         return ([0.0; 3], [0.0; 3]);
     }
-    let region = region_metres(cells_x, cells_y);
+    parcel_box(
+        min_x,
+        min_y,
+        max_x,
+        max_y,
+        region_metres(cells_x, cells_y),
+        heightmap,
+    )
+}
+
+/// The box one parcel's cell extent answers, in cell coordinates: the extent's
+/// own corners times the four-metre cell, clamped into the region, and the
+/// heightmap sampled at the two corners the clamp leaves inside it.
+/// [`aabb`] and [`ParcelMap::update_geometry`] both answer through it, so the
+/// region open's bulk pass and the one-parcel [`ParcelMap::refresh_box`]
+/// cannot drift apart (Q828).
+fn parcel_box(
+    min_x: i32,
+    min_y: i32,
+    max_x: i32,
+    max_y: i32,
+    region: [i32; 2],
+    heightmap: Option<&Heightmap>,
+) -> ([f32; 3], [f32; 3]) {
     let mut tx = min_x.saturating_mul(4);
     if tx >= region[0] {
         tx = region[0] - 1;
@@ -1041,8 +1125,8 @@ fn aabb(
         ty = region[1] - 1;
     }
     let z_min = sample(heightmap, tx, ty);
-    max_x = max_x.saturating_add(1);
-    max_y = max_y.saturating_add(1);
+    let max_x = max_x.saturating_add(1);
+    let max_y = max_y.saturating_add(1);
     let mut bx = max_x.saturating_mul(4);
     if bx > region[0] {
         bx = region[0];
@@ -1407,6 +1491,85 @@ mod tests {
             denied.contains("<key>RegionAllowEnvironmentOverride</key><boolean>1</boolean>"),
             "{denied}"
         );
+    }
+
+    /// `LLClientView.cs` 6870-6885's three answers for `ParcelEnvironmentVersion`,
+    /// and the agent's own version the element carries into them.
+    ///
+    /// The first arm is the one the captures witness: all five files in
+    /// `fixtures/parcel-properties/` — `arrival.bin`, `request-cell.bin`,
+    /// `request-span-west.bin`, `request-span-east.bin` and `walk.bin`, taken from
+    /// Pin8 `c401bceecd1684832ae8ba86a31b5ee01a4ded7b` — hold
+    /// `<key>ParcelEnvironmentVersion</key><integer>-1</integer>` under
+    /// `<key>RegionAllowEnvironmentOverride</key><boolean>0</boolean>`, and
+    /// `send_land_properties_matches_each_captured_element` matches every one byte
+    /// for byte. No captured region carried the estate's override, so the other
+    /// two arms have no capture to compare against and are checked here against
+    /// the pin's own lines: 6874's `> 0` test on `ScenePresence.EnvironmentVersion`,
+    /// declared `-1` at `ScenePresence.cs` 89, and 6877's fallback to
+    /// `LandData.EnvironmentVersion`, declared `-1` at `LandData.cs` 741.
+    #[test]
+    fn the_environment_version_block_answers_the_pins_three_arms() {
+        // The parcel's own version, the value 6877 falls back to. A cell's OSD
+        // `version` writes it at load and `-1` is the no-environment answer.
+        const PARCEL_VERSION: i32 = 0x0700_1234;
+
+        // What `ParcelRegion::element` sends for the agent's own version: the
+        // declaration, and not a zero that would answer the same question by
+        // accident.
+        assert_eq!(
+            ParcelRegion::default()
+                .element(PrimCounts::default())
+                .agent_environment_version,
+            -1,
+            "ScenePresence.cs 89"
+        );
+
+        let owner = uuid::uuid!("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        let mut west = Parcel::estate_land(owner, CLAIM);
+        west.name = "West".into();
+        west.environment_version = PARCEL_VERSION;
+        let mut map = ParcelMap::empty([256, 256]).unwrap();
+        map.insert(super::super::StoredParcel {
+            data: west,
+            bitmap: vec![1],
+        });
+        let local_id = map.parcels()[0].local_id;
+
+        for (name, allow, agent_version, want) in [
+            (
+                "estate off",
+                false,
+                -1,
+                // 6879-6880: the block answers -1 whatever the parcel carries.
+                "<key>ParcelEnvironmentVersion</key><integer>-1</integer>\
+                 <key>RegionAllowEnvironmentOverride</key><boolean>0</boolean>",
+            ),
+            (
+                "estate on, no agent environment",
+                true,
+                -1,
+                // 6877: the parcel's own version, and the override is true.
+                "<key>ParcelEnvironmentVersion</key><integer>117445172</integer>\
+                 <key>RegionAllowEnvironmentOverride</key><boolean>1</boolean>",
+            ),
+            (
+                "estate on, agent environment set",
+                true,
+                0x0700_5678,
+                // 6874-6875: the agent's own version wins, and the pin answers -1 for
+                // it rather than the number, so a viewer does not treat the
+                // parcel's as its own.
+                "<key>ParcelEnvironmentVersion</key><integer>-1</integer>\
+                 <key>RegionAllowEnvironmentOverride</key><boolean>1</boolean>",
+            ),
+        ] {
+            let mut send = ParcelRegion::from_handshake(0, 1.0, 15_000, false, allow)
+                .element(PrimCounts::default());
+            send.agent_environment_version = agent_version;
+            let xml = String::from_utf8(map.parcel_properties(local_id, &send).unwrap()).unwrap();
+            assert!(xml.contains(want), "{name}: wanted {want} in {xml}");
+        }
     }
 
     #[test]
@@ -2353,7 +2516,7 @@ mod tests {
             object_capacity: 15_000,
             object_bonus: 1.0,
             prims: PrimCounts::default(),
-            agent_environment_version: 0,
+            agent_environment_version: -1,
         };
         let bytes = map.parcel_properties(local_id, &send).unwrap();
         let xml = String::from_utf8(bytes).unwrap();
@@ -2371,6 +2534,82 @@ mod tests {
         );
         assert!(!xml.contains("<real>99</real>"));
         assert!(!xml.contains("<real>7</real>"));
+    }
+
+    /// The bulk geometry pass answers the box the per-parcel scan answers, on a
+    /// grid [`ParcelMap::insert`] cannot build (Q828). `insert` refuses a
+    /// parcel whose cells are already marked and `fill_unclaimed` leaves no
+    /// cell empty, so a loaded region's grid is dense and every parcel holds
+    /// cells; the four shapes below are the ones it never holds. The scan is
+    /// [`aabb`], which [`ParcelMap::refresh_box`] still calls, so this compares
+    /// the two implementations against each other and asserts no box of its
+    /// own. Three tests elsewhere pin the boxes a region sends, and they are
+    /// three different kinds of evidence, so each is named here for what it
+    /// holds and the three are not grouped as one claim (Q828).
+    /// `bounding_box_heights_follow_each_metre_corner` asserts the exact
+    /// `AABBMin` and `AABBMax` XML a hand-built bitmap and a hand-built
+    /// heightmap produce: it pins the metre-corner transformation and the
+    /// heightmap sample, and it reads nothing off a recording.
+    /// `send_land_properties_matches_each_captured_element` is the pin-facing
+    /// one — five captured elements under `fixtures/parcel-properties`, the
+    /// parcels off `fixtures/regionstore/objects.db`, its geometry pass run
+    /// through `update_geometry` like this one's.
+    /// `parcel_element_bytes_grow_with_the_region` asserts an element's byte
+    /// length at three edge sizes, so it pins how wide the box's rendered
+    /// numbers are and not which box they are.
+    #[test]
+    fn the_bulk_geometry_pass_answers_what_the_per_parcel_scan_answers() {
+        let mut map = ParcelMap::empty([64, 64]).unwrap(); // 16 × 16 cells
+        let parcel_of = |local_id: i32| {
+            let mut parcel = super::super::Parcel::estate_land(ESTATE, CLAIM);
+            parcel.local_id = local_id;
+            parcel
+        };
+        // 0 is `estate_land`'s placeholder, 3 is a parcel the grid marks no
+        // cell for, and 1 and 2 are the two the grid does mark.
+        map.parcels = vec![parcel_of(1), parcel_of(2), parcel_of(3), parcel_of(0)];
+        let grid = Arc::make_mut(&mut map.cells);
+        // Parcel 1: one block. Parcel 2: two disjoint blocks, so its extent is
+        // the bounding box of both and not either one.
+        for (x, y) in [(2usize, 3usize), (3, 3), (4, 5), (2, 5)] {
+            grid[y * 16 + x] = 1;
+        }
+        grid[0] = 2;
+        grid[15 * 16 + 15] = 2;
+        // Every other cell stays 0, the empty cell, which is also the shape
+        // parcel 0's id reads.
+        let mut heights = vec![0.0f32; 64 * 64];
+        heights[0] = 30.0; // heightmap row 0, column 0: `0 * 64 + 0` is `0`
+        heights[3 * 64 + 2] = 11.25;
+        heights[5 * 64 + 4] = -7.5;
+        let heightmap = super::Heightmap::from_cells(64, 64, heights);
+        map.update_geometry(Some(&heightmap));
+        let (cells_x, cells_y) = map.cell_size();
+        let bulk: Vec<([f32; 3], [f32; 3])> = map
+            .parcels()
+            .iter()
+            .map(|parcel| (parcel.aabb_min, parcel.aabb_max))
+            .collect();
+        let scanned: Vec<([f32; 3], [f32; 3])> = map
+            .parcels()
+            .iter()
+            .map(|parcel| {
+                aabb(
+                    &map.cells,
+                    cells_x,
+                    cells_y,
+                    parcel.local_id,
+                    Some(&heightmap),
+                )
+            })
+            .collect();
+        assert_eq!(bulk, scanned, "the bulk pass and the scan, box for box");
+        // The pass found parcel 1's cells, and parcel 3 — no cells at all —
+        // answers the zero box `aabb` answers when its scan finds none.
+        assert_ne!(bulk[0], ([0.0; 3], [0.0; 3]), "parcel 1 has cells");
+        assert_eq!(bulk[2], ([0.0; 3], [0.0; 3]), "parcel 3 has none");
+        assert_eq!(cells_x, 16);
+        assert_eq!(cells_y, 16);
     }
 
     #[tokio::test]
@@ -2391,7 +2630,7 @@ mod tests {
                 object_capacity: 15_000,
                 object_bonus: 1.0,
                 prims: PrimCounts::default(),
-                agent_environment_version: 0,
+                agent_environment_version: -1,
             };
             let bytes = map.parcel_properties(local_id, &send).unwrap();
             assert_eq!(bytes.len(), expected, "{edge} m");
@@ -2444,7 +2683,7 @@ mod tests {
                 object_capacity: 15_000,
                 object_bonus: 1.0,
                 prims: PrimCounts::default(),
-                agent_environment_version: 0,
+                agent_environment_version: -1,
             };
             let got = map.parcel_properties(local_id, &send).unwrap();
             let expected = std::fs::read(root.join(file)).unwrap();
