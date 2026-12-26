@@ -69141,6 +69141,132 @@ mod tests {
         );
     }
 
+    /// Q842a cost: a region of resting objects, timed per phase.
+    ///
+    /// **Ignored on purpose, and it asserts nothing but that the run finished.**
+    /// A wall-time assertion fails on a loaded host, and the numbers belong in
+    /// the row this measures for, not behind a gate. Run it with
+    /// `cargo test -p ferroan-physics --lib the_cost_of_a_region -- --ignored
+    /// --nocapture`.
+    ///
+    /// Three hundred wood boxes on the level map, each a metre, dropped 5 cm
+    /// above flat terrain on a 3 m grid so that all of them settle inside the
+    /// window and rest there. Every one wants contact events, which is the case
+    /// the row is about: a resting body that wants events reports its contact in
+    /// every collision slice, so the ring fills with continuing reports and the
+    /// frame's id set grows with the region rather than staying at the avatars.
+    ///
+    /// The four phases are the four calls `thread.rs`'s `dispatch_avatar_planes`
+    /// makes, in its order, and the counters say what each one had to hold: the
+    /// reports the ring handed over and the largest single beat's share of them
+    /// against [`super::CONTACT_RING_CAP`], the ids the tracker resolved and the
+    /// actors that came of them, and the deliveries the dispatch made.
+    #[test]
+    #[ignore]
+    fn the_cost_of_a_region_of_resting_objects() {
+        const PARTS: usize = 300;
+        const BEATS: usize = 240;
+        let _hold = hold_jolt();
+        let (step, drain, resolve, dispatch, peak, reports, sends, ids, actors) =
+            run_scene(|scene| {
+                scene.set_height_map(&level_map(25.0)).expect("terrain");
+                let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+                scene.advance(1, heartbeat, 6).expect("the warm-up");
+                let mut place = Vec::with_capacity(PARTS);
+                for index in 0..PARTS {
+                    let column = u16::try_from(index % 20).expect("a column fits");
+                    let row = u16::try_from(index / 20).expect("a row fits");
+                    let x = 100.0 + f32::from(column) * 3.0;
+                    let y = 100.0 + f32::from(row) * 3.0;
+                    let local = u32::try_from(index + 1).expect("a local id fits");
+                    place.push(contact_box(local, [x, y, 25.55], true));
+                }
+                assert_eq!(scene.sync_prims(&[], &place), PARTS);
+                let mut sets = crate::ActorSets::new();
+                // `should_deliver_to_part`'s repeat window reads `Now`, so the
+                // frames carry the time the worker's own clock would.
+                let mut time = 0.0f64;
+                let mut step = std::time::Duration::ZERO;
+                let mut drain = std::time::Duration::ZERO;
+                let mut resolve = std::time::Duration::ZERO;
+                let mut dispatch = std::time::Duration::ZERO;
+                let mut peak = 0usize;
+                let mut reports = 0usize;
+                let mut sends = 0usize;
+                let mut ids = 0usize;
+                let mut actors = 0usize;
+                for _ in 0..BEATS {
+                    let started = std::time::Instant::now();
+                    scene.advance(1, heartbeat, 6).expect("step");
+                    step += started.elapsed();
+                    let started = std::time::Instant::now();
+                    let contacts: Vec<crate::ContactReport> = scene
+                        .drain_contacts()
+                        .iter()
+                        .map(crate::SceneContactReport::dispatch_form)
+                        .collect();
+                    drain += started.elapsed();
+                    let started = std::time::Instant::now();
+                    let frame_ids = sets.frame_ids(&contacts);
+                    let mut frame_actors = scene.frame_avatars();
+                    frame_actors.extend(scene.frame_prims(&frame_ids));
+                    resolve += started.elapsed();
+                    ids = frame_ids.len();
+                    actors = frame_actors.len();
+                    let contact_n = contacts.len();
+                    let started = std::time::Instant::now();
+                    let out = sets.dispatch(&crate::FrameInput {
+                        time,
+                        merge_substeps: true,
+                        overflow: false,
+                        capacity: super::CONTACT_RING_CAP,
+                        actors: frame_actors,
+                        contacts,
+                    });
+                    dispatch += started.elapsed();
+                    time += f64::from(heartbeat);
+                    peak = peak.max(contact_n);
+                    reports += contact_n;
+                    sends += out.sends.len();
+                }
+                Ok((
+                    step, drain, resolve, dispatch, peak, reports, sends, ids, actors,
+                ))
+            });
+        let beats = f64::from(u32::try_from(BEATS).expect("beats fit"));
+        let per = |total: std::time::Duration| total.as_micros() as f64 / beats;
+        let whole = |total: std::time::Duration| total.as_micros() as f64 / 1_000.0;
+        eprintln!(
+            "Q842A parts={PARTS} beats={BEATS} cap={}",
+            super::CONTACT_RING_CAP
+        );
+        eprintln!(
+            "  step     {:>8.1} us/beat {:>8.2} ms total",
+            per(step),
+            whole(step)
+        );
+        eprintln!(
+            "  drain    {:>8.1} us/beat {:>8.2} ms total",
+            per(drain),
+            whole(drain)
+        );
+        eprintln!(
+            "  resolve  {:>8.1} us/beat {:>8.2} ms total  ids={ids} actors={actors}",
+            per(resolve),
+            whole(resolve)
+        );
+        eprintln!(
+            "  dispatch {:>8.1} us/beat {:>8.2} ms total  sends={sends}",
+            per(dispatch),
+            whole(dispatch)
+        );
+        eprintln!(
+            "  reports={reports} peak/beat={peak} of {}",
+            super::CONTACT_RING_CAP
+        );
+        assert!(reports > 0, "the region reported nothing at all");
+    }
+
     /// Q162 (P3.20c): the activation drain is what tells the two branches of
     /// `BodyHadContact` apart, and this is the witness for it. The engine's
     /// activation listener queues one delta per body
