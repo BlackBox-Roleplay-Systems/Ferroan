@@ -102,7 +102,7 @@ fn cap_of(name: &str, parcel: i32) -> (String, usize) {
 
 /// The parcel `test_parcel_cover` seeded, carrying `cell` at `version`. The
 /// version is set rather than left at the `-1` the `Parcel` initialiser writes
-/// (parcels.rs 228), because 2153's read and 2163's comparison are the two
+/// (parcels.rs 228), because 2154's read and 2163's comparison are the two
 /// halves of what the delete's `moved` means.
 fn cover(cell: Option<&str>, version: i32) -> Arc<ParcelMap> {
     let mut map = crate::parcels::test_parcel_cover(REGION, 0);
@@ -345,7 +345,7 @@ fn the_delete_clears_the_cell_moves_the_version_and_queues_the_row() {
     );
 }
 
-/// 2163's comparison is against the version the method read at 2153 and not
+/// 2163's comparison is against the version the method read at 2154 and not
 /// against a cell having been there: a parcel carrying a cell with `-1` already
 /// stored is cleared like every other and walks no viewer.
 #[test]
@@ -361,7 +361,7 @@ fn the_delete_of_a_version_that_did_not_move_walks_no_viewer() {
     assert!(outcome.found, "the parcel exists");
     assert!(
         !outcome.moved,
-        "2153 read `-1` and 2157 wrote `-1`, so 2163 compares equal"
+        "2154 read `-1` and 2157 wrote `-1`, so 2163 compares equal"
     );
     let parcel = scene
         .parcels

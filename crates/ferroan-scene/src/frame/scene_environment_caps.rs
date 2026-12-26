@@ -31,8 +31,8 @@
 //       lookup 477-479; GetEnvironmentSettings 676-719: the presence test
 //       682-688, the estate gate 694 and the positional lookup 696-698)
 //   Source/OpenSim.Region.CoreModules/World/Land/LandObject.cs
-//     (StoreEnvironment 2152-2168: the last-version read 2153, the null cell
-//       and the `-1` 2154-2157, `UpdateLandObject` 2165 and
+//     (StoreEnvironment 2152-2168: the last-version read 2154, the null cell
+//       and the `-1` 2155-2157, `UpdateLandObject` 2165 and
 //       `SendLandUpdateToAvatarsOverMe` 2166)
 //   Source/OpenSim.Region.CoreModules/World/Land/LandManagementModule.cs
 //     (UpdateLandObject 252-275: the in-memory swap at 265 and the
@@ -201,9 +201,9 @@ impl Scene {
                 moved: false,
             };
         };
-        // `LandObject.StoreEnvironment` 2154-2157 assigns the null cell and
+        // `LandObject.StoreEnvironment` 2155-2157 assigns the null cell and
         // then `-1` to the version, and 2163 compares against the version it
-        // read at 2153. [`clear_environment`](crate::parcels::ParcelMap::clear_environment)
+        // read at 2154. [`clear_environment`](crate::parcels::ParcelMap::clear_environment)
         // is that method on one parcel; the replacement below is
         // `UpdateLandObject`'s in-memory half —
         // `LandManagementModule.cs` 252-275 swapping `land.LandData` at 265.

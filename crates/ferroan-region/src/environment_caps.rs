@@ -54,7 +54,10 @@
 // Q569b records for the same omission. `Retry-After` (464, 686) has no counterpart:
 // `CapAnswer` carries no header field. The module's two write methods
 // (`SetEnvironmentSettings` 721-807 and `SetExtEnvironmentSettings` 508-674) are
-// not this row's and answer the pin's own unrouted-method 405.
+// not this row's: the pin routes `POST` and `PUT` to them, stores the cell and
+// answers 200, and this port answers 405, which is the pin's own
+// status for a method its switch does not route and a divergence on a route the
+// pin has. D-Q569f records it.
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
@@ -69,7 +72,8 @@
 //! `processEnv` (372-388) takes `GET` and sends everything else to a 405, while
 //! `processExtEnv` (390-410) takes `GET`, `PUT`, `POST` and `DELETE` and 405s
 //! the rest. Of the module's five handlers this row delivers the two gets and
-//! the delete; its two write methods fall to that 405, and
+//! the delete; its two write methods, which the pin routes to its own setters
+//! and answers 200, answer 405 here — a divergence on a route the pin has — and
 //! [`docs/found/Q569f.md`](../../../docs/found/Q569f.md) carries the seam.
 //!
 //! The three handlers read state on three threads. The presence, the estate
