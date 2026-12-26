@@ -184,6 +184,7 @@ mod rez;
 mod row_cell;
 mod script_clock;
 pub mod script_rez;
+pub mod script_store;
 pub mod server_teleport;
 pub mod set_appearance;
 pub mod set_home;

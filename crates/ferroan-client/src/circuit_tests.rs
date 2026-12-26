@@ -1088,6 +1088,9 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             // Q809's permission answer is a post with no answer, like the five
             // above it.
             | SceneCall::ScriptAnswer { .. }
+            // Q753's group chat session dialogs are posts too: the module
+            // answers them on the event queue, not with a scene reply.
+            | SceneCall::GroupChat(_)
             | SceneCall::EstateChangeInfo(_)
             // Q743's telehub is a post with no answer either: the (260) word's
             // reply is a `TelehubInfo` packet the region sends to the viewer, and
@@ -18663,4 +18666,109 @@ async fn the_clear_follow_cam_properties_packet_leaves_the_template_defaults() {
         Uuid::from_u128(0x82),
         "the object whose scripted camera was cleared"
     );
+}
+
+/// Q753: the four group chat session dialogs ride the same
+/// `ImprovedInstantMessage` packet the inventory-transfer dialogs ride, and the
+/// circuit's dialog switch posts each as one [`SceneCall::GroupChat`]. The
+/// region module decides what the packet means; this test pins the post and its
+/// four fields, so the wiring is not witnessed only by a test that builds the
+/// packet the module takes.
+///
+/// The pin builds its `GridInstantMessage` at `LLClientView.cs` 9135-9146:
+/// `im.fromAgentID` is the packet's own `AgentData.AgentID` (9136) — the id
+/// `valid_packet_ids` (6053-6066) has already matched against this circuit, and
+/// `MessageBlock` carries no agent id of its own to spoof — while
+/// `im.toAgentID` is `MessageBlock.ToAgentID` (9138) and `im.imSessionID` is
+/// `MessageBlock.ID` (9142), the same session field the inventory acceptor
+/// reads. For a session packet the recipient is the group, not an avatar, so
+/// the group below is a uuid that is neither the sender's agent id nor the
+/// circuit's session id and the three field assertions cannot pass for each
+/// other.
+///
+/// The refused dialogs are sent first and the four admitted ones last, so a
+/// refusal that killed the circuit — rather than one the switch fell through
+/// for — would show up as a short post list instead of passing.
+#[tokio::test]
+async fn a_group_chat_session_dialog_posts_the_scene_call() {
+    let expect = identity(Uuid::from_u128(1));
+    let posted: Arc<Mutex<Vec<crate::group_chat::Packet>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let posted = Arc::clone(&posted);
+        Arc::new(move |_agent, call| {
+            let mut posted = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let SceneCall::GroupChat(packet) = call {
+                posted.push(packet);
+            }
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    // The group the viewer addresses and the session it opens. Both differ from
+    // the circuit's own agent id and session id.
+    let group = Uuid::from_u128(0x753_0001);
+    let session = Uuid::from_u128(0x753_0002);
+    // Each packet carries its own sequence: a reliable packet whose sequence
+    // the circuit has already noted is dropped as a resend (circuit.rs).
+    let mut sequence = 1;
+    let mut session_packet = |dialog: u8| {
+        let mut packet = ferroan_protocol::msgs::ImprovedInstantMessage::default();
+        packet.agent_data.agent_id = expect.agent_id;
+        packet.agent_data.session_id = expect.session_id;
+        packet.message_block.to_agent_id = group;
+        packet.message_block.id = session;
+        packet.message_block.region_id = expect.region_id;
+        packet.message_block.dialog = dialog;
+        packet.message_block.from_agent_name = b"Viewer\0Resident\0\0".to_vec();
+        packet.message_block.message = b"hello\0".to_vec();
+        let bytes = wire(&packet, sequence, &[]);
+        sequence += 1;
+        bytes
+    };
+
+    // 14 (`SessionOfflineAdd`) and 16 (`SessionCardlessStart`) are the two
+    // session dialogs a widening of `is_session_dialog` would admit and neither
+    // is this module's; 9 is an inventory-transfer neighbour the switch leaves
+    // alone too.
+    for dialog in [14u8, 16, 9] {
+        handle_packet(&mut state, &io, &expect, &session_packet(dialog)).await;
+    }
+    let admitted = [
+        crate::group_chat::DIALOG_SESSION_ADD,
+        crate::group_chat::DIALOG_SESSION_GROUP_START,
+        crate::group_chat::DIALOG_SESSION_SEND,
+        crate::group_chat::DIALOG_SESSION_DROP,
+    ];
+    for dialog in admitted {
+        handle_packet(&mut state, &io, &expect, &session_packet(dialog)).await;
+    }
+
+    let posts = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(
+        posts.len(),
+        admitted.len(),
+        "only the four post; 14, 16 and 9 post nothing"
+    );
+    for (want, got) in admitted.iter().zip(posts.iter()) {
+        assert_eq!(
+            got.dialog, *want,
+            "the post carries the packet's own dialog"
+        );
+        assert_eq!(
+            got.from_agent, expect.agent_id,
+            "dialog {want}: im.fromAgentID is the validated AgentData.AgentID, \
+             not a field the sender put in the block"
+        );
+        assert_eq!(
+            got.to_agent, group,
+            "dialog {want}: im.toAgentID is MessageBlock.ToAgentID, the group"
+        );
+        assert_eq!(
+            got.session, session,
+            "dialog {want}: im.imSessionID is MessageBlock.ID"
+        );
+    }
 }
