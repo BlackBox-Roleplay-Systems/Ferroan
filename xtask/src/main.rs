@@ -960,6 +960,14 @@ fn main() -> ExitCode {
         ["rez", "verify"] => access_oracle::run("rez", "RezOracle", false),
         ["give", "generate"] => access_oracle::run("give", "GiveOracle", true),
         ["give", "verify"] => access_oracle::run("give", "GiveOracle", false),
+        // Q753 (P5.23c): the group chat session [Groups] gate and the two
+        // event-queue messages the pin's session start path writes.
+        ["group-chat", "generate"] => {
+            access_oracle::run_into("group-chat", "GroupChatOracle", "group-chat", true)
+        }
+        ["group-chat", "verify"] => {
+            access_oracle::run_into("group-chat", "GroupChatOracle", "group-chat", false)
+        }
         ["persist", "generate"] => persist::generate(),
         ["persist", "verify"] => persist::verify(),
         ["oar-owners", "generate"] => access_oracle::run("oar-owners", "OarOwnersOracle", true),
@@ -1341,6 +1349,18 @@ fn main() -> ExitCode {
             "wind",
             "WindOracle.csproj",
             &repo_root().join("fixtures/wind"),
+            "verify",
+        ),
+        ["landmark", "generate"] => fixture_oracle::run(
+            "landmark",
+            "LandmarkOracle.csproj",
+            &repo_root().join("fixtures/landmark"),
+            "generate",
+        ),
+        ["landmark", "verify"] => fixture_oracle::run(
+            "landmark",
+            "LandmarkOracle.csproj",
+            &repo_root().join("fixtures/landmark"),
             "verify",
         ),
         ["sound", "generate"] => fixture_oracle::run(
@@ -2155,7 +2175,7 @@ mod tests {
             "       cargo xtask live caps-fixtures <capture-dir>\n",
             "       cargo xtask live login-fixtures <capture-dir>\n",
             "       cargo xtask live region-parity-fixtures <capture-dir>\n",
-            "       cargo xtask live root-arrival-fixtures <capture-dir>\n",
+            "       cargo xtask live root-arrival-fixtures <jolt-run-dir> <basic-run-dir>\n",
             "       cargo xtask live circuit-fixtures <udp-capture>\n",
             "       cargo xtask live arrival-fixtures <udp-capture>\n",
             "       cargo xtask live trailing-fixtures <udp-capture>\n",
