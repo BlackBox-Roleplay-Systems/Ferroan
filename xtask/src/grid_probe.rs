@@ -131,12 +131,7 @@ pub async fn online(
                 if ferroan {
                     let baseline =
                         read(&crate::repo_root().join("fixtures/root-arrival/exchanges.json"))?;
-                    let expected = baseline.get(leg.block()).ok_or_else(|| {
-                        format!(
-                            "the root-arrival fixture holds no {} login observation",
-                            leg.label()
-                        )
-                    })?;
+                    let expected = arrival_block(&baseline, leg)?;
                     let jolt = physics == crate::live_args::Physics::Jolt;
                     compare_arrival(&observation, expected, leg, jolt)?;
                     let compared = if jolt {
@@ -194,13 +189,25 @@ fn arrival_axes(jolt: bool) -> usize {
     if jolt { 3 } else { 0 }
 }
 
-/// One Ferroan login's observation against the fixture block holding **that**
-/// leg's C# observation.
+/// The fixture block holding **that** leg's C# observation, named by the leg and
+/// not taken as the first one.
 ///
-/// The block is named by the leg and not taken as the first one: the second
-/// login arrives at the row the first one's logout left, so its stored row
-/// differs from the first leg's laterally and vertically, and reading the first
-/// block for the second reddens a run that agrees with C# exactly.
+/// The second login arrives at the row the first one's logout left, so its
+/// stored row differs from the first leg's laterally and vertically. A read that
+/// took one block for both legs, or the first block for every leg, would compare
+/// the second login with the first and refuse a run that agrees with C# on both
+/// of its own legs — which is the defect this row exists to remove.
+fn arrival_block(baseline: &Value, leg: LoginLeg) -> Result<&Value, String> {
+    baseline.get(leg.block()).ok_or_else(|| {
+        format!(
+            "the root-arrival fixture holds no {} login observation",
+            leg.label()
+        )
+    })
+}
+
+/// One Ferroan login's observation against the block [`arrival_block`] selects
+/// for its leg. The leg travels in so a refusal names the leg it read.
 fn compare_arrival(
     observation: &Value,
     expected: &Value,
@@ -1939,8 +1946,27 @@ mod tests {
                 .unwrap();
         let first = fixture["online"].clone();
         let second = fixture["online_second"].clone();
-        assert_eq!(LoginLeg::First.block(), "online");
-        assert_eq!(LoginLeg::Second.block(), "online_second");
+        // The block is selected from the committed fixture and not handed to the
+        // comparison, so a read that always took one block — or the first one's —
+        // reddens here and not only in the two refusals below.
+        assert_eq!(
+            arrival_block(&fixture, LoginLeg::Second).unwrap(),
+            &fixture["online_second"]
+        );
+        assert_ne!(
+            arrival_block(&fixture, LoginLeg::First).unwrap(),
+            arrival_block(&fixture, LoginLeg::Second).unwrap()
+        );
+        let mut without = fixture.clone();
+        without
+            .as_object_mut()
+            .expect("the fixture is an object")
+            .remove("online_second");
+        let error = arrival_block(&without, LoginLeg::Second).unwrap_err();
+        assert!(
+            error.contains("the root-arrival fixture holds no second login observation"),
+            "{error}"
+        );
         compare_arrival(&first, &first, LoginLeg::First, true).unwrap();
         compare_arrival(&second, &second, LoginLeg::Second, true).unwrap();
         // The second leg read against the first reddens, which is the defect the
