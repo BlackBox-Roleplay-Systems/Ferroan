@@ -663,3 +663,256 @@ fn the_link_number_answers_the_lowest_of_two_parts_that_share_a_name() {
         "a name no part holds and no sitter wears answers -1 (6934)"
     );
 }
+
+// ------------------------------------------------------ what a key is allowed to be
+
+/// The region's literal recording, read here for one case and not for the
+/// region's own two parses: `uuid-constructor-spellings` is the pinned C#'s
+/// answer table for `UUID.TryParse`, and this row's two ports are held to it.
+const FL_LITERALS: &str = include_str!("../../../../../fixtures/xmlrpc/literals.json");
+
+/// Every spelling that case probed, with the text `tools/xmlrpc-oracle/Program.cs`
+/// fed the pin's `UUID.TryParse` on .NET 10.
+/// `crates/ferroan-region/tests/xmlrpc_fixtures.rs`'s `spelling` holds the same
+/// map for the region's own two parses, and the copy here is the price of this
+/// row measuring two ports the region does not own; the test below panics on a
+/// name the recording no longer carries and counts the recording's cases against
+/// this table's length, so the copy cannot fall behind in either direction.
+const FL_SPELLINGS: &[(&str, &str)] = &[
+    ("hyphenated", "00000000-0000-4000-8000-000000000001"),
+    ("upper", "00000000-0000-4000-8000-00000000000A"),
+    ("simple", "00000000000040008000000000000001"),
+    ("braced", "{00000000-0000-4000-8000-000000000001}"),
+    ("urn", "urn:uuid:00000000-0000-4000-8000-000000000001"),
+    ("lead-space", " 00000000-0000-4000-8000-000000000001"),
+    ("trail-space", "00000000-0000-4000-8000-000000000001 "),
+    ("both-space", " 00000000-0000-4000-8000-000000000001 "),
+    ("tab", "\t00000000-0000-4000-8000-000000000001"),
+    ("short", "00000000-0000-4000-8000-00000000000"),
+    ("long", "00000000-0000-4000-8000-0000000000011"),
+    ("non-hex", "00000000-0000-4000-8000-00000000000z"),
+    ("empty", ""),
+    ("nil", "00000000-0000-0000-0000-000000000000"),
+    ("two-lead-space", "  00000000-0000-4000-8000-000000000001"),
+    ("hyphen-wrong-slot", "0000000-00000-4000-8000-000000000001"),
+    ("simple-trail-junk", "0000000000004000800000000000000X"),
+    ("simple-33", "000000000000400080000000000000011"),
+    (
+        "hyphenated-38-junk",
+        "00000000-0000-4000-8000-0000000000011z",
+    ),
+];
+
+/// The two ports of `UUID.TryParse` this row carries answer it alike, and both
+/// answer it as the pinned C# did, over every spelling the pin recorded an
+/// answer for.
+///
+/// [`counts_key`] resolves a count's key with `crate::objects::omv_uuid_parsed`
+/// and `create_link_core` resolves its target with
+/// `crate::descendents::try_parse_uuid`, and [`counts_key`]'s own doc says why
+/// one file carries two: each is the right form for its caller, and neither may
+/// tighten or loosen alone. What makes that safe is the claim below, which no
+/// other test in the crate measures — the region's table measures the region's
+/// own two parses, and `descendents.rs`'s measures the transcription against
+/// nothing but itself. Both ports are run over all nineteen recorded spellings
+/// and both are held to the recorded `try=` answer, so a port that started to
+/// accept a brace or to refuse two leading spaces turns this red rather than
+/// shipping beside its twin.
+///
+/// The recording is read and not retyped, so a pin move that changes an answer
+/// turns this red. Its `ctor=` column is the *constructor* — `new UUID(text)`,
+/// which reads the head of the text and ignores the rest — and is not measured
+/// here, because neither port is that rule; `try=` is.
+#[test]
+fn both_uuid_ports_answer_every_spelling_the_pin_recorded() {
+    let literals: Vec<serde_json::Value> =
+        serde_json::from_str(FL_LITERALS).expect("the recorded literals parse");
+    let recorded = literals
+        .iter()
+        .find(|entry| entry["id"].as_str() == Some("uuid-constructor-spellings"))
+        .and_then(|entry| entry["line"].as_str())
+        .unwrap_or_else(|| panic!("the recording carries no uuid-constructor-spellings line"))
+        .to_owned();
+    // The line opens with its own id repeated, so the cases are everything past
+    // the first `" | "`-separated token.
+    let cases: Vec<&str> = recorded.split(" | ").skip(1).collect();
+    assert_eq!(
+        FL_SPELLINGS.len(),
+        cases.len(),
+        "the spelling table and the recording's case list have grown apart, so a \
+         spelling the oracle added would pass this row unmeasured"
+    );
+
+    for (name, text) in FL_SPELLINGS {
+        let entry = cases
+            .iter()
+            .find(|entry| entry.split(' ').next() == Some(*name))
+            .unwrap_or_else(|| panic!("the recording carries no {name} case"));
+        let answer = entry
+            .split(' ')
+            .find_map(|part| part.strip_prefix("try="))
+            .unwrap_or_else(|| panic!("{name} records no TryParse answer"));
+        let expected = (answer != "False")
+            .then(|| Uuid::parse_str(answer).expect("a recorded answer is a uuid"));
+
+        assert_eq!(
+            crate::objects::omv_uuid_parsed(text),
+            expected,
+            "osGetPrimCount(key) and osGetSittingAvatarsCount(key) read their key \
+             through the crate's public parse, {name}"
+        );
+        assert_eq!(
+            crate::descendents::try_parse_uuid(text),
+            expected,
+            "osForceCreateLink resolves its target through the transcription of \
+             the same call, {name}"
+        );
+    }
+}
+
+/// The thirteen keys the three calls that take one are driven over: the six
+/// spellings the pin's `UUID.TryParse` accepts — the dashed form and the bare
+/// 32-digit one, each of them with one or two leading spaces, a trailing space
+/// or both — and the seven it refuses: braced, tab-padded, a 33rd character on
+/// the bare form, a 37th on the dashed one, and then the three the guard names
+/// beside the parse itself at 14188 and 14198, the zero key, a text that is no
+/// uuid at all, and a well-formed key that names no part in any frame here (the
+/// recording's own `prim-count-absent`, `forced-link-counts-cases.txt` 6).
+/// `true` is a spelling that reaches the call's body, `false` one the guard
+/// answers 0 for.
+fn fl_key_table(key: Uuid) -> Vec<(&'static str, String, bool)> {
+    let dashed = key.to_string();
+    let flat = dashed.replace('-', "");
+    let flat33 = format!("{flat}1");
+    vec![
+        ("hyphenated", dashed.clone(), true),
+        ("lead-space", format!(" {dashed}"), true),
+        ("trail-space", format!("{dashed} "), true),
+        ("both-space", format!(" {dashed} "), true),
+        ("two-lead-space", format!("  {dashed}"), true),
+        ("simple", flat, true),
+        ("braced", format!("{{{dashed}}}"), false),
+        ("tab", format!("\t{dashed}"), false),
+        ("simple-33", flat33, false),
+        ("long", format!("{dashed}1"), false),
+        ("zero", Uuid::nil().to_string(), false),
+        ("not-a-key", "not-a-key".to_owned(), false),
+        (
+            "absent-part",
+            Uuid::from_u128(0x5411_063).to_string(),
+            false,
+        ),
+    ]
+}
+
+/// `osGetPrimCount(key)` answers the addressed part's group count for every
+/// spelling the pin's parse takes and the guard's 0 for every one it refuses,
+/// and `osGetSittingAvatarsCount(key)` beside it.
+///
+/// The prim count is the discriminating leg and the pair is one test because
+/// [`counts_key`] is a single function both bodies read: a key parse that
+/// tightened or loosened shows up here as 2 where the pin says 0 or the reverse,
+/// in **both** calls at once, which is what the row's one-guard claim means at
+/// the call level rather than in a doc comment.
+///
+/// The sitting leg's own answer is not discriminating and is not claimed to be.
+/// This frame seats nobody, so every key — accepted or refused — answers the
+/// pin's 0, and what the leg witnesses is only that a spelling the prim count
+/// accepts is not refused here either. The seated positive is the recording's:
+/// `fixtures/script-oracle/forced-link.txt`'s `counts` section seats one avatar
+/// on the child before the run and requires the sit at `ForcedLink.cs` 417-421,
+/// and `frame/tests/forced_link_replay.rs` replays it.
+#[test]
+fn the_counts_key_answers_the_padded_and_bare_forms_and_refuses_the_rest() {
+    let both = ferroan_types::PERM_ALL_AND_EXPORT;
+    let frame = fl_linked(both, both, Some(0));
+    let caller = fl_caller();
+
+    for (name, key, accepted) in fl_key_table(caller) {
+        let texts = vec![key.into_bytes()];
+        assert_eq!(
+            fl_call(
+                &frame,
+                caller,
+                SCENE_OS_GET_PRIM_COUNT_KEY,
+                texts.clone(),
+                vec![]
+            ),
+            SceneAnswer::Value(SceneValue::Int(if accepted { 2 } else { 0 })),
+            "osGetPrimCount({name}) over the caller's two-prim group: 14188's \
+             guard answers 0 for a key the parse refuses, is the zero key or \
+             names no part here"
+        );
+        assert_eq!(
+            fl_call(
+                &frame,
+                caller,
+                SCENE_OS_GET_SITTING_AVATARS_COUNT_KEY,
+                texts,
+                vec![]
+            ),
+            SceneAnswer::Value(SceneValue::Int(0)),
+            "osGetSittingAvatarsCount({name}) answers 14198's guard over a frame \
+             with no sitter"
+        );
+    }
+}
+
+/// `osForceCreateLink` resolves its target through the other port and reaches
+/// the same acceptance boundary, which is the claim [`counts_key`]'s doc makes
+/// and the one a caller can see: over the same thirteen keys, the six the pin's
+/// parse takes link the pair and owe the core's second, and the seven it refuses
+/// leave two solos and answer nothing.
+///
+/// The frame is built inside the loop because the accepted creates link, and a
+/// refused one has to be read against a scene that was still two solos. `parent`
+/// is 1 throughout, so `CreateLinkCore`'s 6862-6863 keeps the caller's group and
+/// the target becomes its child at 2.
+#[test]
+fn the_forced_create_resolves_its_target_by_the_same_pin_parse() {
+    let both = ferroan_types::PERM_ALL_AND_EXPORT;
+    let caller = fl_caller();
+    let target = fl_target();
+
+    for (name, key, accepted) in fl_key_table(target) {
+        let frame = fl_solos(both, both, Some(0), fl_owner());
+        let answer = fl_call(
+            &frame,
+            caller,
+            SCENE_OS_FORCE_CREATE_LINK,
+            vec![key.into_bytes()],
+            vec![1],
+        );
+        let structure = fl_structure(&frame, &[caller, target]);
+        if accepted {
+            assert_eq!(
+                answer,
+                SceneAnswer::ValueDelayed {
+                    value: SceneValue::Void,
+                    sleep_ms: 1000,
+                    shout: None,
+                },
+                "osForceCreateLink({name}) links, so it owes the core's own \
+                 second and no shout (6876, 6844-6845)"
+            );
+            assert_eq!(
+                structure,
+                vec![(caller, 1, caller), (target, 2, caller)],
+                "osForceCreateLink({name}): the bare and padded forms name the \
+                 target as the dashed one does"
+            );
+        } else {
+            assert_eq!(
+                answer,
+                SceneAnswer::Value(SceneValue::Void),
+                "osForceCreateLink({name}) refuses silently, as 6844-6845 owes \
+                 a forced create that reaches no link"
+            );
+            assert_eq!(
+                structure,
+                vec![(caller, 0, caller), (target, 0, target)],
+                "osForceCreateLink({name}) changed nothing"
+            );
+        }
+    }
+}
