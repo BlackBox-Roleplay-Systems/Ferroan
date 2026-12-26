@@ -17338,10 +17338,7 @@ mod script_end_tests {
             scene.take_script_ends().is_empty(),
             "the second call records nothing"
         );
-        assert!(
-            !scene.remove_group(u32::MAX),
-            "an unknown id answers false"
-        );
+        assert!(!scene.remove_group(u32::MAX), "an unknown id answers false");
         assert!(scene.take_script_ends().is_empty());
     }
 
@@ -17459,7 +17456,9 @@ mod script_end_tests {
         );
         assert_eq!(
             drained,
-            ends.into_iter().take(MAX_PENDING_SCRIPT_ENDS).collect::<Vec<_>>(),
+            ends.into_iter()
+                .take(MAX_PENDING_SCRIPT_ENDS)
+                .collect::<Vec<_>>(),
             "the bound keeps the first ends and drops the rest of the batch"
         );
     }

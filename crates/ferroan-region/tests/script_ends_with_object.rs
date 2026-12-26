@@ -51,13 +51,13 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use ferroan_scene::notecard::ASSET_TYPE_LSL_TEXT;
-use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_ALL_EFFECTIVE};
 use ferroan_scene::terse::ViewerFeed;
 use ferroan_scene::{
     AvatarLook, AvatarPacket, DeleteRights, EngineLayout, INV_TYPE_LSL, InventoryItem, ObjectGroup,
     ObjectPart, Presence, RegionNote, RegionScriptItem, RegionScriptOutcome, RegionSink,
     TerrainFrame, ViewerLink, blank_part,
 };
+use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_ALL_EFFECTIVE};
 use uuid::Uuid;
 
 /// The script's own timer period in seconds: 250 ms, so the windows below —
@@ -471,7 +471,8 @@ fn wait_held(
         assert!(
             Instant::now() < until,
             "the bound passed waiting for the script thread's record of {what}: {} (wanted {})",
-            state.map(|(name, queue)| format!("{name}, queue {queue}"))
+            state
+                .map(|(name, queue)| format!("{name}, queue {queue}"))
                 .unwrap_or_else(|| "gone".to_owned()),
             if want { "held" } else { "gone" }
         );
@@ -509,7 +510,7 @@ fn wait_end(
             "{what}: the bound passed and the script thread still holds the session ({:?}). \
              While the run waited the object said {} {:?} and the neighbour {} {:?}: an end that \
              never landed leaves the object speaking",
-            state.map(|(name, queue)| (name, queue)),
+            state,
             notes.count(SUBJECT_LINE),
             SUBJECT_LINE,
             notes.count(NEIGHBOUR_LINE),
