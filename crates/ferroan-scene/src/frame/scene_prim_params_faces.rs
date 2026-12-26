@@ -158,7 +158,7 @@ enum GltfTexture {
 // `PRIM_GLTF_*` rules' own values run through them unchanged. Two readers the
 // G12.8 functions never needed are new here: `GltfVector`, which does **not**
 // clamp (the rule clamps the repeats into ±10000 and the offsets into ±1 itself,
-// 19955-19960), and `GltfFloat`, which does not clamp either (20086-20093) and
+// 19959-19964), and `GltfFloat`, which does not clamp either (20086-20093) and
 // so is not `GltfUnit` — the rotation parameter takes it raw. `PrimFloat`
 // (7324-7333) is the same conversion without the unset test: a float, or an
 // integer taken as one, and nothing else.
@@ -348,9 +348,11 @@ impl Scene {
         let Some(alpha) = read_converted_float(values, 2) else {
             return;
         };
-        // The rule always reaches `UpdateTextureEntry` (7885), even for a face the
-        // prim does not have and even when the entry came out unchanged, so the
-        // closure answers `true` whatever `set_colour_alpha` wrote.
+        // The rule's case sends the full update unconditionally (7884, right after
+        // `SetFaceColorAlpha` 7883), so it goes out even for a face the prim does not
+        // have and even when the entry came out unchanged, and `SetFaceColorAlpha`
+        // itself updates only on its two face-matching branches (3993 and 4022). The
+        // closure therefore answers `true` whatever `set_colour_alpha` wrote.
         self.write_face_entry(local_id, |entry, sides| {
             set_colour_alpha(entry, sides, face, colour, alpha);
             true
@@ -376,7 +378,7 @@ impl Scene {
         // 7892: `data[idx++]?.ToString() ?? string.Empty`. The null the pin's `?.`
         // guards answers the empty text and the rule continues, and a list
         // stringifies to its type name; both resolve to no texture, so the empty
-        // text stands for the two and `TextureKeyOrName`'s own empty test (7156)
+        // text stands for the two and `TextureKeyOrName`'s own empty test (7157)
         // answers the zero key for it, which `set_texture_rule` reads as "leave the
         // face's texture as it is".
         let name = values
@@ -521,7 +523,7 @@ impl Scene {
             return;
         };
         // 19899: `materialArg?.ToString()` — the null the `?.` guards answers the
-        // empty text, and `RenderMaterialKeyOrName`'s own empty test (19870)
+        // empty text, and `RenderMaterialKeyOrName`'s own empty test (19869)
         // refuses it, so the empty text stands for the null and for a list shape
         // the engine cannot produce.
         let name = values
@@ -534,14 +536,14 @@ impl Scene {
     /// The four `PRIM_GLTF_*` set cases (19910-19968): `[ face, texture, repeats,
     /// offsets, rotation_in_radians, ...the rule's own values ]`, any value given
     /// as `""` clearing that override. `PrimSetGltf` returns without a write for a
-    /// face that is neither a real face nor `ALL_SIDES` (19914), for a texture
+    /// face that is neither a real face nor `ALL_SIDES` (19912), for a texture
     /// that is neither an inventory item nor a key (19917-19920, where the pin
     /// shouts), and for any value of the wrong type — and it reads **all** of them
     /// before the edit runs, so a wrong type anywhere leaves the part alone. The
-    /// repeats clamp into ±10000 and the offsets into ±1 (19955-19960), and the
+    /// repeats clamp into ±10000 and the offsets into ±1 (19959-19964), and the
     /// rotation does not clamp.
     ///
-    /// The write is `GltfMaterialOverride.Edit` (19953), which is [`gltf::edit`],
+    /// The write is `GltfMaterialOverride.Edit` (19956), which is [`gltf::edit`],
     /// and the viewer send on a change is Q505's `offer_material` — the same pair
     /// `llSetLinkGLTFOverrides` and `llSetLinkRenderMaterial` run.
     pub(super) fn prim_gltf_set(
@@ -576,7 +578,7 @@ impl Scene {
         let Ok(rotation) = read_gltf_float(gltf_value(values, 4)) else {
             return;
         };
-        // 19924-19952: the rule's own values, in the pin's order, each cleared by
+        // 19926-19954: the rule's own values, in the pin's order, each cleared by
         // the unset and each refusing a wrong type.
         let extra: Vec<gltf::OverrideEdit> = match code {
             crate::prim_params::PRIM_GLTF_BASE_COLOR => {
@@ -948,7 +950,7 @@ fn push_override_float(value: Option<f32>, out: &mut Vec<ListValue>) {
     }
 }
 
-/// The base colour and the emissive tint (20012, 20025): a `Vector3`, or unset.
+/// The base colour and the emissive tint (20012, 20023): a `Vector3`, or unset.
 fn push_override_colour(value: Option<[f32; 3]>, out: &mut Vec<ListValue>) {
     match value {
         Some(value) => out.push(ListValue::Vector(value)),

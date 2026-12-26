@@ -264,7 +264,7 @@ fn write_faces(
 /// The faces a per-face read answers: every face of the prim for `ALL_SIDES`, the
 /// one face asked for, and none for a face the prim does not have. `None` is the
 /// pin's `yield break` (9028) and its `te == null` break (9125); the part being
-/// null is the pin's null part (9035), which the frame answers before the walk and
+/// null is the pin's null part (9036), which the frame answers before the walk and
 /// which `StoredScene::part_texture` answers the same way. An `ALL_SIDES` over a
 /// prim with no sides is the empty range `0..=-1` the pin's
 /// `for (f = 0; f <= -1; f++)` runs zero times.
@@ -331,8 +331,8 @@ pub(crate) fn read_lenient_int(values: &[ListValue], at: usize) -> Option<i32> {
 /// PRIM_NORMAL, PRIM_SPECULAR, PRIM_ALPHA_MODE, PRIM_RENDER_MATERIAL and the four
 /// `PRIM_GLTF_*` rules use for their face and their mode. A float, a text and a
 /// key all fail it, and the rule then skips itself: PRIM_TEXGEN and IW_PRIM_ALPHA
-/// `break` (8231, 8245 and 9120, 9138), PRIM_RENDER_MATERIAL returns (8509 into
-/// 19898) and `PrimSetGltf` returns (19912). The frame's arms read their face once
+/// `break` (8231, 8245 and 9120, 9141), PRIM_RENDER_MATERIAL returns (8509 into
+/// 19899) and `PrimSetGltf` returns (19912). The frame's arms read their face once
 /// and reuse it, so the index is the reader's own.
 pub(crate) fn read_exact_int(values: &[ListValue], at: usize) -> Option<i32> {
     match values.get(at) {
@@ -426,7 +426,7 @@ pub(crate) fn set_colour_alpha(
 ///
 /// The two loops are the pin's own and are not alike, and the difference is worth
 /// keeping: `ALL_SIDES` runs **eight** faces (7909) where `SetTexture` runs
-/// `sides` (`LSLSystemAPI.cs` 7234), so a six-sided prim takes faces six and seven
+/// `sides` (`LSLSystemAPI.cs` 7236), so a six-sided prim takes faces six and seven
 /// too, and it creates every face it names. A single face goes through
 /// `CreateFace` inside a `catch` (7910), so a negative face and a face at or past
 /// the entry's [`MAX_FACES`] both change nothing; `TextureEntry::apply_face`
@@ -463,9 +463,9 @@ pub(crate) fn set_texture_rule(
 
 /// PRIM_GLOW (7915-7935): the glow clamped into [0, 1] and written to the faces
 /// the rule names. `ALL_SIDES` creates and writes every face below the side count
-/// **and** the default texture's (7927-7928); a face inside `[0, sides)` is created
+/// **and** the default texture's (7928-7929); a face inside `[0, sides)` is created
 /// and written; any other face answers the rule's `break` with no write and no
-/// update (7929-7930), which is the one face rule here that stops rather than
+/// update (7931-7932), which is the one face rule here that stops rather than
 /// skipping. The glow goes through the entry's own byte quantisation, as every
 /// glow read and write does.
 pub(crate) fn set_glow_rule(entry: &mut TextureEntry, sides: i32, face: i32, glow: f32) -> bool {
