@@ -254,6 +254,14 @@ async fn a_handler_slower_than_the_pre_response_budget_is_not_answered() {
 /// keep-alive budget. The pin's figure is the 60 s `m_keepAlive` default that
 /// `HttpResponse.Send` writes over `TimeoutKeepAlive` with
 /// (`HttpResponse.cs` 19, 328-346), not the 30 s field default.
+///
+/// The close has to land inside the window the two idle budgets leave: at or
+/// after the keep-alive budget and strictly before the max-idle one, because a
+/// sleep left armed for the request phase closes the connection at the
+/// max-idle mark instead. The pin measures `TimeoutKeepAlive` from the mark
+/// `EndSendResponse` sets and only then reaches `TimeoutMaxIdle`
+/// (`ContextTimeoutManager.cs` 295-316), so the shorter deadline is the one
+/// that fires.
 #[tokio::test]
 async fn an_idle_keep_alive_connection_is_closed_after_its_response() {
     let limits = test_limits();
@@ -279,6 +287,14 @@ async fn an_idle_keep_alive_connection_is_closed_after_its_response() {
         elapsed >= limits.idle,
         "closed after {elapsed:?}, inside the {:?} keep-alive budget",
         limits.idle
+    );
+    assert!(
+        elapsed < limits.max_idle,
+        "closed after {elapsed:?}, at or past the {:?} max-idle budget: the \
+         sleep that fired was the one the response write began under, armed \
+         for the request phase, and was not re-armed when the phase change \
+         moved the connection to the keep-alive budget",
+        limits.max_idle
     );
 }
 

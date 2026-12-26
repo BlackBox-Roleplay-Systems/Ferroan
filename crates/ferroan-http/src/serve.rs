@@ -669,6 +669,21 @@ impl AsyncWrite for TimedIo {
                     }
                     this.phase = Phase::KeepAlive;
                     this.touch();
+                    // The phase change moves the budget, and the sleep on the
+                    // timer was built for the phase the write began under.
+                    // `touch` clears the armed deadline but does not replace
+                    // the sleep, and on an idle keep-alive connection nothing
+                    // polls the connection again after the last response byte
+                    // goes out — hyper's flush ends in `poll_flush`, which
+                    // does not arm — so without this re-arm the sleep that
+                    // fires is the request-phase one and an idle served
+                    // connection closes at the max-idle mark. Re-arming makes
+                    // the keep-alive budget the deadline that fires, as at the
+                    // pin where `EndSendResponse` sets `TriggerKeepalive`
+                    // (`HttpClientContext.cs` 570) and `ContextTimedOut`
+                    // measures `TimeoutKeepAlive` from it before it reaches
+                    // `TimeoutMaxIdle` (`ContextTimeoutManager.cs` 295-316).
+                    this.arm(cx);
                 }
                 Poll::Ready(Ok(count))
             }
@@ -955,6 +970,56 @@ mod tests {
         io.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
         assert_eq!(io.phase, Phase::KeepAlive);
         assert!(!io.scan.done, "the walk was not reset for the next request");
+    }
+
+    /// The response leaves the timer armed for the keep-alive budget, and not
+    /// for the request phase the write began under.
+    ///
+    /// `touch` moves the clock and clears the armed deadline but does not
+    /// replace the sleep, and on an idle keep-alive connection nothing polls
+    /// the connection again after the last response byte goes out, so the
+    /// sleep that fires is the one the write began under unless the phase
+    /// change re-arms it. At the pin `EndSendResponse` sets `TriggerKeepalive`
+    /// (`HttpClientContext.cs` 570) and `ContextTimedOut` measures
+    /// `TimeoutKeepAlive` from it before it reaches `TimeoutMaxIdle`
+    /// (`ContextTimeoutManager.cs` 295-316), so the figure that fires on an
+    /// idle served connection is the 60 s one and not the 180 s one.
+    #[tokio::test]
+    async fn a_response_rearms_the_timer_for_the_keep_alive_budget() {
+        let limits = Limits::pin();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let dialling = tokio::spawn(async move { TcpStream::connect(addr).await.unwrap() });
+        let (inner, peer) = listener.accept().await.unwrap();
+        let mut client = dialling.await.unwrap();
+        let budget = ConnectionBudget::new(limits);
+        let guard = ConnectionBudget::admit(&budget, peer.ip(), "test listener").unwrap();
+        let mut io = TimedIo::new(
+            inner,
+            limits,
+            Arc::from("test listener"),
+            guard,
+            Deadline::now(),
+        );
+        let mut buf = [0_u8; 512];
+        let first: &[u8] = b"GET / HTTP/1.1\r\nHost: grid.example\r\n\r\n";
+        client.write_all(first).await.unwrap();
+        read_until(&mut io, &mut buf, first.len()).await;
+        assert_eq!(io.phase, Phase::Request);
+
+        io.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            .await
+            .unwrap();
+        assert_eq!(io.phase, Phase::KeepAlive);
+        assert_eq!(
+            io.armed,
+            Some(io.last_activity + limits.idle),
+            "the sleep left on the timer was built for the {:?} request-phase \
+             budget, so an idle served connection closes at the max-idle mark \
+             and not at the {:?} keep-alive one",
+            limits.max_idle,
+            limits.idle
+        );
     }
 
     #[test]
