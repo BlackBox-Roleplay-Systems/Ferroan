@@ -13,8 +13,10 @@ by `RemoveSittingAvatar` 5892-5901), the seat an avatar holds is
 viewer-facing sit and Q199a's physics sit host ([physics-sit-host-q199a.md](physics-sit-host-q199a.md),
 and [sit.md](sit.md) for the seat itself). The six bindings are ids 47900-47905
 under `crates/ferroan-scripting/src/bindings/` on the `ll` table, their argument
-letters and result kinds following the pin's signatures (`LSLSystemAPI.cs` 4038,
-4069, 4075, 4096, 4103 and 21196 at Pin10 `7dbaf74dd6`).
+letters and result kinds following the pin's signatures: `llSitTarget` 4038-4042,
+`llLinkSitTarget` 4096-4101, `llAvatarOnSitTarget` 4069-4074,
+`llAvatarOnLinkSitTarget` 4103-4112, `llUnSit` 4075-4095 and `llSitOnLink`
+21196-21252, every one of them in `LSLSystemAPI.cs` at Pin10 `7dbaf74dd6`.
 
 `llSitTarget` and `llLinkSitTarget` both write the target through
 `ScriptFieldEdit::SitTarget` in `stored_scene.rs`, the edit `PrimSetSitTarget`
