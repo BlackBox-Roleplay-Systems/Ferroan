@@ -16,6 +16,16 @@
 // - linkset-child: the same two prims, the script in the group's child, so the
 //   same cases tell the host resolution apart by name.
 //
+// Each section's host part carries the seeded inventory pair
+// `projector_name_found` resolves: a texture named PPNamedTexture and a
+// same-named notecard of another asset id seeded ahead of it, so the pin's
+// FindInventoryItem type filter (LSLSystemAPI.cs 19519) is load-bearing in the
+// recording on all three hosts — a port that drops the filter answers the
+// notecard's id and one that breaks the name comparison answers the miss's
+// shout (SeedPPNamedTexturePair). The recording's top level carries the four
+// `atype`/`itype` lines the Rust replay writes its own stored rows from, read
+// from the OpenMetaverse assembly the harness links, as Animation.cs's four are.
+//
 // The rule codes are the literals of the constants the pin's compiler declares
 // (LSL_Constants.cs 432-455 at Pin10 7dbaf74dd6): PRIM_POSITION 6, PRIM_SIZE
 // 7, PRIM_ROTATION 8, PRIM_TEXT 26, PRIM_NAME 27, PRIM_DESC 28, PRIM_ROT_LOCAL
@@ -144,6 +154,23 @@ internal static partial class Program
 
     private static string newstring(char c, int n) => new(c, n);
 
+    // ── The Q502 seeded inventory pair (the projector's found-by-name case) ──
+
+    // The fixed ids of the pair `projector_name_found` resolves: a texture and
+    // a same-named notecard of another asset id, both seeded onto the host part
+    // by SeedPPNamedTexturePair. None of them is used by another set (the rule
+    // for ids a recording names), and they extend the set's own 50200000 family
+    // past the two asset keys the cases spell inline.
+    private static readonly UUID PPNamedTextureAsset = new("50200000-0000-4000-8000-000000000003");
+    private static readonly UUID PPNamedDecoyAsset = new("50200000-0000-4000-8000-000000000004");
+    private static readonly UUID PPNamedTextureItem = new("50200000-0000-4000-8000-000000000011");
+    private static readonly UUID PPNamedDecoyItem = new("50200000-0000-4000-8000-000000000012");
+
+    /// <summary>The name both seeded rows carry: the case asks the projector
+    /// for this name, and the pin's FindInventoryItem walk (LSLSystemAPI.cs
+    /// 19519) matches on it ordinally.</summary>
+    private const string PPNamedTextureName = "PPNamedTexture";
+
     // ── The prim-params cases (Q501, the P4.G12.7a row) ──────────────────────
 
     private static readonly (string Name, string Expr)[] PrimParamsCases =
@@ -248,8 +275,13 @@ internal static partial class Program
         // clamp, the short remainder or the guard the pin answers. The values
         // are chosen off the wire grid wherever the rule stores a float, because
         // an on-grid value cannot tell a property store from a blob store.
-        // The projector's missing texture is the row's one new shout, and the
-        // run's debug-channel count moves from three to four with it.
+        // The projector's texture resolves three ways the cases cover: by key
+        // (projector_on), by name off the seeded inventory pair
+        // (projector_name_found, whose same-named notecard seeded ahead of it
+        // is what makes the pin's type filter load-bearing), or not at all
+        // (projector_name_missing). The missing texture is the row's one new
+        // shout and moves the run's debug-channel count from three to four;
+        // the found case adds no shout and leaves the count at four.
         ("get_type_initial", "GP([9])"),
         ("type_box", "WR([9, 0, 0, <0.5,0.5,0.5>, 0.25, <0.1,0.2,0.0>, <0.3,0.0,0.0>, <0.0,0.1,0.0>], [9])"),
         ("type_cylinder", "WR([9, 1, 16, <0.4,0.4,0.4>, 0.5, <0.0,0.0,0.0>, <0.0,0.0,0.0>, <0.0,0.0,0.0>], [9])"),
@@ -290,6 +322,7 @@ internal static partial class Program
         ("projector_on", "WProjector(\"50200000-0000-4000-8000-000000000002\", 1.0, 0.0, 0.5)"),
         ("projector_clamp", "WProjector(\"50200000-0000-4000-8000-000000000002\", 99.0, -99.0, 99.0)"),
         ("projector_name_missing", "WProjector(\"PPNoSuchTexture\", 1.0, 0.0, 0.5)"),
+        ("projector_name_found", "WProjector(\"" + PPNamedTextureName + "\", 1.0, 0.0, 0.5)"),
         ("probe_on", "WProbe(1, 50.123, 100.456, 3)"),
         ("probe_clamp", "WProbe(1, 999.0, 9999.0, 300)"),
         ("probe_off", "WProbe(0, 0.0, 0.0, 0)"),
@@ -392,7 +425,9 @@ internal static partial class Program
         + "string WLightShort(integer on, vector color)\n{\n    llSetPrimitiveParams([23, on, color]);\n    return GP([23]);\n}\n\n"
         // The projector's texture resolves as a key before it resolves as a
         // name, so a key turns projection on with no inventory lookup and no
-        // shout; the missing name is the row's one new shout.
+        // shout, and the seeded name turns it on through the inventory lookup
+        // and answers the found item's asset id; the missing name is the row's
+        // one new shout.
         + "string WProjector(string texture, float fov, float focus, float ambiance)\n{\n    llSetPrimitiveParams([42, texture, fov, focus, ambiance]);\n    return GP([42]);\n}\n\n"
         + "string WProbe(integer on, float ambiance, float clip, integer flags)\n{\n    llSetPrimitiveParams([44, on, ambiance, clip, flags]);\n    return GP([44]);\n}\n\n";
 
@@ -428,6 +463,19 @@ internal static partial class Program
     {
         var sb = new StringBuilder();
         Line(sb, "pin " + revision);
+        // The four inventory-type values the seeded pair carries and the Rust
+        // replay writes onto its own stored rows, read from the OpenMetaverse
+        // assembly the harness links, for the reason Animation.cs states: a
+        // constant mistranscribed on either side of the port writes rows the
+        // recorded answers do not match. The pin's FindInventoryItem type gate
+        // (LSLSystemAPI.cs 19519) reads the Type column and the replay's
+        // resolve_texture_arg reads its asset_type column, so both sides must
+        // hold the pin's own enum values or the found-by-name case answers the
+        // decoy's id or nothing at all.
+        Line(sb, "atype texture " + (int)OpenMetaverse.AssetType.Texture);
+        Line(sb, "atype notecard " + (int)OpenMetaverse.AssetType.Notecard);
+        Line(sb, "itype texture " + (int)OpenMetaverse.InventoryType.Texture);
+        Line(sb, "itype notecard " + (int)OpenMetaverse.InventoryType.Notecard);
         string scriptHash = Hex(SHA256.HashData(Encoding.UTF8.GetBytes(PrimParamsScript)));
 
         // ── box: the lone prim, the script in it ──
@@ -441,6 +489,7 @@ internal static partial class Program
             var group = new SceneObjectGroup(part);
             h.Scene.AddNewSceneObject(group, false);
             group.AbsolutePosition = PPAt;
+            SeedPPNamedTexturePair(part);
             Quaternion boxBefore = part.RotationOffset;
             var said = RunPPSection(h, part);
             Line(sb, "section box");
@@ -456,6 +505,7 @@ internal static partial class Program
         using (var h = PPHarness(yengine))
         {
             var (root, child) = AddPPLinkset(h);
+            SeedPPNamedTexturePair(root.RootPart);
             Quaternion rootBefore = root.RootPart.RotationOffset;
             Quaternion childBefore = child.RotationOffset;
             var said = RunPPSection(h, root.RootPart);
@@ -475,6 +525,7 @@ internal static partial class Program
         using (var h = PPHarness(yengine))
         {
             var (root, child) = AddPPLinkset(h);
+            SeedPPNamedTexturePair(child);
             Quaternion rootBefore = root.RootPart.RotationOffset;
             Quaternion childBefore = child.RotationOffset;
             var said = RunPPSection(h, child);
@@ -514,6 +565,58 @@ internal static partial class Program
         root.RootPart.UpdateRotation(PPRootRot);
         child.OffsetPosition = PPChildOffset;
         return (root, child);
+    }
+
+    /// <summary>
+    /// The seeded inventory pair the found-by-name projector case resolves: a
+    /// texture named <see cref="PPNamedTextureName"/> and a same-named
+    /// notecard of another asset id, both on the host part, the notecard
+    /// seeded first so the pin's FindInventoryItem walk (LSLSystemAPI.cs
+    /// 19519: ordinal Name match, then the Type column, first hit in
+    /// enumeration order) skips it on the way to the texture. A port that
+    /// drops the type filter answers the decoy's asset id, and one that
+    /// breaks the name comparison answers the miss's shout; the found case
+    /// answers the texture's id for both.
+    ///
+    /// The pair goes in through RestoreInventoryItems
+    /// (SceneObjectPartInventory.cs 1117) rather than AddInventoryItem (1032):
+    /// the latter resolves every name through FindAvailableInventoryName
+    /// (1011), whose InventoryContainsName scan (990) is global across the
+    /// prim's items and renames a collision to "{0} {1}", so two same-named
+    /// items cannot both keep their name through it. RestoreInventoryItems
+    /// assumes the fields are already filled, and the assignments below mirror
+    /// what AddInventoryItem itself writes (1076-1079: ParentID, ParentPartID,
+    /// Name and GroupID off the part), less the rename, the changed event and
+    /// the persistence flag. The perms the part shows are untouched: the
+    /// aggregate RestoreInventoryItems closes with writes the part's
+    /// AggregatedInner*Perms fields alone, not the masks AssetKeyIfFullPerm
+    /// reads (SceneObjectPart.cs 2661-2680, 555-556).
+    /// </summary>
+    private static void SeedPPNamedTexturePair(SceneObjectPart part)
+    {
+        var decoy = new TaskInventoryItem
+        {
+            ItemID = PPNamedDecoyItem,
+            AssetID = PPNamedDecoyAsset,
+            Name = PPNamedTextureName,
+            Type = (int)AssetType.Notecard,
+            InvType = (int)InventoryType.Notecard,
+            ParentID = part.UUID,
+            ParentPartID = part.UUID,
+            GroupID = part.GroupID,
+        };
+        var texture = new TaskInventoryItem
+        {
+            ItemID = PPNamedTextureItem,
+            AssetID = PPNamedTextureAsset,
+            Name = PPNamedTextureName,
+            Type = (int)AssetType.Texture,
+            InvType = (int)InventoryType.Texture,
+            ParentID = part.UUID,
+            ParentPartID = part.UUID,
+            GroupID = part.GroupID,
+        };
+        part.Inventory.RestoreInventoryItems(new[] { decoy, texture });
     }
 
     /// <summary>One part's state after its run, as the scene holds it: the
