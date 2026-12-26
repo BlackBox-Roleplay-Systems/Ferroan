@@ -39,6 +39,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use ferroan_config::Config;
@@ -67,6 +68,11 @@ const WRONG: &str = "Could not authenticate your avatar. Please check your usern
 /// fails the test instead of following it.
 const PAUSE: &str = "Too many incorrect password attempts from this address. Please wait about 5 minutes and try again.";
 
+/// The same text at the 1 500 ms the three-phase test's config sets: the text
+/// is whole minutes rounded up and never less than one, so a pause under a
+/// minute reads `1 minute`. Spelled out here for the same reason as [`PAUSE`].
+const PAUSE_SHORT: &str = "Too many incorrect password attempts from this address. Please wait about 1 minute and try again.";
+
 /// A forwarded-for address, from TEST-NET-2 so no test packet carries a real
 /// one (AGENTS.md §4).
 const FORWARDED: &str = "198.51.100.7";
@@ -81,8 +87,10 @@ struct Stores {
     /// The name `GetUserAccount` answers a row for; every other name is the
     /// pin's null account, which the admission refuses with the same
     /// `UserProblem` text a wrong password gets (442–448 against 489–495). An
-    /// invented name therefore costs the gate nothing and is not counted,
-    /// which is requirement 2's "only wrong passwords" read off the wire.
+    /// invented name never reaches `Authenticate`, so `authenticated` counts
+    /// the wrong passwords the authentication service was asked for and nothing
+    /// else; the gate counts the invented name's refusal too, which is what
+    /// makes a paused name and an unknown name answer alike.
     name: String,
     /// How many times `Authenticate` was asked.
     authenticated: AtomicUsize,
@@ -123,7 +131,15 @@ impl LoginStores for Stores {
             last_name: LAST.to_string(),
             service_urls: Some(Vec::new()),
         });
-        Box::pin(std::future::ready(Ok(account)))
+        Box::pin(async {
+            // The real account service is a database read and yields to the
+            // executor before it answers. A mock that answers without yielding
+            // cannot witness the interleaving the reservation exists for: every
+            // request would run from the gate's check to its count in one poll,
+            // and a bound that held would be the mock's and not the code's.
+            tokio::task::yield_now().await;
+            Ok(account)
+        })
     }
 
     /// The empty token is the pin's wrong password: 489–495's
@@ -135,11 +151,17 @@ impl LoginStores for Stores {
         _passwd: &str,
         _lifetime: i32,
     ) -> LoginFuture<'_, Result<AuthToken, Failure>> {
-        self.authenticated.fetch_add(1, Ordering::SeqCst);
-        Box::pin(std::future::ready(Ok(AuthToken {
-            token: String::new(),
-            real_id: Uuid::nil(),
-        })))
+        Box::pin(async {
+            // The same reason as [`LoginStores::user_account`], and this is the
+            // read the count witnesses: a request is only counted here, once it
+            // has been asked.
+            tokio::task::yield_now().await;
+            self.authenticated.fetch_add(1, Ordering::SeqCst);
+            Ok(AuthToken {
+                token: String::new(),
+                real_id: Uuid::nil(),
+            })
+        })
     }
 
     fn grid_user_info(
@@ -348,27 +370,7 @@ impl Serving {
     /// One POST of `body` at the root, which is the one path
     /// `LLLoginServiceInConnector` registers on.
     async fn post(&self, content_type: &str, extra: &[(&str, &str)], body: &[u8]) -> Answer {
-        let mut request = self
-            .client
-            .post(format!("http://{}/", self.addr))
-            .header("content-type", content_type);
-        for (name, value) in extra {
-            request = request.header(*name, *value);
-        }
-        let response = request.body(body.to_vec()).send().await.expect("the reply");
-        let status = response.status().as_u16();
-        let content_type = response
-            .headers()
-            .get("content-type")
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or("")
-            .to_string();
-        let body = response.text().await.expect("the body");
-        Answer {
-            status,
-            content_type,
-            body,
-        }
+        post_to(&self.client, self.addr, content_type, extra, body).await
     }
 
     /// Close the listener and wait for the server task, so a test that ends
@@ -389,6 +391,37 @@ struct Answer {
     body: String,
 }
 
+/// One POST of `body` at the root over a client the caller holds, so a test
+/// that sends fifty of them at once can hand the same listener to fifty tasks.
+async fn post_to(
+    client: &reqwest::Client,
+    addr: SocketAddr,
+    content_type: &str,
+    extra: &[(&str, &str)],
+    body: &[u8],
+) -> Answer {
+    let mut request = client
+        .post(format!("http://{addr}/"))
+        .header("content-type", content_type);
+    for (name, value) in extra {
+        request = request.header(*name, *value);
+    }
+    let response = request.body(body.to_vec()).send().await.expect("the reply");
+    let status = response.status().as_u16();
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let body = response.text().await.expect("the body");
+    Answer {
+        status,
+        content_type,
+        body,
+    }
+}
+
 impl Drop for Serving {
     fn drop(&mut self) {
         // The graceful shutdown the pin's own listener does not need: the
@@ -400,12 +433,10 @@ impl Drop for Serving {
 
 // The config, the service and the mount.
 
-/// The section Q832's four keys are read from, with the limit at one so two
-/// requests witness a whole cycle and the test waits for neither a window nor
-/// a pause to expire. The window and the pause are the defaults the
-/// maintainer's proposal set, spelled out so the pause text's minute count is
-/// the one the assertion names.
-fn config(allow_set_level: bool) -> Config {
+/// The section Q832's four keys are read from, with the limit and the pause a
+/// test names. The window is the default the maintainer's proposal set, spelled
+/// out so no test depends on a window expiring.
+fn section(limit: i32, pause_ms: i32, allow_set_level: bool) -> Config {
     let mut config = Config::default();
     config.set(
         "LoginService",
@@ -422,10 +453,18 @@ fn config(allow_set_level: bool) -> Config {
         "AllowRemoteSetLoginLevel",
         &allow_set_level.to_string(),
     );
-    config.set("LoginService", "LoginFailureLimit", "1");
+    config.set("LoginService", "LoginFailureLimit", &limit.to_string());
     config.set("LoginService", "LoginFailureWindowMS", "600000");
-    config.set("LoginService", "LoginFailurePauseMS", "300000");
+    config.set("LoginService", "LoginFailurePauseMS", &pause_ms.to_string());
     config
+}
+
+/// The section the wiring tests run on: the limit at one so two requests
+/// witness a whole cycle and the test waits for neither a window nor a pause to
+/// expire, and the pause at the default the maintainer's proposal set, so the
+/// pause text's minute count is the one the assertion names.
+fn config(allow_set_level: bool) -> Config {
+    section(1, 300_000, allow_set_level)
 }
 
 /// One native login service over the minimal store, mounted through
@@ -433,8 +472,13 @@ fn config(allow_set_level: bool) -> Config {
 /// `LLLoginService`, not a stand-in: the gate is built inside it from
 /// `Startup::failure_limit`, which is the read the operator's file feeds.
 async fn bench(proxy: bool, allow_set_level: bool) -> (Serving, Arc<Stores>) {
-    let startup = ferroan_services::login::startup::reads(&config(allow_set_level))
-        .expect("the section reads");
+    bench_with(config(allow_set_level), proxy).await
+}
+
+/// [`bench`] over a section the caller built, for the two tests whose limit and
+/// pause the claim needs rather than the wiring's.
+async fn bench_with(config: Config, proxy: bool) -> (Serving, Arc<Stores>) {
+    let startup = ferroan_services::login::startup::reads(&config).expect("the section reads");
     let stores = Arc::new(Stores::new(FIRST));
     let service = LLLoginService::new(
         startup,
@@ -529,14 +573,28 @@ async fn the_xml_rpc_login_counts_a_wrong_password_and_answers_the_pause() {
     assert_eq!(shape(&first.body), shape(&second.body));
 
     // A name the store holds no row for. The pin answers it `UserProblem` at
-    // 442–448 without reading a password, so the gate counts nothing and the
-    // reply is the first one byte for byte.
+    // 442–448 without reading a password, and the gate counts that answer as
+    // it counts a wrong password's, so the first of the two is byte for byte
+    // the first one and the next is the same pause the name that exists was
+    // answered with. The whole body is compared at both points and no text is
+    // replaced first, which is what makes the comparison a claim about the
+    // answer and not about its shape.
     let ghost = [("first", GHOST_FIRST), ("last", LAST), ("passwd", "wrong")];
     let third = serving
         .post("text/xml", &header, &xml_rpc("login_to_simulator", &ghost))
         .await;
     assert_eq!(third.status, 200);
     assert_eq!(third.body, first.body);
+    assert_eq!(stores.authenticated(), 1);
+    let fourth = serving
+        .post("text/xml", &header, &xml_rpc("login_to_simulator", &ghost))
+        .await;
+    assert_eq!(fourth.status, 200);
+    assert_eq!(
+        fourth.body, second.body,
+        "the paused name and the missing one answered differently: {} against {}",
+        fourth.body, second.body
+    );
     assert_eq!(stores.authenticated(), 1);
 
     serving.stop().await;
@@ -615,6 +673,59 @@ async fn the_forwarded_address_counts_only_when_has_proxy_is_set() {
     serving.stop().await;
 }
 
+/// An IPv4-mapped IPv6 address is the IPv4 address it carries, so a proxy that
+/// writes `::ffff:198.51.100.7` is counted as that address and not as every
+/// other mapped one: two clients in that form do not share a count, and one
+/// client in both forms does. The narrowing to /64 is what would have merged
+/// them, because the bytes an IPv4-mapped address carries are the bytes it
+/// zeroes.
+#[tokio::test]
+async fn an_ipv4_mapped_forwarded_address_is_the_address_it_carries() {
+    // Two clients in that form.
+    let (mut serving, stores) = bench(true, false).await;
+    for address in ["::ffff:198.51.100.7", "::ffff:198.51.100.8"] {
+        let header = [("x-forwarded-for", address)];
+        let answer = serving
+            .post(
+                "text/xml",
+                &header,
+                &xml_rpc("login_to_simulator", &credentials("wrong")),
+            )
+            .await;
+        assert!(
+            answer.body.contains(WRONG),
+            "{address} shared a count with the other: {}",
+            answer.body
+        );
+    }
+    assert_eq!(stores.authenticated(), 2);
+    serving.stop().await;
+
+    // One client in both forms.
+    let (mut serving, stores) = bench(true, false).await;
+    for address in ["::ffff:198.51.100.7", "198.51.100.7"] {
+        let header = [("x-forwarded-for", address)];
+        let answer = serving
+            .post(
+                "text/xml",
+                &header,
+                &xml_rpc("login_to_simulator", &credentials("wrong")),
+            )
+            .await;
+        if address == "::ffff:198.51.100.7" {
+            assert!(answer.body.contains(WRONG), "{}", answer.body);
+        } else {
+            assert!(
+                answer.body.contains(PAUSE),
+                "{address} did not share the mapped address's count: {}",
+                answer.body
+            );
+        }
+    }
+    assert_eq!(stores.authenticated(), 1);
+    serving.stop().await;
+}
+
 /// The LLSD login, `SetDefaultLLSDHandler(HandleLLSDLogin)` (113). This is
 /// the way in whose handler no header map is passed at all —
 /// `handle_llsd_login(request, remote)` — so its address is always the
@@ -659,12 +770,12 @@ async fn the_llsd_login_counts_a_wrong_password_and_answers_the_pause() {
 }
 
 /// `set_login_level` (112), the third way in and the one the pin's own
-/// `AllowRemoteSetLoginLevel` guard sits in front of — on by default at the
-/// pin, off in Ferroan's section, so the config below turns it on and the test
-/// is about what stands behind it. Its address is the connection's own: the
-/// handler passes `remote` and never reads the forwarded header, which the
-/// two requests below carry two different values of and which must not move
-/// the counter.
+/// `AllowRemoteSetLoginLevel` guard sits in front of. The pin defaults it to
+/// false (`LLLoginService.cs` 123) and so does Ferroan's section
+/// (`startup.rs` 396), so the config below turns it on and the test is about
+/// what stands behind it. Its address is the connection's own: the handler
+/// passes `remote` and never reads the forwarded header, which the two requests
+/// below carry two different values of and which must not move the counter.
 #[tokio::test]
 async fn set_login_level_counts_a_wrong_password_and_reads_no_forwarded_header() {
     let (mut serving, stores) = bench(false, true).await;
@@ -703,6 +814,160 @@ async fn set_login_level_counts_a_wrong_password_and_reads_no_forwarded_header()
         }
     }
     assert_eq!(stores.authenticated(), 1);
+
+    serving.stop().await;
+}
+
+/// The whole answer of a name the store holds a row for and of one it does not,
+/// at all three points of a pause: before it, during it and after it. Nothing
+/// is replaced before either comparison, so what is compared is the body the
+/// viewer shows.
+///
+/// The pin answers a missing account and a wrong password with the same
+/// `UserProblem` (`LLLoginService.cs` 442–448 against 489–495), and the row says
+/// the answer must show nothing that tells one name from another. A gate that
+/// counted only the password the authentication service refused would answer the
+/// pause to the name that exists and the pin's own text to the name that does
+/// not, and that difference *is* the account's existence — so the limit is the
+/// one place the two could part, and this test is where they must not. The limit
+/// is the shipped ten and the pause 1 500 ms, so the pause ends inside the test
+/// and the third point is reached; the time an answer takes is not part of this
+/// item and nothing below measures it.
+#[tokio::test]
+async fn a_name_that_exists_and_a_name_that_does_not_answer_alike_at_every_point() {
+    let (mut serving, stores) = bench_with(section(10, 1_500, false), false).await;
+    let real = || xml_rpc("login_to_simulator", &credentials("wrong"));
+    let ghost = || {
+        xml_rpc(
+            "login_to_simulator",
+            &[("first", GHOST_FIRST), ("last", LAST), ("passwd", "wrong")],
+        )
+    };
+
+    // Before the pause: each name's first wrong password. The store answers a
+    // row for [`FIRST`] and none for [`GHOST_FIRST`], and the two replies are
+    // the same bytes.
+    let real_before = serving.post("text/xml", &[], &real()).await;
+    let ghost_before = serving.post("text/xml", &[], &ghost()).await;
+    assert_eq!(real_before.status, 200);
+    assert_eq!(ghost_before.status, 200);
+    assert_eq!(
+        ghost_before.body, real_before.body,
+        "the two names' first wrong passwords differed"
+    );
+
+    // The limit is ten, so nine more each reach it: the tenth wrong password of
+    // each name starts its pause. The address-wide bound is three times the
+    // limit and twenty failures from one address stay under it, so neither name
+    // is paused by the other's count.
+    for _ in 0..9 {
+        serving.post("text/xml", &[], &real()).await;
+    }
+    for _ in 0..10 {
+        serving.post("text/xml", &[], &ghost()).await;
+    }
+    assert_eq!(
+        stores.authenticated(),
+        10,
+        "the missing name reached the authentication service"
+    );
+
+    // During the pause: the eleventh of each, answered before the password is
+    // checked and alike.
+    let real_during = serving.post("text/xml", &[], &real()).await;
+    let ghost_during = serving.post("text/xml", &[], &ghost()).await;
+    assert!(
+        real_during.body.contains(PAUSE_SHORT),
+        "the name that exists was not paused: {}",
+        real_during.body
+    );
+    assert_eq!(
+        ghost_during.body, real_during.body,
+        "the paused name and the missing one answered differently"
+    );
+
+    // After the pause: the count starts again from zero, so both answer the
+    // pin's own text again — and alike. The wait is bounded and the answer that
+    // ends it is the one compared, so a pause that never ended fails the test
+    // rather than hanging it.
+    let real_after = past_the_pause(&serving, &real()).await;
+    let ghost_after = past_the_pause(&serving, &ghost()).await;
+    assert_eq!(
+        ghost_after.body, real_after.body,
+        "the two names' answers after the pause differed"
+    );
+    assert_eq!(real_after.body, real_before.body);
+    assert_eq!(ghost_after.body, ghost_before.body);
+
+    serving.stop().await;
+}
+
+/// Posts until the answer is no longer the pause, and returns it. The requests
+/// made while the pause runs are answered before the password is checked and
+/// move no count, so waiting on the real reply costs nothing the test would not
+/// otherwise spend.
+async fn past_the_pause(serving: &Serving, body: &[u8]) -> Answer {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let answer = serving.post("text/xml", &[], body).await;
+        if !answer.body.contains(PAUSE_SHORT) {
+            return answer;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the pause never ended and the test waited its whole deadline"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Logins that run at the same time do not get past the limit: fifty requests
+/// for one name arrive together over one runtime and at most ten wrong passwords
+/// reach the authentication service, however the fifty interleave. The count is
+/// the store's own, so the witness is the service being asked and not a reply
+/// that happens to carry a text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fifty_logins_at_once_do_not_get_past_the_limit() {
+    let (mut serving, stores) = bench_with(section(10, 300_000, false), false).await;
+    let client = reqwest::Client::new();
+    let addr = serving.addr;
+    let body = xml_rpc("login_to_simulator", &credentials("wrong"));
+
+    let mut tasks = Vec::new();
+    for _ in 0..50 {
+        let client = client.clone();
+        let body = body.clone();
+        tasks.push(tokio::spawn(async move {
+            let answer = post_to(&client, addr, "text/xml", &[], &body).await;
+            (answer.status, answer.body)
+        }));
+    }
+    let mut checked = 0;
+    let mut paused = 0;
+    for task in tasks {
+        let (status, body) = task.await.expect("the task did not panic");
+        assert_eq!(status, 200, "a request was not answered: {body}");
+        if body.contains(WRONG) {
+            checked += 1;
+        } else if body.contains(PAUSE) {
+            paused += 1;
+        } else {
+            panic!("a request was answered with neither reply: {body}");
+        }
+    }
+    assert_eq!(checked + paused, 50);
+    assert!(
+        stores.authenticated() <= 10,
+        "the authentication service was asked {} times for one name by fifty \
+         logins that arrived together, and the limit is ten",
+        stores.authenticated()
+    );
+    assert_eq!(
+        stores.authenticated(),
+        checked,
+        "a request reached the password without being answered as one"
+    );
+    assert!(paused > 0, "no request was answered with the pause");
 
     serving.stop().await;
 }
