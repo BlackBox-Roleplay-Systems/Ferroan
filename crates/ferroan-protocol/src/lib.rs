@@ -586,6 +586,60 @@ pub fn str_field(s: &str) -> Vec<u8> {
     out
 }
 
+/// `OpenMetaverse.Utils.StringToBytes(text, maxlen)` — the bounded field rule
+/// the packet senders hand their text to.
+///
+/// The content stops at the first NUL, keeps whole UTF-8 characters within
+/// `maxlen - 1` bytes, and appends one terminator inside the bound; an empty
+/// content answers the empty array with no lone terminator ([`str_field`]
+/// terminates whatever it is given). `maxlen` counts the terminator. The
+/// 255-rule is recorded whole in `fixtures/alert-bytes/str2bytes.txt`, and the
+/// 512- and 24-rule bounds the dialog senders use sweep the same shape in
+/// `fixtures/dialog-bytes/dialog-bytes.txt` (`str512` and `str24`). The
+/// one-argument overload caps nothing: [`string_to_bytes_uncapped`].
+pub fn string_to_bytes(text: &str, maxlen: usize) -> Vec<u8> {
+    let text = text.split('\0').next().unwrap_or_default();
+    let mut end = text.len().min(maxlen.saturating_sub(1));
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    if end == 0 {
+        return Vec::new();
+    }
+    let mut bytes = text.as_bytes()[..end].to_vec();
+    bytes.push(0);
+    bytes
+}
+
+/// `OpenMetaverse.Utils.StringToBytes(text)` — the one-argument overload,
+/// which caps nothing. `LLClientView.SendScriptTeleportRequest` puts the
+/// object and sim names through it (`LLClientView.cs` 3875-3876 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), and the recording in
+/// `fixtures/dialog-bytes/dialog-bytes.txt` (`str1`) answers what only the
+/// assembly knows about it:
+///
+/// * an empty input answers the empty array, and so does an input whose first
+///   character is a NUL — the two cases `empty` and `nul-only` record;
+/// * otherwise the array is the **whole input's** UTF-8 length plus one,
+///   zero-filled, with the input's UTF-8 bytes copied in up to — not
+///   including — the first NUL (`a600` is 601 bytes, `nul-mb` 603 where a
+///   character count would answer 303, and `embedded-nul-short` is four
+///   bytes holding one);
+/// * no bound applies at any length the sweep reaches.
+///
+/// A NUL is the only byte that can stop the copy: every UTF-8 continuation
+/// byte is at or above `0x80`, so a multi-byte character never holds one.
+pub fn string_to_bytes_uncapped(text: &str) -> Vec<u8> {
+    let bytes = text.as_bytes();
+    let content = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    if content == 0 {
+        return Vec::new();
+    }
+    let mut out = vec![0u8; bytes.len() + 1];
+    out[..content].copy_from_slice(&bytes[..content]);
+    out
+}
+
 /// Helper: decode a (possibly NUL-terminated) string field. Bytes after the
 /// first NUL are dropped; invalid UTF-8 is replaced.
 pub fn field_str(b: &[u8]) -> String {
