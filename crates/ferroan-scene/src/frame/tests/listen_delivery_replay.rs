@@ -1046,8 +1046,9 @@ fn a_region_say_reaches_the_listen_through_the_frames_own_arm() {
 }
 
 /// The NPC's words through the region's own NPC door, which no recording carries
-/// a row of: `NPCModule.Say` (294-312 at Pin10) raises
-/// `NPCAvatar.SendOnChatFromClient` (255-278), and the line the frame gives the
+/// a row of: `NPCModule.Say` (294-312 at Pin10) reaches `NPCAvatar.Say`
+/// (`NPCAvatar.cs` 143-146), which calls `NPCAvatar.SendOnChatFromClient`
+/// (255-278) and raises `OnChatFromClient` (277). The line the frame gives the
 /// store carries the NPC's name, its agent id, its presence's position and the
 /// trimmed text. What a match then posts is the channel, that name, that id and
 /// the message (`PhloxListenManager.PostListenEvent` 751-778), and the run reads

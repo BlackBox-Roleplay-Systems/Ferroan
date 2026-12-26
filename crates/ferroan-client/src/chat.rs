@@ -579,10 +579,11 @@ pub fn deliver_object_chat(
 /// the script engine first and the avatars after (`ChatModule.cs` 160–187).
 /// The viewer half is here — channel 0 or the debug channel only (167), and
 /// the say, shout or whisper range by type (429–451). The listen half is the
-/// frame's: `Scene::npc_chat` runs the region's one registration store over
-/// the line before the verdict answers, with the NPC's name as the speaker
-/// name and its agent id as the speaker key, unaddressed and with the range
-/// the type carries. `ChatTypeEnum.Broadcast` reaches no listen, as
+/// frame's: the request the five NPC doors send runs the region's one
+/// registration store over the line on the frame's thread before the
+/// verdict answers, with the NPC's name as the speaker name and its agent
+/// id as the speaker key, unaddressed and with the range the type carries.
+/// `ChatTypeEnum.Broadcast` reaches no listen, as
 /// `PhloxListenManager.DeliverChat`'s `default: return` (508) does.
 ///
 /// `places` answers where a viewer stands, which is what the fan-out's own
@@ -798,7 +799,7 @@ mod tests {
         assert!(take(&mut listener.rx).is_empty());
     }
 
-    /// One line an NPC spoke, as [`TerrainFrame::npc_chat`] raises it (Q630).
+    /// One line an NPC spoke, as the frame's NPC doors raise it (Q630).
     fn npc_chat(
         kind: ferroan_scene::npc::NpcChatKind,
         channel: i32,
@@ -1649,14 +1650,14 @@ mod tests {
     /// Q836 moved the script half out. That a debug-channel line is range-limited
     /// for a listener by the spoken type's range — 5 m hears a debug whisper,
     /// exactly 10 m does not, and 200 m does not — is no run's evidence yet: the
-    /// frame's replay takes its channels and its types from `listens.txt`, which
-    /// carries no debug row, and the one debug-channel object chat in
-    /// `ferroan-scene` asserts the viewer's packet and no listen. What the frame
-    /// does carry is the spoken kind, `deliver_script_chat` passing it through
-    /// unchanged, and what `listens.rs`'s
-    /// `a_whisper_and_a_shout_carry_their_own_ranges` carries is the per-kind
-    /// range arithmetic at the manager. The three distances need a run of their
-    /// own.
+    /// frame's replay takes its channels from `listens.txt`, which carries no
+    /// debug row and no chat type at all, and the two debug-channel object chats
+    /// in `ferroan-scene` assert the computed line and the viewer's packet
+    /// respectively, and neither asserts a listen. What the frame does carry is
+    /// the spoken kind, `deliver_script_chat` passing it through unchanged, and
+    /// what `listens.rs`'s `a_whisper_and_a_shout_carry_their_own_ranges`
+    /// carries is the per-kind range arithmetic at the manager. The three
+    /// distances need a run of their own.
     #[tokio::test]
     async fn a_debug_channel_line_is_uncapped_for_its_owner() {
         let source = Uuid::from_u128(0x9311);
