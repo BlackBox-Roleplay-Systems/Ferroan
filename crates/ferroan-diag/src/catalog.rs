@@ -692,6 +692,21 @@ pub const REGION_CROSS_JOBS: &str = "region.cross-jobs";
 /// missed sit ray is, so no viewer waits on a seat that was never posted.
 pub const REGION_SIT_INFLIGHT: &str = "region.sit-inflight";
 pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
+/// Decoded `attach_objects` entries one crossing payload may carry
+/// (`region.cross-attachments`, Q571i). The pin's receiver decodes the array
+/// with no cap at all — `AgentData.Unpack`
+/// (`Source/OpenSim.Framework/ChildAgentDataUpdate.cs` 893, the loop at 897 to
+/// 907) runs `scene.DeserializeObject` per element and the owner filter at
+/// `AttachmentsModule.cs` 371 comes after every one of them — so a peer's
+/// payload sets both the decode count and the temporary-object count, and the
+/// only thing bounding it today is the 1 MiB `http.post-body`, which bounds the
+/// bytes and not the elements inside them. Ferroan checks the array's own
+/// length before the first element is decoded, so the refusal stops the decodes
+/// and the add loop together, reports here, lands no attachment and completes
+/// the arrival the way an arrival with no attachments does. The value is four
+/// times `Constants.MaxAgentAttachments` (38), the most the pin's own sender can
+/// produce; the row and the reachability are in `docs/limits/`.
+pub const REGION_CROSS_ATTACHMENTS: &str = "region.cross-attachments";
 pub const REGION_CROSS_IN_BYTES: &str = "region.cross-in-bytes";
 pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
 /// Script-rez jobs the frame's queue holds (`region.script-rez-jobs`, Q450d).
@@ -1173,6 +1188,17 @@ pub const PHYSICS_VEHICLE_SOLVER_PANELS: &str = "physics.vehicle-solver-panels";
 pub const PHYSICS_SCENE_BODIES: &str = "physics.scene-bodies";
 pub const PHYSICS_SCENE_CHARACTERS: &str = "physics.scene-characters";
 pub const PHYSICS_SCENE_HEIGHTS: &str = "physics.scene-heights";
+/// The region heightmap the hover's ground span is built over, which has to be
+/// a finite `(N+1)`-square field before it can supply ground heights. A rule
+/// rather than a capacity, in the family of [`PHYSICS_PRIM_FINITE`]: when the
+/// walk's span refuses the retained field it reads flat ground instead of the
+/// terrain, and this id is the readout that refusal leaves, so a hover that
+/// stops aiming at the region says why. The pin refuses nothing here —
+/// `TerrainHeightAt` bilinearly samples whatever `_terrainField` holds
+/// (`JoltScene.cs` 197-209 at Pin9) and carries a non-finite sample into the
+/// spring — so the divergence and the fallback it takes are recorded in the
+/// id's own row.
+pub const PHYSICS_HOVER_GROUND: &str = "physics.hover-ground";
 pub const PHYSICS_REQUEST_QUEUE: &str = "physics.request-queue";
 pub const PHYSICS_CAMERA_RAY_BACKLOG: &str = "physics.camera-ray-backlog";
 pub const PHYSICS_MAX_BODIES: &str = "physics.max-bodies";

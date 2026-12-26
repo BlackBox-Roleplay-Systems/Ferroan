@@ -22,6 +22,22 @@
 //! The posts run through the frame's own inbound apply, which is what the
 //! circuit's packet-112 arm reaches through `SceneCall::ObjectAttach` and
 //! `TerrainFrame::object_attach`; the door only pushes, as Q571d's drop does.
+//!
+//! Two pieces of this file are Q571e's (P2.13e) and not this row's: the seat's
+//! failure cleanup at 1368–1374, which
+//! `a_refused_seat_lifts_the_group_and_leaves_the_scene` reaches by calling
+//! `lift_failed_attachment` on the `Scene` directly and not by driving a
+//! refusal through a frame, and the stored `_ap_` rows an arrival drains into
+//! the presence it builds, which the foot of the file carries. Only the
+//! stored-row tests are driven through the frame's own [`answer`], the dispatch
+//! the frame thread runs: they read the presence's model through a record's
+//! three fields, and the read door a running [`TerrainFrame`] now answers for
+//! those rows, `stored_attachment_rows`, carries two of them; a `Scene` is
+//! what this file's other tests build. The cleanup is also
+//! witnessed on the shipped path, by
+//! `an_attachment_rez_seats_its_group_and_nothing_else`'s neighbour
+//! `a_refused_seat_lifts_the_rezzed_group_and_answers_nothing_consumed` in
+//! `crates/ferroan-scene/src/frame.rs`.
 
 use super::*;
 use crate::terse::{ViewerFeed, ViewerUpdate};
@@ -737,6 +753,52 @@ fn a_sat_group_is_refused() {
         "a sat group is refused at 619–626"
     );
     assert_eq!(scene.attachments_count(wearer()), 0);
+}
+
+/// `AttachmentsModule.cs` 1368–1374's failure cleanup, which the rez path
+/// reaches when the seat answers false (`Scene::lift_failed_attachment`): the
+/// group leaves the wearer's list and the scene, and neither step logs — the
+/// `LogWarning` at 1315 and 1319 is for the `RezObject` that answered null at
+/// 1311, not for a seat that refused. (Q571e)
+///
+/// The cleanup is called on a group the seat has already taken rather than
+/// reached through a refusal, because every refusal the seat can make reports a
+/// bound and `region.attachment-point`'s ring line is held once a minute by
+/// `ferroan_diag::RATE_INTERVAL` on a key that does not name the agent: a second
+/// driver of that id in this binary would suppress the line
+/// `a_point_above_last_valid_is_refused_and_reports` reads, which is that
+/// bound's witness. 683–691's duplicate logs nothing but is unreachable from a
+/// rez, because the plan's `reset_ids` gives every rezzed part a random uuid
+/// (`SceneObjectGroup.ResetIDs` 3971–3983). What the call finds is therefore the
+/// state 1368 itself finds: seated, worn, and about to be lifted.
+#[test]
+fn a_refused_seat_lifts_the_group_and_leaves_the_scene() {
+    let (mut scene, feed, _save) = one_group_scene();
+    let local = root_of_uuid(
+        &scene,
+        Uuid::from_u128(0x1111_1111_2222_4333_8444_5555_5555_5551),
+    );
+
+    attach_post(&mut scene, wearer(), local, 1);
+    drain(&feed);
+    assert_eq!(
+        scene.attachments_count(wearer()),
+        1,
+        "the seat took the group, which is what 1371 lifts"
+    );
+    assert!(scene.objects.view(local).is_some());
+
+    scene.lift_failed_attachment(wearer(), local);
+
+    assert!(
+        !scene.presences[&wearer()].attachments.holds(local),
+        "1371's `RemoveAttachment` takes it off the wearer's list"
+    );
+    assert_eq!(scene.attachments_count(wearer()), 0);
+    assert!(
+        scene.objects.view(local).is_none(),
+        "1372's delete takes the group out of the scene"
+    );
 }
 
 // --- wear against add (Q571c) ------------------------------------------------
@@ -1935,4 +1997,222 @@ fn the_attach_outcomes_match_the_attach_oracle() {
             );
         }
     }
+}
+
+// --- the stored rows an arrival drains (Q571e) -------------------------------
+
+/// An item id a stored `_ap_` row carries. The service's own record also holds
+/// an asset id and writes `UUID.Zero` for it (`IAvatarService.cs` 411),
+/// which is why [`crate::attachments::StoredAttachment`] repeats no such field
+/// and why every record below reads back with a nil asset.
+fn stored_row_item(tail: u128) -> Uuid {
+    Uuid::from_u128(0x571e_0000_0000_4000_8000_0000_0000_0000 | tail)
+}
+
+fn stored_row(point: i32, tail: u128) -> crate::attachments::StoredAttachment {
+    crate::attachments::StoredAttachment {
+        point,
+        item: Some(stored_row_item(tail)),
+    }
+}
+
+/// The scene the region's call order leaves before it posts: a viewer attached
+/// for the wearer and no presence, because `frame.attach`
+/// (`crates/ferroan-region/src/circuit_dispatch.rs` 523) registers the viewer
+/// and the arrival the circuit raises inside `serve_login` builds the presence.
+fn pre_arrival_scene() -> Scene {
+    let mut scene = object_scene(vec![], attach_interest());
+    scene.parcels = Some(Arc::new(crate::parcels::test_parcel_cover(wearer(), 0)));
+    let (save_tx, _save_rx) = appearance_channel();
+    scene.save_tx = Some(save_tx);
+    open_stored_viewer(&mut scene, wearer());
+    scene
+}
+
+/// Post the rows through the door the region reaches,
+/// [`TerrainFrame::stored_attachments`], and arrive. Both halves are the
+/// frame's own dispatch, so what they leave is the shipped arm's and not a
+/// test's: `Request::StoredAttachments` has no answer to read, and the
+/// arrival's answer carries a [`Presence`] and not the appearance it built.
+fn post_rows(scene: &mut Scene, rows: Vec<crate::attachments::StoredAttachment>) {
+    assert!(answer(
+        Request::StoredAttachments {
+            agent: wearer(),
+            rows,
+        },
+        scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+}
+
+fn arrive(scene: &mut Scene) {
+    let (reply, arrival) = pending();
+    assert!(answer(
+        Request::Arrive {
+            agent: wearer(),
+            pose: pose_at([128.0, 128.0, 20.0]),
+            look_at: [1.0, 0.0, 0.0],
+            reply,
+        },
+        scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    let _ = arrival.blocking_wait();
+}
+
+/// What a presence wears, as each record's own three fields: the point and the
+/// two ids, read without naming the type the model is built from.
+fn worn_rows(scene: &Scene, agent: Uuid) -> Vec<(i32, Uuid, Uuid)> {
+    scene
+        .presences
+        .get(&agent)
+        .map(|avatar| {
+            avatar
+                .appearance_attachments
+                .get_attachments()
+                .iter()
+                .map(|record| (record.point, record.item, record.asset))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The arrival wears the rows the region posted between the attach and it, and
+/// the entry leaves with them: the map holds one entry per attached agent that
+/// has not arrived, and nothing for an agent already in the scene.
+#[test]
+fn an_arrival_drains_the_rows_the_region_posted() {
+    let mut scene = pre_arrival_scene();
+    let rows = vec![stored_row(4, 0x00a1), stored_row(5, 0x00a2)];
+
+    post_rows(&mut scene, rows.clone());
+
+    assert!(
+        !scene.presences.contains_key(&wearer()),
+        "the attach registered a viewer and no presence, as circuit_dispatch 523 leaves it"
+    );
+    assert_eq!(
+        scene.pending_attachments.get(&wearer()),
+        Some(&rows),
+        "the post holds the rows until an arrival drains them"
+    );
+
+    arrive(&mut scene);
+
+    assert!(
+        !scene.pending_attachments.contains_key(&wearer()),
+        "the drain takes the entry"
+    );
+    assert_eq!(
+        worn_rows(&scene, wearer()),
+        vec![
+            (4, stored_row_item(0x00a1), Uuid::nil()),
+            (5, stored_row_item(0x00a2), Uuid::nil()),
+        ],
+        "the presence the arrival built wears both rows, the asset nil as the service writes it (411)"
+    );
+}
+
+/// An arrival for an agent nobody posted wears nothing, which is the shape a
+/// refused post leaves: `circuit_dispatch.rs` 536 warns and moves on, and the
+/// arriving presence keeps the constructor's empty attachment half.
+#[test]
+fn an_arrival_with_no_posted_rows_wears_nothing() {
+    let mut scene = pre_arrival_scene();
+
+    arrive(&mut scene);
+
+    assert!(
+        scene.presences.contains_key(&wearer()),
+        "the arrival built the presence"
+    );
+    assert!(worn_rows(&scene, wearer()).is_empty());
+    assert!(scene.pending_attachments.is_empty());
+}
+
+/// A departure takes the entry with it and no other: an agent who attaches, is
+/// posted and leaves without arriving leaves nothing behind, and a second
+/// attached agent's rows are untouched.
+#[test]
+fn a_departure_takes_the_rows_an_arrival_never_drained() {
+    let mut scene = pre_arrival_scene();
+    let stranger = other_agent(0x0007);
+    let rows = vec![stored_row(4, 0x00a1)];
+    post_rows(&mut scene, rows.clone());
+    assert!(answer(
+        Request::StoredAttachments {
+            agent: stranger,
+            rows: vec![stored_row(5, 0x00a2)],
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+
+    let (reply, leaving) = pending();
+    assert!(answer(
+        Request::Remove {
+            agent: wearer(),
+            owner: None,
+            reply,
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    let _ = leaving.blocking_wait();
+
+    assert!(
+        !scene.pending_attachments.contains_key(&wearer()),
+        "the departure arm takes the entry beside the presence and the viewer"
+    );
+    assert_eq!(
+        scene.pending_attachments.len(),
+        1,
+        "and the removal is keyed by the agent, not a clear of the map"
+    );
+    assert_eq!(
+        scene.pending_attachments.get(&stranger),
+        Some(&vec![stored_row(5, 0x00a2)]),
+        "the second attached agent's rows stand"
+    );
+}
+
+/// A second post replaces the first, which is what the door's own doc says and
+/// what a re-arrival needs: two posts for one agent must not leave the presence
+/// wearing four records where the region stored two.
+#[test]
+fn a_second_post_replaces_the_first() {
+    let mut scene = pre_arrival_scene();
+
+    post_rows(&mut scene, vec![stored_row(4, 0x00a1)]);
+    post_rows(&mut scene, vec![stored_row(5, 0x00a2)]);
+
+    assert_eq!(
+        scene.pending_attachments.get(&wearer()),
+        Some(&vec![stored_row(5, 0x00a2)]),
+        "the second post replaces the first"
+    );
+
+    arrive(&mut scene);
+
+    assert_eq!(
+        worn_rows(&scene, wearer()),
+        vec![(5, stored_row_item(0x00a2), Uuid::nil())],
+        "the presence wears the second post's rows and not the first's"
+    );
 }
