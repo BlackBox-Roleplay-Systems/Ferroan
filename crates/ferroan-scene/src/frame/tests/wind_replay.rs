@@ -12,8 +12,9 @@
 //! The recording holds two sections and one script. `volumes` registers the
 //! pin's own `WindModule` on the scene with `[Weather]` on and one sphere in
 //! its store, and the host prim at (100.6, 100.4, 50.0) — fractional on both
-//! horizontal axes, so the integer sample point the pin casts to is 6 and 4
-//! metres west of the volume's centre rather than the true 5.4. The five
+//! horizontal axes, so the integer sample point the pin casts to is exactly
+//! 6 metres from the volume's centre, on the axis, where the true position is
+//! 5.4 metres west and 0.4 north of it. The five
 //! `llWind` cases walk the volume's falloff band from inside it out and past
 //! its edge, and the three `llCloud` cases are the same offsets against a body
 //! that reads nothing. Every non-zero wind answer carries the volume's vertical

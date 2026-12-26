@@ -7,8 +7,8 @@
 // - volumes: the pin's own WindModule registered on the scene and answering,
 //   [Weather] on and one sphere wind volume in its store, and the host prim at
 //   (100.6, 100.4, 50.0) — a position with fractional parts on both horizontal
-//   axes, so the integer sample point the pin casts to is 2 and 4 metres west
-//   and south of the true one. The volume is centred at (106.0, 100.0, 50.0)
+//   axes, so the integer sample point the pin casts to is 0.6 metres west and
+//   0.4 metres south of the true one. The volume is centred at (106.0, 100.0, 50.0)
 //   with radius 12, falloff start 0.25 (full strength to 3 m, then a smoothstep
 //   to nothing at the radius) and velocity <3, -1.5, 2.25>, all three components
 //   non-zero. The five llWind cases walk the falloff band from inside it out and
