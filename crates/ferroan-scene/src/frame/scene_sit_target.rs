@@ -1,0 +1,345 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q479's sit-target row (P4.G9.5, "Sit targets and unsit from scripts"): the
+//! six LSL functions `llSitTarget`, `llLinkSitTarget`, `llAvatarOnSitTarget`,
+//! `llAvatarOnLinkSitTarget`, `llUnSit` and `llSitOnLink`, their handler bodies
+//! and the value rules they share.
+//!
+//! The reference is `LSLSystemAPI.cs` at Pin10 `7dbaf74dd6`
+//! (`7dbaf74dd6d4c520d31875b7e37a31fade29323a`): `llSitTarget` 4038-4042,
+//! `PrimSetSitTarget` 4058-4068 (with the comment at 4044-4057),
+//! `llAvatarOnSitTarget` 4069-4074, `llUnSit` 4075-4095, `llLinkSitTarget`
+//! 4096-4101, `llAvatarOnLinkSitTarget` 4103-4112, `llSitOnLink` 21196-21252,
+//! `NormalizedRot` 2028-2032, `HasParcelPowers` 11149-11164 and
+//! `HasExperiencePermission` 21829-21844. The engine declarations are
+//! `builtins.txt` 17, 18, 263, 477, 478 and 513 of secondlife/slua
+//! `a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1`.
+//!
+//! Sitting itself is not here. The sit, the stand and the occupancy are Q198
+//! (`SendSitResponse`/`seat_avatar`, the `HandleAgentSit` body), Q199a
+//! (`PhysicsSit`) and Q199b (`stand_up_presence`, the stand pose); this row
+//! binds to those and opens no second one. The occupancy a sit records is
+//! [`Scene::sit_claims`], the pin's `SitTargetAvatar`
+//! (`SceneObjectPart.cs` 1619, written by `AddSittingAvatar` 5867-5868 and
+//! cleared by `RemoveSittingAvatar` 5892-5901), and the seat an avatar holds is
+//! [`Body::sitting_on`](crate::motion::Body::sitting_on) (the pin's
+//! `IsSatOnObject`/`ParentID`). [`Scene::stand_up_presence`] is the one stand
+//! path; [`Scene::scene_un_sit`] reaches it and nothing else stands anyone.
+//!
+//! The sit-target value rules are [`Self::sit_target_edit`]: an active target
+//! holds the offset to SL's [-300, 300] m on each axis and a unit rotation, an
+//! inactive one is the zero offset with the identity rotation, and the active
+//! flag is the offset's inequality with the zero vector (`PrimSetSitTarget`
+//! 4058-4068, the ll functions passing `offset != Vector3.Zero`). One divergence
+//! the row does not carry: the pin's comment at 4044-4057 records that the
+//! region stores do not save the sit-target state, so after a region restart
+//! such a target is off. Whether Ferroan's store keeps
+//! [`ObjectPart::sit_target_active`](crate::stored_scene) across a restart is
+//! recorded under this item rather than assumed either way.
+
+use super::*;
+
+impl Scene {
+    /// `llSitTarget` (`LSLSystemAPI.cs` 4038-4042): set the sit target on the
+    /// script's own part. A null host returns; otherwise
+    /// `PrimSetSitTarget(m_host, offset != Vector3.Zero, offset, rot)`. The pin
+    /// addresses `m_host` itself, not a link selection, so the edit lands on the
+    /// one host part and [`Self::scene_link_sit_target`] is the row's only loop.
+    pub(super) fn scene_sit_target(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(host) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(&offset) = call.args.vectors.first() else {
+            return SceneAnswer::Failed("llSitTarget arrived without its offset".into());
+        };
+        let Some(&rotation) = call.args.rotations.first() else {
+            return SceneAnswer::Failed("llSitTarget arrived without its rotation".into());
+        };
+        let effect = self
+            .objects
+            .apply_script_field(host, &Self::sit_target_edit(offset, rotation));
+        self.offer_script_effect(&effect);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llLinkSitTarget` (`LSLSystemAPI.cs` 4096-4101): set the sit target on
+    /// every part `GetLinkParts(link)` selects. A null host returns before the
+    /// selection is read; an empty selection runs nothing, which is the pin's
+    /// own answer for a link number no part carries.
+    pub(super) fn scene_link_sit_target(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(host) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(&link) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llLinkSitTarget arrived without its link number".into());
+        };
+        let Some(&offset) = call.args.vectors.first() else {
+            return SceneAnswer::Failed("llLinkSitTarget arrived without its offset".into());
+        };
+        let Some(&rotation) = call.args.rotations.first() else {
+            return SceneAnswer::Failed("llLinkSitTarget arrived without its rotation".into());
+        };
+        let edit = Self::sit_target_edit(offset, rotation);
+        for &local_id in &self.objects.link_parts(host, link) {
+            let effect = self.objects.apply_script_field(local_id, &edit);
+            self.offer_script_effect(&effect);
+        }
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llAvatarOnSitTarget` (`LSLSystemAPI.cs` 4069-4074): the key of the agent
+    /// seated on the host part, the zero key when nobody is. The pin reads
+    /// `m_host.SitTargetAvatar` and answers the zero key for the zero value;
+    /// [`Scene::sit_claims`] is that record. A claim is read as an avatar on the
+    /// target only while the agent it names is a presence — the same reading
+    /// [`Scene::sit_claim_active`] takes for occupancy, so a claim whose agent
+    /// has left answers the zero key here as it leaves the seat free there.
+    pub(super) fn scene_avatar_on_sit_target(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Key(Self::zero_key()));
+        let Some(host) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(part) = self.objects.part_uuid(host) else {
+            return gone;
+        };
+        match self.live_sitter(part) {
+            Some(agent) => SceneAnswer::Value(SceneValue::Key(agent.to_string().into_bytes())),
+            None => gone,
+        }
+    }
+
+    /// `llAvatarOnLinkSitTarget` (`LSLSystemAPI.cs` 4103-4112): the key of the
+    /// first part `GetLinkParts(linknumber)` selects whose `SitTargetAvatar` is
+    /// not the zero key, the zero key when the selection holds no sitter. A null
+    /// host answers the zero key before the selection is read.
+    pub(super) fn scene_avatar_on_link_sit_target(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Key(Self::zero_key()));
+        let Some(host) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(&link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "llAvatarOnLinkSitTarget arrived without its link number".into(),
+            );
+        };
+        for &local_id in &self.objects.link_parts(host, link) {
+            if let Some(part) = self.objects.part_uuid(local_id) {
+                if let Some(agent) = self.live_sitter(part) {
+                    return SceneAnswer::Value(SceneValue::Key(agent.to_string().into_bytes()));
+                }
+            }
+        }
+        gone
+    }
+
+    /// `llUnSit` (`LSLSystemAPI.cs` 4075-4095): stand the agent the key names
+    /// up, when the calling object may. A null host, an empty id, an id that
+    /// does not parse, no presence, or a presence not seated on an object
+    /// (`ParentID == 0`) all return without standing anyone. Otherwise the avatar
+    /// stands when it is seated on this object — the seat part's group is the
+    /// host's group — or, failing that, when the host's owner holds parcel
+    /// powers over the parcel the avatar sits on
+    /// ([`Self::has_parcel_powers`], the pin's `HasParcelPowers` 11149-11164 at
+    /// the agent's `AbsolutePosition`). There is no owner case: the 4088 comment
+    /// records that Halcyon and YEngine have none either, so a refusal is the
+    /// pin's silence. The stand runs through [`Scene::stand_up_presence`], the
+    /// region's own stand path (Q199b); nothing here stands anyone a second way.
+    pub(super) fn scene_un_sit(&mut self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(host) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(id) = call.args.texts.first() else {
+            return gone;
+        };
+        let Ok(text) = std::str::from_utf8(id) else {
+            return gone;
+        };
+        if text.is_empty() {
+            return gone;
+        }
+        // The pin's `UUID.TryParse` is the grammar [`crate::omv_uuid`] ports; an
+        // id it refuses names no presence, which is the same silence the pin's
+        // false answer gives, so the parsed id is read straight through.
+        let target = crate::omv_uuid(text);
+        // The seat and the agent's position are read together, then the borrow
+        // drops before the stand: `sitting_on()` is the pin's `ParentID` and the
+        // record [`Scene::stand_up_presence`] stands from, and `pose.position`
+        // is its `AbsolutePosition`, the point the land lookup reads.
+        let seated = self.presences.get(&target).and_then(|avatar| {
+            avatar
+                .body
+                .sitting_on()
+                .map(|seat| (seat.group_local_id, avatar.pose.position))
+        });
+        let Some((seat_group, position)) = seated else {
+            return gone;
+        };
+        let Some(host_facts) = self.objects.describe(host) else {
+            return gone;
+        };
+        let stand = if host_facts.root_local_id == seat_group {
+            // The seat's group is the host's group: the avatar sits on this
+            // object, and the owner is no exception (4084).
+            true
+        } else {
+            self.has_parcel_powers(host_facts.owner_id, position)
+        };
+        if stand {
+            self.stand_up_presence(target);
+        }
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSitOnLink` (`LSLSystemAPI.cs` 21196-21252): force an agent onto a
+    /// link's sit target. The pin's codes, in its order: -1 for a null host or
+    /// world or an id that does not parse; -3 (`XP_ERROR_NOT_EXPERIENCE`) when
+    /// [`HasExperiencePermission`] (21829-21844) refuses; -1 for a presence that
+    /// is not there or is a child agent; -2 when the agent is already seated;
+    /// -1 when no part answers the link; -2 when that part's target is occupied;
+    /// else the two-step sit (`HandleAgentRequestSit` then `HandleAgentSit`)
+    /// answers 0.
+    ///
+    /// The experience gate comes before the sit path, and it needs an experience
+    /// adapter the region does not have — Ferroan carries per-item
+    /// `experience_id` fields but no experience grants and no adapter, so
+    /// `GetExperienceAdapter()` is null and `HasExperiencePermission` answers
+    /// false for every agent. A parseable id therefore answers -3, the code the
+    /// pin answers without experiences, and the sit path behind it (the -2, -1
+    /// and 0 codes) is unreachable here; this row records that rather than
+    /// carrying dead branches for it. An id the grammar refuses is distinguished
+    /// from the zero key by [`crate::omv_uuid_parsed`]: the refusal is the pin's
+    /// -1, the zero key a parseable id that reaches the gate and answers -3.
+    pub(super) fn scene_sit_on_link(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(_host) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Int(-1));
+        };
+        let Some(id) = call.args.texts.first() else {
+            return SceneAnswer::Value(SceneValue::Int(-1));
+        };
+        let Ok(text) = std::str::from_utf8(id) else {
+            return SceneAnswer::Value(SceneValue::Int(-1));
+        };
+        if crate::omv_uuid_parsed(text).is_none() {
+            return SceneAnswer::Value(SceneValue::Int(-1));
+        }
+        // HasExperiencePermission answers false for every agent: no experience
+        // adapter exists in the region, so the gate refuses before the sit path.
+        SceneAnswer::Value(SceneValue::Int(-3))
+    }
+
+    /// [`PrimSetSitTarget`](https://wiki.secondlife.com/wiki/LlSitTarget)'s value
+    /// rules (`LSLSystemAPI.cs` 4058-4068), as one edit: an active target
+    /// (the offset is not the zero vector) holds each offset axis to SL's
+    /// [-300, 300] m and a unit rotation, an inactive one is the zero offset with
+    /// the identity rotation. The pin reaches this through `SetSitTarget`
+    /// (`SceneObjectPart.cs` 211-216), which sets exactly the position, the
+    /// orientation and the active flag, so `PRIM_SIT_TARGET` can make a target at
+    /// the zero vector active while the ll functions pass the active flag only
+    /// for a non-zero offset.
+    fn sit_target_edit(offset: [f32; 3], rotation: [f32; 4]) -> ScriptFieldEdit {
+        if offset != [0.0; 3] {
+            ScriptFieldEdit::SitTarget {
+                active: true,
+                offset: [
+                    clamp_sit_axis(offset[0]),
+                    clamp_sit_axis(offset[1]),
+                    clamp_sit_axis(offset[2]),
+                ],
+                rotation: normalized_sit_rotation(rotation),
+            }
+        } else {
+            ScriptFieldEdit::SitTarget {
+                active: false,
+                offset: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            }
+        }
+    }
+
+    /// The agent seated on `part`, when the claim names a presence that is still
+    /// here: [`Scene::sit_claims`] is the pin's `SitTargetAvatar`, and a claim
+    /// whose agent has left is read as no sitter, the way [`Scene::sit_claim_active`]
+    /// reads it for occupancy.
+    fn live_sitter(&self, part: Uuid) -> Option<Uuid> {
+        self.sit_claims
+            .get(&part)
+            .copied()
+            .filter(|agent| self.presences.contains_key(agent))
+    }
+
+    /// `UUID.Zero.ToString()`: the zero key in the lowercase hyphenated "D"
+    /// form every key answer in the row uses, the same literal
+    /// [`crate::frame::scene_identity_getters`] answers for a null host.
+    fn zero_key() -> Vec<u8> {
+        Uuid::nil().to_string().into_bytes()
+    }
+
+    /// The pin's `HasParcelPowers(m_host.OwnerID, GetLandObject(pos), null)`
+    /// (`LSLSystemAPI.cs` 11149-11164) with the null `powers` argument, so the
+    /// group-power branches never run and "no group role qualifies" (4086) holds:
+    /// the land's owner, a group-owned parcel's group, an estate manager or
+    /// owner, or a god. No land, or a zero user, answers false.
+    fn has_parcel_powers(&self, user: Uuid, position: [f32; 3]) -> bool {
+        let Some(parcels) = self.parcels.clone() else {
+            return false;
+        };
+        let Some(parcel) = parcels.at_metres(position[0], position[1]) else {
+            return false;
+        };
+        if user.is_nil() {
+            return false;
+        }
+        if parcel.owner == user {
+            return true;
+        }
+        if parcel.group_owned && parcel.group == user {
+            return true;
+        }
+        // The two non-group powers the pin checks with a null `powers` are
+        // skipped by its own `powers.HasValue` and `powers == AllowSetHome`
+        // guards; what remains is the estate and the god.
+        if parcels.is_estate_staff(user) {
+            return true;
+        }
+        parcels.is_god_mode(user)
+    }
+}
+
+/// `Math.Clamp(offset.Axis, -300f, 300f)` (`LSLSystemAPI.cs` 4063-4065), the SL
+/// wiki's [-300, 300] m bound on each sit-target axis: a value beyond the range
+/// moves to the nearest limit. A NaN axis compares against neither limit and
+/// passes through, as .NET's operator-based `Math.Clamp` leaves it.
+fn clamp_sit_axis(axis: f32) -> f32 {
+    if axis < -300.0 {
+        -300.0
+    } else if axis > 300.0 {
+        300.0
+    } else {
+        axis
+    }
+}
+
+/// `NormalizedRot` (`LSLSystemAPI.cs` 2028-2032): the rotation as a unit
+/// quaternion, a zero-length or NaN one reading as the identity. The rotation is
+/// `[x, y, z, w]`, so the identity is `[0.0, 0.0, 0.0, 1.0]`.
+fn normalized_sit_rotation(rotation: [f32; 4]) -> [f32; 4] {
+    let len = (rotation[0] * rotation[0]
+        + rotation[1] * rotation[1]
+        + rotation[2] * rotation[2]
+        + rotation[3] * rotation[3])
+    .sqrt();
+    if len.is_nan() || len < 1e-6 {
+        [0.0, 0.0, 0.0, 1.0]
+    } else {
+        [
+            rotation[0] / len,
+            rotation[1] / len,
+            rotation[2] / len,
+            rotation[3] / len,
+        ]
+    }
+}
