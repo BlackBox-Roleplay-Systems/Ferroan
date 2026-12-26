@@ -1700,10 +1700,10 @@ impl Physics {
     /// `llSetForce` left on its wearer, in newtons, and the flag saying whether
     /// the script gave it in the avatar's own axes. `StepCharacter` reads the
     /// derived acceleration each step and adds its vertical part to gravity
-    /// while walking or in the air (4130-4135), carrying its velocity as a push's
-    /// is. A non-finite force is counted and refused, as the pin's non-finite
-    /// guard counts it (496 at the actor, 4455 at the backend); the stored pair
-    /// stays.
+    /// while walking or in the air (4130-4135 at Pin9, 4119-4124 at Pin10),
+    /// carrying its velocity as a push's is. A non-finite force is counted and
+    /// refused as the pin's non-finite guard counts it (496 at the actor on
+    /// Pin10, 4455 at the backend on Pin9); the stored pair stays.
     ///
     /// The seam carries the pair and not the acceleration, which is what the pin
     /// carries: the actor keeps `_constantForce` and `_constantForceLocal`
