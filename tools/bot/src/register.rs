@@ -99,6 +99,10 @@ pub enum Bot {
     EditLinkset,
     /// A non-owner refused a move and a take-copy, then the owner allowed both.
     PermDeny,
+    /// Q830: a step, a ramp, a wall and a raised landing rezzed away from the
+    /// arrival, walked on a fixed input script, and deleted again - with the
+    /// watching circuit's pose samples written to one file per side.
+    PhysicsCourse,
     Stored(Stored),
     /// Cached probes, then one `RequestMultipleObjects` for those local ids.
     Probes,
@@ -1036,6 +1040,14 @@ pub const SCENARIOS: &[Scenario] = &[
         Compare::Finish,
     )
     .seed(Seed::Legacy),
+    row(
+        "physics-course",
+        Flags::Any,
+        Ferroan::Allow(37),
+        Bot::PhysicsCourse,
+        Compare::Finish,
+    )
+    .standalone(),
 ];
 
 pub fn get(name: &str) -> Option<&'static Scenario> {
@@ -1248,7 +1260,7 @@ mod tests {
     fn ferroan_refusal_lists_the_allowed_rows_in_order() {
         assert_eq!(
             ferroan_denied(),
-            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed, all, prim-probes, edit-transform, edit-linkset, bakes, object-cross, child-teleport, perm-deny, set-appearance and script-teleport scenarios"
+            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed, all, prim-probes, edit-transform, edit-linkset, bakes, object-cross, child-teleport, perm-deny, set-appearance, script-teleport and physics-course scenarios"
         );
     }
 }

@@ -2403,6 +2403,7 @@ mod tests {
             "bakes",
             "parcel-hide",
             "set-appearance",
+            "physics-course",
             "not-a-scenario",
         ];
         for scenario in KNOWN {

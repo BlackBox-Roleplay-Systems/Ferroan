@@ -21,6 +21,7 @@ mod observer;
 mod parcel_hide;
 mod parcel_properties;
 pub mod perm_deny;
+mod physics_course;
 mod prim_arrival;
 mod rez_prim;
 mod rez_ray;
@@ -239,6 +240,7 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
         Some(Bot::EditTransform) => edit_transform::run(&http, harness).await,
         Some(Bot::EditLinkset) => edit_linkset::run(&http, harness).await,
         Some(Bot::PermDeny) => perm_deny::run(&http, harness).await,
+        Some(Bot::PhysicsCourse) => physics_course::run(&http, harness).await,
         Some(Bot::Probes) => probes_scenario(&http, harness).await,
         Some(Bot::Stored(kind)) => {
             let (count, throttle, handoff) = match kind {
