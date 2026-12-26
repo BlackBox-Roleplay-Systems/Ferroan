@@ -336,6 +336,64 @@ pub(crate) fn arrival_centre(
     [asked[0], asked[1], centre_z]
 }
 
+/// The centre one pose's character is created at: [`arrival_centre`] over the
+/// integer terrain cell the stand-in steps against, [`stand_half_for`] of
+/// [`DEFAULT_AVATAR_SIZE`] and [`FEET_OFFSET`] — the numbers
+/// `JoltScene.CreateAvatar` (`JoltScene.cs` 1164-1204) puts the actor at.
+///
+/// The door a region asks through when it has to say where an arrival lands
+/// before the character exists (Q829), and the door the frame's `Arrive` answer
+/// goes through. The create loop runs this arithmetic over the pose the frame
+/// keeps to build the descriptor it posts, so the answer has to run it over the
+/// same pose or the packet and the spawn disagree. The pin reads the same number
+/// the same way round: `CompleteMovement` logs `AbsolutePosition` while
+/// `PhysicsActor` is still null and so logs `StartPos`, hands that to
+/// `MakeRootAgent`, and then re-reads the getter for `MoveAgentIntoRegion`, by
+/// which time it has written `m_pos = PhysicsActor.Position` and returned it
+/// (`ScenePresence.cs` 784-790, 2325-2331, 2375, 2451 at Pin10), so the packet
+/// carries the centre and not the field it logged. Whether a frame runs it at
+/// all is [`arrival_centre_lifted`]'s decision and not this function's.
+pub(crate) fn arrival_centre_for(map: Option<&Heightmap>, position: [f32; 3]) -> [f32; 3] {
+    let (extent_x, extent_y) = region_extent(map);
+    let terrain = walk::terrain_height(map, position, extent_x, extent_y);
+    arrival_centre(
+        position,
+        terrain,
+        stand_half_for(DEFAULT_AVATAR_SIZE),
+        FEET_OFFSET,
+    )
+}
+
+/// The lift both arrival doors run, and the one place that decides whether a
+/// frame lifts at all (Q829).
+///
+/// The gate is [`PoseOwner`], because the pin gates the lift there. `ArrivalCentreZ`
+/// (`JoltScene.cs` 1214-1221 at Pin10) has exactly one production caller in the
+/// whole checkout, inside the Jolt module's private `CreateAvatar` (1164-1204),
+/// and that method answers `PhysicsActor.Null` with no backend while its own
+/// comment says BulletS and ubODE "take that position as given" — a region on
+/// any other backend never applies an arrival centre, and D38's stand-in is the
+/// other backend. Q829's first round gated the lift on the heightmap alone, so a
+/// region whose ini does not say exactly `physics = Jolt` put the centre in the
+/// packet and in the `GridUser` row while it stepped its record from the seat;
+/// the merge queue's chat leg refused that, because the chat pose it reads is the
+/// record's and `grid_capture::say_keeps_arrival_xy` is right to compare the two.
+///
+/// The heightmap stays in the gate: a frame with no heightmap has no ground to
+/// lift onto, where `TerrainFrame::arrival_centre` refuses with `NoMap` and
+/// `terrain_login` does not lift either, so a lift the region never asked for
+/// would put a third number on the wire.
+pub(crate) fn arrival_centre_lifted(
+    pose_owner: PoseOwner,
+    map: Option<&Heightmap>,
+    position: [f32; 3],
+) -> [f32; 3] {
+    match (pose_owner.uses_characters(), map) {
+        (true, Some(terrain)) => arrival_centre_for(Some(terrain), position),
+        _ => position,
+    }
+}
+
 /// Whether one heartbeat's character work is empty, which it is on every frame
 /// of a region the stand-in owns.
 ///
