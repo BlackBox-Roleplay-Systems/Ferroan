@@ -595,6 +595,13 @@ mod scene_camera_params;
 mod scene_damage_health;
 mod scene_detected_pose;
 mod scene_engine_identity;
+// Q541's own module, written into it from the start as Q795c's split asks of a
+// feature: the three `osForce*` link writes, which reach the same three cores
+// the `ll` calls' arms further down already reach, and the five group reads of
+// the row's counts half. As with `scene_link_inventory` above, this file
+// carries the module line, the one dispatch arm below naming the row's eight
+// constants in name order, and no body.
+mod scene_forced_link_counts;
 mod scene_inventory_edits;
 mod scene_inventory_getters;
 // Q482e's landmark leg: `llTeleportAgent`'s landmark branch is the pin's one
@@ -22280,6 +22287,23 @@ impl Scene {
             SCENE_CREATE_LINK => self.scene_create_link(call),
             SCENE_BREAK_LINK => self.scene_break_link(call),
             SCENE_BREAK_ALL_LINKS => self.scene_break_all_links(call),
+            // Q541's eight calls, one arm over the row's own module: the three
+            // `osForce*` writes reach the same three link cores as the `ll`
+            // arms above and skip the script-permission question those wrap,
+            // and the five reads answer a group's link number and counts.
+            // `osGetLinkNumber` and the four counts carry `gate=none` or the
+            // generated master-switch test only, as the pin's bodies gate them
+            // (`LSLSystemAPI.cs` 14037-14044, 14182-14200). Q795c's split has
+            // landed, so this file carries the module line above, this arm and
+            // no body.
+            SCENE_OS_FORCE_BREAK_ALL_LINKS
+            | SCENE_OS_FORCE_BREAK_LINK
+            | SCENE_OS_FORCE_CREATE_LINK
+            | SCENE_OS_GET_LINK_NUMBER
+            | SCENE_OS_GET_PRIM_COUNT
+            | SCENE_OS_GET_PRIM_COUNT_KEY
+            | SCENE_OS_GET_SITTING_AVATARS_COUNT
+            | SCENE_OS_GET_SITTING_AVATARS_COUNT_KEY => self.scene_forced_link_counts(call),
             SCENE_SET_TEXTURE => self.scene_set_texture(call),
             SCENE_SCALE_TEXTURE => self.scene_scale_texture(call),
             SCENE_OFFSET_TEXTURE => self.scene_offset_texture(call),
@@ -37195,6 +37219,8 @@ mod tests {
     mod estate_bans;
     mod estate_flag_write;
     mod estate_groups;
+    mod forced_link_refusals;
+    mod forced_link_replay;
     mod frame_names_replay;
     mod gltf_replay;
     mod grid_info_replay;
