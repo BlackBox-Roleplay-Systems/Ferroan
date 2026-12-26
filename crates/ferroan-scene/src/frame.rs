@@ -36474,6 +36474,7 @@ mod tests {
     // shadow `frame::oar_objects` inside this one, and the two hand-built
     // scenes below name its driver and its wires by that path.
     mod oar_objects_replay;
+    mod oar_parcels_replay;
     mod object_animation_replay;
     mod object_details_replay;
     mod object_owners_replay;
