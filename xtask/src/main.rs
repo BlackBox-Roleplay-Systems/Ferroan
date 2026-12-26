@@ -554,6 +554,7 @@ mod raw32;
 mod region_report;
 mod region_split;
 mod regionstore;
+mod remote_admin;
 mod schema;
 mod sculpt_j2k;
 mod session_zone;
@@ -804,6 +805,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask autoreturn generate|verify
        cargo xtask land-buy generate|verify
        cargo xtask set-home generate|verify
+       cargo xtask telehub generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
        cargo xtask environment-module generate|verify
@@ -1094,6 +1096,8 @@ fn main() -> ExitCode {
         ["land-buy", "verify"] => access_oracle::run("land-buy", "LandBuyOracle", false),
         ["set-home", "generate"] => access_oracle::run("set-home", "SetHomeOracle", true),
         ["set-home", "verify"] => access_oracle::run("set-home", "SetHomeOracle", false),
+        ["telehub", "generate"] => access_oracle::run("telehub", "TelehubOracle", true),
+        ["telehub", "verify"] => access_oracle::run("telehub", "TelehubOracle", false),
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
         ["oar-assets", "verify"] => access_oracle::run("oar-assets", "OarAssetsOracle", false),
         ["oar-settings", "generate"] => {
@@ -1268,12 +1272,7 @@ fn main() -> ExitCode {
             &repo_root().join("fixtures/remote-admin"),
             "generate",
         ),
-        ["remote-admin", "verify"] => fixture_oracle::run(
-            "remote-admin",
-            "RemoteAdminOracle.csproj",
-            &repo_root().join("fixtures/remote-admin"),
-            "verify",
-        ),
+        ["remote-admin", "verify"] => remote_admin::verify(),
         ["throttle", "generate"] => fixture_oracle::run(
             "throttle",
             "ThrottleOracle.csproj",

@@ -1,13 +1,13 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// stringcodec.txt: P4.F1.14's, P4.F1.14b's and P4.F1.14c's iwStringCodec
-// recording (Q349, Q350, Q351). One hundred three cases, each one call made
-// directly on a loaded, idle script's own API object from this thread, as the
-// script thread calls it, with the engine clock frozen so the sleep a call sets
-// reads exactly as `NextWakeup - now`, and the chat throttle on, so an error's
-// shout takes its 15 ms and, a later sleep replacing an earlier one, replaces
-// any length sleep before it.
+// stringcodec.txt: P4.F1.14's, P4.F1.14b's, P4.F1.14c's and P4.F1.14d's
+// iwStringCodec recording (Q349, Q350, Q351, Q352). One hundred twenty-six
+// cases, each one call made directly on a loaded, idle script's own API object
+// from this thread, as the script thread calls it, with the engine clock frozen
+// so the sleep a call sets reads exactly as `NextWakeup - now`, and the chat
+// throttle on, so an error's shout takes its 15 ms and, a later sleep replacing
+// an earlier one, replaces any length sleep before it.
 //
 // How the lines read: `pin` and `engine` name the revision and the engine; each
 // case opens with `case N <name>` and its call as `case N in codec <hex> op <0
@@ -28,8 +28,8 @@
 // The Rust walk in `crates/ferroan-scripting/src/halcyon.rs`
 // (`the_codec_cases_match_the_phlox_recording`) replays every case and compares
 // each field above against the port; the inputs and the throws that leave the
-// call are the pin's own golden vectors where one matches. The six bound ids
-// the call is refused under are in `docs/limits/script.codec-*.md`.
+// call are the pin's own golden vectors where one matches. The bound ids the
+// call is refused under are in `docs/limits/script.codec-*.md`.
 
 namespace Ferroan.ScriptOracle;
 
@@ -55,7 +55,9 @@ internal static partial class Program
     /// <see cref="Input"/> is the literal string. <see cref="Params"/> is the <c>extraParams</c>
     /// list: empty for most cases, the <c>input codec</c> pairs of cases 28-32, and the
     /// <c>output codec</c> and <c>nonce</c> pairs and the input-codec pair Q350's hash arm
-    /// reads or ignores from case 45 on.
+    /// reads or ignores from case 45 on. Q351's two arms read an <c>output codec</c> pair from
+    /// case 74 on, and Q352's two read <c>salt</c>, <c>rounds</c>, <c>key</c>, <c>vector</c> and
+    /// <c>key codec</c> pairs from case 104 on.
     /// </summary>
     private readonly record struct CodecCase(
         int N,
@@ -102,6 +104,20 @@ internal static partial class Program
     /// 1,024-byte <c>MaxChatBytes</c> cap, so the pin answers it whole and the engine's buffer for
     /// the parked shout carries that same cap — a buffer at the 512-byte convention cuts it and
     /// <c>tests/codec_hashes.rs</c> goes red (LSLSystemAPI.cs 662, 1563, 1570-1582).
+    ///
+    /// Cases 104-126 are P4.F1.14d's <c>aes-key</c> and <c>aes</c> arms (Q352), and they carry
+    /// every behavior the row's Oracle paragraph names: the derivation at the default rounds and
+    /// at 200, whose wakes are <c>Math.Max(100, rounds)</c>; the blank password; the missing
+    /// salt; the salt under eight bytes; one <c>aes</c> encrypt and the decrypt that matches it;
+    /// and the short vector. The rest are the faces a wrong implementation would share with the
+    /// right one by accident — the 1024 cap against the 1025 shout, the unreadable
+    /// <c>rounds</c> whose <c>FormatException</c> kill that shout must not be confused with, the
+    /// blank salt's shout against the two salt kills, this arm's <c>base4096</c> default against
+    /// the <c>aes-key</c> arm's <c>base16</c>, the sixteen-byte key an Aes256-only port refuses,
+    /// the encrypt's key-size kill against the decrypt's empty-string answer for a wrong key, and
+    /// the vector's own hex decode sitting outside the decrypt's catch. Every case is the pin's
+    /// golden vector except 105, whose <c>rounds</c> the pin's generator never wrote;
+    /// <c>docs/found/Q352.md</c> records how that one's key text was derived.
     /// </summary>
     private static readonly CodecCase[] CodecCases =
     {
@@ -267,6 +283,41 @@ internal static partial class Program
         // the key only (169, 171). A port that lowered the value too would shout
         // rot13 here and go red on this case alone.
         new(103, "gzip-bad-output-codec-upper", "gzip", 1, "Hello", null, 0, new object[] { "output codec", "ROT13" }),
+        // P4.F1.14d's aes-key and aes arms (Q352). Each case answers a behavior the row names,
+        // or one a wrong implementation would share with the right one only by accident: the
+        // derivation's wake is `Math.Max(100, rounds)`, so 100, 200 and 1024 are three answers
+        // and not one; the blank password, the blank salt and the rounds past 1024 each shout
+        // and leave the script running with no derivation behind them; the missing salt and the
+        // salt under eight bytes leave the call with the Framework's own two texts and kill the
+        // script; the unreadable rounds kills with a third text, which the out-of-range shout
+        // must not be confused with; the aes arm's encrypt kills on a bad key size where its
+        // decrypt answers the empty string for a wrong one; and the vector's own hex decode sits
+        // outside the decrypt's catch, so a non-hex vector kills on that path too. The inputs,
+        // params and answers are the pin's golden vectors, and the comment on each line names
+        // the one it is, except case 105's rounds, which the pin's generator never wrote.
+        new(104, "aeskey-default-rounds", "aes-key", 1, "password", null, 0, new object[] { "salt", "saltsalt" }), // golden 988: the default eight rounds, wake 100
+        new(105, "aeskey-rounds-200", "aes-key", 1, "password", null, 0, new object[] { "salt", "saltsalt", "rounds", "200" }), // wake 200; no golden carries this rounds, docs/found/Q352.md derives the key text
+        new(106, "aeskey-rounds-1024", "aes-key", 1, "password", null, 0, new object[] { "salt", "saltsalt", "rounds", "1024" }), // golden 997: the cap admits, wake 1024
+        new(107, "aeskey-blank-password", "aes-key", 1, "", null, 0, new object[] { "salt", "saltsalt" }), // golden 1022: the shout, "" and 15 ms, no derivation
+        new(108, "aeskey-blank-salt", "aes-key", 1, "password", null, 0, new object[] { "salt", "" }), // golden 1015: a shout and the script lives, not the two kills below
+        new(109, "aeskey-no-salt", "aes-key", 1, "password", null, 0, Array.Empty<object>()), // golden 1016: ArgumentNullException("value"), the script dies
+        new(110, "aeskey-short-salt", "aes-key", 1, "password", null, 0, new object[] { "salt", "abc" }), // golden 1017: ArgumentException, and its own text
+        new(111, "aeskey-rounds-out-of-range", "aes-key", 1, "password", null, 0, new object[] { "salt", "saltsalt", "rounds", "1025" }), // golden 998: the shout against case 106's admission
+        new(112, "aeskey-rounds-unreadable", "aes-key", 1, "password", null, 0, new object[] { "salt", "saltsalt", "rounds", "abc" }), // golden 1001: FormatException, a kill and not case 111's shout
+        new(113, "aeskey-output-codec-base64", "aes-key", 1, "password", null, 0, new object[] { "salt", "saltsalt", "output codec", "base64" }), // golden 1008: the arm's output codec flows through Encode
+        new(114, "aeskey-rounds-last-wins", "aes-key", 1, "password", null, 0, new object[] { "salt", "saltsalt", "rounds", "4", "rounds", "500" }), // golden 1033: wake 500, where the gzip arm's first-wins answers 4
+        new(115, "aeskey-bad-output-codec", "aes-key", 1, "password", null, 0, new object[] { "salt", "saltsalt", "output codec", "rot13" }), // golden 1012: the shout carries the value verbatim, "" and the script lives
+        new(116, "aes-encrypt-base16", "aes", 1, "Hello, World!", null, 0, new object[] { "key", "465a78ac43f54af013fbb9a7f6bd150a402367233e65d4df971ffbf93a4bd125", "vector", "000102030405060708090a0b0c0d0e0f", "output codec", "base16" }), // golden 1084
+        new(117, "aes-decrypt-base16", "aes", 0, "438f77a498ca45fb90f6781034ebc9c1ae6a2d21d817e113f506f8a96b49852f", null, 0, new object[] { "key", "465a78ac43f54af013fbb9a7f6bd150a402367233e65d4df971ffbf93a4bd125", "vector", "000102030405060708090a0b0c0d0e0f", "output codec", "base16" }), // golden 1085: case 116 read back
+        new(118, "aes-encrypt-default-codec", "aes", 1, "Hello, World!", null, 0, new object[] { "key", "465a78ac43f54af013fbb9a7f6bd150a402367233e65d4df971ffbf93a4bd125", "vector", "000102030405060708090a0b0c0d0e0f" }), // golden 1036: this arm's base4096 default against case 104's base16
+        new(119, "aes-short-vector", "aes", 1, "Hello", null, 0, new object[] { "key", "465a78ac43f54af013fbb9a7f6bd150a402367233e65d4df971ffbf93a4bd125", "vector", "000102030405060708090a0b0c0d0e0", "output codec", "base64" }), // golden 1211: 31 characters, the shout and "" and 15 ms
+        new(120, "aes-blank-key", "aes", 1, "Hello", null, 0, new object[] { "vector", "000102030405060708090a0b0c0d0e0f" }), // golden 1214: the blank-or-missing shout, a different text from case 119's
+        new(121, "aes-bad-output-codec", "aes", 1, "Hello", null, 0, new object[] { "key", "465a78ac43f54af013fbb9a7f6bd150a402367233e65d4df971ffbf93a4bd125", "vector", "000102030405060708090a0b0c0d0e0f", "output codec", "rot13" }), // golden 1217: "" and the script lives, not the hash arm's null
+        new(122, "aes-encrypt-key16", "aes", 1, "Hello", null, 0, new object[] { "key", "000102030405060708090a0b0c0d0e0f", "vector", "000102030405060708090a0b0c0d0e0f", "output codec", "base64" }), // golden 1205: the second key size, which an Aes256-only port answers with case 123's kill
+        new(123, "aes-encrypt-bad-key-size", "aes", 1, "Hello", null, 0, new object[] { "key", "0001020304050607", "vector", "000102030405060708090a0b0c0d0e0f", "output codec", "base64" }), // golden 1208: the encrypt kill, against case 124's decrypt empty
+        new(124, "aes-decrypt-wrong-key", "aes", 0, "vPZqRxFaaqjl5o6Cz9JPHr4mml9GcFigbEvduxm2BKA=", null, 0, new object[] { "key", "000102030405060708090a0b0c0d0e0f000102030405060708090a0b0c0d0e0f", "vector", "000102030405060708090a0b0c0d0e0f", "output codec", "base64" }), // golden 1227: a well-formed payload under the wrong key answers "" and the script lives
+        new(125, "aes-decrypt-bad-vector", "aes", 0, "SGVsbG8=", null, 0, new object[] { "key", "465a78ac43f54af013fbb9a7f6bd150a402367233e65d4df971ffbf93a4bd125", "vector", "zz0102030405060708090a0b0c0d0e0f", "output codec", "base64" }), // golden 1213: the vector's hex decode is outside the catch, so this kills on the decode path too
+        new(126, "aes-op-unnamed", "aes", 3, "Hello", null, 0, new object[] { "key", "465a78ac43f54af013fbb9a7f6bd150a402367233e65d4df971ffbf93a4bd125", "vector", "000102030405060708090a0b0c0d0e0f" }), // golden 1222: the operation the arm names neither branch for, "" and no shout
     };
 
     /// <summary>
