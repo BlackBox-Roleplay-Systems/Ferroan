@@ -398,6 +398,7 @@ default
         llSay(0, "projector_on " + WProjector("50200000-0000-4000-8000-000000000002", 1.0, 0.0, 0.5));
         llSay(0, "projector_clamp " + WProjector("50200000-0000-4000-8000-000000000002", 99.0, -99.0, 99.0));
         llSay(0, "projector_name_missing " + WProjector("PPNoSuchTexture", 1.0, 0.0, 0.5));
+        llSay(0, "projector_name_found " + WProjector("PPNamedTexture", 1.0, 0.0, 0.5));
         llSay(0, "probe_on " + WProbe(1, 50.123, 100.456, 3));
         llSay(0, "probe_clamp " + WProbe(1, 999.0, 9999.0, 300));
         llSay(0, "probe_off " + WProbe(0, 0.0, 0.0, 0));

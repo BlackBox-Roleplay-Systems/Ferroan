@@ -18,13 +18,19 @@
 //
 // Each section's host part carries the seeded inventory pair
 // `projector_name_found` resolves: a texture named PPNamedTexture and a
-// same-named notecard of another asset id seeded ahead of it, so the pin's
-// FindInventoryItem type filter (LSLSystemAPI.cs 19519) is load-bearing in the
-// recording on all three hosts — a port that drops the filter answers the
-// notecard's id and one that breaks the name comparison answers the miss's
-// shout (SeedPPNamedTexturePair). The recording's top level carries the four
-// `atype`/`itype` lines the Rust replay writes its own stored rows from, read
-// from the OpenMetaverse assembly the harness links, as Animation.cs's four are.
+// same-named notecard of another asset id seeded ahead of it
+// (SeedPPNamedTexturePair). The pin's FindInventoryItem type filter
+// (LSLSystemAPI.cs 19519) picks the texture, and the recording witnesses
+// the resolution and the pin's own read-back of it — the projector getter
+// renders the stored asset id as the name of the row holding it
+// (ConditionalTextureNameOrUUID, 9552-9562), so the found case's said line
+// carries the name and cannot tell the texture's asset id from the decoy's;
+// the Rust replay's resolver tests witness the filter on the returned id,
+// which no said line carries. A port that breaks the name comparison answers
+// the miss's shout, which the recording refuses. The recording's top level
+// carries the four `atype`/`itype` lines the Rust replay writes its own
+// stored rows from, read from the OpenMetaverse assembly the harness links,
+// as Animation.cs's four are.
 //
 // The rule codes are the literals of the constants the pin's compiler declares
 // (LSL_Constants.cs 432-455 at Pin10 7dbaf74dd6): PRIM_POSITION 6, PRIM_SIZE
@@ -470,8 +476,11 @@ internal static partial class Program
         // recorded answers do not match. The pin's FindInventoryItem type gate
         // (LSLSystemAPI.cs 19519) reads the Type column and the replay's
         // resolve_texture_arg reads its asset_type column, so both sides must
-        // hold the pin's own enum values or the found-by-name case answers the
-        // decoy's id or nothing at all.
+        // hold the pin's own enum values: a texture value that is not the
+        // pin's makes the found case answer the miss, which the recording
+        // refuses, and a notecard value equal to it lets the decoy through a
+        // gate the recording's said line cannot show — it renders both rows
+        // by name — so the replay's resolver tests hold it on the returned id.
         Line(sb, "atype texture " + (int)OpenMetaverse.AssetType.Texture);
         Line(sb, "atype notecard " + (int)OpenMetaverse.AssetType.Notecard);
         Line(sb, "itype texture " + (int)OpenMetaverse.InventoryType.Texture);
@@ -570,13 +579,17 @@ internal static partial class Program
     /// <summary>
     /// The seeded inventory pair the found-by-name projector case resolves: a
     /// texture named <see cref="PPNamedTextureName"/> and a same-named
-    /// notecard of another asset id, both on the host part, the notecard
-    /// seeded first so the pin's FindInventoryItem walk (LSLSystemAPI.cs
-    /// 19519: ordinal Name match, then the Type column, first hit in
-    /// enumeration order) skips it on the way to the texture. A port that
-    /// drops the type filter answers the decoy's asset id, and one that
-    /// breaks the name comparison answers the miss's shout; the found case
-    /// answers the texture's id for both.
+    /// notecard of another asset id, both on the host part. The pin's
+    /// FindInventoryItem walk (LSLSystemAPI.cs 19519: ordinal Name match,
+    /// then the Type column, first hit in enumeration order) passes the
+    /// notecard on its type and answers the texture. The notecard is seeded
+    /// first because it is what a name lookup with no type gate answers;
+    /// the recording's read-back renders the stored asset id as the holding
+    /// row's name (ConditionalTextureNameOrUUID, 9552-9562), so the found
+    /// case's said line cannot tell the two rows' ids apart and the Rust
+    /// replay's resolver tests witness the gate on the returned id. A port
+    /// that breaks the name comparison answers the miss's shout, which the
+    /// recording refuses.
     ///
     /// The pair goes in through RestoreInventoryItems
     /// (SceneObjectPartInventory.cs 1117) rather than AddInventoryItem (1032):

@@ -30,6 +30,22 @@
 //! that is not its host, and the bit-exact record of what the caps, the
 //! clamps and the conversions left stored.
 //!
+//! Each section's host part also carries the pair the C# set seeds on it — a
+//! texture named `PPNamedTexture` and a same-named notecard decoy ahead of
+//! it (`pp_seed_host`) — so the `projector_name_found` case resolves its
+//! texture by name through the inventory's own lookup, the one branch of
+//! `resolve_texture_arg` the recording's UUID and miss cases cannot reach.
+//! The case's said line carries the pin's own read-back of the resolved row:
+//! the projector getter renders the stored asset id as the name of the
+//! inventory row that holds it (`ConditionalTextureNameOrUUID`,
+//! `LSLSystemAPI.cs` 9552-9562), so the line witnesses that the resolution
+//! ran and that the render follows the pin — and cannot tell the texture's
+//! asset id from the decoy's, both rows answering their one name. The two
+//! resolver tests at the file's end witness what the said line cannot: the
+//! returned id itself, over the type filter and over the order the walk is
+//! given. The recording's head carries the four inventory-type values the
+//! seeded rows write.
+//!
 //! `prim-params.lsl` is the script the recording is of and
 //! `prim-params-cases.txt` the name and expression of every case; the
 //! recording's own `script` line ties the two to the said lines, and
@@ -70,6 +86,26 @@ const PP_ITEM_CHILD: u128 = 0x5010_0013;
 /// The bound tests' 20-prim group's UUID base, distinct from every recorded
 /// id above and from the position replay's ids.
 const PP_BOUND_UUID_BASE: u128 = 0x5010_0200;
+
+/// The seeded pair on each section's host part (PrimParams.cs
+/// `SeedPPNamedTexturePair`): the texture `projector_name_found` resolves by
+/// name and the same-named notecard decoy ahead of it. The ids extend the
+/// set's own 50200000 family, and the recording carries none of them: the
+/// case's said line renders the resolved row's name through the pin's
+/// read-back and never an id. The rows' type columns are not restated here —
+/// they take the recording's head values.
+const PP_SEED_TEXTURE_ASSET: u128 = 0x5020_0000_0000_4000_8000_0000_0000_0003;
+const PP_SEED_DECOY_ASSET: u128 = 0x5020_0000_0000_4000_8000_0000_0000_0004;
+const PP_SEED_TEXTURE_ITEM: u128 = 0x5020_0000_0000_4000_8000_0000_0000_0011;
+const PP_SEED_DECOY_ITEM: u128 = 0x5020_0000_0000_4000_8000_0000_0000_0012;
+const PP_SEED_TEXTURE_NAME: &str = "PPNamedTexture";
+
+/// The order witness's own second same-named texture: a row no recording and
+/// no case names, in the set's id family past the seeded pair's. The
+/// resolver tests insert it beside the pair to tell the walk's first hit
+/// from its last.
+const PP_SECOND_TEXTURE_ASSET: u128 = 0x5020_0000_0000_4000_8000_0000_0000_0005;
+const PP_SECOND_TEXTURE_ITEM: u128 = 0x5020_0000_0000_4000_8000_0000_0000_0013;
 
 /// The placements (PrimParams.cs `PPAt`, `PPRootRot` and `PPChildOffset`):
 /// the box and the linkset root at a region-centre position the case moves
@@ -144,10 +180,11 @@ impl PPSection {
 }
 
 /// The recording and its two input files, every tie checked: the digest over
-/// the recording, the pin, the engine, the script hash per section, and the
-/// shape — three sections in the order the oracle runs them, one said line
-/// per case per section plus the four debug-channel shouts, the rotation reads
-/// around every run and the scene state after it.
+/// the recording, the pin, the engine, the script hash per section, the
+/// head's four inventory-type values, and the shape — three sections in the
+/// order the oracle runs them, one said line per case per section plus the
+/// four debug-channel shouts, the rotation reads around every run and the
+/// scene state after it.
 fn prim_params_recording() -> PrimParamsRecording {
     let text = include_str!("../../../../../fixtures/script-oracle/prim-params.txt");
     let digest = include_str!("../../../../../fixtures/script-oracle/prim-params.sha256");
@@ -170,6 +207,10 @@ fn prim_params_recording() -> PrimParamsRecording {
         .collect();
     assert!(!cases.is_empty(), "the case list is empty");
 
+    let mut atype_texture: Option<i32> = None;
+    let mut atype_notecard: Option<i32> = None;
+    let mut itype_texture: Option<i32> = None;
+    let mut itype_notecard: Option<i32> = None;
     let mut sections: Vec<PPSection> = Vec::new();
     for line in text.lines() {
         let mut words = line.split(' ');
@@ -211,6 +252,49 @@ fn prim_params_recording() -> PrimParamsRecording {
                     "a prim-params.txt section is not the recording of prim-params.lsl"
                 );
                 assert!(words.next().is_none(), "a script line has extra words");
+            }
+            Some(prefix @ ("atype" | "itype")) => {
+                let kind = words
+                    .next()
+                    .unwrap_or_else(|| panic!("an {prefix} line has no enum name"));
+                let value = words
+                    .next()
+                    .unwrap_or_else(|| panic!("an {prefix} line has no value"));
+                let value: i32 = value.parse().unwrap_or_else(|error| {
+                    panic!("an {prefix} value is not a number: {value}: {error}")
+                });
+                assert!(words.next().is_none(), "an {prefix} line has extra words");
+                match (prefix, kind) {
+                    ("atype", "texture") => {
+                        assert!(
+                            atype_texture.is_none(),
+                            "the recording holds two atype texture lines"
+                        );
+                        atype_texture = Some(value);
+                    }
+                    ("atype", "notecard") => {
+                        assert!(
+                            atype_notecard.is_none(),
+                            "the recording holds two atype notecard lines"
+                        );
+                        atype_notecard = Some(value);
+                    }
+                    ("itype", "texture") => {
+                        assert!(
+                            itype_texture.is_none(),
+                            "the recording holds two itype texture lines"
+                        );
+                        itype_texture = Some(value);
+                    }
+                    ("itype", "notecard") => {
+                        assert!(
+                            itype_notecard.is_none(),
+                            "the recording holds two itype notecard lines"
+                        );
+                        itype_notecard = Some(value);
+                    }
+                    (_, other) => panic!("the recording holds an unknown {prefix} {other}"),
+                }
             }
             Some("said") => {
                 let channel: i32 = words
@@ -372,12 +456,37 @@ fn prim_params_recording() -> PrimParamsRecording {
             );
         }
     }
-    PrimParamsRecording { script, sections }
+    // The seeded pair's two asset-type values are the pin's own enum reads
+    // and the replay's rows write them: the texture's must be the constant
+    // `resolve_texture_arg` filters on, or the found case would answer the
+    // miss, and the decoy's must differ from it, or the decoy would pass the
+    // filter and the resolver tests' expected id would be the decoy's.
+    assert_eq!(
+        atype_texture,
+        Some(ASSET_TYPE_TEXTURE),
+        "the pin's recorded AssetType.Texture is not the i32 frame.rs filters the inventory's asset_type on"
+    );
+    assert_ne!(
+        atype_notecard, atype_texture,
+        "the pin's recorded AssetType.Notecard equals AssetType.Texture; the seeded decoy would pass the type filter"
+    );
+    PrimParamsRecording {
+        script,
+        atype_texture: atype_texture.expect("the recording carries no atype texture line"),
+        atype_notecard: atype_notecard.expect("the recording carries no atype notecard line"),
+        itype_texture: itype_texture.expect("the recording carries no itype texture line"),
+        itype_notecard: itype_notecard.expect("the recording carries no itype notecard line"),
+        sections,
+    }
 }
 
-/// The recording and its script.
+/// The recording, its script and the head's four inventory-type values.
 struct PrimParamsRecording {
     script: &'static str,
+    atype_texture: i32,
+    atype_notecard: i32,
+    itype_texture: i32,
+    itype_notecard: i32,
     sections: Vec<PPSection>,
 }
 
@@ -405,7 +514,9 @@ fn current_pp_section(sections: &mut [PPSection]) -> &mut PPSection {
 /// `PP_UNIT_SCALE`), the pin's default text colour, and one running LSL item
 /// when it names one. The eight arguments are the pin's own creation facts
 /// for a part, one argument each; the crate's other many-argument builders
-/// carry the same scoped allow.
+/// carry the same scoped allow. The three section tests apply `pp_seed_host`
+/// to the host part beside it, as the C# set seeds each host after it is
+/// created.
 #[allow(clippy::too_many_arguments)]
 fn pp_part(
     uuid: Uuid,
@@ -459,6 +570,51 @@ fn pp_part(
         part.items.push(row);
     }
     part
+}
+
+/// The pair the C# set seeds on each section's host part
+/// (`SeedPPNamedTexturePair`, PrimParams.cs): the texture the
+/// `projector_name_found` case resolves by name, and the same-named notecard
+/// decoy ahead of it, in the C#'s own seed order. Both type columns take the
+/// recording's head values, the ids are the set's own, and the fields the
+/// lookup reads are all the rows carry — the pin's `TaskInventoryItem` holds
+/// more, and nothing this replay answers reads it.
+///
+/// What the pair witnesses splits by what can tell the two rows apart. The
+/// recording's found case witnesses the resolution end to end: the pin stores
+/// the resolved texture's asset id, and its projector getter renders the
+/// stored id as the name of the row holding it (`ConditionalTextureNameOrUUID`,
+/// `LSLSystemAPI.cs` 9552-9562, whose `InventoryName` reverse lookup at
+/// 7176-7188 takes no type column), so the case's said line refuses a
+/// resolver that misses the name and a getter that renders the stored key.
+/// It cannot witness the type gate: a resolver that dropped the gate would
+/// store the decoy's asset id, and the read-back would render the decoy's
+/// name — the same string. The two resolver tests at the file's end witness
+/// the gate and the walk's order on the returned id itself, which no said
+/// line carries.
+fn pp_seed_rows(recording: &PrimParamsRecording) -> Vec<InventoryItem> {
+    let mut decoy = crate::xml::blank_item(1);
+    decoy.item_id = Uuid::from_u128(PP_SEED_DECOY_ITEM);
+    decoy.asset_id = Uuid::from_u128(PP_SEED_DECOY_ASSET);
+    decoy.name = PP_SEED_TEXTURE_NAME.to_owned();
+    decoy.inv_type = recording.itype_notecard;
+    decoy.asset_type = recording.atype_notecard;
+    let mut texture = crate::xml::blank_item(1);
+    texture.item_id = Uuid::from_u128(PP_SEED_TEXTURE_ITEM);
+    texture.asset_id = Uuid::from_u128(PP_SEED_TEXTURE_ASSET);
+    texture.name = PP_SEED_TEXTURE_NAME.to_owned();
+    texture.inv_type = recording.itype_texture;
+    texture.asset_type = recording.atype_texture;
+    vec![decoy, texture]
+}
+
+/// The pair on the host part, as the C# set seeds each host after it is
+/// created. The C# pair goes in through `RestoreInventoryItems`
+/// (`SceneObjectPartInventory.cs` 1117), which carries no name check, because
+/// `AddInventoryItem`'s name resolution renames a collision (`990`, `1011`)
+/// and the two must share the name to be a pair.
+fn pp_seed_host(part: &mut ObjectPart, recording: &PrimParamsRecording) {
+    part.items.extend(pp_seed_rows(recording));
 }
 
 /// A frame holding one group with the given parts over the flat terrain and
@@ -650,7 +806,7 @@ fn the_box_section_matches_the_phlox_recording() {
     let recording = prim_params_recording();
     let section = recording.section("box");
     let uuid = Uuid::from_u128(PP_BOX_UUID);
-    let frame = pp_frame(vec![pp_part(
+    let mut part = pp_part(
         uuid,
         "PPPrim",
         PP_AT,
@@ -659,7 +815,9 @@ fn the_box_section_matches_the_phlox_recording() {
         PP_DEFAULT_BOX_SCALE,
         1,
         Some(PP_ITEM_BOX),
-    )]);
+    );
+    pp_seed_host(&mut part, &recording);
+    let frame = pp_frame(vec![part]);
     let before = read_pp_rot(&frame, uuid);
     assert!(
         pp_same_rot(before, section.rot("box-rot before")),
@@ -693,17 +851,19 @@ fn the_linkset_root_section_matches_the_phlox_recording() {
     let section = recording.section("linkset-root");
     let root_uuid = Uuid::from_u128(PP_ROOT_UUID);
     let child_uuid = Uuid::from_u128(PP_CHILD_UUID);
+    let mut root = pp_part(
+        root_uuid,
+        "PPRoot",
+        PP_AT,
+        PP_ROOT_ROT,
+        [0.0; 3],
+        PP_UNIT_SCALE,
+        1,
+        Some(PP_ITEM_ROOT),
+    );
+    pp_seed_host(&mut root, &recording);
     let frame = pp_frame(vec![
-        pp_part(
-            root_uuid,
-            "PPRoot",
-            PP_AT,
-            PP_ROOT_ROT,
-            [0.0; 3],
-            PP_UNIT_SCALE,
-            1,
-            Some(PP_ITEM_ROOT),
-        ),
+        root,
         pp_part(
             child_uuid,
             "PPChild",
@@ -767,6 +927,17 @@ fn the_linkset_child_section_matches_the_phlox_recording() {
     let section = recording.section("linkset-child");
     let root_uuid = Uuid::from_u128(PP_ROOT_UUID);
     let child_uuid = Uuid::from_u128(PP_CHILD_UUID);
+    let mut child = pp_part(
+        child_uuid,
+        "PPChild",
+        PP_AT,
+        PP_IDENTITY,
+        PP_CHILD_OFFSET,
+        PP_UNIT_SCALE,
+        2,
+        Some(PP_ITEM_CHILD),
+    );
+    pp_seed_host(&mut child, &recording);
     let frame = pp_frame(vec![
         pp_part(
             root_uuid,
@@ -778,16 +949,7 @@ fn the_linkset_child_section_matches_the_phlox_recording() {
             1,
             None,
         ),
-        pp_part(
-            child_uuid,
-            "PPChild",
-            PP_AT,
-            PP_IDENTITY,
-            PP_CHILD_OFFSET,
-            PP_UNIT_SCALE,
-            2,
-            Some(PP_ITEM_CHILD),
-        ),
+        child,
     ]);
     let before_root = read_pp_rot(&frame, root_uuid);
     let before_child = read_pp_rot(&frame, child_uuid);
@@ -1186,6 +1348,58 @@ fn the_getter_answer_refuses_past_the_read_cap() {
         ) - before,
         1,
         "the capped getter did not report the refusal on its id"
+    );
+}
+
+/// The found branch's answer over the seeded pair: the texture's asset id,
+/// not the same-named notecard decoy's ahead of it and not a miss. The
+/// recording's found case cannot witness this — the pin's read-back renders
+/// the stored id as the holding row's name and both rows answer their one
+/// name (`ConditionalTextureNameOrUUID`, `LSLSystemAPI.cs` 9552-9562) — so
+/// the test asserts the returned id itself. A resolver that dropped the
+/// `ASSET_TYPE_TEXTURE` comparison answers the decoy's id, and one that
+/// inverted the name comparison answers a miss; the recording's said line
+/// shows neither.
+#[test]
+fn the_resolver_answers_the_named_texture_s_id_over_the_same_named_decoy() {
+    let recording = prim_params_recording();
+    let items = pp_seed_rows(&recording);
+    assert!(
+        matches!(
+            resolve_texture_arg(&items, PP_SEED_TEXTURE_NAME),
+            TextureArg::Id(id) if id == Uuid::from_u128(PP_SEED_TEXTURE_ASSET)
+        ),
+        "the resolver did not answer the seeded texture's asset id over its same-named decoy"
+    );
+}
+
+/// The walk's order: the resolver answers the first texture hit in the order
+/// it is given, as `FindInventoryItem` answers the first hit in its
+/// enumeration order (`LSLSystemAPI.cs` 19519-19527) — not the last hit and
+/// not one particular row. The second same-named texture is the tests' own
+/// row; no recording or case names it.
+#[test]
+fn the_resolver_takes_the_first_texture_hit_in_the_order_it_is_given() {
+    let recording = prim_params_recording();
+    let mut items = pp_seed_rows(&recording);
+    let mut second = items[1].clone();
+    second.item_id = Uuid::from_u128(PP_SECOND_TEXTURE_ITEM);
+    second.asset_id = Uuid::from_u128(PP_SECOND_TEXTURE_ASSET);
+    items.push(second);
+    assert!(
+        matches!(
+            resolve_texture_arg(&items, PP_SEED_TEXTURE_NAME),
+            TextureArg::Id(id) if id == Uuid::from_u128(PP_SEED_TEXTURE_ASSET)
+        ),
+        "the resolver did not take the seeded texture, the first hit in the pair's order"
+    );
+    items.reverse();
+    assert!(
+        matches!(
+            resolve_texture_arg(&items, PP_SEED_TEXTURE_NAME),
+            TextureArg::Id(id) if id == Uuid::from_u128(PP_SECOND_TEXTURE_ASSET)
+        ),
+        "the resolver did not follow the reversed order to its first hit"
     );
 }
 
