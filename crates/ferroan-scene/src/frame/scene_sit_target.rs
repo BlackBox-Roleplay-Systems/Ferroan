@@ -25,9 +25,14 @@
 //! [`Scene::sit_claims`], the pin's `SitTargetAvatar`
 //! (`SceneObjectPart.cs` 1619, written by `AddSittingAvatar` 5867-5868 and
 //! cleared by `RemoveSittingAvatar` 5892-5901), and the seat an avatar holds is
-//! [`Body::sitting_on`](crate::motion::Body::sitting_on) (the pin's
-//! `IsSatOnObject`/`ParentID`). [`Scene::stand_up_presence`] is the one stand
-//! path; [`Scene::scene_un_sit`] reaches it and nothing else stands anyone.
+//! the presence's own, which both of the pin's sit pipelines write:
+//! `Avatar::seat` first and
+//! [`Body::sitting_on`](crate::motion::Body::sitting_on) after it (the pin's
+//! `IsSatOnObject`/`ParentID`). [`Scene::scene_un_sit`] stands through the
+//! region's own door for whichever of the two holds the seat,
+//! [`Scene::clear_seat`] for the viewer's record and
+//! [`Scene::stand_up_presence`] for the body one, and nothing else stands
+//! anyone.
 //!
 //! The sit-target value rules are [`Self::sit_target_edit`]: an active target
 //! holds the offset to SL's [-300, 300] m on each axis and a unit rotation, an
