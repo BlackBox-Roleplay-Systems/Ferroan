@@ -42,16 +42,16 @@
 // script and is shared by the functions rather than kept per function or per
 // prim.
 //
-// The script says one line, `done`, on channel 0 and after every call, so the
-// only lines `SaidOn` holds beside it are the pin's own shouts on the debug
-// channel: `said <channel> <hex>`. Every call the script makes leaves exactly
-// one recorded line — a `tp` when the bucket answered it, a shout when it did
-// not — so the two counts add up to the number of calls the script text carries,
-// and a call the engine never made is short of that sum instead of silent. The
-// script says nothing after each call on purpose: a say puts the script to sleep
-// for the chat throttle's 15 ms, and the gap between two calls is exactly what
-// the bucket's 1,400 ms refill period measures, so the calls of a leg run
-// back to back and the margin over that period stays the pin's own.
+// The script says one line, `done`, on channel 0 once, after the section's last
+// call, so the only lines `SaidOn` holds beside it are the pin's own shouts on
+// the debug channel: `said <channel> <hex>`. Every call the script makes leaves
+// exactly one recorded line — a `tp` when the bucket answered it, a shout when
+// it did not — so the two counts add up to the number of calls the script text
+// carries, and a call the engine never made is short of that sum instead of
+// silent. The script says nothing after each call on purpose: a say puts the
+// script to sleep for the chat throttle's 15 ms, and the gap between two calls
+// is exactly what the bucket's 1,400 ms refill period measures, so the calls of
+// a leg run back to back and the margin over that period stays the pin's own.
 //
 // The row's shout question — the owner's inbox or the region — is answered by
 // two streams the owner's own client raises, not by an absence: `chat-to-avatar`
