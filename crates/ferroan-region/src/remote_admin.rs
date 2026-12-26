@@ -1989,6 +1989,14 @@ impl RemoteAdmin {
     /// [`TerrainFrame::estate_access_edit`] and not
     /// [`TerrainFrame::estate_access_delta`].
     ///
+    /// 2038–2040 assign the array and store the row **inside** 2013's
+    /// `Contains("users")`, which closes at 2041, so a request that names no
+    /// `users` member writes neither the list nor the store and the door below
+    /// is not run for it. `acl.json` records that on its own terms: "add with
+    /// no users member" carries no estate service call, while "add an empty
+    /// users struct" — present, so the branch runs — and "add a user who is on
+    /// the list already" — which moves nothing — each carry one.
+    ///
     /// The reply carries `added` and **no `success`** (2043), which is the one
     /// of the four access-list bodies that answers no `success` at all.
     async fn acl_add(&self, members: &[(String, Value)]) -> Result<Vec<(String, Value)>, Throw> {
@@ -2082,7 +2090,9 @@ impl RemoteAdmin {
     /// miss, so an id the list holds once and the request names twice is removed
     /// once and counted once, as `acl.json` records. And the reply carries
     /// `removed` (2092) **and** `success` true (2093), in that order — the
-    /// ordinal sort hides it, and the pin's own member order does not.
+    /// ordinal sort hides it, and the pin's own member order does not. The
+    /// store guard is the same shape at 2062, closing at 2090 with 2088–2089
+    /// inside it, so a request naming no `users` stores nothing here either.
     async fn acl_remove(&self, members: &[(String, Value)]) -> Result<Vec<(String, Value)>, Throw> {
         // 2050: the entry line.
         tracing::info!(

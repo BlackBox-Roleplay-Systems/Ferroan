@@ -630,11 +630,14 @@ pub struct EstateAccessListDelta {
 /// ([`EstateAccessListDelta`]), and the difference is the row's own: the three
 /// remote-admin bodies never reach `EstateSettings.AddEstateUser` or
 /// `RemoveEstateUser` (324–336), so they carry none of `MaxEstateAccessIds`'
-/// 500 cap, neither of the zero-id and duplicate skips `AddEstateUser` makes,
-/// and — for an add — none of the `RemoveBan` (448–453) row the module's branch
-/// takes away with the entry it adds. A user the region bans stays banned after
-/// `admin_acl_add` puts them on the list, which is the pin's answer and the
-/// opposite of the module's.
+/// 500 cap, none of the zero-id skip `AddEstateUser` makes, and — for an add —
+/// none of the `RemoveBan` (448–452) row the module's branch takes away with
+/// the entry it adds. The duplicate rule is not among them: the add body
+/// carries it itself, an `if (!accessControlList.Contains(uuid))` at
+/// 2032–2035, and that is the test the `Add` variant reproduces. A user the
+/// region bans stays banned
+/// after `admin_acl_add` puts them on the list, which is the pin's answer and
+/// the opposite of the module's.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EstateAccessEdit {
     /// `XmlRpcAccessListClear` (1991): the list becomes empty. Its body sets no

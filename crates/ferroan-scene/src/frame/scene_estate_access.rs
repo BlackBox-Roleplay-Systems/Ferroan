@@ -217,22 +217,29 @@ impl Scene {
     /// `XmlRpcAccessListRemove` (`RemoteAdminPlugin.cs` 1977–2096) build a
     /// `List<UUID>` from `EstateSettings.EstateAccess`, run their one operation
     /// over it and assign the array back (1991, 2038, 2087). They never call
-    /// `AddEstateUser` or `RemoveEstateUser`, so the 500 cap, the zero-id and
-    /// duplicate skips and the `RemoveBan` row the module's add takes with it
-    /// are all absent here — a list past the cap grows, a nil id is an entry
-    /// like any other, and a banned user stays banned.
+    /// `AddEstateUser` or `RemoveEstateUser`, so the 500 cap, the zero-id skip
+    /// and the `RemoveBan` row the module's add takes with it are all absent
+    /// here — a list past the cap grows, a nil id is an entry like any other,
+    /// and a banned user stays banned. The duplicate rule is not one of the
+    /// absent ones: the add body carries it itself, an
+    /// `if (!accessControlList.Contains(uuid))` at 2032–2035, and this port
+    /// reproduces that test rather than the helper's, so an id a request
+    /// repeats is appended once and counted once.
     ///
     /// The answer is the count the pin's reply carries: `addedUsers` (2011,
     /// 2035, 2043) for an add, `removedUsers` (2060, 2084, 2092) for a remove,
     /// and zero for a clear, whose body writes no count member.
     ///
     /// The store is Q723's admission, run whether or not the edit moved an
-    /// entry: the pin assigns and stores on every call that reaches the list
-    /// (1991, 1993–1994; 2038, 2039–2040; 2087, 2088–2089), guarded by
-    /// `RegionInfo.Persistent`,
-    /// which a Ferroan region configuration does not carry. [`Self::admit_estate_write`]
-    /// admits nothing for a region the store holds no row for, which is the
-    /// fresh-grid case docs/found/Q723.md already records.
+    /// entry. The pin assigns and stores on the clear unconditionally (1991,
+    /// 1993–1994) and on the add and the remove inside their own
+    /// `Contains("users")` guard (2013 and 2062; 2038, 2039–2040 and 2087,
+    /// 2088–2089), so a request that names no `users` stores nothing and the
+    /// caller skips this door for it. `RegionInfo.Persistent` guards the store
+    /// and a Ferroan region configuration does not carry it.
+    /// [`Self::admit_estate_write`] admits nothing for a region the store holds
+    /// no row for, which is the fresh-grid case docs/found/Q723.md already
+    /// records.
     pub(super) fn estate_access_edit(&mut self, edit: &crate::estate::EstateAccessEdit) -> usize {
         let estate = &mut self.region_info.estate;
         let answer = match edit {
