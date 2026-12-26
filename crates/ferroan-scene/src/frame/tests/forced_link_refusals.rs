@@ -25,6 +25,12 @@
 //! `fixtures/script-oracle/link-unlink.txt` 44-61, 146-163 and 194-211; the
 //! two break controls pin the recording's own error text.
 //!
+//! The last case is not a refusal but a read answer no recorded case reaches:
+//! `osGetLinkNumber`'s minimum-keeping arm needs two parts under one name, and
+//! every prim the recording builds carries a distinct one. It sits here for the
+//! same reason the gate refusals do — the recording cannot carry it — and its
+//! expectation is the pin's C# at 6899-6906 rather than a fixture.
+//!
 //! The pin's bodies are `Source/Phlox.ScriptEngine/LSLSystemAPI.cs` at Pin10
 //! `7dbaf74dd6`: the three writes at 12631-12635, 12638-12642 and 12645-12649,
 //! and the three cores they open — `CreateLinkCore` 6847-6878 whose doc at
@@ -159,6 +165,32 @@ fn fl_linked(caller_mask: u32, target_mask: u32, grant: Option<i32>) -> TerrainF
     let caller_part = fl_part(fl_caller(), owner, caller_mask, 1, grant);
     let target_part = fl_part(fl_target(), owner, target_mask, 2, None);
     fl_frame(vec![fl_group(vec![caller_part, target_part])])
+}
+
+/// One linkset of three: the caller the root at 1, the target its child at 2
+/// and `fl_third()` its grandchild at 3, each carrying `names[i]` where every
+/// other layout here carries the one default name. Two of the three may be the
+/// same name, which is the case the link number's minimum-keeping arm needs.
+fn fl_third() -> Uuid {
+    Uuid::from_u128(0x5410_0003)
+}
+
+fn fl_named(
+    caller_mask: u32,
+    target_mask: u32,
+    grant: Option<i32>,
+    names: [&str; 3],
+) -> TerrainFrame {
+    let owner = fl_owner();
+    let mut parts = vec![
+        fl_part(fl_caller(), owner, caller_mask, 1, grant),
+        fl_part(fl_target(), owner, target_mask, 2, None),
+        fl_part(fl_third(), owner, target_mask, 3, None),
+    ];
+    for (part, name) in parts.iter_mut().zip(names) {
+        part.name = (*name).to_owned();
+    }
+    fl_frame(vec![fl_group(parts)])
 }
 
 /// The three fields the structure read-back reports for each of `uuids`: the
@@ -564,5 +596,70 @@ fn a_forced_break_all_needs_no_grant_and_a_solo_runs_nothing() {
         fl_structure(&solo, &[caller]),
         vec![(caller, 0, caller)],
         "the solo is untouched (6990)"
+    );
+}
+
+/// `osGetLinkNumber` answers the **lowest** link number of every named part,
+/// and this is the one branch of the read no recorded case reaches: every prim
+/// `ForcedLink.cs` builds carries a distinct name, so the recording's seven
+/// sections never put two parts under one name and the minimum-keeping arm is
+/// the only place the pin's smaller-of-the-two rule lives. Three parts of one
+/// linkset below carry two names, one of them twice, and the answer is the
+/// smaller number rather than the last part's.
+///
+/// The expectation is the pin's C# and not a recording. `SceneObjectGroup.cs`
+/// 6899-6906 keeps the smaller number when a name is already in the map (the
+/// comparison at 6902-6903), and no test in `Tests/InWorldz.Phlox.Tests` gives
+/// two parts one name and asks for a link number — `LinksetNameNumberBreakTests.cs`
+/// 84-85 is the closest, at `p[0]` and `p[2]` under distinct names. The two
+/// other answers are the pin's own: a name one part carries answers that part
+/// (6910-6914) and a name no part holds and no sitter wears answers -1 (6934),
+/// which `OsslReadOnlyTests.cs` 138 records as `"link=0|nolink=-1"`.
+#[test]
+fn the_link_number_answers_the_lowest_of_two_parts_that_share_a_name() {
+    let caller = fl_caller();
+    let target = fl_target();
+    let third = fl_third();
+    let both = ferroan_types::PERM_ALL_AND_EXPORT;
+
+    let frame = fl_named(both, both, Some(0), ["Root", "Shared", "Shared"]);
+    assert_eq!(
+        fl_structure(&frame, &[caller, target, third]),
+        vec![(caller, 1, caller), (target, 2, caller), (third, 3, caller)],
+        "the three-part linkset the three answers below are read from"
+    );
+    assert_eq!(
+        fl_call(
+            &frame,
+            caller,
+            SCENE_OS_GET_LINK_NUMBER,
+            vec![b"Shared".to_vec()],
+            vec![]
+        ),
+        SceneAnswer::Value(SceneValue::Int(2)),
+        "the name two parts carry answers the lower link number (6902-6903) \
+         and not the last part's 3"
+    );
+    assert_eq!(
+        fl_call(
+            &frame,
+            caller,
+            SCENE_OS_GET_LINK_NUMBER,
+            vec![b"Root".to_vec()],
+            vec![]
+        ),
+        SceneAnswer::Value(SceneValue::Int(1)),
+        "a name one part carries answers that part (6910-6914)"
+    );
+    assert_eq!(
+        fl_call(
+            &frame,
+            caller,
+            SCENE_OS_GET_LINK_NUMBER,
+            vec![b"Nope".to_vec()],
+            vec![]
+        ),
+        SceneAnswer::Value(SceneValue::Int(-1)),
+        "a name no part holds and no sitter wears answers -1 (6934)"
     );
 }
