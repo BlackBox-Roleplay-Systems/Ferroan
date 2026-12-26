@@ -1045,7 +1045,12 @@ pub const SCENARIOS: &[Scenario] = &[
         Flags::Any,
         Ferroan::Allow(37),
         Bot::PhysicsCourse,
-        Compare::Finish,
+        // Not `Compare::Finish`: a Ferroan finish with no child observation is
+        // refused by the gate, and this row records its own evidence file
+        // instead of comparing wire bytes. `Compare::Report` finishes the
+        // capture on both sides and compares the scenario's own lines, which
+        // is what the two sides' pose-sample files are for.
+        Compare::Report,
     )
     .standalone(),
 ];
