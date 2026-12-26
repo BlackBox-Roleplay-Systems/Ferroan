@@ -1179,8 +1179,11 @@ fn the_healing_section_stores_with_no_door_and_reads_no_damage_flag() {
 /// The `healing-floor` section: `Math.Min(100f, …)` holds the top and nothing
 /// holds the bottom, so -1000 on a presence at 100 leaves it at -900 with no
 /// kill, no door and no flag test. This is the section two of the brief's four
-/// ask for and the one no Rust unit test can make, because it is a difference
-/// from `llCauseDamage` and not a property of either.
+/// ask for, and its -900 is the pin's own reading and not the port's: the unit
+/// rig asserts the same number against Ferroan's handler in
+/// `os_cause_healing_writes_outside_the_door_and_has_no_floor`, so what this
+/// section adds is that the number came out of the pin, through a rezzed script
+/// on its scheduler, with the region's damage flag off.
 #[test]
 fn the_healing_floor_section_has_no_floor_and_no_kill() {
     let recording = oh_recording();
