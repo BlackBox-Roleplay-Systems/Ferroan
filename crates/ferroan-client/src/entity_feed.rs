@@ -159,6 +159,19 @@ pub enum AvatarPacket {
     /// Unlike `RegionInfo` it carries no `AgentData`, so there is no session
     /// for the circuit to stamp.
     EstateCovenantReply(Box<ferroan_protocol::msgs::EstateCovenantReply>),
+    /// `SendTelehubInfo` (Q743): the `TelehubInfo` (Low 10) the telehub
+    /// floater's command answers, built by the frame from the installed
+    /// `RegionSettings.TelehubObject` and its spawn points
+    /// (`EstateManagementModule.cs` 2413–2443 over `LLClientView.cs`
+    /// 6727–6742). C# writes it with `OutPacket` on the `Task` category
+    /// (`LLClientView.cs` 6741), so it is reliable and, as the template marks
+    /// it `Unencoded` and the packet class leaves `Zerocoded` off, plain — the
+    /// same two rules `EstateCovenantReply` above rides. Like that packet it
+    /// carries no `AgentData`, so there is no session for the circuit to stamp.
+    /// The spawn points ride as `sp.GetLocation(Vector3.Zero,
+    /// Quaternion.Identity)` (2426), the direction and distance turned by
+    /// nothing, not as region coordinates.
+    TelehubInfo(Box<ferroan_protocol::msgs::TelehubInfo>),
     /// `SendEstateList` (Q617): one chunk of the `setaccess` estate access
     /// list reply — the manager list the estate delta commits. C# writes it
     /// with `OutPacket` on the `Task` category (`LLClientView.cs`
