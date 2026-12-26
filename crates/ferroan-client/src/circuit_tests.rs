@@ -1059,6 +1059,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::SitRequest { .. }
             | SceneCall::AgentSit
             | SceneCall::ObjectDuplicate { .. }
+            | SceneCall::ObjectOwner { .. }
             | SceneCall::ParcelBuy(_)
             | SceneCall::SetRegionInfo(_)
             | SceneCall::SetTerrainTextures(_)
@@ -5955,6 +5956,103 @@ async fn the_link_packets_forward_to_the_scene_with_their_blocks() {
             assert_eq!(local_ids.as_slice(), [10, 11]);
         }
         other => panic!("expected a duplicate post, got {other:?}"),
+    }
+}
+
+/// Q757's owner packet: the header's `OwnerID` and `GroupID` and every
+/// `ObjectData.ObjectLocalID` forward in packet order with the duplicates
+/// kept, because the pin's `Scene.ObjectOwner` (`Scene.Inventory.cs`
+/// 3581–3653) deduplicates the linksets itself and its second walk at
+/// 3646–3652 runs over the raw list, sending a repeated prim's properties
+/// twice. `HandleObjectOwner` (`LLClientView.cs` 11536–11547) reads no
+/// AgentData id, so a mismatched session drops at the template's own
+/// `ID_CHECK` — agent at 0, session at 16 in `message_template.msg` 2192–2194 —
+/// before the arm runs, and the arm makes no second check. The format's
+/// `ObjectData` block is the optional trailing Variable block, so a packet
+/// carrying none decodes to the empty list the pin's handler would also
+/// collect.
+#[tokio::test]
+async fn the_owner_packet_forwards_its_header_ids_and_every_local_id() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let owner_packet = |agent: Uuid, session: Uuid| {
+        let mut request = ferroan_protocol::msgs::ObjectOwner::default();
+        request.agent_data.agent_id = agent;
+        request.agent_data.session_id = session;
+        request.header_data.owner_id = Uuid::from_u128(0x7a1);
+        request.header_data.group_id = Uuid::from_u128(0x7a2);
+        request
+    };
+
+    // The matching request with three blocks, the first repeated: the arm
+    // keeps the repetition, which the frame's second walk sends twice.
+    let mut request = owner_packet(expect.agent_id, expect.session_id);
+    for id in [10u32, 11, 10] {
+        request
+            .object_data
+            .push(ferroan_protocol::msgs::object_owner::ObjectData {
+                object_local_id: id,
+            });
+    }
+    let bytes = wire(&request, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+
+    // A packet carrying no ObjectData block at all posts the empty list.
+    let empty = owner_packet(expect.agent_id, expect.session_id);
+    let empty_bytes = wire(&empty, 2, &[]);
+    let empty_packet = parse_packet(&empty_bytes).unwrap();
+    assert!(valid_packet_ids(&empty_packet, &expect));
+    state
+        .handle(&io, peer(), &expect, &empty_packet, empty_bytes.len())
+        .await
+        .unwrap();
+
+    // A mismatched session drops at the template's own check: nothing posts.
+    let bad = owner_packet(expect.agent_id, Uuid::from_u128(99));
+    let bad_bytes = wire(&bad, 3, &[]);
+    let bad_packet = parse_packet(&bad_bytes).unwrap();
+    assert!(!valid_packet_ids(&bad_packet, &expect));
+    state
+        .handle(&io, peer(), &expect, &bad_packet, bad_bytes.len())
+        .await
+        .unwrap();
+
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 2, "the mismatch posted nothing: {calls:?}");
+    match &calls[0] {
+        SceneCall::ObjectOwner {
+            owner_id,
+            group_id,
+            local_ids,
+        } => {
+            assert_eq!(*owner_id, Uuid::from_u128(0x7a1));
+            assert_eq!(*group_id, Uuid::from_u128(0x7a2));
+            assert_eq!(local_ids.as_slice(), [10, 11, 10]);
+        }
+        other => panic!("expected an owner post, got {other:?}"),
+    }
+    match &calls[1] {
+        SceneCall::ObjectOwner { local_ids, .. } => {
+            assert!(local_ids.is_empty(), "{local_ids:?}")
+        }
+        other => panic!("expected the empty owner post, got {other:?}"),
     }
 }
 
