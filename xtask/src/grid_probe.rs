@@ -134,11 +134,15 @@ pub async fn online(
                     json!({"online":true,"presence_region":REGION,"last_region":REGION,"last_position":position,"last_look_at":look,"arrival_position":arrival.position,"arrival_look_at":arrival.look_at,"arrival_handle":arrival.region_handle}),
                 )?;
                 if ferroan {
-                    let baseline =
-                        read(&crate::repo_root().join("fixtures/root-arrival/exchanges.json"))?;
+                    let baseline = read(&fixture_directory().join("exchanges.json"))?;
                     let regime = physics.fixture_regime();
                     let expected = arrival_block(&baseline, leg, regime)?;
-                    compare_arrival(&observation, expected, leg, regime)?;
+                    // Ferroan's half of the held pair is read out of the committed
+                    // capture of a Ferroan run beside the C# fixture, and not out of
+                    // a number in this source, so that neither side of the pair is
+                    // fitted to the other.
+                    let stand_in = leg_stand_in_capture(regime, leg)?;
+                    compare_arrival(&observation, expected, stand_in.as_ref(), leg, regime)?;
                     // The regime named is the one whose capture was read, and that
                     // is not always the one the run selected: a Ferroan region's ini
                     // carries no `physics` key at all outside the Jolt selection, so
@@ -165,11 +169,18 @@ pub async fn online(
                             regime.label()
                         );
                         for difference in held {
+                            let capture = stand_in.as_ref().ok_or_else(|| {
+                                format!(
+                                    "the {} login holds a named difference and no Ferroan capture to read",
+                                    leg.label()
+                                )
+                            })?;
+                            let ferroan = stand_in_number(capture, difference)?;
                             clause.push_str(&format!(
                                 " on axis {}: Ferroan's {} stand-in answers {} where C# answers {}, named to {} because {}",
                                 difference.axis,
                                 difference.item,
-                                difference.ferroan,
+                                ferroan,
                                 difference.csharp,
                                 difference.item,
                                 difference.why
@@ -209,9 +220,9 @@ const POSITION_AXES: usize = 3;
 /// repaired here or anywhere else while it stands. The check does not look away
 /// either: it holds the pair it measured instead of adding a tolerance, and any
 /// other number on either side is red — the fixture's own capture must still
-/// carry [`NamedDifference::csharp`], and the run must still answer
-/// [`NamedDifference::ferroan`]. A leg with no entry here is compared with C# on
-/// every axis and with no tolerance, exactly as before.
+/// carry [`NamedDifference::csharp`], and the run must still answer the number
+/// [`NamedDifference::ferroan_capture`] holds. A leg with no entry here is
+/// compared with C# on every axis and with no tolerance, exactly as before.
 #[derive(Clone, Copy, Debug)]
 struct NamedDifference {
     /// The **fixture** regime the pair was measured in, and not the run's
@@ -226,9 +237,23 @@ struct NamedDifference {
     /// The coordinate: 0 X, 1 Y, 2 Z.
     axis: usize,
     /// The number the pin's own capture holds, which is what the fixture carries.
+    /// It is a cross-check and not the source: [`compare_arrival`] reads C#'s
+    /// side out of the fixture and refuses when this is no longer what the
+    /// fixture holds, so a fixture regenerated from a C# run whose height moved
+    /// reddens on the pin's side first.
     csharp: f64,
-    /// The number Ferroan's stand-in answers on the same login.
-    ferroan: f64,
+    /// The committed capture of **Ferroan's own** observation on that login,
+    /// which holds the number Ferroan's stand-in answers. It sits beside the C#
+    /// fixture under `fixtures/root-arrival/` and [`compare_arrival`] reads it
+    /// from there, so neither half of the pair is a number typed into this
+    /// source. The file is a Ferroan run's own first-leg snapshot of the online
+    /// observation, carried over with the `source` and `revision` the probe wrote
+    /// into it, and it witnesses Ferroan's answer and nothing else: the match
+    /// against the pin is proved by the C# fixture beside it, and this file's
+    /// work is to give the stand-in's number a provenance a reader can
+    /// re-measure. `fixtures/root-arrival/README.md` records the run that makes
+    /// it.
+    ferroan_capture: &'static str,
     /// The item the stand-in goes away with, named by every refusal and by the
     /// report line a green run writes.
     item: &'static str,
@@ -236,8 +261,11 @@ struct NamedDifference {
     why: &'static str,
 }
 
-/// Every named difference the gate holds. An entry's two numbers are the
-/// measured pair and not a formula: the f32 halves are written out as the runs
+/// Every named difference the gate holds. Neither side of an entry is a formula
+/// and neither is a number typed into this source: C#'s is read out of the
+/// committed C# fixture and cross-checked against [`NamedDifference::csharp`],
+/// and Ferroan's is read out of the committed capture of a Ferroan run named by
+/// [`NamedDifference::ferroan_capture`]. Both are the f32 halves as the runs
 /// stored them, so a change in either region's arithmetic reddens instead of
 /// being absorbed by arithmetic that moves with it.
 const NAMED_DIFFERENCES: &[NamedDifference] = &[NamedDifference {
@@ -247,8 +275,10 @@ const NAMED_DIFFERENCES: &[NamedDifference] = &[NamedDifference {
     // C# over the island's 25.0 m cell at (128, 128): 25.0 + 0.01 + half of the
     // appearance's 1.899999976158142.
     csharp: 25.96000099182129,
-    // Ferroan's stand-in over the same cell: 25.0 + 0.01 + 0.8.
-    ferroan: 25.809999465942383,
+    // Ferroan's stand-in over the same cell answers 25.0 + 0.01 + 0.8. The
+    // capture is the run that measured it, and the file's own `source` and
+    // `revision` keys are what the run wrote.
+    ferroan_capture: "ferroan-first-basic.json",
     item: "Q196",
     why: "the stand-in's MakeRootAgent arm answers 0.8 where the pin halves the appearance's height",
 }];
@@ -271,6 +301,73 @@ fn leg_differences(regime: Physics, leg: LoginLeg) -> Vec<&'static NamedDifferen
     (0..POSITION_AXES)
         .filter_map(|axis| named_difference(regime, leg, axis))
         .collect()
+}
+
+/// The directory the root-arrival fixtures sit in, beside the C# capture.
+fn fixture_directory() -> std::path::PathBuf {
+    crate::repo_root().join("fixtures/root-arrival")
+}
+
+/// One named difference's committed capture of Ferroan's own observation, read
+/// from the file its entry names.
+fn read_stand_in_capture(difference: &NamedDifference) -> Result<Value, String> {
+    read(&fixture_directory().join(difference.ferroan_capture))
+}
+
+/// The Ferroan side of one leg: the committed capture the leg's named differences
+/// name, or `None` when that leg in that regime holds none and there is no
+/// Ferroan side to read.
+///
+/// The revision the run recorded inside the capture is **not** checked against
+/// the current pin. The capture is Ferroan's answer and not the pin's, a pin move
+/// does not change what the stand-in answers, and gating on it would redden every
+/// leg for a reason unrelated to the difference. What keeps it from going stale is
+/// the comparison itself: a run that answers any other number reddens against this
+/// file, and the run that makes it is recorded in the directory's README.
+fn leg_stand_in_capture(regime: Physics, leg: LoginLeg) -> Result<Option<Value>, String> {
+    let held = leg_differences(regime, leg);
+    let Some(first) = held.first() else {
+        return Ok(None);
+    };
+    // One capture holds one leg's whole observation, so every difference on that
+    // leg must name the same file; two names would mean two legs' rows in one
+    // file and the axis alone could not say which was read.
+    if held
+        .iter()
+        .any(|entry| entry.ferroan_capture != first.ferroan_capture)
+    {
+        return Err(format!(
+            "the {} regime's {} login holds named differences naming more than one Ferroan capture",
+            regime.label(),
+            leg.label()
+        ));
+    }
+    Ok(Some(read_stand_in_capture(first)?))
+}
+
+/// One coordinate's Ferroan side, out of that leg's capture.
+///
+/// The capture is read and not trusted. Its `source` is what the harness wrote
+/// when the run's own arm wrote it, so a capture that is not Ferroan's refuses
+/// here rather than answering a number no Ferroan run measured; and the
+/// coordinate the difference names must be present and numeric, so a capture
+/// copied from another leg or truncated refuses by name too.
+fn stand_in_number(capture: &Value, difference: &NamedDifference) -> Result<f64, String> {
+    if capture["source"] != json!("ferroan") {
+        return Err(format!(
+            "the named difference's capture {} is not a Ferroan run's observation, so it holds no number Ferroan's stand-in answered",
+            difference.ferroan_capture
+        ));
+    }
+    capture["last_position"][difference.axis].as_f64().ok_or_else(|| {
+        format!(
+            "the named difference's capture {} holds no numeric position axis {} for the {} login in the {} regime",
+            difference.ferroan_capture,
+            difference.axis,
+            difference.leg.label(),
+            difference.regime.label()
+        )
+    })
 }
 
 /// The fixture block holding **that** leg's C# observation in **that** regime,
@@ -304,12 +401,32 @@ fn arrival_block(baseline: &Value, leg: LoginLeg, regime: Physics) -> Result<&Va
 /// for its leg and regime. The leg travels in so a refusal names the leg it read
 /// and the regime so a coordinate a [`NamedDifference`] holds is read against
 /// that pair and not against C#.
+///
+/// `stand_in` is that leg's committed capture of Ferroan's own observation, read
+/// by [`leg_stand_in_capture`] and `None` for a leg holding no named difference.
+/// It travels in and is not read here so that every coordinate the comparison
+/// answers comes from a file the caller read: C#'s from the fixture and
+/// Ferroan's from its capture, and neither from a number in this source.
 fn compare_arrival(
     observation: &Value,
     expected: &Value,
+    stand_in: Option<&Value>,
     leg: LoginLeg,
     regime: Physics,
 ) -> Result<(), String> {
+    // A capture belongs to a leg that holds at least one named difference, and
+    // the leg and not the axis is the unit: one capture holds one leg's whole
+    // observation, so a leg whose only difference is on Z carries that capture
+    // past its X and Y too, and those two stay exact against C#. A caller that
+    // read a capture for a leg holding no difference is refused here rather than
+    // spending it as a waiver on an axis nothing named.
+    if stand_in.is_some() && leg_differences(regime, leg).is_empty() {
+        return Err(format!(
+            "root-arrival {} login holds no named difference in the {} regime, so no Ferroan capture belongs to it",
+            leg.label(),
+            regime.label()
+        ));
+    }
     for key in [
         "online",
         "presence_region",
@@ -342,14 +459,25 @@ fn compare_arrival(
                         difference.item,
                     ));
                 }
-                if stored.as_f64() != Some(difference.ferroan) {
+                let ferroan = stand_in_number(
+                    stand_in.ok_or_else(|| {
+                        format!(
+                            "root-arrival {} login position axis {axis} holds a named difference whose Ferroan side was never read from {}",
+                            leg.label(),
+                            difference.ferroan_capture
+                        )
+                    })?,
+                    difference,
+                )?;
+                if stored.as_f64() != Some(ferroan) {
                     return Err(format!(
-                        "root-arrival {} login position axis {axis} is {} and not the {} Ferroan's stand-in answers on this login; the named difference with C# is {} because {}, and {} removes the stand-in",
+                        "root-arrival {} login position axis {axis} is {} and not the {} Ferroan's stand-in answers on this login, read from {}; the named difference with C# is {} because {}, and {} removes the stand-in",
                         leg.label(),
                         stored
                             .as_f64()
                             .map_or_else(|| "?".to_string(), |value| value.to_string()),
-                        difference.ferroan,
+                        ferroan,
+                        difference.ferroan_capture,
                         difference.csharp,
                         difference.why,
                         difference.item,
@@ -2264,8 +2392,26 @@ mod tests {
             held.csharp,
             basic_first["last_position"][2].as_f64().unwrap()
         );
+        // Ferroan's half of the pair is read out of the committed capture that
+        // sits beside the C# fixture, and not out of this source: the file the
+        // entry names is the one the reader opens, the run's own `source` key says
+        // which arm measured it, and the number the gate holds is the one in it.
+        let capture: Value = serde_json::from_slice(include_bytes!(
+            "../../fixtures/root-arrival/ferroan-first-basic.json"
+        ))
+        .unwrap();
+        assert_eq!(
+            leg_stand_in_capture(Physics::Basic, LoginLeg::First).unwrap(),
+            Some(capture.clone())
+        );
+        let ferroan = stand_in_number(&capture, held).unwrap();
+        assert_eq!(Some(ferroan), capture["last_position"][2].as_f64());
+        // The pair is a pair and not one number written twice: the two files hold
+        // different numbers on that axis, so neither side can be copied onto the
+        // other and still pass.
+        assert_ne!(ferroan, basic_first["last_position"][2].as_f64().unwrap());
         let mut stand_in = basic_first.clone();
-        stand_in["last_position"][2] = json!(held.ferroan);
+        stand_in["last_position"][2] = json!(ferroan);
         for (leg, regime, observed) in [
             (LoginLeg::First, Physics::Jolt, first.clone()),
             (LoginLeg::Second, Physics::Jolt, second.clone()),
@@ -2273,20 +2419,31 @@ mod tests {
             (LoginLeg::Second, Physics::Basic, basic_second.clone()),
         ] {
             let block = arrival_block(&fixture, leg, regime).unwrap();
-            compare_arrival(&observed, block, leg, regime).unwrap();
+            // The capture is read per leg and not handed over ready-made, so a leg
+            // that holds no difference reads none and one that does reads its own.
+            let leg_capture = leg_stand_in_capture(regime, leg).unwrap();
+            compare_arrival(&observed, block, leg_capture.as_ref(), leg, regime).unwrap();
         }
         // The second leg read against the first reddens, which is the defect the
         // leg marker exists to remove: the two rows differ laterally and
         // vertically, so one block read for the other refuses an agreeing run.
-        let error = compare_arrival(&second, &first, LoginLeg::Second, Physics::Jolt).unwrap_err();
+        let error =
+            compare_arrival(&second, &first, None, LoginLeg::Second, Physics::Jolt).unwrap_err();
         assert!(error.contains("second login position axis 0"), "{error}");
-        let error = compare_arrival(&first, &second, LoginLeg::First, Physics::Jolt).unwrap_err();
+        let error =
+            compare_arrival(&first, &second, None, LoginLeg::First, Physics::Jolt).unwrap_err();
         assert!(error.contains("first login position axis 0"), "{error}");
         // One regime's observation read against the other's reddens, on the axis
         // the two captures disagree about first: a gate that took the regime as
         // given and compared a Jolt row against a no-Jolt capture lands here.
-        let error =
-            compare_arrival(&second, &basic_second, LoginLeg::Second, Physics::Basic).unwrap_err();
+        let error = compare_arrival(
+            &second,
+            &basic_second,
+            None,
+            LoginLeg::Second,
+            Physics::Basic,
+        )
+        .unwrap_err();
         assert!(error.contains("second login position axis 0"), "{error}");
         // And the vertical axis binds on its own inside one regime, when the
         // lateral pair agrees: an observation that landed where the module's
@@ -2294,8 +2451,14 @@ mod tests {
         // the refusal names the axis and not the laterals.
         let mut vertical = basic_second.clone();
         vertical["last_position"][2] = second["last_position"][2].clone();
-        let error = compare_arrival(&vertical, &basic_second, LoginLeg::Second, Physics::Basic)
-            .unwrap_err();
+        let error = compare_arrival(
+            &vertical,
+            &basic_second,
+            None,
+            LoginLeg::Second,
+            Physics::Basic,
+        )
+        .unwrap_err();
         assert!(error.contains("second login position axis 2"), "{error}");
         // Each of the three axes reddens on its own in each regime, so a run is
         // proved to read X and Y and not only Z, in both captures.
@@ -2303,8 +2466,8 @@ mod tests {
             for axis in 0..POSITION_AXES {
                 let mut mutated = observed.clone();
                 mutated["last_position"][axis] = json!(0.0);
-                let error =
-                    compare_arrival(&mutated, observed, LoginLeg::Second, regime).unwrap_err();
+                let error = compare_arrival(&mutated, observed, None, LoginLeg::Second, regime)
+                    .unwrap_err();
                 assert!(
                     error.contains(&format!("second login position axis {axis}")),
                     "{error}"
@@ -2321,8 +2484,8 @@ mod tests {
             ] {
                 let mut mutated = observed.clone();
                 mutated[key] = wrong;
-                let error =
-                    compare_arrival(&mutated, observed, LoginLeg::Second, regime).unwrap_err();
+                let error = compare_arrival(&mutated, observed, None, LoginLeg::Second, regime)
+                    .unwrap_err();
                 assert!(
                     error.contains(&format!("{key} differs from C#")),
                     "{error} in the {} regime",
@@ -2336,41 +2499,60 @@ mod tests {
         // C#'s own number on that leg reddens, which is the half that stops the
         // gate from reading as a waiver: a run that answered what the pin answers
         // is refused for answering the pin, because Ferroan's stand-in does not.
-        let error = compare_arrival(&basic_first, &basic_first, LoginLeg::First, Physics::Basic)
-            .unwrap_err();
+        let error = compare_arrival(
+            &basic_first,
+            &basic_first,
+            Some(&capture),
+            LoginLeg::First,
+            Physics::Basic,
+        )
+        .unwrap_err();
         assert!(
-            error.contains("25.809999465942383") && error.contains("Q196"),
+            error.contains(&ferroan.to_string()) && error.contains("Q196"),
             "{error}"
         );
         // A third number on Ferroan's side reddens too, so the held pair is the
         // only thing that passes and no tolerance sits around it.
         let mut third = stand_in.clone();
         third["last_position"][2] = json!(25.9);
-        let error =
-            compare_arrival(&third, &basic_first, LoginLeg::First, Physics::Basic).unwrap_err();
+        let error = compare_arrival(
+            &third,
+            &basic_first,
+            Some(&capture),
+            LoginLeg::First,
+            Physics::Basic,
+        )
+        .unwrap_err();
         assert!(error.contains("axis 2"), "{error}");
         // And a third number on C#'s side reddens first, so a fixture regenerated
         // from a pin that moved cannot be answered by a Ferroan number the pair no
         // longer describes.
         let mut moved = basic_first.clone();
         moved["last_position"][2] = json!(25.96);
-        let error =
-            compare_arrival(&stand_in, &moved, LoginLeg::First, Physics::Basic).unwrap_err();
+        let error = compare_arrival(
+            &stand_in,
+            &moved,
+            Some(&capture),
+            LoginLeg::First,
+            Physics::Basic,
+        )
+        .unwrap_err();
         assert!(error.contains("named Q196 difference holds"), "{error}");
         // The difference belongs to its own leg and its own regime: the Jolt
         // first leg's Z is exact against C#, the BasicPhysics second leg's Z is
         // exact against C#, and a run that selected no module reads the
         // BasicPhysics capture and holds the same difference.
         let mut jolt_first = first.clone();
-        jolt_first["last_position"][2] = json!(held.ferroan);
+        jolt_first["last_position"][2] = json!(ferroan);
         let error =
-            compare_arrival(&jolt_first, &first, LoginLeg::First, Physics::Jolt).unwrap_err();
+            compare_arrival(&jolt_first, &first, None, LoginLeg::First, Physics::Jolt).unwrap_err();
         assert!(error.contains("first login position axis 2"), "{error}");
         let mut basic_second_off = basic_second.clone();
-        basic_second_off["last_position"][2] = json!(held.ferroan);
+        basic_second_off["last_position"][2] = json!(ferroan);
         let error = compare_arrival(
             &basic_second_off,
             &basic_second,
+            None,
             LoginLeg::Second,
             Physics::Basic,
         )
@@ -2379,11 +2561,64 @@ mod tests {
         let error = compare_arrival(
             &basic_first,
             &basic_first,
+            Some(&capture),
             LoginLeg::First,
             Physics::Shipped.fixture_regime(),
         )
         .unwrap_err();
         assert!(error.contains("Q196"), "{error}");
+        // A leg that holds no named difference reads no capture, and a capture
+        // read for such a leg is refused rather than spent as a waiver: the pair
+        // belongs to the one leg and axis its entry names and to nowhere else.
+        for (regime, leg) in [
+            (Physics::Jolt, LoginLeg::First),
+            (Physics::Jolt, LoginLeg::Second),
+            (Physics::Basic, LoginLeg::Second),
+        ] {
+            assert_eq!(leg_stand_in_capture(regime, leg).unwrap(), None);
+        }
+        let error = compare_arrival(
+            &second,
+            &second,
+            Some(&capture),
+            LoginLeg::Second,
+            Physics::Jolt,
+        )
+        .unwrap_err();
+        assert!(
+            error.contains(
+                "second login holds no named difference in the Jolt regime, so no Ferroan \
+                 capture belongs to it"
+            ),
+            "{error}"
+        );
+        // And the reader refuses a capture that is not Ferroan's own, or one whose
+        // named axis is missing, so a file copied from the C# fixture or from
+        // another leg cannot stand in for the run's answer.
+        let mut borrowed = basic_first.clone();
+        borrowed["source"] = json!("csharp");
+        let error = stand_in_number(&borrowed, held).unwrap_err();
+        assert!(
+            error.contains("is not a Ferroan run's observation"),
+            "{error}"
+        );
+        let mut axisless = capture.clone();
+        axisless["last_position"][2] = Value::Null;
+        let error = stand_in_number(&axisless, held).unwrap_err();
+        assert!(
+            error.contains("holds no numeric position axis 2"),
+            "{error}"
+        );
+        let truncated = json!({ "source": "ferroan" });
+        let error = stand_in_number(&truncated, held).unwrap_err();
+        assert!(
+            error.contains("holds no numeric position axis 2"),
+            "{error}"
+        );
+        // The capture is the first login's row and not the second's: the two legs'
+        // rows differ, so a capture filed under the wrong leg refuses on the axis
+        // it belongs to instead of agreeing with one it was never measured on.
+        assert_ne!(capture["last_position"], basic_second["last_position"]);
     }
 
     #[test]
