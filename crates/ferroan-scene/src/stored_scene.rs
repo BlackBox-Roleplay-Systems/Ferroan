@@ -960,6 +960,39 @@ pub(crate) enum ForceForward {
     AngularImpulse { root: u32, torque: [f32; 3] },
 }
 
+/// What one Q464 (P4.G8.1) seam call **answered**, recorded test-build only in
+/// [`StoredScene::script_force_seams`]. [`ForceForward`] is the handler's
+/// *decision* and is pushed before the call that decision is about, so on its own
+/// it witnesses the intent and not the delivery: a handler that stopped calling
+/// [`ferroan_physics::Physics::set_scene_prim_script_force`] and its three
+/// siblings would leave every forward in place, every stored pair written and the
+/// write log the recording is compared against unchanged. This record is pushed
+/// from the four call sites after the seam returned, so a replay comparing the
+/// two witnesses that a worker was reached and what it said.
+///
+/// The two setters answer `Result<bool>` and the two impulse seams answer
+/// `Result<()>`, so the variants name what an answer means and not which seam
+/// gave it. An impulse's `Ok(())` is the whole success it can carry, and its
+/// refusals arrive as `Err`: `NativeError::Bounds` for a vector that is not
+/// finite and `NativeError::Body` for a root the worker does not hold as
+/// dynamic. A setter refuses on `Ok(false)` and counts it on `physics.prim-finite`.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ForceSeam {
+    /// The seam answered its success: `Ok(true)` from a setter, whose worker took
+    /// the pair, and `Ok(())` from an impulse seam.
+    Took,
+    /// A setter seam answered `Ok(false)`: the worker's own finite guard refused
+    /// the vector, or the root was not in the worker. An impulse seam cannot
+    /// answer this — it carries no bool — so a refused impulse is `Stopped`.
+    Refused,
+    /// A seam answered `Err`: the worker stopped, or an impulse's own guard
+    /// refused the vector. The handler logs the reason. The pin's guard drops a
+    /// non-finite impulse silently and counts nothing, which is the divergence
+    /// `scene_forces.rs`'s angular-impulse note records.
+    Stopped,
+}
+
 /// A prim rezzed after startup. The admitted groups stay the startup set.
 struct RuntimePrim {
     part: ObjectPart,
@@ -2017,6 +2050,13 @@ pub(crate) struct StoredScene {
     /// stored-scene read the same handler makes, so sharing it would nest.
     #[cfg(test)]
     script_force_forwards: Mutex<Vec<ForceForward>>,
+    /// What each Q464 seam call answered, in call order ([`ForceSeam`]). Test
+    /// builds only, and behind a lock of its own for the reason the record above
+    /// gives. One entry per forward the frame went on to hand a worker, so a
+    /// handler that stopped calling the seam leaves this short of
+    /// `script_force_forwards` and the Q464 replay reads the gap.
+    #[cfg(test)]
+    script_force_seams: Mutex<Vec<ForceSeam>>,
 }
 
 /// One part `GetBoundsRadius` reads. A re-entry enqueues `CancelKill`, so the
@@ -2775,6 +2815,8 @@ impl StoredScene {
             take_prepared: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             script_force_forwards: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            script_force_seams: Mutex::new(Vec::new()),
         };
         // Q668, the read half of the column bridge: every admitted root's
         // `prims.linksetdata` cell is read into the overlay here, which is
@@ -6393,6 +6435,26 @@ impl StoredScene {
     #[cfg(test)]
     pub(crate) fn script_force_forwards(&self) -> Vec<ForceForward> {
         self.script_force_forwards
+            .lock()
+            .map(|held| held.clone())
+            .unwrap_or_default()
+    }
+
+    /// Record what one Q464 seam call answered ([`ForceSeam`]). Test builds only;
+    /// the production build carries no field and this call is not compiled.
+    #[cfg(test)]
+    pub(crate) fn note_script_force_seam(&self, seam: ForceSeam) {
+        if let Ok(mut held) = self.script_force_seams.lock() {
+            held.push(seam);
+        }
+    }
+
+    /// Every answer [`Self::note_script_force_seam`] took, in call order, and one
+    /// per entry of [`Self::script_force_forwards`] the frame handed a worker.
+    /// Test builds only.
+    #[cfg(test)]
+    pub(crate) fn script_force_seams(&self) -> Vec<ForceSeam> {
+        self.script_force_seams
             .lock()
             .map(|held| held.clone())
             .unwrap_or_default()

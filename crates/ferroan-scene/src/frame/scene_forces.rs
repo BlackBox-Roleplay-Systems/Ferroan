@@ -132,7 +132,7 @@ use super::*;
 use crate::look_at::normalize_vec3;
 use crate::obb::rotate_vec;
 #[cfg(test)]
-use crate::stored_scene::ForceForward;
+use crate::stored_scene::{ForceForward, ForceSeam};
 
 /// `20000f`, the speed `llApplyImpulse` renormalizes an impulse down to
 /// (`LSLSystemAPI.cs` 2329-2330). The pin compares the squared length against
@@ -264,11 +264,20 @@ impl Scene {
         // non-finite vector on `Ok(false)` with its own count
         // (`physics.prim-finite`), so an `Err` here is the worker being
         // stopped and is logged as the water push and the inertia hand-off
-        // log theirs.
-        if let Some(physics) = physics
-            && let Err(error) = physics.set_scene_prim_script_force(root, force, local)
-        {
-            log::error!("ferroan-scene: the constant force did not reach the worker: {error}");
+        // log theirs. What the seam answered is recorded test-build only, beside
+        // the decision above, so the Q464 replay reads the delivery and not the
+        // intent alone.
+        if let Some(physics) = physics {
+            let answer = physics.set_scene_prim_script_force(root, force, local);
+            if let Err(error) = &answer {
+                log::error!("ferroan-scene: the constant force did not reach the worker: {error}");
+            }
+            #[cfg(test)]
+            self.objects.note_script_force_seam(match &answer {
+                Ok(true) => ForceSeam::Took,
+                Ok(false) => ForceSeam::Refused,
+                Err(_) => ForceSeam::Stopped,
+            });
         }
         gone
     }
@@ -306,10 +315,17 @@ impl Scene {
                 torque,
                 local,
             });
-        if let Some(physics) = physics
-            && let Err(error) = physics.set_scene_prim_script_torque(root, torque, local)
-        {
-            log::error!("ferroan-scene: the constant torque did not reach the worker: {error}");
+        if let Some(physics) = physics {
+            let answer = physics.set_scene_prim_script_torque(root, torque, local);
+            if let Err(error) = &answer {
+                log::error!("ferroan-scene: the constant torque did not reach the worker: {error}");
+            }
+            #[cfg(test)]
+            self.objects.note_script_force_seam(match &answer {
+                Ok(true) => ForceSeam::Took,
+                Ok(false) => ForceSeam::Refused,
+                Err(_) => ForceSeam::Stopped,
+            });
         }
         gone
     }
@@ -479,10 +495,16 @@ impl Scene {
         #[cfg(test)]
         self.objects
             .note_script_force_forward(ForceForward::Impulse { root, force });
-        if let Some(physics) = physics
-            && let Err(error) = physics.add_scene_prim_force(root, force, false)
-        {
-            log::error!("ferroan-scene: the impulse did not reach the worker: {error}");
+        if let Some(physics) = physics {
+            let answer = physics.add_scene_prim_force(root, force, false);
+            if let Err(error) = &answer {
+                log::error!("ferroan-scene: the impulse did not reach the worker: {error}");
+            }
+            #[cfg(test)]
+            self.objects.note_script_force_seam(match &answer {
+                Ok(()) => ForceSeam::Took,
+                Err(_) => ForceSeam::Stopped,
+            });
         }
         gone
     }
@@ -545,10 +567,19 @@ impl Scene {
         #[cfg(test)]
         self.objects
             .note_script_force_forward(ForceForward::AngularImpulse { root, torque });
-        if let Some(physics) = physics
-            && let Err(error) = physics.add_scene_prim_angular_force(root, torque, false)
-        {
-            log::error!("ferroan-scene: the angular impulse did not reach the worker: {error}");
+        if let Some(physics) = physics {
+            let answer = physics.add_scene_prim_angular_force(root, torque, false);
+            if let Err(error) = &answer {
+                log::error!("ferroan-scene: the angular impulse did not reach the worker: {error}");
+            }
+            // A non-finite torque is refused here and not on `Ok(false)`: the
+            // impulse seam carries no bool, so the guard's refusal is the `Err`
+            // the note above records and not a `Refused`.
+            #[cfg(test)]
+            self.objects.note_script_force_seam(match &answer {
+                Ok(()) => ForceSeam::Took,
+                Err(_) => ForceSeam::Stopped,
+            });
         }
         gone
     }

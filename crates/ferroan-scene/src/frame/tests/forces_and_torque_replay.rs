@@ -62,7 +62,7 @@
 //! committed pair while `verify` skips the comparison there.
 
 use super::*;
-use crate::stored_scene::ForceForward;
+use crate::stored_scene::{ForceForward, ForceSeam};
 use ferroan_scripting::RegionNote;
 use std::sync::mpsc;
 
@@ -832,6 +832,29 @@ fn replay_section(name: &str) {
         "the {name} section's write log"
     );
 
+    // The delivery behind that log. The records above are the handlers'
+    // decisions, pushed before the seam each one is about, so they would stand
+    // for a delivery that never happened: a handler that stopped calling the
+    // worker, or a frame handing `None` for it, would leave every section above
+    // green and the header's "reach the worker" untrue. The seam answers are one
+    // per decision the frame went on to hand a worker, and each is the answer
+    // the recording's own line implies.
+    let seams = frame.objects.script_force_seams();
+    assert_eq!(
+        seams.len(),
+        forwards.len(),
+        "the {name} section forwarded {} records and the seams answered {}",
+        forwards.len(),
+        seams.len()
+    );
+    for (forward, seam) in forwards.iter().zip(&seams) {
+        assert_eq!(
+            *seam,
+            ft_seam_expect(forward),
+            "the {name} section's write log and the worker's answer disagree"
+        );
+    }
+
     // The state read-back. `state force` and `state torque` are the root's
     // stored pair, which is what the two reads answer; the two `*-stored` lines
     // are the part the script ran in's own private vectors.
@@ -904,6 +927,30 @@ fn replay_section(name: &str) {
         "the {name} section left {} events queued",
         queue.len()
     );
+}
+
+/// What one forwarded write's seam answered, read off the vector the recording
+/// holds for it: a finite one is taken by the worker the root is in, and a
+/// non-finite one is refused — on `Ok(false)` by the two setters, whose seam
+/// carries the bool and counts the refusal on `physics.prim-finite`, and on `Err`
+/// by the two impulses, which carry no bool and so refuse through their `Result`.
+/// The recording's one non-finite line is the rotational impulse the script makes
+/// with `llSqrt(-1.0)`; the pin's own guard drops that torque silently, which is
+/// the divergence `scene_forces.rs`'s angular-impulse note records.
+fn ft_seam_expect(forward: &ForceForward) -> ForceSeam {
+    let vector = match forward {
+        ForceForward::Force { force, .. } => *force,
+        ForceForward::Torque { torque, .. } => *torque,
+        ForceForward::Impulse { force, .. } => *force,
+        ForceForward::AngularImpulse { torque, .. } => *torque,
+    };
+    if vector.iter().all(|component| component.is_finite()) {
+        return ForceSeam::Took;
+    }
+    match forward {
+        ForceForward::Force { .. } | ForceForward::Torque { .. } => ForceSeam::Refused,
+        ForceForward::Impulse { .. } | ForceForward::AngularImpulse { .. } => ForceSeam::Stopped,
+    }
 }
 
 #[test]
