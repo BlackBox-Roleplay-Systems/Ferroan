@@ -126,10 +126,10 @@ impl Scene {
             );
         };
         for &local_id in &self.objects.link_parts(host, link) {
-            if let Some(part) = self.objects.part_uuid(local_id) {
-                if let Some(agent) = self.live_sitter(part) {
-                    return SceneAnswer::Value(SceneValue::Key(agent.to_string().into_bytes()));
-                }
+            if let Some(part) = self.objects.part_uuid(local_id)
+                && let Some(agent) = self.live_sitter(part)
+            {
+                return SceneAnswer::Value(SceneValue::Key(agent.to_string().into_bytes()));
             }
         }
         gone
@@ -311,16 +311,11 @@ impl Scene {
 
 /// `Math.Clamp(offset.Axis, -300f, 300f)` (`LSLSystemAPI.cs` 4063-4065), the SL
 /// wiki's [-300, 300] m bound on each sit-target axis: a value beyond the range
-/// moves to the nearest limit. A NaN axis compares against neither limit and
-/// passes through, as .NET's operator-based `Math.Clamp` leaves it.
+/// moves to the nearest limit. `f32::clamp` compares with `<` and `>`, so a NaN
+/// axis compares against neither limit and passes through, as .NET's
+/// operator-based `Math.Clamp` leaves it.
 fn clamp_sit_axis(axis: f32) -> f32 {
-    if axis < -300.0 {
-        -300.0
-    } else if axis > 300.0 {
-        300.0
-    } else {
-        axis
-    }
+    axis.clamp(-300.0, 300.0)
 }
 
 /// `NormalizedRot` (`LSLSystemAPI.cs` 2028-2032): the rotation as a unit
@@ -331,7 +326,7 @@ fn normalized_sit_rotation(rotation: [f32; 4]) -> [f32; 4] {
         + rotation[1] * rotation[1]
         + rotation[2] * rotation[2]
         + rotation[3] * rotation[3])
-    .sqrt();
+        .sqrt();
     if len.is_nan() || len < 1e-6 {
         [0.0, 0.0, 0.0, 1.0]
     } else {
@@ -341,5 +336,93 @@ fn normalized_sit_rotation(rotation: [f32; 4]) -> [f32; 4] {
             rotation[2] / len,
             rotation[3] / len,
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `Math.Clamp(offset.Axis, -300f, 300f)` (`LSLSystemAPI.cs` 4063-4065): a
+    /// value inside the range is left alone, one beyond it moves to the nearest
+    /// limit, and a NaN axis compares against neither and passes through, as
+    /// .NET's operator-based clamp leaves it.
+    #[test]
+    fn clamp_sit_axis_holds_an_offset_axis_to_the_range() {
+        assert_eq!(clamp_sit_axis(12.5), 12.5);
+        assert_eq!(clamp_sit_axis(-300.0), -300.0);
+        assert_eq!(clamp_sit_axis(300.0), 300.0);
+        assert_eq!(clamp_sit_axis(-400.0), -300.0);
+        assert_eq!(clamp_sit_axis(1000.0), 300.0);
+        assert!(clamp_sit_axis(f32::NAN).is_nan());
+    }
+
+    /// `NormalizedRot` (`LSLSystemAPI.cs` 2028-2032): the rotation as a unit
+    /// quaternion, a zero-length or NaN one reading as the identity.
+    #[test]
+    fn normalized_sit_rotation_makes_the_rotation_unit() {
+        // Already unit: unchanged.
+        assert_eq!(
+            normalized_sit_rotation([0.0, 0.0, 0.0, 1.0]),
+            [0.0, 0.0, 0.0, 1.0]
+        );
+        // Length two along w: halves to the identity.
+        assert_eq!(
+            normalized_sit_rotation([0.0, 0.0, 0.0, 2.0]),
+            [0.0, 0.0, 0.0, 1.0]
+        );
+        // Length three along y: divides to one, exactly.
+        assert_eq!(
+            normalized_sit_rotation([0.0, 1.5, 0.0, 0.0]),
+            [0.0, 1.0, 0.0, 0.0]
+        );
+        // Zero length and NaN length both read as the identity.
+        assert_eq!(
+            normalized_sit_rotation([0.0, 0.0, 0.0, 0.0]),
+            [0.0, 0.0, 0.0, 1.0]
+        );
+        assert_eq!(
+            normalized_sit_rotation([f32::NAN, 0.0, 0.0, 0.0]),
+            [0.0, 0.0, 0.0, 1.0]
+        );
+    }
+
+    /// `PrimSetSitTarget`'s value rules (`LSLSystemAPI.cs` 4058-4068): a
+    /// non-zero offset is an active target holding each axis to the range and a
+    /// unit rotation; the zero offset is an inactive target at the zero offset
+    /// with the identity rotation, whatever rotation came with it.
+    #[test]
+    fn sit_target_edit_sets_an_active_or_inactive_target() {
+        let ScriptFieldEdit::SitTarget {
+            active,
+            offset,
+            rotation,
+        } = Scene::sit_target_edit([400.0, -2.0, 3.0], [0.0, 0.0, 0.0, 2.0])
+        else {
+            panic!("a sit-target edit");
+        };
+        assert!(active, "a non-zero offset is an active target");
+        assert_eq!(offset, [300.0, -2.0, 3.0], "the offset is clamped per axis");
+        assert_eq!(
+            rotation,
+            [0.0, 0.0, 0.0, 1.0],
+            "the rotation is normalised to unit"
+        );
+
+        let ScriptFieldEdit::SitTarget {
+            active,
+            offset,
+            rotation,
+        } = Scene::sit_target_edit([0.0, 0.0, 0.0], [0.0, 0.0, 0.6, 0.8])
+        else {
+            panic!("a sit-target edit");
+        };
+        assert!(!active, "the zero offset is an inactive target");
+        assert_eq!(offset, [0.0; 3], "an inactive target is the zero offset");
+        assert_eq!(
+            rotation,
+            [0.0, 0.0, 0.0, 1.0],
+            "an inactive target is the identity rotation"
+        );
     }
 }
