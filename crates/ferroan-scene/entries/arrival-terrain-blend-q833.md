@@ -28,8 +28,9 @@ asked Z. A coordinate that is not finite stays one through this read, as C#'s
 clamp and cast leave it; the cooked-field read keeps Ferroan's older guard and
 answers 0, because a hover step has no `ArrivalCentreZ` behind it to refuse one.
 
-**The stand-in keeps its cell.** `walk::terrain_height` is the surface D38's
-stand-in steps against, and a region the stand-in owns is answered the pose it
+**The stand-in keeps its cell.** `walk::terrain_height` is the surface
+[D38](../../../docs/decisions/D38-walking-before-jolt-and.md)'s stand-in steps
+against, and a region the stand-in owns is answered the pose it
 asked about, as [D-Q829](../../../docs/decisions/D-Q829-the-arrival-lift-follows-the-pose-owner.md)
 ruled and `arrival_centre_lifted` gates. The blend changes what the centre is
 over a Jolt region and changes nothing on any other backend.
