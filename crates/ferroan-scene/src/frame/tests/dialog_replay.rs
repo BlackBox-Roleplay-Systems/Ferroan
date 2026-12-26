@@ -1546,7 +1546,14 @@ fn the_absent_avatar_is_neither_sent_nor_shouted() {
 
 /// The text box's send: the module's capture compared field for field — the
 /// avatar, the message, the channel, the prim's name and id and the part's
-/// owner — with no presence seated, as neither body reads one.
+/// owner — with the owner seated, because 1786 reaches the gated overload and
+/// the module sends nothing until `GetOwnerName` resolves a pair. The pin
+/// resolves it through the account service, which knows an owner the region
+/// holds no presence for; Ferroan resolves it off the presence, so the owner is
+/// seated here in the place of that lookup. The recording's `tbox` lines carry
+/// no name pair, so the pair is asserted against the look seated here and the
+/// bytes it encodes to are witnessed by
+/// `fixtures/dialog-bytes/dialog-bytes.txt`'s `ll-textbox-basic`.
 #[test]
 fn the_text_box_send_section_matches_the_phlox_recording() {
     let recording = dlg_recording();
@@ -1554,6 +1561,7 @@ fn the_text_box_send_section_matches_the_phlox_recording() {
     assert!(section.module, "textbox-send: the pin ran without a module");
     let door = Arc::new(SpyDoor::default());
     let frame = dlg_frame(section, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
+    dlg_seat(&frame, section.owner, "testfirstname", "testlastname");
     let (outcome, notes) = dlg_start(&frame, section);
     dlg_assert("textbox-send", &outcome, section);
     dlg_assert_alive("textbox-send", &notes);
@@ -1563,10 +1571,45 @@ fn the_text_box_send_section_matches_the_phlox_recording() {
         section.sends,
         "textbox-send: the handler sent a different count of text boxes"
     );
+    let send = sent.first().expect("textbox-send: nothing was sent");
     dlg_compare_box(
         "textbox-send",
-        sent.first().expect("textbox-send: nothing was sent"),
+        send,
         section.tbox.as_ref().expect("textbox-send: no record"),
+    );
+    assert_eq!(
+        (send.owner_first.as_str(), send.owner_last.as_str()),
+        ("testfirstname", "testlastname"),
+        "textbox-send: the send does not carry the pair the seated owner resolved"
+    );
+}
+
+/// The gate's false branch (1786 → `DialogModule.SendTextBoxToUser` 166-178,
+/// over `SceneObjectGroup.GetOwnerName` 6973-6998 at Pin10): the pin sends
+/// nothing when the owner's name does not resolve, and the 1 s at 1787 is still
+/// due. Ferroan resolves the pair off the owner's presence, so the section runs
+/// with nobody seated and the same branch is the one it takes — a text box the
+/// pin would not send is not sent, and the script parks exactly as long.
+#[test]
+fn an_unresolved_owner_sends_no_text_box_and_still_sleeps() {
+    let recording = dlg_recording();
+    let section = dlg_section(&recording, "textbox-send");
+    let door = Arc::new(SpyDoor::default());
+    let frame = dlg_frame(section, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
+    let (outcome, notes) = dlg_start(&frame, section);
+    dlg_assert("textbox-send", &outcome, section);
+    dlg_assert_alive("textbox-send", &notes);
+    assert_eq!(
+        section.wake, "1000",
+        "textbox-send: the recording does not carry the send's sleep"
+    );
+    assert!(
+        door.taken_boxes().is_empty(),
+        "an owner the region holds no name for was sent a text box"
+    );
+    assert!(
+        section.says.is_empty(),
+        "textbox-send: the false branch shouted, and the pin's sends nothing silently"
     );
 }
 
@@ -1610,6 +1653,9 @@ fn the_cut_sections_hash_their_message() {
         let section = dlg_section(&recording, name);
         let door = Arc::new(SpyDoor::default());
         let frame = dlg_frame(section, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
+        // 1786's gate, as the send section's: the owner is seated in the place
+        // of the pin's account-service lookup.
+        dlg_seat(&frame, section.owner, "testfirstname", "testlastname");
         let (outcome, notes) = dlg_start(&frame, section);
         dlg_assert(name, &outcome, section);
         dlg_assert_alive(name, &notes);
@@ -1903,6 +1949,12 @@ fn a_bound_refusal_stops_the_script() {
                 &String::from_utf8(want.owner_first.clone()).unwrap(),
                 &String::from_utf8(want.owner_last.clone()).unwrap(),
             );
+        }
+        if name == "textbox-send" {
+            // 1786's gate: the door is reached only once the module has
+            // resolved the owner's name, so the owner is seated in the place of
+            // the pin's account-service lookup.
+            dlg_seat(&frame, section.owner, "testfirstname", "testlastname");
         }
         let (outcome, notes) = dlg_start(&frame, section);
         // The shim's `FERROAN_SCENE_THROW` raises the answer's own text and

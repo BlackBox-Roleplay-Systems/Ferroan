@@ -118,20 +118,20 @@ pub(crate) fn script_dialog(request: &DialogRequest) -> msgs::ScriptDialog {
 /// `LLClientView.SendTextBoxRequest` (13455-13484): `llTextBox`'s
 /// `ScriptDialog` for one avatar, the same packet class `llDialog` builds.
 ///
-/// The request carries no owner names because the pin's module resolves them
-/// itself before it reaches this body: `DialogModule.SendTextBoxToUser` reads
-/// the owner through the group record and the account service
-/// (`IDialogModule.SendTextBoxToUser`'s six arguments carry no name pair), and
-/// Ferroan holds neither, so the two empties are the null answer the
-/// frame's `llDialog` path records for the same absence. The image key is the
-/// body's own zero (13460), not a script argument, and the one marker button
-/// takes the 255-rule (13471).
+/// The request carries the owner's name pair because the pin's gated
+/// `SendTextBoxToUser` (`DialogModule.cs` 166-178 at Pin10 `7dbaf74dd6`)
+/// resolves one before it reaches this body and sends nothing when it cannot,
+/// so the two fields are the resolved pair and never the empties
+/// ([`crate::dialog::TextBoxRequest`]). The image key is the body's own zero
+/// (13460), not a script argument, and the one marker button takes the
+/// 255-rule (13471).
 pub(crate) fn text_box_dialog(request: &TextBoxRequest) -> msgs::ScriptDialog {
     let mut packet = msgs::ScriptDialog::default();
     packet.data.object_id = request.object_id;
-    // 13463-13464: the owner's name pair, empty as above.
-    packet.data.first_name = Vec::new();
-    packet.data.last_name = Vec::new();
+    // 13463-13464: the owner's name pair the module resolved, through the
+    // same 255-rule `SendDialog` 3266-3268 carries.
+    packet.data.first_name = string_to_bytes(&request.owner_first, MAX_NAME_BYTES);
+    packet.data.last_name = string_to_bytes(&request.owner_last, MAX_NAME_BYTES);
     packet.data.object_name = string_to_bytes(&request.object_name, MAX_NAME_BYTES);
     // 13465: the message's 512 bound, the same line `SendDialog` 3269 carries.
     packet.data.message = string_to_bytes(&request.message, MAX_MESSAGE_BYTES);
@@ -437,10 +437,12 @@ mod tests {
     }
 
     /// `llTextBox`'s case: the same packet class from the thinner request. The
-    /// comparison carries the three fields the request does not — the zero
-    /// image key (13460), the two empty owner names and the one marker button —
-    /// and the recorded inputs are checked to be the empty-name shape the
-    /// builder writes, so the case cannot pass for a named one.
+    /// comparison carries the two fields the request does not — the zero image
+    /// key (13460) and the one marker button — and the recorded inputs are
+    /// checked to carry a resolved owner name pair, the shape the gated
+    /// `SendTextBoxToUser` (`DialogModule.cs` 166-178) writes at 13463-13464.
+    /// The empty pair is `llDialog`'s null answer and has a case of its own
+    /// (`ll-dialog-empty-names`), so this case cannot pass for that one.
     #[test]
     fn the_text_box_case_encodes_to_the_recording() {
         let cases: Vec<_> = packets()
@@ -450,9 +452,9 @@ mod tests {
         assert_eq!(cases.len(), 1, "the recording's `llTextBox` case");
         let (name, inputs, recorded) = &cases[0];
         assert!(
-            value(inputs, "firstname", name).is_empty()
-                && value(inputs, "lastname", name).is_empty(),
-            "{name}: the pin ran with owner names, so the empty pair is not the case"
+            !value(inputs, "firstname", name).is_empty()
+                && !value(inputs, "lastname", name).is_empty(),
+            "{name}: the gated module resolved a pair, so the empties are not the case"
         );
         assert!(
             !inputs.iter().any(|(key, _)| key == "texture"),
@@ -465,6 +467,8 @@ mod tests {
             object_name: text(value(inputs, "objectname", name)),
             object_id: key_of(inputs, "objectid", name),
             owner_id: key_of(inputs, "ownerid", name),
+            owner_first: text(value(inputs, "firstname", name)),
+            owner_last: text(value(inputs, "lastname", name)),
         };
         let built = payload(&text_box_dialog(&request));
         assert_eq!(
@@ -484,10 +488,15 @@ mod tests {
             "13467-13473: the one marker button"
         );
         assert_eq!(
-            packet.data.first_name, packet.data.last_name,
-            "the name pair is empty in both halves"
+            ferroan_protocol::field_str(&packet.data.first_name),
+            request.owner_first,
+            "13463: the pair the module resolved, through the 255-rule"
         );
-        assert!(packet.data.first_name.is_empty());
+        assert_eq!(
+            ferroan_protocol::field_str(&packet.data.last_name),
+            request.owner_last,
+            "13464: the pair the module resolved, through the 255-rule"
+        );
         assert_ne!(recorded[0] & PacketFlags::ZEROCODED, 0, "{name}: c0");
     }
 

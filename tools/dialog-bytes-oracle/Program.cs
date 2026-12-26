@@ -266,17 +266,19 @@ void WritePacketCases(StreamWriter writer)
         ("labels", Hex("")));
 
     // SendTextBoxRequest (13455-13484): llTextBox's own shape — the zero
-    // ImageID, the single "!!llTextBox!!" button through the 255-rule, and
-    // empty owner names, the two the Ferroan request carries because the
-    // repository holds neither the group record nor the account service.
+    // ImageID, the single "!!llTextBox!!" button through the 255-rule, and the
+    // owner name pair the gated SendTextBoxToUser (DialogModule.cs 166-178)
+    // resolved before it reached this body, which is what 13463-13464 write.
+    // The pair is the one the llDialog cases carry, so the two senders' name
+    // fields are told apart by nothing but the fields only one assigns.
     ScriptDialogPacket textBox = new();
     textBox.Data.ObjectID = objectId;
     textBox.Data.ChatChannel = 3;
     textBox.Data.ImageID = UUID.Zero;
     textBox.Data.ObjectName = Utils.StringToBytes("TextBox Object", 255);
     // this is the username of the *owner*
-    textBox.Data.FirstName = Utils.StringToBytes("", 255);
-    textBox.Data.LastName = Utils.StringToBytes("", 255);
+    textBox.Data.FirstName = Utils.StringToBytes("Test", 255);
+    textBox.Data.LastName = Utils.StringToBytes("Avatar", 255);
     textBox.Data.Message = Utils.StringToBytes("Type your reply", 512);
     textBox.Buttons = new[]
     {
@@ -290,8 +292,8 @@ void WritePacketCases(StreamWriter writer)
         ("objectid", objectId.ToString()),
         ("ownerid", ownerId.ToString()),
         ("objectname", Hex("TextBox Object")),
-        ("firstname", Hex("")),
-        ("lastname", Hex("")),
+        ("firstname", Hex("Test")),
+        ("lastname", Hex("Avatar")),
         ("msg", Hex("Type your reply")),
         ("channel", "3"));
 

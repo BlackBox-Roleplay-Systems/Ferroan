@@ -326,7 +326,11 @@ pub struct DialogRequest {
 
 /// The dialog `llTextBox`'s send builds (1786): the six-argument
 /// `SendTextBoxToUser` overload (`IDialogModule.cs` 201-202 at Pin10), with
-/// the message cut at [`TEXT_BOX_MESSAGE_UNITS`] (1785).
+/// the message cut at [`TEXT_BOX_MESSAGE_UNITS`] (1785). That overload is the
+/// gated one. `DialogModule.SendTextBoxToUser` (166-178) sends only when the
+/// target presence exists *and* `GetOwnerName` (120-129, over
+/// `SceneObjectGroup.GetOwnerName` 6973-6998) resolves the owner's name, and
+/// the pair it resolved is what `SendTextBoxRequest` (13463-13464) writes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextBoxRequest {
     /// The avatar the text box goes to — the parsed first argument, never the
@@ -342,6 +346,16 @@ pub struct TextBoxRequest {
     pub object_id: Uuid,
     /// `ownerid` (1786): `m_host.OwnerID`.
     pub owner_id: Uuid,
+    /// `ownerFirstName` (13463): the pair `GetOwnerName` resolved.
+    /// `SceneObjectGroup.GetOwnerName` (6973-6998 at Pin10) answers an empty
+    /// first name and the group's name as the last for a group-owned root, and
+    /// the account service's pair otherwise. Ferroan resolves the pair off the
+    /// owner's presence and sends nothing when it cannot resolve one at all
+    /// (`Scene::scene_text_box`), so a send this request describes carries a
+    /// name the region resolved rather than the two empties.
+    pub owner_first: String,
+    /// `ownerLastName` (13464), as above.
+    pub owner_last: String,
 }
 
 /// The dialog `llLoadURL`'s send builds (17542-17545): `SendUrlToUser`

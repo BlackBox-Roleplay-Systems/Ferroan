@@ -202,6 +202,8 @@ mod tests {
             object_name: "TextBox Object".to_owned(),
             object_id: Uuid::from_u128(11),
             owner_id: Uuid::from_u128(12),
+            owner_first: "Test".to_owned(),
+            owner_last: "Avatar".to_owned(),
         }
     }
 
@@ -331,9 +333,15 @@ mod tests {
             ferroan_protocol::field_str(&text_box.buttons[0].button_label),
             TEXT_BOX_MARKER
         );
-        assert!(
-            text_box.data.first_name.is_empty() && text_box.data.last_name.is_empty(),
-            "the request carries no owner names"
+        assert_eq!(
+            ferroan_protocol::field_str(&text_box.data.first_name),
+            "Test",
+            "13463: the pair the module resolved, through the 255-rule"
+        );
+        assert_eq!(
+            ferroan_protocol::field_str(&text_box.data.last_name),
+            "Avatar",
+            "13464: the pair the module resolved, through the 255-rule"
         );
         assert_eq!(text_box.data.chat_channel, 3);
 

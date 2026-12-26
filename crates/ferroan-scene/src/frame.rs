@@ -26895,8 +26895,9 @@ impl Scene {
     /// `llTextBox` (1777-1788): the module gate first — no door returns with
     /// no sleep and no shout, before the key is read (1778-1780), so a bad
     /// key with no module shouts nothing — then the parse refusal, the zero
-    /// key's sleep-without-send (1783-1784), the message's cut (1785) and the
-    /// send's 1 s (1787).
+    /// key's sleep-without-send (1783-1784), the message's cut (1785), the
+    /// owner's name the module resolves and gates on (1786 →
+    /// `DialogModule.cs` 166-178) and the send's 1 s (1787).
     fn scene_text_box(&self, call: &SceneCall) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
         // The null module (1778-1780): the door absent is the module absent.
@@ -26944,13 +26945,39 @@ impl Scene {
         let Some(part) = self.objects.script_part(local_id) else {
             return gone;
         };
+        // 1786 reaches the gated overload: `DialogModule.SendTextBoxToUser`
+        // (166-178) sends only when the target presence exists *and*
+        // `GetOwnerName` (120-129, over `SceneObjectGroup.GetOwnerName`
+        // 6973-6998) resolves the owner's name, and `SendTextBoxRequest`
+        // (13463-13464) writes that pair. The pin's lookup runs the group
+        // record for a group-owned root and the account service otherwise;
+        // Ferroan's frame thread consults neither, so the pair comes off the
+        // owner's presence — the source `llDialog`'s owner block reads — and
+        // an owner the region holds no name for sends nothing, the pin's false
+        // branch with its 1 s at 1787 still due.
+        let owner_id = part.owner_id;
+        let Some(owner_name) = self
+            .presences
+            .get(&owner_id)
+            .map(|owner| self.presence_name(owner_id, owner))
+            .filter(|name| !name.is_empty())
+        else {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 1000,
+                shout: None,
+            };
+        };
+        let (owner_first, owner_last) = split_owner_name(&owner_name);
         let request = TextBoxRequest {
             avatar,
             message,
             channel: *channel,
             object_name: part.name.clone(),
             object_id: part.uuid,
-            owner_id: part.owner_id,
+            owner_id,
+            owner_first,
+            owner_last,
         };
         match door.send_text_box_to_user(&request) {
             Ok(()) => SceneAnswer::ValueDelayed {
