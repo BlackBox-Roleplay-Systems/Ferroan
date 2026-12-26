@@ -11674,8 +11674,15 @@ async fn a_refused_always_run_is_sent_again_by_maintenance() {
     assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
 }
 
+/// Every channel asks the scene, because the pin raises the script engine's
+/// event before it returns on a channel the avatars do not hear:
+/// `ChatModule.OnChatFromClient` triggers at 164 and returns at 167, at Pin10.
+/// So a listen on a private channel is served, the count grows on every channel
+/// and not on channel 0 alone, and the viewer fan-out keeps the gate of its own
+/// inside `ChatAudience::publish` — which `crates/ferroan-client/src/chat.rs`'s
+/// own typed-chat tests pin. Q836 (P4.F3.3a) removed the circuit's gate.
 #[tokio::test]
-async fn chat_on_another_channel_does_not_ask_the_scene() {
+async fn every_chat_channel_asks_the_scene_so_a_script_hears_it() {
     let expect = identity(Uuid::from_u128(1));
     let mut state = State::new(captured_config(), ArrivalConfig::default());
     state.peer = Some(peer());
@@ -11688,7 +11695,7 @@ async fn chat_on_another_channel_does_not_ask_the_scene() {
         Ok(SceneReply::Places(HashMap::new())).into()
     }));
     let io = FakeIo::default();
-    for (channel, sequence, expected_calls) in [(5, 4, 0), (0, 5, 1), (i32::MAX, 6, 2)] {
+    for (channel, sequence, expected_calls) in [(5, 4, 1), (0, 5, 2), (i32::MAX, 6, 3)] {
         let mut message = ChatFromViewer::default();
         message.agent_data.agent_id = expect.agent_id;
         message.agent_data.session_id = expect.session_id;
@@ -11706,9 +11713,10 @@ async fn chat_on_another_channel_does_not_ask_the_scene() {
             )
             .await
             .unwrap();
+        let asked = calls.load(std::sync::atomic::Ordering::Relaxed);
         assert_eq!(
-            calls.load(std::sync::atomic::Ordering::Relaxed),
-            expected_calls
+            asked, expected_calls,
+            "the scene was asked {asked} times after the chat on channel {channel}"
         );
     }
 }
