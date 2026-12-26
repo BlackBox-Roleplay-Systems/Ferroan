@@ -349,24 +349,255 @@ async fn lift(frame: &TerrainFrame, agent: Uuid, point: i32, item: Uuid) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferroan_scene::{AvatarLook, DeleteRights, Presence, ViewerLink};
+    use std::sync::atomic::AtomicBool;
     use std::time::Duration;
+    use tokio::sync::oneshot::{self, error::TryRecvError};
 
     fn agent(tail: u128) -> Uuid {
         Uuid::from_u128(0x571e_2000_0000_4000_8000_0000_0000_0000 | tail)
     }
 
-    /// A frame the walk can post its plan request to, and an inventory client
-    /// pointed at a port nothing listens on: the plan answers `NotRealLogin`
-    /// for a frame with no presence, so the fetch is never reached and the
-    /// task ends. Neither is the subject below — the book is.
+    /// A frame the walk can post its plan request to.
+    fn bare_frame() -> Arc<TerrainFrame> {
+        Arc::new(TerrainFrame::start_without_map().unwrap())
+    }
+
+    /// A frame, and an inventory client pointed at a port nothing listens on.
+    /// The plan answers `NotRealLogin` for a frame with no presence, so the
+    /// fetch is never reached and the task ends at once.
+    ///
+    /// That is the shape the two tests below want, and it is safe for them
+    /// because neither reads the book for a walk still running after an await:
+    /// one reads it between two spawns the runtime has not polled, and the other
+    /// reads a key's removal, which `end` answers whatever the walk did. The
+    /// third test is about a walk still running, and takes [`HeldWalk`] instead.
     fn rig() -> (Arc<TerrainFrame>, InventoryClient) {
-        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap();
         let inventory = InventoryClient::new("http://127.0.0.1:9", http).unwrap();
-        (frame, inventory)
+        (bare_frame(), inventory)
+    }
+
+    /// An inventory side a walk cannot get past, and the test's hold on it.
+    ///
+    /// The frame answers the plan request on its own thread, so a walk for an
+    /// avatar the frame holds no presence for ends in one frame round trip. A
+    /// test that reads [`AttachmentWalks::held`] for such a walk after any await
+    /// reads the runtime's schedule and not the book: [`AttachmentWalks::end`]
+    /// yields, the other avatar's walk is polled, the frame's answer arrives and
+    /// `held` reads 0. That is how this test failed in the merge queue on a
+    /// change that does not touch the file (Q835).
+    ///
+    /// A held walk removes the chance, in two halves. [`arrive_wearing_one`]
+    /// leaves the frame answering [`AttachmentWalk::Walk`] and says so, so the
+    /// walk cannot end at its first await; and this takes the fetch's connection
+    /// and answers nothing, so it cannot end at the second either. The walk then
+    /// cannot end at all while the test holds it, `held` reads the book, and
+    /// `start`'s refusal is the cap's answer and not a finished handle dropped
+    /// by `retain`.
+    ///
+    /// [`HeldWalk::at_the_fetch`] is what turns the second half from an argument
+    /// into an observation: the readings below are then taken of a walk that is
+    /// inside the fetch, and not of one that has not got there yet — a walk the
+    /// frame skips reads 1 there too, for as long as the runtime has not polled
+    /// it far enough to end it. That wait ends on a fact, with the 60-second
+    /// bound behind it, so a walk that ends before it gets there, or never gets
+    /// there at all, is a failure and not a wait that blocks forever.
+    struct HeldWalk {
+        /// The client one walk fetches with, pointed at the listener below.
+        client: InventoryClient,
+        /// The fetch's connection has arrived. Taken by [`Self::at_the_fetch`].
+        arrived: Option<oneshot::Receiver<()>>,
+        /// Dropping it closes the connection the fetch is holding, so the
+        /// answer is a transport failure and the walk ends as 496–497's null
+        /// answer ends it. That is the test letting go.
+        released: oneshot::Sender<()>,
+        acceptor: JoinHandle<()>,
+    }
+
+    impl HeldWalk {
+        /// Bind the listener. The port is the kernel's, so two tests in one run
+        /// and two lanes on one host cannot collide on it.
+        async fn bind() -> Self {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            // Longer than every assertion below can take together, so nothing
+            // about the clock ends the fetch and only the test's letting go does.
+            let http = reqwest::Client::builder()
+                .timeout(Duration::from_secs(120))
+                .build()
+                .unwrap();
+            let client = InventoryClient::new(&format!("http://{address}"), http).unwrap();
+            let (arrived_tx, arrived) = oneshot::channel();
+            let (released, gate) = oneshot::channel();
+            let acceptor = tokio::spawn(async move {
+                // The connect completes and the request is written; the answer
+                // the client waits for is one this side never sends, and holding
+                // the stream is the whole hold.
+                let (stream, _) = listener.accept().await.unwrap();
+                let _ = arrived_tx.send(());
+                let _held = stream;
+                let _ = gate.await;
+            });
+            Self {
+                client,
+                arrived: Some(arrived),
+                released,
+                acceptor,
+            }
+        }
+
+        /// Wait for this walk to be at the fetch, which is a fact and not a
+        /// turn of the clock: [`arrive_wearing_one`] has read back the frame's
+        /// answer, so the walk fetches, and the fetch connects to the listener
+        /// bound here. The wait ends when it has.
+        ///
+        /// It ends on one of three facts, which is what keeps a regression a
+        /// red assertion and not a hung job. The connection has arrived and the
+        /// walk is held inside the fetch. The listener's task ended first,
+        /// which is the accept failing. Or the book holds nothing for this
+        /// avatar any more, which is the walk having ended before it got there
+        /// — the one case this wait cannot be left to find out on its own,
+        /// because a walk that never fetches never trips the client's timeout
+        /// either and the acceptor would wait on a connection that is not
+        /// coming. Each turn yields, so the walk gets the runtime's turn to
+        /// reach one of the three.
+        ///
+        /// Behind the three sits one clock, 60 seconds, as a backstop and not
+        /// as a wait. A walk that is still registered but never reaches the
+        /// fetch — the frame never answering its plan request — trips none of
+        /// the three: the book keeps reading 1, the listener keeps waiting, and
+        /// the client's own 120 seconds never arms because no request is in
+        /// flight. The bound then fails the test with its own message, and the
+        /// held connection and the listener go with it.
+        async fn at_the_fetch(&mut self, walks: &AttachmentWalks, agent: Uuid) {
+            let mut arrived = self
+                .arrived
+                .take()
+                .expect("this walk was already witnessed at the fetch");
+            let reached = tokio::time::timeout(Duration::from_secs(60), async move {
+                loop {
+                    match arrived.try_recv() {
+                        Ok(()) => break,
+                        Err(TryRecvError::Closed) => {
+                            panic!("the listener's task ended before the fetch connected");
+                        }
+                        Err(TryRecvError::Empty) => {}
+                    }
+                    assert_ne!(
+                        walks.held(agent),
+                        0,
+                        "{agent}'s walk ended before it reached the fetch, so what holds it is \
+                         not the fetch and this wait would block forever"
+                    );
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            assert!(
+                reached.is_ok(),
+                "{agent}'s walk never reached the fetch within 60 seconds and the book still \
+                 holds it: the frame never answered its plan request, or the runtime never \
+                 polled the walk far enough to get there. The listener is alive and no request \
+                 is in flight, so neither the book nor the client's 120 seconds can end this \
+                 wait, and this bound does"
+            );
+        }
+
+        /// Let the walk go: the connection the fetch is holding is closed, so
+        /// the walk ends as 496–497's null answer ends it, and the listener's
+        /// task ends with it. Nothing of the test's own is left running.
+        async fn let_go(self) {
+            drop(self.released);
+            let _ = self.acceptor.await;
+        }
+    }
+
+    /// One avatar's arrival, in the order Q571e's post-then-arrive is: the
+    /// module installed, the viewer attached with the login bit 2532's real-login
+    /// test reads, and one stored row posted between the attach and the arrival.
+    ///
+    /// It ends by reading back the answer the walk will be given, because that
+    /// answer is the first half of the hold and an inferred one is not a
+    /// witness: a plan of any of the three skips ends the walk at its first
+    /// await, however long the test then waits, and `held` reads 0 for a reason
+    /// that has nothing to do with the book. The row's item id is the walk's own
+    /// and nothing rezzes it, because the fetch never answers.
+    async fn arrive_wearing_one(frame: &TerrainFrame, avatar: Uuid) {
+        assert!(
+            frame
+                .set_attachments_config(attachments::AttachmentsModuleConfig::default(), true)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            "the module is installed, so 401's gate is not what answers"
+        );
+
+        frame
+            .attach(
+                avatar,
+                ViewerLink {
+                    feed: frame.new_feed(),
+                    seeds_sent: Arc::new(AtomicBool::new(false)),
+                    circuit_open: Arc::new(AtomicBool::new(true)),
+                    look: Arc::new(AvatarLook {
+                        first_name: "Wearer".to_owned(),
+                        last_name: "Attachment".to_owned(),
+                        title: String::new(),
+                        visual_params: vec![1],
+                        texture: vec![2],
+                        height: 1.9,
+                        hover: 0.0,
+                    }),
+                    // `Constants.TeleportFlags.ViaLogin`, the bit 2532 reads.
+                    teleport_flags: 1 << 7,
+                    rights: DeleteRights::default(),
+                    viewer_god: false,
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+            .stored_attachments(
+                avatar,
+                vec![attachments::StoredAttachment {
+                    point: 1,
+                    item: Some(agent(0x0001)),
+                }],
+            )
+            .unwrap();
+        frame
+            .arrive(
+                avatar,
+                Presence {
+                    position: [128.0, 128.0, 20.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0; 3],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                [1.0, 0.0, 0.0],
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        // 451's rows, read back through the same door the walk asks. Nothing
+        // below changes the presence, the viewer or the appearance, so the walk
+        // is answered this and not another plan.
+        let plan = frame.attachment_walk(avatar).unwrap().wait().await.unwrap();
+        assert!(
+            matches!(&plan, AttachmentWalk::Walk { items } if items.len() == 1),
+            "the frame answers a walk for {avatar} that the region has to fetch, \
+             so the held fetch is what keeps it running: {plan:?}"
+        );
     }
 
     /// [`ATTACHMENT_WALKS`]'s one walk per avatar, read off the book and not
@@ -415,32 +646,64 @@ mod tests {
 
     /// The book is keyed by the avatar and not by the region: one arrival does
     /// not stop another's, and `end` for one leaves the other's walk running.
+    ///
+    /// Both walks are [`HeldWalk`]s and both are witnessed at the fetch before
+    /// anything is read, so that every number below is the book's and not the
+    /// schedule's. Neither walk can end while the test holds it there, which is
+    /// what makes the two readings after `end` mean what they say: `held(first)`
+    /// reads 0 because `end` took a walk that could not have ended by itself,
+    /// and `held(second)` reads 1 because nothing else touched it. With a walk
+    /// the frame answers at once, the first reading is 0 whichever way `end`
+    /// went and the second is 0 whenever the runtime polled the task in between
+    /// — the test then passes or fails on the clock (Q835).
+    ///
+    /// The waiting is on facts and not on a turn of the clock: the fetch's
+    /// connection arriving is what [`HeldWalk::at_the_fetch`] returns on, and
+    /// [`arrive_wearing_one`] has already read back the frame's answer that
+    /// makes it certain. A walk that ends before it gets there is read off the
+    /// book on the same turn and fails the test, rather than leaving a wait that
+    /// blocks forever behind it.
     #[tokio::test]
     async fn one_avatar_s_walk_does_not_stop_another_s() {
-        let (frame, inventory) = rig();
+        let frame = bare_frame();
         let walks = AttachmentWalks::default();
         let first = agent(0x00b1);
         let second = agent(0x00b2);
+        let mut first_hold = HeldWalk::bind().await;
+        let mut second_hold = HeldWalk::bind().await;
 
-        assert!(walks.start(Arc::clone(&frame), inventory.clone(), first));
+        arrive_wearing_one(&frame, first).await;
+        arrive_wearing_one(&frame, second).await;
+
+        assert!(walks.start(Arc::clone(&frame), first_hold.client.clone(), first));
         assert!(
-            walks.start(Arc::clone(&frame), inventory.clone(), second),
+            walks.start(Arc::clone(&frame), second_hold.client.clone(), second),
             "the bound is per avatar"
         );
         assert_eq!(walks.held(first), 1);
         assert_eq!(walks.held(second), 1);
 
+        // Both walks are inside their fetch and held there, so the readings
+        // below are of walks that cannot end and not of walks that have not got
+        // far enough to end yet.
+        first_hold.at_the_fetch(&walks, first).await;
+        second_hold.at_the_fetch(&walks, second).await;
+
         walks.end(first).await;
-        assert_eq!(walks.held(first), 0);
+        assert_eq!(walks.held(first), 0, "the departure took its own walk");
         assert_eq!(
             walks.held(second),
             1,
             "one departure ends its own walk and no other's"
         );
         assert!(
-            !walks.start(Arc::clone(&frame), inventory, second),
+            !walks.start(Arc::clone(&frame), second_hold.client.clone(), second),
             "and the second avatar's own walk still holds its slot"
         );
+
+        // Let both held walks go, and the book's own end takes the second.
+        first_hold.let_go().await;
+        second_hold.let_go().await;
         walks.end(second).await;
         assert_eq!(walks.held(second), 0);
     }

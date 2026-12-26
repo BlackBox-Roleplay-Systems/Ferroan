@@ -204,8 +204,9 @@ impl ServiceMail {
 /// The three are the session's own routing, taken at the region start and not
 /// region state, so a body holding them outlives the region harmlessly. A
 /// session started with no gate facts (the pin's `m_host` null case, and a
-/// restored session until P4.27c wires it) carries the nil host, and the door
-/// answers the missing-module path for it.
+/// restore outside a region, whose facts Q802 wires only for a region
+/// restart) carries the nil host, and the door answers the missing-module
+/// path for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ServiceHost {
     /// `m_host.UUID`, the part the session's script belongs to. The pin reads
