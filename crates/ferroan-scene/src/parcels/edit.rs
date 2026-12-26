@@ -1707,7 +1707,8 @@ mod tests {
         assert_eq!(
             member,
             [33554440, 0],
-            "the captured member holds East's two groups, neither with a land bit"
+            "the captured member's East membership and its West membership, in document \
+             order, and neither holds a land bit"
         );
 
         let owner_powers = owner[0];
