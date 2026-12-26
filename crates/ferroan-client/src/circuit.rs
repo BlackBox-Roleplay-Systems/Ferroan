@@ -118,9 +118,9 @@ use ferroan_protocol::msgs::{
     ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
     ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
     RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
-    RequestXfer, RezObject, ScriptAnswerYes, SetAlwaysRun, SetStartLocationRequest, SoundTrigger,
-    StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode,
-    force_object_select, logout_reply, packet_ack, start_ping_check,
+    RequestXfer, RezObject, ScriptAnswerYes, SendXferPacket, SetAlwaysRun, SetStartLocationRequest,
+    SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest,
+    UseCircuitCode, force_object_select, logout_reply, packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -861,8 +861,8 @@ pub enum SceneCall {
     /// 11236 ahead of the handler's owner gate (1551). One post, no answer:
     /// the pin's delegate returns nothing to the viewer. The case's
     /// `download filename` parameter is Q737's, which posts
-    /// [`SceneCall::RequestTerrain`] beside this; its `upload filename`
-    /// parameter is Q738's and posts nothing until that lands.
+    /// [`SceneCall::RequestTerrain`] beside this, and its `upload filename`
+    /// parameter is Q738's, which posts [`SceneCall::UploadTerrain`] below.
     BakeTerrain,
     /// `EstateOwnerMessage` with the method `terrain` whose first parameter
     /// block is `download filename` and whose second carries the viewer's own
@@ -877,6 +877,18 @@ pub enum SceneCall {
     /// viewer, and the download's alerts and `InitiateDownload` come back on
     /// the viewer's feed.
     RequestTerrain(String),
+    /// `EstateOwnerMessage` with the method `terrain` whose first parameter
+    /// block is `upload filename` and whose second carries the viewer's own
+    /// file name (Q738, LLClientView.cs 11252-11255): the viewer's terrain tool
+    /// asked to upload a terrain file into this region. The post carries that
+    /// file name, which the region passes to the upload machine whole and which
+    /// selects the loader by its extension; the gate is the region's, the
+    /// packet's `CanIssueEstateCommand(agentId, false)` at 11236 — the same one
+    /// the download's arm runs, and `HandleUploadTerrain`
+    /// (`EstateManagementModule.cs` 1826-1856) runs none of its own. One post, no
+    /// answer: the pin's delegate returns nothing to the viewer, and the upload's
+    /// alerts and `RequestXfer` come back on the viewer's feed.
+    UploadTerrain(String),
     /// A viewer's `SoundTrigger`. `HandleSoundTrigger`
     /// (`LLClientView.cs` 9516–9525) reads the packet's `SoundID`, `Gain`,
     /// `Position` and `Handle`, and substitutes the circuit's own agent id for
@@ -910,6 +922,23 @@ pub enum SceneCall {
     /// `AbortXfer` (Q735): the viewer ended an Xfer transfer.
     /// `HandleAbortXfer` (10366-10370) reads the id. One post, no answer.
     XferAbort { xfer_id: u64 },
+    /// `SendXferPacket` (Q738, P5.18g): one datagram of a terrain upload the
+    /// viewer is sending. `HandleSendXferPacket` (`LLClientView.cs`
+    /// 10354-10358) reads the id, the packet number with its last-packet bit
+    /// still on, and `DataPacket.Data`, and raises `OnXferReceive` — which the
+    /// region's upload subscribed and the download did not, so this post is the
+    /// upload's and [`SceneCall::XferRequest`] above is the download's. The
+    /// packet carries no `AgentData`, so no id check ran above and none runs
+    /// here, as in the pin. `data` is the payload as the circuit decoded it, at
+    /// most the datagram bound the circuit already applied; the region's machine
+    /// assembles the file from these and bounds the total itself. One post, no
+    /// answer: the confirm, the abort or the completed file come back on the
+    /// viewer's feed.
+    XferUploadPacket {
+        xfer_id: u64,
+        packet: u32,
+        data: Vec<u8>,
+    },
     /// `EstateOwnerMessage` with the method `getinfo` (Q715,
     /// LLClientView.cs 11024–11029): the viewer opened the region's estate
     /// floater and asks for its detail. `invoice` is the packet's
@@ -2146,6 +2175,32 @@ impl State {
                 // this circuit does not model, so the task outbox carries it as
                 // it carries `CreateUpdate` (Q213, Q683).
                 AvatarPacket::InitiateDownload(packet) => encode_payload(packet.as_ref())?,
+                // `SendXferRequest` (Q738): the upload's opening ask. The pin
+                // forces `Header.Zerocoded = true` (6055) and `OutPacket`s on
+                // the `Asset` category (6056); the template marks 156
+                // `Zerocoded`, so `encode_payload`'s zero coding and its
+                // reliable default are both what the wire carries and nothing is
+                // overridden here. The pin's `Asset` category is one this circuit
+                // does not model, so the task outbox carries it as it carries
+                // `InitiateDownload` above.
+                AvatarPacket::RequestXfer(packet) => encode_payload(packet)?,
+                // `SendConfirmXfer` (Q738): the ack one uploaded packet earned.
+                // The pin forces `Header.Zerocoded = true` (6064) where the
+                // template marks 19 `Unencoded`, so the coding is overridden
+                // here and only here among the three; the reliable flag is
+                // `OutPacket`'s, as the template's packet class sets it.
+                AvatarPacket::XferConfirm(packet) => Payload {
+                    coding: Coding::Zero,
+                    ..encode_payload(packet)?
+                },
+                // `SendAbortXferPacket` (Q738): hand-built, not a packet class.
+                // The pin copies a 10-byte header whose first byte is
+                // `Helpers.MSG_RELIABLE` and whose last four are `0xff 0xff 0
+                // 157`, writes the id at 10 and a zero result at 18, and sends
+                // 22 bytes (3040-3059) — which is exactly what the generated
+                // `AbortXfer` encodes to, plain coding and the reliable flag
+                // `encode_payload`'s default gives.
+                AvatarPacket::XferAbort(packet) => encode_payload(packet)?,
                 // `SendLandAccessListData` (Q651): `LLClientView.cs` 6916-6917
                 // zero-codes the packet and writes it on the task category;
                 // the packet class defaults the reliable flag (probed from
@@ -4467,8 +4522,8 @@ impl State {
                 // handler carries no parameter of the packet onward
                 // (`InterfaceBakeTerrain(null)`, TerrainModule.cs 1553), so
                 // the post carries nothing. The case's `download filename`
-                // arm is Q737's, just below; `upload filename` is Q738's and
-                // posts nothing here until it lands.
+                // arm is Q737's and its `upload filename` arm is Q738's, both
+                // just below.
                 if crate::estate_owner_message::bake_terrain(&message) {
                     self.post_scene(expect.agent_id, SceneCall::BakeTerrain);
                 }
@@ -4484,6 +4539,20 @@ impl State {
                     crate::estate_owner_message::request_terrain(&message)
                 {
                     self.post_scene(expect.agent_id, SceneCall::RequestTerrain(client_filename));
+                }
+                // Q738: `terrain`/`upload filename` (11252-11255), the case's
+                // third arm and behind the same gate at 11236, reading the
+                // method name, the first parameter block and the viewer's own
+                // file name in the second. `OnUploadTerrain` is bound to
+                // `HandleUploadTerrain` (`EstateManagementModule.cs` 2353),
+                // which returns nothing to its caller, so this is a post with no
+                // answer and the upload's `RequestXfer` and alerts come back on
+                // the viewer's feed. The three arms of the case are mutually
+                // exclusive and each `break`s, so a packet posts at most one of
+                // the three.
+                if let Some(client_filename) = crate::estate_owner_message::upload_terrain(&message)
+                {
+                    self.post_scene(expect.agent_id, SceneCall::UploadTerrain(client_filename));
                 }
                 // Q716: `estatechangeinfo` (11264–11271) is the pin's next
                 // gated estate write in the same switch, and the only one that
@@ -4592,6 +4661,28 @@ impl State {
                         file_name: ferroan_protocol::field_to_string(&request.xfer_id.filename),
                         task_throttle,
                         ping_ms: i64::from(self.ping_ms),
+                    },
+                );
+            }
+        } else if packet.id == SendXferPacket::ID {
+            // HandleSendXferPacket (LLClientView.cs 10354-10358) reads the id,
+            // the packet number with its last-packet bit still on and
+            // DataPacket.Data, and raises OnXferReceive. The pin queues this one
+            // beside RequestXfer and AbortXfer on its async packet processor
+            // (8590-8592), as the comment on the AbortXfer arm below records.
+            // The route is the region's to make: the upload machine's id is the
+            // one the region began, and a packet that is not it answers nothing
+            // (EstateTerrainXferHandler.cs 89-90), exactly as the pin's
+            // subscription does when no upload is being taken. The template
+            // marks the message NotTrusted and it carries no AgentData, so no id
+            // check ran above and none runs here, as in the pin.
+            if let Ok(received) = packet.decode::<SendXferPacket>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::XferUploadPacket {
+                        xfer_id: received.xfer_id.id,
+                        packet: received.xfer_id.packet,
+                        data: received.data_packet.data,
                     },
                 );
             }
@@ -8417,6 +8508,7 @@ mod tests {
                 | SceneCall::EstateAccessDelta(_)
                 | SceneCall::BakeTerrain
                 | SceneCall::RequestTerrain(_)
+                | SceneCall::UploadTerrain(_)
                 | SceneCall::SoundTrigger { .. }
                 | SceneCall::EstateInfoRequest { .. }
                 | SceneCall::SimulatorBlueBox(_)
@@ -8424,6 +8516,7 @@ mod tests {
                 | SceneCall::XferRequest { .. }
                 | SceneCall::XferConfirm { .. }
                 | SceneCall::XferAbort { .. }
+                | SceneCall::XferUploadPacket { .. }
                 // Q809's permission answer is a post with no answer, like the
                 // five above it.
                 | SceneCall::ScriptAnswer { .. }
