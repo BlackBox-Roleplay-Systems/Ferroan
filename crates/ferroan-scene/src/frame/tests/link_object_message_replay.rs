@@ -691,6 +691,28 @@ fn start_lom_script(
 /// comes. By the time the pump answers, every drive the posts raised has run
 /// and sent, so the notes below are the section's whole stream.
 fn pump_and_drain(frame: &TerrainFrame, rx: &mpsc::Receiver<RegionNote>) -> Vec<RegionNote> {
+    drain_within(frame, rx, LOM_FIRST_WAIT)
+}
+
+/// The same drain with the first wait named by the caller, for the two frames
+/// whose notes are thrown away. The seven compares below read what a drain
+/// collects, so each waits `LOM_FIRST_WAIT` for its section's first note; the
+/// object spy frame's two scripts carry only a `dataserver` handler
+/// (`fixtures/script-oracle/link-object-message-os-zd.lsl`,
+/// `link-object-message-os-ad.lsl`), so nothing ever arrives on its channel and
+/// that wait ran out in full — Q828 measured it as the 30.0 s of each of the
+/// three tests that build both spy frames, 31.5 s against the 1.5 s of the
+/// eight that build one, whose `first` receiver does have a `state_entry` and
+/// says. The pump above is the part those frames need and it is unchanged: it
+/// drives every runnable session, so a post that reached a spy prim has already
+/// run and sits in that session's queue for `assert_spies_hold_nothing` to
+/// read, and that read is the assertion. What the shorter window gives up is
+/// the arrival of a note nobody collects.
+fn drain_within(
+    frame: &TerrainFrame,
+    rx: &mpsc::Receiver<RegionNote>,
+    first: Duration,
+) -> Vec<RegionNote> {
     let thread = lom_thread(frame);
     let report = thread
         .set_region_clock(Some(1_000))
@@ -701,7 +723,7 @@ fn pump_and_drain(frame: &TerrainFrame, rx: &mpsc::Receiver<RegionNote>) -> Vec<
         report.passes, report.drives
     );
     let mut notes = Vec::new();
-    let mut wait = LOM_FIRST_WAIT;
+    let mut wait = first;
     loop {
         match rx.recv_timeout(wait) {
             Ok(note) => {
@@ -2463,7 +2485,10 @@ fn lom_object_spy_frame() -> TerrainFrame {
     );
     assert_started("zd", &zd, Some(false));
     assert_started("ad", &ad, Some(false));
-    pump_and_drain(&frame, &rx);
+    // These two scripts have no `state_entry`, so no note arrives and the
+    // generous first wait would run out in full; the pump above is what this
+    // frame needs, and the notes are not read. See `drain_within`.
+    drain_within(&frame, &rx, LOM_QUIET);
     frame
 }
 

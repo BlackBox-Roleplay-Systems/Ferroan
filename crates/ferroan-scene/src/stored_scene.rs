@@ -9773,6 +9773,27 @@ impl StoredScene {
         true
     }
 
+    /// `so.FromItemID = item.ID` (`InventoryAccessModule.cs` 1306–1308): the
+    /// group takes the inventory item it was rezzed from, and only an attachment
+    /// does. [`Self::clear_from_item`] in the other direction, and the same
+    /// reasoning about where the write lands — a rezzed group is a runtime group
+    /// by construction, since the plan admits a part and not a startup row, so
+    /// the pair goes into the link metadata [`Self::group_meta`] reads and the
+    /// admitted arm's overlay has no case here. What reads it back is the seat's
+    /// inventory add: `UpdateUserInventoryWithAttachment` (751–753) takes the id
+    /// when the group has one and otherwise copies the group into the wearer's
+    /// inventory as a new attachment item, so a rez that left the field nil would
+    /// store a duplicate and write the row against the copy. (Q571e)
+    pub(crate) fn set_from_item(&self, root: u32, item: Uuid) {
+        let mut runtime = self.runtime();
+        let (_, parameter) = runtime
+            .link_meta
+            .get(&root)
+            .cloned()
+            .unwrap_or((Uuid::nil(), None));
+        runtime.link_meta.insert(root, (item, parameter));
+    }
+
     /// `SceneObjectGroup.RemoveScriptsPermissions` (SceneObjectGroup.Inventory.cs
     /// 111–116) over every part's `SceneObjectPartInventory
     /// .RemoveScriptsPermissions` (879–924): the bits the caller names leave

@@ -377,6 +377,18 @@ pub enum AvatarPacket {
     /// [`AvatarPacket::ClearFollowCamProperties`] further up, which Q480c's
     /// `llClearCameraParams` and Q571d's ground detach both send.
     SetFollowCamProperties(Box<ferroan_protocol::msgs::SetFollowCamProperties>),
+    /// `SendViewerTime` (Q569e, `LLClientView.cs` 3350-3365): one viewer's sun
+    /// phase, reached from `EnvironmentModule.UpdateClientsSunTime`'s two
+    /// `client.SendViewerTime` calls (966 advanced, 982 legacy). C# sets
+    /// `Header.Reliable = false` (3362) and `Header.Zerocoded = true` (3363)
+    /// by hand over a packet class the template marks `Trusted Unencoded`
+    /// (`message_template.msg` 3404), so the wire's packet is **unreliable and
+    /// zero-coded** and the circuit's arm forces both, the opposite way round
+    /// from the `InstantMessage` arm above. The three legacy constants and the
+    /// two zero vectors are the packet's own (3356-3360); the category is
+    /// `Task` (3364); and the packet carries no `AgentData`, so there is no
+    /// session to stamp.
+    ViewerTime(Box<ferroan_protocol::msgs::SimulatorViewerTimeMessage>),
 }
 
 /// `LLClientView.SendAttachedSoundGainChange` (`LLClientView.cs`

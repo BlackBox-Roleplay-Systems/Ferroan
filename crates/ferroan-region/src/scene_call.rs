@@ -264,6 +264,7 @@ pub(super) fn scene_call_with_address(
         SceneCall::ObjectAdd(request) => queued(frame.object_add(agent, rez_of(request))),
         SceneCall::RezObject(rez) => queued(frame.rez_object(
             ferroan_scene::inventory_rez::RezObjectRequest {
+                attachment: None,
                 agent,
                 item_id: rez.item_id,
                 group: rez.group,

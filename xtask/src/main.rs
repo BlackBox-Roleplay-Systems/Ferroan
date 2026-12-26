@@ -795,6 +795,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
        cargo xtask environment-module generate|verify
+       cargo xtask viewer-time generate|verify
        cargo xtask sit-oracle verify
        cargo xtask sit-height generate|verify
        cargo xtask sit-pose generate|verify
@@ -1083,6 +1084,8 @@ fn main() -> ExitCode {
         ["environment-module", "verify"] => {
             access_oracle::run("environment-module", "EnvironmentModuleOracle", false)
         }
+        ["viewer-time", "generate"] => access_oracle::run("viewer-time", "ViewerTimeOracle", true),
+        ["viewer-time", "verify"] => access_oracle::run("viewer-time", "ViewerTimeOracle", false),
         ["region-write", "generate"] => {
             access_oracle::run("region-write", "RegionWriteOracle", true)
         }
