@@ -199,6 +199,36 @@ pub(crate) fn read_original(root: &Element, now: u32) -> Option<ObjectGroup> {
     })
 }
 
+/// The pin's `FromOriginalXmlFormat` opens with a forward scan
+/// (`SceneObjectSerializer.cs` 116–118): `ReadToFollowing("RootPart")` stops
+/// at the first `RootPart` element in document order, wherever it sits, so a
+/// coalesced document the single-object branch takes whole lands on the first
+/// member's own root. The innermost `SceneObjectGroup` enclosing that element
+/// is the member `read_original` reads — its `RootPart`, its `OtherParts` and
+/// its `StartStr`, which the serializer writes in that order for every member
+/// (232–249). `None` is a document that carries no `RootPart`, or one that
+/// carries a `RootPart` no `SceneObjectGroup` encloses.
+pub(crate) fn read_original_at_first_root_part(root: &Element, now: u32) -> Option<ObjectGroup> {
+    read_original(first_root_part_group(root, None)?, now)
+}
+
+fn first_root_part_group<'a>(
+    element: &'a Element,
+    innermost: Option<&'a Element>,
+) -> Option<&'a Element> {
+    if element.name == "RootPart" {
+        return innermost;
+    }
+    let group = if element.name == "SceneObjectGroup" {
+        Some(element)
+    } else {
+        innermost
+    };
+    element
+        .elements()
+        .find_map(|child| first_root_part_group(child, group))
+}
+
 fn gather<'a>(el: &'a Element, name: &str, out: &mut Vec<&'a Element>) {
     if el.name == name {
         out.push(el);
