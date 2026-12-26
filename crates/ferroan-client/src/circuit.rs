@@ -73,6 +73,7 @@
 
 use crate::arrival::{land_at_complete, land_at_initial, string_to_bytes};
 use crate::chat::{ChatSeat, DEBUG_CHANNEL, RegionChat, ViewerBound};
+use crate::cross_attachment::CrossAttachment;
 use crate::datagram_log::DatagramLog;
 use crate::entity_feed::{
     AvatarPacket, EntityFeed, QUEUE_EMPTY_BELOW, QUEUE_EMPTY_INTERVAL, QUEUE_EMPTY_MS, agent_alert,
@@ -1120,6 +1121,9 @@ pub struct ParcelQuery {
 pub struct SceneDeparture {
     pub flying: bool,
     pub pose: HopPose,
+    /// The attachments worn at departure (`CopyAttachments` 315), carried
+    /// out as the returning `UpdateAgent`'s `attach_objects`.
+    pub attachments: Vec<CrossAttachment>,
 }
 
 /// The agent's active group as `GroupsModule.SendDataUpdate` copies it for
@@ -5607,6 +5611,7 @@ impl State {
             client_ip: to.ip().to_string(),
             pose: HopPose::default(),
             throttle: self.throttle.clone(),
+            attachments: Vec::new(),
         };
         self.in_transit = true;
         self.bake = None;
@@ -5622,6 +5627,7 @@ impl State {
                     hop_request.flags |= IS_FLYING;
                 }
                 hop_request.pose = departure.pose;
+                hop_request.attachments = departure.attachments;
             }
             hop.start(hop_request, out).await;
         });
@@ -8469,6 +8475,7 @@ mod tests {
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                     flying: false,
                     pose: crate::source_hop::HopPose::default(),
+                    attachments: Vec::new(),
                 })),
                 SceneCall::Arrive(pose, _) => {
                     let position = *poses.entry(agent).or_insert(pose.position);
