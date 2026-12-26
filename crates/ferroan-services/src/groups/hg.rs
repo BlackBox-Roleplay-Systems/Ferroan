@@ -1162,7 +1162,8 @@ async fn post_hg_groups(
     // `Authorize` at 103, 109 and 113), and the `ConnectInfo` extension is
     // where this port carries it; a router mounted without one has no address
     // to check against, and refusing is the only answer that is not a guess —
-    // the reading `ferroan-region/src/remote_admin.rs` 2027-2039 makes.
+    // the reading `ferroan-region/src/remote_admin.rs` 2039-2051 makes, re-pointed
+    // by P5.76a2 (Q694b), whose `AdminServices` doc grew twelve lines above it.
     let headers = request.headers().clone();
     let Some(ConnectInfo(remote)) = request.extensions().get::<ConnectInfo<SocketAddr>>() else {
         tracing::error!(

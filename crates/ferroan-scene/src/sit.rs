@@ -95,6 +95,15 @@ pub const SIT_TARGET_ADJUSTMENT: [f32; 3] = [0.0, 0.0, 0.4];
 /// presence's pose so every reader (the avatar block, the camera, the logout
 /// report) sees it, and the avatar block's zeroing rule keeps the full
 /// rotation while the avatar sits on an object.
+///
+/// What the pose carries is the pin's `m_bodyRot` (3775), not the seat part's
+/// own world rotation. `ScenePresence.GetWorldRotation` (1062-1073) composes
+/// the seat's `GetWorldRotation` with `Rotation` for a seated presence, and
+/// Q468's push reads that product and not the pose alone — so a seat composed
+/// here twice into the pose would be composed twice more there. On a child
+/// seat the pin's `RotationOffset` does enter twice, once through
+/// `GetWorldRotation` and once through the 3757 composition `m_bodyRot`
+/// carries, and the product the push forms is the same one the pin forms.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ObjectSeat {
     /// The seated part's full UUID (`ParentPart.UUID`), which the
