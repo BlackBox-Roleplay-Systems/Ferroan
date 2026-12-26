@@ -818,18 +818,19 @@ impl LLLoginService {
         // the same lock the check reads, and the place goes back when this
         // function returns however it returns — on a wrong password the count
         // takes it, on a right one or a store away it goes back untouched.
-        let attempt = match self
-            .failure_limit
-            .reserve(request.viewer_source, &request.first, &request.last)
-        {
-            Ok(attempt) => attempt,
-            Err(retry_after) => {
-                return Ok(Admission::Refused(FailedLoginResponse::new(
-                    "key",
-                    &super::failure_limit::pause_message(retry_after),
-                )));
-            }
-        };
+        let attempt =
+            match self
+                .failure_limit
+                .reserve(request.viewer_source, &request.first, &request.last)
+            {
+                Ok(attempt) => attempt,
+                Err(retry_after) => {
+                    return Ok(Admission::Refused(FailedLoginResponse::new(
+                        "key",
+                        &super::failure_limit::pause_message(retry_after),
+                    )));
+                }
+            };
 
         // 381–385: the client name the two patterns are matched against. A
         // version with a space in it is the name on its own; otherwise the

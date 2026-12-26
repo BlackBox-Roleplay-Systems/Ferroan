@@ -689,16 +689,13 @@ impl FailureGate {
             .tables
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let until = [
-            guard.by_account.get(&account),
-            guard.by_address.get(&keyed),
-        ]
-        .into_iter()
-        .flatten()
-        .filter(|row| row.paused_until > now)
-        .map(|row| row.paused_until)
-        .max()
-        .unwrap_or_default();
+        let until = [guard.by_account.get(&account), guard.by_address.get(&keyed)]
+            .into_iter()
+            .flatten()
+            .filter(|row| row.paused_until > now)
+            .map(|row| row.paused_until)
+            .max()
+            .unwrap_or_default();
         if until != 0 {
             return Err(Duration::from_millis(until - now));
         }
@@ -709,13 +706,8 @@ impl FailureGate {
         };
         let held_account = counted(guard.by_account.get(&account));
         let held_address = counted(guard.by_address.get(&keyed));
-        if held_account
-            .count
-            .saturating_add(held_account.reserved)
-            >= self.settings.limit
-            || held_address
-                .count
-                .saturating_add(held_address.reserved)
+        if held_account.count.saturating_add(held_account.reserved) >= self.settings.limit
+            || held_address.count.saturating_add(held_address.reserved)
                 >= self.settings.address_limit
         {
             return Err(self.settings.pause);
@@ -1103,7 +1095,10 @@ mod tests {
         let compatible: IpAddr = "::198.51.100.7".parse().unwrap();
         assert_eq!(FailureGate::address_key(mapped), plain);
         assert_eq!(FailureGate::address_key(compatible), plain);
-        assert_ne!(FailureGate::address_key(mapped), FailureGate::address_key(other));
+        assert_ne!(
+            FailureGate::address_key(mapped),
+            FailureGate::address_key(other)
+        );
         // A real IPv6 address keeps its /64, so the narrowing is unchanged where
         // there is no IPv4 half to carry.
         let v6: IpAddr = "2001:db8:1234:5678::1".parse().unwrap();
