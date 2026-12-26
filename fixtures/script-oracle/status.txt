@@ -1,0 +1,750 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+section status
+engine InWorldz.Phlox
+part st-physics root 00000000-0000-0000-0000-000046900001
+script st-physics 3dc918d23acf9ee4d58d4b9dd770e52c430348ffdb167c037c360da2bdb45933
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+said 0 73742d70687973696373206f6e2031
+said 0 73742d70687973696373206f66662030
+queue 0
+run-state Waiting
+part st-axes root 00000000-0000-0000-0000-000046900002
+script st-axes a37000548848e06b5c40c75eeb3079d607f19a29235830b06b74e03e33d8088e
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=14
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+said 0 73742d617865732078206f6e2031
+said 0 73742d617865732078206f66662030
+said 0 73742d617865732079206f6e2031
+said 0 73742d617865732079206f66662030
+said 0 73742d61786573207a206f6e2031
+said 0 73742d61786573207a206f66662030
+said 0 73742d6178657320616c6c206f6e203120312031
+said 0 73742d6178657320776f72642030
+said 0 73742d6178657320616c6c206f6666203020302030
+queue 0
+run-state Waiting
+part st-phantom root 00000000-0000-0000-0000-000046900003
+script st-phantom 7b36ac3d5bb76ac3899c775b01d7163aa9302fefb180c828ef7927ffeef57381
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+said 0 73742d7068616e746f6d206f6e2031
+said 0 73742d7068616e746f6d206f66662030
+queue 0
+run-state Waiting
+part st-grab root 00000000-0000-0000-0000-000046900004
+script st-grab 474cd16f3e7cb9f12382c097c436bff525e7b00e6a3ba3738458d2afbcf60dd2
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+said 0 73742d67726162206f6e6520312031
+said 0 73742d6772616220626f746820312031
+said 0 73742d67726162207a65726f2031
+said 0 73742d67726162206f666620302030
+queue 0
+run-state Waiting
+part st-shadows root 00000000-0000-0000-0000-000046900005
+script st-shadows 2d8ea72e6e2cb6c9325410b49e8dd85b3d961ed518d6c3341737cf9a3d587fc5
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+said 0 73742d736861646f7773206f6e2031
+said 0 73742d736861646f7773206f66662030
+queue 0
+run-state Waiting
+part st-edge root 00000000-0000-0000-0000-000046900006
+script st-edge d150b56ff5bbdba8f440f08bb6c4a119f1dc768e7fdca0a107381278f036a864
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+said 0 73742d65646765206469652031
+said 0 73742d656467652072657475726e2031
+said 0 73742d6564676520776f72642030
+said 0 73742d6564676520646965206f666620302031
+said 0 73742d656467652072657475726e206f66662030
+queue 0
+run-state Waiting
+part st-sandbox root 00000000-0000-0000-0000-000046900007
+script st-sandbox 6cec4f769b969a989c297e8ae7b6dbcfe7273d9f3fb918a28360651326651731
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+said 0 73742d73616e64626f78206f6e2031
+said 0 73742d73616e64626f78206f66662030
+queue 0
+run-state Waiting
+part st-flags-on root 00000000-0000-0000-0000-000046900008
+script st-flags-on 503fb5039db701fdd29f380a6f0e3f5fe9560cc85320a4e7abf55fac459ee136
+flags root physics=1 phantom=1 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+said 0 73742d666c6167732d6f6e20776f72642030
+said 0 73742d666c6167732d6f6e206269747320312031
+queue 0
+run-state Waiting
+part st-flags-off root 00000000-0000-0000-0000-000046900009
+script st-flags-off 5be023b20cf20c5c12b9bbebc68ca099afc058c967371b0fb608dca5facc609b
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+said 0 73742d666c6167732d6f6666206f6e20312031
+said 0 73742d666c6167732d6f6666206f666620302030
+queue 0
+run-state Waiting
+section linkstatus
+engine InWorldz.Phlox
+part ls-axes root 00000000-0000-0000-0000-000046900011 child 00000000-0000-0000-0000-000046900012
+script ls-axes-child 89514fd0e115f6aeb73028188e49d9abfd9cf6877af7870e50816fc81ccb201b
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=14
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+flags child physics=0 phantom=0 volume=0 shadows=0
+status child blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter child type=0 name=
+pass child 0
+material child gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+said 0 6c732d617865732078206f6e2031
+said 0 6c732d6178657320616c6c206f6e203120312031
+said 0 6c732d6178657320616c6c206f6666203020302030
+queue 0
+run-state Waiting
+part ls-grab root 00000000-0000-0000-0000-000046900013 child 00000000-0000-0000-0000-000046900014
+script ls-grab-child 8985b3d811ac6a0bd020cd33e3ad9565e774beea7a4d74da38ea8e55318c85f2
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+flags child physics=0 phantom=0 volume=0 shadows=0
+status child blockgrab=1 die=0 return=0 sandbox=0 axes=0
+filter child type=0 name=
+pass child 0
+material child gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+said 0 6c732d67726162206368696c6420312031
+queue 0
+run-state Waiting
+part ls-edge root 00000000-0000-0000-0000-000046900015 child 00000000-0000-0000-0000-000046900016
+script ls-edge-child e4c2ef922c1531acb3c9bdb11a82fe686e5f6090088c428586544e2e47d1fe99
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=1 return=1 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+flags child physics=0 phantom=0 volume=0 shadows=0
+status child blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter child type=0 name=
+pass child 0
+material child gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+said 0 6c732d65646765206368696c6420312031
+queue 0
+run-state Waiting
+part ls-phantom root 00000000-0000-0000-0000-000046900017 child 00000000-0000-0000-0000-000046900018
+script ls-phantom-child f0e52e77bf8b142402ab8d25e90b1cb62c539f274481044e04d2210f134b6287
+flags root physics=0 phantom=1 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+flags child physics=0 phantom=1 volume=0 shadows=0
+status child blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter child type=0 name=
+pass child 0
+material child gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+said 0 6c732d7068616e746f6d2031
+queue 0
+run-state Waiting
+part ls-sandbox root 00000000-0000-0000-0000-000046900019 child 00000000-0000-0000-0000-00004690001a
+script ls-sandbox-child d76e1f44e13bf7666b7d5c39355180c927d94a6410dc046116b4e8fc9adde264
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=1 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+flags child physics=0 phantom=0 volume=0 shadows=0
+status child blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter child type=0 name=
+pass child 0
+material child gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+said 0 6c732d73616e64626f782031
+queue 0
+run-state Waiting
+section volume
+engine InWorldz.Phlox
+part vd-on root 00000000-0000-0000-0000-000046900021
+script vd-on f5c4a38cec36432ac65a4ce67d4ac6099a41fea16bf2f3f1d86ce06331772c9d
+flags root physics=0 phantom=1 volume=1 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+said 0 76642d6f6e
+queue 0
+run-state Waiting
+part vd-off root 00000000-0000-0000-0000-000046900022
+script vd-off 98529b8f1efc9fdf5f38d4e0132c4cc9a3a2877a387a31bb16dbd9d7fb541c32
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+said 0 76642d6f6666
+queue 0
+run-state Waiting
+part vd-chain root 00000000-0000-0000-0000-000046900023
+script vd-chain 7c516c55d9fdeae861ef0eb4417fb5450bf34380669137c58e85a5d7bb0b6eeb
+flags root physics=0 phantom=1 volume=1 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+said 0 76642d636861696e
+queue 0
+run-state Waiting
+part vd-phantom-off root 00000000-0000-0000-0000-000046900024
+script vd-phantom-off 75c75c212a8bbf754e7d3c947330646051a32560257df69ddf43458b6f19b5a5
+flags root physics=0 phantom=1 volume=1 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+said 0 76642d7068616e746f6d2d6f66662031
+queue 0
+run-state Waiting
+part vd-phantom-clear root 00000000-0000-0000-0000-000046900025
+script vd-phantom-clear 88cf0d4c5cd17f421af34cb6d9d361c960272f5a432d696c0f4150e6d678f1bd
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+said 0 76642d7068616e746f6d2d636c6561722030
+queue 0
+run-state Waiting
+section volumelink
+engine InWorldz.Phlox
+part vl-child root 00000000-0000-0000-0000-000046900031 child 00000000-0000-0000-0000-000046900032
+script vl-child-child 0f003cdb6c565c214b14f5a318e9ad1649c4b7b0a4dee9867e539ebbae13f121
+flags root physics=0 phantom=1 volume=1 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+flags child physics=0 phantom=1 volume=1 shadows=0
+status child blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter child type=0 name=
+pass child 0
+material child gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+said 0 766c2d6368696c64
+queue 0
+run-state Waiting
+part vl-root root 00000000-0000-0000-0000-000046900033 child 00000000-0000-0000-0000-000046900034
+script vl-root-root 63a65468045b6334215fbf9019b4607fbc21b7a32593ce6841f4efa98dfdc658
+flags root physics=0 phantom=1 volume=1 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+flags child physics=0 phantom=1 volume=1 shadows=0
+status child blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter child type=0 name=
+pass child 0
+material child gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+said 0 766c2d726f6f74
+queue 0
+run-state Waiting
+section materials
+engine InWorldz.Phlox
+part mat-default root 00000000-0000-0000-0000-000046900041
+script mat-default 28c8c4b30cd983d7b7a4572ed52ff91f2690f7297b763b7ef3107ad998753d4c
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+said 0 6d61742d64656661756c742034202b38333838363038702d3233202b38333838363038702d3234202b3130303636333330702d3234202b3136333834303030702d3134
+queue 0
+run-state Waiting
+part mat-density root 00000000-0000-0000-0000-000046900042
+script mat-density f67b652e1040618f1d0f56c590e919f525469239e2ca46cc9082abbead59b14a
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a43
+said 0 6d61742d64656e736974792034202b38333838363038702d3233202b38333838363038702d3234202b3130303636333330702d3234202b3136333834303030702d3136
+queue 0
+run-state Waiting
+part mat-gravity root 00000000-0000-0000-0000-000046900043
+script mat-gravity 712b276b16bd20079ed3cdf705ee298ba91acecef217ecff8fd8668368646bdb
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=00000040 restitution=0000003f friction=9a99193f density=00007a44
+said 0 6d61742d677261766974792034202b38333838363038702d3232202b38333838363038702d3234202b3130303636333330702d3234202b3136333834303030702d3134
+queue 0
+run-state Waiting
+part mat-restitution root 00000000-0000-0000-0000-000046900044
+script mat-restitution 21761053bb2788db7bde987f32b9e5dcdfd29f6b06cde575b612920d98ce95f3
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000403f friction=9a99193f density=00007a44
+said 0 6d61742d7265737469747574696f6e2034202b38333838363038702d3233202b3132353832393132702d3234202b3130303636333330702d3234202b3136333834303030702d3134
+queue 0
+run-state Waiting
+part mat-friction root 00000000-0000-0000-0000-000046900045
+script mat-friction 2a996f68f1000d5da150bc371e0ccdf234e5b1d817e0ccd623a31a23c2760853
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=0000003e density=00007a44
+said 0 6d61742d6672696374696f6e2034202b38333838363038702d3233202b38333838363038702d3234202b38333838363038702d3236202b3136333834303030702d3134
+queue 0
+run-state Waiting
+part mat-all root 00000000-0000-0000-0000-000046900046
+script mat-all a13ef9e01796b035d43daad02e8e0dfa2d72698cea76defd251af74c0ea682cf
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=00004040 restitution=0000803e friction=0000003f density=0000c843
+said 0 6d61742d616c6c2034202b3132353832393132702d3232202b38333838363038702d3235202b38333838363038702d3234202b3133313037323030702d3135
+queue 0
+run-state Waiting
+part mat-mask0 root 00000000-0000-0000-0000-000046900047
+script mat-mask0 4549ab3e884dc19a2b69916143c13c24c82c2ee5abfa51009decb031c9d5bea6
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+said 0 6d61742d6d61736b302034202b38333838363038702d3233202b38333838363038702d3234202b3130303636333330702d3234202b3136333834303030702d3134
+queue 0
+run-state Waiting
+part mat-low root 00000000-0000-0000-0000-000046900048
+script mat-low 12c53d576d2cf70136afd853081234fb6e23f6289038a5f0d12b35dad1f4a629
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+said 0 6d61742d6c6f772034202b38333838363038702d3233202b38333838363038702d3234202b3130303636333330702d3234202b3136333834303030702d3134
+queue 0
+run-state Waiting
+part mat-edge-low root 00000000-0000-0000-0000-000046900049
+script mat-edge-low b17555081d6d44271e015aef7cb7d93d4408a04c76549e78defeb1efb8ab94bc
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=000080bf restitution=00000000 friction=00000000 density=0000803f
+said 0 6d61742d656467652d6c6f772034202d38333838363038702d3233202b30202b30202b38333838363038702d3233
+queue 0
+run-state Waiting
+part mat-edge-high root 00000000-0000-0000-0000-00004690004a
+script mat-edge-high f78df163ffb5c8ff15cda0e32a871b192de699c08b3232e4dc6efeab474b6c51
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000e041 restitution=0000803f friction=00007f43 density=0076b046
+said 0 6d61742d656467652d686967682034202b3134363830303634702d3139202b38333838363038702d3233202b3136373131363830702d3136202b3131353634353434702d39
+queue 0
+run-state Waiting
+part mat-partial root 00000000-0000-0000-0000-00004690004b
+script mat-partial 8a659bc6864596ff84b8bc9a8c9f239b1ee7a9249ea23ba542ea0b8fa9a3e67c
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=00004040 restitution=0000803e friction=0000003f density=00007a44
+said 0 6d61742d7061727469616c2034202b3132353832393132702d3232202b38333838363038702d3235202b38333838363038702d3234202b3136333834303030702d3134
+queue 0
+run-state Waiting
+part mat-attachment root 00000000-0000-0000-0000-00004690004c
+script mat-attachment 3f677f126c4785d3a5afcdb0b390b8daafeaf596071daa0263aba492514e3be9
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+said 0 6d61742d6174746163686d656e742034202b38333838363038702d3233202b38333838363038702d3234202b3130303636333330702d3234202b3136333834303030702d3134
+queue 0
+run-state Waiting
+section filter
+engine InWorldz.Phlox
+part flt-none root 00000000-0000-0000-0000-000046900051
+script flt-none 124148ba25a1d14acab2b5535b413f2b68f48412d8e83589825a5a25362dc68e
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+probe 0 key 00000000-0000-0000-0000-000046900061 name 626f78 out 0
+probe 1 key 00000000-0000-0000-0000-000046900062 name 426f78 out 0
+probe 2 key 00000000-0000-0000-0000-000046900063 name 6372617465 out 0
+said 0 666c742d6e6f6e65
+queue 0
+run-state Waiting
+part flt-accept-name root 00000000-0000-0000-0000-000046900052
+script flt-accept-name fb9e55ecf0309426281a8c451cbbbb23c384f5257df15d9d449f2d659f6dd67e
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=11 name=626f78
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+probe 0 key 00000000-0000-0000-0000-000046900061 name 626f78 out 0
+probe 1 key 00000000-0000-0000-0000-000046900062 name 426f78 out 0
+probe 2 key 00000000-0000-0000-0000-000046900063 name 6372617465 out 1
+said 0 666c742d6163636570742d6e616d65
+queue 0
+run-state Waiting
+part flt-drop-name root 00000000-0000-0000-0000-000046900053
+script flt-drop-name 89a0399bed7756c3ecd31bde75b368305c116a63088f311ceb69c41d69e0a446
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=1 name=626f78
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+probe 0 key 00000000-0000-0000-0000-000046900061 name 626f78 out 1
+probe 1 key 00000000-0000-0000-0000-000046900062 name 426f78 out 1
+probe 2 key 00000000-0000-0000-0000-000046900063 name 6372617465 out 0
+said 0 666c742d64726f702d6e616d65
+queue 0
+run-state Waiting
+part flt-accept-id root 00000000-0000-0000-0000-000046900054
+script flt-accept-id ff9eeed5c27ddcf4ef6826b7a015ca927c2b2f74eeff03c026b4080fabd1deec
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=12 name=30303030303030302d303030302d303030302d303030302d303030303436393030303631
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+probe 0 key 00000000-0000-0000-0000-000046900061 name 626f78 out 0
+probe 1 key 00000000-0000-0000-0000-000046900062 name 426f78 out 1
+probe 2 key 00000000-0000-0000-0000-000046900063 name 6372617465 out 1
+said 0 666c742d6163636570742d6964
+queue 0
+run-state Waiting
+part flt-both root 00000000-0000-0000-0000-000046900055
+script flt-both ba54e982eac4f2d422356a59ce2e3d94f84fc6e56803ed2f817165242981965d
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=13 name=626f7830303030303030302d303030302d303030302d303030302d303030303436393030303631
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+probe 0 key 00000000-0000-0000-0000-000046900061 name 626f78 out 0
+probe 1 key 00000000-0000-0000-0000-000046900062 name 426f78 out 1
+probe 2 key 00000000-0000-0000-0000-000046900063 name 6372617465 out 1
+said 0 666c742d626f7468
+queue 0
+run-state Waiting
+part flt-disable root 00000000-0000-0000-0000-000046900056
+script flt-disable 8e7dd5f783b560b5be67418168c1bfec68e4dac64a59cecb253e6ef6b2a0a44b
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=-1 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+probe 0 key 00000000-0000-0000-0000-000046900061 name 626f78 out 1
+probe 1 key 00000000-0000-0000-0000-000046900062 name 426f78 out 1
+probe 2 key 00000000-0000-0000-0000-000046900063 name 6372617465 out 1
+said 0 666c742d64697361626c65
+queue 0
+run-state Waiting
+part flt-bad-id root 00000000-0000-0000-0000-000046900057
+script flt-bad-id 4be84d20a72eedc4a5b4a46144a5688b11e7af07ef68fdc472b846dcad4f3557
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=11 name=626f78
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+probe 0 key 00000000-0000-0000-0000-000046900061 name 626f78 out 0
+probe 1 key 00000000-0000-0000-0000-000046900062 name 426f78 out 0
+probe 2 key 00000000-0000-0000-0000-000046900063 name 6372617465 out 1
+said 0 666c742d6261642d6964
+queue 0
+run-state Waiting
+part flt-drop-id root 00000000-0000-0000-0000-000046900058
+script flt-drop-id be76d46761e8eeefe65841f4f36f51e96a86c59fcea12b8c07e49b376580aac0
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=2 name=30303030303030302d303030302d303030302d303030302d303030303436393030303631
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+probe 0 key 00000000-0000-0000-0000-000046900061 name 626f78 out 1
+probe 1 key 00000000-0000-0000-0000-000046900062 name 426f78 out 0
+probe 2 key 00000000-0000-0000-0000-000046900063 name 6372617465 out 0
+said 0 666c742d64726f702d6964
+queue 0
+run-state Waiting
+part flt-drop-both root 00000000-0000-0000-0000-000046900059
+script flt-drop-both b9678bc67fe532679e7b4e2b4090bbe7bdafd9cd89cd4c00e5b9ec8ed28b01d7
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=3 name=626f7830303030303030302d303030302d303030302d303030302d303030303436393030303631
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+probe 0 key 00000000-0000-0000-0000-000046900061 name 626f78 out 1
+probe 1 key 00000000-0000-0000-0000-000046900062 name 426f78 out 0
+probe 2 key 00000000-0000-0000-0000-000046900063 name 6372617465 out 0
+said 0 666c742d64726f702d626f7468
+queue 0
+run-state Waiting
+part flt-nil-id root 00000000-0000-0000-0000-00004690005a
+script flt-nil-id 1a91d07aaf43e44e9486af5d2529ccbaa6b7a7f7141f8beba059241057cc5242
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=11 name=626f78
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+probe 0 key 00000000-0000-0000-0000-000046900061 name 626f78 out 0
+probe 1 key 00000000-0000-0000-0000-000046900062 name 426f78 out 0
+probe 2 key 00000000-0000-0000-0000-000046900063 name 6372617465 out 1
+said 0 666c742d6e696c2d6964
+queue 0
+run-state Waiting
+section passcollide
+engine InWorldz.Phlox
+part pc-plain root 00000000-0000-0000-0000-000046900071 child 00000000-0000-0000-0000-000046900072
+script pc-plain-root 5c7f4544709a133de115a32b29efd1eb6e47a49a69be8b2104a658d292571d82
+script pc-plain-child 42678cf58795f046f9f6050172760de5473193d52aa4c1da5a5af7070ff7686b
+collide pc-plain target 00000000-0000-0000-0000-000046900072 root 00000000-0000-0000-0000-000046900071 driven 2
+drive 0 key 00000000-0000-0000-0000-000046900091 name 626f78 type 4 pos 0 0 0 grab 0 0 0
+drive 1 key 00000000-0000-0000-0000-000046900092 name 6372617465 type 4 pos 0 0 0 grab 0 0 0
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+flags child physics=0 phantom=0 volume=0 shadows=0
+status child blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter child type=0 name=
+pass child 0
+material child gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+event pc-plain-child STATE_ENTRY ran
+event pc-plain-child COLLISION_START ran
+detect pc-plain-child COLLISION_START 2
+record pc-plain-child 0 key 00000000-0000-0000-0000-000046900091 name 626f78 type 4 pos 0 0 0 grab 0 0 0 link 2
+record pc-plain-child 1 key 00000000-0000-0000-0000-000046900092 name 6372617465 type 4 pos 0 0 0 grab 0 0 0 link 2
+arg pc-plain-child COLLISION_START 2
+event pc-plain-root STATE_ENTRY ran
+said 0 70632d706c61696e2d6368696c642032
+queue child 0
+queue root 0
+run-state Waiting
+part pc-pass root 00000000-0000-0000-0000-000046900073 child 00000000-0000-0000-0000-000046900074
+script pc-pass-root 2d239f420e9c86457058145b5e2d408334da2f421f2b9afb0d5fa0e3d705d8c3
+script pc-pass-child 6adc2212395610eabc14c31fdb50a9193ece8a66ff24bf3de72a3e3d5fceb0bc
+collide pc-pass target 00000000-0000-0000-0000-000046900074 root 00000000-0000-0000-0000-000046900073 driven 2
+drive 0 key 00000000-0000-0000-0000-000046900091 name 626f78 type 4 pos 0 0 0 grab 0 0 0
+drive 1 key 00000000-0000-0000-0000-000046900092 name 6372617465 type 4 pos 0 0 0 grab 0 0 0
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+flags child physics=0 phantom=0 volume=0 shadows=0
+status child blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter child type=0 name=
+pass child 1
+material child gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+event pc-pass-child STATE_ENTRY ran
+event pc-pass-child COLLISION_START ran
+detect pc-pass-child COLLISION_START 2
+record pc-pass-child 0 key 00000000-0000-0000-0000-000046900091 name 626f78 type 4 pos 0 0 0 grab 0 0 0 link 2
+record pc-pass-child 1 key 00000000-0000-0000-0000-000046900092 name 6372617465 type 4 pos 0 0 0 grab 0 0 0 link 2
+arg pc-pass-child COLLISION_START 2
+event pc-pass-root STATE_ENTRY ran
+event pc-pass-root COLLISION_START ran
+detect pc-pass-root COLLISION_START 2
+record pc-pass-root 0 key 00000000-0000-0000-0000-000046900091 name 626f78 type 4 pos 0 0 0 grab 0 0 0 link 2
+record pc-pass-root 1 key 00000000-0000-0000-0000-000046900092 name 6372617465 type 4 pos 0 0 0 grab 0 0 0 link 2
+arg pc-pass-root COLLISION_START 2
+said 0 70632d706173732d6368696c642032
+said 0 70632d706173732d726f6f742032
+queue child 0
+queue root 0
+run-state Waiting
+part pc-drop root 00000000-0000-0000-0000-000046900075 child 00000000-0000-0000-0000-000046900076
+script pc-drop-root 6b76549753ff9b7f688815f23cf1043e412b94f1ad27ee88dbe3ae9e7ac9f97f
+script pc-drop-child 3c8f37597ee1c841a1e99b0c78d8bf2c765892776bd01534a36482fea00c166a
+collide pc-drop target 00000000-0000-0000-0000-000046900076 root 00000000-0000-0000-0000-000046900075 driven 2
+drive 0 key 00000000-0000-0000-0000-000046900091 name 626f78 type 4 pos 0 0 0 grab 0 0 0
+drive 1 key 00000000-0000-0000-0000-000046900092 name 6372617465 type 4 pos 0 0 0 grab 0 0 0
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+flags child physics=0 phantom=0 volume=0 shadows=0
+status child blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter child type=1 name=626f78
+pass child 0
+material child gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+event pc-drop-child STATE_ENTRY ran
+event pc-drop-child COLLISION_START ran
+detect pc-drop-child COLLISION_START 1
+record pc-drop-child 0 key 00000000-0000-0000-0000-000046900092 name 6372617465 type 4 pos 0 0 0 grab 0 0 0 link 2
+arg pc-drop-child COLLISION_START 1
+event pc-drop-root STATE_ENTRY ran
+said 0 70632d64726f702d6368696c642031
+queue child 0
+queue root 0
+run-state Waiting
+part pc-accept root 00000000-0000-0000-0000-000046900077 child 00000000-0000-0000-0000-000046900078
+script pc-accept-root 24e21500e8b76789c6e5e35324293afef49e2feec04aea52ad34ba03a31e6f5d
+script pc-accept-child bc5f8c4a381cb4558fb56cf78519c88ac85687c8d2da4d1501c51d155002dcfd
+collide pc-accept target 00000000-0000-0000-0000-000046900078 root 00000000-0000-0000-0000-000046900077 driven 2
+drive 0 key 00000000-0000-0000-0000-000046900091 name 626f78 type 4 pos 0 0 0 grab 0 0 0
+drive 1 key 00000000-0000-0000-0000-000046900092 name 6372617465 type 4 pos 0 0 0 grab 0 0 0
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+flags child physics=0 phantom=0 volume=0 shadows=0
+status child blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter child type=11 name=626f78
+pass child 0
+material child gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+event pc-accept-child STATE_ENTRY ran
+event pc-accept-child COLLISION_START ran
+detect pc-accept-child COLLISION_START 1
+record pc-accept-child 0 key 00000000-0000-0000-0000-000046900091 name 626f78 type 4 pos 0 0 0 grab 0 0 0 link 2
+arg pc-accept-child COLLISION_START 1
+event pc-accept-root STATE_ENTRY ran
+said 0 70632d6163636570742d6368696c642031
+queue child 0
+queue root 0
+run-state Waiting
+part pc-all-drop root 00000000-0000-0000-0000-000046900079 child 00000000-0000-0000-0000-00004690007a
+script pc-all-drop-root 5dfea0bbf9a700189fa909c492480aac0451f5254c1293951001f923861bcd08
+script pc-all-drop-child 2eb4eff972e3d0c68eaacb47ecf70dc018cf7f75029dbb185553f6c10502c83a
+collide pc-all-drop target 00000000-0000-0000-0000-00004690007a root 00000000-0000-0000-0000-000046900079 driven 2
+drive 0 key 00000000-0000-0000-0000-000046900091 name 626f78 type 4 pos 0 0 0 grab 0 0 0
+drive 1 key 00000000-0000-0000-0000-000046900092 name 6372617465 type 4 pos 0 0 0 grab 0 0 0
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+flags child physics=0 phantom=0 volume=0 shadows=0
+status child blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter child type=-1 name=
+pass child 0
+material child gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+event pc-all-drop-child STATE_ENTRY ran
+event pc-all-drop-root STATE_ENTRY ran
+queue child 0
+queue root 0
+run-state Waiting
+part pc-root-filter root 00000000-0000-0000-0000-00004690007b child 00000000-0000-0000-0000-00004690007c
+script pc-root-filter-root 74ea8c90ba270d3d3cb78169e027a41257c41b4a6dc383cbfce9c66284682979
+script pc-root-filter-child e4af54cdcfd8c4c46f8250331b97c05b3d67a7a101e2ed6ef29e8c3fa38871ed
+collide pc-root-filter target 00000000-0000-0000-0000-00004690007c root 00000000-0000-0000-0000-00004690007b driven 2
+drive 0 key 00000000-0000-0000-0000-000046900091 name 626f78 type 4 pos 0 0 0 grab 0 0 0
+drive 1 key 00000000-0000-0000-0000-000046900092 name 6372617465 type 4 pos 0 0 0 grab 0 0 0
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=1 name=626f78
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+flags child physics=0 phantom=0 volume=0 shadows=0
+status child blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter child type=0 name=
+pass child 1
+material child gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+event pc-root-filter-child STATE_ENTRY ran
+event pc-root-filter-child COLLISION_START ran
+detect pc-root-filter-child COLLISION_START 2
+record pc-root-filter-child 0 key 00000000-0000-0000-0000-000046900091 name 626f78 type 4 pos 0 0 0 grab 0 0 0 link 2
+record pc-root-filter-child 1 key 00000000-0000-0000-0000-000046900092 name 6372617465 type 4 pos 0 0 0 grab 0 0 0 link 2
+arg pc-root-filter-child COLLISION_START 2
+event pc-root-filter-root STATE_ENTRY ran
+event pc-root-filter-root COLLISION_START ran
+detect pc-root-filter-root COLLISION_START 1
+record pc-root-filter-root 0 key 00000000-0000-0000-0000-000046900092 name 6372617465 type 4 pos 0 0 0 grab 0 0 0 link 2
+arg pc-root-filter-root COLLISION_START 1
+said 0 70632d726f6f742d66696c7465722d6368696c642032
+said 0 70632d726f6f742d66696c7465722d726f6f742031
+queue child 0
+queue root 0
+run-state Waiting
+part pc-id root 00000000-0000-0000-0000-00004690007d child 00000000-0000-0000-0000-00004690007e
+script pc-id-root 13ce44e3c7ddb3c9581ce81f04ba58f1c4a139eb2af06730edb6a4c9b56103b7
+script pc-id-child c3887cdb20df99345f9e81faf0e7dda70ad8426e243cca99c7cc2900430edf94
+collide pc-id target 00000000-0000-0000-0000-00004690007e root 00000000-0000-0000-0000-00004690007d driven 2
+drive 0 key 00000000-0000-0000-0000-000046900091 name 626f78 type 4 pos 0 0 0 grab 0 0 0
+drive 1 key 00000000-0000-0000-0000-000046900092 name 6372617465 type 4 pos 0 0 0 grab 0 0 0
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+flags child physics=0 phantom=0 volume=0 shadows=0
+status child blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter child type=12 name=30303030303030302d303030302d303030302d303030302d303030303436393030303931
+pass child 0
+material child gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+event pc-id-child STATE_ENTRY ran
+event pc-id-child COLLISION_START ran
+detect pc-id-child COLLISION_START 1
+record pc-id-child 0 key 00000000-0000-0000-0000-000046900091 name 626f78 type 4 pos 0 0 0 grab 0 0 0 link 2
+arg pc-id-child COLLISION_START 1
+event pc-id-root STATE_ENTRY ran
+said 0 70632d69642d6368696c642031
+queue child 0
+queue root 0
+run-state Waiting
+part pc-case root 00000000-0000-0000-0000-00004690007f child 00000000-0000-0000-0000-000046900080
+script pc-case-root 43d2b8d14e0c3eabe185c6b23fc6b0514450cf817e9811c1f6b88386ced7accf
+script pc-case-child 13953b1bb826d3d9d40f560693a8568f04fa3e816fcec7e8b3dc9edf49c18090
+collide pc-case target 00000000-0000-0000-0000-000046900080 root 00000000-0000-0000-0000-00004690007f driven 2
+drive 0 key 00000000-0000-0000-0000-000046900091 name 626f78 type 4 pos 0 0 0 grab 0 0 0
+drive 1 key 00000000-0000-0000-0000-000046900092 name 6372617465 type 4 pos 0 0 0 grab 0 0 0
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=0 name=
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+flags child physics=0 phantom=0 volume=0 shadows=0
+status child blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter child type=11 name=626f78
+pass child 0
+material child gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+event pc-case-child STATE_ENTRY ran
+event pc-case-child COLLISION_START ran
+detect pc-case-child COLLISION_START 1
+record pc-case-child 0 key 00000000-0000-0000-0000-000046900091 name 626f78 type 4 pos 0 0 0 grab 0 0 0 link 2
+arg pc-case-child COLLISION_START 1
+event pc-case-root STATE_ENTRY ran
+said 0 70632d636173652d6368696c642031
+queue child 0
+queue root 0
+run-state Waiting

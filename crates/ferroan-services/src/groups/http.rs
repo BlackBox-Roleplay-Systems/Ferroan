@@ -290,7 +290,7 @@ fn tell_of_change(
 }
 
 /// `FailureResult()` (937-943): the failure document, built once.
-fn failure() -> Vec<u8> {
+pub(crate) fn failure() -> Vec<u8> {
     static DOCUMENT: OnceLock<Vec<u8>> = OnceLock::new();
     DOCUMENT
         .get_or_init(|| {
@@ -302,7 +302,7 @@ fn failure() -> Vec<u8> {
 }
 
 /// `NullResult(result, reason)` (931-935).
-fn null_result(reason: &str) -> FieldMap {
+pub(crate) fn null_result(reason: &str) -> FieldMap {
     FieldMap::from_iter([
         ("RESULT".to_string(), Field::Str("NULL".to_string())),
         ("REASON".to_string(), Field::Str(reason.to_string())),
@@ -310,12 +310,12 @@ fn null_result(reason: &str) -> FieldMap {
 }
 
 /// One record under `RESULT`.
-fn result(fields: FieldMap) -> FieldMap {
+pub(crate) fn result(fields: FieldMap) -> FieldMap {
     FieldMap::from_iter([("RESULT".to_string(), Field::Map(fields))])
 }
 
 /// `dict["m-" + i++]`, the numbered list a handler answers.
-fn numbered(prefix: &str, records: Vec<FieldMap>) -> FieldMap {
+pub(crate) fn numbered(prefix: &str, records: Vec<FieldMap>) -> FieldMap {
     let mut dict = FieldMap::new();
     for (index, record) in records.into_iter().enumerate() {
         dict.insert(wire::numbered(prefix, index), Field::Map(record));
@@ -1193,7 +1193,7 @@ fn present<'a>(request: &'a FieldMap, key: &str) -> Option<&'a Field> {
 /// `request[key].ToString()` for a value `ParseQueryString` can store. A list
 /// or a nested map answers .NET's type name, which no id, integer or boolean
 /// accepts, so the C# throws on it and this refuses it the same way.
-fn form_text(field: &Field) -> String {
+pub(crate) fn form_text(field: &Field) -> String {
     match field {
         Field::Str(text) => text.clone(),
         Field::Bool(true) => "True".to_string(),

@@ -519,8 +519,8 @@ const STAGES: [Stage; 10] = [
         doc: &[
             "The estate rows and the frame's installs: the parcel",
             "administrator, the region values, the region-info model, the",
-            "terrain row, the handshake builder, the write worker and the",
-            "water height.",
+            "terrain row, the handshake builder, the write worker, the",
+            "environment worker and the water height.",
         ],
         anchor: "    let mut stored_estate = None;",
         params: &[
@@ -559,6 +559,10 @@ const STAGES: [Stage; 10] = [
             Param {
                 name: "region_write_drive",
                 ty: "Option<tokio::task::JoinHandle<()>>",
+            },
+            Param {
+                name: "environment_store_drive",
+                ty: "&mut Option<tokio::task::JoinHandle<()>>",
             },
         ],
         outputs: &[("region_write_drive", "Option<tokio::task::JoinHandle<()>>")],
@@ -691,6 +695,10 @@ const STAGES: [Stage; 10] = [
             },
             Param {
                 name: "region_write_drive",
+                ty: "&mut Option<tokio::task::JoinHandle<()>>",
+            },
+            Param {
+                name: "environment_store_drive",
                 ty: "&mut Option<tokio::task::JoinHandle<()>>",
             },
             Param {
@@ -866,6 +874,10 @@ const STAGES: [Stage; 10] = [
             },
             Param {
                 name: "region_write_drive",
+                ty: "&mut Option<tokio::task::JoinHandle<()>>",
+            },
+            Param {
+                name: "environment_store_drive",
                 ty: "&mut Option<tokio::task::JoinHandle<()>>",
             },
             Param {

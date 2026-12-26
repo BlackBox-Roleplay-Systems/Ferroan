@@ -1,0 +1,5 @@
+# `mapimage.zoom-queue`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `mapimage.zoom-queue` | 1024 entries | `crates/ferroan-services/src/mapimage/zoom.rs` | soft | no | The pin's zoom queue is unbounded: `ZoomTileWorkQueue.Enqueue` (`MapImageService.cs` 150 and 174) adds to a static `Dictionary<UUID, HashSet<TileInfo>>` that a fire-and-forget worker drains after its 5000 ms fuse (298–393), with no depth anywhere on the path. The port's counterpart is one long-lived bounded worker that ends with the process: the waiting channel is of this depth, and one collect round stops at the same depth, so neither the queue nor the retained work passes the cap — a tile arriving past the full channel drops with this soft readout (the level-1 tile is still stored and served, and only its zoom parents miss this tile), and the items left in the channel when a full round stops collecting ride the drain pass after the batch, so nothing is dropped to enforce the round's depth. The pin's 5000 ms fuse is kept as the queue's arming delay after idle. |

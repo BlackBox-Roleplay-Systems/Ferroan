@@ -1,0 +1,24 @@
+username_avatar	request	region	llRequestUsername((key)"00000000-0000-0000-0000-000048400011")	event
+displayname_avatar	request	region	llRequestDisplayName((key)"00000000-0000-0000-0000-000048400011")	event
+username_zero	request	region	llRequestUsername((key)"00000000-0000-0000-0000-000000000000")	silent
+username_malformed	request	region	llRequestUsername((key)"not-a-key")	silent
+username_stranger	request	region	llRequestUsername((key)"00000000-0000-0000-0000-000048400014")	silent
+username_child	request	child	llRequestUsername((key)"00000000-0000-0000-0000-000048400012")	silent
+name2key_child	name2key	child	llName2Key("Cal Child")	silent
+name2key_avatar	name2key	region	llName2Key("Nora Present")	silent
+name2key_case	name2key	region	llName2Key("nora pReSeNt")	silent
+name2key_dot	name2key	region	llName2Key("Nora.Present")	silent
+name2key_spaces	name2key	region	llName2Key("  Nora   Present  ")	silent
+name2key_remainder	name2key	region	llName2Key("Nora Present Extra")	silent
+name2key_default_last	name2key	region	llName2Key("Nora")	silent
+name2key_unknown	name2key	region	llName2Key("Zed Unknown")	silent
+username_account	request	account	llRequestUsername((key)"00000000-0000-0000-0000-000048400016")	event
+displayname_account	request	account	llRequestDisplayName((key)"00000000-0000-0000-0000-000048400016")	event
+name2key_account	name2key	account	llName2Key("Ade Account")	silent
+name2key_default_resident	name2key	account	llName2Key("Lane")	silent
+name2key_account_unknown	name2key	account	llName2Key("Nobody Here")	silent
+username_nonascii	request	nonascii	llRequestUsername((key)"00000000-0000-0000-0000-000048400015")	event
+name2key_nonascii	name2key	nonascii	llName2Key("Ærø Lund")	silent
+name2key_nonascii_case	name2key	nonascii	llName2Key("ærø LUND")	silent
+primwide_ask	request	primwide	primwide	event
+primwide_listen	listen	primwide	primwide	event

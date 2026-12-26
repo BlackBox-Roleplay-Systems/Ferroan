@@ -1,0 +1,5 @@
+# `oar.objects-queue`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `oar.objects-queue` | 256 `objects/` events one OAR load may leave for the frame | `crates/ferroan-scene/src/oar/drive.rs` | soft | no | `DearchiveRegion` places every object inside the calling thread's one run (`ArchiveReadRequest.cs` 561-562), so it has no queue and no bound. Ferroan reads the archive on a worker off the frame thread and applies the events on the frame thread (D39), and this is the depth that separates them: the walk `try_send`s one event at a time into a channel built at `crates/ferroan-scene/src/frame/oar_objects.rs`, and when the queue is full it reports this id and waits for room, so nothing is dropped and the load is delayed rather than refused. One wait leaves one readout, cleared when the wait ends, so a load that waits often reports often and a load that waits once reports once. The frame drains at most `oar.objects-per-frame` per tick. |

@@ -76,8 +76,13 @@ const PATCH_DIFFS: &[&str] = &[
     "state-import.patch",
 ];
 
-/// SHA-256 of [`PATCH_FILES`]. Changing any file changes this.
-const PATCH_FINGERPRINT: &str = "4231f597f19dd6b7c833fda41be3f242de31fc7b7d5f5c8f9bf1ad82a19d99cb";
+/// SHA-256 of [`PATCH_FILES`]. Changing any file changes this. The value below
+/// is over the merged patch files: `ll-builtins.txt` carries Q478's
+/// `llGetAttachedListFiltered` integer form beside Q445's four key-value
+/// declarations, Q482's `llGetAgentRot` and Q474's `llSetHealth` and the ones
+/// origin/main added (Q472's `llGetVehicleFlags` and Q458's ground-texture
+/// pair among them).
+const PATCH_FINGERPRINT: &str = "170c429299a14f6824d0d0cb677fcd33a476b241991bd12985481efc9575517d";
 
 /// The most parameters one OSSL, `iw*` or `bot*` form may declare. Keep equal
 /// to `FERROAN_OSSL_MAX_PARAMS` in `src/executor.cpp`.
@@ -104,6 +109,7 @@ impl std::fmt::Debug for Fail {
 fn main() -> Result<(), Fail> {
     println!("cargo:rerun-if-env-changed=FERROAN_SLUA_ARCHIVE");
     println!("cargo:rerun-if-env-changed=FERROAN_REF");
+    println!("cargo:rerun-if-env-changed=FERROAN_TYPECHECK_ONLY");
     println!("cargo:rerun-if-env-changed=CMAKE_GENERATOR");
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_CONFORMANCE");
     println!("cargo:rerun-if-changed=build.rs");
@@ -116,6 +122,20 @@ fn main() -> Result<(), Fail> {
     let out = env_path("OUT_DIR")?;
     let manifest = env_path("CARGO_MANIFEST_DIR")?;
     generate_bindings(&manifest, &out)?;
+    // `cargo xtask check --windows` (Q818) type-checks this crate for a
+    // Windows target from a host with no Microsoft compiler. Under
+    // `FERROAN_TYPECHECK_ONLY` the build stops here, after the generated
+    // bindings above, which are the only artifacts this crate's Rust code
+    // includes, and skips the whole native chain below. A real build cannot
+    // come of it: the skip emits no `link_static` directives, so linking this
+    // crate against the engine fails, and the warning below names the skip.
+    if env::var_os("FERROAN_TYPECHECK_ONLY").is_some() {
+        println!(
+            "cargo:warning=FERROAN_TYPECHECK_ONLY is set: the SLua engine is not built and the \
+             shim is not compiled. This is a type check only; linking this crate fails."
+        );
+        return Ok(());
+    }
     let src = out.join("slua-src");
     let build = out.join("slua-build");
     let source_tag = obtain(&out, &src)?;

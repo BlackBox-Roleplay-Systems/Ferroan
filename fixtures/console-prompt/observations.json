@@ -1,0 +1,277 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "cases": [
+    {
+      "name": "the-question-line-and-the-y-answer",
+      "what": "The question line as the session reads it, the answer that reaches the handler, and the decision the pin\u0027s land clear makes on it.",
+      "question": "Are you sure that you want to clear all land parcels from Ferroan Test (y or n)",
+      "default": "n",
+      "posts": [
+        {
+          "path": "/StartSession/",
+          "status": 200,
+          "contentType": "text/xml",
+          "body": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CConsoleSession\u003E\u003CSessionID\u003E\u003Csession\u003E\u003C/SessionID\u003E\u003CPrompt\u003ERegion (Ferroan Test) # \u003C/Prompt\u003E\u003CHelpTree\u003E\u003CLevel Name=\u0022ask\u0022\u003E\u003CLevel Name=\u0022fixture\u0022\u003E\u003CCommand\u003E\u003CModule\u003EGeneral\u003C/Module\u003E\u003CShared\u003EFalse\u003C/Shared\u003E\u003CHelpText\u003Eask fixture\u003C/HelpText\u003E\u003CLongHelp\u003EPut a question to the session and wait for its answer.\u003C/LongHelp\u003E\u003CDescription\u003E\u003C/Description\u003E\u003C/Command\u003E\u003C/Level\u003E\u003C/Level\u003E\u003CLevel Name=\u0022show\u0022\u003E\u003CLevel Name=\u0022fixture\u0022\u003E\u003CCommand\u003E\u003CModule\u003EGeneral\u003C/Module\u003E\u003CShared\u003EFalse\u003C/Shared\u003E\u003CHelpText\u003Eshow fixture\u003C/HelpText\u003E\u003CLongHelp\u003EA command an ordinary post resolves while no question is open.\u003C/LongHelp\u003E\u003CDescription\u003E\u003C/Description\u003E\u003C/Command\u003E\u003C/Level\u003E\u003C/Level\u003E\u003C/HelpTree\u003E\u003C/ConsoleSession\u003E"
+        },
+        {
+          "path": "/SessionCommand/",
+          "status": 200,
+          "contentType": "text/xml",
+          "body": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CConsoleSession\u003E\u003CResult\u003EOK\u003C/Result\u003E\u003C/ConsoleSession\u003E"
+        },
+        {
+          "path": "/SessionCommand/",
+          "status": 200,
+          "contentType": "text/xml",
+          "body": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CConsoleSession\u003E\u003CResult\u003EOK\u003C/Result\u003E\u003C/ConsoleSession\u003E"
+        }
+      ],
+      "lines": [
+        {
+          "number": 3,
+          "level": "",
+          "prompt": true,
+          "command": false,
+          "input": false,
+          "text": "Are you sure that you want to clear all land parcels from Ferroan Test (y or n) [n]: "
+        },
+        {
+          "number": 4,
+          "level": "",
+          "prompt": false,
+          "command": false,
+          "input": true,
+          "text": "y"
+        },
+        {
+          "number": 5,
+          "level": "",
+          "prompt": false,
+          "command": false,
+          "input": false,
+          "text": "ask fixture answered [y] = confirmed"
+        }
+      ],
+      "answer": "y",
+      "expectingInput": true
+    },
+    {
+      "name": "the-default-on-an-empty-answer",
+      "what": "An empty answer echoes an empty input line and takes the default, ConsoleBase.cs 147-148.",
+      "question": "Are you sure that you want to clear all land parcels from Ferroan Test (y or n)",
+      "default": "n",
+      "posts": [
+        {
+          "path": "/StartSession/",
+          "status": 200,
+          "contentType": "text/xml",
+          "body": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CConsoleSession\u003E\u003CSessionID\u003E\u003Csession\u003E\u003C/SessionID\u003E\u003CPrompt\u003ERegion (Ferroan Test) # \u003C/Prompt\u003E\u003CHelpTree\u003E\u003CLevel Name=\u0022ask\u0022\u003E\u003CLevel Name=\u0022fixture\u0022\u003E\u003CCommand\u003E\u003CModule\u003EGeneral\u003C/Module\u003E\u003CShared\u003EFalse\u003C/Shared\u003E\u003CHelpText\u003Eask fixture\u003C/HelpText\u003E\u003CLongHelp\u003EPut a question to the session and wait for its answer.\u003C/LongHelp\u003E\u003CDescription\u003E\u003C/Description\u003E\u003C/Command\u003E\u003C/Level\u003E\u003C/Level\u003E\u003CLevel Name=\u0022show\u0022\u003E\u003CLevel Name=\u0022fixture\u0022\u003E\u003CCommand\u003E\u003CModule\u003EGeneral\u003C/Module\u003E\u003CShared\u003EFalse\u003C/Shared\u003E\u003CHelpText\u003Eshow fixture\u003C/HelpText\u003E\u003CLongHelp\u003EA command an ordinary post resolves while no question is open.\u003C/LongHelp\u003E\u003CDescription\u003E\u003C/Description\u003E\u003C/Command\u003E\u003C/Level\u003E\u003C/Level\u003E\u003C/HelpTree\u003E\u003C/ConsoleSession\u003E"
+        },
+        {
+          "path": "/SessionCommand/",
+          "status": 200,
+          "contentType": "text/xml",
+          "body": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CConsoleSession\u003E\u003CResult\u003EOK\u003C/Result\u003E\u003C/ConsoleSession\u003E"
+        },
+        {
+          "path": "/SessionCommand/",
+          "status": 200,
+          "contentType": "text/xml",
+          "body": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CConsoleSession\u003E\u003CResult\u003EOK\u003C/Result\u003E\u003C/ConsoleSession\u003E"
+        }
+      ],
+      "lines": [
+        {
+          "number": 3,
+          "level": "",
+          "prompt": true,
+          "command": false,
+          "input": false,
+          "text": "Are you sure that you want to clear all land parcels from Ferroan Test (y or n) [n]: "
+        },
+        {
+          "number": 4,
+          "level": "",
+          "prompt": false,
+          "command": false,
+          "input": true,
+          "text": ""
+        },
+        {
+          "number": 5,
+          "level": "",
+          "prompt": false,
+          "command": false,
+          "input": false,
+          "text": "ask fixture answered [n] = aborted"
+        }
+      ],
+      "answer": "n",
+      "expectingInput": true
+    },
+    {
+      "name": "an-ordinary-command-while-a-question-is-open",
+      "what": "A command posted while a question is open is the answer to it and is not resolved: RemoteConsole.cs 312 tests isCommand, which ConsoleBase.cs 146 passes false for a question, so the branch a question reaches is 274-277 and 312 is not taken.",
+      "question": "Are you sure that you want to clear all land parcels from Ferroan Test (y or n)",
+      "default": "n",
+      "posts": [
+        {
+          "path": "/StartSession/",
+          "status": 200,
+          "contentType": "text/xml",
+          "body": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CConsoleSession\u003E\u003CSessionID\u003E\u003Csession\u003E\u003C/SessionID\u003E\u003CPrompt\u003ERegion (Ferroan Test) # \u003C/Prompt\u003E\u003CHelpTree\u003E\u003CLevel Name=\u0022ask\u0022\u003E\u003CLevel Name=\u0022fixture\u0022\u003E\u003CCommand\u003E\u003CModule\u003EGeneral\u003C/Module\u003E\u003CShared\u003EFalse\u003C/Shared\u003E\u003CHelpText\u003Eask fixture\u003C/HelpText\u003E\u003CLongHelp\u003EPut a question to the session and wait for its answer.\u003C/LongHelp\u003E\u003CDescription\u003E\u003C/Description\u003E\u003C/Command\u003E\u003C/Level\u003E\u003C/Level\u003E\u003CLevel Name=\u0022show\u0022\u003E\u003CLevel Name=\u0022fixture\u0022\u003E\u003CCommand\u003E\u003CModule\u003EGeneral\u003C/Module\u003E\u003CShared\u003EFalse\u003C/Shared\u003E\u003CHelpText\u003Eshow fixture\u003C/HelpText\u003E\u003CLongHelp\u003EA command an ordinary post resolves while no question is open.\u003C/LongHelp\u003E\u003CDescription\u003E\u003C/Description\u003E\u003C/Command\u003E\u003C/Level\u003E\u003C/Level\u003E\u003C/HelpTree\u003E\u003C/ConsoleSession\u003E"
+        },
+        {
+          "path": "/SessionCommand/",
+          "status": 200,
+          "contentType": "text/xml",
+          "body": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CConsoleSession\u003E\u003CResult\u003EOK\u003C/Result\u003E\u003C/ConsoleSession\u003E"
+        },
+        {
+          "path": "/SessionCommand/",
+          "status": 200,
+          "contentType": "text/xml",
+          "body": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CConsoleSession\u003E\u003CResult\u003EOK\u003C/Result\u003E\u003C/ConsoleSession\u003E"
+        }
+      ],
+      "lines": [
+        {
+          "number": 3,
+          "level": "",
+          "prompt": true,
+          "command": false,
+          "input": false,
+          "text": "Are you sure that you want to clear all land parcels from Ferroan Test (y or n) [n]: "
+        },
+        {
+          "number": 4,
+          "level": "",
+          "prompt": false,
+          "command": false,
+          "input": true,
+          "text": "show fixture"
+        },
+        {
+          "number": 5,
+          "level": "",
+          "prompt": false,
+          "command": false,
+          "input": false,
+          "text": "ask fixture answered [show fixture] = aborted"
+        }
+      ],
+      "answer": "show fixture",
+      "expectingInput": true
+    },
+    {
+      "name": "a-second-session-answers",
+      "what": "m_InputData and m_DataEvent are fields of the console, not of a ConsoleConnection (RemoteConsole.cs 116-125), so any session\u0027s post answers whichever question is open; 109-115 names the race and leaves it.",
+      "question": "Are you sure that you want to clear all land parcels from Ferroan Test (y or n)",
+      "default": "n",
+      "posts": [
+        {
+          "path": "/StartSession/",
+          "status": 200,
+          "contentType": "text/xml",
+          "body": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CConsoleSession\u003E\u003CSessionID\u003E\u003Csession\u003E\u003C/SessionID\u003E\u003CPrompt\u003ERegion (Ferroan Test) # \u003C/Prompt\u003E\u003CHelpTree\u003E\u003CLevel Name=\u0022ask\u0022\u003E\u003CLevel Name=\u0022fixture\u0022\u003E\u003CCommand\u003E\u003CModule\u003EGeneral\u003C/Module\u003E\u003CShared\u003EFalse\u003C/Shared\u003E\u003CHelpText\u003Eask fixture\u003C/HelpText\u003E\u003CLongHelp\u003EPut a question to the session and wait for its answer.\u003C/LongHelp\u003E\u003CDescription\u003E\u003C/Description\u003E\u003C/Command\u003E\u003C/Level\u003E\u003C/Level\u003E\u003CLevel Name=\u0022show\u0022\u003E\u003CLevel Name=\u0022fixture\u0022\u003E\u003CCommand\u003E\u003CModule\u003EGeneral\u003C/Module\u003E\u003CShared\u003EFalse\u003C/Shared\u003E\u003CHelpText\u003Eshow fixture\u003C/HelpText\u003E\u003CLongHelp\u003EA command an ordinary post resolves while no question is open.\u003C/LongHelp\u003E\u003CDescription\u003E\u003C/Description\u003E\u003C/Command\u003E\u003C/Level\u003E\u003C/Level\u003E\u003C/HelpTree\u003E\u003C/ConsoleSession\u003E"
+        },
+        {
+          "path": "/StartSession/",
+          "status": 200,
+          "contentType": "text/xml",
+          "body": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CConsoleSession\u003E\u003CSessionID\u003E\u003Csession\u003E\u003C/SessionID\u003E\u003CPrompt\u003ERegion (Ferroan Test) # \u003C/Prompt\u003E\u003CHelpTree\u003E\u003CLevel Name=\u0022ask\u0022\u003E\u003CLevel Name=\u0022fixture\u0022\u003E\u003CCommand\u003E\u003CModule\u003EGeneral\u003C/Module\u003E\u003CShared\u003EFalse\u003C/Shared\u003E\u003CHelpText\u003Eask fixture\u003C/HelpText\u003E\u003CLongHelp\u003EPut a question to the session and wait for its answer.\u003C/LongHelp\u003E\u003CDescription\u003E\u003C/Description\u003E\u003C/Command\u003E\u003C/Level\u003E\u003C/Level\u003E\u003CLevel Name=\u0022show\u0022\u003E\u003CLevel Name=\u0022fixture\u0022\u003E\u003CCommand\u003E\u003CModule\u003EGeneral\u003C/Module\u003E\u003CShared\u003EFalse\u003C/Shared\u003E\u003CHelpText\u003Eshow fixture\u003C/HelpText\u003E\u003CLongHelp\u003EA command an ordinary post resolves while no question is open.\u003C/LongHelp\u003E\u003CDescription\u003E\u003C/Description\u003E\u003C/Command\u003E\u003C/Level\u003E\u003C/Level\u003E\u003C/HelpTree\u003E\u003C/ConsoleSession\u003E"
+        },
+        {
+          "path": "/SessionCommand/",
+          "status": 200,
+          "contentType": "text/xml",
+          "body": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CConsoleSession\u003E\u003CResult\u003EOK\u003C/Result\u003E\u003C/ConsoleSession\u003E"
+        },
+        {
+          "path": "/SessionCommand/",
+          "status": 200,
+          "contentType": "text/xml",
+          "body": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CConsoleSession\u003E\u003CResult\u003EOK\u003C/Result\u003E\u003C/ConsoleSession\u003E"
+        }
+      ],
+      "lines": [
+        {
+          "number": 3,
+          "level": "",
+          "prompt": true,
+          "command": false,
+          "input": false,
+          "text": "Are you sure that you want to clear all land parcels from Ferroan Test (y or n) [n]: "
+        },
+        {
+          "number": 4,
+          "level": "",
+          "prompt": false,
+          "command": false,
+          "input": true,
+          "text": "Y"
+        },
+        {
+          "number": 5,
+          "level": "",
+          "prompt": false,
+          "command": false,
+          "input": false,
+          "text": "ask fixture answered [Y] = confirmed"
+        }
+      ],
+      "answer": "Y",
+      "expectingInput": true
+    },
+    {
+      "name": "the-asking-session-closes-while-a-question-is-open",
+      "what": "HandleHttpCloseSession (464-509) removes the connection and nothing else, so the question stays open and the closed session\u0027s own post is refused 404 as SessionCommand refuses an unknown id (543-546). DoExpire (362-385) ends at the same two statements, so an expired session leaves the question open the same way.",
+      "question": "Are you sure that you want to clear all land parcels from Ferroan Test (y or n)",
+      "default": "n",
+      "posts": [
+        {
+          "path": "/StartSession/",
+          "status": 200,
+          "contentType": "text/xml",
+          "body": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CConsoleSession\u003E\u003CSessionID\u003E\u003Csession\u003E\u003C/SessionID\u003E\u003CPrompt\u003ERegion (Ferroan Test) # \u003C/Prompt\u003E\u003CHelpTree\u003E\u003CLevel Name=\u0022ask\u0022\u003E\u003CLevel Name=\u0022fixture\u0022\u003E\u003CCommand\u003E\u003CModule\u003EGeneral\u003C/Module\u003E\u003CShared\u003EFalse\u003C/Shared\u003E\u003CHelpText\u003Eask fixture\u003C/HelpText\u003E\u003CLongHelp\u003EPut a question to the session and wait for its answer.\u003C/LongHelp\u003E\u003CDescription\u003E\u003C/Description\u003E\u003C/Command\u003E\u003C/Level\u003E\u003C/Level\u003E\u003CLevel Name=\u0022show\u0022\u003E\u003CLevel Name=\u0022fixture\u0022\u003E\u003CCommand\u003E\u003CModule\u003EGeneral\u003C/Module\u003E\u003CShared\u003EFalse\u003C/Shared\u003E\u003CHelpText\u003Eshow fixture\u003C/HelpText\u003E\u003CLongHelp\u003EA command an ordinary post resolves while no question is open.\u003C/LongHelp\u003E\u003CDescription\u003E\u003C/Description\u003E\u003C/Command\u003E\u003C/Level\u003E\u003C/Level\u003E\u003C/HelpTree\u003E\u003C/ConsoleSession\u003E"
+        },
+        {
+          "path": "/StartSession/",
+          "status": 200,
+          "contentType": "text/xml",
+          "body": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CConsoleSession\u003E\u003CSessionID\u003E\u003Csession\u003E\u003C/SessionID\u003E\u003CPrompt\u003ERegion (Ferroan Test) # \u003C/Prompt\u003E\u003CHelpTree\u003E\u003CLevel Name=\u0022ask\u0022\u003E\u003CLevel Name=\u0022fixture\u0022\u003E\u003CCommand\u003E\u003CModule\u003EGeneral\u003C/Module\u003E\u003CShared\u003EFalse\u003C/Shared\u003E\u003CHelpText\u003Eask fixture\u003C/HelpText\u003E\u003CLongHelp\u003EPut a question to the session and wait for its answer.\u003C/LongHelp\u003E\u003CDescription\u003E\u003C/Description\u003E\u003C/Command\u003E\u003C/Level\u003E\u003C/Level\u003E\u003CLevel Name=\u0022show\u0022\u003E\u003CLevel Name=\u0022fixture\u0022\u003E\u003CCommand\u003E\u003CModule\u003EGeneral\u003C/Module\u003E\u003CShared\u003EFalse\u003C/Shared\u003E\u003CHelpText\u003Eshow fixture\u003C/HelpText\u003E\u003CLongHelp\u003EA command an ordinary post resolves while no question is open.\u003C/LongHelp\u003E\u003CDescription\u003E\u003C/Description\u003E\u003C/Command\u003E\u003C/Level\u003E\u003C/Level\u003E\u003C/HelpTree\u003E\u003C/ConsoleSession\u003E"
+        },
+        {
+          "path": "/SessionCommand/",
+          "status": 200,
+          "contentType": "text/xml",
+          "body": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CConsoleSession\u003E\u003CResult\u003EOK\u003C/Result\u003E\u003C/ConsoleSession\u003E"
+        },
+        {
+          "path": "/CloseSession/",
+          "status": 200,
+          "contentType": "text/xml",
+          "body": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CConsoleSession\u003E\u003CResult\u003EOK\u003C/Result\u003E\u003C/ConsoleSession\u003E"
+        },
+        {
+          "path": "/SessionCommand/",
+          "status": 404,
+          "contentType": "text/plain",
+          "body": ""
+        }
+      ],
+      "lines": [
+        {
+          "number": 3,
+          "level": "",
+          "prompt": true,
+          "command": false,
+          "input": false,
+          "text": "Are you sure that you want to clear all land parcels from Ferroan Test (y or n) [n]: "
+        }
+      ],
+      "answer": null,
+      "expectingInput": true
+    }
+  ]
+}

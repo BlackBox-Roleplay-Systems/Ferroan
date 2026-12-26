@@ -48,7 +48,7 @@ mod open;
 mod service;
 mod store;
 
-pub use appearance::{AppearanceItem, AvatarAppearance, WearableLayers};
+pub use appearance::{AppearanceItem, AvatarAppearance, DEFAULT_ITEMS, WearableLayers};
 pub use http::AvatarHttp;
 pub use model::{AvatarRow, DEFAULT_REALM};
 pub use open::AvatarError;

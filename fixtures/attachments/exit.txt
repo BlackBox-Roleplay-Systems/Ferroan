@@ -1,0 +1,256 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+openmetaverse 1.2.0.0
+env culture=
+source Source/OpenSim.Region.CoreModules/Avatar/Attachments/AttachmentsModule.cs (DeRezAttachments 546-574, DeleteAttachmentsFromScene 576-592, DetachSingleAttachmentToInv 916-977, UpdateDetachedObject 1242-1277, UpdateKnownItem 1028-1108)
+source Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs (AttachmentPoint 445-458, HasPrivateAttachmentPoint 467-474, DeleteGroupFromScene 3014-3052), ScenePresence.cs (HasMovedAway 7586-7628, SendKillTo 7632-7642, GetAttachments 5882-5886, RemoveAttachment 5991-5997, ClearAttachments 5999-6008)
+source Source/OpenSim.Region.Framework/Scenes/Scene.cs (m_AssetService 335, AssetService 609-623, DeleteSceneObject 2923-2926 and 2934-2983, RemoveClient 4009-4112 with its derez block 4081-4092 and its kill 4085-4091, SendKillObject 4156-4169, GetScenePresences 5778, GetSceneObjectGroup 5823), Scene.Inventory.cs (CreateAsset 1650-1657)
+source Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs (SendEntityUpdate 4900-4919, ProcessEntityUpdates 5055-5060, the m_killRecord flush 5788-5793), Source/OpenSim.Region.Framework/Scenes/GodController.cs (HasMovedAway 248-256), Source/OpenSim.Region.CoreModules/Framework/InventoryAccess/InventoryAccessModule.cs (BasicInventoryAccessModule.UpdateInventoryItemAsset 422-440)
+sender the pin's own methods run over a real test scene: AttachmentsModule.DeRezAttachments, DetachSingleAttachmentToInv, DeleteAttachmentsFromScene and UpdateKnownItem, ScenePresence.HasMovedAway and SendKillTo, Scene, SceneObjectGroup.DeleteGroupFromScene, SceneObjectSerializer, LocalInventoryServicesConnector and TestClient
+harness one fresh SceneHelpers and Scene per case on the detach round's stack, with the detach round's wear and its two-prim linkset; the second presence is seated in every case, because 3029's ForEachScenePresence and 7618's loop both reach it and SendKillTo (7641) has no null guard on the recipient's client
+harness the fixture's four call values are three of the pin's own methods and none is a transcription of them: DeRezAttachments (546) is what RemoveClient 4083 raises, DetachSingleAttachmentToInv (916) is what packets 113 and 397 reach on both the worn and the temp case, and HasMovedAway (7586) is what the entity transfer raises on both hop arms, deleting at 7590 and 7626
+harness the near arm's 7592 gate is reached by setting ScenePresence's private m_currentParcelHide: ParcelHideThisAvatar (275-281) is get-only and its field is written only from a land parcel's SeeAVs (224 and 2430), so without that the near arm returns at 7593 and 7603's list is never reached
+harness the same case copies the wearer's private m_currentParcelUUID onto the second presence, because 7601 compares the two presences' parcels and the property setter (203-230) both clears the hide flag back to what the land says and fires ParcelCrossCheck (7415), whose own kills would land in the recording; parcel-match reports the two after that copy
+harness the scene registers no asset-service module, so Scene.AssetService (609-623) throws with none; the harness installs a recording IAssetService in its place, because UpdateInventoryItemAsset's first act (431) is AssetService.Store and 1105's answer is what 1106 reads. The proxy forwards to nothing and answers default, which the pin does not read at that call site
+harness no local id, no asset id and no item id is a fixture value: the scene seeds its allocation counter from Random.Shared (Scene.cs 870), CreateAsset makes the asset with UUID.Random() (Scene.Inventory.cs 1652) and the wear's copy path makes the item with UUID.Random(), so kills and entity updates are recorded by role (root|wearer|other|unknown), the item's asset by set|zero, the inventory update's answer by found|missing and the stored asset's xml by its group element and its part count rather than by its length, which the same counter moves between two runs of one rig
+harness the exit disposes the group — 1276 and 947 on the two module paths, 2981 on the delete path's removeScripts true — so the after side reads IsDeleted, the scene's own lookup, the attachment list and the appearance record, and never a disposed part
+harness the save queue is drained before the call: the presence's login (AvatarFactoryModule 267) and the wear (1421) each queue an entry and none of the four exits posts to the factory, so an entry left standing would report the wear rather than the exit
+harness no absolute time reaches the file: Rezzed is not read, the save deadline is not rendered and floats are invariant R
+case logout-body-point
+wear worn
+call logout-derez
+point 1
+hide false
+enabled true
+attached true
+group 00000000-0000-0000-0000-000000000010
+prim-count 2
+witnesses 1
+before is-attachment true
+before attached-avatar wearer
+before attachment-count 1
+before from-item-id set
+before group-changed true
+before save-queue present
+threw none
+after is-deleted true
+after group-gone true
+after is-attachment false
+after attached-avatar zero
+after attachment-count 0
+after appearance 1
+after appearance-entry 1 from-item asset-set
+after group-changed false
+after save-queue absent
+wearer kills 1
+wearer kill-entry 1 root
+wearer entity-updates 1
+wearer entity-update-entry 1 Kill root
+wearer inventory-updates 1
+wearer inventory-update-entry 1 flags 0 base-perms 581647 current-perms 581647 next-perms 532480 everyone-perms 0 groupperms 0 name hudPart1 desc  asset set asset-type 6 inv-type 6
+other kills 1
+other kill-entry 1 root
+other entity-updates 1
+other entity-update-entry 1 Kill root
+other inventory-updates 0
+get-item 1
+get-item-entry 1 asked from-item found owner-wearer
+asset-store 1
+asset-store-entry 1 type 6 name hudPart1 desc  creator wearer data group parts 2
+update-item 1
+update-item-entry 1 flags 0 base-perms 581647 current-perms 581647 next-perms 532480 everyone-perms 0 groupperms 0 name hudPart1 desc  asset set asset-type 6 inv-type 6
+case logout-private-hud
+wear worn
+call logout-derez
+point 31
+hide false
+enabled true
+attached true
+group 00000000-0000-0000-0000-000000000010
+prim-count 2
+witnesses 1
+before is-attachment true
+before attached-avatar wearer
+before attachment-count 1
+before from-item-id set
+before group-changed true
+before save-queue present
+threw none
+after is-deleted true
+after group-gone true
+after is-attachment false
+after attached-avatar zero
+after attachment-count 0
+after appearance 1
+after appearance-entry 31 from-item asset-set
+after group-changed false
+after save-queue absent
+wearer kills 1
+wearer kill-entry 1 root
+wearer entity-updates 1
+wearer entity-update-entry 1 Kill root
+wearer inventory-updates 1
+wearer inventory-update-entry 1 flags 0 base-perms 581647 current-perms 581647 next-perms 532480 everyone-perms 0 groupperms 0 name hudPart1 desc  asset set asset-type 6 inv-type 6
+other kills 0
+other entity-updates 0
+other inventory-updates 0
+get-item 1
+get-item-entry 1 asked from-item found owner-wearer
+asset-store 1
+asset-store-entry 1 type 6 name hudPart1 desc  creator wearer data group parts 2
+update-item 1
+update-item-entry 1 flags 0 base-perms 581647 current-perms 581647 next-perms 532480 everyone-perms 0 groupperms 0 name hudPart1 desc  asset set asset-type 6 inv-type 6
+case detach-inventory-body-point
+wear worn
+call detach-inventory
+point 1
+hide false
+enabled true
+attached true
+group 00000000-0000-0000-0000-000000000010
+prim-count 2
+witnesses 1
+before is-attachment true
+before attached-avatar wearer
+before attachment-count 1
+before from-item-id set
+before group-changed true
+before save-queue present
+threw none
+after is-deleted true
+after group-gone true
+after is-attachment false
+after attached-avatar zero
+after attachment-count 0
+after appearance 0
+after group-changed false
+after save-queue present
+wearer kills 1
+wearer kill-entry 1 root
+wearer entity-updates 1
+wearer entity-update-entry 1 Kill root
+wearer inventory-updates 1
+wearer inventory-update-entry 1 flags 0 base-perms 581647 current-perms 581647 next-perms 532480 everyone-perms 0 groupperms 0 name hudPart1 desc  asset set asset-type 6 inv-type 6
+other kills 1
+other kill-entry 1 root
+other entity-updates 1
+other entity-update-entry 1 Kill root
+other inventory-updates 0
+get-item 1
+get-item-entry 1 asked from-item found owner-wearer
+asset-store 1
+asset-store-entry 1 type 6 name hudPart1 desc  creator wearer data group parts 2
+update-item 1
+update-item-entry 1 flags 0 base-perms 581647 current-perms 581647 next-perms 532480 everyone-perms 0 groupperms 0 name hudPart1 desc  asset set asset-type 6 inv-type 6
+case detach-inventory-temp
+wear temp
+call detach-inventory
+point 1
+hide false
+enabled true
+attached true
+group 00000000-0000-0000-0000-000000000010
+prim-count 2
+witnesses 1
+before is-attachment true
+before attached-avatar wearer
+before attachment-count 1
+before from-item-id zero
+before group-changed true
+before save-queue present
+threw none
+after is-deleted true
+after group-gone true
+after is-attachment true
+after attached-avatar wearer
+after attachment-count 0
+after appearance 0
+after group-changed true
+after save-queue absent
+wearer kills 1
+wearer kill-entry 1 root
+wearer entity-updates 1
+wearer entity-update-entry 1 Kill root
+wearer inventory-updates 0
+other kills 1
+other kill-entry 1 root
+other entity-updates 1
+other entity-update-entry 1 Kill root
+other inventory-updates 0
+get-item 0
+asset-store 0
+update-item 0
+case moved-away-far
+wear worn
+call moved-away-far
+point 1
+hide false
+enabled true
+attached true
+group 00000000-0000-0000-0000-000000000010
+prim-count 2
+witnesses 1
+before is-attachment true
+before attached-avatar wearer
+before attachment-count 1
+before from-item-id set
+before group-changed true
+before save-queue present
+threw none
+after is-deleted true
+after group-gone true
+after is-attachment true
+after attached-avatar wearer
+after attachment-count 0
+after appearance 1
+after appearance-entry 1 from-item asset-set
+after group-changed true
+after save-queue absent
+wearer kills 1
+wearer kill-entry 1 other
+wearer entity-updates 0
+wearer inventory-updates 0
+other kills 2
+other kill-entry 1 root
+other kill-entry 2 wearer
+other entity-updates 0
+other inventory-updates 0
+get-item 0
+asset-store 0
+update-item 0
+case moved-away-near-hidden
+wear worn
+call moved-away-near
+point 1
+hide true
+enabled true
+attached true
+group 00000000-0000-0000-0000-000000000010
+prim-count 2
+witnesses 1
+before is-attachment true
+before attached-avatar wearer
+before attachment-count 1
+before from-item-id set
+before group-changed true
+before save-queue present
+parcel-match true
+threw none
+after is-deleted true
+after group-gone true
+after is-attachment true
+after attached-avatar wearer
+after attachment-count 0
+after appearance 1
+after appearance-entry 1 from-item asset-set
+after group-changed true
+after save-queue absent
+wearer kills 1
+wearer kill-entry 1 other
+wearer entity-updates 0
+wearer inventory-updates 0
+other kills 0
+other entity-updates 0
+other inventory-updates 0
+get-item 0
+asset-store 0
+update-item 0

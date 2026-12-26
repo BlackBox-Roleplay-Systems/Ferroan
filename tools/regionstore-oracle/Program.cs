@@ -19,6 +19,9 @@ using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Region.Framework.Scenes.Serialization;
 using OpenSim.Region.PhysicsModules.SharedBase;
+// Aliased because `System.Globalization` also carries a `RegionInfo` that
+// would make the pin's unqualified `RegionInfo` uses ambiguous.
+using CultureInfo = System.Globalization.CultureInfo;
 
 const string Region = "11111111-1111-1111-1111-111111111111";
 const string OtherRegion = "22222222-2222-2222-2222-222222222222";
@@ -48,9 +51,65 @@ const string RewriteGroup = "88888888-8888-8888-8888-888888888880";
 const string RewriteRoot = "88888888-8888-8888-8888-888888888881";
 const string RewriteChild = "88888888-8888-8888-8888-888888888882";
 
+// The Q75 object-write swap (P2.9b). The xtask mirrors these ids and the
+// two regions: the pin's own store path writes region A, Ferroan's writers
+// write region B, and the raw cells of the two must agree. The parcel, owner
+// and claim date repeat the persist oracle's, whose LandData defaults
+// Ferroan's default-parcel writer reproduces cell for cell.
+const string SwapParcel = "00000000-0000-0000-0000-0000000000c1";
+const string SwapOwner = "00000000-0000-0000-0000-000000000210";
+const string SwapRoot = "00000000-0000-0000-0000-00000000075a";
+const string SwapChild = "00000000-0000-0000-0000-00000000075b";
+const string SwapItem = "00000000-0000-0000-0000-00000000075c";
+const string SwapAsset = "00000000-0000-0000-0000-00000000075d";
+const string SwapSound = "00000000-0000-0000-0000-00000000075e";
+const string SwapRootTexture = "00000000-0000-0000-0000-00000000075f";
+const string SwapChildTexture = "00000000-0000-0000-0000-000000000760";
+const string SwapAnimation = "00000000-0000-0000-0000-000000000761";
+const string SwapLastOwner = "00000000-0000-0000-0000-000000000762";
+const string SwapItemGroup = "00000000-0000-0000-0000-000000000763";
+const string SwapExperience = "00000000-0000-0000-0000-000000000764";
+// Q668's reopen store (P2.9c, Q383): one linkset in region 33333333-… whose
+// root carries a live store. The ids sit in the reopen region's own block so a
+// reader can tell them from the swap's, and no schema key collides: `prims`,
+// `primshapes` and `land` key on the object or parcel id alone.
+const string ReopenRoot = "33333333-3333-3333-3333-000000000765";
+const string ReopenChild = "33333333-3333-3333-3333-000000000766";
+const string ReopenRootTexture = "33333333-3333-3333-3333-000000000767";
+const string ReopenChildTexture = "33333333-3333-3333-3333-000000000768";
+const string ReopenOwner = "33333333-3333-3333-3333-000000000210";
+// The value at the size limit: `LINKSETDATA_MAX` is 131072 (LinksetData.cs 15)
+// and the key `quota` costs 5 accounted bytes, so this write's cost is 131075.
+// The pin tests the account before it stores and charges after it stores
+// (TB224, section 5 item 6), and `GetCost` 440-461 charges an empty password
+// nothing and an 11-character password the 32-byte floor, so the account ends
+// at 131166 used — 53 for `locked` (6 + 15 + 32), 38 for `greeting` (8 + 30
+// UTF-8 bytes) and 131075 for `quota` — past the maximum, with `BytesFree`
+// clamped at 0 by LinksetDataAccountingDelta 385-391. The column carries both
+// figures and a reader that recomputes them differs.
+const int ReopenQuotaValueBytes = 131_070;
+// Q668's near-full merge, the same case Q667 recorded as `merge-near-cap` in
+// fixtures/linkset-data/cases.json: a destination one byte free holding `b0`
+// and a 131069-byte value, a source of four keys, and the merge the pin runs.
+// The row's first demand — that the same near-full merge's column matches on
+// MySQL and on PostgreSQL — is a figure about the column, and that fixture
+// carries the column as a length and a digest for exactly this reason: 131 KiB
+// of JSON in a committed file for a text its own length and hash already fix.
+// The two constants below are that fixture's `root_column_length` and
+// `root_column_sha256`, and `ReopenMergeGroup` asserts the store it builds
+// serialises to them, so a state that drifts fails at the seed rather than in
+// a comparison far away.
+const string ReopenMergeRoot = "33333333-3333-3333-3333-000000000769";
+const string ReopenMergeTexture = "33333333-3333-3333-3333-000000000770";
+const int ReopenMergeValueBytes = 131_069;
+const int ReopenMergeColumnLength = 131_177;
+const string ReopenMergeColumnSha256 =
+    "d64a3a0aba07f392160e38ee947f12127ca94dafd6d5b4453b6c22eec266c21c";
+const int SwapClaim = 1700000000;
+
 if (args.Length == 0)
 {
-    Console.Error.WriteLine("usage: regionstore-oracle seed <db> | prim-seed <db> <region-uuid> <owner-uuid> | prim-load-seed <db> <region-uuid> <owner-uuid> | load <db> <region-uuid> <pin> | bulk <db> <region-uuid> <count> | mysql-seed <ado> | mysql-load <ado> <region-uuid> <pin> | postgres-seed <ado> | postgres-load <ado> <region-uuid> <pin> | settings-seed <db> | settings-load <db> <region-uuid> <pin> | settings-store <db> <region-uuid> <pin> | settings-read <db> <region-uuid> <pin> | settings-resave <db> <region-uuid> <pin> | mysql-settings-store <ado> <region-uuid> <pin> | mysql-settings-read <ado> <region-uuid> <pin> | mysql-settings-resave <ado> <region-uuid> <pin> | postgres-settings-store <ado> <region-uuid> <pin> | postgres-settings-read <ado> <region-uuid> <pin> | postgres-settings-resave <ado> <region-uuid> <pin> | serialize <db> <region-uuid> <pin> | read <xml-json> <pin> | coalesced <xml-dump> <pin> | probe <probe-json> <pin> | parcels <scratch-db> <seed-sql> <region-uuid> <pin> | terrain-load <db> <region-uuid> <pin> | mysql-terrain-load <ado> <region-uuid> <pin> | postgres-terrain-load <ado> <region-uuid> <pin> | mysql-terrain-seed <ado> <region-uuid> | postgres-terrain-seed <ado> <region-uuid> | environment-text <pin> | environment-apply <pin> | reopen-seed <mysql|postgres> <ado> <region> | reopen-load <mysql|postgres> <ado> <region> <pin> | environment-load <db> <region-uuid> <pin> | environment-store <db> <region-uuid> <pin> | environment-remove <db> <region-uuid> <pin> | mysql-environment-load <ado> <region-uuid> <pin> | mysql-environment-store <ado> <region-uuid> <pin> | mysql-environment-remove <ado> <region-uuid> <pin> | postgres-environment-load <ado> <region-uuid> <pin> | postgres-environment-store <ado> <region-uuid> <pin> | postgres-environment-remove <ado> <region-uuid> <pin> | scales <pin> | inertia <pin> | rotation-crosscheck <pin>");
+    Console.Error.WriteLine("usage: regionstore-oracle seed <db> | prim-seed <db> <region-uuid> <owner-uuid> | prim-load-seed <db> <region-uuid> <owner-uuid> | load <db> <region-uuid> <pin> | bulk <db> <region-uuid> <count> | mysql-seed <ado> | mysql-load <ado> <region-uuid> <pin> | mysql-schema <ado> | mysql-object-store <ado> <region-uuid> | mysql-object-remove <ado> <region-uuid> | mysql-raw-dump <ado> <region-uuid> <pin> | postgres-seed <ado> | postgres-load <ado> <region-uuid> <pin> | postgres-object-store <ado> <region-uuid> | postgres-object-remove <ado> <region-uuid> | postgres-raw-dump <ado> <region-uuid> <pin> | settings-seed <db> | settings-load <db> <region-uuid> <pin> | settings-store <db> <region-uuid> <pin> | settings-read <db> <region-uuid> <pin> | settings-resave <db> <region-uuid> <pin> | mysql-settings-store <ado> <region-uuid> <pin> | mysql-settings-read <ado> <region-uuid> <pin> | mysql-settings-resave <ado> <region-uuid> <pin> | postgres-settings-store <ado> <region-uuid> <pin> | postgres-settings-read <ado> <region-uuid> <pin> | postgres-settings-resave <ado> <region-uuid> <pin> | serialize <db> <region-uuid> <pin> | read <xml-json> <pin> | coalesced <xml-dump> <pin> | probe <probe-json> <pin> | parcels <scratch-db> <seed-sql> <region-uuid> <pin> | terrain-load <db> <region-uuid> <pin> | mysql-terrain-load <ado> <region-uuid> <pin> | postgres-terrain-load <ado> <region-uuid> <pin> | mysql-terrain-seed <ado> <region-uuid> | postgres-terrain-seed <ado> <region-uuid> | environment-text <pin> | environment-apply <pin> | reopen-seed <mysql|postgres> <ado> <region> | reopen-load <mysql|postgres> <ado> <region> <pin> | environment-load <db> <region-uuid> <pin> | environment-store <db> <region-uuid> <pin> | environment-remove <db> <region-uuid> <pin> | mysql-environment-load <ado> <region-uuid> <pin> | mysql-environment-store <ado> <region-uuid> <pin> | mysql-environment-remove <ado> <region-uuid> <pin> | postgres-environment-load <ado> <region-uuid> <pin> | postgres-environment-store <ado> <region-uuid> <pin> | postgres-environment-remove <ado> <region-uuid> <pin> | scales <pin> | inertia <pin> | rotation-crosscheck <pin> | parcel-store <db> <region-uuid> | parcel-remove <db> <parcel-uuid> | parcel-dump <db> <region-uuid> <pin> | parcel-load <db> <region-uuid> <pin> | mysql-parcel-store <ado> <region-uuid> | mysql-parcel-remove <ado> <parcel-uuid> | mysql-parcel-dump <ado> <region-uuid> <pin> | mysql-parcel-load <ado> <region-uuid> <pin> | postgres-parcel-store <ado> <region-uuid> | postgres-parcel-remove <ado> <parcel-uuid> | postgres-parcel-dump <ado> <region-uuid> <pin> | postgres-parcel-load <ado> <region-uuid> <pin>");
     return 2;
 }
 
@@ -76,14 +135,75 @@ try
         case "mysql-load" when args.Length == 4:
             LoadMysql(args[1], args[2], args[3]);
             return 0;
+        case "mysql-schema" when args.Length == 2:
+            SchemaMysql(args[1]);
+            return 0;
+        case "mysql-object-store" when args.Length == 3:
+            StoreObjectMysql(args[1], args[2]);
+            return 0;
+        case "mysql-object-remove" when args.Length == 3:
+            RemoveObjectMysql(args[1], args[2]);
+            return 0;
+        case "mysql-raw-dump" when args.Length == 4:
+            RawDumpMysql(args[1], args[2], args[3]);
+            return 0;
         case "postgres-seed" when args.Length == 2:
             SeedPostgres(args[1]);
             return 0;
         case "postgres-load" when args.Length == 4:
             LoadPostgres(args[1], args[2], args[3]);
             return 0;
+        case "postgres-object-store" when args.Length == 3:
+            StoreObjectPostgres(args[1], args[2]);
+            return 0;
+        case "postgres-object-remove" when args.Length == 3:
+            RemoveObjectPostgres(args[1], args[2]);
+            return 0;
+        case "postgres-raw-dump" when args.Length == 4:
+            RawDumpPostgres(args[1], args[2], args[3]);
+            return 0;
         case "parcels" when args.Length == 5:
             LoadParcels(args[1], args[2], args[3], args[4]);
+            return 0;
+        // The Q224 parcel legs (P2.0e4.w1). Their code is in ParcelLegs.cs so
+        // that this file only registers them; the Q75/Q75b swap's own commands
+        // and fixture files are untouched, and Q668's linkset legs have their
+        // own file for the same reason.
+        case "parcel-store" when args.Length == 3:
+            ParcelLegs.StoreSqlite(args[1], args[2]);
+            return 0;
+        case "parcel-remove" when args.Length == 3:
+            ParcelLegs.RemoveSqlite(args[1], args[2]);
+            return 0;
+        case "parcel-dump" when args.Length == 4:
+            ParcelLegs.DumpSqlite(args[1], args[2], args[3]);
+            return 0;
+        case "parcel-load" when args.Length == 4:
+            ParcelLegs.LoadSqlite(args[1], args[2], args[3]);
+            return 0;
+        case "mysql-parcel-store" when args.Length == 3:
+            ParcelLegs.StoreMysql(args[1], args[2]);
+            return 0;
+        case "mysql-parcel-remove" when args.Length == 3:
+            ParcelLegs.RemoveMysql(args[1], args[2]);
+            return 0;
+        case "mysql-parcel-dump" when args.Length == 4:
+            ParcelLegs.DumpMysql(args[1], args[2], args[3]);
+            return 0;
+        case "mysql-parcel-load" when args.Length == 4:
+            ParcelLegs.LoadMysql(args[1], args[2], args[3]);
+            return 0;
+        case "postgres-parcel-store" when args.Length == 3:
+            ParcelLegs.StorePostgres(args[1], args[2]);
+            return 0;
+        case "postgres-parcel-remove" when args.Length == 3:
+            ParcelLegs.RemovePostgres(args[1], args[2]);
+            return 0;
+        case "postgres-parcel-dump" when args.Length == 4:
+            ParcelLegs.DumpPostgres(args[1], args[2], args[3]);
+            return 0;
+        case "postgres-parcel-load" when args.Length == 4:
+            ParcelLegs.LoadPostgres(args[1], args[2], args[3]);
             return 0;
         case "settings-seed" when args.Length == 2:
             SeedSettings(args[1]);
@@ -199,7 +319,7 @@ try
             RotationCrossCheck.Run(args[1]);
             return 0;
         default:
-            Console.Error.WriteLine("usage: regionstore-oracle seed <db> | prim-seed <db> <region-uuid> <owner-uuid> | prim-load-seed <db> <region-uuid> <owner-uuid> | load <db> <region-uuid> <pin> | bulk <db> <region-uuid> <count> | mysql-seed <ado> | mysql-load <ado> <region-uuid> <pin> | postgres-seed <ado> | postgres-load <ado> <region-uuid> <pin> | settings-seed <db> | settings-load <db> <region-uuid> <pin> | settings-store <db> <region-uuid> <pin> | settings-read <db> <region-uuid> <pin> | settings-resave <db> <region-uuid> <pin> | mysql-settings-store <ado> <region-uuid> <pin> | mysql-settings-read <ado> <region-uuid> <pin> | mysql-settings-resave <ado> <region-uuid> <pin> | postgres-settings-store <ado> <region-uuid> <pin> | postgres-settings-read <ado> <region-uuid> <pin> | postgres-settings-resave <ado> <region-uuid> <pin> | serialize <db> <region-uuid> <pin> | read <xml-json> <pin> | coalesced <xml-dump> <pin> | probe <probe-json> <pin> | parcels <scratch-db> <seed-sql> <region-uuid> <pin> | terrain-load <db> <region-uuid> <pin> | mysql-terrain-load <ado> <region-uuid> <pin> | postgres-terrain-load <ado> <region-uuid> <pin> | mysql-terrain-seed <ado> <region-uuid> | postgres-terrain-seed <ado> <region-uuid> | environment-text <pin> | environment-apply <pin> | reopen-seed <mysql|postgres> <ado> <region> | reopen-load <mysql|postgres> <ado> <region> <pin> | environment-load <db> <region-uuid> <pin> | environment-store <db> <region-uuid> <pin> | environment-remove <db> <region-uuid> <pin> | mysql-environment-load <ado> <region-uuid> <pin> | mysql-environment-store <ado> <region-uuid> <pin> | mysql-environment-remove <ado> <region-uuid> <pin> | postgres-environment-load <ado> <region-uuid> <pin> | postgres-environment-store <ado> <region-uuid> <pin> | postgres-environment-remove <ado> <region-uuid> <pin> | scales <pin> | inertia <pin> | rotation-crosscheck <pin>");
+            Console.Error.WriteLine("usage: regionstore-oracle seed <db> | prim-seed <db> <region-uuid> <owner-uuid> | prim-load-seed <db> <region-uuid> <owner-uuid> | load <db> <region-uuid> <pin> | bulk <db> <region-uuid> <count> | mysql-seed <ado> | mysql-load <ado> <region-uuid> <pin> | mysql-schema <ado> | mysql-object-store <ado> <region-uuid> | mysql-object-remove <ado> <region-uuid> | mysql-raw-dump <ado> <region-uuid> <pin> | postgres-seed <ado> | postgres-load <ado> <region-uuid> <pin> | postgres-object-store <ado> <region-uuid> | postgres-object-remove <ado> <region-uuid> | postgres-raw-dump <ado> <region-uuid> <pin> | settings-seed <db> | settings-load <db> <region-uuid> <pin> | settings-store <db> <region-uuid> <pin> | settings-read <db> <region-uuid> <pin> | settings-resave <db> <region-uuid> <pin> | mysql-settings-store <ado> <region-uuid> <pin> | mysql-settings-read <ado> <region-uuid> <pin> | mysql-settings-resave <ado> <region-uuid> <pin> | postgres-settings-store <ado> <region-uuid> <pin> | postgres-settings-read <ado> <region-uuid> <pin> | postgres-settings-resave <ado> <region-uuid> <pin> | serialize <db> <region-uuid> <pin> | read <xml-json> <pin> | coalesced <xml-dump> <pin> | probe <probe-json> <pin> | parcels <scratch-db> <seed-sql> <region-uuid> <pin> | terrain-load <db> <region-uuid> <pin> | mysql-terrain-load <ado> <region-uuid> <pin> | postgres-terrain-load <ado> <region-uuid> <pin> | mysql-terrain-seed <ado> <region-uuid> | postgres-terrain-seed <ado> <region-uuid> | environment-text <pin> | environment-apply <pin> | reopen-seed <mysql|postgres> <ado> <region> | reopen-load <mysql|postgres> <ado> <region> <pin> | environment-load <db> <region-uuid> <pin> | environment-store <db> <region-uuid> <pin> | environment-remove <db> <region-uuid> <pin> | mysql-environment-load <ado> <region-uuid> <pin> | mysql-environment-store <ado> <region-uuid> <pin> | mysql-environment-remove <ado> <region-uuid> <pin> | postgres-environment-load <ado> <region-uuid> <pin> | postgres-environment-store <ado> <region-uuid> <pin> | postgres-environment-remove <ado> <region-uuid> <pin> | scales <pin> | inertia <pin> | rotation-crosscheck <pin> | parcel-store <db> <region-uuid> | parcel-remove <db> <parcel-uuid> | parcel-dump <db> <region-uuid> <pin> | parcel-load <db> <region-uuid> <pin> | mysql-parcel-store <ado> <region-uuid> | mysql-parcel-remove <ado> <parcel-uuid> | mysql-parcel-dump <ado> <region-uuid> <pin> | mysql-parcel-load <ado> <region-uuid> <pin> | postgres-parcel-store <ado> <region-uuid> | postgres-parcel-remove <ado> <parcel-uuid> | postgres-parcel-dump <ado> <region-uuid> <pin> | postgres-parcel-load <ado> <region-uuid> <pin>");
             return 2;
     }
 }
@@ -1548,6 +1668,471 @@ static void WriteDump(
     Console.Out.Write('\n');
 }
 
+// The Q75 object-write swap (P2.9b): the pin's own MySQL store path writes
+// the fixture below into one region, and the xtask's Ferroan side writes a
+// second region from what the pin-shaped load returns. Every comparison in
+// the swap reads the two regions back through this oracle.
+
+// Q668: one key added through the pin's own public API, which charges the byte
+// account and answers 0 on success (LinksetData.cs 127-157). A fixture store
+// built any other way would not carry the account the pin's serializer writes.
+static void AddLinksetKey(LinksetData store, string key, string value, string pass)
+{
+    int answer = store.AddOrUpdateLinksetDataKey(key, value, pass);
+    if (answer != 0)
+        throw new InvalidOperationException($"linkset key {key} answered {answer}");
+}
+
+static SceneObjectGroup SwapGroup()
+{
+    PrimitiveBaseShape box = PrimitiveBaseShape.Default;
+    box.Textures = new Primitive.TextureEntry(new UUID(SwapRootTexture));
+    // The root's group position carries Y one metre off X, and its rotation
+    // is (1,2,3,4) over root 30 — four distinct components — so no two
+    // columns of either vector family share a value and a swapped bind pair
+    // reddens the comparison.
+    var root = new SceneObjectPart(new UUID(SwapOwner), box, new Vector3(128, 129, 25), new Quaternion(0.18257419f, 0.36514837f, 0.54772256f, 0.73029674f), Vector3.Zero)
+    {
+        UUID = new UUID(SwapRoot),
+        Name = "swap root",
+        Description = "swap parent",
+        Text = "written by the oracle",
+        CreationDate = SwapClaim,
+        PseudoCRC = 7501,
+        Color = 0xd04080ff,
+        // Five distinct masks and a distinct attached position: the pin
+        // writes each from its own field, and no two columns of the family
+        // share a value.
+        BaseMask = 555,
+        OwnerMask = 111,
+        GroupMask = 333,
+        EveryoneMask = 444,
+        NextOwnerMask = 222,
+        AttachedPos = new Vector3(0.5f, 1.5f, -2.5f),
+        // The pin casts these two through sbyte; 200 and 201 store as -56
+        // and -55 and load back as 200 and 201 through both readers.
+        ClickAction = 200,
+        ObjectSaleType = 201,
+        Material = (byte)Material.Glass,
+        Friction = 0.7f,
+        Density = 1001f,
+        GravityModifier = 1.25f,
+        Restitution = 0.25f,
+        PayPrice = new[] { 10, 20, 30, 40, 50 },
+        // MySQL stores these two as raw blobs where SQLite base64-encodes.
+        TextureAnimation = new byte[] { 0xde, 0xad, 0xbe, 0xef },
+        ParticleSystem = new byte[] { 0x01, 0x02, 0x03 },
+        AllowUnsit = false,
+        ScriptedSitOnly = true,
+        // Unflagged: the pin writes the zero id and 0.0 gain, not the sound.
+        Sound = new UUID(SwapSound),
+        SoundFlags = 0,
+        SitActiveRange = 2.5f,
+        StandOffset = new Vector3(1.5f, -2.5f, 0.75f),
+        Velocity = new Vector3(0.125f, -0.25f, 0.5f),
+    };
+    // An explicit sit target the derived flags do not imply: the column is 1.
+    root.SetSitTarget(true, Vector3.Zero, Quaternion.Identity);
+    // Q668: the root carries a live linkset store and the child carries none,
+    // so the swap witnesses both ends of the cell's spelling. The pin's
+    // `FillPrimCommand` (MySQLSimulationData.cs 1765-1771) and
+    // `CreatePrimParameters` (PGSQLSimulationData.cs 1982-1985) bind
+    // `SerializeLinksetData` of that field when it is not null and a null
+    // parameter when it is, and `SerializeLinksetData` (LinksetData.cs 60-67)
+    // answers null for an empty store, so the root's cell is a document and
+    // the child's is NULL on MySQL and empty text on PostgreSQL
+    // (`PGSQLManager.CreateParameter` 269 turns the null argument into "").
+    // The three keys are spelled so the pin's culture-sensitive `SortedList`
+    // and Ferroan's ordinal `BTreeMap` walk them alike - distinct initial
+    // letters in one case - because a column re-serialised from a loaded store
+    // is only byte-identical when the two orders coincide; Q600 measured the
+    // two orders apart on keys built from U+001C-U+001F alone. `beta` carries
+    // a password and `gamma` a value no single-byte charset can spell, which
+    // is the encoding the dump's byte witness below covers.
+    LinksetData linkset = new LinksetData();
+    AddLinksetKey(linkset, "alpha", "swap value", "");
+    AddLinksetKey(linkset, "beta", "protected value", "swap pass");
+    AddLinksetKey(linkset, "gamma", "héllo wörld — 日本語 Ā", "");
+    root.LinksetData = linkset;
+    var group = new SceneObjectGroup(root);
+    // The root part's StartStr; the child's stays NULL.
+    group.RezStringParameter = "swap start string";
+    PrimitiveBaseShape childShape = PrimitiveBaseShape.Default;
+    childShape.Textures = new Primitive.TextureEntry(new UUID(SwapChildTexture));
+    childShape.SetScale(0.75f);
+    var child = new SceneObjectPart(
+        new UUID(SwapOwner), childShape, new Vector3(128, 128, 25), Quaternion.Identity, new Vector3(1, 2, 0.5f))
+    {
+        UUID = new UUID(SwapChild),
+        Name = "swap child",
+        Description = "swap child part",
+        CreationDate = SwapClaim,
+        PseudoCRC = 7502,
+        PhysicsShapeType = 2,
+        // Flagged: the pin writes the sound id and this gain.
+        Sound = new UUID(SwapSound),
+        SoundFlags = 1,
+        SoundGain = 0.375f,
+        AllowUnsit = true,
+        ScriptedSitOnly = false,
+        Velocity = new Vector3(1, 2, 3),
+        AngularVelocity = new Vector3(0.5f, 0.5f, 0.5f),
+        Acceleration = new Vector3(0.25f, 0, 0),
+    };
+    // One named animation: a non-null sopanims blob both writers must
+    // reproduce byte for byte.
+    child.Animations = new Dictionary<UUID, int> { { new UUID(SwapAnimation), 0 } };
+    child.AnimationsNames = new Dictionary<UUID, string> { { new UUID(SwapAnimation), "swap animation" } };
+    group.AddPart(child);
+    var item = new TaskInventoryItem
+    {
+        ItemID = new UUID(SwapItem),
+        AssetID = new UUID(SwapAsset),
+        Name = "swap-note",
+        Description = "from the child",
+        InvType = (int)InventoryType.Notecard,
+        Type = (int)AssetType.Notecard,
+        OwnerID = new UUID(SwapOwner),
+        CreatorID = new UUID(SwapOwner),
+        LastOwnerID = new UUID(SwapLastOwner),
+        // AddInventoryItem overwrites the item's GroupID with the part's —
+        // the pin's rule — so this value never reaches the cell and the
+        // dump records the part's zero.
+        GroupID = new UUID(SwapItemGroup),
+        ExperienceID = new UUID(SwapExperience),
+        CreationDate = SwapClaim,
+        CurrentPermissions = 0x00000177,
+        NextPermissions = 0x0000017f,
+        BasePermissions = 0x00000037,
+        EveryonePermissions = 0x00000057,
+        GroupPermissions = 0x000000d7,
+        Flags = 1,
+    };
+    child.Inventory.AddInventoryItem(item, false);
+    return group;
+}
+
+static FixtureLand SwapParcelLand(UUID region)
+{
+    var data = new LandData
+    {
+        GlobalID = new UUID(SwapParcel),
+        LocalID = 1,
+        OwnerID = new UUID(SwapOwner),
+        ClaimDate = SwapClaim,
+        Area = 65536,
+        Bitmap = Enumerable.Repeat((byte)0xFF, 512).ToArray(),
+    };
+    return new FixtureLand(data, region);
+}
+
+// The Q75 swap gives region B its own database on the same container: the
+// schema keys `prims`, `primshapes` and `land` on the object UUID alone, so
+// one database cannot hold two regions of the fixture ids without the second
+// write replacing the first's rows. This command migrates that database and
+// checks its version, and stores nothing.
+static void SchemaMysql(string ado)
+{
+    MySQLSimulationData store = new MySQLSimulationData();
+    try
+    {
+        store.Initialise(ado);
+    }
+    finally
+    {
+        store.Dispose();
+    }
+
+    using MySqlConnection db = new MySqlConnection(ado);
+    db.Open();
+    using MySqlCommand version = db.CreateCommand();
+    version.CommandText = "SELECT version FROM migrations WHERE name = 'RegionStore'";
+    object found = version.ExecuteScalar();
+    if (found == null || Convert.ToInt32(found) != 71)
+        throw new InvalidOperationException("RegionStore version is " + found);
+}
+
+static void StoreObjectMysql(string ado, string regionText)
+{
+    if (!UUID.TryParse(regionText, out UUID region))
+        throw new ArgumentException("region id is not a UUID");
+    MySQLSimulationData store = new MySQLSimulationData();
+    try
+    {
+        store.Initialise(ado);
+        SceneObjectGroup group = SwapGroup();
+        store.StoreObject(group, region);
+        SceneObjectPart child = null;
+        foreach (SceneObjectPart part in group.Parts)
+        {
+            if (part.UUID == new UUID(SwapChild))
+                child = part;
+        }
+        if (child == null)
+            throw new InvalidDataException("swap linkset has no child");
+        var inventory = (SceneObjectPartInventory)child.Inventory;
+        store.StorePrimInventory(child.UUID, inventory.GetInventoryItems());
+        store.StoreLandObject(SwapParcelLand(region));
+    }
+    finally
+    {
+        store.Dispose();
+    }
+}
+
+static void RemoveObjectMysql(string ado, string regionText)
+{
+    if (!UUID.TryParse(regionText, out UUID _))
+        throw new ArgumentException("region id is not a UUID");
+    MySQLSimulationData store = new MySQLSimulationData();
+    try
+    {
+        store.Initialise(ado);
+        store.RemoveObject(new UUID(SwapRoot), new UUID(regionText));
+    }
+    finally
+    {
+        store.Dispose();
+    }
+}
+
+static void RawDumpMysql(string ado, string regionText, string pin)
+{
+    if (!UUID.TryParse(regionText, out UUID _))
+        throw new ArgumentException("region id is not a UUID");
+    Console.WriteLine("# pin " + pin);
+    using MySqlConnection db = new MySqlConnection(ado);
+    db.Open();
+    DumpTable(db, "prims", "SELECT * FROM prims WHERE RegionUUID = @region ORDER BY UUID", ("@region", regionText));
+    // The two child tables key on the parts rather than on the region's
+    // prims: once the prims rows are deleted, a child row a broken removal
+    // left standing would be invisible to a prims-scoped subquery, and the
+    // removals comparison could never see the orphan. The fixture names
+    // both parts in every store it writes, the way the access list names
+    // its parcel.
+    DumpTable(db, "primshapes", "SELECT * FROM primshapes WHERE UUID IN (@root, @child) ORDER BY UUID", ("@root", SwapRoot), ("@child", SwapChild));
+    DumpTable(db, "primitems", "SELECT * FROM primitems WHERE primID IN (@root, @child) ORDER BY itemID", ("@root", SwapRoot), ("@child", SwapChild));
+    DumpTable(db, "land", "SELECT * FROM land WHERE RegionUUID = @region ORDER BY UUID", ("@region", regionText));
+    // The access list keys on the parcel, which the fixture names in both
+    // regions; an empty list must leave no rows in either.
+    DumpTable(db, "landaccesslist", "SELECT * FROM landaccesslist WHERE LandUUID = @parcel ORDER BY AccessUUID, Flags", ("@parcel", SwapParcel));
+    DumpLinksetBytesMysql(db);
+}
+
+// Q668: the two parts' `linksetdata` cells as the bytes the server stored, not
+// the text the driver decoded back. The column is MEDIUMTEXT
+// (RegionStore.migrations 560) and its charset comes from the connection, so a
+// writer whose connection charset differs from the reader's can store different
+// bytes and still answer the same string through the same driver; `HEX` is the
+// stored bytes, and the SHA-256 over them is what the swap compares. A NULL cell
+// answers `NULL|-`, which is how MySQL's spelling of an absent store differs
+// from PostgreSQL's empty text and is witnessed by the sibling command.
+static void DumpLinksetBytesMysql(MySqlConnection db)
+{
+    using MySqlCommand command = db.CreateCommand();
+    command.CommandText = "SELECT UUID, HEX(linksetdata) FROM prims WHERE UUID IN (@root, @child) ORDER BY UUID";
+    command.Parameters.AddWithValue("@root", SwapRoot);
+    command.Parameters.AddWithValue("@child", SwapChild);
+    using MySqlDataReader reader = command.ExecuteReader();
+    List<string> rows = new List<string>();
+    while (reader.Read())
+    {
+        // `Cell`, not `GetString`: MySqlConnector answers MySQL's `char(36)`
+        // UUID columns as a `Guid`, which is what the dump's other tables reach
+        // the same value through `Convert.ToString`.
+        string uuid = Cell(reader.GetValue(0));
+        if (reader.IsDBNull(1))
+        {
+            rows.Add($"{uuid}|NULL|-");
+            continue;
+        }
+        byte[] raw = Convert.FromHexString(reader.GetString(1));
+        rows.Add($"{uuid}|{raw.Length}|{Sha256Hex(raw)}");
+    }
+    Console.WriteLine("# linksetdata columns: uuid, bytes, sha256");
+    Console.WriteLine("# linksetdata rows: {0}", rows.Count);
+    foreach (string row in rows)
+        Console.WriteLine(row);
+}
+
+static void DumpTable(MySqlConnection db, string table, string sql, params (string Name, string Value)[] parameters)
+{
+    using MySqlCommand command = db.CreateCommand();
+    command.CommandText = sql;
+    foreach ((string name, string value) in parameters)
+        command.Parameters.AddWithValue(name, value);
+    using MySqlDataReader reader = command.ExecuteReader();
+    string[] columns = new string[reader.FieldCount];
+    for (int index = 0; index < columns.Length; index++)
+        columns[index] = reader.GetName(index);
+    List<string> rows = new List<string>();
+    while (reader.Read())
+    {
+        string[] cells = new string[reader.FieldCount];
+        for (int index = 0; index < cells.Length; index++)
+            cells[index] = Cell(reader.GetValue(index));
+        rows.Add(string.Join("|", cells));
+    }
+    Console.WriteLine("# {0} columns: {1}", table, string.Join(", ", columns));
+    Console.WriteLine("# {0} rows: {1}", table, rows.Count);
+    foreach (string row in rows)
+        Console.WriteLine(row);
+}
+
+static string Cell(object value) => value switch
+{
+    null => "NULL",
+    DBNull => "NULL",
+    byte[] bytes => Convert.ToHexString(bytes).ToLowerInvariant(),
+    bool flag => flag ? "true" : "false",
+    string text => EscapeCell(text),
+    DateTime stamp => stamp.ToString("yyyy-MM-dd HH:mm:ss.fffffff", CultureInfo.InvariantCulture),
+    IFormattable number => number.ToString(null, CultureInfo.InvariantCulture),
+    _ => Convert.ToString(value, CultureInfo.InvariantCulture) ?? "NULL",
+};
+
+static string EscapeCell(string text) => text
+    .Replace("\\", "\\\\")
+    .Replace("|", "\\|")
+    .Replace("\n", "\\n")
+    .Replace("\r", "\\r")
+    .Replace("\t", "\\t");
+
+// The Q75b object-write swap (P2.9b), PostgreSQL: the same fixture region, the
+// same three pin calls and the same raw dump as the four MySQL commands above,
+// through PGSQLSimulationData. The dump's SQL quotes every identifier and
+// passes the region and the two part ids as Guids, because the PostgreSQL
+// RegionStore keys prims, primshapes, land and landaccesslist on uuid columns
+// where MySQL stores varchar(36) cells; the child tables are scoped by the
+// fixture's literal part ids for the reason the MySQL dump's comment gives.
+static void StoreObjectPostgres(string ado, string regionText)
+{
+    if (!UUID.TryParse(regionText, out UUID region))
+        throw new ArgumentException("region id is not a UUID");
+    PGSQLSimulationData store = new PGSQLSimulationData();
+    try
+    {
+        store.Initialise(ado);
+        SceneObjectGroup group = SwapGroup();
+        store.StoreObject(group, region);
+        SceneObjectPart child = null;
+        foreach (SceneObjectPart part in group.Parts)
+        {
+            if (part.UUID == new UUID(SwapChild))
+                child = part;
+        }
+        if (child == null)
+            throw new InvalidDataException("swap linkset has no child");
+        var inventory = (SceneObjectPartInventory)child.Inventory;
+        store.StorePrimInventory(child.UUID, inventory.GetInventoryItems());
+        store.StoreLandObject(SwapParcelLand(region));
+    }
+    finally
+    {
+        store.Dispose();
+    }
+}
+
+static void RemoveObjectPostgres(string ado, string regionText)
+{
+    if (!UUID.TryParse(regionText, out UUID _))
+        throw new ArgumentException("region id is not a UUID");
+    PGSQLSimulationData store = new PGSQLSimulationData();
+    try
+    {
+        store.Initialise(ado);
+        store.RemoveObject(new UUID(SwapRoot), new UUID(regionText));
+    }
+    finally
+    {
+        store.Dispose();
+    }
+}
+
+static void RawDumpPostgres(string ado, string regionText, string pin)
+{
+    if (!UUID.TryParse(regionText, out UUID region))
+        throw new ArgumentException("region id is not a UUID");
+    Guid regionId = region.Guid;
+    Guid root = new UUID(SwapRoot).Guid;
+    Guid child = new UUID(SwapChild).Guid;
+    Guid parcel = new UUID(SwapParcel).Guid;
+    Console.WriteLine("# pin " + pin);
+    using NpgsqlConnection db = new NpgsqlConnection(ado);
+    db.Open();
+    DumpTableDb(db, "prims", "SELECT * FROM prims WHERE \"RegionUUID\" = :region ORDER BY \"UUID\"", ("region", (object)regionId));
+    DumpTableDb(db, "primshapes", "SELECT * FROM primshapes WHERE \"UUID\" IN (:root, :child) ORDER BY \"UUID\"", ("root", (object)root), ("child", (object)child));
+    DumpTableDb(db, "primitems", "SELECT * FROM primitems WHERE \"primID\" IN (:root, :child) ORDER BY \"itemID\"", ("root", (object)root), ("child", (object)child));
+    DumpTableDb(db, "land", "SELECT * FROM land WHERE \"RegionUUID\" = :region ORDER BY \"UUID\"", ("region", (object)regionId));
+    DumpTableDb(db, "landaccesslist", "SELECT * FROM landaccesslist WHERE \"LandUUID\" = :parcel ORDER BY \"AccessUUID\", \"Flags\"", ("parcel", (object)parcel));
+    DumpLinksetBytesPostgres(db);
+}
+
+// Q668: the sibling of DumpLinksetBytesMysql. `"linksetdata"` is an unbounded
+// varchar (RegionStore.migrations 1260, 1321) in the database's own encoding,
+// and `convert_to(..., 'UTF8')` is the stored byte sequence, so the two
+// backends' digests witness the same figure against the same document: the pin
+// writes empty text where MySQL writes NULL, and a port that spelled one the
+// other's way differs in this line and not only in the prims row's cell.
+static void DumpLinksetBytesPostgres(NpgsqlConnection db)
+{
+    Guid root = new UUID(SwapRoot).Guid;
+    Guid child = new UUID(SwapChild).Guid;
+    using NpgsqlCommand command = db.CreateCommand();
+    command.CommandText = "SELECT \"UUID\", encode(convert_to(\"linksetdata\", 'UTF8'), 'hex') FROM prims WHERE \"UUID\" IN (:root, :child) ORDER BY \"UUID\"";
+    command.Parameters.AddWithValue("root", root);
+    command.Parameters.AddWithValue("child", child);
+    using NpgsqlDataReader reader = command.ExecuteReader();
+    List<string> rows = new List<string>();
+    while (reader.Read())
+    {
+        string uuid = reader.GetGuid(0).ToString();
+        if (reader.IsDBNull(1))
+        {
+            rows.Add($"{uuid}|NULL|-");
+            continue;
+        }
+        byte[] raw = Convert.FromHexString(reader.GetString(1));
+        rows.Add($"{uuid}|{raw.Length}|{Sha256Hex(raw)}");
+    }
+    Console.WriteLine("# linksetdata columns: uuid, bytes, sha256");
+    Console.WriteLine("# linksetdata rows: {0}", rows.Count);
+    foreach (string row in rows)
+        Console.WriteLine(row);
+}
+
+// The same dump as DumpTable over any backend's connection: the cells go
+// through Cell and EscapeCell unchanged, so the two backends' dumps differ only
+// in the columns their own schema holds.
+static void DumpTableDb(DbConnection db, string table, string sql, params (string Name, object Value)[] parameters)
+{
+    using DbCommand command = db.CreateCommand();
+    command.CommandText = sql;
+    foreach ((string name, object value) in parameters)
+    {
+        DbParameter parameter = command.CreateParameter();
+        parameter.ParameterName = name;
+        parameter.Value = value;
+        command.Parameters.Add(parameter);
+    }
+    using DbDataReader reader = command.ExecuteReader();
+    string[] columns = new string[reader.FieldCount];
+    for (int index = 0; index < columns.Length; index++)
+        columns[index] = reader.GetName(index);
+    List<string> rows = new List<string>();
+    while (reader.Read())
+    {
+        string[] cells = new string[reader.FieldCount];
+        for (int index = 0; index < cells.Length; index++)
+            cells[index] = Cell(reader.GetValue(index));
+        rows.Add(string.Join("|", cells));
+    }
+    Console.WriteLine("# {0} columns: {1}", table, string.Join(", ", columns));
+    Console.WriteLine("# {0} rows: {1}", table, rows.Count);
+    foreach (string row in rows)
+        Console.WriteLine(row);
+}
+
 static Dictionary<string, RawPrim> ReadPrimRaw(string path)
 {
     Dictionary<string, RawPrim> rows = new Dictionary<string, RawPrim>();
@@ -2201,6 +2786,94 @@ static (bool present, EstateSettings row) LoadEstate(string backend, string ado,
     throw new ArgumentException("backend must be mysql or postgres");
 }
 
+// Q668's reopen linkset: a root and a child, the root carrying a live store
+// with the three shapes this row names and the child carrying none, so the
+// store holds an absent cell beside the present ones. `locked` is protected,
+// `greeting` is text no single-byte charset can spell, and `quota` is a value
+// at the size limit, added last because the pin tests the account before it
+// charges (TB224): once `quota` has driven `BytesFree` to 0 the two earlier
+// keys would be refused. The keys' initial letters are distinct in one case, so
+// the pin's culture-sensitive `SortedList` and Ferroan's ordinal `BTreeMap`
+// walk them alike and a column re-serialised from a loaded store is
+// byte-identical.
+static SceneObjectGroup ReopenLinksetGroup()
+{
+    PrimitiveBaseShape rootShape = PrimitiveBaseShape.Default;
+    rootShape.Textures = new Primitive.TextureEntry(new UUID(ReopenRootTexture));
+    var root = new SceneObjectPart(
+        new UUID(ReopenOwner), rootShape, new Vector3(128, 129, 25), Quaternion.Identity, Vector3.Zero)
+    {
+        UUID = new UUID(ReopenRoot),
+        Name = "reopen root",
+        Description = "reopen root part",
+        CreationDate = SwapClaim,
+    };
+    PrimitiveBaseShape childShape = PrimitiveBaseShape.Default;
+    childShape.Textures = new Primitive.TextureEntry(new UUID(ReopenChildTexture));
+    var child = new SceneObjectPart(
+        new UUID(ReopenOwner), childShape, new Vector3(128, 128, 25), Quaternion.Identity, Vector3.Zero)
+    {
+        UUID = new UUID(ReopenChild),
+        Name = "reopen child",
+        Description = "reopen child part",
+        CreationDate = SwapClaim,
+    };
+    LinksetData linkset = new LinksetData();
+    AddLinksetKey(linkset, "locked", "protected value", "reopen pass");
+    AddLinksetKey(linkset, "greeting", "héllo wörld — 日本語 Ā", "");
+    AddLinksetKey(linkset, "quota", new string('q', ReopenQuotaValueBytes), "");
+    root.LinksetData = linkset;
+    var group = new SceneObjectGroup(root);
+    group.AddPart(child);
+    return group;
+}
+
+// Q668's near-full merge, built through the pin's own `MergeLinksetData`
+// 321-355 and not by hand, so the column this store writes is the column Q667
+// recorded and every figure below is the pin's and not this file's. The source
+// holds four keys and the walk stops at the one it can no longer charge, which
+// is the loss section 5 item 17 decided to keep: `z1`, `z2` and the source's
+// own `b0` are dropped by the clear at 349-353, merged or not, and the
+// destination keeps `b0` because 336-337 skips a key it already holds.
+// `SerializeLinksetData` 60-67 answers this store's document, and the assertion
+// is against the length and digest `fixtures/linkset-data/cases.json` records
+// for `merge-near-cap`'s `root_column` — the SQLite column of the same state —
+// so "the same near-full merge's column matches on MySQL and on PostgreSQL" is
+// measured against Q667's recording and not argued from it. The text is pure
+// ASCII, every value being `x`, `v`, `w`, `u` and `other`, so the cell's bytes
+// are the string's UTF-8 bytes and the two backends' digests are one figure.
+static SceneObjectGroup ReopenMergeGroup()
+{
+    PrimitiveBaseShape shape = PrimitiveBaseShape.Default;
+    shape.Textures = new Primitive.TextureEntry(new UUID(ReopenMergeTexture));
+    var root = new SceneObjectPart(
+        new UUID(ReopenOwner), shape, new Vector3(130, 129, 25), Quaternion.Identity, Vector3.Zero)
+    {
+        UUID = new UUID(ReopenMergeRoot),
+        Name = "reopen merge root",
+        Description = "reopen merge root part",
+        CreationDate = SwapClaim,
+    };
+    LinksetData destination = new LinksetData();
+    AddLinksetKey(destination, "b0", new string('x', ReopenMergeValueBytes), "");
+    LinksetData source = new LinksetData();
+    AddLinksetKey(source, "z0", "v", "");
+    AddLinksetKey(source, "z1", "w", "");
+    AddLinksetKey(source, "z2", "u", "");
+    AddLinksetKey(source, "b0", "other", "");
+    destination.MergeLinksetData(source);
+    byte[] raw = System.Text.Encoding.UTF8.GetBytes(destination.SerializeLinksetData());
+    string digest = Sha256Hex(raw);
+    if (raw.Length != ReopenMergeColumnLength || digest != ReopenMergeColumnSha256)
+    {
+        throw new InvalidOperationException(
+            $"the near-full merge's column is {raw.Length} bytes and {digest}, not "
+            + $"{ReopenMergeColumnLength} and {ReopenMergeColumnSha256}");
+    }
+    root.LinksetData = destination;
+    return new SceneObjectGroup(root);
+}
+
 static void ReopenSeed(string backend, string ado, string regionText)
 {
     UUID region = new UUID(regionText);
@@ -2239,6 +2912,14 @@ static void ReopenSeed(string backend, string ado, string regionText)
         settings.AddSpawnPoint(new SpawnPoint { Yaw = 0.5f, Pitch = 0.25f, Distance = 3f });
         store.StoreRegionSettings(settings);
         store.StoreRegionEnvironmentSettings(region, SampleEnvironment());
+        // Q668: two linksets in the reopen region, stored through the same
+        // `ISimulationDataStore` the settings above go through, so this backend's
+        // own store path writes the `prims.linksetdata` cells and Ferroan reads
+        // the columns the C# side wrote when it reopens the store. The first
+        // carries the four shapes this row names; the second is the near-full
+        // merge's destination, whose column Q667 recorded on SQLite.
+        store.StoreObject(ReopenLinksetGroup(), region);
+        store.StoreObject(ReopenMergeGroup(), region);
     }
     finally
     {
@@ -2393,6 +3074,7 @@ static void ReopenLoad(string backend, string ado, string regionText, string pin
     RegionSettings settings;
     string environment;
     List<LandData> parcels;
+    List<SceneObjectGroup> objects;
     ISimulationDataStore store = OpenSimulation(backend);
     try
     {
@@ -2400,6 +3082,11 @@ static void ReopenLoad(string backend, string ado, string regionText, string pin
         settings = store.LoadRegionSettings(region);
         environment = store.LoadRegionEnvironmentSettings(region) ?? "";
         parcels = store.LoadLandObjects(region);
+        // Q668: the pin's own read of the objects in this region, so the
+        // linkset column below is what `BuildPrim` answered
+        // (MySQLSimulationData.cs 1286-1290, PGSQLSimulationData.cs
+        // 1484-1491) and not a second decoding of the cell.
+        objects = store.LoadObjects(region);
     }
     finally
     {
@@ -2453,6 +3140,7 @@ static void ReopenLoad(string backend, string ado, string regionText, string pin
         ["environment"] = environment,
         ["environment_applied"] = applied,
         ["parcels"] = land,
+        ["linkset"] = ReopenLinksetNodes(backend, ado, regionText, objects),
         ["estate"] = estatePresent
             ? new JsonObject
             {
@@ -2467,6 +3155,126 @@ static void ReopenLoad(string backend, string ado, string regionText, string pin
     Console.Out.Write(dump.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
     Console.Out.Write('\n');
 }
+
+// Q668: the stored bytes of every `linksetdata` cell in the reopen region, as
+// hex, on whichever backend this store runs. The swap's dump witnesses the same
+// figure for its own two parts; here it is the cell the pin's `StoreObject`
+// wrote and Ferroan reads when it reopens the store, and hex rather than the
+// decoded text is the witness, because MySQL's MEDIUMTEXT takes its charset
+// from the connection and a writer whose charset differs from the reader's can
+// store different bytes and still answer the same string. The region's own
+// column is the filter rather than a list of part ids, so a group added to the
+// seed is witnessed without this query changing.
+static Dictionary<string, string> ReopenCellHex(string backend, string ado, string regionText)
+{
+    // A NULL cell leaves its uuid out of the map. The hex of a cell that holds
+    // text is never empty, and an empty cell answers the empty hex string on
+    // both backends, so absence is the pin's NULL and "" is its empty text —
+    // the two spellings this row keeps apart.
+    Dictionary<string, string> cells = new();
+    if (backend == "mysql")
+    {
+        using MySqlConnection db = new MySqlConnection(ado);
+        db.Open();
+        using MySqlCommand command = db.CreateCommand();
+        command.CommandText = "SELECT UUID, HEX(linksetdata) FROM prims WHERE RegionUUID = @region ORDER BY UUID";
+        command.Parameters.AddWithValue("@region", regionText);
+        using MySqlDataReader reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            // `Cell`, not `GetString`: MySqlConnector answers MySQL's `char(36)`
+            // UUID columns as a `Guid`, which threw an `InvalidCastException`
+            // here until this row's own dump ran into it first.
+            string uuid = Cell(reader.GetValue(0));
+            if (!reader.IsDBNull(1))
+                cells[uuid] = reader.GetString(1);
+        }
+    }
+    else
+    {
+        using NpgsqlConnection db = new NpgsqlConnection(ado);
+        db.Open();
+        using NpgsqlCommand command = db.CreateCommand();
+        command.CommandText = "SELECT \"UUID\", encode(convert_to(\"linksetdata\", 'UTF8'), 'hex') FROM prims WHERE \"RegionUUID\" = :region ORDER BY \"UUID\"";
+        command.Parameters.AddWithValue("region", new UUID(regionText).Guid);
+        using NpgsqlDataReader reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            string uuid = reader.GetGuid(0).ToString();
+            if (!reader.IsDBNull(1))
+                cells[uuid] = reader.GetString(1);
+        }
+    }
+    return cells;
+}
+
+// One node per part of the reopen linkset: the cell's bytes and digest, and the
+// store the pin's `BuildPrim` deserialised out of it. A value's literal text is
+// carried only up to 64 UTF-8 bytes, so the size-limit key is witnessed by its
+// length and digest rather than by a quarter of a megabyte of JSON; the cell's
+// own hex carries every byte either way.
+static JsonArray ReopenLinksetNodes(
+    string backend, string ado, string regionText, List<SceneObjectGroup> objects)
+{
+    Dictionary<string, string> cells = ReopenCellHex(backend, ado, regionText);
+    JsonArray nodes = new();
+    foreach (SceneObjectGroup group in objects)
+    {
+        foreach (SceneObjectPart part in group.Parts)
+        {
+            string uuid = part.UUID.ToString();
+            JsonObject one = new() { ["uuid"] = uuid };
+            string hex;
+            if (cells.TryGetValue(uuid, out hex))
+            {
+                byte[] raw = Convert.FromHexString(hex);
+                one["null_cell"] = false;
+                one["cell"] = hex;
+                one["bytes"] = raw.Length;
+                one["sha256"] = Sha256Hex(raw);
+            }
+            else
+            {
+                // The pin's NULL cell, which is MySQL's spelling of an absent
+                // store; PostgreSQL's is empty text and answers the branch
+                // above with zero bytes and the digest of nothing.
+                one["null_cell"] = true;
+                one["bytes"] = 0;
+                one["sha256"] = "-";
+            }
+            JsonObject store = new() { ["present"] = part.LinksetData is not null };
+            if (part.LinksetData is LinksetData linkset && linkset.Data is not null)
+            {
+                JsonArray keys = new();
+                foreach (KeyValuePair<string, LinksetDataEntry> entry in linkset.Data)
+                {
+                    string value = entry.Value?.Value ?? "";
+                    byte[] bytes = System.Text.Encoding.UTF8.GetBytes(value);
+                    JsonObject key = new()
+                    {
+                        ["key"] = entry.Key,
+                        ["password"] = entry.Value?.Password ?? "",
+                        ["value_bytes"] = bytes.Length,
+                        ["value_sha256"] = Sha256Hex(bytes),
+                    };
+                    if (bytes.Length <= 64)
+                        key["value"] = value;
+                    keys.Add(key);
+                }
+                store["count"] = linkset.Count();
+                store["bytes_used"] = linkset.BytesUsed;
+                store["bytes_free"] = linkset.BytesFree;
+                store["keys"] = keys;
+            }
+            one["store"] = store;
+            nodes.Add(one);
+        }
+    }
+    return nodes;
+}
+
+static string Sha256Hex(byte[] raw) =>
+    Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(raw)).ToLowerInvariant();
 
 static JsonObject AppliedEnvironment(string text)
 {

@@ -162,17 +162,20 @@ impl Scene {
     }
 
     /// `llGetSimStats` (Q459): one code of the array the region's stats
-    /// reporter published at its last beat (`LSLSystemAPI.cs` 16955-16969).
-    /// No reporter, or no beat yet, answers 0 for every code — the pin's
-    /// `lastReportedSimStats` starts at the all-zero `ViewerArraySize`
-    /// entries (`SimStatsReporter.cs` 123) and a region with no reporter
-    /// answers 0 at 16965. A negative code and one at or past the array's
-    /// length answer 0 at 16967, the bound being against the array's own
-    /// length: Ferroan's report carries the forty-one viewer slots, so a code
-    /// at or past 41 answers the out-of-range zero here exactly as it answers
-    /// before the pin's first beat republishes the array at `ArraySize` (48),
-    /// whose extra seven slots are the reporter's internal stats no viewer
-    /// stat reads (`SimStats.cs` 150-160).
+    /// reporter last published, under the pin's own bounds
+    /// (`LSLSystemAPI.cs` 16955-16969 at Pin10 `7dbaf74dd6`) — a null
+    /// reporter, a negative code and one at or past the array's own length
+    /// answer 0. Ferroan's array is the pin's field: the all-zero
+    /// `ViewerArraySize` (41) entries before the first beat
+    /// (`SimStatsReporter.cs` 123), which `None` is, and the beat's
+    /// `ArraySize` (48) entries after it (258, 403), so a code at 42 or 47
+    /// reads the same internal slot the pin's array holds there —
+    /// `frame_dilation_2` and the scene's NPC count — while codes 43 to 46
+    /// read Ferroan's 0.0 where the pin reads counters Ferroan does not
+    /// track (`docs/found/Q545.md` records that gap). A code past the stored
+    /// array's length answers the out-of-range zero here exactly as it
+    /// answers at the pin's bound: the recording's installed forty-one-entry
+    /// array still answers 0 at 41 and past.
     pub(super) fn scene_get_sim_stats(&self, call: &SceneCall) -> SceneAnswer {
         let Some(&stat_type) = call.args.ints.first() else {
             // The generated arm checked the marker's counts before the bridge
@@ -180,8 +183,8 @@ impl Scene {
             // produce.
             return SceneAnswer::Failed("llGetSimStats arrived without its code".into());
         };
-        let values = crate::sim_stats::lock(&self.script_clock.stats).last_reported();
-        let answer = match values {
+        let stats = crate::sim_stats::lock(&self.script_clock.stats);
+        let answer = match stats.last_reported() {
             // `None` is the untouched array: every code answers its zero.
             None => 0.0,
             Some(_) if stat_type < 0 => 0.0,
@@ -191,6 +194,46 @@ impl Scene {
             }
         };
         SceneAnswer::Value(SceneValue::Float(answer))
+    }
+
+    /// `osGetRegionStats` (Q545): `World.StatsReporter?.LastReportedSimStats`
+    /// (`LSLSystemAPI.cs` 11796-11803 at Pin10 `7dbaf74dd6`), every float of
+    /// the array the field holds, in the array's own order, as an `LSLList`.
+    /// The pin's loop copies the field whole, so the answer's length is the
+    /// field's length: the untouched array answers its forty-one zeros — the
+    /// pin's field starts at `ViewerArraySize` zeros
+    /// (`SimStatsReporter.cs` 123), a scene that never beats keeps them, and
+    /// Ferroan's `None` is that same untouched state, the array
+    /// [`Self::scene_get_sim_stats`] answers its zero from — and a region
+    /// that has beaten answers the beat's forty-eight
+    /// (`SIM_STATS_ARRAY_LEN`, `SimStatsReporter.cs` 258, 403;
+    /// `SimStats.cs` 150-160), index 47 the NPC count `STATS_SCRIPT_NPCS`
+    /// (`LSL_Constants.cs` 900) names, which a forty-one-element list would
+    /// read past.
+    pub(super) fn scene_get_region_stats(&self, _call: &SceneCall) -> SceneAnswer {
+        let stats = crate::sim_stats::lock(&self.script_clock.stats);
+        let untouched = [0.0f32; ferroan_scripting::VIEWER_STAT_IDS.len()];
+        let values: &[f32] = stats.last_reported().unwrap_or(&untouched);
+        SceneAnswer::Value(SceneValue::List(
+            values
+                .iter()
+                .map(|value| ListValue::Float(*value))
+                .collect(),
+        ))
+    }
+
+    /// `osGetSimulatorVersion` (Q545): `World.GetSimulatorVersion()`
+    /// (`LSLSystemAPI.cs` 11806-11810 at Pin10), the region's version string
+    /// — `Scene.cs` 1394-1397's `m_simulatorVersion`, which the pin fills
+    /// with the server name plus its CLR runtime text (964) and the harness
+    /// leaves at the `Scene.cs` 328 initial. Ferroan's single source is the
+    /// installed geometry's `version`: the bare `Ferroan <version>` Q460's
+    /// `llGetEnv` row settled (docs/found/Q460.md), the region's own config
+    /// text when it installed one and the crate version's when it installed
+    /// nothing, so the recording holds the text under the `<version>` token
+    /// the pin's suffix varies.
+    pub(super) fn scene_get_simulator_version(&self) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Text(self.sim_geo.version.clone().into_bytes()))
     }
 
     /// `SceneGraph.GetRootAgentCount` (`SceneGraph.cs` 862-866 at Pin10

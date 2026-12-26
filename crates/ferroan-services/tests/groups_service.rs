@@ -20,25 +20,34 @@
 //! its constructor exposes, and one capture of the real post on the wire.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::future::Future;
 use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::{Body, to_bytes};
-use axum::http::{Request, header};
+use axum::extract::State;
+use axum::http::{Request, StatusCode, header};
 use ferroan_config::Config;
 use ferroan_db::{Backend, Pool};
+use ferroan_http::{Field, FieldMap, parse_query_string};
+use ferroan_services::account::{
+    Account, AccountPlugins, AccountService, AccountStore, SystemClock,
+};
 use ferroan_services::griduser::{GridUser, GridUserStore};
 use ferroan_services::groups::{
     BanData, ChangeNotifier, GATHER, GroupData, GroupsCache, GroupsChangeNotifier,
-    GroupsChangedHandler, GroupsHttp, GroupsService, GroupsStoreBackend, KEY_HEADER,
-    MembershipData, NoticeData, PATH, Poster, PrincipalData, RoleData, RoleMembershipData,
-    ServerLister, agents_of, groups_of, register_cache,
+    GroupsChangedHandler, GroupsHttp, GroupsService, GroupsServiceHGConnector, GroupsStoreBackend,
+    HG_REQUEST_BYTES, HgError, HgGroupsHttp, KEY_HEADER, MembershipData, NoticeData, NoticeOrigin,
+    PATH, Poster, PrincipalData, RoleData, RoleMembershipData, ServerLister, agents_of,
+    group_record, groups_of, members_record, register_cache, role_members_record, roles_record,
 };
+use ferroan_services::offlineim::{StoredMessage, decode, position_text};
 use serde_json::Value;
 use sqlx::Row;
 use tower::ServiceExt;
@@ -118,7 +127,7 @@ fn dict(node: &Value) -> BTreeMap<String, String> {
 fn rows<'a>(seed: &'a Value, name: &str) -> Vec<&'a Value> {
     seed[name]
         .as_array()
-        .unwrap_or_else(|| panic!("seed.json has no {name} array"))
+        .unwrap_or_else(|| panic!("the seed holds no {name} array"))
         .iter()
         .collect()
 }
@@ -138,18 +147,20 @@ async fn seed(groups_db: &Path, user_db: &Path) {
         .await
         .expect("grid user pool");
     let griduser = GridUserStore::open(user_pool).expect("grid user store");
-    seed_rows(&store, &griduser).await;
+    let seed: Value = serde_json::from_str(SEED).expect("seed.json");
+    seed_rows(&store, &griduser, &seed).await;
     store.close().await;
     griduser.close().await;
 }
 
-/// Write the seed's rows through the two stores — the groups half and the
+/// Write a seed's rows through the two stores — the groups half and the
 /// grid user half — exactly as the oracle writes it through the two plugins.
 /// Shared with the MySQL and PostgreSQL replays, which seed through their own
-/// engine's stores before replaying the same fixture (Q33f).
-async fn seed_rows(store: &GroupsStoreBackend, griduser: &GridUserStore) {
-    let seed: Value = serde_json::from_str(SEED).expect("seed.json");
-    for row in rows(&seed, "groups") {
+/// engine's stores before replaying the same fixture (Q33f), and with the
+/// hypergrid replay, which seeds `fixtures/groups/hg-seed.json` through the
+/// same two (Q37f1).
+async fn seed_rows(store: &GroupsStoreBackend, griduser: &GridUserStore, seed: &Value) {
+    for row in rows(seed, "groups") {
         store
             .store_group(&GroupData {
                 group_id: uuid(&row["group_id"]),
@@ -158,7 +169,7 @@ async fn seed_rows(store: &GroupsStoreBackend, griduser: &GridUserStore) {
             .await
             .expect("store_group");
     }
-    for row in rows(&seed, "roles") {
+    for row in rows(seed, "roles") {
         store
             .store_role(&RoleData {
                 group_id: uuid(&row["group_id"]),
@@ -168,7 +179,7 @@ async fn seed_rows(store: &GroupsStoreBackend, griduser: &GridUserStore) {
             .await
             .expect("store_role");
     }
-    for row in rows(&seed, "membership") {
+    for row in rows(seed, "membership") {
         store
             .store_member(&MembershipData {
                 group_id: uuid(&row["group_id"]),
@@ -181,7 +192,7 @@ async fn seed_rows(store: &GroupsStoreBackend, griduser: &GridUserStore) {
             .await
             .expect("store_member");
     }
-    for row in rows(&seed, "rolemembership") {
+    for row in rows(seed, "rolemembership") {
         store
             .store_role_member(&RoleMembershipData {
                 group_id: uuid(&row["group_id"]),
@@ -194,7 +205,7 @@ async fn seed_rows(store: &GroupsStoreBackend, griduser: &GridUserStore) {
             .await
             .expect("store_role_member");
     }
-    for row in rows(&seed, "principals") {
+    for row in rows(seed, "principals") {
         store
             .store_principal(&PrincipalData {
                 principal_id: row["principal_id"]
@@ -206,7 +217,7 @@ async fn seed_rows(store: &GroupsStoreBackend, griduser: &GridUserStore) {
             .await
             .expect("store_principal");
     }
-    for row in rows(&seed, "notices") {
+    for row in rows(seed, "notices") {
         store
             .store_notice(&NoticeData {
                 group_id: uuid(&row["group_id"]),
@@ -216,7 +227,7 @@ async fn seed_rows(store: &GroupsStoreBackend, griduser: &GridUserStore) {
             .await
             .expect("store_notice");
     }
-    for row in rows(&seed, "bans") {
+    for row in rows(seed, "bans") {
         store
             .store_ban(&BanData {
                 group_id: uuid(&row["group_id"]),
@@ -229,7 +240,7 @@ async fn seed_rows(store: &GroupsStoreBackend, griduser: &GridUserStore) {
             .await
             .expect("store_ban");
     }
-    for row in rows(&seed, "griduser") {
+    for row in rows(seed, "griduser") {
         griduser
             .store(&GridUser {
                 user_id: row["user_id"].as_str().expect("a user id").to_string(),
@@ -787,11 +798,12 @@ fn role_block(reply: &str, name: &str) -> String {
 }
 
 /// One column, one case rule, four lookups. `group_members` folds the
-/// principal-id column with `id_key` at the two sites that build its lookups and
-/// at the two that read them (`service.rs` 384 and 392, 398 and 433), and the
-/// rule is the ASCII fold rather than Rust's Unicode `to_lowercase` because the
-/// pin's `StringComparer.OrdinalIgnoreCase` answers false for (`k`, U+212A) —
-/// measured under .NET 10.0.114 and recorded in `docs/found/Q33d.md`.
+/// principal-id column with `id_key` at the two sites that build its lookups —
+/// the `held_by` entry and the `grid_users` entry — and at the two that read
+/// them back, and the rule is the ASCII fold rather than Rust's Unicode
+/// `to_lowercase` because the pin's `StringComparer.OrdinalIgnoreCase` answers
+/// false for (`k`, U+212A) — measured under .NET 10.0.114 and recorded in
+/// `docs/found/Q33d.md`.
 ///
 /// `one_case_rule_folds_the_comparison_and_both_lookup_keys` pins that rule as a
 /// free function, and its own doc names the gap this closes: a site restored to
@@ -1403,7 +1415,7 @@ fn flood_id(index: i64) -> String {
 }
 
 /// One row past the cap in every table a numbered read selects from, so each of
-/// the seven reads `groups_refuses_a_reply_past_the_row_bound` does not cover
+/// the reads `groups_refuses_a_reply_past_the_row_bound_at_every_read` covers
 /// has rows of its own to refuse. Every count is read before the transaction
 /// opens and its insert sized against it, as `ban_count` does, so a fixture that
 /// grows a row leaves the table at the cap plus one rather than at two caps plus
@@ -1413,16 +1425,21 @@ fn flood_id(index: i64) -> String {
 /// answers a list instead of failing on a column the flood left empty: the
 /// memberships for `agent` name the flooded groups, the role memberships for
 /// `agent` name the flooded roles, and a flooded group carries a nil id in the
-/// three columns `MembershipOf` parses (`service.rs` 645 and 649 read
-/// `FounderID` and `InsigniaID`, 630 `SelectedRoleID`), because an empty text
-/// there is a refusal of its own and would answer the failure document the
-/// bound answers too — which is what made the membership case pass for the
-/// wrong reason until the mutation run named it.
+/// three columns the membership record parses as `FounderID`, `InsigniaID` and
+/// `SelectedRoleID`, because an empty text there is a refusal of its own and
+/// would answer the failure document the bound answers too — which is what made
+/// the membership case pass for the wrong reason until the mutation run named
+/// it.
 ///
-/// `GETROLEMEMBERS` reads the group's role memberships by `GroupID` alone, so
-/// its count is sized on the `GroupID` and `PrincipalID` pair: the group holds
-/// at least as many rows as that pair does, which leaves both reads past the cap
-/// and the pair's exactly at it.
+/// Two tables are not flooded. The group's own membership rows are not, because
+/// `GETGROUPMEMBERS` carries no count of the service's since Q824; the role
+/// memberships still are, because `GETAGENTROLES` reads them by `PrincipalID`
+/// alone and the count is taken on the `GroupID` and `PrincipalID` pair, of which
+/// the group holds at least as many rows. The notices are not, because since
+/// Q824 `GETNOTICES` answers the newest of a list past the cap instead of
+/// refusing it, and `a_notice_list_past_the_cap_answers_the_newest_rows` seeds
+/// the notices of a group of its own, with stamps that differ so that "newest"
+/// is something a reply can be read against.
 async fn flood_every_read(pool: &Pool, group: &str, agent: &str) {
     let nil = "00000000-0000-0000-0000-000000000000";
 
@@ -1438,12 +1455,6 @@ async fn flood_every_read(pool: &Pool, group: &str, agent: &str) {
     .fetch_one(pool.sqlite().expect("a SQLite pool"))
     .await
     .expect("the listed group count");
-    let members: i64 =
-        sqlx::query_scalar("select count(*) from os_groups_membership where GroupID = ?")
-            .bind(group)
-            .fetch_one(pool.sqlite().expect("a SQLite pool"))
-            .await
-            .expect("the member count");
     let memberships: i64 =
         sqlx::query_scalar("select count(*) from os_groups_membership where PrincipalID = ?")
             .bind(agent)
@@ -1464,26 +1475,13 @@ async fn flood_every_read(pool: &Pool, group: &str, agent: &str) {
     .fetch_one(pool.sqlite().expect("a SQLite pool"))
     .await
     .expect("the role membership count");
-    let notices: i64 =
-        sqlx::query_scalar("select count(*) from os_groups_notices where GroupID = ?")
-            .bind(group)
-            .fetch_one(pool.sqlite().expect("a SQLite pool"))
-            .await
-            .expect("the notice count");
-
     let group_insert = REPLY_ROWS + 1 - listed;
-    let member_insert = REPLY_ROWS + 1 - members;
     let membership_insert = REPLY_ROWS + 1 - memberships;
     let role_insert = REPLY_ROWS + 1 - roles;
     let role_member_insert = REPLY_ROWS + 1 - role_memberships;
-    let notice_insert = REPLY_ROWS + 1 - notices;
     assert!(
         group_insert > 0,
         "the seed lists {listed} groups matching the flood, at or past the cap"
-    );
-    assert!(
-        member_insert > 0,
-        "the seed holds {members} members of the group, at or past the cap"
     );
     assert!(
         membership_insert > 0,
@@ -1496,10 +1494,6 @@ async fn flood_every_read(pool: &Pool, group: &str, agent: &str) {
     assert!(
         role_member_insert > 0,
         "the seed holds {role_memberships} of the agent's roles in the group, at or past the cap"
-    );
-    assert!(
-        notice_insert > 0,
-        "the seed holds {notices} notices of the group, at or past the cap"
     );
 
     let mut tx = pool
@@ -1520,23 +1514,6 @@ async fn flood_every_read(pool: &Pool, group: &str, agent: &str) {
                     flood_id(index),
                     format!("flood-{index}"),
                     nil.to_owned(),
-                    nil.to_owned(),
-                    nil.to_owned(),
-                ]
-            })
-            .collect::<Vec<Vec<String>>>(),
-    )
-    .await;
-    flood_rows(
-        &mut tx,
-        "insert into os_groups_membership (GroupID, PrincipalID, SelectedRoleID, \
-         Contribution, ListInProfile, AcceptNotices, AccessToken) values ",
-        "(?, ?, ?, 0, 1, 1, ?)",
-        &(0..member_insert)
-            .map(|index| {
-                vec![
-                    group.to_owned(),
-                    flood_id(index),
                     nil.to_owned(),
                     nil.to_owned(),
                 ]
@@ -1587,22 +1564,11 @@ async fn flood_every_read(pool: &Pool, group: &str, agent: &str) {
             .collect::<Vec<Vec<String>>>(),
     )
     .await;
-    flood_rows(
-        &mut tx,
-        "insert into os_groups_notices (GroupID, NoticeID, TMStamp, FromName, Subject, \
-         Message, HasAttachment, AttachmentType, AttachmentName, AttachmentItemID, \
-         AttachmentOwnerID) values ",
-        "(?, ?, 1700000000, 'flood', 'flood', 'flood', 0, 0, '', ?, '')",
-        &(0..notice_insert)
-            .map(|index| vec![group.to_owned(), flood_id(index), nil.to_owned()])
-            .collect::<Vec<Vec<String>>>(),
-    )
-    .await;
     tx.commit().await.expect("the commit");
 }
 
-/// Rows per statement in the flood. The six placeholder lists `flood_every_read`
-/// passes bind five, four, four, four, three and three values, the widest being
+/// Rows per statement in the flood. The placeholder lists `flood_every_read`
+/// passes bind five, four, four and three values, the widest being
 /// `os_groups_groups`' `(?, '', ?, '', ?, ?, 0, '', 1, 0, 0, ?)`, so 64 rows of
 /// it is 320 parameters. That leaves the batch far under the limit the SQLite
 /// this crate builds takes: `libsqlite3-sys` 0.30.1 vendors 3.46.0, whose
@@ -1639,13 +1605,20 @@ async fn flood_rows(
     }
 }
 
-/// `groups.reply-rows` at the other seven reads the limit's row in
+/// `groups.reply-rows` at the other four reads the limit's row in
 /// `docs/LIMITS.md` names. The test above pushes `GETBANS` past the cap; the
-/// same cap bounds `GETGROUPMEMBERS`, `GETGROUPROLES`, `GETROLEMEMBERS`,
-/// `GETAGENTROLES`, `GETNOTICES`, `FINDGROUPS` and the membership list
-/// `GETMEMBERSHIP` with `ALL`, and a read wired to a handler that never calls
-/// `bound` or `bound_rows` would leave those seven answering in full with every
-/// other test in this file green.
+/// same cap bounds `GETGROUPROLES`, `GETAGENTROLES`, `FINDGROUPS` and the
+/// membership list `GETMEMBERSHIP` with `ALL`, and a read wired to a handler
+/// that never calls `bound` or `bound_rows` would leave those four answering in
+/// full with every other test in this file green.
+///
+/// Three reads are not among them, and each left for a reason of its own.
+/// `GETGROUPMEMBERS` and `GETROLEMEMBERS` carry no count of the service's since
+/// Q824: the pin answers every member and every role membership of a group, so
+/// `a_group_of_5000_members_in_two_roles_answers_every_row` reads them past the
+/// cap instead. `GETNOTICES` did until the same item (Q824), and now answers the
+/// newest of a list past the cap with a readout rather than the failure
+/// document, which `a_notice_list_past_the_cap_answers_the_newest_rows` reads.
 ///
 /// What each case proves is its own reply: the failure document, and a
 /// `<RESULT>` carrying no value, which a list never does. The readout is
@@ -1655,7 +1628,7 @@ async fn flood_rows(
 /// would be satisfied by a sibling. The cases are collected rather than asserted
 /// one at a time so that the assertion names every read that answered a list,
 /// not only the first, which is what makes one mutation of `bound_rows` prove
-/// all seven.
+/// all four.
 #[tokio::test]
 async fn groups_refuses_a_reply_past_the_row_bound_at_every_read() {
     let sealed = sealed("ferroan-groups-rows-every");
@@ -1677,26 +1650,14 @@ async fn groups_refuses_a_reply_past_the_row_bound_at_every_read() {
             format!("METHOD=FINDGROUPS&RequestingAgentID={agent}&Query=flood"),
         ),
         (
-            "GETGROUPMEMBERS",
-            format!("METHOD=GETGROUPMEMBERS&RequestingAgentID={agent}&GroupID={group}"),
-        ),
-        (
             "GETGROUPROLES",
             format!("METHOD=GETGROUPROLES&RequestingAgentID={agent}&GroupID={group}"),
-        ),
-        (
-            "GETROLEMEMBERS",
-            format!("METHOD=GETROLEMEMBERS&RequestingAgentID={agent}&GroupID={group}"),
         ),
         (
             "GETAGENTROLES",
             format!(
                 "METHOD=GETAGENTROLES&RequestingAgentID={agent}&GroupID={group}&AgentID={agent}"
             ),
-        ),
-        (
-            "GETNOTICES",
-            format!("METHOD=GETNOTICES&RequestingAgentID={agent}&GroupID={group}"),
         ),
         (
             "GETMEMBERSHIP",
@@ -1914,6 +1875,358 @@ async fn groups_accepts_a_reply_at_the_row_bound() {
         text.matches("<b-").count(),
         REPLY_ROWS as usize,
         "every row at the cap is answered, not the first few and not one short"
+    );
+    http.close().await;
+    sealed.dir.assert_removed();
+}
+
+/// A principal of the crowd group below, and a role of it: a `c8` and a `c9`
+/// tail, which the seed's ids, the flood's `ff` and the ban tests' `f0000000`
+/// each leave alone.
+fn crowd_principal(index: i64) -> String {
+    format!("00000000-0000-4000-8000-c8{index:010x}")
+}
+
+fn crowd_role(index: i64) -> String {
+    format!("00000000-0000-4000-8000-c9{index:010x}")
+}
+
+/// The group Q824's first point names: `members` principals, each holding one
+/// of `roles` roles of the group. It answers the two lists the point raises —
+/// `GETGROUPMEMBERS`' `members` rows and `GETROLEMEMBERS`' `members * roles` —
+/// in full.
+///
+/// The group is one this writes rather than the fixture's, so both counts are
+/// exact: the two handlers read by `GroupID` alone, and the seeded East group
+/// already holds members and role memberships of its own. The rows carry the
+/// same columns the flood writes, with nil in the three a record parses, so
+/// every row answers a record instead of a refusal of its own.
+async fn flood_crowd_group(pool: &Pool, group: &str, members: i64, roles: i64) -> Vec<String> {
+    let nil = "00000000-0000-4000-8000-000000000000";
+    let role_ids: Vec<String> = (0..roles).map(crowd_role).collect();
+    let principals: Vec<String> = (0..members).map(crowd_principal).collect();
+    let mut tx = pool
+        .sqlite()
+        .expect("a SQLite pool")
+        .begin()
+        .await
+        .expect("a transaction");
+    flood_rows(
+        &mut tx,
+        "insert into os_groups_groups (GroupID, Location, Name, Charter, \
+         InsigniaID, FounderID, MembershipFee, OpenEnrollment, ShowInList, \
+         AllowPublish, MaturePublish, OwnerRoleID) values ",
+        "(?, '', ?, '', ?, ?, 0, '', 1, 0, 0, ?)",
+        &[vec![
+            group.to_owned(),
+            "q824-crowd".to_owned(),
+            nil.to_owned(),
+            nil.to_owned(),
+            nil.to_owned(),
+        ]],
+    )
+    .await;
+    flood_rows(
+        &mut tx,
+        "insert into os_groups_roles (GroupID, RoleID, Name, Description, Title, Powers) values ",
+        "(?, ?, ?, '', ?, 0)",
+        &role_ids
+            .iter()
+            .enumerate()
+            .map(|(position, role)| {
+                vec![
+                    group.to_owned(),
+                    role.clone(),
+                    format!("q824-role-{position}"),
+                    "q824-title".to_owned(),
+                ]
+            })
+            .collect::<Vec<Vec<String>>>(),
+    )
+    .await;
+    flood_rows(
+        &mut tx,
+        "insert into os_groups_membership (GroupID, PrincipalID, SelectedRoleID, \
+         Contribution, ListInProfile, AcceptNotices, AccessToken) values ",
+        "(?, ?, ?, 0, 1, 1, ?)",
+        &principals
+            .iter()
+            .map(|principal| {
+                vec![
+                    group.to_owned(),
+                    principal.clone(),
+                    nil.to_owned(),
+                    nil.to_owned(),
+                ]
+            })
+            .collect::<Vec<Vec<String>>>(),
+    )
+    .await;
+    let mut held: Vec<Vec<String>> = Vec::new();
+    for principal in &principals {
+        for role in &role_ids {
+            held.push(vec![group.to_owned(), role.clone(), principal.clone()]);
+        }
+    }
+    flood_rows(
+        &mut tx,
+        "insert into os_groups_rolemembership (GroupID, RoleID, PrincipalID) values ",
+        "(?, ?, ?)",
+        &held,
+    )
+    .await;
+    tx.commit().await.expect("the commit");
+    principals
+}
+
+/// A group of 5,000 members, each in two roles (Q824): both member lists answer
+/// every row, past the 4,096 `groups.reply-rows` used to bound them before.
+///
+/// The pin's notice fan-out walks the member list of the whole group
+/// (`GroupsModule.cs` 516, `foreach (GroupMembersData member in
+/// m_groupData.GetGroupMembers(...))`), and the region reads a groups limit as
+/// a store failure that leaves the membership map empty, so a cap of 4,096
+/// there stopped a notice at the 4,097th member and made every group cell of a
+/// larger group read as non-member. What bounds these two lists now is the
+/// store's own `groups.store-rows` and `groups.store-row-bytes`, which refuse
+/// a read past 100,000 rows or 64 MiB of text.
+///
+/// The requester is one of the 5,000, so neither list is filtered: an outsider
+/// reads only the members of a visible role, and these two roles carry no
+/// powers at all.
+#[tokio::test]
+async fn a_group_of_5000_members_in_two_roles_answers_every_row() {
+    const MEMBERS: i64 = 5_000;
+    const ROLES: i64 = 2;
+    const GROUP: &str = "00000000-0000-4000-8000-000000000c84";
+
+    let sealed = sealed("ferroan-groups-crowd");
+    seed(&sealed.groups_db, &sealed.user_db).await;
+    let pool = Pool::connect(Backend::Sqlite, &connection(&sealed.groups_db))
+        .await
+        .expect("a groups pool");
+    let principals = flood_crowd_group(&pool, GROUP, MEMBERS, ROLES).await;
+    pool.close().await;
+    let insider = principals[0].clone();
+
+    let http = GroupsHttp::open(&config(&sealed.groups_db, &sealed.user_db))
+        .await
+        .expect("open the groups connector");
+    for (method, tag, want) in [
+        ("GETGROUPMEMBERS", "<m-", MEMBERS as usize),
+        ("GETROLEMEMBERS", "<rm-", (MEMBERS * ROLES) as usize),
+    ] {
+        let response = http
+            .clone()
+            .into_router()
+            .oneshot(
+                Request::post("/groups")
+                    .body(Body::from(format!(
+                        "METHOD={method}&RequestingAgentID={insider}&GroupID={GROUP}"
+                    )))
+                    .expect("a body"),
+            )
+            .await
+            .expect("a response");
+        assert_eq!(
+            response.status(),
+            200,
+            "{method}: a group past the old cap is answered, not an HTTP error"
+        );
+        let bytes = to_bytes(response.into_body(), 8 << 20)
+            .await
+            .expect("a body");
+        let text = std::str::from_utf8(&bytes).expect("utf-8");
+        assert!(
+            !text.contains("<REASON>"),
+            "{method}: {want} rows is a list, not the failure document"
+        );
+        assert_eq!(
+            text.matches(tag).count(),
+            want,
+            "{method}: every row of the list is answered, not the first 4,096 and \
+             not one short"
+        );
+    }
+    http.close().await;
+    sealed.dir.assert_removed();
+}
+
+/// The `TMStamp` the first seeded notice carries. Each notice after it is one
+/// second later, so the newest of a group is its last index and the order a
+/// reply answers is an order the seed fixed.
+const NOTICE_STAMP: i64 = 1_700_000_000;
+
+/// The agent every `GETNOTICES` below asks as. The handler reads its presence
+/// and nothing else, so this is the seed's first agent rather than a member of
+/// either group.
+const NOTICE_REQUESTER: &str = "00000000-0000-4000-8000-000000000001";
+
+/// `count` notices of one group, each with a `TMStamp` one second after the last
+/// and a subject naming its index, so a reply can be read against which notices
+/// it kept and which it dropped.
+///
+/// `GETNOTICES` reads the notices table and nothing else — the handler takes the
+/// `GroupID` and calls `GetGroupNotices`, which asks the store for the group's
+/// rows — so the group itself is not created here.
+///
+/// `tag` separates two groups' notice ids, which `os_groups_notices` requires:
+/// `NoticeID` is unique across the table and not within a group, so the two
+/// groups of `a_notice_list_past_the_cap_answers_the_newest_rows` would collide
+/// on the same index without one.
+async fn flood_notices(pool: &Pool, group: &str, tag: &str, count: i64) {
+    let nil = "00000000-0000-0000-0000-000000000000";
+    let mut tx = pool
+        .sqlite()
+        .expect("a SQLite pool")
+        .begin()
+        .await
+        .expect("a transaction");
+    flood_rows(
+        &mut tx,
+        "insert into os_groups_notices (GroupID, NoticeID, TMStamp, FromName, Subject, \
+         Message, HasAttachment, AttachmentType, AttachmentName, AttachmentItemID, \
+         AttachmentOwnerID) values ",
+        "(?, ?, ?, 'flood', ?, 'flood', 0, 0, '', ?, '')",
+        &(0..count)
+            .map(|index| {
+                vec![
+                    group.to_owned(),
+                    format!("00000000-0000-4000-8000-{tag}{index:010x}"),
+                    (NOTICE_STAMP + index).to_string(),
+                    format!("notice-{index}"),
+                    nil.to_owned(),
+                ]
+            })
+            .collect::<Vec<Vec<String>>>(),
+    )
+    .await;
+    tx.commit().await.expect("the commit");
+}
+
+/// One group's `GETNOTICES` reply, as text.
+async fn notices_reply(http: &GroupsHttp, group: &str) -> String {
+    let response = http
+        .clone()
+        .into_router()
+        .oneshot(
+            Request::post("/groups")
+                .body(Body::from(format!(
+                    "METHOD=GETNOTICES&RequestingAgentID={NOTICE_REQUESTER}&GroupID={group}"
+                )))
+                .expect("a body"),
+        )
+        .await
+        .expect("a response");
+    assert_eq!(
+        response.status(),
+        200,
+        "a notice list is answered, not an HTTP error"
+    );
+    let bytes = to_bytes(response.into_body(), 8 << 20)
+        .await
+        .expect("a body");
+    std::str::from_utf8(&bytes).expect("utf-8").to_owned()
+}
+
+/// How many times a limit id has reported one action through ferroan-diag, the
+/// readout every bound promises. `refused` asks whether an id appears at all,
+/// which cannot tell one test's hit from a sibling's in the same process; a
+/// snapshot around one request and the difference from it can. This id reports
+/// an action no bound in this file reports, so the delta is the assertion that
+/// names the truncation and not merely a counter that moved.
+fn limit_hits(id: &str, action: &str) -> u64 {
+    let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"{action}\"}} ");
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// A notice list past `groups.notice-list-rows` answers its newest rows with a
+/// readout instead of the failure document (Q824), and a list at the cap answers
+/// all of them and reports nothing.
+///
+/// The pin caps neither list: `GetGroupNotices` walks the `NoticeData[]`
+/// `RetrieveNotices` returned and numbers it `n-` in that order, and no
+/// backend's `RetrieveNotices` carries an `ORDER BY`. So which rows a list past
+/// the cap keeps is Ferroan's own reading of the bound — the notice's own
+/// `TMStamp`, the Unix seconds the record carries as `Timestamp`, newest first,
+/// ties keeping the store's order — and the readout is what makes the dropped
+/// rows visible rather than silently gone. The two arms are one test because
+/// what separates them is one comparison, and a bound written `>=` instead of
+/// `>` answers the arm at the cap one row short and reports a hit it should not.
+#[tokio::test]
+async fn a_notice_list_past_the_cap_answers_the_newest_rows() {
+    const AT_CAP: i64 = 4_096;
+    const FULL: &str = "00000000-0000-4000-8000-000000000c85";
+    const CROWDED: &str = "00000000-0000-4000-8000-000000000c86";
+
+    let sealed = sealed("ferroan-groups-notice-cap");
+    seed(&sealed.groups_db, &sealed.user_db).await;
+    let pool = Pool::connect(Backend::Sqlite, &connection(&sealed.groups_db))
+        .await
+        .expect("a groups pool");
+    flood_notices(&pool, FULL, "e5", AT_CAP).await;
+    flood_notices(&pool, CROWDED, "e6", AT_CAP + 1).await;
+    // The premise of the two arms, counted in the store rather than assumed
+    // from the seed: one group holds exactly the cap and the other one row past
+    // it, and nothing else holds a notice of either.
+    for (group, want) in [(FULL, AT_CAP), (CROWDED, AT_CAP + 1)] {
+        let held: i64 =
+            sqlx::query_scalar("select count(*) from os_groups_notices where GroupID = ?")
+                .bind(group)
+                .fetch_one(pool.sqlite().expect("a SQLite pool"))
+                .await
+                .expect("the notice count");
+        assert_eq!(held, want, "{group} holds what its arm reads");
+    }
+    pool.close().await;
+
+    let http = GroupsHttp::open(&config(&sealed.groups_db, &sealed.user_db))
+        .await
+        .expect("open the groups connector");
+    let before = limit_hits(ferroan_diag::GROUPS_NOTICE_LIST_ROWS, "truncate");
+
+    let text = notices_reply(&http, FULL).await;
+    assert!(
+        !text.contains("<REASON>"),
+        "a list at the cap is a list, not the failure document"
+    );
+    assert_eq!(
+        text.matches("<n-").count(),
+        AT_CAP as usize,
+        "a list at the cap answers every notice"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::GROUPS_NOTICE_LIST_ROWS, "truncate"),
+        before,
+        "a list at the cap is not past it, so it reports nothing"
+    );
+
+    let text = notices_reply(&http, CROWDED).await;
+    assert!(
+        !text.contains("<REASON>"),
+        "a notice list past the cap is a list, not the failure document"
+    );
+    assert_eq!(
+        text.matches("<n-").count(),
+        AT_CAP as usize,
+        "a list past the cap answers the cap, not all 4,097 and not one short"
+    );
+    assert!(
+        text.contains(&format!("notice-{}", AT_CAP)),
+        "the newest notice is one of the rows kept"
+    );
+    assert!(
+        !text.contains("notice-0"),
+        "the oldest notice is the one the bound drops"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::GROUPS_NOTICE_LIST_ROWS, "truncate"),
+        before + 1,
+        "the truncation reports the count the list would have reached"
     );
     http.close().await;
     sealed.dir.assert_removed();
@@ -2968,7 +3281,8 @@ async fn mysql_groups_service_replays_pin10() {
         .await
         .expect("the second MySQL connection");
     let griduser = GridUserStore::new(user_pool, "GridUser").expect("the MySQL grid user store");
-    seed_rows(&store, &griduser).await;
+    let seed: Value = serde_json::from_str(SEED).expect("seed.json");
+    seed_rows(&store, &griduser, &seed).await;
     let ado = ado_from_url(&url, true);
     let http = GroupsHttp::open(&backend_config("OpenSim.Data.MySQL.dll", &ado))
         .await
@@ -3017,7 +3331,8 @@ async fn postgres_groups_service_replays_pin10() {
         .await
         .expect("the second PostgreSQL connection");
     let griduser = GridUserStore::new(user_pool, "GridUser").expect("the grid user store");
-    seed_rows(&store, &griduser).await;
+    let seed: Value = serde_json::from_str(SEED).expect("seed.json");
+    seed_rows(&store, &griduser, &seed).await;
     let ado = ado_from_url(&url, false);
     let http = GroupsHttp::open(&backend_config("OpenSim.Data.PGSQL.dll", &ado))
         .await
@@ -3822,4 +4137,1282 @@ async fn groups_refuses_a_notice_reply_past_its_bound() {
         before,
         "a reply the pin reads whole within the bound reports no refusal"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The hypergrid groups service and its connector (Q37f1)
+// ---------------------------------------------------------------------------
+
+/// The hypergrid observations of the same oracle run (Q37f1): the steps the
+/// pinned `HGGroupsService` answered on `POST /hg-groups`, and the forms the
+/// pinned `GroupsServiceHGConnector` put on the wire against a recording stub.
+/// Both halves read and write the same four databases the oracle's does — the
+/// group store, the grid user store, the offline IM store and the account store
+/// — through their own production write path: `seed_rows` writes
+/// `fixtures/groups/hg-seed.json` through `GroupsStore` and `GridUserStore` as
+/// the oracle writes it through the two plugins, and `seed_accounts` writes
+/// the six accounts the oracle's stub answers with through `AccountService`.
+const HG: &str = include_str!("../../../fixtures/groups/hg-groups.json");
+/// The seed the hypergrid steps read and write. It holds the same eight arrays
+/// `seed.json` holds, so `seed_rows` writes it unchanged, and the two groups
+/// it holds are the ones the proxy paths turn on: a proxy and a group that is
+/// not one.
+const HG_SEED: &str = include_str!("../../../fixtures/groups/hg-seed.json");
+
+/// The four databases the oracle's hypergrid half opens. `Sealed` carries the
+/// two the local connector opens and seventeen call sites depend on it, so the
+/// four are their own.
+struct HgSealed {
+    dir: ferroan_testkit::TempDir,
+    groups_db: PathBuf,
+    user_db: PathBuf,
+    im_db: PathBuf,
+    account_db: PathBuf,
+}
+
+fn hg_sealed(name: &str) -> HgSealed {
+    let dir = temp_dir(name);
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite");
+    let path = |name: &str| {
+        let path = dir.path().join(name);
+        std::fs::copy(fixtures.join(name), &path).expect("copy a fixture database");
+        path
+    };
+    let groups_db = path("os_groups_Store.db");
+    let user_db = path("GridUserStore.db");
+    let im_db = path("IM_Store.db");
+    let account_db = path("UserAccount.db");
+    HgSealed {
+        dir,
+        groups_db,
+        user_db,
+        im_db,
+        account_db,
+    }
+}
+
+/// `[Startup] HomeURI`, which the universal identifiers are built against
+/// (`HgGroupsCases.cs` `HomeUri`).
+const HOME_URI: &str = "http://home.example/";
+/// The six accounts the oracle's stub answers with, as principal id, first name
+/// and last name (`HgGroupsCases.cs` `Run`, 162-174). They are written here
+/// through `AccountService` rather than answered by a second stub, because the
+/// store is what the port reads: `UserAccountService.GetUserAccount` looks the
+/// row up in the `PrincipalID` column and hands back that row's own id
+/// (`UserAccountService.cs` 285-308, 204-260), so the id asked for is the id
+/// rendered, and a stub holding a second id per agent would record identifiers
+/// the pin never produces.
+///
+/// The fifth is the foreigner `Util.UniversalIdentifier`'s two-part branch turns
+/// on: its last name holds an '@' and its first name splits into two parts, so
+/// the identifier joins the two with a space and drops the last name whole
+/// (`Util.cs` 4490-4500). The proxy's recorded `FounderUUI` is that branch's own
+/// output and the local group's is the ordinary branch beside it, so a port that
+/// takes one branch for both differs on one of the two records.
+const ACCOUNTS: [(&str, &str, &str); 6] = [
+    (MEMBER, "Resident", "One"),
+    ("00000000-0000-4000-8000-000000000002", "Owner", "Oflocal"),
+    ("00000000-0000-4000-8000-000000000003", "Proxy", "Member"),
+    (NEWCOMER, "New", "comer"),
+    (
+        "00000000-0000-4000-8000-000000000005",
+        "Resident.One",
+        "Of@local",
+    ),
+    ("00000000-0000-4000-8000-000000000006", "Remain", "Inproxy"),
+];
+
+/// Write the six accounts through `AccountService`, which is the store the
+/// hypergrid connector opens and the one its two universal-identifier
+/// conversions read. `AccountService::open` writes the god row before it
+/// answers; no step reads it, and it is the store's own behaviour either way.
+async fn seed_accounts(path: &Path) {
+    let pool = Pool::open(Backend::Sqlite, &connection(path), &["UserAccount"])
+        .await
+        .expect("the account pool");
+    let closer = pool.closer();
+    let store = AccountStore::new(pool, "UserAccounts").expect("the account store");
+    let service = AccountService::open(store, Arc::new(SystemClock), AccountPlugins::none())
+        .await
+        .expect("the account service");
+    for (agent, first, last) in ACCOUNTS {
+        let account = Account {
+            first_name: first.to_string(),
+            last_name: last.to_string(),
+            email: String::new(),
+            principal_id: id(agent),
+            scope_id: Uuid::nil(),
+            user_level: 0,
+            user_flags: 0,
+            user_title: None,
+            user_country: None,
+            local_to_grid: true,
+            service_urls: Vec::new(),
+            created: 0,
+            display_name: None,
+            name_changed: 0,
+        };
+        service
+            .store_user(&account)
+            .await
+            .expect("store an account");
+    }
+    closer.close().await;
+}
+
+/// The ini the hypergrid connector opens from, beside the two the local
+/// connector reads: the two plugin keys it loads and the `[Startup] HomeURI` the
+/// universal identifiers are built against. There is no `[Network]` section, so
+/// `ControlPlaneAccess` trusts the loopback and refuses nothing else
+/// (`control_plane.rs` 96-134), which is what leaves the marker header as the
+/// only refusal a loopback step can produce — and the fixture holds exactly two.
+fn hg_config(sealed: &HgSealed) -> Config {
+    let mut config = config(&sealed.groups_db, &sealed.user_db);
+    config.set("Groups", "OfflineIMService", "OpenSim.Addons.OfflineIM.dll");
+    config.set(
+        "Groups",
+        "UserAccountService",
+        "OpenSim.Services.UserAccountService.dll",
+    );
+    config.set("Startup", "HomeURI", HOME_URI);
+    config.set("Messaging", "StorageProvider", "OpenSim.Data.SQLite.dll");
+    config.set("Messaging", "ConnectionString", &connection(&sealed.im_db));
+    config.set("Messaging", "Realm", "im_offline");
+    config.set(
+        "UserAccountService",
+        "StorageProvider",
+        "OpenSim.Data.SQLite.dll",
+    );
+    config.set(
+        "UserAccountService",
+        "ConnectionString",
+        &connection(&sealed.account_db),
+    );
+    config
+}
+
+const MEMBER: &str = "00000000-0000-4000-8000-000000000001";
+const NEWCOMER: &str = "00000000-0000-4000-8000-000000000004";
+const FRESH: &str = "00000000-0000-4000-8000-0000000000a3";
+const NEW_NOTICE: &str = "00000000-0000-4000-8000-0000000000c3";
+const ATTACHMENT_ITEM: &str = "00000000-0000-4000-8000-0000000000d1";
+const ATTACHMENT_OWNER: &str = "00000000-0000-4000-8000-000000000009";
+const PROXY_TOKEN: &str = "proxy-token";
+const EAST_LOCATION: &str = "http://east.example:8002/";
+
+/// The universal user identifier the connector half drives, built from
+/// `HOME_URI` so the two cannot drift: the agent's own id, a semicolon, the home
+/// URI and a semicolon, and the name (`Util.cs` 4484-4505, reached from
+/// `GroupsServiceHGConnectorModule.cs` 636 and 660). The caller side builds it
+/// for a foreign agent and sends the bare UUID for one of this grid's own
+/// (619-626, 644-661), and `VerifyToken` resolves the read half by principal id
+/// (`HGGroupsService.cs` 368-383), so the shape is driven whole and the
+/// recorded answers say which of the two spellings each read used.
+fn requesting_agent_uui() -> String {
+    format!("{MEMBER};{HOME_URI};Resident One")
+}
+
+/// An id the fixture holds.
+fn id(text: &str) -> Uuid {
+    Uuid::parse_str(text).expect("an id the fixture holds")
+}
+
+/// `bool.ToString()`, which is what the wire and the recorded answers both
+/// carry (`HgGroupsCases.cs` `Text`).
+fn bool_text(value: bool) -> &'static str {
+    if value { "True" } else { "False" }
+}
+
+/// A parsed field as the text a `.ToString()` puts where the pin writes one: a
+/// `bool` in title case, an integer in decimal, a text or a uuid itself.
+/// `Field::csharp_text` holds the same rule inside `ferroan-http` and is
+/// crate-private, and a record field is a `Str`, a `Uuid`, a `Bool` or an
+/// `Int` — the container variants and the null are not record fields.
+fn field_text(field: &Field) -> String {
+    match field {
+        Field::Str(text) | Field::Uuid(text) => text.clone(),
+        Field::Bool(value) => bool_text(*value).to_string(),
+        Field::Int(value) => value.to_string(),
+        Field::Null | Field::List(_) | Field::Map(_) => String::new(),
+    }
+}
+
+/// The two clock reads a step's stamp cells are tested against, as the oracle's
+/// `Stamp` tests them: the moment the run began and the moment it ended.
+struct Window {
+    started: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+}
+
+/// Which of the two stamp spellings a cell carries. `os_groups_notices` declares
+/// `TMStamp` an `int` and the service writes the integer seconds of the write;
+/// `os_groups_invites` declares it a `timestamp` and the column's own
+/// `CURRENT_TIMESTAMP` default writes SQLite's UTC text
+/// (`fixtures/db/sqlite/os_groups_Store.db`). The oracle tests both against the
+/// same window under both the UTC and the local reading, because the ADO driver
+/// hands the second back as a `DateTime` and the row reader stringifies it in
+/// the running culture; a port that reads the column back the way SQLite wrote
+/// it needs only one.
+#[derive(Clone, Copy)]
+enum StampKind {
+    Seconds,
+    Text,
+}
+
+/// A cell inside this run's window either side of it, as `stamp_cell` and
+/// `seconds_in_window` test the dump's.
+fn stamp_in_window(value: &str, kind: StampKind, window: &Window) -> bool {
+    match kind {
+        StampKind::Seconds => value
+            .parse::<i64>()
+            .is_ok_and(|seconds| seconds_in_window(seconds, window.started, window.now)),
+        StampKind::Text => {
+            // SQLite writes `CURRENT_TIMESTAMP` as "yyyy-MM-dd HH:mm:ss" UTC, a
+            // fixed format that orders as text.
+            let low = (window.started - chrono::Duration::seconds(STAMP_MARGIN_SECONDS))
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string();
+            let high = (window.now + chrono::Duration::seconds(STAMP_MARGIN_SECONDS))
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string();
+            value >= low.as_str() && value <= high.as_str()
+        }
+    }
+}
+
+/// A row's `Data` as the fixture records it: the recorded keys, each the row's
+/// own text, with a `<stamp>` cell matched against this run's window instead of
+/// compared (`HgGroupsCases.cs` `Stamp`, `Data`). A recorded text that is not
+/// the placeholder is compared as itself, which is what the seed's years-back
+/// stamps are.
+fn hg_data(
+    recorded: &Value,
+    actual: &BTreeMap<String, String>,
+    kind: StampKind,
+    window: &Window,
+    label: &str,
+) -> Value {
+    let want = recorded
+        .as_object()
+        .unwrap_or_else(|| panic!("{label}: no data object"));
+    assert_eq!(
+        want.len(),
+        actual.len(),
+        "{label}: the row holds a different number of fields"
+    );
+    let mut fields = serde_json::Map::new();
+    for (key, value) in want {
+        let text = value
+            .as_str()
+            .unwrap_or_else(|| panic!("{label}: {key} is not a string"));
+        let got = actual
+            .get(key)
+            .unwrap_or_else(|| panic!("{label}: the row holds no {key}"));
+        if text == "<stamp>" {
+            assert!(
+                stamp_in_window(got, kind, window),
+                "{label}: {key} is {got:?}, which is neither this run's clock nor the recorded text"
+            );
+            // The placeholder and not this run's clock, as `<invite>` above is
+            // the placeholder and not the row's own: the stamp is whatever
+            // second the store wrote it in, so the two sides of the comparison
+            // can only meet on the placeholder the window test just accepted.
+            fields.insert(key.clone(), Value::String(text.to_string()));
+            continue;
+        }
+        fields.insert(key.clone(), Value::String(got.clone()));
+    }
+    Value::Object(fields)
+}
+
+/// The origin seam the pin's own property is (`HGGroupsService.cs` 58-63,
+/// "Replaced in tests"), and the oracle's `NoticeOrigin`: a list of what it was
+/// asked and a queue of what it answers, the four answers running out into a
+/// default of yes (`HgGroupsCases.cs` 479-487).
+struct RecordingOrigin {
+    asked: Mutex<Vec<String>>,
+    answers: Mutex<VecDeque<String>>,
+}
+
+impl RecordingOrigin {
+    fn new() -> Self {
+        Self {
+            asked: Mutex::new(Vec::new()),
+            answers: Mutex::new(VecDeque::from([
+                "no".to_string(),
+                "throw".to_string(),
+                "yes".to_string(),
+                "yes".to_string(),
+            ])),
+        }
+    }
+}
+
+impl NoticeOrigin for RecordingOrigin {
+    fn verify_notice<'a>(
+        &'a self,
+        location: &'a str,
+        notice_id: Uuid,
+        group_id: Uuid,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, HgError>> + Send + 'a>> {
+        Box::pin(async move {
+            self.asked
+                .lock()
+                .expect("the origin's record")
+                .push(format!("{location} {notice_id} {group_id}"));
+            let answer = self
+                .answers
+                .lock()
+                .expect("the origin's queue")
+                .pop_front()
+                .unwrap_or_else(|| "yes".to_string());
+            match answer.as_str() {
+                "yes" => Ok(true),
+                // The pin's `catch` logs and treats the notice as unconfirmed
+                // (`HGGroupsService.cs` 270-278), so the error is what the
+                // second ADDNOTICE case is answered with.
+                "throw" => Err(HgError::Service(
+                    "the origin grid did not answer".to_string(),
+                )),
+                _ => Ok(false),
+            }
+        })
+    }
+}
+
+/// Send every recorded hypergrid step to the Rust router and compare the status,
+/// the content type and the reply bytes of each, the header the two refusals
+/// carried and the questions the origin seam was asked; then, for a proxy step,
+/// the invitation row and the messages it stored, and for a notice step the
+/// notice row.
+async fn hg_replay(
+    http: &HgGroupsHttp,
+    origin: &RecordingOrigin,
+    store: &GroupsStoreBackend,
+    messages: &Pool,
+) -> usize {
+    let fixture: Value = serde_json::from_str(HG).expect("the hypergrid fixture");
+    assert_eq!(
+        fixture["pin"],
+        ferroan_http::REFERENCE_TRANQUILLITY_REVISION,
+        "the fixture was not recorded at the pin in docs/REFERENCES.md"
+    );
+    assert_eq!(fixture["backend"], "sqlite");
+    let router = http.clone().into_router();
+    // The peer the pin's `BaseHttpServer` was started with. Without it the
+    // handler has no address to check against and refuses, which is its own
+    // documented answer (`hg.rs` 1151-1163) and not the one a step recorded.
+    let peer = std::net::SocketAddr::from(([127, 0, 0, 1], 8002));
+    let mut window = Window {
+        started: chrono::Utc::now(),
+        now: chrono::Utc::now(),
+    };
+    let mut last_message = 0;
+    let mut replayed = 0;
+    for step in fixture["steps"].as_array().expect("steps") {
+        let label = step["label"].as_str().expect("a label");
+        let body = step["body"].as_str().expect("a body").to_string();
+        let told = origin.asked.lock().expect("the origin's record").len();
+        let mut request = Request::builder()
+            .method(step["method"].as_str().expect("a method"))
+            .uri(step["target"].as_str().expect("a target"));
+        if let Some(marker) = step["marker"].as_str() {
+            request = request.header(marker, "a script's own grid");
+        }
+        let mut request = request.body(Body::from(body.clone())).expect("a body");
+        // The peer, carried the way the listener carries it. Robust serves the
+        // router with `into_make_service_with_connect_info::<SocketAddr>`
+        // (`crates/ferroan-robust/src/main.rs`, `axum_serve`), which wraps every
+        // request in the `ConnectInfo<SocketAddr>` extension `post_hg_groups`
+        // reads (`hg.rs` 1151-1163). `MockConnectInfo` is not that: it inserts
+        // its own type and only the `ConnectInfo` **extractor** falls back to it
+        // (axum 0.8.9 `src/extract/connect_info.rs` 160-168), and this handler
+        // reads the extension because a router mounted without one has no
+        // address to check a caller against.
+        request
+            .extensions_mut()
+            .insert(axum::extract::connect_info::ConnectInfo(peer));
+        let response = router.clone().oneshot(request).await.expect("a response");
+        assert_eq!(
+            response.status().as_u16() as u64,
+            step["status"].as_u64().expect("a status"),
+            "{label}"
+        );
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            step["contentType"].as_str().expect("a content type"),
+            "{label}"
+        );
+        let bytes = to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("a body");
+        assert_eq!(
+            hex(&bytes),
+            step["reply"].as_str().expect("a reply"),
+            "{label}"
+        );
+        window.now = chrono::Utc::now();
+        hg_origin(step, origin, told, label);
+        if body.contains("METHOD=POSTGROUP") {
+            hg_invite(
+                step,
+                store,
+                messages,
+                &body,
+                &window,
+                &mut last_message,
+                label,
+            )
+            .await;
+        } else if body.contains("METHOD=ADDNOTICE") {
+            hg_notice(step, store, &body, &window, label).await;
+        }
+        replayed += 1;
+    }
+    replayed
+}
+
+/// The questions the origin seam was asked by this step, as the oracle records
+/// them: `null` when it was not asked, and otherwise the `"; "`-joined
+/// `location notice group` of every ask it was (`HgGroupsCases.cs` 486 for the
+/// per-ask text and 520-522 for the `Server` loop's `step["origin"]`).
+fn hg_origin(step: &Value, origin: &RecordingOrigin, before: usize, label: &str) {
+    let asked = origin.asked.lock().expect("the origin's record");
+    assert_eq!(
+        asked[before..].join("; "),
+        step["origin"].as_str().unwrap_or(""),
+        "{label}: the questions the origin was asked"
+    );
+}
+
+/// The invitation row and the messages a proxy step left. The invitation's own
+/// id is `UUID.Random()` (`HGGroupsService.cs` 308), so it is recorded as the
+/// `<invite>` placeholder and the comparison that witnesses it is the one below,
+/// on the message's session id: a port that drew its own dice twice would still
+/// record two `<invite>`s. It runs on the messages this step stored, so the case
+/// that stores none because its agent is already a member compares nothing — and
+/// that case is the one that leaves the row from the step before it standing.
+async fn hg_invite(
+    step: &Value,
+    store: &GroupsStoreBackend,
+    messages: &Pool,
+    body: &str,
+    window: &Window,
+    last_message: &mut i64,
+    label: &str,
+) {
+    let fields = hg_form(body);
+    let group = hg_field(&fields, "GroupID", label);
+    let agent = hg_field(&fields, "AgentID", label);
+    let row = store
+        .retrieve_invitation_of(id(&group), &agent)
+        .await
+        .expect("the invitation row");
+    let recorded = &step["invite"];
+    let invite_id = match &row {
+        None => {
+            assert!(
+                recorded.is_null(),
+                "{label}: the step left an invitation row the fixture does not hold"
+            );
+            None
+        }
+        Some(row) => {
+            assert!(
+                !recorded.is_null(),
+                "{label}: the fixture holds an invitation row and the step left none"
+            );
+            let invite_id = row.invite_id;
+            let mut keys = serde_json::Map::new();
+            keys.insert("invite_id".into(), Value::String("<invite>".to_string()));
+            keys.insert("group_id".into(), Value::String(row.group_id.to_string()));
+            keys.insert("role_id".into(), Value::String(row.role_id.to_string()));
+            keys.insert(
+                "principal_id".into(),
+                Value::String(row.principal_id.clone()),
+            );
+            keys.insert(
+                "data".into(),
+                hg_data(&recorded["data"], &row.data, StampKind::Text, window, label),
+            );
+            assert_eq!(
+                Value::Object(keys),
+                *recorded,
+                "{label}: the invitation row"
+            );
+            Some(invite_id)
+        }
+    };
+    let stored = hg_new_messages(messages, last_message).await;
+    let recorded = step["messages"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{label}: no messages array"));
+    assert_eq!(
+        stored.len(),
+        recorded.len(),
+        "{label}: the step stored a different number of messages"
+    );
+    for (message, want) in stored.iter().zip(recorded) {
+        if let Some(invite_id) = invite_id {
+            assert_eq!(
+                message.im_session_id, invite_id,
+                "{label}: the message's session id is not the invitation row's"
+            );
+        }
+        assert_eq!(hg_message(message), *want, "{label}: the stored message");
+    }
+}
+
+/// The notice row an ADDNOTICE step left, which is where the connector's
+/// `AttachmentType`-into-`attName` defect shows: `HandleAddNotice` reads
+/// `AttachmentName` out of the `AttachmentType` key
+/// (`HGGroupsServiceRobustConnector.cs` 381), so the case that sends both stores
+/// the type under the name and the name is lost.
+async fn hg_notice(
+    step: &Value,
+    store: &GroupsStoreBackend,
+    body: &str,
+    window: &Window,
+    label: &str,
+) {
+    let fields = hg_form(body);
+    let Some(notice) = fields.get("NoticeID") else {
+        // The oracle's `Notice` answers null on a body with no `NoticeID`. Every
+        // ADDNOTICE the fixture holds carries one, so this arm is what a
+        // regenerated file that dropped it would take.
+        assert!(
+            step["notice"].is_null(),
+            "{label}: the step left a notice the fixture does not hold"
+        );
+        return;
+    };
+    let row = store
+        .retrieve_notice(id(&field_text(notice)))
+        .await
+        .expect("the notice row");
+    let recorded = &step["notice"];
+    let Some(row) = row else {
+        assert!(
+            recorded.is_null(),
+            "{label}: the step left a notice row the fixture does not hold"
+        );
+        return;
+    };
+    assert!(
+        !recorded.is_null(),
+        "{label}: the fixture holds a notice row and the step left none"
+    );
+    let mut keys = serde_json::Map::new();
+    keys.insert("group_id".into(), Value::String(row.group_id.to_string()));
+    keys.insert("notice_id".into(), Value::String(row.notice_id.to_string()));
+    keys.insert(
+        "data".into(),
+        hg_data(
+            &recorded["data"],
+            &row.data,
+            StampKind::Seconds,
+            window,
+            label,
+        ),
+    );
+    assert_eq!(Value::Object(keys), *recorded, "{label}: the notice row");
+}
+
+/// The fields of a recorded body, parsed the way the handler parses it — the
+/// handler trims first — and the way the oracle reads the same body back out of
+/// it to find the row the step wrote (`HgGroupsCases.cs` `Invitation`, `Notice`).
+fn hg_form(body: &str) -> FieldMap {
+    parse_query_string(body.trim())
+        .unwrap_or_else(|error| panic!("the recorded body does not parse: {error}"))
+}
+
+fn hg_field(fields: &FieldMap, key: &str, label: &str) -> String {
+    match fields.get(key) {
+        Some(field) => field_text(field),
+        None => panic!("{label}: the body carries no {key}"),
+    }
+}
+
+/// Every message stored since the previous step, in the order they were stored,
+/// read out of the `im_offline` table the invitation path wrote them to. The
+/// invitation is stored with `StoreMessage` and nothing reads it back, so the
+/// list is the whole evidence.
+async fn hg_new_messages(messages: &Pool, last: &mut i64) -> Vec<StoredMessage> {
+    let rows = sqlx::query("select ID, Message from im_offline where ID > ? order by ID")
+        .bind(*last)
+        .fetch_all(messages.sqlite().expect("a SQLite pool"))
+        .await
+        .expect("the offline IM query");
+    let mut out = Vec::new();
+    for row in rows {
+        let id: i64 = row.get("ID");
+        let text: String = row.get("Message");
+        assert!(id > *last, "the offline IM ids do not increase");
+        *last = id;
+        out.push(
+            decode(&text)
+                .unwrap_or_else(|error| panic!("the stored message does not parse: {error}")),
+        );
+    }
+    out
+}
+
+/// One stored message as the fixture records it: the thirteen keys the oracle's
+/// `Messages` writes (`HgGroupsCases.cs` 657-682). `imSessionID` is the
+/// invitation's random id and becomes the same `<invite>` placeholder as the row
+/// above, and the position is `Vector3.Zero`, which three whole zeros render the
+/// same in every culture, so neither carries this run's clock or dice into the
+/// comparison.
+fn hg_message(message: &StoredMessage) -> Value {
+    let mut fields = serde_json::Map::new();
+    fields.insert("imSessionID".into(), Value::String("<invite>".to_string()));
+    fields.insert(
+        "fromAgentID".into(),
+        Value::String(message.from_agent_id.to_string()),
+    );
+    fields.insert(
+        "toAgentID".into(),
+        Value::String(message.to_agent_id.to_string()),
+    );
+    fields.insert(
+        "timestamp".into(),
+        Value::from(i64::from(message.timestamp)),
+    );
+    fields.insert(
+        "fromAgentName".into(),
+        Value::String(message.from_agent_name.clone()),
+    );
+    fields.insert("message".into(), Value::String(message.message.clone()));
+    fields.insert("dialog".into(), Value::from(i64::from(message.dialog)));
+    fields.insert("fromGroup".into(), Value::Bool(message.from_group));
+    fields.insert("offline".into(), Value::from(i64::from(message.offline)));
+    fields.insert(
+        "ParentEstateID".into(),
+        Value::from(i64::from(message.parent_estate_id)),
+    );
+    fields.insert(
+        "position".into(),
+        Value::String(position_text(message.position)),
+    );
+    fields.insert(
+        "regionID".into(),
+        Value::String(message.region_id.to_string()),
+    );
+    fields.insert(
+        "binaryBucket".into(),
+        Value::String(hex(&message.binary_bucket)),
+    );
+    Value::Object(fields)
+}
+
+/// The 52 steps the pinned `HGGroupsService` answered, replayed.
+#[tokio::test]
+async fn sqlite_hg_groups_http_matches_pin10() {
+    let sealed = hg_sealed("ferroan-hg-groups");
+    {
+        let seed: Value = serde_json::from_str(HG_SEED).expect("hg-seed.json");
+        let pool = Pool::open(
+            Backend::Sqlite,
+            &connection(&sealed.groups_db),
+            &["os_groups_Store"],
+        )
+        .await
+        .expect("groups pool");
+        let store = GroupsStoreBackend::open(pool, "os_groups").expect("groups store");
+        let user_pool = Pool::open(
+            Backend::Sqlite,
+            &connection(&sealed.user_db),
+            &["GridUserStore"],
+        )
+        .await
+        .expect("grid user pool");
+        let griduser = GridUserStore::open(user_pool).expect("grid user store");
+        seed_rows(&store, &griduser, &seed).await;
+        store.close().await;
+        griduser.close().await;
+    }
+    seed_accounts(&sealed.account_db).await;
+    let origin = Arc::new(RecordingOrigin::new());
+    let http = HgGroupsHttp::open_with_origin(&hg_config(&sealed), origin.clone())
+        .await
+        .expect("open the hypergrid groups connector");
+    // The invitation, notice and message reads run against the same files the
+    // connector writes, on connections of the test's own, as the oracle's reads
+    // do between its steps.
+    let groups = Pool::connect(Backend::Sqlite, &connection(&sealed.groups_db))
+        .await
+        .expect("a groups read pool");
+    let store = GroupsStoreBackend::open(groups, "os_groups").expect("the groups read store");
+    let messages = Pool::connect(Backend::Sqlite, &connection(&sealed.im_db))
+        .await
+        .expect("an offline IM read pool");
+    let replayed = hg_replay(&http, &origin, &store, &messages).await;
+    // A fixture whose steps silently stopped matching would still pass, and a
+    // floor left at the read half's count would pass a regenerated file that
+    // dropped the writes with it. The fixture holds 52 steps at this tip, so the
+    // floor sits under the whole: a regeneration that loses the proxy or the
+    // notice half goes red here, and one that grows the file cannot lower it.
+    assert!(replayed >= 45, "only {replayed} hypergrid steps replayed");
+    store.close().await;
+    messages.close().await;
+    http.close().await;
+    sealed.dir.assert_removed();
+}
+
+/// What the stub took, as the fixture records it. The header list is not among
+/// them: `IOSHttpRequest.Headers` is a `NameValueCollection` and enumerates its
+/// keys and not pairs, the set it holds is the pin's own HTTP stack's and not the
+/// connector's, and the two stacks do not send the same headers, so a list one of
+/// them invented is not a contract (`HgGroupsCases.cs` 1077-1090).
+struct Capture {
+    method: String,
+    path: String,
+    body: String,
+}
+
+/// The stub's state: what it took and what it has left to answer with.
+#[derive(Default)]
+struct Stub {
+    requests: Vec<Capture>,
+    replies: VecDeque<String>,
+}
+
+/// The reason a request nobody queued for is answered with, so that such a
+/// request says so and does not arrive at a case as a plausible `NULL`
+/// (`HgGroupsCases.cs` `RecordingStub.ProcessRequest`). Its `REASON` is what the
+/// probe below reads, and the reply is built from this so the two are one text.
+const UNSERVED_REASON: &str = "no reply was queued for this request";
+
+fn unserved() -> String {
+    format!(
+        "<ServerResponse><REASON>{UNSERVED_REASON}</REASON><RESULT>NULL</RESULT></ServerResponse>"
+    )
+}
+
+async fn stub_handler(
+    State(stub): State<Arc<Mutex<Stub>>>,
+    method: axum::http::Method,
+    uri: axum::http::Uri,
+    body: Body,
+) -> axum::response::Response {
+    let bytes = to_bytes(body, HG_REQUEST_BYTES)
+        .await
+        .expect("the stub's own request body");
+    let text = String::from_utf8(bytes.to_vec()).expect("a utf-8 request body");
+    let mut stub = stub.lock().expect("the stub");
+    stub.requests.push(Capture {
+        method: method.to_string(),
+        path: uri.path().to_string(),
+        body: text,
+    });
+    let reply = stub.replies.pop_front().unwrap_or_else(unserved);
+    drop(stub);
+    axum::response::Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/xml")
+        .body(Body::from(reply.into_bytes()))
+        .expect("a response")
+}
+
+/// The 21 forms the pinned `GroupsServiceHGConnector` put on the wire, replayed:
+/// each queued with the reply the pin's own service wrote, called, and compared
+/// against the bytes the Rust connector put on the wire and the answer its call
+/// returned.
+///
+/// The stub stands where another grid's hypergrid groups service stands and
+/// answers in order across the whole half, so each case queues one reply and
+/// makes one request and the queue is asserted drained after it: a reply left
+/// behind would answer the case after it, and every label after that would name a
+/// reply it did not get (`HgGroupsCases.cs` `Form`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hg_groups_connector_forms_match_pin10() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind the stub");
+    let port = listener.local_addr().expect("the stub's address").port();
+    let stub = Arc::new(Mutex::new(Stub::default()));
+    let app = axum::Router::new()
+        .route("/hg-groups", axum::routing::post(stub_handler))
+        .with_state(Arc::clone(&stub));
+    let server =
+        tokio::spawn(async move { axum::serve(listener, app).await.expect("the stub server") });
+    let connector = GroupsServiceHGConnector::new(&format!("http://127.0.0.1:{port}/"));
+
+    // One request through the connector's own path before any case, because
+    // `make_request` answers nothing on every error its call raises
+    // (`GroupsServiceHGConnector.cs` 266-275) and a stub that cannot be reached
+    // looks from a case like a refusal. `CreateProxy`'s refusal branch reads
+    // `REASON`, which is what tells the two apart: an empty reason means the call
+    // threw and the stub's own text means the reply was received and parsed.
+    // Nothing is queued, so no case is spent on it.
+    let (result, reason) = connector
+        .create_proxy(
+            &requesting_agent_uui(),
+            NEWCOMER,
+            PROXY_TOKEN,
+            id(FRESH),
+            EAST_LOCATION,
+            "East Users",
+        )
+        .await
+        .expect("the probe");
+    assert!(!result, "the probe was not answered with a refusal");
+    assert_eq!(
+        reason, UNSERVED_REASON,
+        "the probe did not reach the stub, so every case below would be answered by the swallow"
+    );
+    assert_eq!(
+        stub.lock().expect("the stub").requests.len(),
+        1,
+        "the probe made no request the stub took"
+    );
+
+    let fixture: Value = serde_json::from_str(HG).expect("the hypergrid fixture");
+    assert_eq!(
+        fixture["pin"],
+        ferroan_http::REFERENCE_TRANQUILLITY_REVISION,
+        "the fixture was not recorded at the pin in docs/REFERENCES.md"
+    );
+    let mut replayed = 0;
+    for form in fixture["forms"].as_array().expect("forms") {
+        let label = form["label"].as_str().expect("a label");
+        let wants_request = !form["request"].is_null();
+        let before = stub.lock().expect("the stub").requests.len();
+        if wants_request {
+            stub.lock()
+                .expect("the stub")
+                .replies
+                .push_back(form["reply"].as_str().expect("a reply").to_string());
+        }
+        let answer = hg_form_answer(label, &connector).await;
+        let stub = stub.lock().expect("the stub");
+        let made = stub.requests.len() - before;
+        let expected = if wants_request { "one" } else { "none" };
+        assert_eq!(
+            made,
+            usize::from(wants_request),
+            "{label}: the connector made {made} requests, and {expected} was expected"
+        );
+        assert!(
+            stub.replies.is_empty(),
+            "{label}: a queued reply was left unserved, so the case after it would be answered \
+             with this one"
+        );
+        if wants_request {
+            let captured = stub.requests.last().expect("a captured request");
+            let recorded = &form["request"];
+            assert_eq!(
+                captured.method,
+                recorded["method"].as_str().expect("a method"),
+                "{label}"
+            );
+            assert_eq!(
+                captured.path,
+                recorded["path"].as_str().expect("a path"),
+                "{label}"
+            );
+            assert_eq!(
+                captured.body,
+                recorded["body"].as_str().expect("a body"),
+                "{label}"
+            );
+            assert_eq!(
+                captured.body.len(),
+                recorded["bodyLength"].as_u64().expect("a body length") as usize,
+                "{label}: the body's UTF-8 byte count"
+            );
+        } else {
+            assert!(
+                form["reply"].is_null(),
+                "{label}: the one case that makes no request has a reply"
+            );
+        }
+        assert_eq!(answer, form["answer"], "{label}: the answer");
+        drop(stub);
+        replayed += 1;
+    }
+    // The fixture holds 21 forms at this tip. The loop counts what it walked, so
+    // the floor is what a regenerated file that dropped a form cannot lower: it
+    // sits under the whole, the way the steps' does.
+    assert!(replayed >= 18, "only {replayed} forms replayed");
+    server.abort();
+}
+
+/// The answer the connector's call for one recorded form returned, rendered the
+/// way the oracle records it. The dispatch is on the label because the fixture
+/// records the answer and not the call: several labels share one call and only
+/// the reply the case queued separates them, and a label this file does not
+/// dispatch panics rather than answering something the fixture cannot match.
+async fn hg_form_answer(label: &str, connector: &GroupsServiceHGConnector) -> Value {
+    let uui = requesting_agent_uui();
+    match label {
+        "create proxy" | "create proxy refused" | "create proxy a NULL result" => {
+            let (result, reason) = connector
+                .create_proxy(
+                    &uui,
+                    NEWCOMER,
+                    PROXY_TOKEN,
+                    id(FRESH),
+                    EAST_LOCATION,
+                    "East Users",
+                )
+                .await
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
+            let mut fields = serde_json::Map::new();
+            fields.insert(
+                "result".into(),
+                Value::String(bool_text(result).to_string()),
+            );
+            fields.insert("reason".into(), Value::String(reason));
+            Value::Object(fields)
+        }
+        // The pin discards the answer, so the recorded one is null and the
+        // request the stub took is the whole evidence (`GroupsServiceHGConnector.cs`
+        // 82-89).
+        "remove agent" => {
+            connector
+                .remove_agent_from_group(NEWCOMER, id(FRESH), PROXY_TOKEN)
+                .await;
+            Value::Null
+        }
+        "get group record by id" | "get group record null" => {
+            hg_record(connector, id(FRESH), "", label).await
+        }
+        "get group record by name" => hg_record(connector, Uuid::nil(), "East Users", label).await,
+        // Neither id nor name: the connector returns before it makes a request
+        // (`GroupsServiceHGConnector.cs` 93-94), so nothing goes on the wire and
+        // the answer is null.
+        "get group record with neither" => hg_record(connector, Uuid::nil(), "", label).await,
+        "get group members" | "get group members a NULL result" => {
+            let members = connector
+                .get_group_members(&uui, id(FRESH), PROXY_TOKEN)
+                .await
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
+            hg_rows(&members, members_record)
+        }
+        "get group roles" | "get group roles a NULL result" => {
+            let roles = connector
+                .get_group_roles(&uui, id(FRESH), PROXY_TOKEN)
+                .await
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
+            hg_rows(&roles, roles_record)
+        }
+        "get role members" | "get role members a NULL result" => {
+            let members = connector
+                .get_group_role_members(&uui, id(FRESH), PROXY_TOKEN)
+                .await
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
+            hg_rows(&members, role_members_record)
+        }
+        "add notice without an attachment" | "add notice refused" => {
+            Value::String(bool_text(hg_add_notice(connector, false, label).await).to_string())
+        }
+        "add notice with an attachment" => {
+            Value::String(bool_text(hg_add_notice(connector, true, label).await).to_string())
+        }
+        "verify notice true"
+        | "verify notice false"
+        | "verify notice an empty reply"
+        | "verify notice a reply that is not XML" => {
+            let done = connector
+                .verify_notice(id(NEW_NOTICE), id(FRESH))
+                .await
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
+            Value::String(bool_text(done).to_string())
+        }
+        other => panic!("the fixture holds a form this replay does not dispatch: {other}"),
+    }
+}
+
+/// `AddNotice` as the oracle's three notice cases call it
+/// (`HgGroupsCases.cs` 807-816): the same eleven arguments, with the attachment
+/// half either absent or the one the `AttachmentType`-into-`attName` defect
+/// reads.
+async fn hg_add_notice(
+    connector: &GroupsServiceHGConnector,
+    attachment: bool,
+    label: &str,
+) -> bool {
+    connector
+        .add_notice(
+            &requesting_agent_uui(),
+            id(FRESH),
+            id(NEW_NOTICE),
+            "Origin Grid",
+            "Welcome",
+            "first line\nsecond line",
+            attachment,
+            if attachment { 3 } else { 0 },
+            if attachment { "icon.tga" } else { "" },
+            if attachment {
+                id(ATTACHMENT_ITEM)
+            } else {
+                Uuid::nil()
+            },
+            if attachment { ATTACHMENT_OWNER } else { "" },
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{label}: {error}"))
+}
+
+async fn hg_record(
+    connector: &GroupsServiceHGConnector,
+    group_id: Uuid,
+    group_name: &str,
+    label: &str,
+) -> Value {
+    let record = connector
+        .get_group_record(&requesting_agent_uui(), group_id, group_name, PROXY_TOKEN)
+        .await
+        .unwrap_or_else(|error| panic!("{label}: {error}"));
+    match record {
+        None => Value::Null,
+        Some(record) => hg_answer(&group_record(&record)),
+    }
+}
+
+/// A list of records as the fixture records it: an array in the order the reply's
+/// rows came, each its own dictionary.
+fn hg_rows<T>(items: &[T], render: fn(&T) -> FieldMap) -> Value {
+    Value::Array(items.iter().map(|item| hg_answer(&render(item))).collect())
+}
+
+/// One record as the dictionary the pin's `GroupsDataUtils` built and the oracle
+/// recorded: every key its own text. The four renderers are `ferroan-services`'
+/// own, not a second copy of the key lists, so a record this file cannot render
+/// is a record the production code cannot write either.
+fn hg_answer(record: &FieldMap) -> Value {
+    let mut fields = serde_json::Map::new();
+    for (key, field) in record {
+        fields.insert(key.clone(), Value::String(field_text(field)));
+    }
+    Value::Object(fields)
+}
+
+/// Opens the hypergrid connector and answers the refusal's message, panicking
+/// where the pin throws. Every face the test below drives is one the pin
+/// refuses in its constructor, so an open is a failure and the message is the
+/// answer worth comparing.
+async fn hg_open_refusal(config: Config) -> String {
+    let origin = Arc::new(RecordingOrigin::new());
+    match HgGroupsHttp::open_with_origin(&config, origin).await {
+        Ok(http) => {
+            http.close().await;
+            panic!("the connector opened where the pin throws");
+        }
+        Err(error) => error.to_string(),
+    }
+}
+
+/// The connector's ini pass refuses before it can serve: the `HomeURI` chain's
+/// empty answer and the two plugin keys' missing or unserved name are the pin's
+/// throws at `HGGroupsServiceRobustConnector.cs` 65-66, 74-75 and 83-84, and
+/// each carries its own message. None of the three was driven before, the
+/// connector's own fixture setting one `[Startup] HomeURI` and both plugin keys
+/// to names this build serves, so a chain that stopped at the first section, or
+/// a key read with a fallback, would have stayed green.
+///
+/// Every face is driven through `HgGroupsHttp::open_with_origin` — the real
+/// path, and not through `home_uri` or `served_module` themselves — from
+/// `hg_config` with the one key changed, so the refusal is that key's and not
+/// some other part of the ini. `served_module` reads both keys through
+/// `setting`, whose default is the empty string, so an absent key and a key set
+/// to nothing are one read; the absent spelling is driven for
+/// `OfflineIMService`, the empty one for `UserAccountService`. The last two
+/// faces reach `open_user_accounts` with the offline IM pool already open, so
+/// they also drive the close that refusal performs on the way out.
+#[tokio::test]
+async fn the_connector_ini_pass_refuses_before_it_opens_a_pool() {
+    let sealed = hg_sealed("ferroan-hg-ini-refusals");
+    const PREFIX: &str = "[Groups.RobustHGConnector]: ";
+
+    // `[Startup]` carries a URI and the last section of the chain, `[Groups]`,
+    // carries the key set to nothing: an empty value is a value, so it
+    // overwrites the URI beside it and the chain answers nothing.
+    let mut ini = hg_config(&sealed);
+    ini.set("Groups", "HomeURI", "");
+    assert_eq!(
+        hg_open_refusal(ini).await,
+        format!("{PREFIX}please provide the HomeURI [Startup] or in section Groups")
+    );
+
+    // Neither `[Startup]`, `[Hypergrid]` nor `[Groups]` carries the key, and no
+    // database is named anywhere: the chain answers empty before the ini is
+    // read for anything else.
+    let ini = config(&sealed.groups_db, &sealed.user_db);
+    assert_eq!(
+        hg_open_refusal(ini).await,
+        format!("{PREFIX}please provide the HomeURI [Startup] or in section Groups")
+    );
+
+    // `[Groups] OfflineIMService` absent — the connector stops at the first of
+    // the two plugin keys, so nothing behind it is read.
+    let mut ini = config(&sealed.groups_db, &sealed.user_db);
+    ini.set("Startup", "HomeURI", HOME_URI);
+    assert_eq!(
+        hg_open_refusal(ini).await,
+        format!("{PREFIX}please provide OfflineIMService in section Groups")
+    );
+
+    // ...and naming a module this build does not serve, which is the load that
+    // fails at `ServerUtils.LoadPlugin<IOfflineIMService>` (76-77).
+    let mut ini = hg_config(&sealed);
+    ini.set("Groups", "OfflineIMService", "OpenSim.Addons.Groups.dll");
+    assert_eq!(
+        hg_open_refusal(ini).await,
+        format!("{PREFIX}could not load OpenSim.Addons.Groups.dll")
+    );
+
+    // `[Groups] UserAccountService` set to nothing (83-84).
+    let mut ini = hg_config(&sealed);
+    ini.set("Groups", "UserAccountService", "");
+    assert_eq!(
+        hg_open_refusal(ini).await,
+        format!("{PREFIX}please provide UserAccountService in section Groups")
+    );
+
+    // ...and naming the offline IM module where the account service belongs,
+    // which is a module this build serves for the other key and not for this
+    // one, so the load still fails.
+    let mut ini = hg_config(&sealed);
+    ini.set(
+        "Groups",
+        "UserAccountService",
+        "OpenSim.Addons.OfflineIM.dll",
+    );
+    assert_eq!(
+        hg_open_refusal(ini).await,
+        format!("{PREFIX}could not load OpenSim.Addons.OfflineIM.dll")
+    );
+
+    sealed.dir.assert_removed();
+}
+
+/// `groups.hg-request-bytes` in `docs/LIMITS.md`, as a literal rather than as
+/// the constant `ferroan_services::groups` re-exports, for the reason the caps
+/// at the top of this file are literals: the product compares its own constant
+/// against this one, so the cap moving under either phase turns this test red —
+/// up, and phase one's body no longer crosses the bound; down, and phase two's
+/// at-cap body starts reporting.
+const HG_REQUEST_BODY_BYTES: usize = 1024 * 1024;
+
+/// The refusals the process reported of the request-body bound, `0` when it
+/// reported none, read the way the notice bound's probe reads its own: a
+/// missing line in `ferroan_diag::metrics()` is the zero it reads as, and a
+/// malformed one fails phase one's `+ 1` instead of passing vacuously.
+fn hg_request_refusals() -> u64 {
+    let prefix = format!(
+        "ferroan_limit_hits_total{{limit=\"{}\",action=\"refuse\"}} ",
+        ferroan_diag::GROUPS_HG_REQUEST_BYTES
+    );
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .and_then(|count| count.parse().ok())
+        .unwrap_or(0)
+}
+
+/// One `POST /hg-groups` carrying `body`, with the `ConnectInfo<SocketAddr>`
+/// extension the way the listener carries it, as the replays above insert it.
+/// The path is the literal the fixture's steps carry: this file's imported
+/// `PATH` is the change notice's, and the hypergrid module's own is not
+/// re-exported.
+fn hg_bound_request(body: Vec<u8>, peer: std::net::SocketAddr) -> Request<Body> {
+    let mut request = Request::builder()
+        .method("POST")
+        .uri("/hg-groups")
+        .body(Body::from(body))
+        .expect("a body");
+    request
+        .extensions_mut()
+        .insert(axum::extract::connect_info::ConnectInfo(peer));
+    request
+}
+
+/// `groups.hg-request-bytes`, the bound `post_hg_groups` puts on the whole
+/// `POST /hg-groups` body before a byte of it is read, and the probe that
+/// drives it. The pin reads the body with a `StreamReader` and no cap
+/// (connector 116-118), so no recorded step carries a 413 and the fixture
+/// cannot cover this: the cap, its refusal and its report are all this port's,
+/// and nothing in the suite drove them — a body over the cap was never posted,
+/// and removing or raising `REQUEST_BYTES` would have left every test green.
+///
+/// Phase one posts one byte past the cap: the handler must answer `413` with
+/// an empty body — the shape `StatusCode::PAYLOAD_TOO_LARGE` gives, no content
+/// type — and the process's `groups.hg-request-bytes` refusal count must move
+/// by exactly one, the `ferroan_diag::refuse` call beside it. Phase two posts
+/// the cap itself: the pin reads a body that size whole, so the port must read
+/// it too and answer on its content — the failure document, since the body
+/// holds no `METHOD` — with `200`, a non-empty body and no refusal. A cap
+/// lowered under phase two turns it red; a cap raised, or the bound or its
+/// report removed, turns phase one red.
+///
+/// The two phases run in one test and in order because the count is process
+/// wide and the tests share the process, as the notice bound's probe does; no
+/// other test in this file posts a body near the cap, so no other refusal can
+/// land inside this one's count window. The connector opens over the sealed
+/// fixture databases but seeds nothing: neither phase reaches a dispatch, so
+/// no row is read.
+#[tokio::test]
+async fn hg_groups_refuses_a_request_body_past_its_bound() {
+    let sealed = hg_sealed("ferroan-hg-request-bytes");
+    let origin = Arc::new(RecordingOrigin::new());
+    let http = HgGroupsHttp::open_with_origin(&hg_config(&sealed), origin)
+        .await
+        .expect("open the hypergrid groups connector");
+    let router = http.clone().into_router();
+    let peer = std::net::SocketAddr::from(([127, 0, 0, 1], 8002));
+
+    let before = hg_request_refusals();
+    let response = router
+        .clone()
+        .oneshot(hg_bound_request(
+            vec![b'X'; HG_REQUEST_BODY_BYTES + 1],
+            peer,
+        ))
+        .await
+        .expect("a response");
+    assert_eq!(
+        response.status(),
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "a body one byte past the bound is refused before it is read"
+    );
+    let bytes = to_bytes(response.into_body(), 1 << 20)
+        .await
+        .expect("a body");
+    assert!(
+        bytes.is_empty(),
+        "the 413 carries no body, as the port's refusal answers"
+    );
+    assert_eq!(
+        hg_request_refusals(),
+        before + 1,
+        "groups.hg-request-bytes reported the refusal that stopped the read"
+    );
+
+    let before = hg_request_refusals();
+    let response = router
+        .oneshot(hg_bound_request(vec![b'X'; HG_REQUEST_BODY_BYTES], peer))
+        .await
+        .expect("a response");
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "the cap itself is read whole and answered on its content"
+    );
+    let bytes = to_bytes(response.into_body(), 1 << 20)
+        .await
+        .expect("a body");
+    assert!(
+        !bytes.is_empty(),
+        "the at-cap body is answered with the failure document"
+    );
+    assert_eq!(
+        hg_request_refusals(),
+        before,
+        "a body within the bound reports no refusal"
+    );
+
+    http.close().await;
+    sealed.dir.assert_removed();
 }

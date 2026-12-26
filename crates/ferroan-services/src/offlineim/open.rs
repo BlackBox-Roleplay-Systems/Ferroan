@@ -49,8 +49,12 @@
 //! because the pin's `m_Initialized` is static. A store that fails leaves the
 //! flag clear, as the pin's does when `DeleteOld` throws.
 
+use std::sync::Arc;
+
 use ferroan_config::Config;
 use ferroan_db::{Backend, Pool};
+
+use crate::connector::{self, Selection};
 
 use super::http::OfflineImHttp;
 use super::service::OfflineImService;
@@ -66,7 +70,7 @@ pub enum OfflineImError {
     Db(#[from] ferroan_db::DbError),
 }
 
-const SECTION: &str = "Messaging";
+pub const SECTION: &str = "Messaging";
 const DATABASE_SECTION: &str = "DatabaseService";
 const DEFAULT_REALM: &str = "im_offline";
 const DEFAULT_MAX: i64 = 25;
@@ -75,88 +79,91 @@ const DEFAULT_MAX: i64 = 25;
 /// (`GridServer.ini.example` 130, under the comment "Uncomment this if you want
 /// offline IM to work"), and the section it is configured from (`[Messaging]`,
 /// 732–736).
-const CONNECTOR: &str = "OpenSim.Addons.OfflineIM.dll:OfflineIMServiceRobustConnector";
+pub const CONNECTOR: &str = "OpenSim.Addons.OfflineIM.dll:OfflineIMServiceRobustConnector";
 
 impl OfflineImHttp {
-    /// When this process serves `POST /offlineim`. The pin's
-    /// `GridServiceConnectorLoader.LoadConnectors` (43–68) reads
+    /// When this process serves `POST /offlineim`, and on which listener. The
+    /// pin's `GridServiceConnectorLoader.LoadConnectors` (43–68) reads
     /// `[Startup] ServiceConnectors`, appends every non-empty `[ServiceList]`
     /// value, splits the result on `,`, on a space and on the newlines, and
     /// loads the module after each entry's port prefix. The stock grid file
     /// leaves the offline IM connector commented, so there the `[Messaging]`
     /// section alone does not publish the route, as it does not in Tranquillity.
     /// An ini with no connector list at all and the section does publish it,
-    /// which is the rule the appearance and XBakes connectors follow here.
+    /// on `[Network] port`.
     ///
-    /// The connector's port prefix is `${Const|PrivatePort}`, which is
-    /// `[Network] port`, so the route is served on this process's listener and
-    /// not on a second one.
-    pub fn selected(config: &Config) -> bool {
-        let startup = config.get("Startup", "ServiceConnectors");
-        let has_list = config.section_names().any(|name| name == "ServiceList");
-        if startup.is_none() && !has_list {
-            return config.section_names().any(|name| name == SECTION);
-        }
-        startup
-            .into_iter()
-            .chain(config.keys("ServiceList").map(|(_, value)| value))
-            .flat_map(|list| list.split([',', ' ', '\n', '\r', '\t']))
-            .any(|entry| {
-                let module = entry.split_once('/').map_or(entry, |(_, module)| module);
-                module == CONNECTOR
-            })
+    /// The parse is the shared [`crate::connector::selected`]. The shipped
+    /// entry's port prefix is `${Const|PrivatePort}`, which is `[Network] port`
+    /// at 158, so there the route stays on this process's first listener; an
+    /// entry naming another port opens that one instead.
+    pub fn selected(config: &Config, listen_port: u16) -> Result<Selection, OfflineImError> {
+        connector::selected(config, SECTION, CONNECTOR, listen_port)
+            .map_err(OfflineImError::Message)
     }
 }
 
 impl OfflineImHttp {
     pub async fn open(config: &Config) -> Result<Self, OfflineImError> {
-        // [DatabaseService], then every key [Messaging] names.
-        let mut provider = config
-            .get(DATABASE_SECTION, "StorageProvider")
-            .unwrap_or("")
-            .to_string();
-        let mut connection = config
-            .get(DATABASE_SECTION, "ConnectionString")
-            .unwrap_or("")
-            .to_string();
-        if let Some(text) = config.get(SECTION, "StorageProvider") {
-            provider = text.to_string();
-        }
-        if let Some(text) = config.get(SECTION, "ConnectionString") {
-            connection = text.to_string();
-        }
-        let realm = config.get(SECTION, "Realm").unwrap_or(DEFAULT_REALM);
-        let max = match config.get(SECTION, "MaxOfflineIMs") {
-            Some(text) => parse_max(text)?,
-            None => DEFAULT_MAX,
-        };
-        if provider.is_empty() {
-            return Err(OfflineImError::Config("No StorageProvider configured"));
-        }
-        if connection.is_empty() {
-            return Err(OfflineImError::Config("No ConnectionString configured"));
-        }
-        crate::auth::refuse_transport(config, SECTION)
-            .map_err(|error| OfflineImError::Message(error.to_string()))?;
-        let backend = backend_of(&provider)?;
-        let pool = Pool::open(backend, &connection, &["IM_Store"]).await?;
-        let store = OfflineImStore::new(pool, realm)
-            .map_err(|error| OfflineImError::Message(error.to_string()))?;
-        let service = OfflineImService::new(store, max);
-        if !DELETE_OLD_RUN.load(std::sync::atomic::Ordering::SeqCst) {
-            // OfflineIMService runs DeleteOld on the first construction of the
-            // process and only then sets its static flag.
-            service
-                .delete_old()
-                .await
-                .map_err(|error| OfflineImError::Message(error.to_string()))?;
-            DELETE_OLD_RUN.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
+        let service = open_service(config).await?;
         let reject_shard =
             crate::auth::config_bool_either(config, SECTION, "AllowllHTTPRequestIn", false)
                 .map_err(|error| OfflineImError::Message(error.to_string()))?;
-        Ok(Self::new(service, !reject_shard))
+        Ok(Self::new(Arc::new(service), !reject_shard))
     }
+}
+
+/// The `[Messaging]` service on its own, without the connector around it.
+///
+/// `Robust` builds one `OfflineIMService` and hands the same instance to every
+/// service that takes one, and the hypergrid groups service is one of them
+/// (`HGGroupsService.cs` 48-51, Q37f1). Ferroan has no composition root, so the
+/// groups service opens a second pool to the database through here; the
+/// two-week expiry stays once per process because [`DELETE_OLD_RUN`] is a static
+/// and this is the same function either way.
+pub(crate) async fn open_service(config: &Config) -> Result<OfflineImService, OfflineImError> {
+    // [DatabaseService], then every key [Messaging] names.
+    let mut provider = config
+        .get(DATABASE_SECTION, "StorageProvider")
+        .unwrap_or("")
+        .to_string();
+    let mut connection = config
+        .get(DATABASE_SECTION, "ConnectionString")
+        .unwrap_or("")
+        .to_string();
+    if let Some(text) = config.get(SECTION, "StorageProvider") {
+        provider = text.to_string();
+    }
+    if let Some(text) = config.get(SECTION, "ConnectionString") {
+        connection = text.to_string();
+    }
+    let realm = config.get(SECTION, "Realm").unwrap_or(DEFAULT_REALM);
+    let max = match config.get(SECTION, "MaxOfflineIMs") {
+        Some(text) => parse_max(text)?,
+        None => DEFAULT_MAX,
+    };
+    if provider.is_empty() {
+        return Err(OfflineImError::Config("No StorageProvider configured"));
+    }
+    if connection.is_empty() {
+        return Err(OfflineImError::Config("No ConnectionString configured"));
+    }
+    crate::auth::refuse_transport(config, SECTION)
+        .map_err(|error| OfflineImError::Message(error.to_string()))?;
+    let backend = backend_of(&provider)?;
+    let pool = Pool::open(backend, &connection, &["IM_Store"]).await?;
+    let store = OfflineImStore::new(pool, realm)
+        .map_err(|error| OfflineImError::Message(error.to_string()))?;
+    let service = OfflineImService::new(store, max);
+    if !DELETE_OLD_RUN.load(std::sync::atomic::Ordering::SeqCst) {
+        // OfflineIMService runs DeleteOld on the first construction of the
+        // process and only then sets its static flag.
+        service
+            .delete_old()
+            .await
+            .map_err(|error| OfflineImError::Message(error.to_string()))?;
+        DELETE_OLD_RUN.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    Ok(service)
 }
 
 /// The pin's `m_Initialized`: the two-week expiry runs once per process.

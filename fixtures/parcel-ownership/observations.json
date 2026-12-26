@@ -1,0 +1,4643 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "regionSize": 256,
+  "primedSequence": 7,
+  "seededClaim": 1700000000,
+  "users": {
+    "scope": "00000000-0000-4000-8000-00000005c0be",
+    "estateOwner": "00000000-0000-4000-8000-0000000000e1",
+    "manager": "00000000-0000-4000-8000-0000000000e2",
+    "parcelOwner": "00000000-0000-4000-8000-0000000000a1",
+    "authBuyerSeed": "00000000-0000-4000-8000-0000000000a2",
+    "stranger": "00000000-0000-4000-8000-0000000000b1",
+    "witness": "00000000-0000-4000-8000-0000000000d1",
+    "ghost": "00000000-0000-4000-8000-0000000000d2",
+    "childAgent": "00000000-0000-4000-8000-0000000000c2",
+    "parcelGroup": "00000000-0000-4000-8000-0000000000f1",
+    "otherGroup": "00000000-0000-4000-8000-0000000000f2"
+  },
+  "cases": [
+    {
+      "input": {
+        "id": "abandon-owner",
+        "op": "abandon",
+        "actor": "owner",
+        "member": false,
+        "powers": 0,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "abandon-owner",
+        "stored": true,
+        "storedLocalId": 1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000e1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "salePrice": 0,
+          "authBuyerId": "00000000-0000-0000-0000-000000000000",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000a1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "abandon-stranger",
+        "op": "abandon",
+        "actor": "stranger",
+        "member": false,
+        "powers": 0,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "abandon-stranger",
+        "stored": false,
+        "storedLocalId": -1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": null,
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000b1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "abandon-estate-manager",
+        "op": "abandon",
+        "actor": "manager",
+        "member": false,
+        "powers": 0,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": true,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "abandon-estate-manager",
+        "stored": false,
+        "storedLocalId": -1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": null,
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000e2",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "abandon-estate-owner",
+        "op": "abandon",
+        "actor": "estate-owner",
+        "member": false,
+        "powers": 0,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "abandon-estate-owner",
+        "stored": false,
+        "storedLocalId": -1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": null,
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000e1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "abandon-admin",
+        "op": "abandon",
+        "actor": "admin",
+        "member": false,
+        "powers": 0,
+        "userLevel": 200,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "abandon-admin",
+        "stored": true,
+        "storedLocalId": 1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000e1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "salePrice": 0,
+          "authBuyerId": "00000000-0000-0000-0000-000000000000",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000b1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "abandon-grid-god-199",
+        "op": "abandon",
+        "actor": "stranger",
+        "member": false,
+        "powers": 0,
+        "userLevel": 199,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "abandon-grid-god-199",
+        "stored": false,
+        "storedLocalId": -1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": null,
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000b1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "abandon-group-member-release",
+        "op": "abandon",
+        "actor": "member",
+        "member": true,
+        "powers": 8192,
+        "userLevel": 0,
+        "groupOwned": true,
+        "groupId": null,
+        "ownerId": "00000000-0000-4000-8000-0000000000f1",
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "abandon-group-member-release",
+        "stored": true,
+        "storedLocalId": 1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000f1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": true,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000e1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "salePrice": 0,
+          "authBuyerId": "00000000-0000-0000-0000-000000000000",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000b1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "abandon-group-member-lesser",
+        "op": "abandon",
+        "actor": "member",
+        "member": true,
+        "powers": 2048,
+        "userLevel": 0,
+        "groupOwned": true,
+        "groupId": null,
+        "ownerId": "00000000-0000-4000-8000-0000000000f1",
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "abandon-group-member-lesser",
+        "stored": false,
+        "storedLocalId": -1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000f1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": true,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": null,
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000b1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "abandon-group-member-zero",
+        "op": "abandon",
+        "actor": "member",
+        "member": true,
+        "powers": 0,
+        "userLevel": 0,
+        "groupOwned": true,
+        "groupId": null,
+        "ownerId": "00000000-0000-4000-8000-0000000000f1",
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "abandon-group-member-zero",
+        "stored": false,
+        "storedLocalId": -1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000f1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": true,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": null,
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000b1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "abandon-no-groups-module",
+        "op": "abandon",
+        "actor": "member",
+        "member": true,
+        "powers": 8192,
+        "userLevel": 0,
+        "groupOwned": true,
+        "groupId": null,
+        "ownerId": "00000000-0000-4000-8000-0000000000f1",
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": true,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "abandon-no-groups-module",
+        "stored": false,
+        "storedLocalId": -1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000f1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": true,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": null,
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000b1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "abandon-group-owner-uuid",
+        "op": "abandon",
+        "actor": "group",
+        "member": false,
+        "powers": 0,
+        "userLevel": 0,
+        "groupOwned": true,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": "00000000-0000-4000-8000-0000000000f1",
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "abandon-group-owner-uuid",
+        "stored": true,
+        "storedLocalId": 1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000f1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": true,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000e1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "salePrice": 0,
+          "authBuyerId": "00000000-0000-0000-0000-000000000000",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000f1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "abandon-avatar-owner-group-parcel",
+        "op": "abandon",
+        "actor": "owner",
+        "member": false,
+        "powers": 0,
+        "userLevel": 0,
+        "groupOwned": true,
+        "groupId": null,
+        "ownerId": null,
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "abandon-avatar-owner-group-parcel",
+        "stored": true,
+        "storedLocalId": 1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": true,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000e1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "salePrice": 0,
+          "authBuyerId": "00000000-0000-0000-0000-000000000000",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000a1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "abandon-bypass",
+        "op": "abandon",
+        "actor": "stranger",
+        "member": false,
+        "powers": 0,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": false,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "observed": {
+        "id": "abandon-bypass",
+        "stored": true,
+        "storedLocalId": 1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000e1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "salePrice": 0,
+          "authBuyerId": "00000000-0000-0000-0000-000000000000",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000b1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "abandon-no-module",
+        "op": "abandon",
+        "actor": "stranger",
+        "member": false,
+        "powers": 0,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": true,
+        "settings": null
+      },
+      "observed": {
+        "id": "abandon-no-module",
+        "stored": true,
+        "storedLocalId": 1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000e1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "salePrice": 0,
+          "authBuyerId": "00000000-0000-0000-0000-000000000000",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000b1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "reclaim-owner",
+        "op": "reclaim",
+        "actor": "owner",
+        "member": false,
+        "powers": 0,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "reclaim-owner",
+        "stored": true,
+        "storedLocalId": 1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": true
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000e1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "salePrice": 0,
+          "authBuyerId": "00000000-0000-0000-0000-000000000000",
+          "seeAvs": true,
+          "anyAvSounds": true,
+          "groupAvSounds": true
+        },
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000a1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "reclaim-stranger",
+        "op": "reclaim",
+        "actor": "stranger",
+        "member": false,
+        "powers": 0,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "reclaim-stranger",
+        "stored": false,
+        "storedLocalId": -1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": null,
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000b1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "reclaim-estate-manager",
+        "op": "reclaim",
+        "actor": "manager",
+        "member": false,
+        "powers": 0,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": true,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "reclaim-estate-manager",
+        "stored": true,
+        "storedLocalId": 1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": true
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000e1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "salePrice": 0,
+          "authBuyerId": "00000000-0000-0000-0000-000000000000",
+          "seeAvs": true,
+          "anyAvSounds": true,
+          "groupAvSounds": true
+        },
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000e2",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "reclaim-estate-owner",
+        "op": "reclaim",
+        "actor": "estate-owner",
+        "member": false,
+        "powers": 0,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "reclaim-estate-owner",
+        "stored": true,
+        "storedLocalId": 1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": true
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000e1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "salePrice": 0,
+          "authBuyerId": "00000000-0000-0000-0000-000000000000",
+          "seeAvs": true,
+          "anyAvSounds": true,
+          "groupAvSounds": true
+        },
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000e1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "reclaim-group-member-lesser",
+        "op": "reclaim",
+        "actor": "member",
+        "member": true,
+        "powers": 2048,
+        "userLevel": 0,
+        "groupOwned": true,
+        "groupId": null,
+        "ownerId": "00000000-0000-4000-8000-0000000000f1",
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "reclaim-group-member-lesser",
+        "stored": true,
+        "storedLocalId": 1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": true
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000f1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": true,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000e1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "salePrice": 0,
+          "authBuyerId": "00000000-0000-0000-0000-000000000000",
+          "seeAvs": true,
+          "anyAvSounds": true,
+          "groupAvSounds": true
+        },
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000b1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "reclaim-group-member-zero",
+        "op": "reclaim",
+        "actor": "member",
+        "member": true,
+        "powers": 0,
+        "userLevel": 0,
+        "groupOwned": true,
+        "groupId": null,
+        "ownerId": "00000000-0000-4000-8000-0000000000f1",
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "reclaim-group-member-zero",
+        "stored": true,
+        "storedLocalId": 1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": true
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000f1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": true,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000e1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "salePrice": 0,
+          "authBuyerId": "00000000-0000-0000-0000-000000000000",
+          "seeAvs": true,
+          "anyAvSounds": true,
+          "groupAvSounds": true
+        },
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000b1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "reclaim-no-groups-module",
+        "op": "reclaim",
+        "actor": "stranger",
+        "member": false,
+        "powers": 0,
+        "userLevel": 0,
+        "groupOwned": true,
+        "groupId": null,
+        "ownerId": "00000000-0000-4000-8000-0000000000f1",
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": true,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "reclaim-no-groups-module",
+        "stored": false,
+        "storedLocalId": -1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000f1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": true,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": null,
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000b1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "reclaim-admin",
+        "op": "reclaim",
+        "actor": "admin",
+        "member": false,
+        "powers": 0,
+        "userLevel": 200,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "reclaim-admin",
+        "stored": true,
+        "storedLocalId": 1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": true
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000e1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "salePrice": 0,
+          "authBuyerId": "00000000-0000-0000-0000-000000000000",
+          "seeAvs": true,
+          "anyAvSounds": true,
+          "groupAvSounds": true
+        },
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000b1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "reclaim-bypass",
+        "op": "reclaim",
+        "actor": "stranger",
+        "member": false,
+        "powers": 0,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": false,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "observed": {
+        "id": "reclaim-bypass",
+        "stored": true,
+        "storedLocalId": 1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": true
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000e1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "salePrice": 0,
+          "authBuyerId": "00000000-0000-0000-0000-000000000000",
+          "seeAvs": true,
+          "anyAvSounds": true,
+          "groupAvSounds": true
+        },
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000b1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "reclaim-no-module",
+        "op": "reclaim",
+        "actor": "stranger",
+        "member": false,
+        "powers": 0,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": true,
+        "settings": null
+      },
+      "observed": {
+        "id": "reclaim-no-module",
+        "stored": true,
+        "storedLocalId": 1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": true
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000e1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "salePrice": 0,
+          "authBuyerId": "00000000-0000-0000-0000-000000000000",
+          "seeAvs": true,
+          "anyAvSounds": true,
+          "groupAvSounds": true
+        },
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000b1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "reclaim-any-av-sounds-off",
+        "op": "reclaim",
+        "actor": "owner",
+        "member": false,
+        "powers": 0,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": false,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "reclaim-any-av-sounds-off",
+        "stored": true,
+        "storedLocalId": 1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": true
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": false,
+          "groupAvSounds": false
+        },
+        "after": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000e1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "salePrice": 0,
+          "authBuyerId": "00000000-0000-0000-0000-000000000000",
+          "seeAvs": true,
+          "anyAvSounds": true,
+          "groupAvSounds": true
+        },
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000a1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "deed-owner-with-power",
+        "op": "deed",
+        "actor": "owner",
+        "member": true,
+        "powers": 4096,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "deed-owner-with-power",
+        "stored": true,
+        "storedLocalId": 1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000f1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": true,
+          "flags": 671096907,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000a1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "deed-owner-without-power",
+        "op": "deed",
+        "actor": "owner",
+        "member": true,
+        "powers": 2048,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "deed-owner-without-power",
+        "stored": false,
+        "storedLocalId": -1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": null,
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000a1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "deed-owner-no-membership",
+        "op": "deed",
+        "actor": "owner",
+        "member": false,
+        "powers": 0,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "deed-owner-no-membership",
+        "stored": false,
+        "storedLocalId": -1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": null,
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000a1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "deed-member-with-power",
+        "op": "deed",
+        "actor": "member",
+        "member": true,
+        "powers": 4096,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "deed-member-with-power",
+        "stored": false,
+        "storedLocalId": -1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": null,
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000b1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "deed-admin",
+        "op": "deed",
+        "actor": "admin",
+        "member": false,
+        "powers": 0,
+        "userLevel": 200,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "deed-admin",
+        "stored": true,
+        "storedLocalId": 1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000f1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": true,
+          "flags": 671096907,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000b1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "deed-estate-manager",
+        "op": "deed",
+        "actor": "manager",
+        "member": false,
+        "powers": 0,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": true,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "deed-estate-manager",
+        "stored": false,
+        "storedLocalId": -1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": null,
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000e2",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "deed-wrong-group",
+        "op": "deed",
+        "actor": "owner",
+        "member": true,
+        "powers": 4096,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": "other",
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "deed-wrong-group",
+        "stored": false,
+        "storedLocalId": -1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": null,
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000a1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "deed-zero-group",
+        "op": "deed",
+        "actor": "owner",
+        "member": true,
+        "powers": 4096,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": "zero",
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "deed-zero-group",
+        "stored": false,
+        "storedLocalId": -1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": null,
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000a1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "deed-ungrouped-parcel",
+        "op": "deed",
+        "actor": "admin",
+        "member": false,
+        "powers": 0,
+        "userLevel": 200,
+        "groupOwned": false,
+        "groupId": null,
+        "ownerId": null,
+        "deedGroup": "other",
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "deed-ungrouped-parcel",
+        "stored": false,
+        "storedLocalId": -1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": null,
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000b1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "deed-no-presence",
+        "op": "deed",
+        "actor": "owner",
+        "member": true,
+        "powers": 4096,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": null,
+        "actorPresence": "none",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "deed-no-presence",
+        "stored": false,
+        "storedLocalId": -1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": null,
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000a1",
+            "kind": null,
+            "seated": false,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": null
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [],
+            "overlays": 0,
+            "overlaySequences": [],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "deed-child-actor",
+        "op": "deed",
+        "actor": "owner",
+        "member": true,
+        "powers": 4096,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": null,
+        "actorPresence": "child",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": null
+      },
+      "observed": {
+        "id": "deed-child-actor",
+        "stored": true,
+        "storedLocalId": 1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000f1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": true,
+          "flags": 671096907,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000a1",
+            "kind": "child",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "deed-bypass",
+        "op": "deed",
+        "actor": "stranger",
+        "member": false,
+        "powers": 0,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": false,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": false,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "observed": {
+        "id": "deed-bypass",
+        "stored": true,
+        "storedLocalId": 1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000f1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": true,
+          "flags": 671096907,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000b1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "deed-no-module",
+        "op": "deed",
+        "actor": "stranger",
+        "member": false,
+        "powers": 0,
+        "userLevel": 0,
+        "groupOwned": false,
+        "groupId": "00000000-0000-4000-8000-0000000000f1",
+        "ownerId": null,
+        "deedGroup": null,
+        "actorPresence": "root",
+        "startSalePrice": 41,
+        "startAuthBuyer": null,
+        "startSeeAvs": false,
+        "startAnyAvSounds": true,
+        "startGroupAvSounds": false,
+        "estateManagers": false,
+        "noGroupsModule": false,
+        "noPermissionsModule": true,
+        "settings": null
+      },
+      "observed": {
+        "id": "deed-no-module",
+        "stored": true,
+        "storedLocalId": 1,
+        "claim": {
+          "seeded": 1700000000,
+          "stamped": false
+        },
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": false,
+          "flags": 671166671,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "after": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Fixture",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000f1",
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "isGroupOwned": true,
+          "flags": 671096907,
+          "salePrice": 41,
+          "authBuyerId": "00000000-0000-4000-8000-0000000000a2",
+          "seeAvs": false,
+          "anyAvSounds": true,
+          "groupAvSounds": false
+        },
+        "audiences": [
+          {
+            "tag": "actor",
+            "agentId": "00000000-0000-4000-8000-0000000000b1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "witness",
+            "agentId": "00000000-0000-4000-8000-0000000000d1",
+            "kind": "root-on-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": 7,
+                "snapSelection": true
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-4000-8000-0000000000c1"
+          },
+          {
+            "tag": "ghost",
+            "agentId": "00000000-0000-4000-8000-0000000000d2",
+            "kind": "root-off-parcel",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          },
+          {
+            "tag": "child",
+            "agentId": "00000000-0000-4000-8000-0000000000c2",
+            "kind": "child",
+            "seated": true,
+            "properties": [
+              {
+                "sequenceId": -10000,
+                "snapSelection": false
+              }
+            ],
+            "overlays": 4,
+            "overlaySequences": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "currentParcelUuid": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      }
+    }
+  ]
+}

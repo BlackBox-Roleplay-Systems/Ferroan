@@ -35,6 +35,10 @@
 // AddCreatorUser and OSHTTPURI were read again at
 // 41f18f983bb2bfc82e033fed410d361ba57d5aa4. Those files match c401bceecd
 // outside the Jolt module.
+// GetUserUUI (968-987), the ud.HomeURL the GridUser branch stores (1059, 1066)
+// and OSHHTPHost.URI (GridInfo.cs 240, 253-260) were read for Q658b at
+// OpenSim-NGC/OpenSim-Tranquillity @
+// 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
 // The gatekeeper is not resolved through DNS. C# refuses to start when it
 // cannot resolve it; Ferroan compares host and port only, as IsLocalGrid does.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
@@ -52,11 +56,13 @@ use uuid::Uuid;
 use crate::grid::GridUserClient;
 
 /// `OSHHTPHost`: a lower-case host and a port. A scheme is optional and a
-/// path is not allowed.
+/// path is not allowed. `secure` is the constructor's own `secureHTTP`, kept
+/// because `URI` is built from it (Q658b).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HttpHost {
     host: String,
     port: u16,
+    secure: bool,
 }
 
 /// What `new OSHHTPHost(url)` makes of a string.
@@ -110,12 +116,26 @@ impl HttpHost {
         Parsed::Valid(Self {
             host: host.to_owned(),
             port,
+            secure,
         })
     }
 
     /// `HostAndPort`.
     fn host_and_port(&self) -> String {
         format!("{}:{}", self.host, self.port)
+    }
+
+    /// `OSHHTPHost.URI` (`GridInfo.cs` 240 and 253-260): the scheme the parsed
+    /// url carried, the host and the port, with no path and no trailing slash.
+    /// `GetUser`'s GridUser branch stores it as `ud.HomeURL` for a universal
+    /// identifier of another grid, and `GetUserUUI` (972-978) hands it back
+    /// inside the identifier the set-home chain refuses (Q658b).
+    fn uri(&self) -> String {
+        format!(
+            "{}://{}",
+            if self.secure { "https" } else { "http" },
+            self.host_and_port()
+        )
     }
 }
 
@@ -204,14 +224,40 @@ impl GridHome {
     /// its first and last name, one of another grid `first.last` and
     /// `@host:port`. Anything else leaves the id unknown.
     pub fn name_from(&self, user_id: &str) -> Option<UserName> {
+        let (first, last, _) = self.grid_user_names(user_id)?;
+        Some(UserName::new(first, last))
+    }
+
+    /// The same branch as the three `UserData` fields `GetUserUUI` reads:
+    /// `FirstName`, `LastName` and `HomeURL`, in the pin's own spellings —
+    /// `first`/`last` and an empty url for an identifier of this grid
+    /// (`UserManagementModule.cs` 1057-1061), and `first.last` with every
+    /// space a dot, `@host:port` and `host.URI` for one of another
+    /// (1065-1069), both read at Pin10. `None` where the branch changes
+    /// nothing: an identifier that does not parse (1049, whose `else` at
+    /// 1073-1074 only logs) or a url that is not a valid host (1051-1053).
+    /// Either leaves `IsUnknownUser` true, so `GetUser` answers false
+    /// (1081) and `GetUserUUI` has no `HomeURL` to build from — the pin's own
+    /// outcome, which the set-home chain speaks as its lookup failure
+    /// (`LandManagementModule.cs` 2675-2678, Q658b).
+    ///
+    /// [`Self::name_from`] is this with the url dropped, and the two cannot
+    /// drift: it answers this pair through `UserName::new`.
+    pub fn grid_user_names(&self, user_id: &str) -> Option<(String, String, String)> {
         let (url, first, last) = parse_universal_id(user_id)?;
         let (local, host) = self.check(&url)?;
         match (local, host) {
-            (true, _) => Some(UserName::new(first, last)),
-            (false, Some(host)) => Some(UserName::new(
+            (true, _) => Some((first, last, String::new())),
+            (false, Some(host)) => Some((
                 format!("{}.{}", first.replace(' ', "."), last.replace(' ', ".")),
                 format!("@{}", host.host_and_port()),
+                host.uri(),
             )),
+            // Unreachable with today's `check`, which answers
+            // `Some((true, None))` for an empty url and `Some((local,
+            // Some(host)))` for a valid one and never `Some((false, None))`.
+            // The arm is kept so the match is total over what `check` can
+            // answer, as `name_from`'s was before the two were joined.
             (false, None) => None,
         }
     }
@@ -455,6 +501,60 @@ mod tests {
         );
     }
 
+    /// The third element, `ud.HomeURL`, which `GetUser`'s GridUser branch
+    /// stores as `host.URI` (`UserManagementModule.cs` 1066 at Pin10) over
+    /// `OSHHTPHost.URI` (`GridInfo.cs` 240 and 253-260): the scheme the parsed
+    /// url carried, the host and the port, with no path and no trailing slash,
+    /// and the constructor's own default port - 443 for `secureHTTP`, 80 for
+    /// neither - where the url carried none. `name_from` drops it, so this is
+    /// the only reading of it, and `GetUserUUI` (972-978) hands it back inside
+    /// the identifier the set-home chain refuses (Q658b).
+    #[test]
+    fn another_grid_gives_the_uri_getuser_stores_as_home_url() {
+        let home = home("http://grid.example:8002");
+        for (url, host_and_port, home_url) in [
+            (
+                "https://other.example/",
+                "other.example:443",
+                "https://other.example:443",
+            ),
+            (
+                "https://other.example:8443",
+                "other.example:8443",
+                "https://other.example:8443",
+            ),
+            (
+                "http://other.example",
+                "other.example:80",
+                "http://other.example:80",
+            ),
+            (
+                "http://other.example:8002",
+                "other.example:8002",
+                "http://other.example:8002",
+            ),
+        ] {
+            let id = format!("{ID};{url};Bob Jones");
+            assert_eq!(
+                home.grid_user_names(&id),
+                Some((
+                    "Bob.Jones".to_owned(),
+                    format!("@{host_and_port}"),
+                    home_url.to_owned(),
+                )),
+                "{url}"
+            );
+            // The same identifier through `name_from`, which answers the two
+            // names and nothing else - the pair it answered before Q658b joined
+            // the two readings into one.
+            assert_eq!(
+                home.name_from(&id),
+                Some(UserName::new("Bob.Jones", format!("@{host_and_port}"))),
+                "{url}"
+            );
+        }
+    }
+
     #[test]
     fn a_bad_url_or_name_leaves_the_id_unknown() {
         let home = home("http://grid.example:8002");
@@ -498,7 +598,8 @@ mod tests {
             home.gatekeeper,
             Some(HttpHost {
                 host: "last.example".into(),
-                port: 2
+                port: 2,
+                secure: false,
             })
         );
     }

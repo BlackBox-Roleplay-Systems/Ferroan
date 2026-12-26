@@ -82,10 +82,15 @@ pub mod flags {
     pub const ALLOW_TERRAFORM: u32 = 16;
     pub const ALLOW_DAMAGE: u32 = 32;
     pub const CREATE_OBJECTS: u32 = 64;
-    /// `ForSaleObjects`, named by `UpdateLandSold`'s cleared mask
-    /// (LandObject.cs 761) and the god force-owner's (1744, 1766, 1794): the
-    /// buy row validates against `ForSale` alone (1845), and the transfer
-    /// clears both bits.
+    /// `ForSaleObjects`, the other of the two 540-542 records as never settable.
+    /// `UpdateLandSold`'s cleared mask names it (LandObject.cs 761), the buy row
+    /// validates against `ForSale` alone (1845) and the transfer clears both
+    /// bits. `ClientOnParcelGodForceOwner` clears it (1744, 1766, 1794) although
+    /// no edit can put it there, so [`crate::parcels::god::SALE_AND_DIRECTORY`]
+    /// carries it. The number is the package's, read out of the assembly by
+    /// `tools/god-land-oracle` (`fixtures/god-land`), not inferred from the bit's
+    /// place in the table: an earlier draft put it at 1 << 24 and the oracle
+    /// answered 128.
     pub const FOR_SALE_OBJECTS: u32 = 128;
     pub const USE_ACCESS_GROUP: u32 = 256;
     pub const USE_ACCESS_LIST: u32 = 512;
@@ -146,6 +151,19 @@ pub mod powers {
     /// (docs/found/Q33e.md), and Q624's oracle records the pin's own
     /// group-member case against it.
     pub const ALLOW_EDIT_LAND: u64 = 8388608;
+    /// `GroupPowers.LandEjectAndFreeze`, bit 32 — the power
+    /// `ClientOnParcelFreezeUser` (LandManagementModule.cs 2565) and
+    /// `ClientOnParcelEjectUser` (2608) ask `CanEditParcelProperties` for. The
+    /// enum is not in the pin's source and the value's provenance is the
+    /// [`ALLOW_EDIT_LAND`] one above: the shipped `UtopiaSkye.OpenMetaverse`
+    /// 1.2.9 assembly, read by reflection on .NET 10. Q658a's oracle records
+    /// the assembly's own value as the fixture's `landEjectAndFreeze`, which
+    /// the replay asserts equal to this constant.
+    ///
+    /// `AllowSetHome` (bit 28) is the other bit the row names and the other
+    /// one still absent: no ported call site asks `CanEditParcelProperties` for
+    /// it, so it stays out until a row needs it.
+    pub const LAND_EJECT_AND_FREEZE: u64 = 4294967296;
 }
 
 /// `AccessList.Ban`. `AccessList.Both` (3) carries it.
@@ -548,7 +566,7 @@ pub fn parcel_owner_permission(
     if parcel.owner == agent {
         return true;
     }
-    if parcel.group_owned && is_group_member(memberships, parcel.group, power) {
+    if parcel.group_owned && has_group_powers(memberships, parcel.group, power) {
         return true;
     }
     administrator
@@ -653,21 +671,82 @@ pub fn can_terraform_land(
     }
     if parcel.group_owned
         && !parcel.group.is_nil()
-        && memberships(parcel.group)
-            .is_some_and(|held| held & powers::ALLOW_EDIT_LAND == powers::ALLOW_EDIT_LAND)
+        && has_group_powers(memberships, parcel.group, powers::ALLOW_EDIT_LAND)
     {
         return true;
     }
     false
 }
 
-/// `PermissionsModule.IsGroupMember` (530-544). `powers` of 0 asks for no power
-/// and any membership answers; otherwise the held powers must carry every asked
-/// bit.
-fn is_group_member(memberships: &dyn Fn(Uuid) -> Option<u64>, group: Uuid, power: u64) -> bool {
+/// The one answer every parcel group-power ask reads: whether the agent
+/// belongs to `group` holding **every** one of `wanted`.
+///
+/// Two predicates in the pin ask this question, and they are the same
+/// predicate. `LandManagementModule.HasGroupPowers` (1878-1882) is the first
+/// form, and the group buy's (1851):
+///
+/// ```csharp
+/// GroupMembershipData membership = m_scene.RequestModuleInterface<IGroupsModule>()
+///     ?.GetMembershipData(group, user);
+/// return membership is not null && (membership.GroupPowers & powers) == powers;
+/// ```
+///
+/// `PermissionsModule.IsGroupMember` (530-544) is the second, reached from
+/// `CanEditParcelProperties` (1405-1411) through `GenericParcelOwnerPermission`
+/// (1138-1153), from `CanAbandonParcel` (1162) and `CanReclaimParcel` (1170),
+/// and from `CanTerraformLand` (2068-2069):
+///
+/// ```csharp
+/// if (((gmd.GroupPowers != 0) && powers == 0) || (gmd.GroupPowers & powers) == powers)
+///     return true;
+/// ```
+///
+/// Its first clause adds nothing. With `powers == 0` the second clause's
+/// `(held & 0) == 0` holds for every `held`, so a non-null membership answers
+/// true on its own; with `powers != 0` the first clause's `powers == 0` is
+/// false and only the second clause can return true. Both forms therefore
+/// reduce to `membership is not null && (held & wanted) == wanted`, which is
+/// this fold, so the asks below share one function and no ask changes its
+/// answer: the edit's property powers (`can_edit` through
+/// [`parcel_owner_permission`]), the terrain brush ([`can_terraform_land`]),
+/// abandon and reclaim and deed (`super::ownership`), and the group buy
+/// (`super::buy`).
+///
+/// `wanted` of 0 asks for no power and any membership answers, which is
+/// `CanReclaimParcel`'s 1170; `fixtures/parcel-ownership/observations.json`
+/// records the pin answering true for `reclaim-group-member-zero`, a member
+/// whose held mask is 0.
+///
+/// Every asked bit, not any of them, is what the pin's own recording shows.
+/// [`super::access::required_powers`] (`LandManagementModule.cs` 703-711) asks the union of
+/// `LandManageAllowed` and `LandManageBanned` when the packet sets both flags,
+/// and `fixtures/access-list/observations.json` records the pair:
+/// `experience-mixed-18-allowed-only-refused`, a member holding
+/// `LandManageAllowed` alone, stores nothing (`updateLandObject` false,
+/// `landObjectUpdatedEvents` 0), while `experience-mixed-18-both-powers-stores`,
+/// the same member holding both, stores and sends. The any-bit spelling would
+/// admit the first.
+///
+/// `None` is no membership, which is also what `GroupsModule is null` (532-533)
+/// answers and what an unreachable groups service answers here: the region
+/// logs the failure and substitutes an empty map
+/// (`crates/ferroan-region/src/circuit_dispatch.rs` 463-469), so every group
+/// reads as a non-member and the answer is no.
+///
+/// The pin's own readers differ in where the powers come from —
+/// `GetMembershipData` reads the connector live (`GroupsModule.cs` 933-941)
+/// while `CanDeedParcel` (1192) and `CanReturnObjects` (1743) read the client's
+/// connect-time `GetGroupPowers` — and one pushed map answers both, the way
+/// `OwnershipContext::memberships` and `BuyContext::memberships` already do
+/// (docs/found/Q746.md bullet 11, docs/found/Q752.md).
+pub(crate) fn has_group_powers(
+    memberships: &dyn Fn(Uuid) -> Option<u64>,
+    group: Uuid,
+    wanted: u64,
+) -> bool {
     match memberships(group) {
         None => false,
-        Some(held) => (held != 0 && power == 0) || (held & power) == power,
+        Some(held) => (held & wanted) == wanted,
     }
 }
 
@@ -725,6 +804,7 @@ pub(crate) fn terraform_parcel(owner: Uuid, group: Uuid, group_owned: bool, flag
         environment: None,
         environment_version: 0,
         access: Vec::new(),
+        stored_bitmap: None,
     }
 }
 
@@ -1032,6 +1112,7 @@ mod tests {
                     expires: entry.expires,
                 })
                 .collect(),
+            stored_bitmap: None,
         }
     }
 
@@ -1566,5 +1647,148 @@ mod tests {
             Some(&groupless),
             false
         ));
+    }
+
+    /// Every `GroupPowers` element of one captured body, in document order.
+    /// The file is a recorded reply, so its shape is the contract; a test
+    /// reading it panics rather than answering a default.
+    fn recorded_group_powers(file: &str) -> Vec<u64> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/group-memberships")
+            .join(file);
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{} reads: {error}", path.display()));
+        let open = "<GroupPowers>";
+        let mut found = Vec::new();
+        let mut rest = text.as_str();
+        while let Some(at) = rest.find(open) {
+            let start = at + open.len();
+            let end = rest[start..]
+                .find("</GroupPowers>")
+                .unwrap_or_else(|| panic!("{file} closes the element opened at {at}"));
+            found.push(
+                rest[start..start + end]
+                    .parse()
+                    .unwrap_or_else(|error| panic!("the mask at {at} in {file} parses: {error}")),
+            );
+            rest = &rest[start + end..];
+        }
+        assert!(!found.is_empty(), "{file} carries a GroupPowers element");
+        found
+    }
+
+    /// P5.30's owners-role case, read off the pin's own recorded replies rather
+    /// than restated as a constant.
+    ///
+    /// `fixtures/group-memberships/owner.xml` is the `GetAgentGroupMemberships`
+    /// body `cargo xtask live group-memberships` captured from the pinned Robust
+    /// Groups V2 service (P2.6a3a): East's owners role answers `GroupPowers`
+    /// `18446744073709551615`, every one of the 64 bits, which is
+    /// `GroupRules.AllPowers` (`GroupRules.cs` 42, `ulong.MaxValue`) and what
+    /// `GroupRules.PowersOf` (161-175) returns for the owners role at 169. The
+    /// same folder's `member.xml` carries the contrast, the ordinary member of
+    /// that group holding `33554440` — bits 3 and 25, and no land bit at all.
+    ///
+    /// So the row's "the owners role Phase 2 already loads still passes" is
+    /// measured here against the recorded mask, and the recorded member is the
+    /// refusal the same row closes on: it lacks `LandDivideJoin`, so subdivide
+    /// and join refuse it, and it lacks `LandDeed`, so the deed and the group
+    /// buy refuse it.
+    #[test]
+    fn the_recorded_owners_role_passes_every_land_power_the_recorded_member_lacks() {
+        let east: Uuid = "00000000-0000-0000-0000-00000000000a".parse().unwrap();
+        let owner = recorded_group_powers("owner.xml");
+        let member = recorded_group_powers("member.xml");
+        assert_eq!(
+            owner,
+            [u64::MAX],
+            "the captured owners role carries every bit"
+        );
+        assert_eq!(
+            member,
+            [33554440, 0],
+            "the captured member's East membership and its West membership, in document \
+             order, and neither holds a land bit"
+        );
+
+        let owner_powers = owner[0];
+        let member_powers = member[0];
+        let owner_map: std::collections::HashMap<Uuid, u64> =
+            [(east, owner_powers)].into_iter().collect();
+        let member_map: std::collections::HashMap<Uuid, u64> =
+            [(east, member_powers)].into_iter().collect();
+        let owner_memberships = |group: Uuid| owner_map.get(&group).copied();
+        let member_memberships = |group: Uuid| member_map.get(&group).copied();
+
+        // Every power a parcel gate asks, and the 0 `CanReclaimParcel` (1170)
+        // asks, which any membership answers.
+        const ASKED: [u64; 15] = [
+            0,
+            powers::LAND_DEED,
+            crate::parcels::ownership::powers::LAND_RELEASE,
+            powers::LAND_SET_SALE,
+            powers::LAND_DIVIDE_JOIN,
+            powers::FIND_PLACES,
+            powers::LAND_CHANGE_IDENTITY,
+            powers::SET_LANDING_POINT,
+            powers::CHANGE_MEDIA,
+            powers::LAND_OPTIONS,
+            powers::ALLOW_EDIT_LAND,
+            powers::LAND_MANAGE_ALLOWED,
+            powers::LAND_MANAGE_BANNED,
+            powers::LAND_MANAGE_PASSES,
+            powers::LAND_EJECT_AND_FREEZE,
+        ];
+        for wanted in ASKED {
+            assert!(
+                has_group_powers(&owner_memberships, east, wanted),
+                "the recorded owners role does not hold {wanted}"
+            );
+            // The member holds bits 3 and 25, which is no asked power and no
+            // combination of them, so only the 0 ask answers.
+            assert_eq!(
+                has_group_powers(&member_memberships, east, wanted),
+                wanted == 0,
+                "the recorded member's answer to {wanted} is not the pin's"
+            );
+        }
+
+        // The same two masks through the gate the edit, subdivide and join all
+        // read. The parcel is group-owned and belongs to neither actor, and the
+        // administrator fold is false, so the group rule is the only branch
+        // left: `GenericParcelOwnerPermission` (1138-1153) with the estate
+        // manager arm dropped by TB233.
+        let landlord = Uuid::from_u128(0x11);
+        let visitor = Uuid::from_u128(0x12);
+        let parcel = terraform_parcel(landlord, east, true, 0);
+        assert_ne!(parcel.owner, visitor);
+        assert!(parcel.group_owned);
+        for wanted in ASKED {
+            assert!(
+                parcel_owner_permission(
+                    visitor,
+                    &parcel,
+                    wanted,
+                    false,
+                    PermissionMode::Enforce,
+                    &owner_memberships,
+                    true
+                ),
+                "the owners role is refused {wanted} by the parcel gate"
+            );
+            assert_eq!(
+                parcel_owner_permission(
+                    visitor,
+                    &parcel,
+                    wanted,
+                    false,
+                    PermissionMode::Enforce,
+                    &member_memberships,
+                    true
+                ),
+                wanted == 0,
+                "the recorded member's parcel-gate answer to {wanted} is not the pin's"
+            );
+        }
     }
 }

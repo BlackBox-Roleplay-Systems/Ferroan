@@ -370,8 +370,18 @@ fn capability_at(bytes: &[u8], index: usize) -> Option<usize> {
     }
 }
 
-#[cfg(test)]
-fn secret_count() -> usize {
+/// How many secrets the process-wide list holds now.
+///
+/// The list is one process-global cell with a cap of [`MAX_SECRETS`], and a
+/// secret past that cap is not stored, so it stops being redacted from log
+/// lines. A region that starts again in the same process —
+/// `ferroan_region::region_restart`'s loop, Q819 — therefore has a reason to
+/// read this: every session of the start that ended releases its four secrets
+/// when its [`SessionSecrets`] drops, and a start whose logout drain did not
+/// complete leaves its sessions' secrets behind for the process's life. A
+/// reading at the cap is the point where redaction starts to fail, so this is
+/// a readout and not a bound to enforce.
+pub fn secret_count() -> usize {
     SECRETS
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())

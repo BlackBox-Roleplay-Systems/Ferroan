@@ -536,9 +536,10 @@ fn grid_size_km(size: f64) -> String {
         // Fixed notation. The quotient never reaches .NET's exponential
         // threshold from above: the whole-table read is capped at
         // `regions.results` rows of at most an `i32` wrapping product each,
-        // so the sum stands below 2^42 and the quotient below 10^7. Rust's
-        // `Display` and .NET's agree on the shortest round-tripping fixed
-        // form of that finite decimal.
+        // so the sum stands below 2^45 and the quotient below 10^8, and the
+        // integer it came from fits an `i64`. Rust's `Display` and .NET's
+        // agree on the shortest round-tripping fixed form of that finite
+        // decimal.
         return format!("{}", size / 1_000_000.0);
     }
     // Exponential: `d1[.d2..dn]E<sign><at least two digits>`.

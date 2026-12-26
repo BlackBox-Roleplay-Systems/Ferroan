@@ -189,7 +189,7 @@ fn the_gate_answers_the_shipped_config_as_the_pin_does() {
         item: None,
     };
     let store = WarnStore(Arc::new(Mutex::new(Vec::new())));
-    tracing::subscriber::with_default(store.clone(), || {
+    ferroan_testkit::log_capture::with_default(store.clone(), || {
         match master.expect("shipped master answer") {
             Expect::Ok => gate.check().expect("shipped master"),
             Expect::Denied(message) => match gate.check() {
@@ -278,6 +278,9 @@ impl Facts {
                         .expect("item permissions")
                         .parse()
                         .expect("item permissions"),
+                    // The recording carries no experience column: the gate
+                    // reads none, and Q445's bodies read the fact elsewhere.
+                    experience_id: Uuid::nil(),
                 });
             }
         } else if let Some(rest) = line.strip_prefix("land ") {
@@ -431,7 +434,7 @@ fn run_case(case: &Facts) {
     // The pin logged its parse warnings as the calls parsed each line; capture
     // the same events here so the warning text and order are compared too.
     let store = WarnStore(Arc::new(Mutex::new(Vec::new())));
-    tracing::subscriber::with_default(store.clone(), || {
+    ferroan_testkit::log_capture::with_default(store.clone(), || {
         for call in &case.calls {
             let got = match call.kind {
                 Kind::Master => gate.check(),

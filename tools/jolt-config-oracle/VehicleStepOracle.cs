@@ -257,7 +257,7 @@ static class VehicleStepOracle
                 "wind rig inworldz car; 16x StepUpdate(Update," + n.ToString(CultureInfo.InvariantCulture) + ")",
                 rig.Body.Logs,
                 Final12(rig.Body),
-                new[] { "wind_reads " + rig.Body.WindReads.ToString(CultureInfo.InvariantCulture), "final_linear_x " + Fx(rig.Body.LinearVelocity.X) });
+                WindShows(rig));
         }
 
         // ---- 5. A steady wind pushes the vehicle from the first step ----
@@ -273,7 +273,54 @@ static class VehicleStepOracle
                 "wind rig inworldz car; 45x StepUpdate(Update," + n.ToString(CultureInfo.InvariantCulture) + ")",
                 rig.Body.Logs,
                 Final12(rig.Body),
-                new[] { "wind_reads " + rig.Body.WindReads.ToString(CultureInfo.InvariantCulture), "final_linear_x " + Fx(rig.Body.LinearVelocity.X) });
+                WindShows(rig));
+        }
+
+        // ---- 5a. Q170 (P3.23d): the wind law on two identical body states, and a
+        // sample that is not finite refused where it enters ----
+        // The unflagged counterpart of section 4's rig: the same injected 5 m/s wind
+        // and the same 0.5 efficiency, but without VEHICLE_FLAG_REACT_TO_WIND. The
+        // first gate of SimulateWind (VehicleController.cs 3014) returns before
+        // TryGetWind, so nothing is read (wind_reads stays 0) and nothing pushes.
+        foreach (int n in new[] { 1, 3 })
+        {
+            var rig = WindRigUnflagged();
+            rig.Body.Log = true;
+            for (int i = 0; i < 16; i++)
+                rig.StepUpdate(Update, n);
+            rig.Body.Log = false;
+            Case(
+                "wind-unflagged-n" + n.ToString(CultureInfo.InvariantCulture),
+                "wind rig inworldz car without the wind flag; 16x StepUpdate(Update," + n.ToString(CultureInfo.InvariantCulture) + ")",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                WindShows(rig));
+        }
+        // The flagged rig with a sample that is not finite: the second gate of
+        // SimulateWind (VehicleController.cs 3021) refuses it, so the wind sample is
+        // zero and nothing pushes, but TryGetWind is still called in every collision
+        // step (wind_reads counts them). The sample is +infinity: float.IsFinite
+        // refuses it, and unlike NaN its canonical bits are the same in .NET and in
+        // Rust (7F800000), so the access log matches on both sides. WindShows records
+        // the sample the controller kept, which is what makes the refusal observable:
+        // the pin answers Vector3.Zero on both of these cases, and a law that kept the
+        // +Inf sample would answer (Infinity, 0, 0), 7F800000 in the first word. The
+        // push is zero on either law — the row's finding — so the push alone cannot
+        // tell them apart and this word is the witness.
+        foreach (int n in new[] { 1, 3 })
+        {
+            var rig = WindRig();
+            rig.Body.WindAt = _ => new Vector3(float.PositiveInfinity, 0f, 0f);
+            rig.Body.Log = true;
+            for (int i = 0; i < 16; i++)
+                rig.StepUpdate(Update, n);
+            rig.Body.Log = false;
+            Case(
+                "wind-nonfinite-n" + n.ToString(CultureInfo.InvariantCulture),
+                "wind rig inworldz car; wind sample +Inf; 16x StepUpdate(Update," + n.ToString(CultureInfo.InvariantCulture) + ")",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                WindShows(rig));
         }
 
         // ---- 6. A torque is handed to the body as the change of angular velocity ----
@@ -339,7 +386,7 @@ static class VehicleStepOracle
                 "wind rig inworldz car; LINEAR_MOTOR_DIRECTION=(6,0,0); 16x Step(Update) (BeginUpdate+StepOnce(Update) per frame, no split)",
                 rig.Body.Logs,
                 Final12(rig.Body),
-                new[] { "wind_reads " + rig.Body.WindReads.ToString(CultureInfo.InvariantCulture), "final_linear_x " + Fx(rig.Body.LinearVelocity.X) });
+                WindShows(rig));
         }
 
         // ---- 8. A saved vehicle's flag words: a whole replacement, or a merge over
@@ -364,6 +411,7 @@ static class VehicleStepOracle
                 {
                     "flags " + FlagsOf(rig.Car).ToString("X8", CultureInfo.InvariantCulture),
                     "wind_reads " + rig.Body.WindReads.ToString(CultureInfo.InvariantCulture),
+                    "wind_sample " + Fx3(InternalVec(rig.Car, "WindSample")),
                     "final_linear_x " + Fx(rig.Body.LinearVelocity.X),
                 });
         }
@@ -388,6 +436,7 @@ static class VehicleStepOracle
                 {
                     "flags " + FlagsOf(rig.Car).ToString("X8", CultureInfo.InvariantCulture),
                     "wind_reads " + rig.Body.WindReads.ToString(CultureInfo.InvariantCulture),
+                    "wind_sample " + Fx3(InternalVec(rig.Car, "WindSample")),
                     "final_linear_x " + Fx(rig.Body.LinearVelocity.X),
                 });
         }
@@ -1793,6 +1842,478 @@ static class VehicleStepOracle
             }
         }
 
+        // ---- 45-48. Q165 / P3.22a: the ground branch of `StepCore`
+        // (`VehicleController.cs` 1786-1800 `GravityShare`, 2275-2283
+        // `GravityShareBelow`, 2294-2302 `GravityShareAbove`, all three ending in
+        // `if (GroundVehicle && _body.HasCollision) share *= GroundGravityFactor`,
+        // and 408-409 `GroundVehicle`: Car, Motorcycle and Sled). The share is
+        // written to the body by `ApplyGravity` (1808-1811) inside the step, and
+        // the access log's `SetGravityFactor` is the write.
+        // At the section's own 1 the branch multiplies by one and changes no
+        // trajectory, so the integrated car recording (`fixtures/jolt-record/car.txt`,
+        // which carries the share per heartbeat and reads 1 at every one of them)
+        // cannot tell the branch from a port that never ran it. These four cases
+        // are the branch on this channel, where the share is the write itself:
+        // 45 is the stock InWorldz car in contact at the section's value, 46 the
+        // same run at the pin's own fifth (`VehicleGroundTests.cs` 25 sets the key
+        // to "0.2" and 85-95 judge the run by it), 47 the car in the air at that
+        // fifth — the guard's contact half — and 48 a boat in contact at it, the
+        // guard's ground-vehicle half. Each is one collision step of the
+        // channel's Update on the stock configuration (InWorldz, the legacy
+        // presets the shipped section effective-selects, JoltConfig.cs 305-308),
+        // with the rig's own defaults so the share is the only thing the branch
+        // can move: buoyancy 0 and the gravity multiplier 1, so the base share is
+        // 1 and the recorded write is the factor alone. ----
+        foreach ((string name, Vehicle type, bool contact, float factor) in new[]
+        {
+            ("ground-share-contact", Vehicle.TYPE_CAR, true, 1f),
+            ("ground-share-fifth", Vehicle.TYPE_CAR, true, 0.2f),
+            ("ground-share-air", Vehicle.TYPE_CAR, false, 0.2f),
+            ("ground-share-boat", Vehicle.TYPE_BOAT, true, 0.2f),
+        })
+        {
+            var rig = new Rig(
+                new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz, Presets = VehiclePresetSet.Legacy },
+                type,
+                gravity: true);
+            rig.Car.GroundGravityFactor = factor;
+            if (contact)
+                rig.Body.ContactMu = 0.8f;
+            rig.Body.Log = true;
+            rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                name,
+                "rig " + (type == Vehicle.TYPE_CAR ? "car" : "boat") + " inworldz legacy gravity=true "
+                    + "GroundGravityFactor=" + factor.ToString("0.#", CultureInfo.InvariantCulture)
+                    + (contact ? " ContactMu=0.8" : " no contact")
+                    + "; 1x StepUpdate(Update,1); clock frozen at t0",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "ground_factor " + Fx(rig.Car.GroundGravityFactor),
+                    "ground_contact " + (contact ? "1" : "0"),
+                    "ground_share " + Fx(rig.Body.ViewGravityFactor),
+                    "ground_multiplier " + Fx(rig.Body.GravityMultiplier),
+                });
+        }
+
+        // ---- 49-58. Q168 / P3.23b: the driver's camera (mouselook). Under
+        // InWorldz the law is `SimulateMouselookInput` (VehicleController.cs
+        // 3462-3513), called from `BeginUpdate` at 1057-1059 after `RefreshSnapshot`
+        // (1034) has landed any queued script motor set and before the motors act;
+        // under Second Life it is `MouselookMotor` (3415-3460), read inside
+        // `SimulateAngularMotorAndFriction` at 3126. Both take the camera from
+        // `DriverCamera` as a `DriverView` (150: the world direction it looks along,
+        // and whether the driver is in mouselook), and both refuse a camera that is
+        // not finite or shorter than `MinCameraAxis` squared (3444-3447, 3490-3493,
+        // 3548-3549).
+        //
+        // InWorldz shapes the yaw through `MouselookShare` (3515-3533): the
+        // component of the camera's direction in the vehicle's frame times pi/2 over
+        // MOUSELOOK_AZIMUTH, held to -1..1, and **0 while that is no more than
+        // VehicleLimits.ThresholdMouselookAngle, pi/32** (VehicleLimits.cs 106) - the
+        // dead zone, 2.8 degrees of the heading at the preset's own pi/4 range - and
+        // otherwise the sign times (e^|x| - 1)/(e - 1). STEERING sets the angular
+        // motor to (0, pitch share x the script's y, yaw share x the script's z) when
+        // either share is not 0, BANKING to (-yaw share x the script's x, 0, 0) when
+        // the yaw share is not 0, and banking is the later set and stands (3509-3512).
+        // With the camera inside the zone nothing is set and the motor goes on as it
+        // was, fading by its decay (3472-3474); each set is an ordinary `MoveAngular`
+        // (1550-1574), so the grip restarts and the rate limiter applies. A script's
+        // own set of the direction is stored but does not move the motor while this
+        // acts (`ScriptMotorIgnored`, 3535-3540, guarded at 617 and 676).
+        //
+        // The two mouselook ranges are the presets' own (3805-3807 in
+        // `SetLegacyDefaults` and the three type cases after it: pi/4 each,
+        // BankingAzimuth pi/2) and are read back here as shows. Under the documented
+        // set they are not written at all, so `GetFloatParam` - which answers the
+        // store's own zero default (413) - reads 0 while the law's `GetFloat` default
+        // at 3525 is pi/4; the shows carry both facts and this row changes neither.
+        //
+        // Cases 14 and 15 (Q160) carry one fixed vector each and so prove neither the
+        // transition nor the release, which is this row's cell. `MovingDriverCamera`
+        // lets one rig change the camera between steps: 53 turns the driver into
+        // mouselook, 54 turns the camera back inside the dead zone, and 55 crosses the
+        // zone out and back inside one sequence. 56 and 57 are the Second Life aim and
+        // its gate, the row's secondary case. 58 is the sleep rule the two flags buy -
+        // a vehicle with either is never idle (1357-1364), because a sleeping vehicle
+        // reads no camera - and it is behaviour-independent, so it is measured under
+        // both.
+        //
+        // Every case hooks the camera **before** it sets the script's angular motor
+        // direction. That is the order the harness's own scenarios run in (`Setup`
+        // calls `DriverCamera` at Harness.cs 1114 and 1127, `Input` holds the motor at
+        // 1116 and 1129) and it is the only order in which a set is not applied first:
+        // under InWorldz `ScriptMotorIgnored` (3538-3540) is then already true when the
+        // set goes in, so the direction is stored without moving the motor. A set made
+        // before the camera is hooked moves the motor, the car turns off the heading,
+        // and the fixed camera vector is no longer along it - which is what the first
+        // run of this channel's 49 recorded, a turn where the row asks for a hold.
+        //
+        // Each case's `direction_in_effect` is `AngularMotorDirectionInEffect`
+        // (1601), the angular motor direction the motor works on: the controller's
+        // output, under the section 3 float rule. ----
+
+        // ---- 49. Below the dead zone. The camera looks along the car's own heading,
+        // so the yaw share is 0 and, the pitch share with it, nothing is set: the
+        // script's angular motor is stored and does not move the motor, and the car
+        // holds straight while the motor's grip runs down. This is the harness's own
+        // `mouselook-hold` camera (Harness.cs 1119-1131, `Vector3.UnitX`). ----
+        {
+            var cam = new MovingDriverCamera { At = CameraHeading };
+            var rig = new Rig(InWorldzLegacy(), Vehicle.TYPE_CAR, gravity: false);
+            rig.Car.ProcessVehicleFlags((int)ExtendedVehicleFlags.MouselookSteer, false);
+            rig.Car.DriverCamera = () => cam.View();
+            rig.Car.ProcessVectorVehicleParam(Vehicle.ANGULAR_MOTOR_DIRECTION, new Vector3(0f, 0f, 1.5f));
+            rig.Body.Log = true;
+            for (int i = 0; i < 8; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                "mouselook-hold-below-inworldz",
+                "rig car inworldz legacy gravity=false; MOUSELOOK_STEER; ANGULAR_MOTOR_DIRECTION=(0,0,1.5); "
+                    + "driver camera along the heading (1,0,0), in mouselook; 8x StepUpdate(Update,1)",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "mouselook_azimuth " + Fx(rig.Car.GetFloatParam(VehFloatParam.MouselookAzimuth)),
+                    "mouselook_altitude " + Fx(rig.Car.GetFloatParam(VehFloatParam.MouselookAltitude)),
+                    "mouselook_direction_in_effect " + Fx3(InternalVec(rig.Car, "AngularMotorDirectionInEffect")),
+                    "mouselook_decay_index " + Fx(Dynamics(rig.Car).AngularDecayIndex),
+                    "mouselook_angular_z " + Fx(rig.Body.ViewAngularVelocity.Z),
+                });
+        }
+
+        // ---- 50. Above the dead zone, just outside it: the camera (1, 0.06, 0), whose raw
+        // share is above pi/32 and so is shaped by the exponential at 3532 and not held
+        // by the clamp at 3528. This case and 51 between them separate the two: 49 is
+        // inside the zone, where the share is 0. ----
+        {
+            var cam = new MovingDriverCamera { At = CameraOutsideZone };
+            var rig = new Rig(InWorldzLegacy(), Vehicle.TYPE_CAR, gravity: false);
+            rig.Car.ProcessVehicleFlags((int)ExtendedVehicleFlags.MouselookSteer, false);
+            rig.Car.DriverCamera = () => cam.View();
+            rig.Car.ProcessVectorVehicleParam(Vehicle.ANGULAR_MOTOR_DIRECTION, new Vector3(0f, 0f, 1.5f));
+            rig.Body.Log = true;
+            for (int i = 0; i < 8; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                "mouselook-steer-mid-inworldz",
+                "rig car inworldz legacy gravity=false; MOUSELOOK_STEER; ANGULAR_MOTOR_DIRECTION=(0,0,1.5); "
+                    + "driver camera (1,0.06,0) just outside the dead zone, in mouselook; 8x StepUpdate(Update,1)",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "mouselook_direction_in_effect " + Fx3(InternalVec(rig.Car, "AngularMotorDirectionInEffect")),
+                    "mouselook_decay_index " + Fx(Dynamics(rig.Car).AngularDecayIndex),
+                    "mouselook_angular_z " + Fx(rig.Body.ViewAngularVelocity.Z),
+                    "mouselook_angular_y " + Fx(rig.Body.ViewAngularVelocity.Y),
+                });
+        }
+
+        // ---- 51. Above the dead zone, saturated: the camera (0, 1, 0), 90 degrees left, whose
+        // raw share is 2 and whose clamp holds it to 1, so the shaped share is the
+        // whole (e - 1)/(e - 1) and the motor takes the script's whole z. This is the
+        // harness's own `mouselook-turn` camera (Harness.cs 1106-1118, `Vector3.UnitY`),
+        // the one scenario of the three the pin carries a committed CI baseline for
+        // (`Tests/JoltPhysicsHarness/ci/baselines/det-886e0886-linux-x64/iw-mouselook-turn.csv`). ----
+        {
+            var cam = new MovingDriverCamera { At = CameraSaturated };
+            var rig = new Rig(InWorldzLegacy(), Vehicle.TYPE_CAR, gravity: false);
+            rig.Car.ProcessVehicleFlags((int)ExtendedVehicleFlags.MouselookSteer, false);
+            rig.Car.DriverCamera = () => cam.View();
+            rig.Car.ProcessVectorVehicleParam(Vehicle.ANGULAR_MOTOR_DIRECTION, new Vector3(0f, 0f, 1.5f));
+            rig.Body.Log = true;
+            for (int i = 0; i < 8; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                "mouselook-steer-above-inworldz",
+                "rig car inworldz legacy gravity=false; MOUSELOOK_STEER; ANGULAR_MOTOR_DIRECTION=(0,0,1.5); "
+                    + "driver camera 90 degrees left of the heading (0,1,0), in mouselook; 8x StepUpdate(Update,1)",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "mouselook_direction_in_effect " + Fx3(InternalVec(rig.Car, "AngularMotorDirectionInEffect")),
+                    "mouselook_decay_index " + Fx(Dynamics(rig.Car).AngularDecayIndex),
+                    "mouselook_angular_z " + Fx(rig.Body.ViewAngularVelocity.Z),
+                });
+        }
+
+        // ---- 52. Banking above the dead zone: the camera (1, -2, 0), right of the heading,
+        // whose yaw share saturates the clamp at -1, so the bank branch sets the roll to
+        // -(-1) x the script's x and
+        // the pitch branch never runs (steering is false, so 3509's set is skipped and
+        // only 3511-3512's stands). This is the harness's own `mouselook-bank` camera
+        // (Harness.cs 1132-1144, which takes cos and sin of -pi/3; this channel's literal
+        // saturates the same clamp) on the car rig. ----
+        {
+            var cam = new MovingDriverCamera { At = CameraBank };
+            var rig = new Rig(InWorldzLegacy(), Vehicle.TYPE_CAR, gravity: false);
+            rig.Car.ProcessVehicleFlags((int)ExtendedVehicleFlags.MouselookBank, false);
+            rig.Car.DriverCamera = () => cam.View();
+            rig.Car.ProcessVectorVehicleParam(Vehicle.ANGULAR_MOTOR_DIRECTION, new Vector3(0.5f, 0f, 0f));
+            rig.Body.Log = true;
+            for (int i = 0; i < 8; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                "mouselook-bank-above-inworldz",
+                "rig car inworldz legacy gravity=false; MOUSELOOK_BANK; ANGULAR_MOTOR_DIRECTION=(0.5,0,0); "
+                    + "driver camera (1,-2,0) on the bank side, in mouselook; 8x StepUpdate(Update,1)",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "mouselook_direction_in_effect " + Fx3(InternalVec(rig.Car, "AngularMotorDirectionInEffect")),
+                    "mouselook_decay_index " + Fx(Dynamics(rig.Car).AngularDecayIndex),
+                    "mouselook_angular_x " + Fx(rig.Body.ViewAngularVelocity.X),
+                    "mouselook_angular_z " + Fx(rig.Body.ViewAngularVelocity.Z),
+                });
+        }
+
+        // ---- 53. The transition into mouselook steering. One rig, one camera vector
+        // just outside the dead zone, and the driver's mouselook state flipped between the two
+        // halves: out of mouselook the steer flag gates the law off (3495) and the
+        // script's own set stands as the motor, while in mouselook the camera's share
+        // replaces it. `ScriptMotorIgnored` (3538-3540) is the same gate on the other
+        // side of the flip: it is false in the first half, so the script's set is
+        // applied, and true in the second, so a set would be stored without moving the
+        // motor. The two snapshots are taken with `DynWords`, which copies the state
+        // at the moment it is made. ----
+        {
+            var cam = new MovingDriverCamera { At = CameraOutsideZone, InMouselook = false };
+            var rig = new Rig(InWorldzLegacy(), Vehicle.TYPE_CAR, gravity: false);
+            rig.Car.ProcessVehicleFlags((int)ExtendedVehicleFlags.MouselookSteer, false);
+            rig.Car.DriverCamera = () => cam.View();
+            rig.Car.ProcessVectorVehicleParam(Vehicle.ANGULAR_MOTOR_DIRECTION, new Vector3(0f, 0f, 1.5f));
+            rig.Body.Log = true;
+            for (int i = 0; i < 4; i++)
+                rig.StepUpdate(Update, 1);
+            DynWords outside = new DynWords(Dyn(rig.Car));
+            cam.InMouselook = true;
+            for (int i = 0; i < 4; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                "mouselook-transition-inworldz",
+                "rig car inworldz legacy gravity=false; MOUSELOOK_STEER; ANGULAR_MOTOR_DIRECTION=(0,0,1.5); "
+                    + "driver camera (1,0.06,0) just outside the dead zone; 4x StepUpdate(Update,1) with the driver out of mouselook, "
+                    + "then InMouselook true and 4x more",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "outside_direction_in_effect " + Fx3(outside.AngularDirection),
+                    "outside_decay_index " + Fx(outside.AngularDecayIndex),
+                    "inside_direction_in_effect " + Fx3(Dyn(rig.Car).AngularDirection),
+                    "inside_decay_index " + Fx(Dynamics(rig.Car).AngularDecayIndex),
+                    "final_angular_z " + Fx(rig.Body.ViewAngularVelocity.Z),
+                });
+        }
+
+        // ---- 54. The release. The camera starts just outside the dead zone, so the motor is set
+        // from the share and its grip restarts (3510, `MoveAngular` at 1550-1574); then
+        // it moves to the heading itself, inside the dead zone, and nothing is set
+        // again. The direction stays what the last set left it and only the grip runs
+        // down - "with the camera inside the zone nothing is set and the motor goes on
+        // as it was, fading by its decay" (3472-3474) - which is what the body's
+        // angular velocity does over the second half. ----
+        {
+            var cam = new MovingDriverCamera { At = CameraOutsideZone };
+            var rig = new Rig(InWorldzLegacy(), Vehicle.TYPE_CAR, gravity: false);
+            rig.Car.ProcessVehicleFlags((int)ExtendedVehicleFlags.MouselookSteer, false);
+            rig.Car.DriverCamera = () => cam.View();
+            rig.Car.ProcessVectorVehicleParam(Vehicle.ANGULAR_MOTOR_DIRECTION, new Vector3(0f, 0f, 1.5f));
+            rig.Body.AngularVelocity = new Vector3(0f, 0f, 0.4f);
+            rig.Body.Log = true;
+            for (int i = 0; i < 4; i++)
+                rig.StepUpdate(Update, 1);
+            DynWords set = new DynWords(Dyn(rig.Car));
+            cam.At = CameraHeading;
+            for (int i = 0; i < 8; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                "mouselook-release-inworldz",
+                "rig car inworldz legacy gravity=false; MOUSELOOK_STEER; ANGULAR_MOTOR_DIRECTION=(0,0,1.5); "
+                    + "engine-side angular=(0,0,0.4); driver camera (1,0.06,0) just outside the dead zone, in mouselook, "
+                    + "4x StepUpdate(Update,1), then the camera to (1,0,0) (inside the dead zone) and 8x more",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "set_direction_in_effect " + Fx3(set.AngularDirection),
+                    "set_decay_index " + Fx(set.AngularDecayIndex),
+                    "set_target_z " + Fx(set.AngularTargetVelocity.Z),
+                    "released_direction_in_effect " + Fx3(Dyn(rig.Car).AngularDirection),
+                    "released_decay_index " + Fx(Dynamics(rig.Car).AngularDecayIndex),
+                    "released_angular_z " + Fx(rig.Body.ViewAngularVelocity.Z),
+                });
+        }
+
+        // ---- 55. The zone crossed out and back inside one sequence: the camera walks
+        // heading, inside, outside, wide, saturated, wide, outside and inside, one step
+        // each. Every step outside the zone is an ordinary set that restarts the grip;
+        // every step inside leaves the motor to fade. The snapshots are the saturated
+        // step and the end, so the run carries the transition in and the transition out
+        // and the two are not two rigs compared. ----
+        {
+            var cam = new MovingDriverCamera { At = CameraHeading };
+            var rig = new Rig(InWorldzLegacy(), Vehicle.TYPE_CAR, gravity: false);
+            rig.Car.ProcessVehicleFlags((int)ExtendedVehicleFlags.MouselookSteer, false);
+            rig.Car.DriverCamera = () => cam.View();
+            rig.Car.ProcessVectorVehicleParam(Vehicle.ANGULAR_MOTOR_DIRECTION, new Vector3(0f, 0f, 1.5f));
+            Vector3[] sweep =
+            {
+                CameraHeading, CameraInsideZone, CameraOutsideZone, CameraWide,
+                CameraSaturated, CameraWide, CameraOutsideZone, CameraInsideZone,
+            };
+            DynWords? far = null;
+            rig.Body.Log = true;
+            for (int i = 0; i < sweep.Length; i++)
+            {
+                cam.At = sweep[i];
+                rig.StepUpdate(Update, 1);
+                if (i == 4)
+                    far = new DynWords(Dyn(rig.Car));
+            }
+            rig.Body.Log = false;
+            Case(
+                "mouselook-sweep-inworldz",
+                "rig car inworldz legacy gravity=false; MOUSELOOK_STEER; ANGULAR_MOTOR_DIRECTION=(0,0,1.5); "
+                    + "driver camera heading, inside, outside, wide, saturated, wide, outside, inside - one "
+                    + "StepUpdate(Update,1) each, in mouselook throughout",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "far_direction_in_effect " + Fx3(far?.AngularDirection ?? Vector3.Zero),
+                    "far_decay_index " + Fx(far?.AngularDecayIndex ?? 0f),
+                    "end_direction_in_effect " + Fx3(Dyn(rig.Car).AngularDirection),
+                    "end_decay_index " + Fx(Dynamics(rig.Car).AngularDecayIndex),
+                    "end_angular_z " + Fx(rig.Body.ViewAngularVelocity.Z),
+                });
+        }
+
+        // ---- 56. Second Life's aim, the row's secondary case, on the bank branch:
+        // `MouselookMotor` (3438-3460) aims the pitch axis as steering does and, with
+        // the bank flag, the roll instead of the yaw (3455-3459), each through `Aim`
+        // (3542-3546) - the rate that would close the angle in one motor timescale,
+        // held to that axis of the script's direction. The camera is (1, -2, 0), level
+        // and right of the heading, so the pitch is 0 and the roll takes the whole
+        // clamp while the pitch axis stays at its own zero. ----
+        {
+            var cam = new MovingDriverCamera { At = CameraBank };
+            var rig = new Rig(new VehicleSettings(), Vehicle.TYPE_CAR, gravity: false);
+            rig.Car.ProcessVehicleFlags((int)ExtendedVehicleFlags.MouselookBank, false);
+            rig.Car.DriverCamera = () => cam.View();
+            rig.Car.ProcessVectorVehicleParam(Vehicle.ANGULAR_MOTOR_DIRECTION, new Vector3(0.5f, 0.4f, 0.2f));
+            rig.Body.Log = true;
+            for (int i = 0; i < 8; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                "mouselook-sl-bank",
+                "rig car documented secondlife gravity=false; MOUSELOOK_BANK; ANGULAR_MOTOR_DIRECTION=(0.5,0.4,0.2); "
+                    + "driver camera (1,-2,0) on the bank side, in mouselook; 8x StepUpdate(Update,1)",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "sl_direction_in_effect " + Fx3(InternalVec(rig.Car, "AngularMotorDirectionInEffect")),
+                    "sl_angular_x " + Fx(rig.Body.ViewAngularVelocity.X),
+                    "sl_angular_z " + Fx(rig.Body.ViewAngularVelocity.Z),
+                });
+        }
+
+        // ---- 57. Second Life's gate, the same secondary case: a driver out of
+        // mouselook changes nothing, so the flags leave the vehicle as if they were
+        // clear (3434-3436, the guard at 3444). The two rigs differ only in the flag,
+        // and `MouselookMotor` returns the script's motor untouched, so their
+        // directions and trajectories are the same words. ----
+        {
+            var cam = new MovingDriverCamera { At = CameraOutsideZone, InMouselook = false };
+            var gated = new Rig(new VehicleSettings(), Vehicle.TYPE_CAR, gravity: false);
+            gated.Car.ProcessVehicleFlags((int)ExtendedVehicleFlags.MouselookSteer, false);
+            gated.Car.DriverCamera = () => cam.View();
+            gated.Car.ProcessVectorVehicleParam(Vehicle.ANGULAR_MOTOR_DIRECTION, new Vector3(0.6f, 0.4f, 0.2f));
+            gated.Body.Log = true;
+            for (int i = 0; i < 8; i++)
+                gated.StepUpdate(Update, 1);
+            gated.Body.Log = false;
+            var plain = new Rig(new VehicleSettings(), Vehicle.TYPE_CAR, gravity: false);
+            plain.Car.ProcessVectorVehicleParam(Vehicle.ANGULAR_MOTOR_DIRECTION, new Vector3(0.6f, 0.4f, 0.2f));
+            plain.Body.Log = true;
+            for (int i = 0; i < 8; i++)
+                plain.StepUpdate(Update, 1);
+            plain.Body.Log = false;
+            Case(
+                "mouselook-sl-gate",
+                "gated: rig car documented secondlife gravity=false; MOUSELOOK_STEER; ANGULAR_MOTOR_DIRECTION=(0.6,0.4,0.2); "
+                    + "driver camera (1,0.06,0) just outside the dead zone, out of mouselook; 8x StepUpdate(Update,1). "
+                    + "plain: the same rig with no flag and no camera, 8x StepUpdate(Update,1)",
+                gated.Body.Logs,
+                Final12(gated.Body),
+                new[]
+                {
+                    "gated_direction_in_effect " + Fx3(InternalVec(gated.Car, "AngularMotorDirectionInEffect")),
+                    "plain_direction_in_effect " + Fx3(InternalVec(plain.Car, "AngularMotorDirectionInEffect")),
+                    "gated_angular_z " + Fx(gated.Body.ViewAngularVelocity.Z),
+                    "plain_angular_z " + Fx(plain.Body.ViewAngularVelocity.Z),
+                });
+        }
+
+        // ---- 58. The sleep rule the two flags buy. A vehicle with MOUSELOOK_STEER or
+        // _BANK is never idle, under either behaviour: the mouselook clause at 1358
+        // does not test `InWorldz`, and a sleeping vehicle would read no camera (the
+        // doc at 1351-1355, the InWorldz simulator's own zero sleep threshold for the
+        // same reason). The plain rig of each behaviour is the control: case 16's
+        // ground rig is idle, so the flag is the only difference. ----
+        {
+            var documentedPlain = new Rig(new VehicleSettings(), Vehicle.TYPE_CAR, gravity: true);
+            documentedPlain.Body.ContactMu = 0.8f;
+            bool documentedPlainIdle = documentedPlain.Car.IsIdle;
+            var documentedFlagged = new Rig(new VehicleSettings(), Vehicle.TYPE_CAR, gravity: true);
+            documentedFlagged.Body.ContactMu = 0.8f;
+            documentedFlagged.Car.ProcessVehicleFlags((int)ExtendedVehicleFlags.MouselookSteer, false);
+            bool documentedFlaggedIdle = documentedFlagged.Car.IsIdle;
+
+            var inworldzPlain = new Rig(InWorldzLegacy(), Vehicle.TYPE_CAR, gravity: true);
+            inworldzPlain.Body.ContactMu = 0.8f;
+            bool inworldzPlainIdle = inworldzPlain.Car.IsIdle;
+            var inworldzFlagged = new Rig(InWorldzLegacy(), Vehicle.TYPE_CAR, gravity: true);
+            inworldzFlagged.Body.ContactMu = 0.8f;
+            inworldzFlagged.Car.ProcessVehicleFlags((int)ExtendedVehicleFlags.MouselookSteer, false);
+            bool inworldzFlaggedIdle = inworldzFlagged.Car.IsIdle;
+
+            var banked = new Rig(InWorldzLegacy(), Vehicle.TYPE_CAR, gravity: true);
+            banked.Body.ContactMu = 0.8f;
+            banked.Car.ProcessVehicleFlags((int)ExtendedVehicleFlags.MouselookBank, false);
+            bool bankedIdle = banked.Car.IsIdle;
+
+            Case(
+                "mouselook-never-idle",
+                "four rigs, car gravity=true ContactMu=0.8, not stepped: documented and inworldz legacy, plain and with "
+                    + "MOUSELOOK_STEER; plus an inworldz legacy rig with MOUSELOOK_BANK. IsIdle read on each",
+                inworldzFlagged.Body.Logs,
+                Final12(inworldzFlagged.Body),
+                new[]
+                {
+                    "documented_plain_is_idle " + (documentedPlainIdle ? "1" : "0"),
+                    "documented_flagged_is_idle " + (documentedFlaggedIdle ? "1" : "0"),
+                    "inworldz_plain_is_idle " + (inworldzPlainIdle ? "1" : "0"),
+                    "inworldz_flagged_is_idle " + (inworldzFlaggedIdle ? "1" : "0"),
+                    "inworldz_banked_is_idle " + (bankedIdle ? "1" : "0"),
+                });
+        }
+
         text.Append("digest ").Append(Convert.ToHexString(digest.GetHashAndReset())).Append('\n');
         return text.ToString();
     }
@@ -1902,6 +2423,22 @@ static class VehicleStepOracle
         rig.Body.WindAt = _ => new Vector3(5f, 0f, 0f);
         return rig;
     }
+
+    // The shows every wind case carries: how often the body was asked for the wind,
+    // the sample the controller kept after its last collision step, and the speed the
+    // run ended at. The middle word is the pin's own VehicleController.WindSample
+    // (2993, "For tests"), read by reflection as InternalVec reads the controller's
+    // other internal Vector3. It is what makes SimulateWind's second gate observable
+    // on this channel: the push a refused sample gives is zero either way, so a case
+    // that records only the push cannot tell a law that refused a +Inf sample from one
+    // that kept it, while this word records 00000000 where the refusal stands and
+    // 7F800000 where it does not.
+    static string[] WindShows(Rig rig) => new[]
+    {
+        "wind_reads " + rig.Body.WindReads.ToString(CultureInfo.InvariantCulture),
+        "wind_sample " + Fx3(InternalVec(rig.Car, "WindSample")),
+        "final_linear_x " + Fx(rig.Body.LinearVelocity.X),
+    };
 
     // The controller's current engine flag word. _props is private and this assembly
     // is not on the pin's InternalsVisibleTo list, so it goes through reflection, as
@@ -2392,4 +2929,49 @@ static class VehicleStepOracle
             => Body.Orientation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, (float)(pitchDegrees * (Math.PI / 180.0)))
                 * Quaternion.CreateFromAxisAngle(Vector3.UnitX, (float)(rollDegrees * (Math.PI / 180.0)));
     }
+
+    // Q168 / P3.23b: a driver's camera this channel moves between steps. The
+    // controller reads `DriverCamera` on every step (VehicleController.cs 3490 and
+    // 3540), so a closure over this object lets one rig carry the camera into the
+    // mouselook dead zone and back out inside a single sequence, which is what the
+    // row's "one fixed vector proves neither the transition nor the release" asks
+    // for. The two words are the pin's `DriverView` (VehicleController.cs 146-150) and
+    // the harness's own feed at Harness.cs 1647-1696: the world direction the camera
+    // looks along, and whether the driver is in mouselook (the viewer's
+    // AGENT_CONTROL_MOUSELOOK flag, as the simulator's CameraData.MouseLook,
+    // Harness.cs 50-52 and 1693).
+    internal sealed class MovingDriverCamera
+    {
+        public Vector3 At = Vector3.UnitX;
+        public bool InMouselook = true;
+
+        public DriverView View() => new DriverView(At, InMouselook);
+    }
+
+    // The camera directions this channel uses, as literals and not as angles. A
+    // transcendental evaluated on each side would put a ULP between the recording and
+    // the replay on a channel that compares every word exactly, and a literal decimal
+    // is the same float on both. The rig's orientation is the identity, so the
+    // vehicle's frame is the world's and the literal is the direction the controller
+    // reads; it normalises it at VehicleController.cs 3501, so none has to be unit, and
+    // the harness's own feed hands the controller a normalised world vector the same
+    // way (Harness.cs 1691).
+    //
+    // The y component is the one `MouselookShare` reads (3502), so these are the six
+    // positions the row's "above the dead zone and below it" needs: along the heading,
+    // inside the zone, just outside it, wide, saturated at the clamp, and the bank
+    // side. The names say where each sits; the recording says what the law made of it.
+    internal static Vector3 CameraHeading => new Vector3(1f, 0f, 0f);
+    internal static Vector3 CameraInsideZone => new Vector3(1f, 0.03f, 0f);
+    internal static Vector3 CameraOutsideZone => new Vector3(1f, 0.06f, 0f);
+    internal static Vector3 CameraWide => new Vector3(1f, 0.35f, 0f);
+    internal static Vector3 CameraSaturated => new Vector3(0f, 1f, 0f);
+    internal static Vector3 CameraBank => new Vector3(1f, -2f, 0f);
+
+    // The settings the row's mode is: InWorldz behaviour with the legacy preset values
+    // the shipped [Jolt] section effective-selects under it (JoltConfig.cs 305-308),
+    // which is the set that carries the mouselook ranges (VehicleController.cs
+    // 3805-3807 and the three type cases after it: pi/4 each, BankingAzimuth pi/2).
+    internal static VehicleSettings InWorldzLegacy()
+        => new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz, Presets = VehiclePresetSet.Legacy };
 }

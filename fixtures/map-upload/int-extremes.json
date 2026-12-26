@@ -1,0 +1,37 @@
+{
+  "case": "int-extremes",
+  "sent": {
+    "x": 2147483647,
+    "y": -2147483648,
+    "scope": "00000000-0000-4000-8000-000000000003",
+    "tile_length": 4,
+    "tile_sha256": "2f6ac74596674225e68d78775cfdf1b2bacfbcc181030eddee24a21595c1cc78"
+  },
+  "request": {
+    "method": "POST",
+    "path": "/map",
+    "content_type": "application/x-www-form-urlencoded",
+    "body": "X=2147483647\u0026Y=-2147483648\u0026SCOPE=00000000-0000-4000-8000-000000000003\u0026TYPE=image%2fjpeg\u0026DATA=%2b%2f%2b%2fAA%3d%3d",
+    "body_bytes": 113,
+    "read_back": {
+      "X": "2147483647",
+      "Y": "-2147483648",
+      "SCOPE": "00000000-0000-4000-8000-000000000003",
+      "TYPE": "image/jpeg",
+      "DATA": "\u002B/\u002B/AA=="
+    },
+    "decoded": {
+      "length": 4,
+      "sha256": "2f6ac74596674225e68d78775cfdf1b2bacfbcc181030eddee24a21595c1cc78"
+    }
+  },
+  "injected_response": {
+    "status": 200,
+    "content_type": "application/xml",
+    "body": "\u003C?xml version =\u00221.0\u0022?\u003E\u003CServerResponse\u003E\u003CResult\u003ESuccess\u003C/Result\u003E\u003C/ServerResponse\u003E"
+  },
+  "outcome": {
+    "accepted": true,
+    "reason": ""
+  }
+}

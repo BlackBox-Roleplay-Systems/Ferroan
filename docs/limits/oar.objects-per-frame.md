@@ -1,0 +1,5 @@
+# `oar.objects-per-frame`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `oar.objects-per-frame` | 64 `objects/` events one frame applies | `crates/ferroan-scene/src/frame/oar_objects.rs` | soft | no | The pin's `LoadObjects` loop (`ArchiveReadRequest.cs` 678-810) places every object it has read in one run and has no per-frame bound. Ferroan's is the frame's own budget: a tick applies at most this many events and leaves the rest in the queue for the next, so a large archive enters over as many frames as it needs instead of stalling the loop. The id reports once per load and not once per tick, because the flag that guards it is cleared by the admission and not by the tick; the fact worth a readout is that this load needed more than one frame, and one that needed twenty would otherwise leave the same line twenty times for one slow load. It is a delay and not a refusal: the load finishes later and places everything. The clear the same load runs first has its own bound, `oar.objects-clear-per-frame`, and spends no part of this one. |

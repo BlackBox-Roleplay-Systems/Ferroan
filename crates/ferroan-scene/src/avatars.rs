@@ -217,6 +217,16 @@ pub enum AvatarPacket {
     /// (`LLClientView.cs` 6688), like the `RegionInfo` above; the template
     /// marks it `Unencoded`, so the circuit carries it reliable and plain.
     EstateCovenantReply(Box<ferroan_protocol::msgs::EstateCovenantReply>),
+    /// `SendTelehubInfo` (Q743): the `TelehubInfo` (Low 10) the telehub
+    /// floater's (260) command answers, built by
+    /// [`crate::frame`] from the installed `RegionSettings.TelehubObject`, its
+    /// spawn points and the group's own name, position and rotation
+    /// (`EstateManagementModule.cs` 2413–2443 over `LLClientView.cs`
+    /// 6727–6742). C# writes it with `OutPacket` on the `Task` category
+    /// (`LLClientView.cs` 6741), like `EstateCovenantReply` above, so the
+    /// circuit carries it reliable and plain. It carries no `AgentData`, so
+    /// there is no session for the circuit to stamp either.
+    TelehubInfo(Box<ferroan_protocol::msgs::TelehubInfo>),
     /// `SendEstateList` (Q617): one chunk of the estate access list reply —
     /// the `setaccess` method of the estate owner message — built by
     /// [`crate::estate::estate_list_packets`]. C# writes it with `OutPacket`
@@ -300,6 +310,31 @@ pub enum AvatarPacket {
     /// `SoundTrigger`. `SoundModule.TriggerSound` and
     /// `TriggerSoundLimited` send one per root presence they serve.
     TriggeredSound(TriggeredSound),
+    /// `SendXferPacket` (Q735): one chunk of an Xfer download the frame's
+    /// [`crate::xfer::XferModule`] produced — the request, the ack that
+    /// advances the walk or the resend tick each yield the packets the pin
+    /// would put on the wire (`XferModule.cs` 424). C# hand-builds the
+    /// datagram with the reliable flag clear — "Xfer control must provide
+    /// reliabialty" (`LLClientView.cs` 2991–2996) — and writes it on the
+    /// task category (3037); the circuit carries it with the other avatar
+    /// packets, plain and not reliable, as it does `SimStats`.
+    Xfer(crate::xfer::XferChunk),
+    /// `InitiateDownload` (Q737, P5.18e): the terrain download's opening
+    /// packet, built by the frame for the one viewer who asked.
+    /// `HandleTerrainRequest` (`EstateManagementModule.cs` 1858-1891) saves
+    /// the region's terrain to an in-memory `terrain.raw`, registers it with
+    /// the Xfer manager under a fresh name and calls `SendInitiateDownload`
+    /// (`LLClientView.cs` 6068-6075), which carries the requesting agent in
+    /// `AgentData.AgentID`, the Xfer file's name in `FileData.SimFilename`
+    /// and the viewer's own file name in `FileData.ViewerFilename`. C# writes
+    /// it with `OutPacket` on the `Asset` category, reliable and not
+    /// zero-coded (the template marks 403 `Unencoded` and the packet class
+    /// sets no header field); the pin's category is one this circuit does not
+    /// model, so the task outbox carries it as it carries `CreateUpdate`
+    /// (Q213, Q683). The viewer reads the Xfer name from it and asks for the
+    /// file with a `RequestXfer`, whose chunks ride this same feed as
+    /// [`AvatarPacket::Xfer`].
+    InitiateDownload(Box<ferroan_protocol::msgs::InitiateDownload>),
     /// `SendLandAccessListData` (Q651): one `ParcelAccessListReply` of the
     /// parcel access and ban lists, built by the frame for the requesting
     /// viewer (`LandObject.SendAccessList` 1075-1113,
@@ -362,6 +397,98 @@ pub enum AvatarPacket {
     /// marks 189 `Unencoded`, so the circuit carries it reliable and plain,
     /// as the pin's own packet class does.
     ScriptControlChange(Box<ferroan_protocol::msgs::ScriptControlChange>),
+    /// `LLClientView.SendScriptQuestion` (Q809, 12481-12499): one viewer's
+    /// `ScriptQuestion` (188), the permission question a running script's
+    /// `llRequestPermissions` puts to the granter — the task and item ids, the
+    /// root part's name and owner, the requested mask and the script's
+    /// experience id (`LSLSystemAPI.cs` 3401-3403 at Pin10). Built by the
+    /// frame's `send_script_question` (Q809's child module
+    /// `frame/scene_permissions.rs`). The pin writes it with
+    /// `OutPacket` on the `Task` category (12498) and the template marks 188
+    /// `Unencoded` (`message_template.msg` 4245), so the circuit carries it
+    /// reliable and plain. Like `ScriptControlChange` it carries no
+    /// `AgentData`, so there is no session for the circuit to stamp; its
+    /// `Experience` block is a separate group in the template and the encoder
+    /// writes it always, which is what
+    /// `fixtures/oracle/packet/ScriptQuestion.bin` measures: 70 bytes, 10 of
+    /// header and 60 of body, and the body's last 16 are the block carrying
+    /// the same synthetic id every other UUID field of the fixture carries.
+    ScriptQuestion(Box<ferroan_protocol::msgs::ScriptQuestion>),
+    /// `SendRemoveInventoryItem` (270, Q571d): the worn item leaves the
+    /// viewer's inventory with the object a ground detach rezzed
+    /// (`AttachmentsModule.cs` 892 at Pin10 `7dbaf74dd6`). The frame builds
+    /// the message and leaves `AgentData.SessionID` nil; the circuit stamps
+    /// the viewer's own session, as it does `RegionInfo` and
+    /// `EstateAccessList`. The pin's sender sets `Header.Zerocoded`
+    /// (`LLClientView.cs`'s `SendRemoveInventoryItem`) on a packet class
+    /// whose constructor leaves it off, and writes it on the `Asset`
+    /// category, which this circuit does not model — the task outbox carries
+    /// it as it carries `CreateUpdate` and `BulkUpdate` (Q213, Q683).
+    RemoveInventoryItem(Box<ferroan_protocol::msgs::RemoveInventoryItem>),
+    /// `SendClearFollowCamProperties` (160): the scripted camera parameters an
+    /// object set are cleared, and two rows send it. Q571d's ground detach
+    /// clears them through `AttachmentsModule.ClearScriptedCamera`
+    /// (911–914), which does
+    /// `sp.ControllingClient?.SendClearFollowCamProperties(so.UUID)` — the
+    /// group's uuid, the id `llSetCameraParams` sent, and an absent client
+    /// sends nothing. Q480c's `llClearCameraParams` sends the same packet to
+    /// the granting viewer on a granted call (`LSLSystemAPI.cs` 3678 at
+    /// Pin10). The pin writes it on the `Task` category and the template marks
+    /// 160 `Trusted Unencoded`, and the packet class sets no header field, so
+    /// the circuit's reliable and plain defaults are the wire's. The packet
+    /// carries no `AgentData`, so there is no session to stamp.
+    ClearFollowCamProperties(Box<ferroan_protocol::msgs::ClearFollowCamProperties>),
+    /// `LLClientView.SendGenericMessage` (Q569d, 1335-1408): one viewer's
+    /// `GenericMessage` (261) — the light-share push's `Windlight` and
+    /// `WindlightReset` ride it (`EnvironmentModule.SendLightShare`
+    /// 908-914). The pin hand-writes the packet: the header is the static
+    /// `GenericMessageHeader` (1258-1263, `MSG_RELIABLE` only — "not doing
+    /// spec zeroencode on this"), the agent and session ids are the client's
+    /// own (1344-1345), the transaction id is `UUID.Zero` (1346), the method
+    /// and every parameter carry a one-byte length and a parameter past 255
+    /// bytes is cut to it (1377-1378), and an empty list writes a zero
+    /// count byte (1359-1366). The generated message's body is the pin's
+    /// layout and its `var1` writer cuts at 255 the same way; the circuit
+    /// stamps the viewer's own agent and session and forces plain coding, as
+    /// the `InstantMessage` and `BlueBox` arms do for the pin's hand-built
+    /// packets. The pin's throttle category is `Task`, which this circuit
+    /// models, so nothing deviates; the `MAXPAYLOAD` split at 1380-1393 is
+    /// unreachable for the light-share block's single 249-byte parameter.
+    GenericMessage(Box<ferroan_protocol::msgs::GenericMessage>),
+    /// `SendLandObjectOwners` (Q655): the parcel's object owners for the one
+    /// viewer the permission check admitted, built by
+    /// [`crate::parcels::object_owner_reply`]. `LLClientView.SendLandObjectOwners`
+    /// (`LLClientView.cs` 6975–7007) sets `Header.Zerocoded` and writes the
+    /// packet with `OutPacket` on the task category (7006), so the circuit
+    /// encodes it reliable and zero-coded as the template marks 57.
+    ParcelObjectOwners(ferroan_protocol::msgs::ParcelObjectOwnersReply),
+    /// `LLClientView.SendSetFollowCamProperties` (Q480c, 13103-13121): one
+    /// viewer's `SetFollowCamProperties` (159), the object's root UUID and
+    /// the camera parameter pairs a granted `llSetCameraParams` built
+    /// (`LSLSystemAPI.cs` 3666). C# writes it with `OutPacket` on the
+    /// `Task` category (13120) and the template marks 159 `Trusted
+    /// Unencoded` (`message_template.msg` 3632), so the circuit carries it
+    /// reliable and plain, as the pin's own packet class does. The packet
+    /// carries no `AgentData`, so there is no session to stamp. Its clearer,
+    /// 160, is [`AvatarPacket::ClearFollowCamProperties`] further up: Q480c's
+    /// `llClearCameraParams` and Q571d's ground detach both send it, and it
+    /// keeps the position Q571d gave it.
+    SetFollowCamProperties(Box<ferroan_protocol::msgs::SetFollowCamProperties>),
+    /// `EnvironmentModule.UpdateClientsSunTime`'s `client.SendViewerTime`
+    /// (Q569e, `EnvironmentModule.cs` 966 for the advanced form and 982 for
+    /// the legacy one): one viewer's sun phase, built by
+    /// [`crate::viewer_time::viewer_time_message`]. `LLClientView.SendViewerTime`
+    /// (`LLClientView.cs` 3350-3365) writes the six `TimeInfo` fields, the
+    /// three legacy constants and the two zero vectors, and sets
+    /// `Header.Reliable = false` (3362) and `Header.Zerocoded = true` (3363).
+    /// The template marks 150 `Trusted Unencoded`
+    /// (`message_template.msg` 3404), so `encode_payload` answers plain coding
+    /// and a reliable packet and the circuit's arm overrides both, as the
+    /// `InstantMessage` arm does for the pin's own hand-built header. The
+    /// pin's throttle category is `Task` (3364), which this circuit models, so
+    /// nothing deviates. The packet carries no `AgentData`, so there is no
+    /// session to stamp.
+    ViewerTime(Box<ferroan_protocol::msgs::SimulatorViewerTimeMessage>),
 }
 
 /// The two fields `SendAttachedSoundGainChange` (`LLClientView.cs`

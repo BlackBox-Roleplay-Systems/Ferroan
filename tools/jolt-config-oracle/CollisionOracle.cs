@@ -6,6 +6,16 @@
 // uninitialized and carry no body the backend created. IsBodyAwake is the
 // only backend call. Script events are not subscribed.
 //
+// Q611 (P5.72a) adds the `collision-sound` case: the pinned
+// PhysicsCollision -> CollisionSounds.PartCollisionSound -> SendCollisionSound
+// chain run per probe with a recording ISoundModule, so the sound id the
+// material pair selects, the volume scaling and clamp, the 200 ms part window
+// and the 300/200 ms group windows are recorded as the pin's own arguments to
+// TriggerCollisionSound. The two sound tables are read off the compiled
+// CollisionSounds. The three cited files carry the cited regions byte-identical
+// between Pin9 and Pin10 (docs/found/Q611.md), so this recording is the pin's
+// code at either revision.
+//
 // Q144 (P3.18b) adds the delivery block at JoltScene.cs 3325-3362: the struck
 // part on each side is the report's child user data, the other side is named by
 // its body (the root of a physical linkset), and a volume detector's contacts
@@ -257,6 +267,7 @@ static class CollisionOracle
         text.Append(AvatarText());
         text.Append(TopColliderText());
         text.Append(SoundText());
+        text.Append(CollisionSoundText());
         return text.ToString();
     }
 
@@ -954,6 +965,859 @@ static class CollisionOracle
         return heard.Plays;
     }
 
+    // ---- Q611 (P5.72a): collision sound selection, volume and throttles ----
+    //
+    // The row names four behaviours at Pin10 7dbaf74dd6: the material pair
+    // selects the pin's sound id (CollisionSounds.cs 50-113 tables, 115-252
+    // selection), a repeat inside 200 ms is dropped (SceneObjectPart.cs
+    // 3137-3139), volume is clamped to 0..1 (3145-3148), and a presence with
+    // mute collisions receives nothing (SoundModule.cs 248-249 — the module
+    // half, which the recording stub stands in for; the skip itself is
+    // Ferroan's to prove). The group windows are 300 ms for the default and
+    // script volumes and 200 ms for the selected sound (SceneObjectGroup.cs
+    // 6948-6971), and the other part's group has a window of its own
+    // (CollisionSounds.cs 207).
+    //
+    // Each probe runs the pinned PhysicsCollision (2982-3129) through
+    // CollisionSounds.PartCollisionSound (115-252) and SendCollisionSound
+    // (3132-3157) with a recording ISoundModule, and records every argument
+    // the pin hands to TriggerCollisionSound (211-258's entry), the plays
+    // count, and the probe's inputs and end state.
+    //
+    // The recording is one `csound` line per probe (name, plays, strike count,
+    // part count), one `part` line per part (struck first, then the others in
+    // registration order: material, sound type, selected sound, volume bits,
+    // flag column, and for an other the two stamp ages), one `strike` line per
+    // strike (the part tick age and the group age applied before it, whether
+    // the pin wrote a new stamp — own group, own part tick, then per partner
+    // other group and partner part tick — and the collider list in insertion
+    // order), then one `send` line per recorded TriggerCollisionSound call.
+    // The stamp columns are booleans, not ages: a millisecond of host jitter
+    // between the age set and the pin's own clock read cannot flip a
+    // recorded decision, because the drop witnesses sit two counts inside
+    // their window (198 against 200, 298 against 300) and the play witnesses
+    // sit on or past it.
+    //
+    // An age column reads `keep` when the strike applied nothing: the field
+    // holds whatever the previous strike left, which for the two-strike
+    // probes is the point — `tick-second-send-dropped`'s second strike must
+    // find the first strike's part stamp in place, and
+    // `group-stamp-persists`' second strike must find the first strike's
+    // group stamp in place. `-` is the pin's default: the group field's 0.0,
+    // which the boot-based clock reads as long past every window.
+    //
+    // The ages also pin what the two-strike probes need. C# stamps
+    // LastColSoundSentTime in every part constructor (SceneObjectPart.cs 465)
+    // and the group constructors stamp a second of grace
+    // (SceneObjectGroup.cs 2240-2243, chained by the part constructor at
+    // 2251), so a probe that wants the first send to play ages both stamps
+    // back; `keep` then carries a strike's own stamps into the next strike,
+    // which is what the two stamp-persistence witnesses measure.
+
+    internal static readonly UUID SoundOwner = new("61111111-1111-1111-1111-111111111111");
+    internal static readonly UUID SoundPart = new("61111111-1111-1111-1111-111111111112");
+    internal static readonly UUID SoundPartner = new("61111111-1111-1111-1111-111111111113");
+    internal static readonly UUID SoundSelected = new("61111111-1111-1111-1111-111111111114");
+    internal static readonly UUID SoundPartnerThree = new("61111111-1111-1111-1111-111111111115");
+    internal static readonly UUID SoundInvalid = new("ffffffff-ffff-ffff-ffff-ffffffffffff");
+
+    static string CollisionSoundText()
+    {
+        var text = new StringBuilder();
+        text.Append("\ncase collision-sound\n");
+        text.Append("source CollisionSounds.cs 50-252\n");
+        text.Append("source soundinfolist SceneObjectPart.cs 3021-3072\n");
+        text.Append("source SendCollisionSound SceneObjectPart.cs 3132-3157\n");
+        text.Append("source Throttled SceneObjectGroup.cs 6948-6971\n");
+        text.Append("source TriggerCollisionSound SoundModule.cs 211-258\n");
+
+        // The pin's own tables, read off the compiled CollisionSounds: the
+        // flat 49-entry part-part array (row-major, this material times 7 plus
+        // the other) and the seven terrain entries.
+        UUID[] partPart = (UUID[])typeof(CollisionSounds)
+            .GetField("m_PartPart", BindingFlags.Static | BindingFlags.Public)!.GetValue(null)!;
+        UUID[] terrain = (UUID[])typeof(CollisionSounds)
+            .GetField("m_TerrainPart", BindingFlags.Static | BindingFlags.Public)!.GetValue(null)!;
+        if (partPart.Length != 49 || terrain.Length != 7)
+            throw new InvalidOperationException("the collision sound tables changed shape");
+        text.Append("table part_part");
+        foreach (UUID uuid in partPart)
+            text.Append(' ').Append(uuid.ToString());
+        text.Append('\n');
+        text.Append("table terrain");
+        foreach (UUID uuid in terrain)
+            text.Append(' ').Append(uuid.ToString());
+        text.Append('\n');
+
+        (float, float, float) terrainPos = (1f, 2f, 3f);
+        (float, float, float) objectPos = (4f, 5f, 6f);
+
+        // One probe: configure, age the stamps, strike, record.
+        void Run(string name, Action<CSoundCase> configure,
+            (uint id, float speed, (float, float, float) pos)[] colliders,
+            int tickAge = 10000, int ownGroupAge = -1, int partnerTickAge = 10000, int otherGroupAge = -1)
+        {
+            var c = new CSoundCase();
+            configure(c);
+            c.Age(tickAge, ownGroupAge, partnerTickAge, otherGroupAge);
+            c.Strike(colliders);
+            c.Record(text, name);
+        }
+
+        void Pair(int struck, int other) => Run(
+            $"pair-{struck}-{other}",
+            c =>
+            {
+                c.SetStruckMaterial(struck);
+                c.AddPartner();
+                c.SetPartnerMaterial(other);
+            },
+            new[] { (2u, 4f, objectPos) });
+
+        // ---- the material pair selects the pin's sound id ----
+        // Type 0 forces volume 1.0 and 4 m/s scales to exactly 1.0, so every
+        // pair probe's gain is 1.0 and its sound id is the table's entry.
+        Pair(0, 0);
+        Pair(0, 1);
+        Pair(1, 0);
+        Pair(1, 1);
+        Pair(2, 5);
+        Pair(5, 2);
+        Pair(3, 3);
+        Pair(4, 6);
+        Pair(6, 4);
+        Pair(6, 6);
+        // The out-of-range material falls back to wood (3): Light (7) through
+        // the property the setter still accepts, and 200 through the field.
+        Pair(7, 2);
+        Pair(200, 0);
+        Pair(1, 200);
+        // Terrain: every material reads the one terrain id, at the same capped
+        // scale and volume 1.0.
+        Run("terrain-stone", c => c.SetStruckMaterial(0), new[] { (0u, 4f, terrainPos) });
+        Run("terrain-rubber", c => c.SetStruckMaterial(6), new[] { (0u, 4f, terrainPos) });
+
+        // ---- the play gate and the scaling, both sides of 0.2 ----
+        // 0.2f exactly passes the dispatcher's double compare ((double)0.2f is
+        // above 0.2) and the play gate's float compare (0.2f < 0.2f is false),
+        // so it plays at 0.2*(0.2*0.0625); one ulp below plays nothing and
+        // stamps nothing, which also pins that the dispatcher's gate runs
+        // before the group throttle.
+        void SpeedProbe(string name, float speed) => Run(
+            name,
+            c =>
+            {
+                c.SetStruckMaterial(0);
+                c.AddPartner();
+                c.SetPartnerMaterial(0);
+            },
+            new[] { (2u, speed, objectPos) });
+        SpeedProbe("speed-boundary", 0.2f);
+        SpeedProbe("speed-below", BitConverter.Int32BitsToSingle(0x3E4CCCCC));
+        SpeedProbe("speed-above", BitConverter.Int32BitsToSingle(0x3E4CCDCE));
+        SpeedProbe("speed-one", 1f);
+        SpeedProbe("speed-two", 2f);
+        SpeedProbe("speed-eight-caps", 8f);
+        SpeedProbe("speed-negative-four", -4f);
+        // The two odd speeds pin the multiplication order: the pin evaluates
+        // `vol *= vol * .0625f`, which is `vol * (vol * 0.0625f)`, and a port
+        // that squares first lands on different bits at one of them.
+        SpeedProbe("speed-odd-13", 1.3f);
+        SpeedProbe("speed-odd-27", 2.7f);
+
+        // ---- the sound type ----
+        // Type 0 forces the volume: the field's 0.5 loses to 1.0.
+        Run("type-zero-volume-forced", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.SetType(0);
+            c.SetVolume(0.5f);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) });
+        // Type 1: the selected sound at the part's own volume, with no speed
+        // scaling. Against terrain at 0.2 m/s the float gate and the scaling
+        // are both skipped — the dispatcher's double gate let it in.
+        Run("type-one-selected", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.SelectSound();
+            c.SetVolume(0.7f);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) });
+        Run("type-one-terrain", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.SelectSound();
+            c.SetVolume(0.7f);
+        }, new[] { (0u, 0.2f, terrainPos) });
+        // Type 1 at volume 0 answers the 153 return, after the group throttle
+        // has already stamped; the invalid uuid makes the type -1, which the
+        // dispatcher's gate turns away before PartCollisionSound runs at all.
+        Run("type-one-volume-zero", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.SelectSound();
+            c.SetVolume(0f);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) });
+        Run("type-minus-one", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.SetInvalidSound();
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) });
+        // Type 2: the script's volume scaled by the speed (0.5 at 2 m/s is
+        // 0.125), and volume 0 answers the 153 return before any collider.
+        Run("type-two-half", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.SetType(2);
+            c.SetVolume(0.5f);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 2f, objectPos) });
+        Run("type-two-volume-zero", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.SetType(2);
+            c.SetVolume(0f);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) });
+        // Any other type reads the script volume and passes the group throttle
+        // with no window at all (the switch's default arm).
+        Run("type-five-default", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.SetType(5);
+            c.SetVolume(0.4f);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) });
+        // The other part's type: its selected sound at its own volume (no
+        // scaling), its script volume scaled, volume 0 and type -1 and volume
+        // detect and an in-transit group each skipping the collider. The
+        // volume-zero skips run after the other group's throttle has stamped.
+        Run("other-type-one", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerSelectedSound();
+            c.SetPartnerVolume(0.8f);
+        }, new[] { (2u, 4f, objectPos) });
+        Run("other-type-one-volume-zero", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerSelectedSound();
+            c.SetPartnerVolume(0f);
+        }, new[] { (2u, 4f, objectPos) });
+        Run("other-type-two", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerType(2);
+            c.SetPartnerVolume(0.5f);
+        }, new[] { (2u, 4f, objectPos) });
+        Run("other-type-two-volume-zero", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerType(2);
+            c.SetPartnerVolume(0f);
+        }, new[] { (2u, 4f, objectPos) });
+        Run("other-type-minus-one", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerInvalidSound();
+        }, new[] { (2u, 4f, objectPos) });
+        Run("other-volume-detect", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner(volumeDetect: true);
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) });
+        Run("other-in-transit", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner(inTransit: true);
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) });
+        // A collider id the scene does not know resolves to no part, and the
+        // pin skips it (CollisionSounds.cs 194's `if (otherPart != null)`).
+        Run("other-missing", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (77u, 4f, objectPos) });
+        // The struck part's own guards: an in-transit group answers at the
+        // dispatcher (SceneObjectPart.cs 2984), a volume detector turns the
+        // dispatcher's sound gate off, and a part without the physics flag
+        // answers at PartCollisionSound's own guard (123). None of the three
+        // reaches the group throttle.
+        Run("struck-in-transit", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.StruckInTransit = true;
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) });
+        Run("struck-volume-detect", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.StruckVolumeDetect = true;
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) });
+        Run("struck-no-physics", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.StruckNoPhysics = true;
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) });
+
+        // ---- the dispatcher's started and land-start gates (3036, 3056) ----
+        // A contact the last delivered update already named did not start, and
+        // the land start reads m_lastLandCollide: the gate answers before
+        // PartCollisionSound runs, so a held repeat touches no field. The
+        // struck group's window is reset between the strikes, so what the
+        // recording sees is the dispatcher's answer and not the throttle's —
+        // with the gate in place the second strike stamps nothing, and a port
+        // that drops the started or the land-start read lets the repeat reach
+        // the window, which stamps the group it passed.
+        {
+            var c = new CSoundCase();
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+            c.Age(10000, -1, 10000, -1);
+            c.Strike(new[] { (0u, 4f, terrainPos) });
+            c.ResetOwnGroupStamp();
+            c.Strike(new[] { (0u, 4f, terrainPos) });
+            c.Record(text, "land-start-repeat");
+        }
+        {
+            var c = new CSoundCase();
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+            c.Age(10000, -1, 10000, -1);
+            c.Strike(new[] { (2u, 4f, objectPos) });
+            c.ResetOwnGroupStamp();
+            c.Strike(new[] { (2u, 4f, objectPos) });
+            c.Record(text, "collider-start-repeat");
+        }
+
+        // ---- the clamp ----
+        // Type 2 at 2.5 with the capped scale clamps to 1.0 at 3145. The
+        // property refuses a negative volume, so the field carries -0.5 and
+        // the 3147 clamp answers 0: the module is called with gain 0, which a
+        // `volume <= 0` return would never reach.
+        Run("clamp-above-one", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.SetType(2);
+            c.SetVolume(2.5f);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) });
+        Run("clamp-negative", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.SetType(2);
+            c.SetVolumeField(-0.5f);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) });
+
+        // ---- the 200 ms part window (SendCollisionSound 3137-3139) ----
+        Run("tick-198", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) }, tickAge: 198);
+        Run("tick-200", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) }, tickAge: 200);
+        Run("tick-201", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) }, tickAge: 201);
+        // A second send to the same part inside the window: the first strike
+        // plays and stamps, the group stamp is cleared so the second strike's
+        // drop is the part window's, and the terrain send is dropped.
+        {
+            var c = new CSoundCase();
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+            c.Age(10000, -1, 10000, -1);
+            c.Strike(new[] { (2u, 4f, objectPos) });
+            c.ResetOwnGroupStamp();
+            c.Strike(new[] { (0u, 4f, terrainPos) });
+            c.Record(text, "tick-second-send-dropped");
+        }
+
+        // ---- the group windows (SceneObjectGroup.cs 6948-6971) ----
+        // Type 0 and 2 wait 300 ms; type 1 waits 200. A throttled check does
+        // not stamp.
+        Run("group-298", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) }, ownGroupAge: 298);
+        Run("group-300", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) }, ownGroupAge: 300);
+        Run("group-301", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) }, ownGroupAge: 301);
+        Run("group-type-one-198", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.SelectSound();
+            c.SetVolume(0.7f);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) }, ownGroupAge: 198);
+        Run("group-type-one-200", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.SelectSound();
+            c.SetVolume(0.7f);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) }, ownGroupAge: 200);
+        // The other group's window gates the collider at 207, only while the
+        // struck part has no selected sound of its own, and a throttled other
+        // group does not stamp.
+        Run("group-other-298", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) }, otherGroupAge: 298);
+        Run("group-other-300", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos) }, otherGroupAge: 300);
+        // With a selected sound of its own the struck part skips 207 entirely:
+        // a throttled other-group age cannot reach it.
+        Run("group-other-skipped-when-have-sound", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.SelectSound();
+            c.SetVolume(0.7f);
+            c.AddPartner();
+            c.SetPartnerType(2);
+            c.SetPartnerVolume(0.9f);
+        }, new[] { (2u, 4f, objectPos) }, otherGroupAge: 298);
+        // The stamp persists: the first strike plays and stamps the group, the
+        // part tick is cleared so the second strike's throttle is the group's,
+        // and the terrain send inside the window is dropped.
+        {
+            var c = new CSoundCase();
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+            c.Age(10000, -1, 10000, -1);
+            c.Strike(new[] { (2u, 4f, objectPos) });
+            c.ResetPartTick();
+            c.Strike(new[] { (0u, 4f, terrainPos) });
+            c.Record(text, "group-stamp-persists");
+        }
+
+        // ---- doneownsound: the first send is the struck part's, the rest the
+        // other part's, and a terrain collider after the own sound is out does
+        // nothing (CollisionSounds.cs 173, 243-250). The two speeds also pin
+        // the carried volume: the pin never resets `volume` for an other of
+        // type 0, so the terrain scaling carries into the pair scaling and
+        // the second gain is 0.0625 * 0.25, not 0.25. ----
+        Run("doneown-terrain-first", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(1);
+        }, new[] { (0u, 1f, terrainPos), (2u, 2f, objectPos) });
+        Run("doneown-object-first", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner();
+            c.SetPartnerMaterial(0);
+        }, new[] { (2u, 4f, objectPos), (0u, 4f, terrainPos) });
+        // The same carry across two other parts: the second collider's gain is
+        // the first scaled volume times the second scale.
+        Run("carry-two-objects", c =>
+        {
+            c.SetStruckMaterial(0);
+            c.AddPartner(2u, SoundPartner);
+            c.SetPartnerMaterial(0);
+            c.AddPartner(3u, SoundPartnerThree);
+            c.SetPartnerMaterial(1, 1);
+        }, new[] { (2u, 1f, objectPos), (3u, 2f, objectPos) });
+
+        return text.ToString();
+    }
+
+    /// One recorded `PhysicsCollision` strike and the stamps it wrote.
+    sealed class StrikeRec
+    {
+        internal int TickAge;
+        internal int OwnGroupAge;
+        /// The sentinel the age columns carry when the strike applied nothing
+        /// and the field holds whatever the previous strike left: a replay
+        /// that re-applied a stale age would set a stamp the probe never
+        /// set, and the recorded drop would not be the recorded one.
+        internal const int Keep = -1_000_000;
+        internal bool OwnStamp;
+        internal bool PartStamp;
+        internal readonly List<bool> OtherGroupStamp = new();
+        internal readonly List<bool> PartnerStamp = new();
+        internal (uint id, float speed, (float, float, float) pos)[] Colliders =
+            Array.Empty<(uint, float, (float, float, float))>();
+    }
+
+    /// One recorded `PhysicsCollision` strike. The parts carry fixed uuids,
+    /// owner and region handle so every argument the pin passes to
+    /// TriggerCollisionSound is observable and reproducible; the material,
+    /// type, volume, flag and stamp columns are read back off the parts the
+    /// probe configured, so the recording cannot drift from the state the pin
+    /// ran on.
+    sealed class CSoundCase
+    {
+        internal Scene scene;
+        internal SceneObjectPart part;
+        internal SceneObjectGroup group;
+        internal RecordingSound heard;
+        internal readonly List<(SceneObjectPart part, SceneObjectGroup group)> partners = new();
+        internal readonly List<StrikeRec> Strikes = new();
+        internal bool StruckInTransit;
+        internal bool StruckVolumeDetect;
+        internal bool StruckNoPhysics;
+        int pendingTickAge = StrikeRec.Keep;
+        int pendingOwnGroupAge = StrikeRec.Keep;
+        int recordedPartnerTickAge = 10000;
+        int recordedOtherGroupAge = -1;
+
+        internal CSoundCase()
+        {
+            // The region handle the pin records on every send:
+            // RegionInfo.RegionHandle is Util.UIntsToLong(WorldLocX, WorldLocY)
+            // (RegionInfo.cs 427-430).
+            var region = new OpenSim.Framework.RegionInfo { WorldLocX = 1024, WorldLocY = 2048 };
+            scene = new Scene(region);
+            heard = new RecordingSound();
+            scene.RegisterModuleInterface<ISoundModule>(heard);
+            part = NewPart(1u, SoundPart);
+            group = new SceneObjectGroup(part);
+            Set(group, "m_scene", scene);
+        }
+
+        internal static SceneObjectPart NewPart(uint localId, UUID uuid)
+        {
+            var created = new SceneObjectPart();
+            created.LocalId = localId;
+            created.Flags = PrimFlags.Physics;
+            created.OwnerID = SoundOwner;
+            created.UUID = uuid;
+            return created;
+        }
+
+        internal void AddPartner(uint localId = 2, UUID? uuid = null, bool volumeDetect = false, bool inTransit = false)
+        {
+            var added = NewPart(localId, uuid ?? SoundPartner);
+            if (volumeDetect)
+                added.Flags |= PrimFlags.JointLP2P;
+            var addedGroup = new SceneObjectGroup(added);
+            Set(addedGroup, "m_scene", scene);
+            Set(addedGroup, "m_lastCollisionSoundMS", 0d);
+            if (inTransit)
+                addedGroup.inTransit = true;
+            Parts(scene)[localId] = added;
+            partners.Add((added, addedGroup));
+        }
+
+        internal void SetStruckMaterial(int material) => SetMaterial(part, material);
+
+        internal void SetPartnerMaterial(int material, int which = 0) => SetMaterial(partners[which].part, material);
+
+        internal static void SetMaterial(SceneObjectPart target, int material)
+        {
+            // The property accepts 0 through MaxMaterial (Light, 7); beyond it
+            // only the field carries the value, which is how a stored or
+            // corrupted material reads at the pin.
+            if (material >= 0 && material <= 7)
+                target.Material = (byte)material;
+            else
+                Set(target, "m_material", (Material)material);
+        }
+
+        internal void SelectSound() => part.CollisionSound = SoundSelected;
+
+        internal void SetInvalidSound() => part.CollisionSound = SoundInvalid;
+
+        internal void SetPartnerSelectedSound() => partners[0].part.CollisionSound = SoundSelected;
+
+        internal void SetPartnerInvalidSound() => partners[0].part.CollisionSound = SoundInvalid;
+
+        internal void SetPartnerType(int soundType) => partners[0].part.CollisionSoundType = (sbyte)soundType;
+
+        internal void SetType(int soundType) => part.CollisionSoundType = (sbyte)soundType;
+
+        internal void SetVolume(float volume) => part.CollisionSoundVolume = volume;
+
+        internal void SetVolumeField(float volume) => Set(part, "m_collisionSoundVolume", volume);
+
+        internal void SetPartnerVolume(float volume) => partners[0].part.CollisionSoundVolume = volume;
+
+        /// Age every stamp the probe controls. A negative age leaves the pin's
+        /// default (0: the part tick is always stamped by its constructors, so
+        /// only the group fields can hold it) and records `-`.
+        internal void Age(int tickAge, int ownGroupAge, int partnerTickAge, int otherGroupAge)
+        {
+            int tick = Util.EnvironmentTickCount();
+            double now = Util.GetTimeStampMS();
+            Set(part, "LastColSoundSentTime", tick - tickAge);
+            Set(group, "m_lastCollisionSoundMS", ownGroupAge < 0 ? 0d : now - ownGroupAge);
+            foreach (var (pp, pg) in partners)
+            {
+                Set(pp, "LastColSoundSentTime", tick - partnerTickAge);
+                Set(pg, "m_lastCollisionSoundMS", otherGroupAge < 0 ? 0d : now - otherGroupAge);
+            }
+            pendingTickAge = tickAge;
+            pendingOwnGroupAge = ownGroupAge;
+            recordedPartnerTickAge = partnerTickAge;
+            recordedOtherGroupAge = otherGroupAge;
+        }
+
+        /// Clear the struck group's stamp between strikes, so the next strike
+        /// passes the group gate and whatever drops is the part window's.
+        internal void ResetOwnGroupStamp()
+        {
+            Set(group, "m_lastCollisionSoundMS", 0d);
+            pendingOwnGroupAge = -1;
+        }
+
+        /// Clear the struck part's tick between strikes, so the next strike's
+        /// send passes the part window and whatever drops is the group's.
+        internal void ResetPartTick()
+        {
+            Set(part, "LastColSoundSentTime", Util.EnvironmentTickCount() - 10000);
+            pendingTickAge = 10000;
+        }
+
+        internal void Strike((uint id, float speed, (float, float, float) pos)[] colliders)
+        {
+            if (StruckVolumeDetect)
+                part.Flags |= PrimFlags.JointLP2P;
+            if (StruckNoPhysics)
+                part.Flags &= ~PrimFlags.Physics;
+            if (StruckInTransit)
+                group.inTransit = true;
+
+            int preTick = (int)Get(part, "LastColSoundSentTime");
+            double preGroup = (double)Get(group, "m_lastCollisionSoundMS");
+            int[] prePartnerTicks = new int[partners.Count];
+            double[] prePartnerGroups = new double[partners.Count];
+            for (int i = 0; i < partners.Count; i++)
+            {
+                prePartnerTicks[i] = (int)Get(partners[i].part, "LastColSoundSentTime");
+                prePartnerGroups[i] = (double)Get(partners[i].group, "m_lastCollisionSoundMS");
+            }
+
+            var update = new CollisionEventUpdate();
+            foreach (var collider in colliders)
+            {
+                update.AddCollider(collider.id, new ContactPoint(
+                    new OpenMetaverse.Vector3(collider.pos.Item1, collider.pos.Item2, collider.pos.Item3),
+                    new OpenMetaverse.Vector3(0f, 0f, 1f),
+                    0f)
+                { RelativeSpeed = collider.speed });
+            }
+            part.PhysicsCollision(update);
+
+            var rec = new StrikeRec
+            {
+                TickAge = pendingTickAge,
+                OwnGroupAge = pendingOwnGroupAge,
+                OwnStamp = (double)Get(group, "m_lastCollisionSoundMS") != preGroup,
+                PartStamp = (int)Get(part, "LastColSoundSentTime") != preTick,
+                Colliders = colliders,
+            };
+            // The ages are applied once. A later strike that was not reset
+            // between carries the previous strike's stamps, and the column
+            // says so.
+            pendingTickAge = StrikeRec.Keep;
+            pendingOwnGroupAge = StrikeRec.Keep;
+            for (int i = 0; i < partners.Count; i++)
+            {
+                rec.OtherGroupStamp.Add((double)Get(partners[i].group, "m_lastCollisionSoundMS") != prePartnerGroups[i]);
+                rec.PartnerStamp.Add((int)Get(partners[i].part, "LastColSoundSentTime") != prePartnerTicks[i]);
+            }
+            Strikes.Add(rec);
+        }
+
+        internal void Record(StringBuilder text, string name)
+        {
+            text.Append("csound ").Append(name).Append(' ')
+                .Append(heard.Plays.ToString(CultureInfo.InvariantCulture)).Append(' ')
+                .Append(Strikes.Count.ToString(CultureInfo.InvariantCulture)).Append(' ')
+                .Append((partners.Count + 1).ToString(CultureInfo.InvariantCulture)).Append('\n');
+
+            text.Append("part struck ")
+                .Append(((int)part.Material).ToString(CultureInfo.InvariantCulture)).Append(' ')
+                .Append(part.CollisionSoundType.ToString(CultureInfo.InvariantCulture)).Append(' ')
+                .Append(part.CollisionSound.IsZero() ? "-" : part.CollisionSound.ToString()).Append(' ')
+                .Append(FloatBits(part.CollisionSoundVolume)).Append(' ')
+                .Append(FlagBits(part, group.inTransit).ToString(CultureInfo.InvariantCulture)).Append('\n');
+
+            foreach (var (pp, pg) in partners)
+            {
+                text.Append("part other ")
+                    .Append(pp.LocalId.ToString(CultureInfo.InvariantCulture)).Append(' ')
+                    .Append(((int)pp.Material).ToString(CultureInfo.InvariantCulture)).Append(' ')
+                    .Append(pp.CollisionSoundType.ToString(CultureInfo.InvariantCulture)).Append(' ')
+                    .Append(pp.CollisionSound.IsZero() ? "-" : pp.CollisionSound.ToString()).Append(' ')
+                    .Append(FloatBits(pp.CollisionSoundVolume)).Append(' ')
+                    .Append(FlagBits(pp, pg.inTransit).ToString(CultureInfo.InvariantCulture)).Append(' ')
+                    .Append(AgeText(recordedPartnerTickAge)).Append(' ')
+                    .Append(AgeText(recordedOtherGroupAge)).Append('\n');
+            }
+
+            foreach (StrikeRec rec in Strikes)
+            {
+                text.Append("strike ")
+                    .Append(rec.TickAge == StrikeRec.Keep
+                        ? "keep"
+                        : rec.TickAge.ToString(CultureInfo.InvariantCulture))
+                    .Append(' ')
+                    .Append(rec.OwnGroupAge == StrikeRec.Keep
+                        ? "keep"
+                        : AgeText(rec.OwnGroupAge))
+                    .Append(' ')
+                    .Append(Flag(rec.OwnStamp)).Append(' ')
+                    .Append(Flag(rec.PartStamp));
+                for (int i = 0; i < partners.Count; i++)
+                {
+                    text.Append(' ').Append(Flag(rec.OtherGroupStamp[i]));
+                    text.Append(' ').Append(Flag(rec.PartnerStamp[i]));
+                }
+                text.Append(' ').Append(rec.Colliders.Length.ToString(CultureInfo.InvariantCulture));
+                foreach (var collider in rec.Colliders)
+                {
+                    text.Append(' ').Append(collider.id.ToString(CultureInfo.InvariantCulture))
+                        .Append(' ').Append(FloatBits(collider.speed))
+                        .Append(' ').Append(FloatBits(collider.pos.Item1))
+                        .Append(' ').Append(FloatBits(collider.pos.Item2))
+                        .Append(' ').Append(FloatBits(collider.pos.Item3));
+                }
+                text.Append('\n');
+            }
+
+            foreach (SoundCall call in heard.Calls)
+            {
+                text.Append("send ").Append(call.SoundId).Append(' ')
+                    .Append(call.OwnerID).Append(' ')
+                    .Append(call.ObjectID).Append(' ')
+                    .Append(call.ParentID).Append(' ')
+                    .Append(call.Handle.ToString(CultureInfo.InvariantCulture)).Append(' ')
+                    .Append(DoubleBits(call.Gain)).Append(' ')
+                    .Append(FloatBits(call.Position.X))
+                    .Append(' ').Append(FloatBits(call.Position.Y))
+                    .Append(' ').Append(FloatBits(call.Position.Z)).Append('\n');
+            }
+        }
+
+        internal static string AgeText(int age) => age < 0 ? "-" : age.ToString(CultureInfo.InvariantCulture);
+
+        internal static string Flag(bool stamped) => stamped ? "1" : "0";
+
+        /// The flag column: bit 0 the physics flag, bit 1 volume detect (the
+        /// JointLP2P bit the pin reads), bit 2 the group in transit.
+        internal static int FlagBits(SceneObjectPart target, bool inTransit)
+        {
+            int bits = 0;
+            if ((target.Flags & PrimFlags.Physics) != 0)
+                bits |= 1;
+            if ((target.Flags & PrimFlags.JointLP2P) != 0)
+                bits |= 2;
+            if (inTransit)
+                bits |= 4;
+            return bits;
+        }
+    }
+
+    /// One recorded `TriggerCollisionSound` call: every argument the pin hands
+    /// the module, kept whole so the recording proves the arguments and not
+    /// only the count.
+    sealed class SoundCall
+    {
+        internal readonly UUID soundId;
+        internal readonly UUID ownerID;
+        internal readonly UUID objectID;
+        internal readonly UUID parentID;
+        internal readonly double gain;
+        internal readonly OpenMetaverse.Vector3 position;
+        internal readonly ulong handle;
+
+        internal SoundCall(UUID soundId, UUID ownerID, UUID objectID, UUID parentID,
+            double gain, OpenMetaverse.Vector3 position, ulong handle)
+        {
+            this.soundId = soundId;
+            this.ownerID = ownerID;
+            this.objectID = objectID;
+            this.parentID = parentID;
+            this.gain = gain;
+            this.position = position;
+            this.handle = handle;
+        }
+
+        internal UUID SoundId => soundId;
+        internal UUID OwnerID => ownerID;
+        internal UUID ObjectID => objectID;
+        internal UUID ParentID => parentID;
+        internal double Gain => gain;
+        internal OpenMetaverse.Vector3 Position => position;
+        internal ulong Handle => handle;
+    }
+
+    /// The reflection read half of `Set` below: the stamp fields are private,
+    /// and a recording that cannot read them back cannot prove what the pin
+    /// wrote.
+    static object Get(object target, string name)
+    {
+        for (Type type = target.GetType(); type != null; type = type.BaseType)
+        {
+            FieldInfo field = type.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.DeclaredOnly);
+            if (field == null)
+                continue;
+            return field.GetValue(target);
+        }
+        throw new InvalidOperationException(name + " is missing");
+    }
+
     static object NewPrim(RecordingBackend backend, uint id)
     {
         Type primType = typeof(JoltScene).Assembly.GetType("OpenSim.Region.PhysicsModules.Jolt.JoltPrim");
@@ -1390,11 +2254,17 @@ static class CollisionOracle
     sealed class RecordingSound : ISoundModule
     {
         internal int Plays;
+        /// Q611: every `TriggerCollisionSound` call with its full argument
+        /// list, in call order. `Plays` counts the same calls; the list keeps
+        /// the arguments so a recording proves what was sent, not only that
+        /// something was.
+        internal readonly List<SoundCall> Calls = new();
         public float MaxDistance => 0f;
         public void PlayAttachedSound(UUID soundID, UUID ownerID, UUID objectID, double gain, OpenMetaverse.Vector3 position, byte flags) { }
         public void TriggerSound(UUID soundId, UUID ownerID, UUID objectID, UUID parentID, double gain, OpenMetaverse.Vector3 position, ulong handle) { }
         public void TriggerCollisionSound(UUID soundId, UUID ownerID, UUID objectID, UUID parentID, double gain, OpenMetaverse.Vector3 position, ulong handle)
         {
+            Calls.Add(new SoundCall(soundId, ownerID, objectID, parentID, gain, position, handle));
             Plays++;
         }
         public void StopSound(UUID objectID) { }

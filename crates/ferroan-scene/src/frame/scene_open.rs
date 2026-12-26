@@ -15,6 +15,8 @@
 
 use super::*;
 
+use ferroan_scripting::{ListenLimits, ListenManager};
+
 impl TerrainFrame {
     /// Precomputes land packets on the frame thread, then returns.
     pub fn start(map: Heightmap) -> Result<Self, TerrainError> {
@@ -96,6 +98,46 @@ impl TerrainFrame {
                 config,
                 stock_heartbeat: None,
             },
+            false,
+        )
+    }
+
+    /// [`Self::with_object_settings`] for the region's own ini, which is the one
+    /// config whose `[Startup] physics` selects a pose owner (Q153c).
+    ///
+    /// The region's `main` calls this and every other door here hands a config a
+    /// test built. [`crate::frame::default_jolt_config`] already carries
+    /// `physics = Jolt`, because that is the production default, so a door that
+    /// read the key without knowing where the config came from would move every
+    /// frame in the workspace onto Jolt characters and change the evidence of
+    /// every row that stepped the stand-in. D38's default stays the stand-in, and
+    /// the switch is the operator's to throw through the ini.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_region_ini(
+        map: Option<Heightmap>,
+        parcels: Option<crate::parcels::ParcelMap>,
+        groups: Arc<Vec<ObjectGroup>>,
+        limits: Option<PrimScaleLimits>,
+        physics: PhysicsScaleLimits,
+        collidable_prims: bool,
+        viewer_objects_cache: bool,
+        region_name: String,
+        config: Config,
+    ) -> Result<Self, TerrainError> {
+        Self::open_scene(
+            map,
+            parcels,
+            groups,
+            limits,
+            physics,
+            collidable_prims,
+            viewer_objects_cache,
+            region_name,
+            FramePhysics {
+                config,
+                stock_heartbeat: None,
+            },
+            true,
         )
     }
 
@@ -116,6 +158,7 @@ impl TerrainFrame {
                 config: default_jolt_config()?,
                 stock_heartbeat: Some(heartbeat_seconds),
             },
+            false,
         )
     }
 
@@ -130,6 +173,7 @@ impl TerrainFrame {
         viewer_objects_cache: bool,
         region_name: String,
         frame_physics: FramePhysics,
+        region_ini: bool,
     ) -> Result<Self, TerrainError> {
         // `ForceUpdateLandInfo` stores the bounding box before the first encode.
         if let Some(parcels) = parcels.as_mut() {
@@ -229,6 +273,9 @@ impl TerrainFrame {
         // The wall-clock verification cell (Q510), shared with the frame's
         // handle so a test injects the pin's `WallclockUtcNow` instant.
         let wall_override = Arc::new(Mutex::new(None));
+        // The collision-sound clock cell (Q611), the same shape for the two
+        // throttle windows the pin reads off its boot-based clocks.
+        let collision_clock = Arc::new(Mutex::new(None));
         // The attached-sound seam's record sink (Q612's first-pass review,
         // check 4), shared with the frame's handle so a test reads back the
         // six arguments the attached call site passed while the body is
@@ -267,31 +314,58 @@ impl TerrainFrame {
             crate::culling::MIN_REPRIORITIZATION_DISTANCE,
         );
         let time_dilation = Arc::new(AtomicU32::new(1.0f32.to_bits()));
+        // The region's frame health (Q805), shared with the handle so a query
+        // outside the frame thread reads the stamps the loop writes without
+        // waiting on a frame, the shape `stats` and `time_dilation` already use.
+        let health = Arc::new(crate::frame_health::FrameHealth::new());
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
+        let (set_home_tx, set_home_rx) = set_home_channel();
         let (notecard_asset_tx, notecard_asset_rx) =
             tokio::sync::mpsc::channel(NOTECARD_ASSET_JOBS);
+        let (landmark_tx, landmark_rx) =
+            tokio::sync::mpsc::channel(crate::inventory_edits::LANDMARK_JOBS);
         let (inventory_rez_tx, inventory_rez_rx) = tokio::sync::mpsc::channel(INVENTORY_REZ_JOBS);
         let (script_rez_tx, script_rez_rx) = script_rez_channel();
+        let (settings_save_tx, settings_save_rx) = crate::environment_door::settings_save_channel();
+        let (environment_store_tx, environment_store_rx) =
+            crate::environment_door::environment_store_channel();
+        let (estate_write_tx, estate_write_rx) = crate::estate_write::estate_write_channel();
+        let oar_wires = oar_objects::oar_objects_wires();
         let (give_tx, give_rx) = tokio::sync::mpsc::channel(GIVE_JOBS);
         let (remote_load_tx, remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
+        let (response_tx, response_rx) = tokio::sync::mpsc::channel(RESPONSE_JOBS);
         let (save_tx, save_rx) = appearance_channel();
+        let (delete_tx, delete_rx) = item_delete_channel();
+        let (attachment_save_tx, attachment_save_rx) = attachment_save_channel();
         let (terrain_tx, terrain_rx) = terrain_channel();
         let take_waiting = Arc::new(AtomicUsize::new(0));
         let buy_waiting = Arc::new(AtomicUsize::new(0));
+        let set_home_waiting = Arc::new(AtomicUsize::new(0));
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let notecard_waiting = Arc::new(AtomicUsize::new(0));
+        let (account_tx, account_rx) = tokio::sync::mpsc::channel(ACCOUNT_JOBS);
+        let name_places = Arc::new(AtomicUsize::new(0));
+        let name_waiters = Arc::new(AtomicUsize::new(0));
+        let name_entered = Arc::new(AtomicUsize::new(0));
         let (cross_tx, cross_rx) = cross_channel();
+        // Resolved once, so the scene and the handle's `#[cfg(test)]` copy hold
+        // one value and not two answers to one question. The scene moves to the
+        // frame thread below and D39 keeps it there, so the handle's copy is the
+        // only way a test can read what this door decided.
+        let pose_owner = character::PoseOwner::resolve(region_ini, &frame_physics.config);
         let scene = Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
+            pending_attachments: HashMap::new(),
             board: board.clone(),
             local_ids: Arc::clone(&local_ids),
             watch: Arc::clone(&watch),
             parcels: parcels.clone(),
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
+            ban_lines: scene_ban_enforcement::BanLines::default(),
             give_out: None,
             server_teleport_out: None,
             im_region_id: Uuid::nil(),
@@ -304,11 +378,15 @@ impl TerrainFrame {
             dwell_module: false,
             region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),
+            environment: None,
+            viewer_delivery: None,
             map_regen: crate::map_refresh::MapRegenCooldown::default(),
             maptile_regenerations: 0,
             region_info: crate::region_info::RegionInfoModel::default(),
+            estate_base: None,
             terrain: crate::terrain_handshake::TerrainSettings::default(),
             handshake_builder: None,
+            xfer: crate::xfer::XferModule::new(),
             parcel_info: crate::parcels::info::ParcelInfoCache::default(),
             sim_env,
             sim_geo: crate::simulator_data::SimulatorGeo::default(),
@@ -322,6 +400,8 @@ impl TerrainFrame {
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
             npc_attachments: None,
+            attachments: crate::attachments::AttachmentsModule::default(),
+            extra_settings: HashMap::new(),
             bots: crate::bot::BotSession::new(),
             nav_poll_next: Instant::now() + Duration::from_millis(crate::bot::NAV_POLL_INTERVAL_MS),
             default_landing: DEFAULT_NPC_LANDING,
@@ -339,22 +419,44 @@ impl TerrainFrame {
             use_trash_on_delete: true,
             interest,
             water_height: rez::DEFAULT_WATER_HEIGHT,
+            telehub_object: Uuid::nil(),
+            spawn_points: Vec::new(),
             water_pending: None,
             inertia_pending: Vec::new(),
+            pending_script_brushes: Vec::new(),
             #[cfg(test)]
             inertia_forwarded: Vec::new(),
             #[cfg(test)]
             float_on_water_forwarded: Vec::new(),
+            #[cfg(test)]
+            vehicle_forwarded: Vec::new(),
+            #[cfg(test)]
+            move_forwarded: Vec::new(),
+            #[cfg(test)]
+            hover_forwarded: Vec::new(),
+            #[cfg(test)]
+            buoyancy_forwarded: Vec::new(),
+            #[cfg(test)]
+            push_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
             allow_land_join_divide: true,
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
+            // `PhloxEngine.Initialise` reads the caps and the chat ranges from
+            // the region's config before the engine runs
+            // (`PhloxEngine.cs` 279-290), and the manager takes them in its
+            // constructor (`PhloxListenManager.cs` 201-215).
+            listens: ListenManager::new(ListenLimits::from_config(&frame_physics.config)),
             http_request: None,
             http_shard,
             http_in_flight_throttle,
             instant_message: None,
+            off_region_send: None,
+            // Q666's hand-off seat: the frame's own request channel, so a door
+            // can post the pin's callback answer back onto this loop.
+            frame_tx: tx.clone(),
             dialog_door: None,
             chat_sink: None,
             rez_follow: Mutex::new(Vec::new()),
@@ -365,6 +467,9 @@ impl TerrainFrame {
             camera_supported: false,
             camera_out: Vec::new(),
             camera_waiting: Vec::new(),
+            sit_out: Vec::new(),
+            sit_waiting: Vec::new(),
+            physics_sit_gate: false,
             physics_placed: HashMap::new(),
             held_bodies: Vec::new(),
             #[cfg(test)]
@@ -372,7 +477,16 @@ impl TerrainFrame {
             #[cfg(test)]
             held_answered_pose: None,
             time_dilation: Arc::clone(&time_dilation),
+            health: Arc::clone(&health),
             script_rez_tx,
+            settings_save_tx,
+            environment_store_tx,
+            estate_write_tx,
+            oar_objects: oar_objects::OarObjectDriver::new(
+                oar_wires.jobs_tx,
+                oar_wires.events_rx,
+                Arc::clone(&oar_wires.state),
+            ),
             script_rez_die_at_edge: AtomicBool::new(false),
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
@@ -382,9 +496,14 @@ impl TerrainFrame {
             backup_tx: backup_tx.clone(),
             _backup_hold: None,
             backup_stopped: false,
+            land_queue: crate::persist::LandQueue::default(),
+            oar_parcels: std::collections::VecDeque::default(),
             terrain_modify: Arc::new(Mutex::new(())),
             next_modify_terrain: None,
             baked: None,
+            pending_height_mutation: None,
+            pending_terrain_install: None,
+            terrain_flush_stamps: Vec::new(),
             update_terrain_every_n_frames: update_terrain,
             terrain_tx,
             _terrain_hold: None,
@@ -394,6 +513,9 @@ impl TerrainFrame {
             buy_tx,
             _buy_hold: None,
             buy_waiting: Arc::clone(&buy_waiting),
+            set_home_tx,
+            _set_home_hold: None,
+            set_home_waiting: Arc::clone(&set_home_waiting),
             notecard_tx: notecard_tx.clone(),
             _notecard_hold: None,
             notecard_waiting: Arc::clone(&notecard_waiting),
@@ -402,10 +524,23 @@ impl TerrainFrame {
             notecard_cache: NotecardCache::new(),
             scene_reply_slot: None,
             pending_sync_reply: None,
+            pending_name_reply: None,
+            account_names: None,
+            account_tx: account_tx.clone(),
+            _account_hold: None,
+            name_places: Arc::clone(&name_places),
+            name_waiters: Arc::clone(&name_waiters),
+            name_entered: Arc::clone(&name_entered),
+            name_queue: std::collections::VecDeque::new(),
+            open_agent_requests: HashMap::new(),
             notecard_asset_tx,
             _notecard_asset_hold: None,
+            landmark_tx,
+            _landmark_hold: None,
             appearance: HashMap::new(),
             save_tx: Some(save_tx.clone()),
+            delete_tx: Some(delete_tx),
+            attachment_save_tx: Some(attachment_save_tx),
             cross_tx,
             _cross_hold: None,
             crossings: HashMap::new(),
@@ -416,17 +551,29 @@ impl TerrainFrame {
             // section. (Q613)
             sound_enabled: true,
             script_clock: FrameScriptClock::idle(),
+            perms_questions: HashMap::new(),
             remote_load_tx,
             next_remote_load_id: 1,
             script_runtime: None,
             wallclock_zone,
             wall_override: Arc::clone(&wall_override),
+            collision_clock: Arc::clone(&collision_clock),
             #[cfg(test)]
             attached_seam: Arc::clone(&attached_seam),
             #[cfg(test)]
             sale_seam: None,
+            #[cfg(test)]
+            targets_walk_held: false,
             wind,
             cast_refused_logs: Arc::clone(&cast_refused_logs),
+            return_throttle: Mutex::new(crate::frame::scene_return_objects::ReturnThrottle::new()),
+            // Q153c's one decision, resolved once above and never again: the
+            // operator's ini is the only config whose `[Startup] physics`
+            // selects a pose owner, so a rig that hands this door a config it
+            // built keeps D38's stand-in whatever that config says.
+            pose_owner,
+            characters: HashMap::new(),
+            character_extent: (crate::walk::DEFAULT_EXTENT, crate::walk::DEFAULT_EXTENT),
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
         clock_ms(Instant::now());
@@ -469,32 +616,54 @@ impl TerrainFrame {
             board,
             watch,
             time_dilation,
+            health,
             backup_tx,
             backup_rx: Mutex::new(Some(backup_rx)),
             take_rx: Mutex::new(Some(take_rx)),
             buy_rx: Mutex::new(Some(buy_rx)),
+            set_home_rx: Mutex::new(Some(set_home_rx)),
             notecard_rx: Mutex::new(Some(notecard_rx)),
+            account_rx: Mutex::new(Some(account_rx)),
             notecard_asset_rx: Mutex::new(Some(notecard_asset_rx)),
+            landmark_rx: Mutex::new(Some(landmark_rx)),
             appearance_rx: Mutex::new(Some(save_rx)),
+            item_delete_rx: Mutex::new(Some(delete_rx)),
+            attachment_save_rx: Mutex::new(Some(attachment_save_rx)),
             cross_rx: Mutex::new(Some(cross_rx)),
             terrain_rx: Mutex::new(Some(terrain_rx)),
             inventory_rez_tx,
             inventory_rez_rx: Mutex::new(Some(inventory_rez_rx)),
             script_rez_rx: Mutex::new(Some(script_rez_rx)),
+            settings_save_rx: Mutex::new(Some(settings_save_rx)),
+            environment_store_rx: Mutex::new(Some(environment_store_rx)),
+            estate_write_rx: Mutex::new(Some(estate_write_rx)),
+            oar_jobs_rx: Mutex::new(Some(oar_wires.jobs_rx)),
+            oar_events_tx: Mutex::new(Some(oar_wires.events_tx)),
+            oar_state: oar_wires.state,
             give_tx,
             give_rx: Mutex::new(Some(give_rx)),
             remote_load_rx: Mutex::new(Some(remote_load_rx)),
+            response_tx,
+            response_rx: Mutex::new(Some(response_rx)),
             take_waiting,
             buy_waiting,
+            set_home_waiting,
             notecard_waiting,
+            name_places,
+            name_waiters,
+            name_entered,
             rez_waiting: Arc::new(AtomicUsize::new(0)),
             #[cfg(test)]
             wall_override,
+            #[cfg(test)]
+            collision_clock,
             #[cfg(test)]
             attached_seam,
             stats,
             #[cfg(test)]
             cast_refused_logs,
+            #[cfg(test)]
+            pose_owner,
         })
     }
 
@@ -505,6 +674,16 @@ impl TerrainFrame {
     /// (DynamicTextureModule.cs 534).
     pub fn dynamic_assets(&self) -> Arc<crate::dynamic_texture::DynamicTextureAssets> {
         Arc::clone(&self.dynamic_assets)
+    }
+
+    /// The region's frame health (Q805): the handle side of the `Arc` the frame
+    /// thread's scene stamps. A query reads it without waiting on a frame, the
+    /// shape [`Self::stats_snapshot`] uses for the reporter's sums, and the
+    /// pin's caller is `Scene.GetHealth` (`Scene.cs` 6038–6115) through
+    /// `XmlRpcRegionQueryMethod` (`RemoteAdminPlugin.cs` 1950).
+    #[must_use]
+    pub fn health(&self) -> Arc<crate::frame_health::FrameHealth> {
+        Arc::clone(&self.health)
     }
 
     /// The region task takes this once and writes each queued batch.
@@ -544,6 +723,18 @@ impl TerrainFrame {
             .map(|rx| crate::buy::BuyInbox::new(rx, Arc::clone(&self.buy_waiting)))
     }
 
+    /// The region's set-home worker takes this once and answers each admitted
+    /// request (Q658b). Every job the inbox takes back its
+    /// `region.set-home-jobs` slot, so the frame's reservation keeps counting
+    /// the jobs accepted and untaken.
+    pub fn set_home_inbox(&self) -> Option<crate::set_home::SetHomeInbox> {
+        self.set_home_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+            .map(|rx| crate::set_home::SetHomeInbox::new(rx, Arc::clone(&self.set_home_waiting)))
+    }
+
     /// The region's notecard worker takes this once and fetches each admitted
     /// job (Q375). Every job the inbox takes back its `region.notecard-fetch-jobs`
     /// slot, so the frame's reservation keeps counting the jobs accepted and
@@ -554,6 +745,38 @@ impl TerrainFrame {
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
             .map(|rx| NotecardInbox::new(rx, Arc::clone(&self.notecard_waiting)))
+    }
+
+    /// The region's account worker takes this once and runs each admitted
+    /// lookup (Q484b). `None` when it was already taken.
+    pub fn account_inbox(&self) -> Option<AccountInbox> {
+        self.account_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+            .map(AccountInbox::new)
+    }
+
+    /// The async-cap observables of Q484b's two requests (P4.G9.10b): the places
+    /// held for their outstanding account lookups, the requests waiting for one,
+    /// the lookups handed to the region's account worker, and the sessions with
+    /// a lookup outstanding. The frame thread writes all four and no production
+    /// reader takes them; a replay reads three of them to compare the recording's
+    /// `async-cap` section against the cap it describes, which is the same
+    /// reason [`Self::wall_override`] exists on this side. The fourth is the one
+    /// the section's `parked` line would need and no frame observable carries it,
+    /// so the line is left unmatched — `crates/ferroan-scene/src/name_requests.rs`
+    /// records why, and `docs/found/Q273.md` records the round.
+    pub fn name_request_stats(&self) -> crate::name_requests::NameRequestStats {
+        use std::sync::atomic::Ordering;
+        let places = self.name_places.load(Ordering::Acquire);
+        let waiters = self.name_waiters.load(Ordering::Acquire);
+        crate::name_requests::NameRequestStats {
+            places,
+            waiters,
+            entered: self.name_entered.load(Ordering::Acquire),
+            outstanding: places.saturating_add(waiters),
+        }
     }
 
     /// The region's asset worker takes this once and stores each admitted
@@ -569,10 +792,48 @@ impl TerrainFrame {
             .take()
     }
 
+    /// The region's landmark worker takes this once and fetches each admitted
+    /// `llRequestInventoryData` asset the way the pin's queued read does
+    /// (`World.AssetService.Get`, `LSLSystemAPI.cs` 5916 at Pin10, Q448).
+    /// `None` when it was already taken.
+    pub fn landmark_inbox(
+        &self,
+    ) -> Option<tokio::sync::mpsc::Receiver<crate::inventory_edits::LandmarkJob>> {
+        self.landmark_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
+
     /// The region's save worker takes this once and drains the deferred
     /// `AgentSetAppearance` row writes. `None` when it was already taken.
     pub fn appearance_inbox(&self) -> Option<tokio::sync::mpsc::Receiver<AppearanceSave>> {
         self.appearance_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
+
+    /// The region's delete worker takes this once and drains the inventory
+    /// item deletes a ground detach posted (`InventoryService.DeleteItems`,
+    /// `AttachmentsModule.cs` 891 at Pin10, Q571d). `None` when it was
+    /// already taken.
+    pub fn item_delete_inbox(&self) -> Option<tokio::sync::mpsc::Receiver<ItemDelete>> {
+        self.item_delete_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
+
+    /// The region's save worker takes this once and drains the inventory saves
+    /// of worn attachments the logout derez and the inventory detach posted
+    /// (`UpdateKnownItem`, `AttachmentsModule.cs` 1028 at Pin10, reached from
+    /// 546 and 916; the moved-away delete at 576 writes nothing, Q571h).
+    /// `None` when it was already taken.
+    pub fn attachment_save_inbox(
+        &self,
+    ) -> Option<tokio::sync::mpsc::Receiver<crate::attachment_save::AttachmentSave>> {
+        self.attachment_save_rx
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
@@ -628,10 +889,15 @@ impl TerrainFrame {
         Ok(answer)
     }
 
-    /// `Backup(true)` after circuits have drained. The returned batch is what
-    /// the region task writes. Dirty groups are cleared as C# clears
+    /// `Backup(true)` after circuits have drained. The returned answer is what
+    /// the region task writes: the collected batch, plus the pending
+    /// default-parcel store write when the shutdown flush found the writer's
+    /// channel full (Q648 — the region's blocking sends put it on the channel
+    /// before the finish message). Dirty groups are cleared as C# clears
     /// `HasGroupChanged` before `StoreObject`.
-    pub fn force_backup(&self) -> Result<Pending<crate::persist::BackupBatch>, TerrainError> {
+    pub fn force_backup(
+        &self,
+    ) -> Result<Pending<crate::persist::ForcedBackupAnswer>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ForcedBackup { reply })?;
         Ok(answer)

@@ -341,12 +341,13 @@ impl RegionReport {
     }
 }
 
-/// The reporter's published array: [`RegionReport::viewer_stats`] with the
-/// script account's three slots filled, in [`StatsIndex`] order.
+/// The reporter's published array's viewer portion:
+/// [`RegionReport::viewer_stats`] with the script account's three slots
+/// filled, in [`StatsIndex`] order.
 ///
-/// This is the array the pin's reporter publishes at the end of
-/// `statsHeartBeat` — `lastReportedSimStats = newvalues`
-/// (`SimStatsReporter.cs` 403 at Pin10 `7dbaf74dd6`) — and the one
+/// This is the forty-one viewer slots of the array the pin's reporter
+/// publishes at the end of `statsHeartBeat` — `lastReportedSimStats =
+/// newvalues` (`SimStatsReporter.cs` 403 at Pin10 `7dbaf74dd6`) — and the one
 /// `llGetSimStats` indexes (`LSLSystemAPI.cs` 16966). `SendSimStats` reads the
 /// same forty-one values, so the packet and the script answer come from one
 /// array; only the packet rescales
@@ -355,9 +356,13 @@ impl RegionReport {
 /// The pin's array grows from [`StatsIndex::ViewerArraySize`] (41) entries
 /// before the first beat to `StatsIndex::ArraySize` (48) after it, the extra
 /// seven being the reporter's internal stats (`SimStats.cs` 150-160) no
-/// viewer stat reads. Ferroan's report carries the forty-one viewer slots
-/// alone, so a code at or past 41 answers the out-of-range zero here exactly
-/// as it answers before the pin's first beat (`docs/found/Q459.md`).
+/// viewer stat reads. Ferroan's beat appends the same seven to these
+/// forty-one (the scene reporter's beat array, Q545), and
+/// `osGetRegionStats` copies the whole of it (`LSLSystemAPI.cs`
+/// 11796-11803): `llGetSimStats` codes 42 and 47 then read the dilation and
+/// the NPC count the pin publishes there, and codes 43 to 46 read Ferroan's
+/// zero where the pin reads counters Ferroan does not track
+/// (`docs/found/Q545.md`).
 pub fn reported_viewer_stats(
     region: &RegionReport,
     wire: &ScriptWire,

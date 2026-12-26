@@ -1306,12 +1306,24 @@ fn tree_value(el: &Element, depth: usize, budget: &mut Budget) -> Result<Llsd, L
 
 /// Which of OpenMetaverse's LLSD XML entry points a writer mirrors.
 ///
-/// All three agree on everything but the XML declaration, the binary encoding
-/// attribute and the spacing of the one element LLSD writes empty. Measured at
-/// libopenmetaverse `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`
-/// (`UtopiaSkye.OpenMetaverse` 1.2.9) over undef, boolean, integer, real,
-/// string, UUID, binary, URI, an empty array, an empty map and a nested array:
-/// [`Form::XmlString`] is the only form that writes `<undef />`.
+/// The three serializer entry points agree on everything but the XML
+/// declaration, the binary encoding attribute and the spacing of the one
+/// element LLSD writes empty. Measured at libopenmetaverse
+/// `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b` (`UtopiaSkye.OpenMetaverse`
+/// 1.2.9) over undef, boolean, integer, real, string, UUID, binary, URI, an
+/// empty array, an empty map and a nested array: [`Form::XmlString`] is the
+/// only form that writes `<undef />`.
+///
+/// [`Form::Builder`] is not a serializer entry point: it is the incremental
+/// `LLSDxmlEncode2` Add* family `EventQueueGetModule` builds every queued
+/// byte with, and it differs from [`Form::Bytes`] on one measured point — an
+/// `Integer(0)` element is `<integer />`, where the serializers write
+/// `<integer>0</integer>` (`fixtures/oracle/llsd/xml/integer-zero.bin`
+/// records the serializer side). Measured at
+/// `UtopiaSkye.OpenMetaverse.StructuredData` 1.2.9 — the assembly the pin's
+/// handlers bind to (`Directory.Build.props` 32) — over the shapes the queue
+/// carries: a `WindLightRefresh` event's nested maps and string element, an
+/// int element at every sign, and the poll footer's id.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Form {
     /// `SerializeLLSDXmlToBytes(value, false)`.
@@ -1320,6 +1332,9 @@ enum Form {
     XmlString,
     /// `SerializeLLSDXmlToBytes(value, true)`.
     Formal,
+    /// The `LLSDxmlEncode2` Add* family: [`Form::Bytes`]'s document except
+    /// an `Integer(0)` element is `<integer />`.
+    Builder,
 }
 
 /// OpenMetaverse's byte encoder (`SerializeLLSDXmlElement` on `osUTF8`).
@@ -1341,9 +1356,18 @@ fn write(v: &Llsd, form: Form, out: &mut String) {
             "<boolean>0</boolean>"
         }),
         Llsd::Integer(n) => {
-            out.push_str("<integer>");
-            out.push_str(&n.to_string());
-            out.push_str("</integer>");
+            if *n == 0 && form == Form::Builder {
+                // The builder family's zero rule, measured at
+                // UtopiaSkye.OpenMetaverse.StructuredData 1.2.9: an
+                // `Integer(0)` element is `<integer />`. The serializers
+                // write `<integer>0</integer>` — the integer-zero fixture
+                // records that side.
+                out.push_str("<integer />");
+            } else {
+                out.push_str("<integer>");
+                out.push_str(&n.to_string());
+                out.push_str("</integer>");
+            }
         }
         Llsd::Real(x) => {
             out.push_str("<real>");
@@ -1411,6 +1435,52 @@ pub fn to_xml_string(v: &Llsd) -> String {
 /// [`to_xml_string`] as bytes.
 pub fn to_xml(v: &Llsd) -> Vec<u8> {
     to_xml_string(v).into_bytes()
+}
+
+/// [`to_xml_string`]'s value with no `<llsd>` element around it.
+///
+/// The pin's event queue stores this document and not [`to_xml_string`]'s.
+/// `BuildEvent` (`EventQueueGetHandlers.cs` 583-590) ends at
+/// `Util.UTF8NBGetbytes(OSDParser.SerializeLLSDInnerXmlString(llsdEvent))`
+/// (589) and hands the result to `Enqueue(byte[], UUID)`
+/// (`EventQueueGetModule.cs` 231-256), which stores the bytes as they are;
+/// the legacy `Enqueue(OSD, UUID)` overload (205-229, marked `//legacy` at
+/// 204) serializes with the same entry point at 213. The group chat session
+/// start reply is one element that reaches the queue this way, and
+/// `fixtures/group-chat/session.json` records its bytes with no `<llsd>`
+/// element.
+///
+/// The elements are [`Form::Bytes`]'s, so an `Integer(0)` element is
+/// `<integer>0</integer>`. Which of the serializer entry points
+/// `SerializeLLSDInnerXmlString` shares undef spacing with is not measured
+/// at this pin, and no element either call site writes carries an undef.
+pub fn to_xml_inner_string(v: &Llsd) -> String {
+    let mut out = String::new();
+    write(v, Form::Bytes, &mut out);
+    out
+}
+
+/// The document the pin's event queue carries for one element its handlers
+/// build with the `LLSDxmlEncode2` Add* family: [`to_xml_string`]'s wrapper
+/// with [`Form::Builder`]'s bytes inside — an `Integer(0)` element is
+/// `<integer />`.
+///
+/// The pin does not use one encoder for every element. `StartEvent`
+/// (`EventQueueGetHandlers.cs` 48-56), the windlight element (453-458) and
+/// `EndEventToBytes` (68-73) build with `LLSDxmlEncode2`, and the poll footer
+/// is added at `EventQueueGetModule.cs` 503-508, so the default
+/// `WindlightRefresh(0)` and an id drawn at 350 and written at 504 carry
+/// `<integer />` on the pin's wire where [`to_xml`] would write
+/// `<integer>0</integer>`. `BuildEvent` (583-590) and the legacy
+/// `Enqueue(OSD, UUID)` overload (205-229) do not: they store
+/// [`to_xml_inner_string`]'s document, whose `Integer(0)` is
+/// `<integer>0</integer>`. A queue strips this document's wrapper as it
+/// strips [`to_xml`]'s.
+pub fn to_xml_builder(v: &Llsd) -> Vec<u8> {
+    let mut out = String::from("<llsd>");
+    write(v, Form::Builder, &mut out);
+    out.push_str("</llsd>");
+    out.into_bytes()
 }
 
 /// `OSDParser.SerializeLLSDXmlString(value)`: the document [`to_xml`] writes,
@@ -1966,6 +2036,64 @@ mod tests {
             to_xml_string(&keyed).replace("<undef/>", "<undef />"),
             keyed_spaced
         );
+    }
+
+    /// `LLSDxmlEncode2`'s int `AddElem` against the serializer entry
+    /// points' integer element. Measured at
+    /// `UtopiaSkye.OpenMetaverse.StructuredData` 1.2.9 — the assembly the
+    /// pin's `EventQueueGet` handlers bind to (`Directory.Build.props` 32) —
+    /// over the shapes a `WindLightRefresh` event and a poll footer carry:
+    /// the builder writes an `Integer(0)` element as `<integer />` where the
+    /// serializers write `<integer>0</integer>`, and the non-zero int, the
+    /// string element and the nested maps are byte-identical between the two
+    /// families. The serializer side is the form
+    /// `fixtures/oracle/llsd/xml/integer-zero.bin` records.
+    #[test]
+    fn the_builder_form_differs_only_in_the_integer_zero() {
+        let zero = Llsd::Integer(0);
+        assert_eq!(to_xml_builder(&zero), b"<llsd><integer /></llsd>");
+        // The builder rule must not reach the serializers: the zero the
+        // oracle fixture records is the zero they write.
+        assert_eq!(to_xml(&zero), b"<llsd><integer>0</integer></llsd>");
+        // The wrapper the queue strips is the serializers' wrapper, and the
+        // non-zero int is the two families' one measured shape.
+        let one = Llsd::Integer(1);
+        assert_eq!(to_xml_builder(&one), to_xml(&one));
+        assert_eq!(to_xml_builder(&one), b"<llsd><integer>1</integer></llsd>");
+    }
+
+    /// [`to_xml_inner_string`] is the document the pin's `BuildEvent`
+    /// (`EventQueueGetHandlers.cs` 583-590) hands `Enqueue(byte[], UUID)`:
+    /// [`to_xml`]'s without the `<llsd>` wrapper, the serializer's
+    /// `<integer>0</integer>` and not the builder family's `<integer />`. The
+    /// group chat session start reply the oracle recorded
+    /// (`fixtures/group-chat/session.json`) carries
+    /// `<key>type</key><integer>0</integer>`.
+    #[test]
+    fn the_inner_document_is_the_serializers_without_the_wrapper() {
+        let mut body = Llsd::new_map();
+        body.insert("type", 0i32);
+        let mut event = Llsd::new_map();
+        event.insert("message", "ChatterBoxSessionStartReply");
+        event.insert("body", body);
+
+        let inner = to_xml_inner_string(&event);
+        assert!(
+            inner.contains("<key>type</key><integer>0</integer>"),
+            "{inner}"
+        );
+        assert!(inner.starts_with("<map><key>message</key>"), "{inner}");
+        assert!(inner.ends_with("</map></map>"), "{inner}");
+        assert!(!inner.contains("<llsd>"), "{inner}");
+
+        // The two families differ on this one element, the wrapper belongs to
+        // the serializers and not to the inner document, and the document a
+        // queue stores is the inner one.
+        let builder = String::from_utf8(to_xml_builder(&event)).expect("the builder writes UTF-8");
+        assert!(builder.contains("<key>type</key><integer />"), "{builder}");
+        let wrapped = to_xml_string(&event);
+        assert!(wrapped.starts_with("<llsd>") && wrapped.ends_with("</llsd>"));
+        assert_eq!(&wrapped[6..wrapped.len() - 7], inner.as_str());
     }
 
     /// The tree conversion charges what the stream reader does: the text

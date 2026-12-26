@@ -133,17 +133,83 @@
 // its motor and angular motor held for the hold and released, the angular
 // motor's integrated ramp and decay, and the pin's own summary figures
 // (CarTurnOracle.cs).
+// It also writes car.txt (Q165, P3.22a): the harness car scenario at physics
+// rate 0 with the shipped [Jolt] section - the same configured InWorldz car
+// without the turn key, its release speed and displacement, and at every
+// heartbeat the ground branch's own two words, the contact flag the provider
+// was armed with and the gravity share the controller wrote to the body,
+// beside the section's own VehicleGroundGravityFactor read off the run's scene
+// (CarOracle.cs).
 // It also writes attract-roll.txt and attract-pitch.txt (Q164, P3.21b): the
 // harness attract scenarios at physics rate 0 with the shipped [Jolt] section
 // - the stock InWorldz balloon rolled, then pitched, 30 degrees at the
 // release, the vertical attractor's integrated return over the scenario's own
 // 30 s, the run's effective vehicle parameters as the exact corrective
 // commands, and the pin's own summary figures (AttractOracle.cs).
+// It also writes airplane.txt (Q167, P3.23a): the harness airplane scenario at
+// physics rate 0 with the shipped [Jolt] section, held up by buoyancy 1 the way
+// the harness's own airborne airplane scenarios hold it (SetupBankingAirplane,
+// Harness.cs 1632-1644) - the preset's own buoyancy 0 and the level nose's
+// deflection lift leave a level airplane sinking to the ground inside the run
+// (VehicleGroundTests.cs 37, VehicleLiftAndSwitchTests.cs 10-14), and the row
+// does not accept a ground trace for its airborne one - with the motor <15,0,0>
+// held for 8 s and then released, the thrust's ramp and the release's glide,
+// the run's effective vehicle parameters as the exact corrective commands, and
+// the pin's own summary figures (AirplaneOracle.cs).
 // It also writes cast-ray-terrain.txt: the cast-ray recording's scene and ray -
 // the flat 20 m map and the vertical ray the recording's default case casts -
 // answered by the pin's own five-argument RaycastWorld, the three terrain-hit
 // bit groups the script-oracle stand-in scripts taken from the pin's capture
 // (CastRayTerrainOracle.cs).
+// It also writes balloon.txt (Q169, P3.23c): the harness balloon scenario at
+// physics rate 0 with the shipped [Jolt] section - the stock InWorldz balloon
+// with its own presets, from rest on level ground and no motor, lifted by its
+// hover under the region's own gravity over the scenario's 40 s - with the run's
+// effective vehicle parameters as the exact corrective commands, the scene's own
+// gravity, the lift and settle figures measured off the pin's samples and the
+// pin's own summary figures (BalloonOracle.cs).
+// It also writes mouselook-turn.txt, mouselook-hold.txt, mouselook-hold-out.txt and
+// mouselook-bank.txt (Q168, P3.23b): the harness's three mouselook scenarios at physics
+// rate 0 with the shipped [Jolt] section, plus `mouselook-hold` run a fourth time with
+// the driver out of mouselook, which is the transition the row names and no scenario of
+// its own carries. Each carries the driver's camera the run fed - read back off the live
+// actor through the pin's own `TryGetCameraData`, the call `JoltPrim.DriverCameraAxis`
+// makes - the run's effective vehicle parameters as the exact corrective commands, the
+// angular motor direction the camera's share left on the motor, and the pin's own
+// summary figures. The turn run uses the pin's own CI parameters for the scenario, so
+// the pin's committed baseline for `iw-mouselook-turn` witnesses its summary
+// (MouselookOracle.cs).
+// It also writes motorcycle.txt (Q171, P3.24a): InWorldz's VEHICLE_TYPE_MOTORCYCLE
+// (10002) with the shipped presets at physics rate 0 - the pin's harness has no
+// motorcycle scenario, so the recorder assembles one from the pin's own Scenario
+// and Run API, the way the other recorders here assemble scenarios of their own -
+// with the forward key and the turn key held for 6 s, released for 4 s, the
+// forward key alone held for 8 s and released for the last 6 s of the 24 s run:
+// the preset as its own case over time, its motors disabled and enabled twice
+// inside it, the run's whole effective vehicle parameter set as the exact
+// corrective commands, the motor schedule as it ran, the motor-height rule's own
+// state at every heartbeat, the drive figures measured off the pin's samples and
+// the pin's own summary figures (MotorcycleOracle.cs).
+// It also writes sled.txt (Q166, P3.22b): the harness's own `sled` scenario at
+// physics rate 0 with the shipped [Jolt] section - the stock InWorldz sled with
+// its own presets, let go at rest on the P3.2d slope facing down and no motor,
+// sliding to the region's edge on the section's stored sled contact friction,
+// which under InWorldz a sled's contacts take as the smaller of the two
+// surfaces - with the section's two sled keys read off the live settings, the
+// run's whole effective vehicle parameter set as the exact corrective commands,
+// the slide figures and the pin's own summary figures (SledOracle.cs).
+// It also writes sailboat.txt and sailboat-calm.txt (Q197, P3.77): InWorldz's
+// VEHICLE_TYPE_SAILBOAT (10001) with the shipped presets at physics rate 0 on
+// the harness's own water arm - the pin's harness has no sailboat scenario, so
+// the recorder assembles one from the pin's own Scenario and Run API - with no
+// motor held, over the same 24 s of water twice: once with a wind module
+// injected into the live scene through the seam the pin's own host test uses,
+// so the preset's two wind efficiencies and its REACT_TO_WIND and
+// REACT_TO_CURRENTS flags make the wind the only horizontal thing acting on the
+// hull, and once with the scene holding no module at all, as every recording
+// here before this one ran. The two files are checked against each other line
+// by line and must differ in the wind words, the scenario name and the run's
+// figures, and in nothing else (SailboatOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -295,6 +361,7 @@ static partial class RecordOracle
         manifest.Append("camera-unlink").Append('\n');
         manifest.Append("hull-cells").Append('\n');
         manifest.Append("scene-contacts").Append('\n');
+        manifest.Append("avatar-contacts").Append('\n');
         manifest.Append("linkset").Append('\n');
         manifest.Append("linkset-cyl").Append('\n');
         manifest.Append("prim-cells").Append('\n');
@@ -322,6 +389,10 @@ static partial class RecordOracle
         // Q574 (P3.87): the seven speed-modifier channels and the guard probe.
         foreach ((string file, _, _) in SpeedModifierChannels)
             manifest.Append(file).Append('\n');
+        // Q149 (P3.14c): the harness's two avatar push scenarios, named here in
+        // the order Generate writes them, beside the guard probe.
+        manifest.Append("avatar-push-up").Append('\n');
+        manifest.Append("avatar-push-flood").Append('\n');
         manifest.Append("avatar-guard").Append('\n');
         manifest.Append("avatar-jump").Append('\n');
         manifest.Append("avatar-jump-air").Append('\n');
@@ -338,6 +409,13 @@ static partial class RecordOracle
         manifest.Append("avatar-stand-60").Append('\n');
         manifest.Append("avatar-stairs").Append('\n');
         manifest.Append("avatar-loose-gate").Append('\n');
+        // Q174 (P3.26): the attachment force across and against the wearer's
+        // weight, and the hover flat and on the 15 degree slope, in the order
+        // Generate writes them.
+        manifest.Append("avatar-force-across").Append('\n');
+        manifest.Append("avatar-force-weight").Append('\n');
+        manifest.Append("avatar-hover").Append('\n');
+        manifest.Append("avatar-hover-15").Append('\n');
         // Q195 (P3.75): the two shuttle channels — the rider on the keyframed
         // deck, standing and dropped.
         manifest.Append("shuttle-keyframed-0").Append('\n');
@@ -367,12 +445,53 @@ static partial class RecordOracle
         // Q162 (P3.20c): the carturn recording — the angular motor and banking's
         // integrated channel, shared with P3.22a (Q165).
         manifest.Append("carturn").Append('\n');
+        // Q165 (P3.22a): the car recording — the same configured car without the
+        // turn key, carrying the ground branch's contact state and the gravity
+        // share the controller wrote at every heartbeat.
+        manifest.Append("car").Append('\n');
         // Q164 (P3.21b): the attract recordings — the roll, then the pitch,
         // perturbation of a buoyant balloon under the stock InWorldz vertical
         // attractor, and its integrated return.
         manifest.Append("attract-roll").Append('\n');
         manifest.Append("attract-pitch").Append('\n');
+        // Q167 (P3.23a): the airplane recording — the thrust's ramp and the
+        // release's glide of an airborne airplane, held up by buoyancy 1.
+        manifest.Append("airplane").Append('\n');
         manifest.Append("cast-ray-terrain").Append('\n');
+        // Q169 (P3.23c): the balloon recording - the lift and the settle of the
+        // stock InWorldz balloon under the region's own gravity, with the
+        // run's effective vehicle parameters as the exact corrective commands.
+        manifest.Append("balloon").Append('\n');
+        // Q168 (P3.23b): the mouselook recordings - the driver's camera above the dead
+        // zone steering and banking, below it holding, and the same camera with the
+        // driver out of mouselook, which is the transition the row names.
+        manifest.Append("mouselook-turn").Append('\n');
+        manifest.Append("mouselook-hold").Append('\n');
+        manifest.Append("mouselook-hold-out").Append('\n');
+        manifest.Append("mouselook-bank").Append('\n');
+        manifest.Append("motorcycle").Append('\n');
+        // Q166 (P3.22b): the sled recording - the stored friction, exact, and
+        // the slide speed while that friction is in contact: the harness's own
+        // `sled` scenario on the P3.2d slope, the section's two sled keys and
+        // the run's whole effective parameter set.
+        manifest.Append("sled").Append('\n');
+        // Q205 (P3.85): the four crash recordings — the pin's crash-wall,
+        // crash-box, crash-headon and crash-drop scenarios at the stock InWorldz
+        // mode, each carrying the collision reduction the row's 1.05 rule is made
+        // on and both bodies' state per heartbeat.
+        manifest.Append("crash-wall").Append('\n');
+        manifest.Append("crash-box").Append('\n');
+        manifest.Append("crash-headon").Append('\n');
+        manifest.Append("crash-drop").Append('\n');
+        // Q197 (P3.77): the sailboat recordings - the InWorldz sailboat's preset
+        // with a wind module injected into the scene, and the same run with
+        // none: the two arms the row's "with an injected wind sample and without
+        // one" names, and the only pair in this channel checked against itself.
+        manifest.Append("sailboat").Append('\n');
+        manifest.Append("sailboat-calm").Append('\n');
+        // Q199c (P3.79c): the wide-top landing sample — an avatar seated at the
+        // recorded wide-top offset, its rest position sampled before and after.
+        manifest.Append("avatar-sit-wide-top").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -456,6 +575,9 @@ static partial class RecordOracle
         string sceneContacts = SceneContactsText();
         RejectMachinePaths(sceneContacts, reference);
         File.WriteAllText(Path.Combine(directory, "scene-contacts.txt"), sceneContacts);
+        string avatarContacts = AvatarContactsText();
+        RejectMachinePaths(avatarContacts, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-contacts.txt"), avatarContacts);
         string linkset = LinksetText();
         RejectMachinePaths(linkset, reference);
         File.WriteAllText(Path.Combine(directory, "linkset.txt"), linkset);
@@ -536,6 +658,12 @@ static partial class RecordOracle
             RejectMachinePaths(avatarModifier, reference);
             File.WriteAllText(Path.Combine(directory, file + ".txt"), avatarModifier);
         }
+        string avatarPushUp = AvatarPushText("push-avatar");
+        RejectMachinePaths(avatarPushUp, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-push-up.txt"), avatarPushUp);
+        string avatarPushFlood = AvatarPushText("push-flood");
+        RejectMachinePaths(avatarPushFlood, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-push-flood.txt"), avatarPushFlood);
         string avatarGuard = AvatarGuardText();
         RejectMachinePaths(avatarGuard, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-guard.txt"), avatarGuard);
@@ -580,6 +708,20 @@ static partial class RecordOracle
         string avatarLooseGate = AvatarLooseGateText();
         RejectMachinePaths(avatarLooseGate, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-loose-gate.txt"), avatarLooseGate);
+        // Q174 (P3.26): the attachment force across and against the wearer's
+        // weight, and the hover flat and on the slope, in the manifest's order.
+        string avatarForceAcross = AvatarForceAcrossText();
+        RejectMachinePaths(avatarForceAcross, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-force-across.txt"), avatarForceAcross);
+        string avatarForceWeight = AvatarForceWeightText();
+        RejectMachinePaths(avatarForceWeight, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-force-weight.txt"), avatarForceWeight);
+        string avatarHover = AvatarHoverText();
+        RejectMachinePaths(avatarHover, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-hover.txt"), avatarHover);
+        string avatarHoverSlope = AvatarHoverSlopeText();
+        RejectMachinePaths(avatarHoverSlope, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-hover-15.txt"), avatarHoverSlope);
         // Q195 (P3.75): the two shuttle channels — the rider on the keyframed
         // deck, standing and dropped.
         string shuttleStand = AvatarShuttleStandText();
@@ -630,6 +772,12 @@ static partial class RecordOracle
         string carturn = CarTurnText();
         RejectMachinePaths(carturn, reference);
         File.WriteAllText(Path.Combine(directory, "carturn.txt"), carturn);
+        // Q165 (P3.22a): the car channel, the ground branch's integrated run —
+        // the same configured car without the turn key, carrying the contact
+        // state and the gravity share the controller wrote at every heartbeat.
+        string car = CarDriveText();
+        RejectMachinePaths(car, reference);
+        File.WriteAllText(Path.Combine(directory, "car.txt"), car);
         // Q164 (P3.21b): the attract channels, the vertical attractor's
         // integrated return under the two perturbations the row names.
         string attractRoll = AttractRollText();
@@ -638,9 +786,92 @@ static partial class RecordOracle
         string attractPitch = AttractPitchText();
         RejectMachinePaths(attractPitch, reference);
         File.WriteAllText(Path.Combine(directory, "attract-pitch.txt"), attractPitch);
+        // Q167 (P3.23a): the airplane channel, the airborne thrust trace — the
+        // motor held for the channel's hold and then released, under buoyancy 1
+        // so the run never meets the ground the preset's own buoyancy would
+        // drop it onto.
+        string airplane = AirplaneText();
+        RejectMachinePaths(airplane, reference);
+        File.WriteAllText(Path.Combine(directory, "airplane.txt"), airplane);
         string castRayTerrain = CastRayTerrainText();
         RejectMachinePaths(castRayTerrain, reference);
         File.WriteAllText(Path.Combine(directory, "cast-ray-terrain.txt"), castRayTerrain);
+        // Q169 (P3.23c): the balloon channel, the lift and the settle of the
+        // stock InWorldz balloon under the region's own gravity, with the
+        // scenario's 40 s of heartbeats and the run's effective vehicle
+        // parameters as the exact corrective commands.
+        string balloon = BalloonText();
+        RejectMachinePaths(balloon, reference);
+        File.WriteAllText(Path.Combine(directory, "balloon.txt"), balloon);
+        // Q168 (P3.23b): the mouselook channels, the driver's camera's integrated
+        // trace. The turn runs the pin's own CI parameters for the scenario, so the
+        // pin's committed baseline for `iw-mouselook-turn` witnesses its summary; the
+        // hold and the hold-out are the same camera with the driver in and out of
+        // mouselook, which is the transition the row names; the bank run's airplane is
+        // held up by the scenario's own buoyancy 1 and never released.
+        string mouselookTurn = MouselookTurnText();
+        RejectMachinePaths(mouselookTurn, reference);
+        File.WriteAllText(Path.Combine(directory, "mouselook-turn.txt"), mouselookTurn);
+        string mouselookHold = MouselookHoldText();
+        RejectMachinePaths(mouselookHold, reference);
+        File.WriteAllText(Path.Combine(directory, "mouselook-hold.txt"), mouselookHold);
+        string mouselookHoldOut = MouselookHoldOutText();
+        RejectMachinePaths(mouselookHoldOut, reference);
+        File.WriteAllText(Path.Combine(directory, "mouselook-hold-out.txt"), mouselookHoldOut);
+        string mouselookBank = MouselookBankText();
+        RejectMachinePaths(mouselookBank, reference);
+        File.WriteAllText(Path.Combine(directory, "mouselook-bank.txt"), mouselookBank);
+        // Q171 (P3.24a): the motorcycle channel, the InWorldz type's preset as
+        // its own case over time. The pin's harness has no motorcycle scenario,
+        // so the recorder assembles one from the pin's own Scenario and Run API
+        // and drives the motors off, on and off again inside the run.
+        string motorcycle = MotorcycleText();
+        RejectMachinePaths(motorcycle, reference);
+        File.WriteAllText(Path.Combine(directory, "motorcycle.txt"), motorcycle);
+        // Q166 (P3.22b): the sled channel, the stored friction exact and the
+        // slide speed while it is in contact. The pin's harness has the sled
+        // scenario of its own, so the recorder runs that one and reads the run's
+        // words off the live scene, the actor and the controller.
+        string sled = SledText();
+        RejectMachinePaths(sled, reference);
+        File.WriteAllText(Path.Combine(directory, "sled.txt"), sled);
+        // Q205 (P3.85): the four crash channels, the recording the row's crash
+        // threshold closes on. The pin's harness has all four scenarios; no
+        // channel here recorded one until now, so the collision reduction
+        // (SummariseCollision) and both bodies' state per heartbeat are new words.
+        string crashWall = CrashWallText();
+        RejectMachinePaths(crashWall, reference);
+        File.WriteAllText(Path.Combine(directory, "crash-wall.txt"), crashWall);
+        string crashBox = CrashBoxText();
+        RejectMachinePaths(crashBox, reference);
+        File.WriteAllText(Path.Combine(directory, "crash-box.txt"), crashBox);
+        string crashHeadon = CrashHeadonText();
+        RejectMachinePaths(crashHeadon, reference);
+        File.WriteAllText(Path.Combine(directory, "crash-headon.txt"), crashHeadon);
+        string crashDrop = CrashDropText();
+        RejectMachinePaths(crashDrop, reference);
+        File.WriteAllText(Path.Combine(directory, "crash-drop.txt"), crashDrop);
+        // Q197 (P3.77): the sailboat channel, the InWorldz type whose preset is
+        // the only one in the legacy set carrying a wind efficiency, in two arms
+        // that differ in the region's wind module and in nothing else. The
+        // recorder runs the water arm twice, gives the live scene a wind module
+        // through the seam the pin's own host test uses on the first and leaves
+        // it holding none on the second, and refuses the pair unless the two
+        // texts differ only in the wind words, the scenario name and the run's
+        // own figures.
+        SailboatPair sailboat = SailboatPairText();
+        RejectMachinePaths(sailboat.Wind.Text, reference);
+        File.WriteAllText(Path.Combine(directory, "sailboat.txt"), sailboat.Wind.Text);
+        RejectMachinePaths(sailboat.Calm.Text, reference);
+        File.WriteAllText(Path.Combine(directory, "sailboat-calm.txt"), sailboat.Calm.Text);
+        // Q199c (P3.79c): the wide-top landing sample. The pin's harness has no
+        // seated-avatar scenario that keeps the avatar in physics — `avatar-sit`
+        // removes it — so the recorder assembles one from the pin's own Scenario
+        // and Run API over the sit-ray recording's wide-top seat, and samples the
+        // avatar's rest position before and after the landing.
+        string avatarSitWideTop = AvatarSitWideTopText();
+        RejectMachinePaths(avatarSitWideTop, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-sit-wide-top.txt"), avatarSitWideTop);
     }
 
 

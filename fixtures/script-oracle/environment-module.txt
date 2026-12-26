@@ -1,0 +1,23 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+section registration
+module-name EnvironmentModule
+interface-resolved true
+interface-is-the-module true
+cap-localhost-registers true
+cap-other-registers-nothing true
+section region-environment
+region-day-length 7200
+region-day-offset 1800
+parcel-day-length 86400
+parcel-day-offset 43200
+section deterministic
+region-day-length-answer 7200
+region-day-offset-answer 1800
+default-asset-0 3ae23978-ac82-bcf3-a9cb-ba6e52dcb9ad
+default-asset-1 59d1a851-47e7-0e5f-1ed7-6b715154f41a
+default-asset-2 5646d39e-d3d7-6aff-ed71-30fc87d64a92
+default-asset-3 00000000-0000-0000-0000-000000000000
+section day-fraction-region
+clock t 1797984035.9915469 1797984035.991745 answer 0.25499886
+section day-fraction-parcel
+clock t 1797984035.991872 1797984035.991917 answer 0.5004166

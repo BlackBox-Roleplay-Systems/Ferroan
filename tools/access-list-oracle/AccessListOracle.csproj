@@ -23,6 +23,8 @@
            Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing OpenSim.Region.CoreModules." />
     <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/World/Land/LandObject.cs')"
            Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing LandObject.cs." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Tests/OpenSim.Tests.Common/OpenSim.Tests.Common.csproj')"
+           Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing OpenSim.Tests.Common." />
   </Target>
 
   <ItemGroup>
@@ -39,6 +41,15 @@
       <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
     </ProjectReference>
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/OpenSim.Region.CoreModules.csproj">
+      <Private>true</Private>
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
+    <!-- The ban-enforcement rows (Q653, P5.4c) drive EnforceBans and
+         SendOutNearestBanLine over real ScenePresences, and the pin's own
+         login harness is what makes one: SceneHelpers.SetupScene plus
+         SceneHelpers.AddScenePresence, the route tools/estate-delta-oracle
+         takes for its presence rows (Q618). Tests.Common is where both live. -->
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Tests/OpenSim.Tests.Common/OpenSim.Tests.Common.csproj">
       <Private>true</Private>
       <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
     </ProjectReference>

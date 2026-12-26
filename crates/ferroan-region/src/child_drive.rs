@@ -55,7 +55,7 @@ use std::sync::Arc;
 use ferroan_scene::{ChildNotice, ChildPass, TerrainFrame};
 use uuid::Uuid;
 
-use crate::children::{Admission, NeighbourView, PostReport, admission_events};
+use crate::children::{Admission, ChildBook, NeighbourView, PostReport, admission_events};
 use crate::config::RegionConfig;
 use crate::grid::{GridClient, VisibleNeighbour, VisibleNeighbours};
 use crate::simulation::SimulationState;
@@ -99,8 +99,30 @@ pub async fn run(
 
 /// Send a close that an aborted admission staged after logout. The drive
 /// task has stopped, so its guard has already dropped.
+///
+/// The process shutdown awaits this to completion. A runtime stop does not: it
+/// runs [`close_staged_closes`] in a task of its own, because the book is
+/// drained before the first `DELETE` is sent and a future dropped in between
+/// drops every close not yet sent with it.
 pub async fn close_staged_after_stop(simulation: &SimulationState) {
-    let staged = simulation.child_book().take_every_staged_close();
+    close_staged_closes(simulation.child_book()).await;
+}
+
+/// The sends [`close_staged_after_stop`] makes, over a book the caller owns.
+///
+/// The takes are the book's own: `take_every_staged_close` removes each agent's
+/// ready staged closes and drops the agent's book once it is empty, so from the
+/// first statement on the decided closes exist only here, in this call's own
+/// `staged`. That is what makes the wait for this function worth owning rather
+/// than bounding and dropping — `RegionStop`'s `staged-closes` leg hands the
+/// book to a task it keeps a handle for, so a bound that fires, or a caller
+/// abandoned inside the wait, leaves the closes with the task instead of in a
+/// local the dropped future takes with them. Each `DELETE` is bounded at
+/// `CLOSE_TIMEOUT` on its own (`crates/ferroan-region/src/simulation_client.rs`
+/// 75, set at 685), and a failure is logged at debug and dropped exactly as the
+/// unbounded process-shutdown call drops it.
+pub(crate) async fn close_staged_closes(book: Arc<ChildBook>) {
+    let staged = book.take_every_staged_close();
     if staged.is_empty() {
         return;
     }

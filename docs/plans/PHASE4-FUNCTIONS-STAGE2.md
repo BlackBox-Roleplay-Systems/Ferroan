@@ -1124,7 +1124,7 @@ Live: the bot receives the particle system in the object update on both servers.
 
 P4.S11 (Q305) at the pin: 21 methods. Rows P4.G11.1 to P4.G11.2, queue Q493 to Q494. Of these, 3 stay on the stage-1 rows in the first table below.
 
-The sweep is P4.8. The detect record is P4.5. Touch and collision posts are P4.20. These rows are the getters over the record. `llSensor`, `llSensorRepeat` and `llSensorRemove` stay on P4.8.
+The sweep is P4.8. The detect record is P4.5. Touch and collision posts are P4.20. These rows are the getters over the record. `llSensor`, `llSensorRepeat` and `llSensorRemove` stay on P4.8. This row also inherits one named debt from P4.G11.1 (Q493): that row's fourth oracle case, a sensor hit on each type, needs this row's sensors. The manager moved this row behind Q493 on 14 December 2026, so Q493's recording ships without the case and names it here rather than dropping it: the sensor post is what would exercise the three type flags the identity recording does not — `DETECT_TYPE_ACTIVE` (2), `DETECT_TYPE_SCRIPTED` (8) and `DETECT_TYPE_OS_NPC` (`0x01000000`; `Source/OpenSim.Region.ScriptEngine.Shared/Helpers.cs` 97-101 at Pin10) — and the scripted refinement at `Helpers.cs` 303-316, which types a collider whose linkset root holds a script `10` or adds `SCRIPTED` to it. The case closes with this row's recording, not with a new getter.
 
 | Stage-1 function | Row | `ISystemAPI.cs` | Phlox body |
 | --- | --- | --- | --- |
@@ -1134,7 +1134,7 @@ The sweep is P4.8. The detect record is P4.5. Touch and collision posts are P4.2
 
 ### P4.G11.1 Detected identity
 
-Queue Q493. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.5 (Q239), P4.8 (Q242) and P4.20 (Q272).
+Queue Q493. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.5 (Q239) and P4.20 (Q272). P4.8 (Q242) left this list on 14 December 2026, when the manager moved the sensors row behind this one, and `WORK_QUEUE.md` carries the move in Q493's and Q242's status rows; the one oracle case that needed P4.8, a sensor hit on each type, is not dropped by the move — it is the debt named under P4.8 above, and it closes with Q242's sensors.
 
 | Function | `ISystemAPI.cs` | Phlox body | Shim | YEngine | Gate, shipped `Allow_` |
 | --- | --- | --- | --- | --- | --- |

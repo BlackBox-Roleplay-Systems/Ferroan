@@ -345,6 +345,11 @@ var recording = new
 // the wire, so they are recorded beside the datagrams and not inside them.
 var queue = QueueCases.Run();
 
+// The MapLayer capability, the four configuration keys and the two pieces of
+// OnHTTPGetMapImage this recording can reach are a recording of their own: they
+// are the module's HTTP and configuration surface rather than its grid rows.
+var layer = LayerCases.Run(revision);
+
 // The map name search runs the pin's own handler over a grid double and the
 // pin's own decode over the packet's name field; its recording is the
 // datagrams both categories carried, the calls the double took and the
@@ -353,6 +358,7 @@ var search = SearchCases.Run();
 
 if (!Write(directory, action, "blocks", recording)
     || !Write(directory, action, "queue", queue)
+    || !Write(directory, action, "layer", layer)
     || !Write(directory, action, "search", search))
     return 1;
 return 0;

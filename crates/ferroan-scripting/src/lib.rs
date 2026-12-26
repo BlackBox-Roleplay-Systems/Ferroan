@@ -127,10 +127,12 @@ mod error;
 mod events;
 #[allow(unsafe_code)]
 mod executor;
+mod framework_gzip;
 mod framework_text;
 mod functions;
 mod halcyon;
 mod json;
+mod key_value;
 mod lane;
 mod link_message;
 mod listens;
@@ -138,6 +140,7 @@ mod mindelay;
 mod number;
 mod object;
 mod ossl_gate;
+mod part_facts;
 mod permissions;
 mod routing;
 mod runtime;
@@ -149,6 +152,7 @@ mod slots;
 mod snapshot;
 mod state_doc;
 mod stats;
+mod teleport_throttle;
 mod thread;
 mod throttles;
 mod timers;
@@ -157,6 +161,7 @@ mod touchcollision;
 mod wallclock;
 mod write;
 mod xstate;
+mod zlib_deflate;
 
 // The `script.replace-chars` refusal counter is process-global, and two
 // tests drive a refusal past that cap: the entry test in `functions` and
@@ -185,9 +190,10 @@ pub use executor::{
     ASSET_BYTES, CHANGED_REGION_START, CHUNK_BYTES, DEFAULT_MEMORY_LIMIT, ExecError, Executor,
     HeadOutcome, HostSay, HostScriptRun, MEMORY_LIMIT_BYTES, MemoryFault, MemoryGrow, MemoryHost,
     MemoryPair, PERMS_EVENTS, PERMS_KEY_BYTES, PERMS_SAYS, PERMS_SLICES, PermsRun, QUANTA_RESUMES,
-    QuantaRun, RanEvent, RegionStart, SAY_LIST_BYTES, SAY_LIST_COUNT, START_SAY_BYTES, START_SAYS,
-    STATE_BYTES, UrlHost, UrlRequestAnswer, admit_asset_len, admit_memory_grow, admit_source_len,
-    admit_state_len,
+    QuantaRun, RanEvent, RegionStart, RotationArithmetic, SAY_LIST_BYTES, SAY_LIST_COUNT,
+    START_SAY_BYTES, START_SAYS, STATE_BYTES, UrlHost, UrlRequestAnswer, admit_asset_len,
+    admit_memory_grow, admit_source_len, admit_state_len, force_rotation_arithmetic,
+    rotation_arithmetic,
 };
 #[cfg(feature = "conformance")]
 pub use executor::{ConformanceCase, ConformanceRun, set_conformance_coroutine_finally};
@@ -205,22 +211,26 @@ pub use halcyon::{CodecError, CodecHost, CodecParam, iw_string_codec};
 
 pub use error::Failure;
 pub use events::{
-    ControlPost, DataserverPost, EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, HttpResponsePost,
-    LinkMessagePost, ListenPost, OTHER_ANSWER_LIMIT, ObjectEvent, ObjectPost, POST_DATA_BYTES,
-    POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS,
-    POST_HTTP_BODY_BYTES, POST_KEY_BYTES, POST_LINK_TEXT_BYTES, POST_MESSAGE_BYTES,
-    POST_NAME_BYTES, PostRef, Posted, PostedEvent, PostedQueue, RemoteDataPost, RestoredEvent,
-    RestoredParam, SessionPost,
+    ControlPost, DamageAdjust, DamageEventKind, DamagePost, DataserverPost, EVENT_QUEUE_DEPTH,
+    EVENT_RETAIN, EventQueue, HttpResponsePost, LinkMessagePost, LinksetDataPost, ListenPost,
+    OTHER_ANSWER_LIMIT, ObjectEvent, ObjectPost, ObjectTouchPart, ObjectTouchRoute,
+    POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES,
+    POST_DETECT_RECORDS, POST_HTTP_BODY_BYTES, POST_KEY_BYTES, POST_LINK_TEXT_BYTES,
+    POST_LINKSET_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedEvent,
+    PostedQueue, RemoteDataPost, RestoredEvent, RestoredParam, SessionPost, TargetEvent,
+    TargetPost,
 };
 pub use functions::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, IwInt, IwList, IwListError, IwParseError,
-    ListSortError, LslValue, RegexCall, RegexListEntry, RegexOutcome, Shout, dotnet_long_date,
-    dotnet_long_time, float_text, iw_format_string_with, iw_list_includes_elements,
-    iw_list_remove_duplicates, iw_list_remove_elements, iw_match_list, iw_match_string,
-    iw_parse_string2_list, iw_reverse_list, ll_list_sort, ll_list_sort_strided,
-    ll_sort_list_strided, ordinal_index_of, os_format_string, pst_wallclock_at, pst_wallclock_now,
-    single_text, strict_utf8_text, string_to_bytes_no_term, try_parse_double,
-    try_parse_float_component, uuid_try_parse,
+    ListSortError, LslValue, NO_ENVIRONMENT_DAY_FRACTION, RegexCall, RegexListEntry, RegexOutcome,
+    Shout, apparent_time_seconds, apparent_time_string, camera_aspect, camera_fov, cast_to_int,
+    dotnet_long_date, dotnet_long_time, escape_url, float_text, float_to_integer,
+    iw_format_string_with, iw_list_includes_elements, iw_list_remove_duplicates,
+    iw_list_remove_elements, iw_match_list, iw_match_string, iw_parse_string2_list,
+    iw_reverse_list, ll_list_sort, ll_list_sort_strided, ll_sort_list_strided, ordinal_index_of,
+    os_format_string, pst_wallclock_at, pst_wallclock_now, single_text, strict_utf8_text,
+    string_to_bytes_no_term, try_parse_double, try_parse_float_component, try_parse_integer,
+    uuid_try_parse,
 };
 pub use json::{
     Element, JSON_ARRAY, JSON_DEPTH, JSON_FALSE, JSON_INVALID, JSON_NULL, JSON_NUMBER, JSON_OBJECT,
@@ -238,8 +248,9 @@ pub use listens::{
     CHAT_DIRECT, CHAT_OWNER, CHAT_REGION, CHAT_SAY, CHAT_SHOUT, CHAT_WHISPER, Chat,
     DEFAULT_MAX_LISTEN_EVENTS_PER_SECOND, DEFAULT_MAX_LISTENS_PER_REGION,
     DEFAULT_MAX_LISTENS_PER_SCRIPT, DEFAULT_SAY_DISTANCE, DEFAULT_SHOUT_DISTANCE,
-    DEFAULT_WHISPER_DISTANCE, LISTEN_FILTER_BYTES, LISTEN_TEXT_BYTES, ListenEvent, ListenHost,
-    ListenLimits, ListenManager, ListenRouter, ListenSink,
+    DEFAULT_WHISPER_DISTANCE, LISTEN_FILTER_BYTES, LISTEN_REGEX_TIMED_OUT_NOTICE,
+    LISTEN_TEXT_BYTES, ListenEvent, ListenHost, ListenLimits, ListenManager, ListenRouter,
+    ListenSink, OS_LISTEN_REGEX_MESSAGE, OS_LISTEN_REGEX_NAME,
 };
 pub use number::format_f32;
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
@@ -253,7 +264,7 @@ pub use routing::{
     YENGINE_ONLY_ROUTE, choice_from_flags, header_engine, refuse_yengine_only,
     refuse_yengine_only_if, resolve_engine, yengine_only,
 };
-pub use runtime::{HttpReleaseHook, ScriptTotals, SharedRuntime};
+pub use runtime::{DamageHandoff, HttpReleaseHook, ScriptTotals, SharedRuntime};
 pub use scene::{
     ListValue, SceneAnswer, SceneArgs, SceneBridge, SceneCall, SceneOwner, SceneValue, SessionId,
     charge_answer_items,
@@ -262,13 +273,24 @@ pub use scene::{
 /// by build.rs from the one scan the pure ids and the shim's enums come
 /// from. The region frame's scene-call handler matches on these, and the
 /// generated dispatch in the executor module reads them through the same
-/// module, so the frame and the shim cannot drift from the markers.
+/// module, so the frame and the shim cannot drift from the markers. The
+/// module also carries the master-switch test the scene entry runs for the
+/// ids whose pin bodies open with the gate, generated from the same scan
+/// (Q545): the entry's frameless path runs it where the dispatch never runs.
 pub mod scene_ids {
     include!(concat!(env!("OUT_DIR"), "/ferroan_scene_ids.rs"));
 }
+/// The prim facts a service-lane email body asks the frame for (Q370), and the
+/// seat the frame installs to answer them: `docs/decisions/D-Q370-service-lane-prim-facts-request.md`.
+pub use part_facts::{LOCAL_PRIM_CAP, PartFacts, PartFactsAsk};
 /// The service door (Q273a): the region's services a lane body reaches, and the
-/// per-session box the thread makes one of at a region start.
-pub use service::{EMAIL_POST_BYTES, ServiceDoor, ServiceDoorSource, ServiceHost, ServiceMail};
+/// per-session box the thread makes one of at a region start. The key-value
+/// reaches Q445's bodies read through ride the same trait, with their
+/// [`KvDoorError`].
+pub use service::{
+    EMAIL_POST_BYTES, EmailSend, KvDoorError, ServiceDoor, ServiceDoorSource, ServiceHost,
+    ServiceMail,
+};
 pub use slots::{GlobalArray, assign_global_slots, state_names};
 pub use snapshot::{SNAPSHOT_BYTES, snapshot_globals};
 // P4.24c (Q279): the YEngine state document — the XML wrapper around the
@@ -294,11 +316,21 @@ pub use stats::{
     VIEWER_SLOT_TOTAL_PRIM, VIEWER_SLOT_UNACKED_BYTES, VIEWER_STAT_IDS, reported_viewer_stats,
     script_sim_stats_packet, script_stat_blocks, script_stats, sim_stats_message,
 };
+/// The `ll` teleport throttle (Q482d, P4.G9.8d): the pin's per-script token
+/// bucket over its three `ll` teleport functions, with its burst, its refill
+/// and its lockout, on a clock the caller supplies so a test can freeze it and
+/// a replay can inject it. The three functions themselves are not bound on
+/// this branch; Q482b owns them.
+pub use teleport_throttle::{
+    SL_TELEPORT_BURST, SL_TELEPORT_LOCKOUT_MS, SL_TELEPORT_REFILL_MS, TeleportCall,
+    TeleportThrottle,
+};
 pub use thread::{
-    DEBUG_CHANNEL, DocumentStart, MIN_DELAY_EVENTS, MIN_TIMER_INTERVAL_SECONDS, PERMS_SESSIONS,
-    POSTED_EVENTS, PostedEvents, PostedObjectEvent, PostedOutcome, REGION_HELD, REGION_PUMP_DRIVES,
-    REGION_PUMP_PASSES, REZZED, RUN_QUEUE, RegionDelay, RegionEvent, RegionNote, RegionPump,
-    RegionSink, RezError, RunState, SLEEP_HEAP, SavedScript, Schedule, ScheduleError, ScriptThread,
+    BoundedSave, DEBUG_CHANNEL, DamageLaneFactory, DocumentStart, MIN_DELAY_EVENTS,
+    MIN_TIMER_INTERVAL_SECONDS, PERMS_SESSIONS, POSTED_EVENTS, PostedEvents, PostedObjectEvent,
+    PostedOutcome, REGION_HELD, REGION_PUMP_DRIVES, REGION_PUMP_PASSES, REZZED, RUN_QUEUE,
+    RegionDelay, RegionEvent, RegionNote, RegionPump, RegionSink, RestoreRouting, RezError,
+    RunState, SAVE_BOUND, SLEEP_HEAP, SavedScript, Schedule, ScheduleError, ScriptThread,
     SessionState, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY, TOUCH_INTERVAL_MS,
     ThreadError, Wake,
 };
@@ -307,8 +339,9 @@ pub use tokenize::{
     MAX_NAME_LEN, MAX_STRING_LEN, SOURCE_CHARS, Stream, Token, source_hash, tokenize,
 };
 pub use wallclock::{
-    WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds, lookup_zone, timestamp_text,
-    unix_seconds, wallclock_seconds,
+    WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds, lookup_zone, time_of_day_hours,
+    time_of_day_seconds, timestamp_text, unix_seconds, unix_time_since_epoch_secs,
+    wallclock_seconds,
 };
 pub use write::{ArrayData, Encode, ListData, MigrateWriter, write_migrate_arrays};
 pub use xstate::{

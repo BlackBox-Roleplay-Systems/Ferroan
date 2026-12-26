@@ -325,3 +325,206 @@ async fn the_first_gate_reads_the_region_setting_for_a_join() {
     assert_eq!(heard, 1, "the manager stands over the union and hears once");
     assert_eq!(chunk_sequences(&overlays(&feed)), vec![0, 1, 2, 3]);
 }
+
+/// Q224: the pin's `performFinalLandJoin` removes each slave (916,
+/// `TriggerLandObjectRemoved` → `RemoveLandObject` through `Scene.cs` 954) and
+/// then stores the master (917, `UpdateLandObject` → `TriggerLandObjectAdded` →
+/// `StoreLandObject` through `Scene.cs` 953). The frame answers those two events
+/// with two messages on the persistence channel, removals first, which is the
+/// pin's own order; behind a full writer channel the two arrive on **one**
+/// message, where `write_land` still runs every removal before the store.
+///
+/// The store's payload is the union. `JoinLand` sets the master's bitmap to the
+/// merged one at 1400-1401, inside the land list's lock and before
+/// `performFinalLandJoin` runs, and `SetLandBitmap` ends in
+/// `ForceUpdateLandInfo`, which writes `ConvertLandBitmapToBytes` into
+/// `LandData.Bitmap` — so 917's `UpdateLandObject` stores the union, not the
+/// cells the master arrived claiming.
+#[tokio::test]
+async fn a_parcel_join_queues_the_slaves_removals_then_the_masters_store() {
+    let owner = default_parcel_owner();
+    // Q224: the master arrives claiming the west half alone. Seeding those bytes
+    // is what makes the assertion below mean anything — the load's bytes and
+    // the writer's whole-region fallback for a payload carrying none would
+    // otherwise both be indistinguishable from the union the join stores.
+    let cover = join_cover(owner);
+    let mut arrived = cover.by_local_id(1).expect("the west half").clone();
+    arrived.stored_bitmap = Some(Arc::from(west_half()));
+    let parcels = Arc::new(cover.replaced(1, arrived).expect("the seeded west half"));
+    let mut scene = scene_with(&parcels);
+    let held: Vec<Uuid> = parcels.parcels().iter().map(|parcel| parcel.id).collect();
+    assert!(held.len() > 1, "the cover holds more than one parcel");
+
+    apply(
+        Inbound::ParcelJoin {
+            agent: owner,
+            west: 0,
+            south: 0,
+            east: 256,
+            north: 256,
+        },
+        &mut scene,
+    );
+
+    let first = take_queued(&mut scene).expect("the join queues the removals");
+    assert!(
+        first.land.is_none(),
+        "the removals go out before the master is stored, as 916 precedes 917"
+    );
+    assert!(
+        !first.removals.is_empty(),
+        "the join dropped parcels, so it removes them"
+    );
+    let joined: Vec<(Uuid, i32, i32)> = scene
+        .parcels
+        .as_ref()
+        .unwrap()
+        .parcels()
+        .iter()
+        .map(|parcel| (parcel.id, parcel.local_id, parcel.area))
+        .collect();
+    for id in &first.removals {
+        assert!(
+            held.contains(id),
+            "a removal names a parcel the region held"
+        );
+        let (_, local_id, _) = joined
+            .iter()
+            .find(|(parcel, _, _)| parcel == id)
+            .expect("the removed parcel keeps its slot");
+        assert_eq!(
+            *local_id, 0,
+            "and the slot is zeroed, as `Join::removed` records: {id}"
+        );
+    }
+
+    let second = take_queued(&mut scene).expect("the join queues the master's store");
+    let land = second.land.expect("the master is stored");
+    let (_, master_local_id, master_area) = joined
+        .iter()
+        .find(|(parcel, _, _)| *parcel == land.parcel.id)
+        .expect("the master stands in the joined map");
+    assert_ne!(*master_local_id, 0, "the master keeps its local id");
+    assert_eq!(
+        *master_area, land.parcel.area,
+        "and the stored row is the union the map now holds"
+    );
+    assert_eq!(
+        land.bitmap.as_deref(),
+        Some(whole_region().as_slice()),
+        "Q224: 1400-1401 merge the slaves' bitmaps into the master's and \
+         ForceUpdateLandInfo re-encodes it into LandData.Bitmap before 917 \
+         stores the row, so the master carries the union and not the west half \
+         it arrived claiming"
+    );
+    assert!(
+        !first.removals.contains(&land.parcel.id),
+        "the master is stored, not removed"
+    );
+    assert!(
+        second.removals.is_empty(),
+        "one join, one removal message and one store message"
+    );
+    assert!(take_queued(&mut scene).is_none(), "and nothing else");
+}
+
+/// Q224: the writer's full channel hands a message back, and the arm that takes
+/// it apart puts **both** halves back — the pending store into its one slot and
+/// the removals into the list, through the same bound `queue_land_removals`
+/// uses, so the two doors share one cap. Nothing else exercises that arm: a
+/// divide removes no parcel, and every join test above runs against an empty
+/// channel. What it must not do is lose a removal — the loss
+/// `docs/limits/region.land-removals.md` warns about, a removal the writer never
+/// runs leaving a `land` row the next load reads back as a parcel the region no
+/// longer holds — nor count one twice.
+///
+/// The cap itself is covered by `the_removal_queue_keeps_what_fits_and_refuses_the_rest`,
+/// which reaches `requeue_removals` through `queue_land_removals`; what is added
+/// here is the call site inside the flush.
+#[tokio::test]
+async fn a_full_channel_hands_a_join_s_removals_back_once() {
+    let owner = default_parcel_owner();
+    let cover = join_cover(owner);
+    let mut arrived = cover.by_local_id(1).expect("the west half").clone();
+    arrived.stored_bitmap = Some(Arc::from(west_half()));
+    let parcels = Arc::new(cover.replaced(1, arrived).expect("the seeded west half"));
+    let mut scene = scene_with(&parcels);
+    let held: Vec<Uuid> = parcels.parcels().iter().map(|parcel| parcel.id).collect();
+    assert!(held.len() > 1, "the cover holds more than one parcel");
+
+    // The four-slot channel is full before the join runs, so both of its flushes
+    // are handed back: `queue_land_removals` flushes on its own, and so does
+    // `queue_land_write` with the master's store.
+    for _ in 0..4 {
+        scene
+            .backup_tx
+            .try_send(crate::persist::QueuedBackup {
+                batch: crate::persist::BackupBatch::default(),
+                land: None,
+                removals: Vec::new(),
+                done: None,
+                finish: false,
+            })
+            .expect("the four-slot channel takes its fillers");
+    }
+
+    apply(
+        Inbound::ParcelJoin {
+            agent: owner,
+            west: 0,
+            south: 0,
+            east: 256,
+            north: 256,
+        },
+        &mut scene,
+    );
+
+    let removed = scene.land_queue.removals.clone();
+    assert!(
+        !removed.is_empty(),
+        "the join dropped parcels, so the requeue arm has something to hand back"
+    );
+    let mut seen: Vec<Uuid> = Vec::new();
+    for id in &removed {
+        assert!(!seen.contains(id), "no removal counted twice: {id}");
+        seen.push(*id);
+        assert!(
+            held.contains(id),
+            "a removal names a parcel the region held: {id}"
+        );
+    }
+    let pending = scene
+        .land_queue
+        .pending
+        .first()
+        .expect("the master's store came back into the pending list");
+    assert_eq!(
+        pending.parcel.area, 65536,
+        "and it is the union the join produced, not the half the master arrived as"
+    );
+
+    // The channel is drained, so the next flush delivers both halves in one
+    // message. The writer runs a message's removals before its store, so one
+    // message can carry the master and its slaves in the pin's order.
+    for _ in 0..4 {
+        scene
+            ._backup_hold
+            .as_mut()
+            .expect("the test scene holds the receiver")
+            .try_recv()
+            .expect("the four fillers leave");
+    }
+    scene.flush_pending_land();
+    let queued = take_queued(&mut scene).expect("the flush delivers the join's write");
+    let land = queued.land.expect("the master is stored");
+    assert_eq!(land.parcel.area, 65536);
+    assert_eq!(
+        queued.removals, removed,
+        "the same removals, once each, in the order 916 ran them"
+    );
+    assert!(
+        scene.land_queue.removals.is_empty() && scene.land_queue.pending.is_empty(),
+        "and the queue is empty again: nothing left behind, nothing duplicated"
+    );
+    assert!(take_queued(&mut scene).is_none(), "one message, not two");
+}

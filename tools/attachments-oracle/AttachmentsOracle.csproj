@@ -1,0 +1,117 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <RootNamespace>Ferroan.AttachmentsOracle</RootNamespace>
+    <AssemblyName>AttachmentsOracle</AssemblyName>
+    <Description>The pinned [Attachments] config verdicts, the attachments report formats (P2.13b, Q571b) and the detach outcomes and save-queue close outcomes the pinned AttachmentsModule and AvatarFactoryModule write (P2.13d, Q571d).</Description>
+    <AnalysisLevel>none</AnalysisLevel>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <UseSharedCompilation>false</UseSharedCompilation>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- The pin's ConsoleDisplayList.cs is compiled from the checkout named
+         by FerroanRef; it is not copied into this repository. -->
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <!-- Static graph restore drops ProjectReference items on this external tree. -->
+    <RestoreUseStaticGraphEvaluation>false</RestoreUseStaticGraphEvaluation>
+    <NoWarn>CA1416</NoWarn>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- FERROAN_REF wins when FerroanRef was not passed as a property, as the
+         npc oracle's project does: the shared checkouts root is not always
+         under $HOME. The attachments rows are Pin10 rows (docs/REFERENCES.md),
+         so the default root is the Pin10 checkout's parent. -->
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(FERROAN_REF)' != ''">$(FERROAN_REF)</FerroanRef>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(HOME)' != ''">$(HOME)/Git/reference</FerroanRef>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(USERPROFILE)' != ''">$(USERPROFILE)/Git/reference</FerroanRef>
+  </PropertyGroup>
+
+  <Target Name="RequireFerroanRef" BeforeTargets="Restore;Build">
+    <!-- The reference root must be absolute. A relative `FERROAN_REF` or
+         `-p:FerroanRef` resolves against the msbuild process directory rather
+         than this project's, so the `Compile` and `EmbeddedResource` items
+         below could read a checkout the xtask's revision check never
+         validated — the two-directories failure the object-say oracle's
+         guard records. The xtask passes an absolute path (its task clone under
+         `.scratch/oracle-sources`), so this fires only on a hand-run that
+         leaves the value relative. -->
+    <Error Condition="'$(FerroanRef)' != '' AND !$([System.IO.Path]::IsPathFullyQualified('$(FerroanRef)'))"
+           Text="FerroanRef ('$(FerroanRef)') is not an absolute path: set FERROAN_REF to the absolute reference checkouts root." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Avatar/Attachments/AttachmentsModule.cs')"
+           Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing OpenSim.Region.CoreModules/Avatar/Attachments/AttachmentsModule.cs." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Tests/OpenSim.Tests.Common/Helpers/SceneHelpers.cs')"
+           Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing Tests/OpenSim.Tests.Common/Helpers/SceneHelpers.cs." />
+  </Target>
+
+  <!-- The pin's own test scene infrastructure, compiled from the checkout and
+       not copied (Q571d): SceneHelpers builds the TestScene, the presence and
+       the test object the detach run drives, the setup the pin's own
+       AttachmentCameraTests.cs (60) uses — the real AttachmentsModule beside
+       BasicInventoryAccessModule. It flows in OpenSim.Region.Framework
+       (Scene, ScenePresence, SceneObjectGroup, AvatarAppearance),
+       OpenSim.Region.CoreModules (AttachmentsModule, AvatarFactoryModule,
+       BasicInventoryAccessModule), BasicPhysics (the physics scene, no native
+       loads) and the services SceneHelpers starts. The Q571b recordings need
+       no part of it and do not use it; the depth-1 concern that kept this
+       project reference-free is recorded at docs/found/Q263.md and
+       docs/found/Q336.md, and the task clone the xtask prepares carries the
+       history Nerdbank.GitVersioning walks (the take oracle builds the same
+       way). -->
+  <ItemGroup>
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Tests/OpenSim.Tests.Common/OpenSim.Tests.Common.csproj">
+      <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false</AdditionalProperties>
+    </ProjectReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- This tool's own sources. -->
+    <Compile Include="Program.cs" />
+    <!-- The pinned console list the report's table rows are laid out by,
+         compiled from the checkout and not copied. ConsoleDisplayList.cs is
+         BSD-3-Clause (OpenSimulator); it stays under its original licence in
+         the reference tree. -->
+    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework.Console/ConsoleDisplayList.cs" Link="Pin/ConsoleDisplayList.cs" />
+    <!-- The shipped master ini and the standalone include, so the shipped
+         [Attachments] block and the shipped [Modules] InventoryAccessModule
+         key run from the pin's own bytes and not from a transcription. They
+         stay in the reference tree; only their bytes enter this assembly. -->
+    <EmbeddedResource Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Server.RegionServer/AppData/RegionServerDefaults.ini">
+      <Link>RegionServerDefaults.ini</Link>
+    </EmbeddedResource>
+    <EmbeddedResource Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Server.RegionServer/AppData/config-include/Standalone.ini">
+      <Link>Standalone.ini</Link>
+    </EmbeddedResource>
+    <!-- The pin's module source, embedded so the gate's warning line is the
+         `LogWarning` literal its RegionLoaded (119) logs, read out of the
+         pin's own bytes and not typed into the program. It stays in the
+         reference tree; only its bytes enter this assembly. -->
+    <EmbeddedResource Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Avatar/Attachments/AttachmentsModule.cs">
+      <Link>AttachmentsModule.cs</Link>
+    </EmbeddedResource>
+    <!-- The pin's avatar factory source, embedded so the save queue's two
+         close-outcome warnings — FlushAppearanceSaveOnClose's "could not be
+         flushed on close - no presence. The change is lost." (138-140) and
+         SaveAppearance's "dropping queued appearance save ... The change is
+         lost." (897-899) — are read out of the pin's own bytes and not typed
+         into the program (Q571d). It stays in the reference tree; only its
+         bytes enter this assembly. -->
+    <EmbeddedResource Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Avatar/AvatarFactory/AvatarFactoryModule.cs">
+      <Link>AvatarFactoryModule.cs</Link>
+    </EmbeddedResource>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The pinned Nini and the OpenMetaverse build Tranquillity ships
+         (`Directory.Build.props` 29–33 at Pin10). The boolean reads and the
+         UUID, Vector3 and AttachmentPoint types are the pinned ones, not a
+         reimplementation. -->
+    <PackageReference Include="nini-core" Version="0.9.2.16" />
+    <PackageReference Include="UtopiaSkye.OpenMetaverse" Version="1.2.9" />
+    <PackageReference Include="UtopiaSkye.OpenMetaverse.Types" Version="1.2.9" />
+  </ItemGroup>
+
+</Project>

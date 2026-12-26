@@ -28,6 +28,9 @@
 //     (GetRegionRange 425-474, GetRegionByUUID 219-249)
 //   Source/OpenSim.Services.Interfaces/IGridService.cs
 //     (GridRegion.ToKeyValuePairs 411-439, the dictionary constructor 326-409)
+//   Source/OpenSim.Region.CoreModules/World/Estate/EstateConnector.cs
+//     (SendToEstate 144-189, the region-row read behind
+//     [`region_server_by_uuid`], Q725)
 //   Source/OpenSim.Server.Base/ProtocolVersions.cs
 //   Read with Source/OpenSim.Server.Handlers/Grid/GridServerPostHandler.cs
 //     (GetRegionRange 414-461, which answers the range)
@@ -79,7 +82,10 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::time::Duration;
 
-use ferroan_client::{HomeInfo, HomeOutcome, HomeSource, MapBlockRow, REGION_SIZE};
+use ferroan_client::{
+    HomeInfo, HomeOutcome, HomeSource, LandmarkRegionOutcome, LandmarkRegionSource, MapBlockRow,
+    REGION_SIZE, TeleportNameOutcome, TeleportNameSource,
+};
 use ferroan_diag::{
     Action, GRID_NAME_SEARCH_ROWS, Hit, Kind, NEIGHBOUR_DNS, REGION_PRESENCE_LOGOUT, hit,
 };
@@ -98,7 +104,14 @@ use crate::config::RegionConfig;
 // methods, and one cell it refuses empties the whole range.
 use crate::xmlrpc::trim_pin_whitespace;
 
-const MAX_SERVICE_REPLY: usize = 1024 * 1024;
+/// Bytes in one Robust service reply. Every form client in this crate reads its
+/// reply through [`ferroan_http::post_form_with`] with this bound, so a service
+/// that answers an unbounded document is refused with a readout
+/// (`http.response-bytes`) rather than read. The pin's own buffer is 250 MiB
+/// (`WebUtil.cs` 298, `MaxResponseContentBufferSize`), so this is a Ferroan
+/// tightening; the authentication client (P5.76a2, Q694b) shares it rather than
+/// carrying a second figure.
+pub(crate) const MAX_SERVICE_REPLY: usize = 1024 * 1024;
 /// Account level lookup during admission. A miss or a timeout is not a god.
 const ACCOUNT_LEVEL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// Transport attempts one serve-end Presence logout may make (Q269). The
@@ -289,6 +302,32 @@ impl GridUserClient {
         })
     }
 
+    /// `GridUserInfo.Login`, the cell `XmlRpcUserExistsMethod` reads to answer
+    /// `lastlogin` (RemoteAdminPlugin.cs 1291-1297 at Pin10 `7dbaf74dd6`).
+    /// `None` when GridUser holds no row — the connector's null `GridUserInfo`
+    /// (GridUserServicesConnector.cs 220-229), which the method answers with
+    /// `lastlogin` 0 and `success` true (1294-1297) — and `Some(0)` for a row
+    /// whose `Login` cell is absent or is not one of the two spellings D37
+    /// names. Both read as the epoch, which is what the pinned runtime answers
+    /// for a user who has never logged in: `GridUserService.ToInfo` leaves
+    /// `Login` at `Util.UnixEpoch` when its `Int32.TryParse` of the stored cell
+    /// fails (GridUserService.cs 200-203), and `Util.ToUnixTime` of the epoch is
+    /// 0 (Util.cs 1157-1161).
+    pub async fn login(&self, agent_id: Uuid) -> Result<Option<i32>, GridError> {
+        let mut fields = service_fields("getgriduserinfo");
+        fields.insert("UserID".into(), Field::Str(agent_id.to_string()));
+        let reply = service_form(&self.endpoint, &fields).await?;
+        let Some(Field::Map(info)) = reply.get("result") else {
+            return Ok(None);
+        };
+        let Some(Field::Str(cell)) = info.get("Login") else {
+            return Ok(Some(0));
+        };
+        Ok(Some(
+            ferroan_services::griduser::parse_general_date(cell).unwrap_or(0),
+        ))
+    }
+
     pub async fn location(&self, agent_id: Uuid) -> Result<Option<GridUserLocation>, GridError> {
         let mut fields = service_fields("getgriduserinfo");
         fields.insert("UserID".into(), Field::Str(agent_id.to_string()));
@@ -361,6 +400,33 @@ impl GridUserClient {
         look_at: [f32; 3],
     ) -> Result<(), GridError> {
         let fields = position_fields("setposition", agent_id, region_id, position, look_at)?;
+        service_result(&service_form(&self.endpoint, &fields).await?)
+    }
+
+    /// `GridUserServicesConnector.SetHome` (`GridUserServicesConnector.cs`
+    /// 128-137) posts `METHOD=sethome` and hands the rest to the connector's
+    /// shared `Set` (165-170), which writes four fields and no other: `UserID`,
+    /// `RegionID`, `Position` and `LookAt`. `HomeID` is the pin's parameter name
+    /// in `IGridUserService.SetHome` (`IGridUserService.cs` 125) and
+    /// `GridUserService.SetHome` (`GridUserService.cs` 309), on the service
+    /// side; it is not a field of this form. `user_id` is the text
+    /// `GetUserUUI` answered (`UserManagementModule.cs` 968-987, read at
+    /// `LandManagementModule.cs` 2675) and not a parsed `Uuid` — a bare uuid for
+    /// a resident of this grid, `uuid;home url;first last` for a visitor of
+    /// another — which is the whole of the difference from
+    /// [`Self::set_last_position`]; the two methods share every field name and
+    /// its order. The pin's `Set` catches every failure and answers false, so an
+    /// empty reply, a reply with no `result` and a refused call all reach the
+    /// caller as [`GridError`]; the region's worker reads that as the write
+    /// having failed, which is the alert the pin speaks.
+    pub async fn set_home(
+        &self,
+        user_id: &str,
+        region_id: Uuid,
+        position: [f32; 3],
+        look_at: [f32; 3],
+    ) -> Result<(), GridError> {
+        let fields = position_fields_with_user("sethome", user_id, region_id, position, look_at)?;
         service_result(&service_form(&self.endpoint, &fields).await?)
     }
 }
@@ -451,6 +517,68 @@ pub async fn account_name(
         _ => String::new(),
     };
     Ok(Some((text("FirstName"), text("LastName"))))
+}
+
+/// `UserAccountServicesConnector.GetUserAccount(scopeID, agent)` read for the
+/// cells Q485's data codes answer — the two names, `Created`, `UserTitle` and
+/// `UserFlags` — as `Result<Option<AccountFacts>, GridError>`. The same call
+/// and the same failure shape as [`account_name`]: a failed call is `Err`,
+/// the C# connector's catch logs and hands its caller a null account; a
+/// missing service or a reply without a `result` map is `Ok(None)`, the C#
+/// null account too, whose branch in the four codes answers `""`, the epoch,
+/// `""` and `"0"` (16801-16803, 4937-4942, 4945-4946 and 5031-5035 at Pin10).
+/// The reply body is not logged.
+async fn account_facts(
+    uri: &str,
+    scope: Uuid,
+    agent: Uuid,
+) -> Result<Option<ferroan_scene::name_requests::AccountFacts>, GridError> {
+    let Some(result) = get_account(uri, scope, agent, std::time::Duration::from_secs(30)).await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(account_facts_cells(&result)))
+}
+
+/// The `result` map's cells, read the way the pin's `UserAccount` dictionary
+/// constructor reads them (`IUserAccountService.cs` 126-153 at Pin10) with
+/// Ferroan's discipline: a missing or unreadable cell answers the field's
+/// zero — `""`, `""`, `0`, `None` and `0` — while the pin's `Convert.ToInt32`
+/// throws on a malformed `UserFlags` or `Created` (139-140 and 152-153), and
+/// the throw escapes the connector's own try — `SendAndGetReply`'s `new
+/// UserAccount` sits outside it (`UserAccountServicesConnector.cs` 364-400) —
+/// to the caller's catch: the agent-data body posts the empty answer
+/// (16825-16829) and the user-key body the zero key (21036-21040).
+/// `docs/found/Q485.md` records the divergence, reachable only from a server
+/// that does not write the account service's own integers. The string cells
+/// answer `.ToString()`, which the service's strings always survive, and a
+/// missing key leaves the pin's field at its default — `null` on the two
+/// names, which the name leg's concatenation renders as the empty word (16802)
+/// exactly as this does, and `null` on `UserTitle`, which `AccountTypeOf`'s
+/// `??` answers `""` exactly as the `None` here does.
+fn account_facts_cells(result: &FieldMap) -> ferroan_scene::name_requests::AccountFacts {
+    let text = |key: &str| match result.get(key) {
+        Some(Field::Str(value)) => value.clone(),
+        _ => String::new(),
+    };
+    let int = |key: &str| match result.get(key) {
+        Some(Field::Str(value)) => value.trim().parse::<i32>().ok(),
+        Some(Field::Int(value)) => Some(*value),
+        _ => None,
+    };
+    let created = int("Created").unwrap_or_default();
+    let flags = int("UserFlags").unwrap_or_default();
+    let title = match result.get("UserTitle") {
+        Some(Field::Str(value)) => Some(value.clone()),
+        _ => None,
+    };
+    ferroan_scene::name_requests::AccountFacts {
+        first: text("FirstName"),
+        last: text("LastName"),
+        created,
+        title,
+        flags,
+    }
 }
 
 /// `UserAccountService.GetUserAccount` is not null. An empty service URI, the
@@ -580,6 +708,21 @@ fn position_fields(
     position: [f32; 3],
     look: [f32; 3],
 ) -> Result<FieldMap, GridError> {
+    position_fields_with_user(method, &agent.to_string(), region, position, look)
+}
+
+/// The four fields the connector's shared `Set` writes
+/// (`GridUserServicesConnector.cs` 165-170), under its names and in its order.
+/// `user` is the text the connector was handed for `UserID`: a parsed uuid for
+/// `loggedout` and `setposition`, the empty string for `loggedoutregion` (118-126)
+/// and the universal-identifier text for `sethome`.
+fn position_fields_with_user(
+    method: &str,
+    user: &str,
+    region: Uuid,
+    position: [f32; 3],
+    look: [f32; 3],
+) -> Result<FieldMap, GridError> {
     let vector = |value: [f32; 3]| {
         format!(
             "<{}, {}, {}>",
@@ -590,7 +733,7 @@ fn position_fields(
     };
     let mut fields = service_fields(method);
     for (key, value) in [
-        ("UserID", agent.to_string()),
+        ("UserID", user.to_owned()),
         ("RegionID", region.to_string()),
         ("Position", vector(position)),
         ("LookAt", vector(look)),
@@ -623,6 +766,42 @@ pub struct LocatedRegion {
     pub size_y: u32,
     pub server_uri: String,
     pub endpoint: SocketAddr,
+}
+
+/// One grid row's server addressing, as `EstateConnector.SendToEstate`
+/// reads it (Q725): the `host:port` pair the dedup set holds and the
+/// `ServerURI` the estate POST goes to. [`RegionServer::dedup_url`] and
+/// [`RegionServer::server_uri`] are the two strings the pin concatenates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegionServer {
+    /// `ExternalHostName` (IGridService.cs 360-368): the `serverIP` cell as
+    /// written, or `127.0.0.1` when the cell is absent. An empty cell stays
+    /// empty — the constructor tests presence, not emptiness.
+    pub external_host: String,
+    /// `HttpPort` (377-381): the `serverHttpPort` cell through
+    /// `UInt32.TryParse`. Absent, malformed or negative is the zero the
+    /// field starts at.
+    pub http_port: u32,
+    /// `ServerURI` through the getter (150-161) and the setter (162-178):
+    /// the cell as written when it ends in `/`, the cell plus `/` otherwise,
+    /// and the built `http://{host}` form when the cell is absent. An empty
+    /// cell is `"/"`, not the built form — the setter has already appended
+    /// its `/` by the time the getter tests the field. `SendToEstate` posts
+    /// `ServerURI + "estate"` (EstateConnector.cs 203-205), so a `"/"` row
+    /// is a relative URL the request refuses and `Call`'s catch answers
+    /// false (216-219); the pin's observable answer either way is the
+    /// discarded one at 185.
+    pub server_uri: String,
+}
+
+impl RegionServer {
+    /// The `ExternalHostName + ":" + HttpPort` pair `SendToEstate` holds in
+    /// its `done` set (EstateConnector.cs 182-186), as the pin's plain
+    /// string concatenation makes it: no brackets around an IPv6 cell, and
+    /// the zero port included.
+    pub fn dedup_url(&self) -> String {
+        format!("{}:{}", self.external_host, self.http_port)
+    }
 }
 
 #[derive(Clone)]
@@ -724,6 +903,115 @@ impl GridClient {
             return Ok(None);
         };
         Ok(Some((((x as u32) as u64) << 32) | ((y as u32) as u64)))
+    }
+
+    /// `GetRegionByUUID` read as the whole row: the read
+    /// `EntityTransferModule.RequestTeleportLandmark` makes for a landmark's
+    /// destination (`EntityTransferModule.cs` 1652 at Pin10 `7dbaf74dd6`,
+    /// Q482e). The connector, and the three posted fields in their order —
+    /// SCOPEID, REGIONID, `METHOD=get_region_by_uuid` — are
+    /// [`Self::region_handle_by_uuid`]'s, the handler taking the scope and id
+    /// out of the same request (`GridServerPostHandler.cs` 261-273). The reply
+    /// is read through [`parse_located`], the reader
+    /// [`Self::region_by_position`] uses, so the row carries the rectangle a
+    /// landmark's own position is reduced against beside the handle
+    /// `GridRegion.RegionHandle` derives from the same cells: `sizeX`/`sizeY`
+    /// through the kvp constructor (IGridService.cs 337-345), the location
+    /// into `UIntsToLong(RegionLocX, RegionLocY)` (496-499).
+    ///
+    /// The scope is a parameter because the grid store reads it. The landmark
+    /// call passes `UUID.Zero` (1652), which `MySQLRegionData.cs` 147-151
+    /// drops the scope filter for, and [`GridLandmarkSource`] passes it as
+    /// such.
+    ///
+    /// A `result` that is not a map — the handler's `"null"` for a region the
+    /// grid does not know (`GridServerPostHandler.cs` 279-282), an empty
+    /// reply, a cell the kvp constructor throws on — is the connector's null
+    /// (229-248), which the landmark leg answers with the pin's own
+    /// `SendTeleportFailed("Landmark region not found")`
+    /// (`EntityTransferModule.cs` 1656). A transport failure reaches the same
+    /// null in the pin and therefore the same sentence, and is
+    /// [`LandmarkRegionOutcome::Failed`] here instead: the circuit drops the
+    /// command and logs the read rather than telling the viewer a region is
+    /// missing when the grid never answered. [`LandmarkRegionOutcome`] records
+    /// which is which.
+    ///
+    /// A negative `locX`/`locY` is this reader's `None` too, and the pin
+    /// teleports to that row: its constructor reads the cell with
+    /// `Convert.ToInt32` (IGridService.cs 332-336), which keeps the sign, and
+    /// `RegionHandle` casts it to `uint` (496-499), which wraps — the reading
+    /// [`Self::region_handle_by_uuid`] takes through `taken_i32`. This leg
+    /// needs the rectangle as well as the location, so it reads the whole row
+    /// through [`parse_located`], whose `taken_u32` refuses a negative. The
+    /// divergence is left standing because `taken_u32` is also
+    /// [`Self::region_by_position`]'s and [`Self::region_by_name`]'s.
+    ///
+    /// The endpoint is resolved the way
+    /// [`Self::region_by_position`] resolves it, so a named `serverIP` takes
+    /// the same bounded wait `NEIGHBOUR_DNS_WAIT` puts on one; the landmark
+    /// leg reads only the handle and the rectangle, but the row carries an
+    /// endpoint and one that cannot be resolved is this reader's `None`.
+    ///
+    /// [`Self::region_handle_by_uuid`] is left exactly as it is: it reads the
+    /// handle alone through `taken_i32`, and its own caller in `TeleportHome`
+    /// (1742) and its own tests are untouched by this.
+    pub async fn region_by_uuid(
+        &self,
+        scope: Uuid,
+        region_id: Uuid,
+    ) -> Result<Option<LocatedRegion>, GridError> {
+        let mut fields = FieldMap::new();
+        for (key, value) in [
+            ("SCOPEID", scope.to_string()),
+            ("REGIONID", region_id.to_string()),
+            ("METHOD", "get_region_by_uuid".to_string()),
+        ] {
+            fields.insert(key.to_owned(), Field::Str(value));
+        }
+        let reply = grid_form(&self.endpoint, &fields).await?;
+        let Some(Field::Map(region)) = reply.get("result") else {
+            return Ok(None);
+        };
+        let Some(mut located) = parse_located(region) else {
+            return Ok(None);
+        };
+        let Some(host) = located_host(region) else {
+            return Ok(None);
+        };
+        let port = located.endpoint.port();
+        located.endpoint = endpoint_for(&host, port).await;
+        Ok(Some(located))
+    }
+
+    /// `GetRegionByUUID` (GridServicesConnector.cs 219-249) read for the
+    /// server addressing `EstateConnector.SendToEstate` posts by (Q725):
+    /// the `host:port` the dedup set holds and the `ServerURI` the estate
+    /// POST goes to. The form is the handle read's — SCOPEID, REGIONID and
+    /// `METHOD=get_region_by_uuid` — and so is the null: a missing result
+    /// map, an empty reply or a cell the `GridRegion` constructor cannot
+    /// read is `None` (the connector's catch, 232-248), which `SendToEstate`
+    /// skips without posting (EstateConnector.cs 179-180). The scope is the
+    /// base scene's `RegionInfo.ScopeID` (170-171), which the caller passes;
+    /// unlike the home read, the pin passes the real scope here, not
+    /// `UUID.Zero`.
+    pub async fn region_server_by_uuid(
+        &self,
+        scope: Uuid,
+        region_id: Uuid,
+    ) -> Result<Option<RegionServer>, GridError> {
+        let mut fields = FieldMap::new();
+        for (key, value) in [
+            ("SCOPEID", scope.to_string()),
+            ("REGIONID", region_id.to_string()),
+            ("METHOD", "get_region_by_uuid".to_string()),
+        ] {
+            fields.insert(key.to_owned(), Field::Str(value));
+        }
+        let reply = grid_form(&self.endpoint, &fields).await?;
+        let Some(Field::Map(region)) = reply.get("result") else {
+            return Ok(None);
+        };
+        Ok(parse_region_server(region))
     }
 
     /// `GetRegionByName` (GridServicesConnector.cs 293-327): the region the
@@ -974,6 +1262,172 @@ impl HomeSource for GridHomeSource {
     }
 }
 
+/// The region's [`TeleportNameSource`] (Q511): [`GridClient::region_by_name`], the
+/// read `Scene.RequestTeleportLocation`'s name overload makes before it
+/// reaches the module (`Scene.cs` 5402-5410 at Pin10 `7dbaf74dd6`, through
+/// `GridServicesConnector.GetRegionByName` 293-327), with the handle
+/// `GridRegion.RegionHandle` derives from the answer. Unlike
+/// [`LaneSimulatorGrid`], which blocks the lane worker's thread on the region
+/// runtime's handle, nothing blocks here: the circuit runs this future on its
+/// own task and the seat carries the answer back, so the client's own transport
+/// deadline is the only bound on it.
+pub struct GridNameSource {
+    grid: GridClient,
+}
+
+impl GridNameSource {
+    pub fn new(config: &RegionConfig) -> Self {
+        Self {
+            grid: GridClient::new(config),
+        }
+    }
+}
+
+impl TeleportNameSource for GridNameSource {
+    fn region_handle_by_name<'a>(
+        &'a self,
+        scope: Uuid,
+        name: &'a str,
+    ) -> Pin<Box<dyn Future<Output = TeleportNameOutcome> + Send + 'a>> {
+        Box::pin(async move {
+            let region = match self.grid.region_by_name(scope, name).await {
+                Ok(region) => region,
+                // The connector's exception (GridServicesConnector.cs
+                // 320-323, which logs and answers null) reaches the pin's
+                // fire-and-forget thread with no catch around
+                // `RequestTeleportLocation`, so no `TeleportFailed` goes out
+                // and the circuit drops the command the same way. The failure
+                // is logged at `warn` naming the scope and the name, the way
+                // the lane simulator's own catch and `GridHomeSource`'s do.
+                Err(error) => {
+                    tracing::warn!(
+                        scope = %scope,
+                        name,
+                        "grid region-by-name read failed: {error}"
+                    );
+                    return TeleportNameOutcome::Failed;
+                }
+            };
+            // `region is not null` (5408-5410): the handle the module
+            // compares, packed from the reply's world location the way
+            // `GridRegion.RegionHandle` derives it —
+            // `Util.UIntsToLong(RegionLocX, RegionLocY)` (IGridService.cs
+            // 496-499) — and the `(uint)` cast a negative wire cell wraps
+            // through, the packing `region_handle_by_uuid` already reads.
+            let Some(region) = region else {
+                // `region is null` (5411-5417): the grid knows no region under
+                // the name, which is the zero handle the caller refuses.
+                return TeleportNameOutcome::NotFound;
+            };
+            let handle = (((region.loc_x as u32) as u64) << 32) | ((region.loc_y as u32) as u64);
+            if handle == 0 {
+                // The pin's own test is the zero handle, not the null region
+                // (5411): a region the grid answers at world location (0, 0)
+                // packs to zero and is refused the same way, so this mirrors
+                // it rather than trusting the null test alone.
+                return TeleportNameOutcome::NotFound;
+            }
+            TeleportNameOutcome::Found(handle)
+        })
+    }
+}
+
+/// The region's [`LandmarkRegionSource`] (Q482e):
+/// [`GridClient::region_by_uuid`], the read
+/// `EntityTransferModule.RequestTeleportLandmark` makes for a landmark's
+/// destination (`EntityTransferModule.cs` 1652 at Pin10 `7dbaf74dd6`), with
+/// the handle `GridRegion.RegionHandle` derives from the answer and the
+/// rectangle the landmark's own position is reduced against (1660). Unlike
+/// [`LaneSimulatorGrid`], nothing blocks here: the circuit runs this future on
+/// its own task and the seat carries the answer back, so the client's own
+/// transport deadline is the only bound on it.
+pub struct GridLandmarkSource {
+    grid: GridClient,
+}
+
+impl GridLandmarkSource {
+    pub fn new(config: &RegionConfig) -> Self {
+        Self {
+            grid: GridClient::new(config),
+        }
+    }
+}
+
+impl LandmarkRegionSource for GridLandmarkSource {
+    fn region_by_uuid(
+        &self,
+        region_id: Uuid,
+    ) -> Pin<Box<dyn Future<Output = LandmarkRegionOutcome> + Send + '_>> {
+        Box::pin(async move {
+            // The pin's own scope argument (1652): `UUID.Zero`, which the grid
+            // store reads as "any scope" (`MySQLRegionData.cs` 147-151). The
+            // trait carries no scope because the landmark call is this source's
+            // only caller and it passes the null UUID.
+            let region = match self.grid.region_by_uuid(Uuid::nil(), region_id).await {
+                Ok(region) => region,
+                // The connector catches its own transport failure and answers
+                // null (`GridServicesConnector.cs` 229-248), and the module
+                // reads a null as the miss at 1653, so the pin answers an
+                // outage with `SendTeleportFailed("Landmark region not
+                // found")` (1656) while this leg answers nothing: by the time
+                // the failure reaches the source the command has left the seat
+                // queue, and the two sibling doors below and above part from
+                // the pin the same way. [`LandmarkRegionOutcome::Failed`]
+                // records the split, and the failure is logged at `warn`
+                // naming the region and the read, the way they log theirs.
+                Err(error) => {
+                    tracing::warn!(
+                        region_id = %region_id,
+                        "grid landmark region read failed: {error}"
+                    );
+                    return LandmarkRegionOutcome::Failed;
+                }
+            };
+            let Some(region) = region else {
+                // `info == null` (1653-1658): the grid knows no region under
+                // the landmark's id.
+                return LandmarkRegionOutcome::NotFound;
+            };
+            // `GridRegion.RegionHandle` is
+            // `Util.UIntsToLong(RegionLocX, RegionLocY)`
+            // (`IGridService.cs` 496-499), the packing
+            // [`GridClient::region_handle_by_uuid`] reads. The landmark's own
+            // handle came from the viewer's asset and not from this row, so the
+            // two agree only while the region still sits where the landmark
+            // recorded it — which is what `CompareRegionHandles` at 1660 tests,
+            // and the circuit reduces from. That call reaches the
+            // seven-argument overload (`Util.cs` 484-496), whose `int`
+            // `regionX`/`regionY` make its difference signed and not the
+            // `RegionInfo` overload's wrapping one.
+            //
+            // The cells reach this line as `u32`, so a negative `locX` never
+            // does: [`GridClient::region_by_uuid`] reads the row through
+            // `parse_located`, whose `taken_u32` refuses one and answers the
+            // miss, while the pin's constructor keeps the sign and its
+            // `(uint)` cast wraps. [`GridNameSource`] carries the same
+            // reading through the same shared reader.
+            //
+            // A zero handle is not refused here, unlike [`GridNameSource`]'s.
+            // The pin's name overload tests `regionHandle == 0` and sends its
+            // own sentence (`Scene.cs` 5412-5417); the landmark leg reaches the
+            // *handle* overload (1662, 1666 into 5430-5451), which tests no
+            // handle at all and hands it to `EntityTransferModule.Teleport`
+            // (612). A region the grid answers at world location (0, 0) is
+            // therefore a destination here, and [`GridHomeSource`] — the other
+            // source that goes straight to `teleport_to` — reads its handle the
+            // same way.
+            let handle = ((region.loc_x as u64) << 32) | (region.loc_y as u64);
+            LandmarkRegionOutcome::Found {
+                handle,
+                world_x: region.loc_x,
+                world_y: region.loc_y,
+                size_x: region.size_x as f32,
+                size_y: region.size_y as f32,
+            }
+        })
+    }
+}
+
 /// The production neighbour grid (Q460): [`GridClient::region_by_name`]
 /// driven to completion on the lane worker, where the pin's service thread
 /// runs its lookup (LSLSystemAPI.cs 16875). The client is async and the
@@ -1013,6 +1467,108 @@ impl ferroan_scene::simulator_data::SimulatorGrid for LaneSimulatorGrid {
                 None
             }
         }
+    }
+}
+
+/// The region's user-account reach for Q484b's two requests and `llName2Key`
+/// (P4.G9.10b): the pin's `World.UserAccountService` for
+/// `LSLSystemAPI.cs` 4916 and 5189-5190 at Pin10, over the same connector the
+/// estate owner (`create_region.rs`) and the staff gate read.
+///
+/// Unlike [`LaneSimulatorGrid`] this does not block a thread: the region's
+/// account worker (`account_drive.rs`) is a task on the region's runtime and
+/// awaits the future the trait answers, so the client's own 30 s transport
+/// deadline is the whole of the wait. A failed call is the pin's null account —
+/// `UserAccountServicesConnector`'s catch logs and hands its caller null, and
+/// the two requests then answer the owed silence at 4924-4925 and `llName2Key`
+/// the zero key — so an `Err` here logs and answers `None` like a miss. The
+/// reply body is not logged, as neither the pin's nor this file's other account
+/// calls log it.
+#[derive(Clone)]
+pub struct LaneAccountNames {
+    uri: String,
+}
+
+impl LaneAccountNames {
+    /// The `[UserAccountService] UserAccountServerURI` the region read. An empty
+    /// URI is not installed: a region with none has the pin's null service, and
+    /// the frame's own `None` reach answers that without spending a request.
+    pub fn new(uri: &str) -> Self {
+        Self {
+            uri: uri.to_owned(),
+        }
+    }
+}
+
+impl ferroan_scene::name_requests::AccountNames for LaneAccountNames {
+    fn name_by_key(
+        &self,
+        scope: Uuid,
+        agent: Uuid,
+    ) -> ferroan_scene::name_requests::AccountFuture<'_, Option<(String, String)>> {
+        let uri = self.uri.clone();
+        Box::pin(async move {
+            match account_name(&uri, scope, agent).await {
+                Ok(name) => name,
+                Err(error) => {
+                    tracing::warn!(
+                        scope = %scope,
+                        agent = %agent,
+                        "grid account lookup failed: {error}"
+                    );
+                    None
+                }
+            }
+        })
+    }
+
+    fn key_by_name(
+        &self,
+        scope: Uuid,
+        first: &str,
+        last: &str,
+    ) -> ferroan_scene::name_requests::AccountFuture<'_, Option<Uuid>> {
+        let uri = self.uri.clone();
+        let first = first.to_owned();
+        let last = last.to_owned();
+        Box::pin(async move {
+            match account_principal_by_name(&uri, scope, &first, &last).await {
+                Ok(key) => key,
+                Err(error) => {
+                    tracing::warn!(
+                        scope = %scope,
+                        first,
+                        last,
+                        "grid account-by-name lookup failed: {error}"
+                    );
+                    None
+                }
+            }
+        })
+    }
+
+    fn facts_by_key(
+        &self,
+        scope: Uuid,
+        agent: Uuid,
+    ) -> ferroan_scene::name_requests::AccountFuture<
+        '_,
+        Option<ferroan_scene::name_requests::AccountFacts>,
+    > {
+        let uri = self.uri.clone();
+        Box::pin(async move {
+            match account_facts(&uri, scope, agent).await {
+                Ok(facts) => facts,
+                Err(error) => {
+                    tracing::warn!(
+                        scope = %scope,
+                        agent = %agent,
+                        "grid account facts lookup failed: {error}"
+                    );
+                    None
+                }
+            }
+        })
     }
 }
 
@@ -1119,7 +1675,7 @@ fn parse_range_row(map: &FieldMap) -> Option<MapBlockRow> {
 /// (`uuid`, `locX`, `locY`, `sizeX`, `sizeY`, `access`, `flags`,
 /// `owner_uuid`) refuse a cell the constructor cannot read, and `regionName`
 /// takes the range row's own string test. `regionSecret` is kept, so its
-/// `(string)` cast (385-386) is too: a value the reply's parser did not
+/// `(string)` cast (393-394) is too: a value the reply's parser did not
 /// yield as a string fails the lookup the way the cast's throw does. The
 /// lenient reads stay unvalidated, as in [`parse_range_row`]: the ports
 /// `TryParse` never throw, and `Token` and `viewerLocalAddress` are text the
@@ -1180,7 +1736,7 @@ fn parse_neighbour(map: &FieldMap) -> Option<NeighbourRegion> {
         }
         _ => return None,
     }
-    // The `(string)` cast (385-386): absent is the empty initial, and a
+    // The `(string)` cast (393-394): absent is the empty initial, and a
     // value the parser did not yield as a string fails the lookup.
     let secret = match map.get("regionSecret") {
         None => String::new(),
@@ -1194,6 +1750,145 @@ fn parse_neighbour(map: &FieldMap) -> Option<NeighbourRegion> {
         maturity,
         secret,
     })
+}
+
+/// The same `GridRegion` kvp constructor (IGridService.cs 326-409), read for
+/// the three cells `EstateConnector.SendToEstate` addresses a post by (Q725):
+/// `serverIP` (360-368), `serverHttpPort` (377-381) and `serverURI`
+/// (384-385, through the setter at 162-178 and the getter at 150-161).
+///
+/// The whole constructor's acceptance runs, because the pin's
+/// `GetRegionByUUID` wraps it in the `try` whose catch answers null
+/// (GridServicesConnector.cs 232-248) and `SendToEstate` skips a null row
+/// (EstateConnector.cs 179-180): the eight hard-read keys refuse a cell the
+/// constructor cannot read exactly as [`parse_range_row`] and
+/// [`parse_neighbour`] refuse it, and the three string cells this parser
+/// keeps refuse a value the reply's parser did not yield as a string, the
+/// way the `(string)` cast throws there. The two texture cells are
+/// `UUID.TryParse` reads the constructor makes and the row does not keep;
+/// like [`image`]'s acceptance, they never refuse a cell the reply's parser
+/// yields, so this parser does not read them.
+///
+/// The addressing rules are the pin's own, not [`parse_located`]'s: an empty
+/// `serverURI` cell goes through the setter's `value + '/'` to `"/"` (the
+/// empty string does not end in `/`), while `parse_located` maps it to the
+/// empty string — a row the estate connector would post to as a relative
+/// URL, which the request then refuses and `Call`'s catch answers false
+/// (EstateConnector.cs 216-219), the observable answer either way. An
+/// absent `serverIP` cell is `127.0.0.1` (363) and an empty one stays empty;
+/// `serverHttpPort` is `UInt32.TryParse` (377-381), so a malformed cell is
+/// the zero the getter's `HttpPort == 0` branch builds with.
+fn parse_region_server(map: &FieldMap) -> Option<RegionServer> {
+    match map.get("uuid") {
+        // `new UUID((string)kvp["uuid"])` (327-329): the constructor's own
+        // acceptance, as in the range row and the neighbour.
+        None => {}
+        Some(Field::Str(text)) => {
+            ferroan_services::groups::omv_uuid_ctor(text).ok()?;
+        }
+        _ => return None,
+    }
+    // `Convert.ToInt32` (330-345): the metres and the sizes, read and
+    // refused like the neighbour's; the row keeps neither.
+    taken_i32(map, "locX", 0)?;
+    taken_i32(map, "locY", 0)?;
+    taken_i32(map, "sizeX", REGION_SIZE)?;
+    taken_i32(map, "sizeY", REGION_SIZE)?;
+    // The `(string)` cast (347-348) and `Convert.ToByte` (350-354): refused
+    // as the neighbour's, kept nowhere.
+    match map.get("regionName") {
+        None | Some(Field::Str(_)) => {}
+        _ => return None,
+    }
+    match map.get("access") {
+        None => {}
+        Some(Field::Str(text)) => {
+            u8::try_from(trim_pin_whitespace(text).parse::<i64>().ok()?).ok()?;
+        }
+        _ => return None,
+    }
+    // `Convert.ToInt32` (356-358), behind the constructor's null test: a
+    // malformed word refuses the row like the range row's.
+    match map.get("flags") {
+        None => {}
+        Some(Field::Str(text)) => {
+            trim_pin_whitespace(text).parse::<i32>().ok()?;
+        }
+        _ => return None,
+    }
+    // `new UUID(kvp["owner_uuid"].ToString())` (396-397): the throw the
+    // `uuid` key makes on the same malformed id, refused the same way.
+    match map.get("owner_uuid") {
+        None => {}
+        Some(Field::Str(text)) => {
+            ferroan_services::groups::omv_uuid_ctor(text).ok()?;
+        }
+        _ => return None,
+    }
+    // The `(string)` cast (393-394): absent is the empty initial, and a
+    // value the parser did not yield as a string fails the row.
+    match map.get("regionSecret") {
+        None | Some(Field::Str(_)) => {}
+        _ => return None,
+    }
+    let external_host = match map.get("serverIP") {
+        None => "127.0.0.1".to_owned(),
+        Some(Field::Str(text)) => text.clone(),
+        _ => return None,
+    };
+    // `(string)` then `UInt32.TryParse` (377-381): a malformed cell is the
+    // zero `TryParse` leaves in `out port`, and an absent key the zero the
+    // field starts at. The `(string)` is a hard cast on the constructor's
+    // `Dictionary<string, object>` value, so a cell that is not text throws
+    // there exactly as it does at the string cells, and the connector's catch
+    // answers the row null (GridServicesConnector.cs 232-248) — refused here
+    // rather than read as a number. The text is trimmed, as every other numeric
+    // read in this parser is — `taken_i32` for the four sizes, and `access` and
+    // `flags` above: `TryParse` runs under `NumberStyles.Integer`, which carries
+    // leading and trailing white, so `" 9000"` is 9000 in the pin and the zero
+    // the getter's `HttpPort == 0` branch builds with here untrimmed, which
+    // would move both the built `ServerURI` and the `host:port` the dedup set
+    // holds.
+    let http_port = match map.get("serverHttpPort") {
+        None => 0,
+        Some(Field::Str(text)) => trim_pin_whitespace(text).parse::<u32>().unwrap_or(0),
+        _ => return None,
+    };
+    // The setter (162-178) then the getter (150-161): an absent cell leaves
+    // `m_serverURI` null and the getter builds the host form; a present cell
+    // takes the trailing-`/` rule, and the empty cell becomes `"/"` rather
+    // than the built form, because the getter tests the field the setter has
+    // already written. A cell the reply carries as null is the absent case and
+    // not a third one, which is why `Field::Null` shares this arm rather than
+    // falling to the refusal below: the setter's own guard at 163-167 answers a
+    // null value with `String.Empty` instead of dereferencing it, and the
+    // getter's `IsNullOrEmpty` test at 153 then builds the host form, so
+    // refusing the row here would diverge from the pin. No reply can carry one
+    // today — the reply parser's `read_children` constructs `Field::Map` and
+    // `Field::Str` alone, an empty element being `Field::Str("")` — so the half
+    // is a forward guard.
+    let server_uri = match map.get("serverURI") {
+        None | Some(Field::Null) => built_server_uri(&external_host, http_port),
+        Some(Field::Str(text)) if text.is_empty() => "/".to_owned(),
+        Some(Field::Str(text)) if text.ends_with('/') => text.clone(),
+        Some(Field::Str(text)) => format!("{text}/"),
+        _ => return None,
+    };
+    Some(RegionServer {
+        external_host,
+        http_port,
+        server_uri,
+    })
+}
+
+/// The getter's built form (IGridService.cs 156-160): `http://` + host,
+/// with `:port/` when the port is not zero and `/` when it is.
+fn built_server_uri(external_host: &str, http_port: u32) -> String {
+    if http_port == 0 {
+        format!("http://{external_host}/")
+    } else {
+        format!("http://{external_host}:{http_port}/")
+    }
 }
 
 /// One map image key. A missing or malformed id is the zero uuid: the pin
@@ -1503,7 +2198,9 @@ mod tests {
             .set_last_position(
                 agent,
                 region,
-                [128., 128., f32::from_bits(0x41cf_ae15)],
+                // The fixture's own `Position`, whose f32 is `26.059999465942383`
+                // and whose shortest spelling is the `26.06` the form carries.
+                [128., 128., f32::from_bits(0x41d0_7ae1)],
                 [0.; 3],
             )
             .await
@@ -1790,6 +2487,230 @@ mod tests {
             parse_neighbour(&map_with(&[("locX", str_field("-256"))], &[])).map(|r| r.loc_x),
             Some(-256)
         );
+    }
+
+    /// The estate connector's row read (Q725): the three addressing cells the
+    /// `GridRegion` setter and getter produce, and the whole constructor's
+    /// acceptance around them. Every cell here is a string, the way the
+    /// reply's parser yields it, with one exception: the `Field::Null` row,
+    /// which no reply can carry and which is here so the arm that answers it
+    /// is guarded rather than merely unreachable.
+    #[test]
+    fn parse_region_server_reads_the_addressing_cells() {
+        let str_field = |text: &str| Field::Str(text.to_owned());
+        let base = [
+            ("uuid", "dddddddd-dddd-4000-8000-000000000001"),
+            ("locX", "32768"),
+            ("locY", "8192"),
+            ("sizeX", "256"),
+            ("sizeY", "256"),
+            ("regionName", "Ferroan"),
+            ("flags", "7"),
+            ("access", "13"),
+            ("regionSecret", "register-secret"),
+            ("owner_uuid", "00000000-0000-4000-8000-0000000000ff"),
+        ];
+        let map_with = |overrides: &[(&str, Field)], drops: &[&str]| {
+            let mut map = FieldMap::new();
+            for (key, value) in base {
+                if !drops.contains(&key) {
+                    map.insert((*key).to_owned(), str_field(value));
+                }
+            }
+            for (key, value) in overrides {
+                map.insert((*key).to_owned(), value.clone());
+            }
+            map
+        };
+        // The built form: an absent serverURI cell leaves `m_serverURI` null
+        // and the getter builds `http://{host}:{port}/` (150-161).
+        let built = parse_region_server(&map_with(
+            &[
+                ("serverIP", str_field("grid.example")),
+                ("serverHttpPort", str_field("8080")),
+            ],
+            &[],
+        ));
+        assert_eq!(
+            built,
+            Some(RegionServer {
+                external_host: "grid.example".to_owned(),
+                http_port: 8080,
+                server_uri: "http://grid.example:8080/".to_owned(),
+            })
+        );
+        // The getter's `HttpPort == 0` branch: no port in the built form.
+        assert_eq!(
+            parse_region_server(&map_with(&[("serverIP", str_field("grid.example"))], &[]))
+                .map(|row| row.server_uri),
+            Some("http://grid.example/".to_owned())
+        );
+        // The setter's rules on a present cell: trailing `/` as written,
+        // otherwise `value + '/'` — and the empty cell becomes `"/"`, the
+        // rule [`parse_located`]'s empty-string rule does not take
+        // (162-178). The empty cell does not fall back to the built form:
+        // the getter tests the field the setter has already written.
+        for (cell, expected) in [
+            ("http://a.example/estate/", "http://a.example/estate/"),
+            ("http://a.example/estate", "http://a.example/estate/"),
+            ("", "/"),
+        ] {
+            let map = map_with(
+                &[
+                    ("serverURI", str_field(cell)),
+                    ("serverHttpPort", str_field("8080")),
+                ],
+                &[],
+            );
+            assert_eq!(
+                parse_region_server(&map).map(|row| row.server_uri),
+                Some(expected.to_owned()),
+                "the serverURI cell {cell:?} did not take the setter's rule"
+            );
+        }
+        // serverIP: absent is 127.0.0.1 (368), empty stays empty (360-366).
+        assert_eq!(
+            parse_region_server(&map_with(&[], &["serverIP"])).map(|row| row.external_host),
+            Some("127.0.0.1".to_owned())
+        );
+        assert_eq!(
+            parse_region_server(&map_with(&[("serverIP", str_field(""))], &[]))
+                .map(|row| row.external_host),
+            Some(String::new())
+        );
+        // serverHttpPort: `UInt32.TryParse` (377-381), so a malformed cell
+        // is the zero the field starts at, and so is an absent one.
+        for cell in ["north", "-1", "4294967296"] {
+            let map = map_with(&[("serverHttpPort", str_field(cell))], &[]);
+            assert_eq!(
+                parse_region_server(&map).map(|row| row.http_port),
+                Some(0),
+                "the serverHttpPort cell {cell:?} did not parse to zero"
+            );
+        }
+        // `TryParse` reads under `NumberStyles.Integer`, which carries leading
+        // and trailing white, so a padded cell is the number the pin reads and
+        // not the zero a malformed cell answers. The trim set is the
+        // deserializer's five ASCII spaces, so a tab trims as a space does.
+        for cell in [" 9000", "9000 ", "\t9000"] {
+            let map = map_with(
+                &[
+                    ("serverIP", str_field("region.example")),
+                    ("serverHttpPort", str_field(cell)),
+                ],
+                &[],
+            );
+            let row = parse_region_server(&map).expect("the serverHttpPort cell parsed to a row");
+            assert_eq!(row.http_port, 9000, "the serverHttpPort cell {cell:?}");
+            // What the trim decides: the built `ServerURI` the connector posts
+            // to, and the `host:port` the dedup set holds, which is what stops a
+            // second row for the same region from posting twice.
+            assert_eq!(row.server_uri, "http://region.example:9000/");
+            assert_eq!(row.dedup_url(), "region.example:9000");
+        }
+        // A cell that is nothing but white is malformed after the trim, as the
+        // pin's `TryParse` answers it: the zero, and the zero-port URI.
+        let padded = parse_region_server(&map_with(&[("serverHttpPort", str_field("   "))], &[]))
+            .expect("a readable row");
+        assert_eq!(padded.http_port, 0);
+        assert_eq!(padded.server_uri, "http://127.0.0.1/");
+        // The empty `serverIP` cell is not the empty `serverURI` cell: it stays
+        // empty, so the built form carries no host and the dedup set holds a
+        // `:port` with nothing before it. Neither is a refusal — the request is
+        // what fails, on a url with no host in it.
+        let no_host = parse_region_server(&map_with(
+            &[
+                ("serverIP", str_field("")),
+                ("serverHttpPort", str_field("8080")),
+            ],
+            &[],
+        ))
+        .expect("a readable row");
+        assert_eq!(no_host.external_host, "");
+        assert_eq!(no_host.server_uri, "http://:8080/");
+        assert_eq!(no_host.dedup_url(), ":8080");
+        // A `serverURI` the reply carries as null is the absent case and not a
+        // third one: the pin's setter guards a null value at 163-167 and writes
+        // `String.Empty` rather than dereferencing it, so the getter's
+        // `IsNullOrEmpty` test builds the host form. Refusing the row here would
+        // diverge from the pin. No reply can carry a null today, since the reply
+        // parser yields `Field::Map` and `Field::Str` alone, so this is a forward
+        // guard in the same place the non-string cells' refusals above are.
+        let null_uri = parse_region_server(&map_with(&[("serverURI", Field::Null)], &[]))
+            .expect("a null cell is the absent case and reads");
+        assert_eq!(null_uri.server_uri, "http://127.0.0.1/");
+        // A port above 65535 is still the uint TryParse reads: the getter
+        // builds with it and the request fails, as the pin's does.
+        assert_eq!(
+            parse_region_server(&map_with(&[("serverHttpPort", str_field("65536"))], &[]))
+                .map(|row| row.http_port),
+            Some(65536)
+        );
+        // The bare row: every addressing cell absent, the built form
+        // answering from the initials.
+        let bare = parse_region_server(&map_with(&[], &[])).expect("a readable row");
+        assert_eq!(bare.external_host, "127.0.0.1");
+        assert_eq!(bare.http_port, 0);
+        assert_eq!(bare.server_uri, "http://127.0.0.1/");
+        // The dedup pair is the plain concatenation SendToEstate holds
+        // (182-186): no brackets around an IPv6 cell, the zero port included.
+        let row = parse_region_server(&map_with(
+            &[
+                ("serverIP", str_field("::1")),
+                ("serverHttpPort", str_field("8080")),
+            ],
+            &[],
+        ))
+        .expect("a readable row");
+        assert_eq!(row.dedup_url(), "::1:8080");
+        assert_eq!(bare.dedup_url(), "127.0.0.1:0");
+        // The hard cells: each refuses the whole lookup, the way the
+        // constructor's throw answers the connector's null (232-248).
+        for key in [
+            "uuid",
+            "locX",
+            "locY",
+            "sizeX",
+            "sizeY",
+            "flags",
+            "owner_uuid",
+        ] {
+            let mut map = map_with(&[], &[]);
+            map.insert(key.to_owned(), str_field("north"));
+            assert_eq!(parse_region_server(&map), None, "a malformed {key} parsed");
+        }
+        // The string cells the row keeps, and the secret it does not: a
+        // non-string fails the `(string)` cast.
+        for key in ["regionName", "regionSecret", "serverIP", "serverURI"] {
+            let mut map = map_with(&[], &[]);
+            map.insert(key.to_owned(), Field::List(vec!["a".to_owned()]));
+            assert_eq!(parse_region_server(&map), None, "a non-string {key} parsed");
+        }
+        // A numeric cell is refused too, and the reason is worth writing down:
+        // the `(string)` at 377-381 is a hard cast on the constructor's
+        // `Dictionary<string, object>` value, so an int throws there and the
+        // connector's catch answers the row null. The reply's parser yields
+        // text and maps only, so no peer can send this shape today; the row is
+        // here so the tolerance cannot come back untested.
+        for cell in [
+            Field::Bool(true),
+            Field::Int(8080),
+            Field::List(vec!["8080".to_owned()]),
+        ] {
+            let mut map = map_with(&[], &[]);
+            map.insert("serverHttpPort".to_owned(), cell);
+            assert_eq!(
+                parse_region_server(&map),
+                None,
+                "a non-text serverHttpPort parsed"
+            );
+        }
+        // access is Convert.ToByte (350-354): outside 0..=255 the throw
+        // refuses the row, as in the neighbour's read.
+        for access in ["300", "-1", "256"] {
+            let map = map_with(&[("access", str_field(access))], &[]);
+            assert_eq!(parse_region_server(&map), None, "access {access} parsed");
+        }
     }
 
     /// The lane grid drives the client to completion on the worker thread and
@@ -2209,6 +3130,83 @@ mod tests {
             account_name(&closed, scope, agent).await,
             Err(GridError::Http(ferroan_http::HttpError::Transport(_)))
         ));
+    }
+
+    /// Q485's facts read: the cells the pin's constructor reads, the field's
+    /// zero for a missing or malformed one, and the failed call still `Err`
+    /// as the name read's is.
+    #[tokio::test]
+    async fn the_account_facts_read_the_cells_and_default_the_unreadable_ones() {
+        use std::collections::VecDeque;
+        use std::sync::{Arc, Mutex};
+        let scope = Uuid::from_u128(7);
+        let agent = Uuid::from_u128(8);
+        let replies = Arc::new(Mutex::new(VecDeque::<(u16, String)>::from([
+            (
+                200,
+                "<ServerResponse><result type=\"List\"><FirstName>Ann</FirstName><LastName>Smith</LastName><Created>1000000000</Created><UserTitle>Manager</UserTitle><UserFlags>-8</UserFlags></result></ServerResponse>".into(),
+            ),
+            (200, "<ServerResponse><result type=\"List\"/></ServerResponse>".into()),
+            (
+                200,
+                "<ServerResponse><result type=\"List\"><Created>soon</Created><UserFlags>twelve</UserFlags></result></ServerResponse>".into(),
+            ),
+            (500, "<ServerResponse><result type=\"List\"/></ServerResponse>".into()),
+        ])));
+        let app = axum::Router::new().route(
+            "/accounts",
+            axum::routing::post(move || {
+                let (status, reply) = replies.lock().unwrap().pop_front().unwrap();
+                async move { (axum::http::StatusCode::from_u16(status).unwrap(), reply) }
+            }),
+        );
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let facts = |value: ferroan_scene::name_requests::AccountFacts| Some(value);
+        assert_eq!(
+            account_facts(&base, scope, agent).await.ok().flatten(),
+            facts(ferroan_scene::name_requests::AccountFacts {
+                first: "Ann".to_owned(),
+                last: "Smith".to_owned(),
+                created: 1_000_000_000,
+                title: Some("Manager".to_owned()),
+                flags: -8,
+            })
+        );
+        // A result map without cells: the fields at their defaults, the keys
+        // the constructor's `ContainsKey` guards never run for (126-153).
+        assert_eq!(
+            account_facts(&base, scope, agent).await.ok().flatten(),
+            facts(ferroan_scene::name_requests::AccountFacts {
+                first: String::new(),
+                last: String::new(),
+                created: 0,
+                title: None,
+                flags: 0,
+            })
+        );
+        // A malformed integer: the pin's `Convert.ToInt32` throws (139-140,
+        // 152-153) and the throw escapes the connector's try; Ferroan
+        // defaults the cell, which `docs/found/Q485.md` records.
+        assert_eq!(
+            account_facts(&base, scope, agent).await.ok().flatten(),
+            facts(ferroan_scene::name_requests::AccountFacts {
+                first: String::new(),
+                last: String::new(),
+                created: 0,
+                title: None,
+                flags: 0,
+            })
+        );
+        // A non-2xx status is the failed call for the facts read too.
+        assert!(matches!(
+            account_facts(&base, scope, agent).await,
+            Err(GridError::Http(ferroan_http::HttpError::Status {
+                status: 500
+            }))
+        ));
+        serving.abort();
     }
 
     #[tokio::test]
@@ -2646,6 +3644,68 @@ mod tests {
         .await;
     }
 
+    /// The `sethome` form against the bytes the pin's connector was captured
+    /// sending. `fixtures/http-status/griduser-setposition-200.json` is the HTTP
+    /// oracle's capture of `SetLastPosition` over its loopback responder, and
+    /// `SetHome` and `SetLastPosition` reach the connector's same `Set`
+    /// (`GridUserServicesConnector.cs` 165-170), so the two forms differ in the
+    /// method cell and the identifier cell and nowhere else. The arguments here
+    /// are the capture's own, so any third cell that differs is a field this
+    /// crate invented, dropped or reordered. A resident's identifier is the bare
+    /// uuid `GetUserUUI` answers (`UserManagementModule.cs` 968-987); a
+    /// visitor's is the three-cell universal identifier, whose `;` the pin's
+    /// encoder escapes and whose space becomes `+`.
+    #[tokio::test]
+    async fn sethome_sends_the_pins_four_fields_and_no_placeholder_identity() {
+        use std::sync::{Arc, Mutex};
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            seen.lock().unwrap().push((uri.path().to_owned(), body));
+            async { "<ServerResponse><result>Success</result></ServerResponse>" }
+        });
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let region = "00000000-0000-4000-8000-000000000002".parse().unwrap();
+        let resident = "00000000-0000-4000-8000-000000000001";
+        let visitor = format!("{resident};hg.example.test;Uxi Visitor");
+        for user_id in [resident, visitor.as_str()] {
+            GridUserClient::new(&format!("{base}/"))
+                .set_home(user_id, region, [128., 128., 25.], [0.; 3])
+                .await
+                .unwrap();
+        }
+        serving.abort();
+        let captured: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/http-status/griduser-setposition-200.json"
+        ))
+        .unwrap();
+        let sibling = captured["request"]["body"].as_str().unwrap();
+        assert!(sibling.contains("METHOD=setposition&"));
+        let sethome = sibling.replace("METHOD=setposition&", "METHOD=sethome&");
+        let identifier = format!("&UserID={resident}&");
+        assert_eq!(sethome.matches(&identifier).count(), 1);
+        let visitor_body = sethome.replace(
+            &identifier,
+            &format!("&UserID={resident}%3bhg.example.test%3bUxi+Visitor&"),
+        );
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0], ("/griduser".to_owned(), sethome));
+        assert_eq!(requests[1], ("/griduser".to_owned(), visitor_body));
+        for (_, body) in requests.iter() {
+            assert!(
+                !body.contains("HomeID"),
+                "the connector's Set writes RegionID, and HomeID is the service's parameter name"
+            );
+            assert!(
+                !body.contains("00000000-0000-0000-0000-000000000000"),
+                "no placeholder identity reaches the wire"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn griduser_getgriduserinfo_matches_csharp_checked_status() {
         each_status(
@@ -2972,6 +4032,100 @@ mod tests {
         serving.abort();
     }
 
+    /// `GetRegionByName` behind `Scene.RequestTeleportLocation`'s name
+    /// overload (`Scene.cs` 5402-5419 at Pin10), driven through the production
+    /// [`GridNameSource`] and not the client alone: the handle is packed from
+    /// the reply's world location the way `GridRegion.RegionHandle` derives it
+    /// (`Util.UIntsToLong`, IGridService.cs 496-499), a reply the grid answers
+    /// at world location (0, 0) packs to **zero** and is refused the same way
+    /// the null region is — the pin's own zero-handle test at 5411, which a
+    /// null-only test would not reach — a negative wire cell wraps through the
+    /// `(uint)` cast rather than panicking or saturating, and a `result` that
+    /// is not a map is no region.
+    #[tokio::test]
+    async fn grid_name_source_packs_the_handle_and_refuses_zero_and_a_miss() {
+        use std::sync::{Arc, Mutex};
+        let uuid = Field::Str("dddddddd-dddd-4000-8000-000000000001".to_owned());
+        let region_at = |x: &str, y: &str| {
+            let mut region = FieldMap::new();
+            region.insert("uuid".to_owned(), uuid.clone());
+            region.insert("locX".to_owned(), Field::Str(x.to_owned()));
+            region.insert("locY".to_owned(), Field::Str(y.to_owned()));
+            let mut ok = FieldMap::new();
+            ok.insert("result".to_owned(), Field::Map(region));
+            ferroan_http::build_xml_response(&ok).unwrap()
+        };
+        let bodies = Arc::new(Mutex::new(vec![
+            region_at("256", "512"),
+            region_at("0", "0"),
+            region_at("-1", "512"),
+            {
+                let mut missing = FieldMap::new();
+                missing.insert("result".to_owned(), Field::Str("null".to_owned()));
+                ferroan_http::build_xml_response(&missing).unwrap()
+            },
+        ]));
+        let queued = Arc::clone(&bodies);
+        let seen = Arc::new(Mutex::new(String::new()));
+        let recorded = Arc::clone(&seen);
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            *recorded.lock().unwrap() = format!("{} {body}", uri.path());
+            let next = queued.lock().unwrap().remove(0);
+            async move {
+                (
+                    axum::http::StatusCode::OK,
+                    [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                    next,
+                )
+            }
+        });
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let source = GridNameSource {
+            grid: GridClient {
+                endpoint: format!("{base}/grid"),
+            },
+        };
+        let scope = Uuid::from_u128(9);
+
+        assert_eq!(
+            source
+                .region_handle_by_name(scope, "Neighbour Region")
+                .await,
+            TeleportNameOutcome::Found((256u64 << 32) | 512),
+            "the handle is the reply's world location, packed"
+        );
+        let request = seen.lock().unwrap().clone();
+        assert!(request.starts_with("/grid "), "{request}");
+        assert!(request.contains(&format!("SCOPEID={scope}")), "{request}");
+        // The form's own encoding of the space, which is what the grid store
+        // reads back as a LIKE pattern (`GridServerPostHandler.cs`).
+        assert!(request.contains("NAME=Neighbour+Region"), "{request}");
+        assert!(request.contains("METHOD=get_region_by_name"), "{request}");
+        let scope_at = request.find("SCOPEID=").unwrap();
+        let name_at = request.find("NAME=").unwrap();
+        let method_at = request.find("METHOD=").unwrap();
+        assert!(scope_at < name_at && name_at < method_at);
+
+        assert_eq!(
+            source.region_handle_by_name(scope, "At The Origin").await,
+            TeleportNameOutcome::NotFound,
+            "a region the grid answers at (0, 0) packs to the zero handle"
+        );
+        assert_eq!(
+            source.region_handle_by_name(scope, "Wrapped").await,
+            TeleportNameOutcome::Found(((u32::MAX as u64) << 32) | 512),
+            "a negative cell wraps through the cast the pin's does"
+        );
+        assert_eq!(
+            source.region_handle_by_name(scope, "NoSuchRegion").await,
+            TeleportNameOutcome::NotFound,
+            "a `result` that is not a map is no region"
+        );
+        serving.abort();
+    }
+
     /// A `MakeWriter` collecting everything the subscriber formats, as
     /// `terrain_save`'s capture does, so the failed home read's line is an
     /// observed fact rather than a timing claim.
@@ -3051,7 +4205,7 @@ mod tests {
         let capture = tracing_subscriber::fmt()
             .with_writer(CapturedLines(Arc::clone(&lines)))
             .finish();
-        let _guard = tracing::subscriber::set_default(capture);
+        let _guard = ferroan_testkit::log_capture::set_default(capture);
         let agent = Uuid::from_u128(11);
         let home_id = Uuid::from_u128(3);
         let user_row = |region: Uuid| {
@@ -3144,6 +4298,238 @@ mod tests {
         assert!(
             logged.contains("grid region-handle read failed"),
             "the failed region-handle read is logged; captured:\n{logged}"
+        );
+
+        serving.abort();
+    }
+
+    /// `GetRegionByUUID` behind `EntityTransferModule.RequestTeleportLandmark`
+    /// (`EntityTransferModule.cs` 1643-1668 at Pin10), driven through the
+    /// production [`GridLandmarkSource`] and not the client alone: the handle
+    /// is packed from the reply's world location the way `GridRegion.RegionHandle`
+    /// derives it (`Util.UIntsToLong`, `IGridService.cs` 496-499), the
+    /// rectangle the landmark's position is reduced against rides beside it
+    /// (337-345) with the reader's own default where the reply carries none, a
+    /// `result` that is not a map is the connector's null (229-248) and the
+    /// module's miss (1653-1657), and a transport failure is
+    /// [`LandmarkRegionOutcome::Failed`] with a line in the log naming the
+    /// region.
+    ///
+    /// Two of these are the landmark leg's own and not the name leg's. The
+    /// scope posted is `UUID.Zero` because 1652 passes it and not the scope a
+    /// caller holds. And a reply at world location (0, 0) answers **Found**
+    /// with the zero handle: the pin's name overload tests `regionHandle == 0`
+    /// and sends its own sentence (`Scene.cs` 5412-5417), while the landmark
+    /// leg reaches the *handle* overload (1662, 1666 into 5430-5451), which
+    /// tests no handle at all. Refusing the zero handle here would answer
+    /// "Landmark region not found" for a region the pin teleports to.
+    ///
+    /// One case is a divergence and is asserted as one: a negative `locX`,
+    /// which the pin keeps as a signed int and wraps into the handle, is this
+    /// reader's miss. See the assertion for which two readers disagree and why
+    /// the fix is not taken here.
+    #[tokio::test]
+    async fn grid_landmark_source_packs_the_handle_and_the_rectangle() {
+        use std::sync::{Arc, Mutex};
+        let uuid = Field::Str("eeeeeeee-eeee-4000-8000-000000000002".to_owned());
+        // The handler answers `rinfo.ToKeyValuePairs()` (`IGridService.cs`
+        // 411-438), which always carries `serverIP` and `serverPort`; a cell
+        // passed as `None` is one this reader defaults.
+        let region_row = |cells: &[(&str, Option<&str>)]| {
+            let mut region = FieldMap::new();
+            region.insert("uuid".to_owned(), uuid.clone());
+            for (key, value) in cells {
+                if let Some(value) = value {
+                    region.insert((*key).to_owned(), Field::Str((*value).to_owned()));
+                }
+            }
+            let mut ok = FieldMap::new();
+            ok.insert("result".to_owned(), Field::Map(region));
+            ferroan_http::build_xml_response(&ok).unwrap()
+        };
+        let null_xml = {
+            let mut null = FieldMap::new();
+            null.insert("result".to_owned(), Field::Str("null".to_owned()));
+            ferroan_http::build_xml_response(&null).unwrap()
+        };
+        let bodies = Arc::new(Mutex::new(vec![
+            region_row(&[
+                ("locX", Some("256")),
+                ("locY", Some("512")),
+                ("sizeX", Some("256")),
+                ("sizeY", Some("512")),
+                ("serverIP", Some("127.0.0.1")),
+                ("serverPort", Some("8002")),
+            ]),
+            null_xml,
+            "error".to_owned(),
+            region_row(&[
+                ("locX", Some("0")),
+                ("locY", Some("0")),
+                ("sizeX", Some("256")),
+                ("sizeY", Some("256")),
+                ("serverIP", Some("127.0.0.1")),
+                ("serverPort", Some("8002")),
+            ]),
+            region_row(&[
+                ("locX", Some("-1")),
+                ("locY", Some("512")),
+                ("sizeX", Some("256")),
+                ("sizeY", Some("256")),
+                ("serverIP", Some("127.0.0.1")),
+                ("serverPort", Some("8002")),
+            ]),
+            // No `sizeX` and no `sizeY`: `parse_located`'s own defaults, the
+            // cells a hand-built reply can omit. The pin's kvp constructor
+            // reaches the same 256 for `sizeX` (`IGridService.cs` 339-340) and,
+            // through the `sizeY` else-branch's typo recorded as TB303, leaves
+            // `RegionSizeY` at its field default rather than setting it — so
+            // this case pins Ferroan's reader and not the pin's.
+            region_row(&[("locX", Some("256")), ("locY", Some("512"))]),
+        ]));
+        let queued = Arc::clone(&bodies);
+        let seen = Arc::new(Mutex::new(String::new()));
+        let recorded = Arc::clone(&seen);
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            *recorded.lock().unwrap() = format!("{} {body}", uri.path());
+            let next = queued.lock().unwrap().remove(0);
+            // The failed read is a non-2xx, which `MakePostRequest`'s status
+            // check turns into the error the connector's catch answers null for
+            // (GridServicesConnector.cs 231, 243-246).
+            let status = if next == "error" {
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR
+            } else {
+                axum::http::StatusCode::OK
+            };
+            async move {
+                (
+                    status,
+                    [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                    next,
+                )
+            }
+        });
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let source = GridLandmarkSource {
+            grid: GridClient {
+                endpoint: format!("{base}/grid"),
+            },
+        };
+        let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let capture = tracing_subscriber::fmt()
+            .with_writer(CapturedLines(Arc::clone(&lines)))
+            .finish();
+        let _guard = ferroan_testkit::log_capture::set_default(capture);
+        let region_id = Uuid::from_u128(17);
+
+        // The row the landmark leg reduces against: the packed handle, the
+        // world location and the size as the rectangle (1660).
+        assert_eq!(
+            source.region_by_uuid(region_id).await,
+            LandmarkRegionOutcome::Found {
+                handle: (256u64 << 32) | 512,
+                world_x: 256,
+                world_y: 512,
+                size_x: 256.,
+                size_y: 512.,
+            },
+            "the handle is the reply's world location, packed, and the rectangle rides with it"
+        );
+        let request = seen.lock().unwrap().clone();
+        assert!(request.starts_with("/grid "), "{request}");
+        // 1652 passes `UUID.Zero` as the scope, and the grid store reads a zero
+        // scope as "any scope" (`MySQLRegionData.cs` 147-151).
+        assert!(
+            request.contains(&format!("SCOPEID={}", Uuid::nil())),
+            "{request}"
+        );
+        assert!(
+            request.contains(&format!("REGIONID={region_id}")),
+            "{request}"
+        );
+        assert!(request.contains("METHOD=get_region_by_uuid"), "{request}");
+        let scope_at = request.find("SCOPEID=").unwrap();
+        let region_at = request.find("REGIONID=").unwrap();
+        let method_at = request.find("METHOD=").unwrap();
+        assert!(scope_at < region_at && region_at < method_at);
+
+        // `info == null` (1653-1657): "Landmark region not found".
+        assert_eq!(
+            source.region_by_uuid(region_id).await,
+            LandmarkRegionOutcome::NotFound,
+            "a `result` that is not a map is the connector's null"
+        );
+
+        // A transport failure: the pin's connector catches it and answers null,
+        // so the pin sends the same sentence it sends for a miss (1653-1656).
+        // This leg cannot — the command has left the seat queue by then — so it
+        // carries the failure and the log line names the region.
+        assert_eq!(
+            source.region_by_uuid(region_id).await,
+            LandmarkRegionOutcome::Failed
+        );
+        let logged = String::from_utf8(
+            lines
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+        )
+        .expect("the subscriber formats UTF-8");
+        assert!(
+            logged.contains("grid landmark region read failed"),
+            "the failed landmark read is logged; captured:\n{logged}"
+        );
+        assert!(
+            logged.contains(&region_id.to_string()),
+            "the log line names the region; captured:\n{logged}"
+        );
+
+        // A region the grid answers at world location (0, 0) packs to the zero
+        // handle and is a destination here, where the name leg refuses it
+        // (`Scene.cs` 5412).
+        assert_eq!(
+            source.region_by_uuid(region_id).await,
+            LandmarkRegionOutcome::Found {
+                handle: 0,
+                world_x: 0,
+                world_y: 0,
+                size_x: 256.,
+                size_y: 256.,
+            },
+            "the landmark leg tests no handle, unlike the name overload"
+        );
+
+        // A negative wire cell is **NotFound** here, and the pin teleports to
+        // the row: its constructor reads `locX` with `Convert.ToInt32`
+        // (IGridService.cs 332), which keeps the sign, and `RegionHandle`
+        // casts it to `uint` (496-499), which wraps.
+        // `GridClient::region_handle_by_uuid` reads the same two cells through
+        // `taken_i32` and wraps as the pin does; this leg reads them through
+        // `parse_located`, whose `taken_u32` refuses a negative and so answers
+        // the row's miss. The two readers of one wire method disagree, and the
+        // rectangle this leg needs is the reason it took the shared reader.
+        // Recorded rather than fixed here: `taken_u32` is also
+        // `region_by_position`'s and `region_by_name`'s, so widening it changes
+        // two other legs' answers and owes its own dispatch.
+        assert_eq!(
+            source.region_by_uuid(region_id).await,
+            LandmarkRegionOutcome::NotFound,
+            "a region west of the origin is this reader's miss, not the pin's"
+        );
+
+        // No `sizeX` and no `sizeY`: the reader's own 256 defaults.
+        assert_eq!(
+            source.region_by_uuid(region_id).await,
+            LandmarkRegionOutcome::Found {
+                handle: (256u64 << 32) | 512,
+                world_x: 256,
+                world_y: 512,
+                size_x: 256.,
+                size_y: 256.,
+            },
+            "a reply with neither size cell reads as a 256 x 256 row"
         );
 
         serving.abort();

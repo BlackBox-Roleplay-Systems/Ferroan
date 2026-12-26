@@ -18,6 +18,7 @@ use std::process::{Command, ExitCode, Output};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::live_args::Physics;
 use crate::repo_root;
 
 const READY: &str = "INITIALIZATION COMPLETE FOR Ferroan Test - LOGINS ENABLED";
@@ -51,8 +52,8 @@ pub fn down() -> ExitCode {
     finish(down_inner())
 }
 
-pub fn run(scenario: &str, basic_physics: bool) -> ExitCode {
-    finish(run_inner(scenario, basic_physics))
+pub fn run(scenario: &str, physics: Physics) -> ExitCode {
+    finish(run_inner(scenario, physics))
 }
 
 pub fn record_twice() -> ExitCode {
@@ -108,14 +109,14 @@ fn down_inner() -> Result<String, String> {
     }
 }
 
-fn run_inner(scenario: &str, basic_physics: bool) -> Result<String, String> {
+fn run_inner(scenario: &str, physics: Physics) -> Result<String, String> {
     #[cfg(target_os = "linux")]
     {
-        run_linux(scenario, basic_physics)
+        run_linux(scenario, physics)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (scenario, basic_physics);
+        let _ = (scenario, physics);
         Err("cargo xtask live runs on Linux".to_string())
     }
 }
@@ -156,7 +157,7 @@ pub(crate) fn diag_dir() -> PathBuf {
 }
 
 pub(crate) fn publish_dir() -> PathBuf {
-    source_dir().join("Source/OpenSim.Server.RegionServer/bin/Release/net10.0/linux-x64/publish")
+    tree_region_publish(&source_dir())
 }
 
 fn region_binary() -> PathBuf {
@@ -164,11 +165,52 @@ fn region_binary() -> PathBuf {
 }
 
 fn grid_publish_dir() -> PathBuf {
-    source_dir().join("Source/OpenSim.Server.GridServer/bin/Release/net10.0/linux-x64/publish")
+    tree_grid_publish(&source_dir())
 }
 
 fn grid_binary() -> PathBuf {
     grid_publish_dir().join("OpenSim.Server.GridServer")
+}
+
+/// The cross leg's tree (Q37a1c): the NGC 1.2 revision in its own clone
+/// under `.scratch/live`, beside the pin's `src`. It is a separate directory
+/// because the two trees are published independently and because the cross
+/// leg's clone carries one file the revision does not — the `sdk` override
+/// [D-Q37a1c](../../docs/decisions/D-Q37a1c-ngc12-sdk-override.md) records.
+pub(crate) fn ngc12_source_dir() -> PathBuf {
+    live_root().join("src-ngc12")
+}
+
+/// One tree's RegionServer publish directory. Every tree the harness builds
+/// lays its output out the same way, so the path is a function of the tree
+/// root and not of which tree is the default.
+pub(crate) fn tree_region_publish(source: &Path) -> PathBuf {
+    source.join("Source/OpenSim.Server.RegionServer/bin/Release/net10.0/linux-x64/publish")
+}
+
+/// One tree's GridServer publish directory.
+pub(crate) fn tree_grid_publish(source: &Path) -> PathBuf {
+    source.join("Source/OpenSim.Server.GridServer/bin/Release/net10.0/linux-x64/publish")
+}
+
+/// One tree's GridServer executable.
+pub(crate) fn tree_grid_server_binary(source: &Path) -> PathBuf {
+    tree_grid_publish(source).join("OpenSim.Server.GridServer")
+}
+
+/// One tree's RegionServer executable.
+pub(crate) fn tree_region_binary(source: &Path) -> PathBuf {
+    tree_region_publish(source).join("OpenSim.Server.RegionServer")
+}
+
+/// One tree's inventory library list, which the Robust ini names.
+pub(crate) fn tree_inventory_library(source: &Path) -> PathBuf {
+    source.join("Source/OpenSim.Services.InventoryService/AppData/inventory/Libraries.xml")
+}
+
+/// One tree's asset set list, which the Robust ini names.
+pub(crate) fn tree_asset_set(source: &Path) -> PathBuf {
+    source.join("Source/OpenSim.Services.InventoryService/AppData/assets/AssetSets.xml")
 }
 
 fn state_path() -> PathBuf {
@@ -302,7 +344,7 @@ struct StandaloneIni<'a> {
     password: &'a str,
     asset_include: Option<&'a Path>,
     http_bind: Ipv4Addr,
-    basic_physics: bool,
+    physics: Physics,
 }
 
 fn region_server_ini(region: &StandaloneIni<'_>) -> Result<String, String> {
@@ -313,7 +355,7 @@ fn region_server_ini(region: &StandaloneIni<'_>) -> Result<String, String> {
     let password = region.password;
     let asset_include = region.asset_include;
     let http_bind = region.http_bind;
-    let basic_physics = region.basic_physics;
+    let physics = region.physics;
     let dir = regions_dir
         .to_str()
         .ok_or("regions directory is not utf-8")?;
@@ -342,11 +384,9 @@ fn region_server_ini(region: &StandaloneIni<'_>) -> Result<String, String> {
         }
         None => String::new(),
     };
-    let physics_line = if basic_physics {
-        "\n    physics = basicphysics"
-    } else {
-        ""
-    };
+    // Q153a: the selection's own `[Startup]` lines, empty for the shipped
+    // default so no key appears where none appeared before.
+    let physics_line = physics.csharp_startup_lines();
     let mut ini = format!(
         r#"[Const]
     BaseHostname = "127.0.0.1"
@@ -373,6 +413,9 @@ fn region_server_ini(region: &StandaloneIni<'_>) -> Result<String, String> {
     Include-Architecture = "config-include/Standalone.ini"{asset_include}
 "#
     );
+    // Q153b: the key Pin10's loader names for a build you made yourself, and
+    // only for Jolt, where the overlaid library is not one it has a record of.
+    ini.push_str(physics.csharp_jolt_section());
     // Standalone logins probe this process. Grid inis leave the key unset.
     ini.push_str("\n[ClientStack.LindenUDP]\n    ServiceProbe = true\n");
     if let Some(capture) = capture {
@@ -575,7 +618,8 @@ fn build_linux_locked() -> Result<String, String> {
     let pin = read_pin()?;
     let reference = tranquillity_reference()?;
     require_clean_source(&reference, &pin)?;
-    let src = prepare_source(&reference, &pin)?;
+    let src = source_dir();
+    prepare_source(&reference, &src, "OpenSim-Tranquillity", &pin)?;
     let capture = repo_root().join("tools/capture/tranquillity-capture.patch");
     let stamp_text = format!(
         "pin={pin}\ncapture={}\ngrid=self-contained\n",
@@ -597,7 +641,7 @@ fn build_linux_locked() -> Result<String, String> {
         ));
     }
     println!("live: building Tranquillity {pin}");
-    reset_source(&src, &pin)?;
+    reset_source(&src, &reference, "OpenSim-Tranquillity", &pin)?;
     git_apply(&src, &capture)?;
     publish(
         &src,
@@ -622,6 +666,314 @@ fn build_linux_locked() -> Result<String, String> {
         grid.display(),
         ferrobot.display()
     ))
+}
+
+/// The bound on the `global.json` blob the cross leg's `sdk` override reads
+/// out of the pin, reported as `live.sdk-bytes` in `docs/limits/`. A tracked
+/// configuration file of a few lines; the refusal is the guard, so nothing
+/// past it is written into the clone.
+#[cfg(target_os = "linux")]
+const SDK_BYTES: u64 = 4096;
+
+/// Refuse an oversized `global.json` blob, reported as `live.sdk-bytes` the
+/// way every bound this harness carries reports: the readout names the id,
+/// the configured bound and what was observed, and the returned error names
+/// the file so the operator can see which read refused.
+#[cfg(target_os = "linux")]
+fn refuse_sdk_bytes(route: &str, observed: u64) -> String {
+    ferroan_diag::refuse(
+        ferroan_diag::LIVE_SDK_BYTES,
+        ferroan_diag::Kind::Hard,
+        SDK_BYTES,
+        observed,
+        route,
+    );
+    format!(
+        "{route} is {observed} bytes, past the {} bound",
+        ferroan_diag::LIVE_SDK_BYTES
+    )
+}
+
+/// Read a file the `live.sdk-bytes` bound covers, refusing **before** it
+/// allocates: the reader stops one byte past the bound, so an oversized file
+/// costs that one byte and nothing more. The harness's other bounded reads are
+/// shaped the same way, and the bound's own file says so — every read in the
+/// hypergrid baselines is bounded before it allocates.
+///
+/// The readout carries the file's own length rather than the truncated read's,
+/// taken from the open handle so it describes the same file the bytes came
+/// from, and never reported smaller than what was read.
+#[cfg(target_os = "linux")]
+fn read_bounded_sdk(path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+
+    let mut file =
+        File::open(path).map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let mut observed = file
+        .metadata()
+        .map(|meta| meta.len())
+        .unwrap_or(SDK_BYTES + 1);
+    let mut bytes: Vec<u8> = Vec::new();
+    // `File` implements both `Read` and `Write` and this module imports the
+    // latter, so the borrow is named by trait rather than left to resolve.
+    Read::by_ref(&mut file)
+        .take(SDK_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    if bytes.len() as u64 > SDK_BYTES {
+        observed = observed.max(bytes.len() as u64);
+        return Err(refuse_sdk_bytes(&path.display().to_string(), observed));
+    }
+    Ok(bytes)
+}
+
+/// The pin's `global.json`, read out of the read-only reference checkout at
+/// the pin's own revision.
+///
+/// The cross leg's tree (Q37a1c) gets this file in place of its own, byte for
+/// byte. The NGC 1.2 revision's `global.json` names an SDK feature band the
+/// host does not hold: `rollForward` `latestFeature` at `10.0.400`, and
+/// `latestFeature` resolves to the newest installed SDK *inside* the same
+/// major.minor without rolling backwards, so a host holding 10.0.114 alone
+/// answers exit 128 with "A compatible .NET SDK was not found" before a
+/// single project compiles. The pin's stanza rolls forward across bands and
+/// resolves to what the host has.
+///
+/// The stanza says which compiler may build the tree. It is not compiled
+/// into anything and reaches no packet, schema or file format, which is why
+/// overriding it cannot change what the recorded surfaces answer.
+#[cfg(target_os = "linux")]
+fn pin_sdk_stanza(reference: &Path, pin: &str) -> Result<Vec<u8>, String> {
+    // The bound is enforced before the blob is fetched, not after it: the size
+    // is asked for first, so an oversized file costs a refusal and one number
+    // rather than an allocation of the whole file. An object's size is a
+    // property of the content-addressed object, so the same
+    // `<pin>:global.json` spec cannot answer two sizes and there is no window
+    // between the two commands in which the fetched blob could be a different
+    // object than the one sized.
+    //
+    // A spec that does not resolve — the path is absent at that revision, or
+    // the reference does not carry the object — falls through to `git show`,
+    // which carries the precise "has no global.json" error and its tail; the
+    // length check below stays as the assertion that what arrived is the object
+    // the size promised.
+    let route = format!("{}:global.json", reference.display());
+    let sized = git(
+        reference,
+        &["cat-file", "-s", &format!("{pin}:global.json")],
+    )
+    .ok()
+    .and_then(|text| text.parse::<u64>().ok());
+    if let Some(bytes) = sized
+        && bytes > SDK_BYTES
+    {
+        return Err(refuse_sdk_bytes(&route, bytes));
+    }
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(reference)
+        .args(["show", &format!("{pin}:global.json")])
+        .output()
+        .map_err(|error| format!("could not run git show: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "{} has no global.json at {pin}\n{}",
+            reference.display(),
+            output_tail(&output)
+        ));
+    }
+    if output.stdout.len() as u64 > SDK_BYTES {
+        return Err(refuse_sdk_bytes(&route, output.stdout.len() as u64));
+    }
+    Ok(output.stdout)
+}
+
+/// The override's shape: a JSON object whose only member is `sdk`, carrying a
+/// non-empty `rollForward` and `version`.
+///
+/// The values are the pin's and are deliberately not pinned here — a pin move
+/// may change either, and what makes this the one stanza is that the file is
+/// still the stanza and nothing grew around it.
+#[cfg(target_os = "linux")]
+fn require_sdk_shape(bytes: &[u8]) -> Result<(), String> {
+    let value: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|error| format!("the pin's global.json is not JSON: {error}"))?;
+    let object = value
+        .as_object()
+        .ok_or("the pin's global.json is not a JSON object")?;
+    if object.len() != 1 {
+        return Err(format!(
+            "the pin's global.json has {} top-level members, expected the one `sdk` stanza",
+            object.len()
+        ));
+    }
+    let sdk = object
+        .get("sdk")
+        .and_then(serde_json::Value::as_object)
+        .ok_or("the pin's global.json has no `sdk` object")?;
+    for key in ["rollForward", "version"] {
+        let member = sdk
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| format!("the pin's global.json `sdk` has no string `{key}`"))?;
+        if member.is_empty() {
+            return Err(format!("the pin's global.json `sdk` `{key}` is empty"));
+        }
+    }
+    Ok(())
+}
+
+/// The cross leg's clone differs from `revision` by the `sdk` override and by
+/// nothing else.
+///
+/// The check asks git which paths differ rather than comparing the tree
+/// against a second copy, so a clone that drifted in any other file fails
+/// here even when its `global.json` is right; and the file it now holds must
+/// equal the pin's blob byte for byte, so the override cannot quietly become
+/// something else. `revision` is checked too, because a clone left at another
+/// revision would otherwise answer the same single-path diff.
+#[cfg(target_os = "linux")]
+fn assert_single_stanza_diff(src: &Path, revision: &str, stanza: &[u8]) -> Result<(), String> {
+    let head = git(src, &["rev-parse", "HEAD"])?;
+    if head != revision {
+        return Err(format!(
+            "{}: {}",
+            src.display(),
+            crate::oracle_reference::mismatch(
+                crate::oracle_reference::NGC12_CLONE,
+                &head,
+                revision
+            )
+        ));
+    }
+    // The paths that differ from the revision, asked for as plain path lists
+    // and not as `status --porcelain` lines. That format prefixes every line
+    // with a two-column index and worktree status, so an unstaged change — the
+    // one shape the override produces — starts with a space, and the
+    // shared `git` helper trims the whole output, so the space goes with it and
+    // the path lands a column early. The three lists cover the same ground
+    // without a prefix to misread: tracked files whose worktree differs from
+    // the revision, tracked files whose index does, and untracked ones.
+    // Ignored paths stay excluded, so a published tree's `bin`, `obj` and
+    // `publish` directories are not counted as drift.
+    let mut paths: Vec<String> = Vec::new();
+    let lists: [&[&str]; 3] = [
+        &["diff", "--name-only", "HEAD"],
+        &["diff", "--name-only", "--cached", "HEAD"],
+        &["ls-files", "--others", "--exclude-standard"],
+    ];
+    for args in lists {
+        for line in git(src, args)?.lines() {
+            if !paths.iter().any(|seen| seen == line) {
+                paths.push(line.to_string());
+            }
+        }
+    }
+    paths.sort();
+    if paths.len() != 1 {
+        return Err(format!(
+            "the cross-leg clone differs from {revision} in {} paths, expected exactly one (global.json):\n{}",
+            paths.len(),
+            paths.join("\n")
+        ));
+    }
+    if paths[0] != "global.json" {
+        return Err(format!(
+            "the cross-leg clone's only change is {}, expected global.json",
+            paths[0]
+        ));
+    }
+    let held = src.join("global.json");
+    let on_disk = read_bounded_sdk(&held)?;
+    if on_disk != stanza {
+        return Err(format!(
+            "{} is not the pin's global.json: the clone holds {} bytes and the pin's blob is {} bytes",
+            held.display(),
+            on_disk.len(),
+            stanza.len()
+        ));
+    }
+    require_sdk_shape(&on_disk)
+}
+
+/// Build the cross leg's tree (Q37a1c): the NGC 1.2 revision checked out
+/// into `.scratch/live/src-ngc12`, given the pin's `sdk` stanza and nothing
+/// else, and published. Returns the tree's source root.
+///
+/// The reference checkout is only read, and the two trees are published into
+/// their own directories under `.scratch/live`, so a run of either never
+/// touches the other's binaries.
+///
+/// The capture patch is **not** applied here. It instruments the region's UDP
+/// listener and script probe, none of which a recorded hypergrid surface
+/// reads, and applying it would put more than the one stanza between this
+/// tree and the revision — which is the difference [`assert_single_stanza_diff`]
+/// exists to keep at one file.
+#[cfg(target_os = "linux")]
+pub(crate) fn ensure_ngc12_built() -> Result<PathBuf, String> {
+    let dir = live_root();
+    fs::create_dir_all(&dir)
+        .map_err(|error| format!("could not create {}: {error}", dir.display()))?;
+    // The pin's build holds `build.lock`; this is a separate tree with a
+    // separate lock, so the two builds cannot nest one on the other.
+    let lock = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(dir.join("build-ngc12.lock"))
+        .map_err(|error| format!("could not open the cross-leg build lock: {error}"))?;
+    lock.lock()
+        .map_err(|error| format!("could not lock the cross-leg build: {error}"))?;
+    let pins = crate::oracle_reference::read_pins()?;
+    let revision = pins.tranquillity_ngc12;
+    let reference = tranquillity_reference()?;
+    require_clean_source(&reference, &pins.tranquillity)?;
+    let stanza = pin_sdk_stanza(&reference, &pins.tranquillity)?;
+    require_sdk_shape(&stanza)?;
+    let src = ngc12_source_dir();
+    let binary = tree_region_binary(&src);
+    let grid = tree_grid_server_binary(&src);
+    let stamp = live_root().join("stamp-ngc12");
+    let stamp_text = format!(
+        "revision={revision}\npin={}\ngrid=self-contained\n",
+        pins.tranquillity
+    );
+    let current = binary.is_file()
+        && grid.is_file()
+        && fs::read_to_string(&stamp).ok().as_deref() == Some(stamp_text.as_str())
+        && git(&src, &["rev-parse", "HEAD"]).ok().as_deref() == Some(revision.as_str());
+    if current {
+        // The stamp says this tree was built at this revision with this
+        // stanza. The witness is re-read rather than trusted, so a clone
+        // hand-edited underneath a green stamp fails here instead of
+        // recording from it.
+        assert_single_stanza_diff(&src, &revision, &stanza)?;
+        return Ok(src);
+    }
+    println!("live: building the cross leg, Tranquillity {revision}");
+    let name = crate::oracle_reference::NGC12_CLONE;
+    prepare_source(&reference, &src, name, &revision)?;
+    reset_source(&src, &reference, name, &revision)?;
+    let held = src.join("global.json");
+    fs::write(&held, &stanza)
+        .map_err(|error| format!("could not write {}: {error}", held.display()))?;
+    assert_single_stanza_diff(&src, &revision, &stanza)?;
+    publish(
+        &src,
+        "Source/OpenSim.Server.RegionServer/OpenSim.Server.RegionServer.csproj",
+        &binary,
+        false,
+    )?;
+    publish(
+        &src,
+        "Source/OpenSim.Server.GridServer/OpenSim.Server.GridServer.csproj",
+        &grid,
+        true,
+    )?;
+    copy_examples(&tree_region_publish(&src))?;
+    fs::write(&stamp, &stamp_text)
+        .map_err(|error| format!("could not write {}: {error}", stamp.display()))?;
+    Ok(src)
 }
 
 #[cfg(target_os = "linux")]
@@ -652,7 +1004,7 @@ fn up_linux(ferroan_assets: bool) -> Result<String, String> {
     let uri = assets
         .as_ref()
         .map(|(_, port)| format!("http://127.0.0.1:{port}"));
-    let mut started = start_region(false, uri.as_deref(), false, false)?;
+    let mut started = start_region(false, uri.as_deref(), false, Physics::Shipped)?;
     let saved = (|| {
         let mut report = up_report(started.public_port, &started.log);
         if let Some((server, port)) = &assets {
@@ -694,11 +1046,11 @@ fn up_linux(ferroan_assets: bool) -> Result<String, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn run_linux(scenario: &str, basic_physics: bool) -> Result<String, String> {
+fn run_linux(scenario: &str, physics: Physics) -> Result<String, String> {
     if ferroan_bot::register::get(scenario)
         .is_some_and(|row| row.runner == ferroan_bot::register::Runner::Ferrobot)
     {
-        return run_ferrobot(basic_physics);
+        return run_ferrobot(physics);
     }
     if !ferroan_bot::register::runs_standalone(scenario) {
         return Err(ferroan_bot::register::standalone_unknown(scenario));
@@ -710,7 +1062,7 @@ fn run_linux(scenario: &str, basic_physics: bool) -> Result<String, String> {
         ));
     }
     let _state = crate::grid_state::claim()?;
-    let mut started = start_region(true, None, true, basic_physics)?;
+    let mut started = start_region(true, None, true, physics)?;
     let outcome = run_scenarios(&mut started, scenario);
     let _ = stop_started(&mut started);
     let outcome = outcome?;
@@ -735,7 +1087,7 @@ fn record_twice_linux() -> Result<String, String> {
     ensure_region_built()?;
     let started_at = Instant::now();
     let _state = crate::grid_state::claim()?;
-    let mut started = start_region(true, None, true, false)?;
+    let mut started = start_region(true, None, true, Physics::Shipped)?;
     let mut secrets = vec![started.password.clone()];
     let outcome: Result<(String, String, Vec<u8>), String> = (|| {
         let chat_password = generate_password()?;
@@ -787,7 +1139,7 @@ fn record_twice_linux() -> Result<String, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn run_ferrobot(basic_physics: bool) -> Result<String, String> {
+fn run_ferrobot(physics: Physics) -> Result<String, String> {
     let executable = crate::ferrobot_build::build()?;
     if let Some(pid) = standalone_is_up()? {
         return Err(format!(
@@ -795,7 +1147,7 @@ fn run_ferrobot(basic_physics: bool) -> Result<String, String> {
         ));
     }
     let _state = crate::grid_state::claim()?;
-    let mut started = start_region_with_proxy(true, None, true, true, basic_physics)?;
+    let mut started = start_region_with_proxy(true, None, true, true, physics)?;
     let outcome = (|| {
         // Region and Ferrobot share the claim taken before either child starts.
         let chat_password = generate_password()?;
@@ -844,7 +1196,7 @@ pub(crate) fn run_against_assets(asset_uri: &str, scenario: &str) -> Result<Stri
         return Err(format!("unknown scenario {scenario}"));
     }
     // The asset comparison owns the shared process-state claim already.
-    let mut started = start_region(true, Some(asset_uri), true, false)?;
+    let mut started = start_region(true, Some(asset_uri), true, Physics::Shipped)?;
     let outcome = run_scenarios(&mut started, scenario);
     let _ = stop_started(&mut started);
     let outcome = outcome?;
@@ -990,7 +1342,21 @@ pub(crate) fn grid_server_binary() -> PathBuf {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn asset_set_path() -> PathBuf {
-    source_dir().join("Source/OpenSim.Services.InventoryService/AppData/assets/AssetSets.xml")
+    tree_asset_set(&source_dir())
+}
+
+/// The pin's `inventory/Libraries.xml`, the library tree a login reply's
+/// library sections are read from.
+///
+/// One file serves three readers, which is why the path lives here rather
+/// than beside each: C# Robust's `[LibraryService] DefaultLibrary`
+/// (`grid.rs::start_robust`), the published region's own copy under
+/// `inventory/`, and — since Q36g2 — `ferroan-robust`'s `[LibraryService]`
+/// for a `--rust login` run, so both sides of a login compare read one tree
+/// and the reply's library sections carry the same folders.
+#[cfg(target_os = "linux")]
+pub(crate) fn library_path() -> PathBuf {
+    source_dir().join("Source/OpenSim.Services.InventoryService/AppData/inventory/Libraries.xml")
 }
 
 #[cfg(target_os = "linux")]
@@ -1213,6 +1579,10 @@ pub(crate) fn harness(
         }),
         stored_visual_params: None,
         home_ferroan: false,
+        // Q808: a fresh ledger. The grid harness replaces it with the run's
+        // shared ledger before any bot login; standalone keeps this one,
+        // and only the grid harness's post-run settle reads it.
+        login_sessions: std::sync::Arc::default(),
     })
 }
 
@@ -1305,9 +1675,9 @@ fn start_region(
     console: bool,
     asset_uri: Option<&str>,
     record: bool,
-    basic_physics: bool,
+    physics: Physics,
 ) -> Result<Started, String> {
-    start_region_with_proxy(console, asset_uri, record, false, basic_physics)
+    start_region_with_proxy(console, asset_uri, record, false, physics)
 }
 
 #[cfg(target_os = "linux")]
@@ -1316,7 +1686,7 @@ fn start_region_with_proxy(
     asset_uri: Option<&str>,
     record: bool,
     proxy_http: bool,
-    basic_physics: bool,
+    physics: Physics,
 ) -> Result<Started, String> {
     let binary = region_binary();
     if !binary.is_file() {
@@ -1327,6 +1697,12 @@ fn start_region_with_proxy(
     require_under_scratch(&publish)?;
     copy_examples(&publish)?;
     delete_databases(&publish)?;
+    // Q153b: build or reuse the deterministic library and overlay it over the
+    // published region output, checking the record on both sides of the copy,
+    // before any region starts. Only a `--physics jolt` run reaches this.
+    if physics.is_jolt() {
+        crate::jolt_library::overlay_for_run(&repo_root(), &publish)?;
+    }
     let public_port = crate::ports::alloc(crate::ports::Slot::StandalonePublic)?;
     let private_port = crate::ports::alloc(crate::ports::Slot::StandalonePrivate)?;
     let password = generate_password()?;
@@ -1373,7 +1749,7 @@ fn start_region_with_proxy(
         } else {
             Ipv4Addr::LOCALHOST
         },
-        basic_physics,
+        physics,
     })?;
     write_secret(&config.join("RegionServer.ini"), &server_ini)?;
     fs::write(regions.join("Regions.ini"), regions_ini(public_port))
@@ -1389,6 +1765,11 @@ fn start_region_with_proxy(
         None
     };
     println!("live: starting the region on 127.0.0.1:{public_port}");
+    // Q153a: the published output folder is the region's working directory and
+    // outlives the run, so the region's own Serilog file carries the previous
+    // runs' lines beside this one's. Measure it before the spawn and let the
+    // evidence check read only what this start appended.
+    let window = snapshot_region_logs(&log, &publish)?;
     let (mut child, tracked) = spawn_region(&binary, &publish, &config, &log, console)?;
     let waited = match wait_region(&mut child, &log, START_TIMEOUT) {
         Ok(waited) => waited,
@@ -1400,8 +1781,15 @@ fn start_region_with_proxy(
     };
     match waited {
         Waited::Ready => {
-            if basic_physics
-                && let Err(error) = require_basic_physics(&log, &publish, "Ferroan Test")
+            if physics.is_basic()
+                && let Err(error) = require_basic_physics(&log, &publish, "Ferroan Test", &window)
+            {
+                stop_child(&mut child);
+                tracked.forget()?;
+                return Err(error);
+            }
+            if physics.is_jolt()
+                && let Err(error) = require_jolt_physics(&log, &publish, "Ferroan Test", &window)
             {
                 stop_child(&mut child);
                 tracked.forget()?;
@@ -1656,9 +2044,8 @@ fn require_clean_source(reference: &Path, pin: &str) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-fn prepare_source(reference: &Path, pin: &str) -> Result<PathBuf, String> {
-    let src = source_dir();
-    require_under_scratch(&src)?;
+fn prepare_source(reference: &Path, src: &Path, name: &str, pin: &str) -> Result<(), String> {
+    require_under_scratch(src)?;
     if src.join(".git").is_dir() {
         let canonical = src.canonicalize().map_err(|error| error.to_string())?;
         let reference = reference
@@ -1667,51 +2054,50 @@ fn prepare_source(reference: &Path, pin: &str) -> Result<PathBuf, String> {
         if canonical == reference {
             return Err("refusing to modify the reference checkout".to_string());
         }
-        if git(&src, &["cat-file", "-e", &format!("{pin}^{{commit}}")]).is_err() {
-            fs::remove_dir_all(&src)
+        if git(src, &["cat-file", "-e", &format!("{pin}^{{commit}}")]).is_err() {
+            fs::remove_dir_all(src)
                 .map_err(|error| format!("could not replace {}: {error}", src.display()))?;
         } else {
-            return Ok(src);
+            return Ok(());
         }
     } else if src.exists() {
-        fs::remove_dir_all(&src)
+        fs::remove_dir_all(src)
             .map_err(|error| format!("could not replace {}: {error}", src.display()))?;
     }
-    println!("live: cloning Tranquillity {pin}");
+    println!("live: cloning {name} {pin}");
     let parent = src.parent().ok_or("scratch source has no parent")?;
     fs::create_dir_all(parent)
         .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
     let status = Command::new("git")
         .args(["clone", "--no-checkout"])
         .arg(reference)
-        .arg(&src)
+        .arg(src)
         .status()
         .map_err(|error| format!("could not run git clone: {error}"))?;
     if !status.success() {
-        return Err("git clone of Tranquillity failed".to_string());
+        return Err(format!("git clone of {name} failed"));
     }
-    Ok(src)
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
-fn reset_source(src: &Path, pin: &str) -> Result<(), String> {
+fn reset_source(src: &Path, reference: &Path, name: &str, pin: &str) -> Result<(), String> {
     require_under_scratch(src)?;
     let canonical = src.canonicalize().map_err(|error| error.to_string())?;
     if canonical
-        == tranquillity_reference()?
+        == reference
             .canonicalize()
             .map_err(|error| error.to_string())?
     {
         return Err("refusing to modify the reference checkout".to_string());
     }
-    let source = tranquillity_reference()?;
-    let head = git(&source, &["rev-parse", "HEAD"])?;
-    crate::oracle_reference::fetch_pin(src, &source, "OpenSim-Tranquillity", pin, &head)?;
+    let head = git(reference, &["rev-parse", "HEAD"])?;
+    crate::oracle_reference::fetch_pin(src, reference, name, pin, &head)?;
     if let Err(error) = git(src, &["checkout", "--force", "--detach", pin]) {
         return Err(format!(
             "{}: {} ({error})",
-            source.display(),
-            crate::oracle_reference::mismatch("OpenSim-Tranquillity", &head, pin)
+            reference.display(),
+            crate::oracle_reference::mismatch(name, &head, pin)
         ));
     }
     git(src, &["reset", "--hard", pin])?;
@@ -1945,29 +2331,59 @@ fn wait_region(
     }
 }
 
-/// A `--physics basicphysics` region has started that engine. The scene name
-/// `basicphysics/<region>` is enough. Otherwise the log must name basicphysics
-/// and must not show the ubODE library line. The default harness does not call this.
-pub(crate) fn basic_physics_log_ok(text: &str, region: &str) -> bool {
-    if text.contains(&format!("basicphysics/{region}")) {
-        return true;
-    }
-    text.contains("basicphysics") && !text.contains("ode library configuration")
+/// The region's own Serilog files, as they stood before a start, so the
+/// evidence check judges only the bytes that start appended (Q153a).
+///
+/// Pin10 writes `OpenSim.Server.RegionServerYYYYMMDD.log` into the working
+/// directory and keeps it. `Program.cs` 126-128 takes the log directory from
+/// `LOGDIR` or `"."`, and the harness sets no `LOGDIR` on a native region, so
+/// the file lands in the region's working directory: `root/home` for a grid
+/// region, the published output folder for a standalone one.
+/// `OpenSimLoggingBuilderExtensions.cs` 55-57 names it `{serviceName}.log` and
+/// 81-86 appends it with `RollingInterval.Day` and `shared: true`, and
+/// `prepare_region_cwd` leaves runtime files - `*.log` included - in place
+/// (`grid.rs`'s `published_region_entry` comment and `is_region_runtime_file`).
+/// A standalone run's published output folder is that directory and is never
+/// cleared, `delete_databases` taking the SQLite files from it and nothing
+/// else, so its dated file does carry the previous runs' lines beside this
+/// one's, and a whole-file read cannot tell them apart: an earlier default
+/// run's `[ubODE] ode library configuration` (`ODEModule.cs` 89) refuses a
+/// later Jolt start that did load the module and did log `JoltScene.cs` 481,
+/// and a retained Jolt success satisfies a later start that reached "logins
+/// enabled" without loading the module at all. A grid run clears its root once
+/// before any region starts (`grid.rs` 1226-1230), so the home and neighbour
+/// starts find an empty directory there; a store-handoff or prim-load run
+/// starts a second C# region in the same `home` after the first has exited,
+/// and there the dated file is the first start's, so the window is what makes
+/// that gate correct rather than the clear. The window is each matching file's
+/// length at the snapshot; [`physics_log_text`] reads from there.
+///
+/// The harness's own capture is not windowed, because the spawn truncates it:
+/// `grid.rs`'s `spawn_proc_with_input`, `live.rs`'s `spawn_region` and
+/// `docker.rs`'s `launch` each `fs::File::create` the file they point the
+/// region's stdout and stderr at, so every byte in it is this start's.
+#[derive(Default)]
+pub(crate) struct RegionLogWindow {
+    lengths: Vec<(PathBuf, u64)>,
 }
 
-pub(crate) fn require_basic_physics(log: &Path, cwd: &Path, region: &str) -> Result<(), String> {
-    let text = physics_log_text(log, cwd)?;
-    if basic_physics_log_ok(&text, region) {
-        Ok(())
-    } else {
-        Err(format!(
-            "--physics basicphysics did not select basicphysics for {region}"
-        ))
+impl RegionLogWindow {
+    /// The length `path` had at the snapshot, and zero when the snapshot did not
+    /// record it - a file that appeared after the start, whose whole content is
+    /// therefore new.
+    fn length_of(&self, path: &Path) -> usize {
+        self.lengths
+            .iter()
+            .find(|(recorded, _)| recorded == path)
+            .map_or(0, |(_, length)| {
+                usize::try_from(*length).unwrap_or(usize::MAX)
+            })
     }
 }
 
-fn physics_log_text(log: &Path, cwd: &Path) -> Result<String, String> {
-    let mut text = read_capped(log)?;
+/// The directory names [`physics_log_text`] joins: the capture's own folder and,
+/// when it differs, the region's working directory.
+fn physics_log_dirs(log: &Path, cwd: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(parent) = log.parent() {
         dirs.push(parent.to_path_buf());
@@ -1975,7 +2391,22 @@ fn physics_log_text(log: &Path, cwd: &Path) -> Result<String, String> {
     if cwd != log.parent().unwrap_or(Path::new("")) {
         dirs.push(cwd.to_path_buf());
     }
-    for dir in dirs {
+    dirs
+}
+
+/// The region's Serilog files in one of [`physics_log_dirs`]. The pin names the
+/// service's file `{serviceName}.log` and Serilog's day roll appends the date,
+/// so the name on disk is `OpenSim.Server.RegionServerYYYYMMDD.log`.
+fn is_region_server_log(name: &str) -> bool {
+    name.starts_with("OpenSim.Server.RegionServer") && name.ends_with(".log")
+}
+
+/// Record the length of every region Serilog file before a start. Call it after
+/// the working directory is prepared and before the region is spawned; the
+/// evidence checks read only what is appended from here.
+pub(crate) fn snapshot_region_logs(log: &Path, cwd: &Path) -> Result<RegionLogWindow, String> {
+    let mut lengths = Vec::new();
+    for dir in physics_log_dirs(log, cwd) {
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -1988,9 +2419,161 @@ fn physics_log_text(log: &Path, cwd: &Path) -> Result<String, String> {
                 entry.map_err(|error| format!("could not read {}: {error}", dir.display()))?;
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if name.starts_with("OpenSim.Server.RegionServer") && name.ends_with(".log") {
+            if !is_region_server_log(&name) {
+                continue;
+            }
+            let path = entry.path();
+            match fs::metadata(&path) {
+                Ok(metadata) => lengths.push((path, metadata.len())),
+                // Gone between the listing and the stat: it has no bytes to
+                // window, and the read at the check finds it or does not.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(format!("could not read {}: {error}", path.display()));
+                }
+            }
+        }
+    }
+    Ok(RegionLogWindow { lengths })
+}
+
+/// A `--physics basicphysics` region has started that engine. The scene name
+/// `basicphysics/<region>` is enough. Otherwise the log must name basicphysics
+/// and must not show the ubODE library line. The default harness does not call this.
+pub(crate) fn basic_physics_log_ok(text: &str, region: &str) -> bool {
+    if text.contains(&format!("basicphysics/{region}")) {
+        return true;
+    }
+    text.contains("basicphysics") && !text.contains("ode library configuration")
+}
+
+pub(crate) fn require_basic_physics(
+    log: &Path,
+    cwd: &Path,
+    region: &str,
+    window: &RegionLogWindow,
+) -> Result<(), String> {
+    let text = physics_log_text(log, cwd, window)?;
+    if basic_physics_log_ok(&text, region) {
+        Ok(())
+    } else {
+        Err(format!(
+            "--physics basicphysics did not select basicphysics for {region}"
+        ))
+    }
+}
+
+/// The two lines a `--physics jolt` region must have logged, and the two it
+/// must not have (Q153a, Q153b).
+const JOLT_ENABLED: &str = "[JOLT SCENE] enabled (physics = Jolt).";
+const JOLT_UNRECORDED: &str = "(NOT a build this module has a record of; allowed by [Jolt] AllowUnrecordedNative; one job pool)";
+const JOLT_MESHING_REFUSAL: &str = "[JOLT SCENE] [Startup] meshing must be set to";
+const ODE_LIBRARY_LINE: &str = "ode library configuration";
+
+/// A `--physics jolt` region has started the Jolt module on the library the
+/// harness overlaid, and on the bytes the record names.
+///
+/// Three facts at Pin10 `7dbaf74dd6` carry the evidence, and each is read
+/// rather than assumed:
+///
+/// - `[JOLT SCENE] joltc for linux-x64: <path> sha256 <HASH> (NOT a build this
+///   module has a record of; allowed by [Jolt] AllowUnrecordedNative; one job
+///   pool)` is `JoltNativeInfo.Describe` (`JoltNative.cs` 102-106), logged at
+///   Warning by `JoltScene.cs` 465 because `Recorded` is false for a build the
+///   module has no record of. It names the file `Locate` found and the hash
+///   computed from it, so requiring the record's hash inside it ties the C#
+///   side's own observation to the bytes this harness checked, and the phrase
+///   in brackets names the key that let it load. The hash is compared ignoring
+///   case because `JoltNative.cs` 248 prints `Convert.ToHexString`, upper-case,
+///   and the record is lower-case.
+/// - `[JOLT SCENE] enabled (physics = Jolt).` is `JoltScene.cs` 481, the last
+///   statement of the branch that selected the module. **Meshing has no success
+///   line at this pin** - it is mentioned only on failure, at `JoltScene.cs`
+///   430 - and the statement after the throw at 431 is unreachable unless
+///   `meshing` is exactly `Meshmerizer`, so this line is the meshing witness:
+///   the ini bytes carry the key and the module's own log says it got past the
+///   test that reads it.
+/// - The ubODE library line and the meshing refusal must both be absent, the
+///   first the same substring `basic_physics_log_ok` refuses and the second
+///   because a region that threw at `JoltScene.cs` 431 did not start. Nothing
+///   about the order in which the predicate reads them makes an absence
+///   decisive; what makes it decisive is that [`RegionLogWindow`] scopes the
+///   text to this start's bytes. One start selects one module, so a ubODE line
+///   found inside that text belongs to this start, while the same line left by
+///   an earlier default run in the retained file says nothing about it, and a
+///   whole-folder read cannot tell the two apart.
+pub(crate) fn jolt_log_ok(text: &str, record_sha: &str) -> bool {
+    if !text.contains(JOLT_ENABLED)
+        || text.contains(JOLT_MESHING_REFUSAL)
+        || text.contains(ODE_LIBRARY_LINE)
+    {
+        return false;
+    }
+    text.lines().any(|line| {
+        line.contains("joltc for ")
+            && line.contains(JOLT_UNRECORDED)
+            && line
+                .split_once("sha256 ")
+                .and_then(|(_, rest)| rest.split_whitespace().next())
+                .is_some_and(|hash| {
+                    hash.len() == 64
+                        && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        && hash.eq_ignore_ascii_case(record_sha)
+                })
+    })
+}
+
+pub(crate) fn require_jolt_physics(
+    log: &Path,
+    cwd: &Path,
+    region: &str,
+    window: &RegionLogWindow,
+) -> Result<(), String> {
+    let text = physics_log_text(log, cwd, window)?;
+    let record = crate::jolt_library::record(&repo_root())?;
+    if jolt_log_ok(&text, &record.sha256) {
+        Ok(())
+    } else {
+        Err(format!(
+            "--physics jolt did not select Jolt for {region} on the recorded library: this start's log carries neither `{JOLT_ENABLED}` nor a `joltc for` line whose sha256 is {} and whose build the module has no record of, or it carries the meshing refusal or the ubODE library line",
+            record.sha256
+        ))
+    }
+}
+
+/// The evidence text for one start: the harness's own capture, then the bytes
+/// each region Serilog file in [`physics_log_dirs`] gained since
+/// [`snapshot_region_logs`] measured it.
+fn physics_log_text(log: &Path, cwd: &Path, window: &RegionLogWindow) -> Result<String, String> {
+    let mut text = read_capped(log)?;
+    for dir in physics_log_dirs(log, cwd) {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(format!("could not read {}: {error}", dir.display()));
+            }
+        };
+        for entry in entries {
+            let entry =
+                entry.map_err(|error| format!("could not read {}: {error}", dir.display()))?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if is_region_server_log(&name) {
+                let bytes = read_capped_bytes(&entry.path())?;
+                // The bytes from the snapshot's length are this start's. A file the
+                // snapshot never recorded starts at zero and is read whole; one that
+                // shrank under it is clamped to its new length and reads as nothing,
+                // the bytes it now holds not being this start's, and a whole read
+                // admitting another start's - the false green the window refuses. A
+                // fragment of a line the previous run left unfinished is *not* dropped:
+                // a process that appends without seeking writes its first line at the
+                // old file's end, so seeking to the next newline would discard a line
+                // this start wrote. The fragment cannot complete a phrase the old bytes
+                // began, because a match inside `bytes[start..]` lies wholly inside it.
+                let start = window.length_of(&entry.path()).min(bytes.len());
                 text.push('\n');
-                text.push_str(&read_capped(&entry.path())?);
+                text.push_str(&String::from_utf8_lossy(&bytes[start..]));
             }
         }
     }
@@ -1998,14 +2581,18 @@ fn physics_log_text(log: &Path, cwd: &Path) -> Result<String, String> {
 }
 
 fn read_capped(path: &Path) -> Result<String, String> {
+    Ok(String::from_utf8_lossy(&read_capped_bytes(path)?).into_owned())
+}
+
+fn read_capped_bytes(path: &Path) -> Result<Vec<u8>, String> {
     match fs::read(path) {
         Ok(bytes) => {
             if bytes.len() > 32 * 1024 * 1024 {
                 return Err(format!("{} is larger than 32 MiB", path.display()));
             }
-            Ok(String::from_utf8_lossy(&bytes).into_owned())
+            Ok(bytes)
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(format!("could not read {}: {error}", path.display())),
     }
 }
@@ -2382,6 +2969,279 @@ mod tests {
         stop_child(&mut child);
     }
 
+    /// The cross leg's witness, driven over a real repository. The override it
+    /// writes is an unstaged change to one tracked file, which is the shape
+    /// `git status --porcelain` prints with a leading space; a round of this
+    /// item ran the real clone and the witness refused it, because the shared
+    /// `git` helper trims the whole output and the path landed a column early.
+    /// So the first case below is the regression. The rest are what the witness
+    /// owes: a staged override reads as the same one change, a second changed
+    /// file and an untracked file refuse and name the count, a HEAD left at
+    /// another revision refuses naming it, and an ignored build output — which
+    /// a published tree carries and the warm path therefore witnesses — is not
+    /// drift.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_single_stanza_diff_witness_reads_the_override_it_writes() {
+        fn git_at(dir: &Path, args: &[&str]) -> String {
+            let output = Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        }
+        let dir = ferroan_testkit::TempDir::new("ferroan-live-stanza");
+        let src = dir.path().to_path_buf();
+        git_at(&src, &["init", "-b", "main"]);
+        git_at(&src, &["config", "user.email", "ferroan@example.invalid"]);
+        git_at(&src, &["config", "user.name", "Ferroan"]);
+        // What the revision ships and what the pin ships: both are one `sdk`
+        // stanza, so `require_sdk_shape` accepts either and the byte comparison
+        // is what tells them apart.
+        let shipped = b"{\n  \"sdk\": {\n    \"rollForward\": \"latestFeature\",\n    \"version\": \"10.0.400\"\n  }\n}\n".to_vec();
+        let stanza = b"{\n  \"sdk\": {\n    \"rollForward\": \"latestMajor\",\n    \"version\": \"10.0.113\"\n  }\n}\n".to_vec();
+        fs::write(src.join("global.json"), &shipped).unwrap();
+        git_at(&src, &["add", "global.json"]);
+        git_at(
+            &src,
+            &["-c", "commit.gpgsign=false", "commit", "-m", "the revision"],
+        );
+        let revision = git_at(&src, &["rev-parse", "HEAD"]);
+        // The other revision, for the HEAD case below.
+        fs::write(src.join("global.json"), &stanza).unwrap();
+        git_at(&src, &["add", "global.json"]);
+        git_at(
+            &src,
+            &["-c", "commit.gpgsign=false", "commit", "-m", "another"],
+        );
+        let other = git_at(&src, &["rev-parse", "HEAD"]);
+        git_at(&src, &["checkout", "--quiet", revision.as_str()]);
+        // The harness's own order: write the override, then witness it. It is
+        // unstaged, which is the case the trimmed status line could not read.
+        fs::write(src.join("global.json"), &stanza).unwrap();
+        assert_eq!(
+            assert_single_stanza_diff(&src, &revision, &stanza),
+            Ok(()),
+            "the unstaged override must read as the one allowed change"
+        );
+        // The same override staged reads the same way: the index differs from
+        // the revision just as the worktree does.
+        git_at(&src, &["add", "global.json"]);
+        assert_eq!(
+            assert_single_stanza_diff(&src, &revision, &stanza),
+            Ok(()),
+            "a staged override is the same one change"
+        );
+        // A second changed file refuses, and names the count.
+        fs::write(src.join("other.json"), "{}\n").unwrap();
+        let error = assert_single_stanza_diff(&src, &revision, &stanza).unwrap_err();
+        assert!(error.contains("in 2 paths"), "{error}");
+        fs::remove_file(src.join("other.json")).unwrap();
+        // An untracked file refuses too, and an ignored path would not: the
+        // published tree's build output is ignored, so it is not drift.
+        fs::write(src.join("stray.json"), "{}\n").unwrap();
+        let error = assert_single_stanza_diff(&src, &revision, &stanza).unwrap_err();
+        assert!(error.contains("in 2 paths"), "{error}");
+        fs::remove_file(src.join("stray.json")).unwrap();
+        // A HEAD left at another revision refuses before any path is read, and
+        // names the revision the clone is actually at.
+        git_at(&src, &["checkout", "--quiet", other.as_str()]);
+        let error = assert_single_stanza_diff(&src, &revision, &stanza).unwrap_err();
+        assert!(error.contains(&other), "{error}");
+        // An ignored path is not drift. The warm path witnesses a tree that has
+        // already been published, and the revision's own `.gitignore` covers
+        // its `bin`, `obj` and `publish` directories, so the path lists have to
+        // exclude what git ignores rather than count it.
+        git_at(&src, &["checkout", "--quiet", revision.as_str()]);
+        fs::write(src.join(".gitignore"), "ignored.json\nbin/\n").unwrap();
+        fs::write(src.join("global.json"), &stanza).unwrap();
+        git_at(&src, &["add", ".gitignore"]);
+        git_at(
+            &src,
+            &[
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-m",
+                "ignore one path",
+            ],
+        );
+        let head = git_at(&src, &["rev-parse", "HEAD"]);
+        fs::write(src.join("ignored.json"), "{}\n").unwrap();
+        fs::create_dir_all(src.join("bin")).unwrap();
+        fs::write(src.join("bin/out.dll"), b"x").unwrap();
+        assert_eq!(
+            assert_single_stanza_diff(&src, &head, &stanza),
+            Ok(()),
+            "an ignored build output is not drift"
+        );
+    }
+
+    /// The bound and the shape, each refusal pinned. `live.sdk-bytes` caps both
+    /// reads of the override — the one out of the pin and the one back from the
+    /// clone — and `require_sdk_shape` is what makes the one file the clone may
+    /// differ in still a `sdk` stanza; neither had a test, so the refusals are
+    /// driven here case by case and every one is compared to the whole message
+    /// rather than to a fragment of it. Each shape case carries exactly one
+    /// defect, because `require_sdk_shape` reports the first member it fails on
+    /// in `rollForward`, `version` order: a case missing both names the first
+    /// and would pin the iteration order rather than the message it is there
+    /// to pin.
+    ///
+    /// What is *not* witnessed here is the ordering: that the size is asked for
+    /// before the blob is fetched, and that the read stops one byte past the
+    /// bound, leaves no trace in a return value, and a test asserting the same
+    /// message either way would prove nothing. Those two properties are in the
+    /// source and in the bound's own file, and the tests below pin what a
+    /// reverted bound would change — the refusal itself, and that an oversized
+    /// clone file refuses on the bound rather than on the byte comparison.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_sdk_bound_and_the_stanza_shape_refuse_what_they_advertise() {
+        let stanza = b"{\n  \"sdk\": {\n    \"rollForward\": \"latestMajor\",\n    \"version\": \"10.0.113\"\n  }\n}\n"
+            .to_vec();
+        let length = SDK_BYTES + 904;
+
+        // The shape: the pin's stanza passes, and every way of not being one
+        // refuses with the message it carries.
+        assert_eq!(require_sdk_shape(&stanza), Ok(()));
+        for (bytes, expected) in [
+            (b"{ not json".to_vec(), "is not JSON"),
+            (b"[]".to_vec(), "is not a JSON object"),
+            (
+                br#"{"sdk":{"rollForward":"a","version":"b"},"extra":1}"#.to_vec(),
+                "has 2 top-level members",
+            ),
+            (br#"{"sdk":"latestMajor"}"#.to_vec(), "has no `sdk` object"),
+            (
+                br#"{"sdk":{"rollForward":7,"version":"b"}}"#.to_vec(),
+                "has no string `rollForward`",
+            ),
+            (
+                br#"{"sdk":{"rollForward":"","version":"b"}}"#.to_vec(),
+                "`rollForward` is empty",
+            ),
+            (
+                br#"{"sdk":{"rollForward":"a"}}"#.to_vec(),
+                "has no string `version`",
+            ),
+            (
+                br#"{"sdk":{"rollForward":"a","version":""}}"#.to_vec(),
+                "`version` is empty",
+            ),
+        ] {
+            let error = require_sdk_shape(&bytes).unwrap_err();
+            assert!(
+                error.contains(expected),
+                "{error} does not carry {expected:?}"
+            );
+        }
+
+        // The read back from the clone: exactly at the bound is read, one byte
+        // past it refuses, and the refusal names the file's own length rather
+        // than the truncated read's.
+        let dir = ferroan_testkit::TempDir::new("ferroan-live-sdk-bytes");
+        let exact = dir.path().join("exact.json");
+        fs::write(&exact, vec![b' '; SDK_BYTES as usize]).unwrap();
+        assert_eq!(
+            read_bounded_sdk(&exact).unwrap().len(),
+            SDK_BYTES as usize,
+            "a file exactly at the bound is read"
+        );
+        let big = dir.path().join("big.json");
+        fs::write(&big, vec![b' '; length as usize]).unwrap();
+        assert_eq!(
+            read_bounded_sdk(&big).unwrap_err(),
+            format!(
+                "{} is {length} bytes, past the live.sdk-bytes bound",
+                big.display()
+            )
+        );
+
+        // A repository to build the two clone cases over: the revision ships
+        // the stanza, and the worktree then holds an oversized file as its only
+        // difference.
+        let repo_dir = ferroan_testkit::TempDir::new("ferroan-live-sdk-stanza");
+        let src = repo_dir.path().to_path_buf();
+        let at = |args: &[&str]| git(&src, args).unwrap();
+        at(&["init", "-b", "main"]);
+        at(&["config", "user.email", "ferroan@example.invalid"]);
+        at(&["config", "user.name", "Ferroan"]);
+        fs::write(src.join("global.json"), &stanza).unwrap();
+        at(&["add", "global.json"]);
+        at(&["-c", "commit.gpgsign=false", "commit", "-m", "the revision"]);
+        let revision = at(&["rev-parse", "HEAD"]);
+        fs::write(src.join("global.json"), vec![b' '; length as usize]).unwrap();
+        let held = src.join("global.json");
+        assert_eq!(
+            assert_single_stanza_diff(&src, &revision, &stanza).unwrap_err(),
+            format!(
+                "{} is {length} bytes, past the live.sdk-bytes bound",
+                held.display()
+            ),
+            "an oversized clone file refuses on the bound, not on the byte comparison"
+        );
+
+        // The read out of the pin. The reference carries one commit with no
+        // `global.json`, one with the stanza and one with an oversized file, so
+        // the fall-through, the read and the refusal are all witnessed over real
+        // objects.
+        let pin_dir = ferroan_testkit::TempDir::new("ferroan-live-sdk-pin");
+        let reference = pin_dir.path().to_path_buf();
+        let pin_at = |args: &[&str]| git(&reference, args).unwrap();
+        pin_at(&["init", "-b", "main"]);
+        pin_at(&["config", "user.email", "ferroan@example.invalid"]);
+        pin_at(&["config", "user.name", "Ferroan"]);
+        fs::write(reference.join("README.md"), "the pin\n").unwrap();
+        pin_at(&["add", "README.md"]);
+        pin_at(&[
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "no global.json",
+        ]);
+        let absent = pin_at(&["rev-parse", "HEAD"]);
+        fs::write(reference.join("global.json"), &stanza).unwrap();
+        pin_at(&["add", "global.json"]);
+        pin_at(&["-c", "commit.gpgsign=false", "commit", "-m", "the stanza"]);
+        let pin = pin_at(&["rev-parse", "HEAD"]);
+        assert_eq!(
+            pin_sdk_stanza(&reference, &pin).unwrap(),
+            stanza,
+            "a revision carrying the stanza reads it"
+        );
+        fs::write(reference.join("global.json"), vec![b' '; length as usize]).unwrap();
+        pin_at(&["add", "global.json"]);
+        pin_at(&["-c", "commit.gpgsign=false", "commit", "-m", "oversized"]);
+        let oversized = pin_at(&["rev-parse", "HEAD"]);
+        assert_eq!(
+            pin_sdk_stanza(&reference, &oversized).unwrap_err(),
+            format!(
+                "{}:global.json is {length} bytes, past the live.sdk-bytes bound",
+                reference.display()
+            )
+        );
+        // A revision without the file still reports that, with git's own tail:
+        // the size probe failing is not the bound, and the precise error the
+        // fall-through keeps is what an operator reads.
+        let error = pin_sdk_stanza(&reference, &absent).unwrap_err();
+        assert!(
+            error.starts_with(&format!(
+                "{} has no global.json at {absent}",
+                reference.display()
+            )),
+            "{error}"
+        );
+    }
+
     #[test]
     fn tranquillity_publish_environment_has_no_github_env() {
         let mut command = Command::new("true");
@@ -2444,9 +3304,235 @@ mod tests {
         fs::remove_file(path).unwrap();
     }
 
+    /// Q153a: the physics evidence gate judges one start, not the folder.
+    ///
+    /// The pin's region writes `OpenSim.Server.RegionServerYYYYMMDD.log` into
+    /// its working directory and keeps it - `Program.cs` 126-128 takes the log
+    /// directory from `LOGDIR` or `"."`, and the harness sets no `LOGDIR` on a
+    /// native region; `OpenSimLoggingBuilderExtensions.cs` 55-57 names the file
+    /// and 81-86 appends it with `RollingInterval.Day` and `shared: true`; and
+    /// `prepare_region_cwd` leaves runtime files in place. The tree the harness
+    /// normally runs in therefore carries the previous runs' lines beside this
+    /// one's. Both directions are driven over a real folder, and each is also
+    /// driven with the window emptied so the window is the thing that decides: a
+    /// whole-file read refuses a Jolt start that did load the module because an
+    /// earlier default run left the ubODE line, and accepts a start that reached
+    /// "logins enabled" without loading it because an earlier Jolt run left the
+    /// success.
+    ///
+    /// The region-file lines carry the pin's own shape, because the gate reads
+    /// them off disk: `OpenSimLogFileFormatter.cs` 23-28 writes
+    /// `<yyyy-MM-dd HH:mm:ss,fff> <level right-padded to five> <message>` for
+    /// every entry, so `jolt_log_ok`'s `split_once("sha256 ")` has to find the
+    /// hash behind that prefix and not at the start of a line. The capture does
+    /// not carry it, because the ready line is not a Serilog entry at all:
+    /// `RegionReadyModule.cs` 204 sends it through `MainConsole.Instance.Output`,
+    /// and `ConsoleBase.cs` 87-110 writes it to stdout and never to Serilog.
+    #[test]
+    fn the_physics_evidence_judges_one_start_not_the_folder() {
+        const SHA: &str = "3afbf34508d824a2272658b17b8ec58a5b95b3721812972714124ed40ae8aee5";
+        /// One entry as `OpenSimLogFileFormatter.cs` 23-28 writes it.
+        fn entry(stamp: &str, level: &str, message: &str) -> String {
+            format!("{stamp} {level:<5} {message}\n")
+        }
+        // `JoltScene.cs` 465 logs `Describe()`'s line - built at `JoltNative.cs`
+        // 102-106 - at Warning for a build the module has no record of, and 481
+        // logs the enabled line at Information. `JoltNative.cs` 248 prints
+        // upper-case hex, which the predicate compares against the record's
+        // lower-case hash. The two entries below are those two lines in the
+        // pin's own shape, timestamps and level padding included.
+        let loaded = format!(
+            "{}{}",
+            entry(
+                "2026-12-23 06:41:04,274",
+                "WARN",
+                &format!(
+                    "[JOLT SCENE] joltc for linux-x64: /regions/publish/libjoltc.so sha256 {} {JOLT_UNRECORDED}",
+                    SHA.to_ascii_uppercase()
+                ),
+            ),
+            entry("2026-12-23 06:41:04,277", "INFO", JOLT_ENABLED),
+        );
+        // An earlier default run's library line, `ODEModule.cs` 89.
+        let earlier_default = entry(
+            "2026-12-23 04:04:51,004",
+            "INFO",
+            &format!("[ubODE] {ODE_LIBRARY_LINE}: ODE_OPENSIM 0.15"),
+        );
+        // The capture: stdout, so neither the formatter's prefix nor a Serilog
+        // line at all.
+        let ready = "INITIALIZATION COMPLETE FOR Ferroan Test - LOGINS ENABLED\n";
+
+        let dir = ferroan_testkit::TempDir::new("ferroan-q153a-jolt-window");
+        let cwd = dir.path();
+        let log = cwd.join("region.log");
+        let retained = cwd.join("OpenSim.Server.RegionServer20261223.log");
+
+        // An earlier default run in the same working directory, then the
+        // snapshot a start takes before it spawns.
+        fs::write(&retained, &earlier_default).unwrap();
+        fs::write(&log, "").unwrap();
+        let window = snapshot_region_logs(&log, cwd).unwrap();
+
+        // This start selects Jolt, and both files move after the snapshot.
+        fs::write(&log, ready).unwrap();
+        fs::write(&retained, format!("{earlier_default}{loaded}")).unwrap();
+        let text = physics_log_text(&log, cwd, &window).unwrap();
+        assert!(
+            jolt_log_ok(&text, SHA),
+            "an earlier run's ubODE line refused a Jolt start that loaded the module: {text}"
+        );
+        assert!(
+            !jolt_log_ok(
+                &physics_log_text(&log, cwd, &RegionLogWindow::default()).unwrap(),
+                SHA
+            ),
+            "the same folder read whole still carries the earlier run's ubODE line"
+        );
+
+        // The other direction, over a folder whose retained file holds an earlier
+        // Jolt run's success and nothing else: a start that logged nothing past
+        // the ready line must not be satisfied by it.
+        fs::write(&retained, &loaded).unwrap();
+        let window = snapshot_region_logs(&log, cwd).unwrap();
+        fs::write(&log, ready).unwrap();
+        let text = physics_log_text(&log, cwd, &window).unwrap();
+        assert!(
+            !jolt_log_ok(&text, SHA),
+            "a retained success satisfied a start that loaded no module: {text}"
+        );
+        assert!(
+            jolt_log_ok(
+                &physics_log_text(&log, cwd, &RegionLogWindow::default()).unwrap(),
+                SHA
+            ),
+            "the same folder read whole still carries the earlier run's success"
+        );
+
+        // A file the snapshot never recorded - the day's roll landing after the
+        // start began - is read whole, because every byte in it is new. The
+        // earlier day goes back to the ubODE run, so the second assertion says
+        // the window held that line back rather than that the folder never held
+        // one.
+        fs::write(&retained, &earlier_default).unwrap();
+        fs::write(&log, ready).unwrap();
+        let window = snapshot_region_logs(&log, cwd).unwrap();
+        fs::write(cwd.join("OpenSim.Server.RegionServer20261224.log"), &loaded).unwrap();
+        let text = physics_log_text(&log, cwd, &window).unwrap();
+        assert!(
+            jolt_log_ok(&text, SHA),
+            "the rolled file was not read: {text}"
+        );
+        let whole = physics_log_text(&log, cwd, &RegionLogWindow::default()).unwrap();
+        assert!(
+            whole.contains("ODE_OPENSIM"),
+            "the fixture lost the earlier run's line: {whole}"
+        );
+        assert!(
+            !text.contains("ODE_OPENSIM"),
+            "the windowed read let the earlier day in: {text}"
+        );
+        dir.assert_removed();
+
+        // The same window on the basicphysics gate, through its own entry point.
+        // The line is the pin's: `RegionModulesControllerPlugin.cs` 397 logs the
+        // scene name and the module's own `Name` (`BasicPhysicsScene.cs` 57) at
+        // Debug, and the file sink takes Debug
+        // (`OpenSimLoggingBuilderExtensions.cs` 81-86), so it is in the region's
+        // file and not in the capture. A retained one must not satisfy a start
+        // that logged none, and this start's own line appended after the
+        // snapshot must satisfy it.
+        let dir = ferroan_testkit::TempDir::new("ferroan-q153a-basic-window");
+        let cwd = dir.path();
+        let log = cwd.join("region.log");
+        let retained = cwd.join("OpenSim.Server.RegionServer20261223.log");
+        let scene = |stamp: &str| {
+            entry(
+                stamp,
+                "DEBUG",
+                "[REGIONMODULE]: Adding scene Ferroan Test to non-shared module basicphysics",
+            )
+        };
+        fs::write(&retained, scene("2026-12-23 04:04:12,331")).unwrap();
+        fs::write(&log, "").unwrap();
+        let window = snapshot_region_logs(&log, cwd).unwrap();
+        let error = require_basic_physics(&log, cwd, "Ferroan Test", &window).unwrap_err();
+        assert!(error.contains("Ferroan Test"), "{error}");
+        assert!(
+            require_basic_physics(&log, cwd, "Ferroan Test", &RegionLogWindow::default()).is_ok()
+        );
+        fs::write(&log, ready).unwrap();
+        fs::write(
+            &retained,
+            format!(
+                "{}{}",
+                scene("2026-12-23 04:04:12,331"),
+                scene("2026-12-23 04:06:30,117")
+            ),
+        )
+        .unwrap();
+        require_basic_physics(&log, cwd, "Ferroan Test", &window).unwrap();
+        dir.assert_removed();
+
+        // A dated file that shrank under the window - replaced between the
+        // snapshot and the read by a roll, a truncate or a redeploy - must
+        // contribute nothing to this start rather than slice from a byte index
+        // the file no longer has. The clamp at the read is the only thing keeping
+        // that slice in range, and the direction that matters is the one a whole
+        // read gets wrong: the replacement carries a complete Jolt success, so a
+        // read from zero - the whole-folder read the window exists to refuse -
+        // hands it to the gate as this start's evidence, while the clamped read
+        // hands it nothing.
+        let dir = ferroan_testkit::TempDir::new("ferroan-q153a-jolt-shrink");
+        let cwd = dir.path();
+        let log = cwd.join("region.log");
+        let retained = cwd.join("OpenSim.Server.RegionServer20261223.log");
+
+        // An earlier default run and a Jolt start's two lines, then the snapshot
+        // that records the length both together reach.
+        fs::write(&retained, format!("{earlier_default}{loaded}")).unwrap();
+        fs::write(&log, ready).unwrap();
+        let window = snapshot_region_logs(&log, cwd).unwrap();
+        let recorded = window.length_of(&retained);
+
+        // Replaced by the two Jolt lines alone: shorter than the recorded length,
+        // and still a whole success on its own, so the absence assertion below
+        // cannot pass on a fixture that lost the line.
+        assert!(
+            loaded.len() < recorded,
+            "the replacement must be shorter than the snapshot's length: {} < {recorded}",
+            loaded.len()
+        );
+        fs::write(&retained, &loaded).unwrap();
+
+        let read = physics_log_text(&log, cwd, &window);
+        assert!(
+            read.is_ok(),
+            "a dated file that shrank under the window must read and not error: {:?}",
+            read.as_ref().err()
+        );
+        let text = read.unwrap();
+        assert!(
+            !text.contains(JOLT_ENABLED),
+            "the shrunken file's bytes were read as this start's: {text}"
+        );
+        assert!(
+            !jolt_log_ok(&text, SHA),
+            "a success in a file that shrank under the window satisfied the gate: {text}"
+        );
+        assert!(
+            jolt_log_ok(
+                &physics_log_text(&log, cwd, &RegionLogWindow::default()).unwrap(),
+                SHA
+            ),
+            "the same folder read whole still carries the replaced file's success"
+        );
+        dir.assert_removed();
+    }
+
     #[test]
     fn the_region_ini_has_the_const_keys_and_the_report_omits_the_password() {
-        let standalone = |capture, public_port, private_port, asset_include, basic_physics| {
+        let standalone = |capture, public_port, private_port, asset_include, physics| {
             region_server_ini(&StandaloneIni {
                 regions_dir: Path::new("regions"),
                 capture_file: capture,
@@ -2455,7 +3541,7 @@ mod tests {
                 password: "0123456789abcdef",
                 asset_include,
                 http_bind: Ipv4Addr::LOCALHOST,
-                basic_physics,
+                physics,
             })
             .unwrap()
         };
@@ -2464,12 +3550,12 @@ mod tests {
             9100,
             9103,
             None,
-            false,
+            Physics::Shipped,
         );
         assert!(ini.contains("BaseURL = http://${Const|BaseHostname}"));
         assert!(ini.contains("CaptureFile = \"regions/capture-udp.cap\""));
         assert!(ini.contains("ServiceProbe = true"));
-        let quiet = standalone(None, 9100, 9103, None, false);
+        let quiet = standalone(None, 9100, 9103, None, Physics::Shipped);
         assert!(!quiet.contains("CaptureFile"));
         assert!(quiet.contains("ServiceProbe = true"));
         let pointed = standalone(
@@ -2477,7 +3563,7 @@ mod tests {
             9100,
             9103,
             Some(Path::new("regions/AssetOverride.ini")),
-            false,
+            Physics::Shipped,
         );
         assert!(pointed.contains("Include-Asset = \"regions/AssetOverride.ini\""));
         assert!(
@@ -2490,8 +3576,11 @@ mod tests {
         assert!(ini.contains("DefaultEstateOwnerPassword = \"0123456789abcdef\""));
         assert!(ini.contains("regionload_regionsdir = \"regions\""));
         assert!(!ini.contains("physics ="));
+        // The pin's own words, `RegionModulesControllerPlugin.cs` 397: the scene
+        // name and the module's `Name` (`BasicPhysicsScene.cs` 57) with no quotes
+        // around either.
         assert!(basic_physics_log_ok(
-            "Adding scene \"Ferroan Test\" to non-shared module \"basicphysics\"\n",
+            "Adding scene Ferroan Test to non-shared module basicphysics\n",
             "Ferroan Test"
         ));
         assert!(basic_physics_log_ok(
@@ -2503,13 +3592,82 @@ mod tests {
             "Ferroan Test"
         ));
         assert!(!basic_physics_log_ok("region ready\n", "Ferroan Test"));
-        let basic = standalone(None, 9100, 9103, None, true);
+        let basic = standalone(None, 9100, 9103, None, Physics::Basic);
         assert!(basic.contains("physics = basicphysics"));
         assert!(basic.find("physics = basicphysics").unwrap() < basic.find("[Network]").unwrap());
         assert!(basic.find("[Startup]").unwrap() < basic.find("physics = basicphysics").unwrap());
+        // BasicPhysics carries no meshing key and no `[Jolt]` section, which is
+        // what it carried before Q153a: the pin throws on a missing meshing key
+        // only when `physics` names Jolt.
+        assert!(!basic.contains("meshing"));
+        assert!(!basic.contains("[Jolt]"));
+        assert!(!basic.contains("AllowUnrecordedNative"));
+        // Q153a: the Jolt selection writes both keys the pin reads, in the
+        // pin's own casing, inside `[Startup]`, and the key that lets the
+        // loader take a library it has no record of.
+        let jolt = standalone(None, 9100, 9103, None, Physics::Jolt);
+        assert!(jolt.contains("physics = Jolt"));
+        assert!(jolt.contains("meshing = Meshmerizer"));
+        assert!(jolt.contains("[Jolt]\n    AllowUnrecordedNative = true\n"));
+        assert!(!jolt.contains("physics = basicphysics"));
+        for key in ["physics = Jolt", "meshing = Meshmerizer"] {
+            assert!(
+                jolt.find("[Startup]").unwrap() < jolt.find(key).unwrap(),
+                "{key}"
+            );
+            assert!(
+                jolt.find(key).unwrap() < jolt.find("[Network]").unwrap(),
+                "{key}"
+            );
+        }
+        assert!(jolt.find("meshing = Meshmerizer").unwrap() < jolt.find("[Network]").unwrap());
+        // The evidence check, over the two lines the pin logs and the two it
+        // must not have logged.
+        let sha = "3afbf34508d824a2272658b17b8ec58a5b95b3721812972714124ed40ae8aee5";
+        let loaded = format!(
+            "[JOLT SCENE] joltc for linux-x64: /regions/publish/libjoltc.so sha256 {upper} {unrecorded}\n[JOLT SCENE] enabled (physics = Jolt).\nINITIALIZATION COMPLETE\n",
+            upper = sha.to_ascii_uppercase(),
+            unrecorded = JOLT_UNRECORDED,
+        );
+        assert!(jolt_log_ok(&loaded, sha));
+        // The stock package's hash is not the record's, so an overlay that did
+        // not land is refused rather than read as a load.
+        assert!(!jolt_log_ok(
+            &loaded.replace(
+                &sha.to_ascii_uppercase(),
+                "1ACCF71DC32C4125C161C989AF26D1EDAC9C8361AD7B3DA0EF23B55EC5D43232"
+            ),
+            sha
+        ));
+        // The lower-case form the record carries is the same line.
+        assert!(jolt_log_ok(
+            &loaded.replace(&sha.to_ascii_uppercase(), sha),
+            sha
+        ));
+        // A region that threw on meshing, one that ran ubODE, and one that
+        // loaded a recorded build are each not this.
+        assert!(!jolt_log_ok(
+            &format!("[JOLT SCENE] {JOLT_MESHING_REFUSAL}\n"),
+            sha
+        ));
+        assert!(!jolt_log_ok(
+            &format!("{loaded}[ubODE] {ODE_LIBRARY_LINE}\n"),
+            sha
+        ));
+        assert!(!jolt_log_ok(
+            &loaded.replace(
+                JOLT_UNRECORDED,
+                "(stock JoltPhysics.Native 1.3.0; one job pool)"
+            ),
+            sha
+        ));
+        assert!(!jolt_log_ok(
+            &loaded.replace(JOLT_ENABLED, "[JOLT SCENE] enabled (physics = ubODE)."),
+            sha
+        ));
         let home = 25_000 + crate::ports::Slot::Home as u16;
         let private = 25_000 + crate::ports::Slot::StandalonePrivate as u16;
-        let moved = standalone(None, home, private, None, false);
+        let moved = standalone(None, home, private, None, Physics::Shipped);
         let regions = regions_ini(home);
         let rendered = format!("{moved}{regions}");
         assert!(

@@ -63,7 +63,7 @@
 use ferroan_db::{Backend, Pool};
 use uuid::Uuid;
 
-use crate::estate_store::{StoredEstate, load_estate};
+use crate::estate_store::{EstateBan, StoredEstate, load_estate};
 use crate::objects::ObjectStoreKind;
 use crate::row_cell::{Cell, CellRow};
 use crate::settings::RegionSettings;
@@ -82,6 +82,30 @@ pub const MAX_ESTATE_MANAGERS: usize = 20;
 /// adjudication is [docs/found/Q618.md](../../../docs/found/Q618.md)'s entry
 /// of 19 December.
 pub const ESTATE_BAN_LIMIT: usize = 500;
+
+/// `Constants.EstateAccessLimits.AllowedAccess` (`Constants.cs` 101), which is
+/// `Constants.MaxEstateAccessIds` (37), at the pin: the estate allow list cap
+/// (Q619). The worker refuses the add past it with `Estate Allowed users list
+/// is full` (`EstateManagementModule.cs` 960–970), and `EstateSettings
+/// .AddEstateUser` (`EstateSettings.cs` 324–331) refuses it again inside the
+/// branch the cap test let through. The refusal reports under
+/// [`estate.max-access`](../../../docs/limits/estate.max-access.md), the
+/// observed value the count the list would have reached, as the ban cap
+/// reports under `estate.max-bans`.
+pub const ESTATE_ACCESS_LIMIT: usize = 500;
+
+/// `Constants.EstateAccessLimits.AllowedGroups` (`Constants.cs` 102) at the
+/// pin: the estate allowed-groups cap (Q620). It is a literal in the enum and
+/// not `MaxEstateAccessIds`, so unlike the two 500-id caps it is also exactly
+/// [`estate_list_packets`]'s batch size — a full list is one packet, and one
+/// past it would be two. The worker refuses the add past it with `Estate
+/// Allowed groups list is full` (`EstateManagementModule.cs` 1017–1024), and
+/// `EstateSettings.AddEstateGroup` (`EstateSettings.cs` 343–350) refuses it
+/// again inside the branch the cap test let through. The refusal reports under
+/// [`estate.max-groups`](../../../docs/limits/estate.max-groups.md), the
+/// observed value the count the list would have reached, as the two id caps
+/// report under `estate.max-access` and `estate.max-bans`.
+pub const ESTATE_GROUP_LIMIT: usize = 63;
 
 /// Owner, managers and the estate columns `SendLandProperties`,
 /// `EstateManagementModule.GetRegionFlags` and
@@ -269,6 +293,15 @@ pub const ESTATE_CODE_ALLOW: i32 = 1;
 /// null, so the zero test is the whole of what is left (Q618).
 pub const ESTATE_CODE_BANS: i32 = 4;
 
+/// `Constants.EstateAccessCodex.AllowedGroups` (`Constants.cs` 94): the
+/// `setaccess` reply code the allowed-groups list rides. The group delta's
+/// flush reads a dictionary of its own — `sendGroups` (`EstateManagementModule.cs`
+/// 848, written at 1043 and 1063, sent at 891–895 from `es.EstateGroups`) —
+/// and that leg runs after the allow-and-ban pair (877–884) and the manager
+/// list (886–889), so a delta carrying both the group bits and one of the
+/// other two answers with three replies in that order (Q620).
+pub const ESTATE_CODE_GROUPS: i32 = 2;
+
 /// `LLClientView.SendEstateList` (`LLClientView.cs` 6501–6567, Q617): the
 /// `setaccess` reply packets for one list. The method data carries the
 /// request's invoice (6520) and `Utils.StringToBytes("setaccess")` (6521);
@@ -377,11 +410,54 @@ fn omv_string_to_bytes(text: &str) -> Vec<u8> {
     bytes
 }
 
-/// What one estate access delta leaves for the frame side (Q617, Q618): the
-/// alert the pin sends at once, the `setaccess` manager list reply with the
-/// changed list, and the ban branch the frame runs against the live estate
-/// model. All `None` is the pin's drop — the outer gate, the owner drop, or
-/// a request without a bit this region routes.
+/// The flush's allow-and-ban pair (`EstateManagementModule.cs` 877–884,
+/// Q618 and Q619): one client's entry in the pin's `sendAllowedOrBanList`
+/// dictionary (845) answers with `SendEstateList(invoice, AllowedAccess,
+/// es.EstateAccess, es.EstateID)` and then `SendBannedUserList(invoice,
+/// es.EstateBans, es.EstateID)`, read from the live settings after every
+/// request in the batch ran. The allow list goes unfiltered and the ban list
+/// through `SendBannedUserList`'s zero-id drop (`LLClientView.cs`
+/// 6621–6633; a Rust row is never null, so the zero test is the whole of what
+/// is left).
+///
+/// The dictionary is keyed by the client, so the four list branches
+/// (allow add 990–991, allow remove 1011–1012, ban add 1155–1156, ban remove
+/// 1198–1199) all write one entry per client and the flush sends the pair
+/// once. Ferroan answers one delta at a time, and one delta is one client, so
+/// the frame's arm ORs the branches' flags and builds this pair exactly once
+/// — the branch that ran second sees the lists as the first left them.
+pub fn estate_allowed_or_ban_packets(
+    agent: Uuid,
+    invoice: Uuid,
+    estate_id: u32,
+    allowed: &[Uuid],
+    bans: &[EstateBan],
+) -> Vec<ferroan_protocol::msgs::EstateOwnerMessage> {
+    let banned: Vec<Uuid> = bans
+        .iter()
+        .map(|ban| ban.banned)
+        .filter(|banned| !banned.is_nil())
+        .collect();
+    let mut packets = estate_list_packets(agent, invoice, estate_id, ESTATE_CODE_ALLOW, allowed);
+    packets.extend(estate_list_packets(
+        agent,
+        invoice,
+        estate_id,
+        ESTATE_CODE_BANS,
+        &banned,
+    ));
+    packets
+}
+
+/// What one estate access delta leaves for the frame side (Q617, Q618,
+/// Q619, Q620, Q719): the alert the pin sends at once, the allow-list, group
+/// and ban branches the frame runs against the live estate model — in the
+/// pin's worker's own order, 960, 1015 and 1067 — the `setaccess` manager
+/// list reply with the changed list, and the fan-out facts the gate attaches
+/// when the request carries bit 1 or 2 (Q719). All `None` is the pin's drop
+/// — the outer gate, the owner drop, or a request without a bit this region
+/// routes; the gate never attaches facts to a drop, so `fan_out` is never
+/// the one field a drop carries.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EstateDeltaSend {
     /// `SendAlertMessage` (`LLClientView.cs` 3186–3192) text, `None` when
@@ -389,8 +465,22 @@ pub struct EstateDeltaSend {
     /// list reply waits for the worker's idle flush (866–895), and the frame
     /// queues the two in that order.
     pub alert: Option<String>,
-    /// The manager list reply when the add or the remove committed.
-    pub managers: Option<EstateManagersReply>,
+    /// The allow branch instruction (Q619): what the frame runs against the
+    /// live `EstateInfo` when the request carries bit 4 or 8. `None` when the
+    /// request carries neither allow bit. The branch's own alert — the
+    /// full list, 967 — needs the live list, which the gate does not hold, and
+    /// it precedes this struct's `alert`, the owner-only gate's, because the
+    /// pin's worker runs the allow branch (960–993) before it reaches the
+    /// owner-only gate (1206–1210).
+    pub access: Option<EstateAccessListDelta>,
+    /// The group branch instruction (Q620): what the frame runs against the
+    /// live `EstateInfo` when the request carries bit 16 or 32. `None` when
+    /// the request carries neither group bit. The branch's own alert — the
+    /// full list, 1022 — needs the live list, which the gate does not hold,
+    /// and it precedes this struct's `alert`, the owner-only gate's, because
+    /// the pin's worker runs the group branch (1015–1064) before it reaches
+    /// the owner-only gate (1206–1210).
+    pub groups: Option<EstateGroupsDelta>,
     /// The ban branch instruction (Q618): what the frame runs against the
     /// live `EstateInfo` when the request carries bit 64 or 128. `None` when
     /// the request carries neither ban bit. The ban branch's own alerts go
@@ -398,8 +488,22 @@ pub struct EstateDeltaSend {
     /// not-on-list reads need the live lists, which the gate does not hold —
     /// and they precede this struct's `alert`, the owner-only gate's, because
     /// the pin's worker sends the ban branch's alerts (1067 onward) before it
-    /// reaches the owner-only gate's (1208).
+    /// reaches the owner-only gate's (1208). The allow branch runs before it
+    /// (960 before 1067) and the group branch between the two (1015), so the
+    /// three branches' alerts go out in that order.
     pub bans: Option<EstateBansDelta>,
+    /// The manager list reply when the add or the remove committed.
+    pub managers: Option<EstateManagersReply>,
+    /// The fan-out facts (Q719): present when the request carries bit 1 or 2
+    /// (`doOtherEstates`, 920) and the gate's two drops did not fire,
+    /// `None` otherwise. The frame's arm reduces these with the three
+    /// branches' flags into the [`EstateDeltaVerdict`] the region's fan-out
+    /// worker applies to the owner's other estates. The gate attaches them
+    /// to the owner-only gate's refusal send too, with both manager flags
+    /// false: the pin's `continue` (1209) skips the two manager loops, but
+    /// the allow, group and ban loops before it already ran (972–984,
+    /// 997–1006, 1027–1038, 1049–1058, 1097–1121, 1179–1188).
+    pub fan_out: Option<EstateFanOut>,
 }
 
 impl EstateDeltaSend {
@@ -407,32 +511,84 @@ impl EstateDeltaSend {
     /// gate's silent return (11149), the owner drop (816–817) and a request
     /// without a routed bit all leave every field `None`.
     pub fn is_drop(&self) -> bool {
-        self.alert.is_none() && self.managers.is_none() && self.bans.is_none()
+        self.alert.is_none()
+            && self.access.is_none()
+            && self.groups.is_none()
+            && self.bans.is_none()
+            && self.managers.is_none()
+    }
+
+    /// The invoice the request carried — `MethodData.Invoice`, which the flush
+    /// echoes into the allow-and-ban pair (6520, 881–882), the manager list
+    /// (886–889) and the group list (891–895). Every payload this struct holds
+    /// is built from the one delta, so all four carry the same one and any of
+    /// them answers; `None` is the drop, which sends nothing and needs no
+    /// invoice.
+    pub fn invoice(&self) -> Option<Uuid> {
+        self.access
+            .as_ref()
+            .map(|access| access.invoice)
+            .or_else(|| self.groups.as_ref().map(|groups| groups.invoice))
+            .or_else(|| self.bans.as_ref().map(|bans| bans.invoice))
+            .or_else(|| self.managers.as_ref().map(|managers| managers.invoice))
     }
 }
 
-/// What the frame's ban branch leaves for the requesting viewer's feed
-/// (Q618): the branch's own alerts in the pin's inline order, and the
-/// `setaccess` reply packets the idle flush would send (880–882) — the
-/// allow list under code 1 and the ban list under code 4, each through
-/// [`estate_list_packets`], the ban list with the zero ids
-/// `SendBannedUserList` (6621–6633) drops. The frame's arm queues the
-/// alerts, then the owner-only gate's alert, then these replies, then the
-/// manager reply: the pin's worker sends the ban branch's alerts inline
-/// (1067 onward) and the owner-only gate's (1208) before it reaches the
-/// flush, and the flush answers the allowed-or-ban lists (877–884) before
-/// the manager list (886–889).
+/// What one estate branch leaves for the requesting viewer's feed (Q618's ban
+/// branch, Q619's allow branch, Q620's group branch): the branch's own alerts
+/// in the pin's inline order, and whether the branch queued one of the flush's
+/// list replies. The flag is the pin's dictionary entry reduced to one delta —
+/// `sendAllowedOrBanList` (846, written at 990–991, 1011–1012, 1155–1156 and
+/// 1198–1199) or `sendGroups` (848, written at 1043 and 1063) — and the reply
+/// itself is built once by the frame's arm through [`estate_allowed_or_ban_packets`]
+/// or [`estate_list_packets`], after every branch ran, because the flush reads
+/// the live lists (876, 889, 894) and a later branch changes them.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct EstateBanSends {
-    /// The branch's `SendAlertMessage` texts (1071, 1078, 1152, 1194), in
+pub struct EstateBranchSends {
+    /// The branch's `SendAlertMessage` texts (967 for the allow branch, 1022
+    /// for the group branch, 1071, 1078, 1152 and 1194 for the ban branch), in
     /// the order the pin's branch structure raises them.
     pub alerts: Vec<String>,
-    /// The two reply lists when the branch queued one (1155–1156,
-    /// 1198–1199): the allow packets first, then the ban packets. Empty
-    /// when `needReply` was clear or every add refusal fired and no remove
-    /// ran.
-    pub replies: Vec<ferroan_protocol::msgs::EstateOwnerMessage>,
+    /// Whether the branch queued a reply: `needReply` held and the branch ran
+    /// past every refusal for the allow and ban branches (990–991, 1011–1012,
+    /// 1155–1156, 1198–1199), or the branch ran past its refusal for the group
+    /// branch, whose write (1043, 1063) is unconditional and reads no
+    /// `needReply` at all.
+    pub queued: bool,
+    /// Whether the branch's add ran past the refusals the pin places before
+    /// its fan-out loop (Q719) — the cap for the allow (962–970) and group
+    /// (1017–1025) adds, and for the ban add the administrator (1068–1072),
+    /// cap (1073–1080) and duplicate (1083–1095) reads — so the pin's
+    /// `doOtherEstates` loop (972–984, 1027–1038, 1097–1121) would run for
+    /// the owner's other estates. A loop body's own list ops may still be
+    /// skips (`AddEstateUser`'s zero and duplicate), the way `changed[...]`
+    /// is written at 982, 1036 and 1119 whatever the op stored; the flag
+    /// says the loop ran, not that a list moved.
+    pub ran_add: bool,
+    /// Whether the branch's remove ran past its refusal, as [`ran_add`] does
+    /// for the add: none for the allow (997–1006) and group (1049–1058)
+    /// removes, and for the ban remove the duplicate's hit (1177–1192 — the
+    /// loop at 1179–1188 runs inside the found row's branch; a miss raises
+    /// only 1195).
+    pub ran_remove: bool,
+    /// Whether the branch ran the pin's `changed[thisEstateID] = thisSettings`
+    /// (988, 1009, 1041, 1061, 1135 and 1191), which is what makes the worker's
+    /// flush store at 871. It is not [`Self::queued`]: the flush stores whatever
+    /// `changed` holds and sends whatever the three reply dictionaries hold, so
+    /// a delta carrying bit 1024 changes the lists and stores the row while
+    /// queuing no packet, and a branch that alerted a full list changes nothing
+    /// and stores nothing. Q723 admits the estate write from this flag and not
+    /// from `queued`.
+    pub changed: bool,
 }
+
+/// The allow branch's one alert, the pin's own text
+/// (`EstateManagementModule.cs` 967).
+pub const ALLOW_FULL_ALERT: &str = "Estate Allowed users list is full";
+
+/// The group branch's one alert, the pin's own text
+/// (`EstateManagementModule.cs` 1022).
+pub const GROUP_FULL_ALERT: &str = "Estate Allowed groups list is full";
 
 /// The ban branch's four alerts, the pin's own text
 /// (`EstateManagementModule.cs` 1071, 1078, 1152, 1194).
@@ -440,6 +596,63 @@ pub const BAN_ADMIN_ALERT: &str = "Cannot ban a Administrator";
 pub const BAN_FULL_ALERT: &str = "Estate Ban list is full";
 pub const BAN_ALREADY_ALERT: &str = "User is already on the region ban list";
 pub const BAN_NOT_LIST_ALERT: &str = "User is not on the region ban list";
+
+/// The allow branch one delta asks the frame to run (Q619). The gate answers
+/// the two reads only it holds — the outer gate (11149) and the owner drop
+/// (816–817) — and the frame runs the rest against the live `EstateInfo`: the
+/// cap, `EstateSettings.AddEstateUser`'s own zero and duplicate skips
+/// (324–331), `RemoveBan` (448–452), `RemoveEstateUser` (333–336) and the
+/// allow-and-ban list reply (877–884). The branch reads no permission of the
+/// target's, unlike the ban add (1068), so the gate answers nothing for it
+/// beyond the actor's own standing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EstateAccessListDelta {
+    /// `MethodData.Invoice`, echoed by the reply pair (6520).
+    pub invoice: Uuid,
+    /// The target user — parameter 2, the `new UUID(…)` the circuit decoded.
+    pub target: Uuid,
+    /// Bit 4 (960): add the target to the allow list and take it off the ban
+    /// list.
+    pub add: bool,
+    /// Bit 8 (995): remove the target from the allow list.
+    pub remove: bool,
+    /// `needReply` (919): bit 1024 clear. Both branches queue the pair
+    /// whenever they run past their refusals (990–991, 1011–1012).
+    pub need_reply: bool,
+}
+
+/// The group branch one delta asks the frame to run (Q620). The gate answers
+/// the two reads only it holds — the outer gate (11149) and the owner drop
+/// (816–817) — and the frame runs the rest against the live `EstateInfo`: the
+/// cap at [`ESTATE_GROUP_LIMIT`], `EstateSettings.AddEstateGroup`'s own zero
+/// and duplicate skips (`EstateSettings.cs` 343–350), `RemoveEstateGroup`'s
+/// first-occurrence `List.Remove` with its silent miss (352–355) and the
+/// code-2 list reply (891–895). The branch reads no permission of the
+/// target's, unlike the ban add (1068), so the gate answers nothing for it
+/// beyond the actor's own standing.
+///
+/// This payload carries no `need_reply`, and that absence is the row's own
+/// closing case rather than an omission: the group branch writes
+/// `sendGroups[remote_client] = invoice` (1043 for the add, 1063 for the
+/// remove) inside its `else` and unconditionally, where the allow and ban
+/// branches gate the same write on `needReply` (990–991, 1011–1012, 1155–1156,
+/// 1198–1199). A delta carrying bit 1024 still answers with the group list, so
+/// the frame's arm sends it whatever the request carried and this struct has no
+/// field to condition it on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EstateGroupsDelta {
+    /// `MethodData.Invoice`, echoed by the reply (6520, 894).
+    pub invoice: Uuid,
+    /// The target group — parameter 2, the `new UUID(…)` the circuit decoded.
+    /// The pin's parameter is named `user` and its `AddEstateGroup` argument
+    /// `avatarID` (`EstateSettings.cs` 343), and the list holds group ids; the
+    /// circuit carries one UUID either way.
+    pub target: Uuid,
+    /// Bit 16 (1015): add the target to the allowed-groups list.
+    pub add: bool,
+    /// Bit 32 (1047): remove the target from the allowed-groups list.
+    pub remove: bool,
+}
 
 /// The ban branch one delta asks the frame to run (Q618). The gate answers
 /// the one read only the permissions side holds — whether the target is an
@@ -486,6 +699,104 @@ pub struct EstateManagersReply {
     /// client). Ferroan answers each delta as it runs; the divergence is
     /// recorded in docs/found/Q617.md.
     pub managers: Vec<Uuid>,
+}
+
+/// The gate-side facts the pin's fan-out build loop carries (Q719): bits 1
+/// and 2 of the estate access type (`doOtherEstates`, 920) ask the worker to
+/// apply the same change to every other estate the owner holds, and the build
+/// loop (936–956) reads three things the gate is the one to answer — the
+/// requester's administrator fold (927, `Scene.Permissions.IsAdministrator(
+/// agentID)`), the target every branch acts on, and whether each manager arm
+/// ran past the refusals that precede its loop. The worker re-reads every
+/// estate's own standing from the store where the pin re-reads it from
+/// `LoadEstateSettings` (946–949); these facts are what the pin's flush-time
+/// rechecks (951–952, 1101–1102, 1183–1184, 1228–1229, 1250–1251) read from
+/// the loaded settings, and the two manager flags are the gate's half of the
+/// owner-only gate's answer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EstateFanOut {
+    /// The requesting agent (`remote_client.AgentId`, 925) — the
+    /// administrator fold's subject at 927 and the ban row's `BanningUserID`
+    /// (1113, 1129).
+    pub agent: Uuid,
+    /// The target user — parameter 2, the one `user` every branch adds or
+    /// removes; the fan-out's per-estate standing filters read the agent
+    /// against each estate's owner and managers, and this is the id the list
+    /// ops act on. The manager-only delta carries no list payload of its own
+    /// to take it from, which is why it rides here.
+    pub target: Uuid,
+    /// `isadmin` (927): `Scene.Permissions.IsAdministrator(agentID)` as the
+    /// gate's permissions world answers it — the same fold the ban branch's
+    /// target read (1068) takes, the pin calling the one function at both —
+    /// and the first arm of every fan-out filter (`!isadmin &&
+    /// IsEstateManagerOrOwner(agentID)`, 951–952 and the loop rechecks).
+    pub is_admin: bool,
+    /// Whether the manager add (1212) ran past the owner-only gate
+    /// (1206–1210) and this estate's cap (1214–1222), so its fan-out loop
+    /// (1224–1235) runs. The loop's own per-estate filter is
+    /// `IsEstateOwner(agentID)` (1228–1229 — the pin's "redundante check?"
+    /// comment) and its cap a silent `continue` (1230–1231), both the
+    /// worker's to re-read from the store.
+    pub manager_add: bool,
+    /// Whether the manager remove (1244) ran past the owner-only gate, so
+    /// its fan-out loop (1246–1256) runs with the same owner filter
+    /// (1250–1251). No cap precedes the loop: the remove arm has none.
+    pub manager_remove: bool,
+}
+
+/// What the frame's `EstateAccessDelta` arm answers the caller with (Q719):
+/// everything the region's fan-out worker needs to apply the delta to the
+/// owner's other estates, and nothing the worker can re-read for itself. The
+/// gate's facts ride in [`EstateFanOut`]; the six branch flags reduce the
+/// three branches' [`EstateBranchSends::ran_add`] and
+/// [`EstateBranchSends::ran_remove`] — which arm the pin's fan-out loop would
+/// run for, past the refusals the pin places before the loop — and the last
+/// three fields are the reads the pin takes at request time (922–923, 938)
+/// that the worker's store walk cannot answer: this estate's id, which the
+/// build loop skips (942–943); the estate owner, whose estates the loop walks
+/// (938–939, `GetEstatesByOwner`); and the stamp the ban rows carry (1114,
+/// 1130 — `Util.UnixTimeSinceEpoch()`), which the frame reads through its
+/// wall-clock seam once per delta so a replay pins the instant (Q510's
+/// `wall_override`, Q724's `CovenantWriteJob` stamp precedent), the pin
+/// reading its own clock per row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EstateDeltaVerdict {
+    /// The gate's fan-out facts, `None` when the request carried neither bit
+    /// 1 nor bit 2 — the pin's `doOtherEstates` false (920), where the change
+    /// touches this estate alone and the worker has nothing to walk.
+    pub fan_out: Option<EstateFanOut>,
+    /// The allow add's fan-out loop would run (972–984): bit 4 and this
+    /// estate's access list not full.
+    pub access_add: bool,
+    /// The allow remove's loop would run (997–1006): bit 8, which has no
+    /// refusal.
+    pub access_remove: bool,
+    /// The group add's loop would run (1027–1038): bit 16 and this estate's
+    /// group list not full.
+    pub group_add: bool,
+    /// The group remove's loop would run (1049–1058): bit 32.
+    pub group_remove: bool,
+    /// The ban add's loop would run (1097–1121): bit 64 and none of the
+    /// administrator (1068–1072), full-list (1073–1080) or duplicate
+    /// (1083–1095) refusals fired.
+    pub ban_add: bool,
+    /// The ban remove's loop would run (1179–1188): bit 128 and this estate's
+    /// ban list held a row for the target (1177).
+    pub ban_remove: bool,
+    /// This estate's id — `(int)thisSettings.EstateID` (923), the id the
+    /// build loop skips (942–943). Read at commit time from the live model,
+    /// as the pin reads it before the loop.
+    pub estate_id: u32,
+    /// The estate owner — `Scene.RegionInfo.EstateSettings.EstateOwner`
+    /// (938), whose estates `GetEstatesByOwner` (939) walks. The owner drop
+    /// (816–817) guards the target, not this read.
+    pub owner: Uuid,
+    /// The instant the ban rows are stamped with, `Util.UnixTimeSinceEpoch()`
+    /// (1114, 1130) through the frame's wall-clock seam — one reading for the
+    /// delta, where the pin reads the clock per row; under the replay's
+    /// injected instant the two agree, and on the host clock no wire-visible
+    /// surface carries the difference (the ban list packet is UUIDs only).
+    pub now: i32,
 }
 
 /// A refused estate request, a missing settings row, or a store read that

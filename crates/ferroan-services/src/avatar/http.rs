@@ -42,6 +42,7 @@ use std::sync::Arc;
 
 use super::{AvatarData, AvatarService};
 use crate::griduser::{FAILURE_XML, SUCCESS_XML};
+use crate::storelog::log_store_error;
 
 #[derive(Clone)]
 pub struct AvatarHttp {
@@ -65,7 +66,11 @@ impl AvatarHttp {
         self.service.closer()
     }
 
-    pub(crate) fn service(&self) -> Arc<AvatarService> {
+    /// The service the router dispatches to, as the same `Arc` the router holds.
+    /// `ferroan-robust` hands it to [`crate::account::AccountHttp::open_with`] so
+    /// the account service loads the plugin over the store this process already
+    /// opened rather than opening a second pool on it (Q813b).
+    pub fn service(&self) -> Arc<AvatarService> {
         Arc::clone(&self.service)
     }
     pub fn into_router(self) -> Router {
@@ -117,7 +122,11 @@ async fn dispatch(service: &AvatarService, mut fields: FieldMap) -> Option<Vec<u
     };
     let success = match method.as_str() {
         "getavatar" => {
-            let data = service.get_avatar(id).await.ok()?;
+            let data = service
+                .get_avatar(id)
+                .await
+                .inspect_err(|error| log_store_error(error, "avatar", "getavatar", id))
+                .ok()?;
             let mut row = FieldMap::from([(
                 "AvatarType".into(),
                 Field::Str(data.avatar_type.to_string()),
@@ -153,22 +162,34 @@ async fn dispatch(service: &AvatarService, mut fields: FieldMap) -> Option<Vec<u
                 }
                 data.fields.push((name, value));
             }
-            service.set_avatar(id, &data).await
+            service
+                .set_avatar(id, &data)
+                .await
+                .inspect_err(|error| log_store_error(error, "avatar", "setavatar", id))
         }
-        "resetavatar" => service.reset_avatar(id).await,
+        "resetavatar" => service
+            .reset_avatar(id)
+            .await
+            .inspect_err(|error| log_store_error(error, "avatar", "resetavatar", id)),
         "setitems" => {
             let (Field::List(names), Field::List(values)) =
                 (fields.get("Names")?, fields.get("Values")?)
             else {
                 return None;
             };
-            service.set_items(id, names, values).await
+            service
+                .set_items(id, names, values)
+                .await
+                .inspect_err(|error| log_store_error(error, "avatar", "setitems", id))
         }
         "removeitems" => {
             let Field::List(names) = fields.get("Names")? else {
                 return None;
             };
-            service.remove_items(id, names).await
+            service
+                .remove_items(id, names)
+                .await
+                .inspect_err(|error| log_store_error(error, "avatar", "removeitems", id))
         }
         _ => return None,
     };

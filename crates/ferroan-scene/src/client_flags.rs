@@ -324,6 +324,11 @@ mod tests {
         nil_group: bool,
         creation_date: Option<i32>,
         child: Option<ChildPart>,
+        /// The inputs `Scene.Permissions.CanDeedObject` (`Scene.Permissions.cs`
+        /// 1017–1033) takes beyond the object and the presence. Absent on every
+        /// case that does not ask the gate, which is what `deedCanDeed` being
+        /// `null` in `expected` marks.
+        deed: Option<actions::DeedProbe>,
     }
 
     impl Input {
@@ -375,6 +380,10 @@ mod tests {
         client_flag_input: u32,
         module_client_flags: u32,
         generate_client_flags: u32,
+        /// `Scene.Permissions.CanDeedObject`'s own answer, recorded by the
+        /// oracle's facade and not restated from the module. `null` where the
+        /// case asks no deed question.
+        deed_can_deed: Option<bool>,
     }
 
     // XML2 provides the same part and inventory types used by every region store.
@@ -435,7 +444,7 @@ mod tests {
         let fixture: Fixture =
             serde_json::from_str(include_str!("../../../fixtures/permissions/objects.json"))
                 .unwrap();
-        assert_eq!(fixture.cases.len(), 88);
+        assert_eq!(fixture.cases.len(), 97);
         let template = part_with_item();
         let (agent, owner, group) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
         for case in &fixture.cases {
@@ -559,13 +568,18 @@ mod tests {
             let mut child = part.clone();
             child.uuid = Uuid::from_u128(4);
             child.flags = input.flags;
+            // The recorded case carries `IsAttachment` alone, and this leg
+            // compares only the flag word, which reads `is_some()`. The point
+            // and the item id are the part's own state byte and the nil id: the
+            // pin's `AttachmentPoint` getter reads `m_rootPart.Shape.State`
+            // (`SceneObjectGroup.cs` 448–451), and no recorded case wears a
+            // group at a point this fixture names (Q571c).
+            let attachment = input.attachment.then(|| crate::prim_update::Attachment {
+                point: child.shape.state,
+                from_item: Uuid::nil(),
+            });
             let update = crate::prim_update::StoredPrimUpdate::from_store(
-                &child,
-                &linkset,
-                2,
-                1,
-                false,
-                input.attachment,
+                &child, &linkset, 2, 1, false, attachment,
             )
             .unwrap();
             assert_eq!(

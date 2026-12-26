@@ -109,6 +109,25 @@ pub async fn post_form_with_client(
     fields: &FieldMap,
     options: FormOptions,
 ) -> Result<FieldMap, HttpError> {
+    let text = post_form_with_client_text(client, url, fields, options).await?;
+    parse_xml_response(&text)
+}
+
+/// A form call that answers the reply text before the parse: what
+/// `SynchronousRestFormsRequester.MakeRequest` returns at Pin10 — the
+/// overload at `WebUtil.cs` 1227-1313, which a four-argument call reaches
+/// through 1316-1319. A 200 whose `ContentLength` is absent or zero leaves it
+/// empty (1280-1286, 1312), and a caller that follows the pin's connector
+/// checks that length before parsing (`GroupsServiceRemoteConnector.cs`
+/// 720-721), so a zero-length body is the connector's null and never reaches
+/// `ParseXmlResponse`. The status policy, the bounds and the utf-8 refusal are
+/// [`post_form_with_client`]'s.
+pub async fn post_form_with_client_text(
+    client: &reqwest::Client,
+    url: &str,
+    fields: &FieldMap,
+    options: FormOptions,
+) -> Result<String, HttpError> {
     let body = build_query_string(fields)?;
     let response = client
         .post(url)
@@ -129,8 +148,7 @@ pub async fn post_form_with_client(
         form_transport,
     )
     .await?;
-    let text = std::str::from_utf8(&bytes).map_err(|_| HttpError::Xml("reply is not utf-8"))?;
-    parse_xml_response(text)
+    String::from_utf8(bytes).map_err(|_| HttpError::Xml("reply is not utf-8"))
 }
 
 /// POST informal LLSD XML and parse an informal LLSD XML reply.

@@ -3,18 +3,28 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-//! Q36a: the startup gate the process claims. An ini that selects
-//! `[LoginService]` makes the process refuse startup with the module the
-//! section names (`run()`'s `if login`), and an ini with no service section
-//! at all answers the no-sections error, which names LoginService beside
-//! the others - the `&& !login` clause that keeps a login-only ini from
-//! answering that instead. Nothing else in the repository drives that
-//! wiring: the `login_wire` tests stop at `LoginSetup`, and the shipped-ini
-//! refusal `docs/found/Q36a.md` records is this gate. The spawns run the
-//! gate before any bind or database open, so they need no ports, accounts
-//! or fixtures - only the ini the working directory names, which the
-//! arguments' defaults pick up (`OpenSim.Server.GridServer.ini`, and the
-//! absent `config` directory the loader skips).
+//! Q36a's startup gate, extended by Q36g1 and narrowed by Q816: an ini that
+//! selects `[LoginService]` makes the process refuse startup for a module
+//! other than the pin's, for any of the seven service sections the seam
+//! requires that the grid carries no section for, for a `FriendsService` or
+//! `LibraryService` key the grid cannot serve, and an ini with no service
+//! section at all answers the no-sections error, which names LoginService
+//! beside the others - the `&& !login` clause that keeps a login-only ini
+//! from answering that instead. The served path - the section with all
+//! seven, the wire answering through the mounted native service - is
+//! `login_mount.rs`'s. The spawns run the gate before any bind or database
+//! open, so they need no ports, accounts or fixtures - only the ini the
+//! working directory names, which the arguments' defaults pick up
+//! (`OpenSim.Server.GridServer.ini`, and the absent `config` directory the
+//! loader skips).
+//!
+//! Q816 removed the gate's two root-path refusals. The login one's test is
+//! turned round below: it asserts the root-path text is **gone** and that the
+//! next rule the gate carries speaks instead, which a build that reinstated
+//! the refusal reddens because that refusal sits between the module check and
+//! the seam's own rules. The profiles/grid-info pair has no test here; the
+//! comment where its test used to be says why, and names
+//! `root_dispatch.rs` as its witness.
 
 use std::fs;
 use std::io::Read as _;
@@ -92,19 +102,147 @@ fn refuse_with(ini: &str) -> (Option<i32>, String) {
     (status.code(), stderr)
 }
 
-/// An ini that selects `[LoginService]`: the process refuses the module the
-/// section names, with the text `LoginSetup::refusal` carries.
+/// An ini that selects `[LoginService]` with the module this build serves
+/// and none of the seven sections the seam requires: the process refuses
+/// the startup naming every missing section (Q36g1's gate — the served
+/// path is `login_mount.rs`'s).
 #[test]
 fn the_login_section_refuses_the_startup() {
     let (code, stderr) = refuse_with(&format!(
-        "[Network]\nport = 9002\n\n[LoginService]\nLocalServiceModule = {PIN_MODULE}\n"
+        "[Network]\nport = 9002\n\n[LoginService]\nLocalServiceModule = {PIN_MODULE}\n\
+         UserAccountService = OpenSim.Services.UserAccountService.dll:UserAccountService\n\
+         AuthenticationService = OpenSim.Services.AuthenticationService.dll:PasswordAuthenticationService\n"
     ));
     assert_eq!(code, Some(1), "the refusal's exit code; stderr: {stderr}");
+    let refusal = "the login section requires the account, auth, grid user, grid, presence, avatar, inventory service sections; missing: UserAccountService, AuthenticationService, GridUserService, GridService, PresenceService, AvatarService, InventoryService";
+    assert!(
+        stderr.contains(&format!("ferroan-robust: {refusal}")),
+        "the refusal main wrote: {stderr}"
+    );
+}
+
+/// `[LoginService]` naming a module other than the pin's: the process
+/// serves only the pin's module, and refuses the other by name.
+#[test]
+fn a_login_section_naming_another_module_is_refused() {
+    let (code, stderr) = refuse_with(
+        "[Network]\nport = 9002\n\n[LoginService]\nLocalServiceModule = Some.Other.dll:OtherService\n",
+    );
+    assert_eq!(code, Some(1), "the refusal's exit code; stderr: {stderr}");
     let refusal = format!(
-        "the login section names {PIN_MODULE}; this build does not serve a login service yet"
+        "the login section names Some.Other.dll:OtherService; this build serves only {PIN_MODULE}"
     );
     assert!(
         stderr.contains(&format!("ferroan-robust: {refusal}")),
+        "the refusal main wrote: {stderr}"
+    );
+}
+
+/// Q816: `[LoginService]` beside a service that serves the root path is no
+/// longer refused. The pin's one `BaseHttpServer` answers both on `POST /`
+/// by content type (`BaseHttpServer.cs` 659-693 at Pin10 `7dbaf74dd6`), and
+/// the merged root dispatch (`ferroan_services::root`, D-Q34f) gives `/`
+/// one owner, so the refusal this test used to name - which sat between the
+/// module check and the seam's own rules in `run()`'s `if login` - is gone.
+/// What the gate says about this ini now is the login seam's, one rule
+/// further on: the section names no service. A build that reinstated the
+/// root-path refusal would answer that text here instead, before the seam's
+/// rules run, and this test reddens. The served path is `root_dispatch.rs`'s.
+#[test]
+fn the_login_root_neighbour_is_no_longer_refused() {
+    let (code, stderr) = refuse_with(&format!(
+        "[Network]\nport = 9002\n\n[LoginService]\nLocalServiceModule = {PIN_MODULE}\n\n[UserProfilesService]\nEnabled = true\n"
+    ));
+    assert_eq!(code, Some(1), "the refusal's exit code; stderr: {stderr}");
+    assert!(
+        !stderr.contains("both serve the root path"),
+        "the root-path refusal came back: {stderr}"
+    );
+    assert!(
+        stderr.contains("ferroan-robust: LoginService is missing service specifications"),
+        "the refusal the login seam wrote instead: {stderr}"
+    );
+}
+
+/// The seven sections present but empty, and a `FriendsService` key the
+/// grid carries no section for: the login service would answer the empty
+/// buddy list for a grid that configured friends, so the startup refuses.
+#[test]
+fn a_login_friends_key_without_the_section_is_refused() {
+    let (code, stderr) = refuse_with(&format!(
+        "[Network]\nport = 9002\n\n\
+         [UserAccountService]\n\n[AuthenticationService]\n\n[GridUserService]\n\n\
+         [GridService]\n\n[PresenceService]\n\n[AvatarService]\n\n[InventoryService]\n\n\
+         [LoginService]\nLocalServiceModule = {PIN_MODULE}\n\
+         UserAccountService = OpenSim.Services.UserAccountService.dll:UserAccountService\n\
+         AuthenticationService = OpenSim.Services.AuthenticationService.dll:PasswordAuthenticationService\n\
+         FriendsService = OpenSim.Services.FriendsService.dll:FriendsServiceConnector\n"
+    ));
+    assert_eq!(code, Some(1), "the refusal's exit code; stderr: {stderr}");
+    assert!(
+        stderr.contains(
+            "ferroan-robust: the login section names a friends service and the grid carries no [FriendsService] section"
+        ),
+        "the refusal main wrote: {stderr}"
+    );
+}
+
+/// Q821: the friends precondition above reads the section and not the route.
+/// A `[ServiceList]` that does not name the friends connector mounts no
+/// friends route, and an ini whose list leaves it out still carries the
+/// section the seam opens the store from - the rule every other connector
+/// follows, and the reason the login branch opens the store itself rather
+/// than through the router. This ini carries `[FriendsService]`, so the gate
+/// must let it on; a build that asks whether a connector is mounted instead
+/// refuses it here, and says so in words naming a section the ini has. What
+/// the gate says once it lets this ini on is the seam's own opens, which the
+/// ini's empty sections refuse; that message is one several services share,
+/// and what this test pins is that the friends gate is not the one speaking.
+#[test]
+fn a_login_friends_key_with_an_unlisted_section_is_not_refused() {
+    let (code, stderr) = refuse_with(&format!(
+        "[Network]\nport = 9003\n\n\
+         [UserAccountService]\n\n[AuthenticationService]\n\n[GridUserService]\n\n\
+         [GridService]\n\n[PresenceService]\n\n[AvatarService]\n\n[InventoryService]\n\n\
+         [FriendsService]\n\n\
+         [LoginService]\nLocalServiceModule = {PIN_MODULE}\n\
+         UserAccountService = OpenSim.Services.UserAccountService.dll:UserAccountService\n\
+         AuthenticationService = OpenSim.Services.AuthenticationService.dll:PasswordAuthenticationService\n\
+         FriendsService = OpenSim.Services.FriendsService.dll:FriendsServiceConnector\n\n\
+         [ServiceList]\n\
+         LoginConnector = 9003/OpenSim.Server.Handlers.dll:LLLoginServiceInConnector\n"
+    ));
+    assert_eq!(code, Some(1), "the ini still refuses; stderr: {stderr}");
+    assert!(
+        !stderr.contains("the login section names a friends service"),
+        "the friends precondition read the mount instead of the section: {stderr}"
+    );
+    assert!(
+        stderr.contains("ferroan-robust: No LocalServiceModule in config file"),
+        "the refusal the seam's own opens wrote instead: {stderr}"
+    );
+}
+
+/// The seven sections present but empty, and a `LibraryService` key with no
+/// library behind it: the pin's null library answers the LLSD login with
+/// `Internal Error` on every account (TB350), and this build refuses rather
+/// than serving half a login.
+#[test]
+fn a_login_library_key_without_a_library_is_refused() {
+    let (code, stderr) = refuse_with(&format!(
+        "[Network]\nport = 9002\n\n\
+         [UserAccountService]\n\n[AuthenticationService]\n\n[GridUserService]\n\n\
+         [GridService]\n\n[PresenceService]\n\n[AvatarService]\n\n[InventoryService]\n\n\
+         [LoginService]\nLocalServiceModule = {PIN_MODULE}\n\
+         UserAccountService = OpenSim.Services.UserAccountService.dll:UserAccountService\n\
+         AuthenticationService = OpenSim.Services.AuthenticationService.dll:PasswordAuthenticationService\n\
+         LibraryService = OpenSim.Services.LibraryService.dll:LibraryService\n"
+    ));
+    assert_eq!(code, Some(1), "the refusal's exit code; stderr: {stderr}");
+    assert!(
+        stderr.contains(
+            "ferroan-robust: the login section names a library service and the library at"
+        ),
         "the refusal main wrote: {stderr}"
     );
 }
@@ -134,20 +272,12 @@ fn the_login_section_without_a_module_is_refused() {
     );
 }
 
-/// Q34f: `[UserProfilesService]` and `[GridInfoService]` both serve the root
-/// path. The pin's one server answers it by content type
-/// (`BaseHttpServer.cs` 659-680) and serves the two there together; this
-/// build's per-service routers cannot merge two root routes, so the start
-/// refuses the pair, naming it, before any bind or database open.
-#[test]
-fn the_profiles_and_grid_info_root_pair_is_refused() {
-    let (code, stderr) = refuse_with(
-        "[Network]\nport = 9003\n\n[UserProfilesService]\nEnabled = true\n\n\
-         [GridInfoService]\nlogin = http://127.0.0.1:9/\n",
-    );
-    assert_eq!(code, Some(1), "the refusal's exit code; stderr: {stderr}");
-    assert!(
-        stderr.contains("UserProfilesService and GridInfoService both serve the root path"),
-        "the refusal main wrote: {stderr}"
-    );
-}
+// The other half of D-Q34f's divergence - `[UserProfilesService]` beside
+// `[GridInfoService]` - has no test here, and the reason is the shape of
+// this file. Its ini for the pair refuses one rule earlier, at the profiles
+// section's own `LocalServiceModule`, so the root-path refusal the test
+// would name never gets a turn to speak: reinstating it leaves this file
+// green. A gate test that a mutation cannot redden is worse than no test, so
+// the pair's witness is `root_dispatch.rs`, which selects all three sections
+// over one listener and one process and reddens the moment either refusal
+// comes back, because the child then exits before its listener opens.

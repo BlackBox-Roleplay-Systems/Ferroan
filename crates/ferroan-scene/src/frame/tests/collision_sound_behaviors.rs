@@ -1,0 +1,647 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q611 (P5.72a): the collision-sound behaviors the recording cannot reach.
+//! The replay (`collision_sound_replay`) proves the recorded chain; these
+//! tests drive the paths around it through the same entry point — the mute
+//! gate on a presence (`SoundModule.TriggerCollisionSound` 248-249), the
+//! sound-radius write-back (241), the nil-sound return (3134), the
+//! dispatcher's started and land-start state with its empty-delivery clear
+//! (3007-3008, 3021, 3036, 3056), an unknown prim, the state retirement with
+//! the group, the attachment refusal (Q610 F1 on this caller), and the
+//! live-frame wiring from P3.18a's dispatch through the inbound queue to the
+//! packet, the group window included.
+
+use super::*;
+
+use crate::collision_sounds::PartSoundState;
+use ferroan_physics::{Actor, ActorSets, ContactPhase, ContactReport, FrameInput};
+
+/// The frozen clock the window tests hold (see the replay's `T0_MS`).
+const T0_MS: i64 = 1_000_000;
+
+/// The recording's terrain sound id: every row of `table terrain` in
+/// `fixtures/jolt-file/collision/replay.txt` carries
+/// `be7295c0-a158-11e1-b3dd-0807200c9a66`, and the pin's seven
+/// `snd_Terrain*` constants are that one uuid (`CollisionSounds.cs`
+/// 86-92) — no material reads a distinct terrain id, so the struck
+/// part's material cannot pick the row. The expected id comes from the
+/// recording rather than from the ported table the selection reads.
+const RECORDED_TERRAIN_SOUND: Uuid = Uuid::from_u128(0xbe72_95c0_a158_11e1_b3dd_0807_200c_9a66);
+
+/// One struck group (stone, type 0, physics, the recording's owner) and two
+/// watchers at the contact point's side: the loud one never mutes, the quiet
+/// one takes the mute argument. The clock is frozen at `T0_MS`.
+fn watchers(muted: bool) -> (Scene, Uuid, Uuid, Arc<ViewerFeed>, Arc<ViewerFeed>) {
+    let mut part = crate::xml::blank_part();
+    part.uuid = Uuid::from_u128(0x6201);
+    part.owner_id = Uuid::from_u128(0x6200);
+    part.material = 0;
+    part.flags |= crate::prim_flags::PHYSICS;
+    part.group_position = [128.0, 128.0, 25.0];
+    part.shape.pcode = 9;
+    part.shape.scale = [1.0, 1.0, 1.0];
+    let groups = vec![crate::ObjectGroup {
+        from_item_id: Uuid::nil(),
+        rez_parameter: None,
+        parts: vec![part],
+    }];
+    let mut scene = object_scene(groups, crate::culling::settings(false, false, 5000.0, 32.0));
+    scene.region_handle = 4_398_046_513_152;
+    *scene
+        .collision_clock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(T0_MS);
+    let loud = Uuid::from_u128(0x6210);
+    let quiet = Uuid::from_u128(0x6211);
+    let loud_feed = open_stored_viewer(&mut scene, loud);
+    let quiet_feed = open_stored_viewer(&mut scene, quiet);
+    for agent in [loud, quiet] {
+        scene
+            .presences
+            .insert(agent, Avatar::new(agent, pose_at([2.0, 3.0, 4.0]), false));
+    }
+    if muted {
+        set_mute(&mut scene, quiet, 0x80, 1);
+    }
+    (scene, loud, quiet, loud_feed, quiet_feed)
+}
+
+/// The struck part plus one partner (metal, type 0), the scene the object
+/// colliders resolve in. One watcher, the clock frozen at `T0_MS`.
+fn struck_and_partner() -> (Scene, Arc<ViewerFeed>) {
+    let mut struck = crate::xml::blank_part();
+    struck.uuid = Uuid::from_u128(0x6201);
+    struck.owner_id = Uuid::from_u128(0x6200);
+    struck.material = 0;
+    struck.flags |= crate::prim_flags::PHYSICS;
+    struck.group_position = [128.0, 128.0, 25.0];
+    struck.shape.pcode = 9;
+    struck.shape.scale = [1.0, 1.0, 1.0];
+    let mut other = crate::xml::blank_part();
+    other.uuid = Uuid::from_u128(0x6202);
+    other.owner_id = Uuid::from_u128(0x6200);
+    other.material = 1;
+    other.flags |= crate::prim_flags::PHYSICS;
+    other.group_position = [130.0, 128.0, 25.0];
+    other.shape.pcode = 9;
+    other.shape.scale = [1.0, 1.0, 1.0];
+    let groups = vec![
+        crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![struck],
+        },
+        crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![other],
+        },
+    ];
+    let mut scene = object_scene(groups, crate::culling::settings(false, false, 5000.0, 32.0));
+    scene.region_handle = 4_398_046_513_152;
+    *scene
+        .collision_clock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(T0_MS);
+    let agent = Uuid::from_u128(0x6210);
+    let feed = open_stored_viewer(&mut scene, agent);
+    scene
+        .presences
+        .insert(agent, Avatar::new(agent, pose_at([2.0, 3.0, 4.0]), false));
+    (scene, feed)
+}
+
+fn set_clock(scene: &Scene, now_ms: i64) {
+    *scene
+        .collision_clock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(now_ms);
+}
+
+/// `ScenePresence.MuteCollisions` from an `AgentUpdate` flag: the movement
+/// writer (`motion.rs` 988) is the pin's path, so the test drives it.
+fn set_mute(scene: &mut Scene, agent: Uuid, flags: u8, sequence: u32) {
+    let mut update = walking_update(1_000 + u64::from(sequence), sequence, 0);
+    update.flags = flags;
+    let avatar = scene.presences.get_mut(&agent).expect("the presence");
+    let _ = avatar.body.apply(&update, 0, &mut avatar.pose);
+}
+
+fn contact(speed: f32, position: [f32; 3]) -> ferroan_physics::KeptContact {
+    ferroan_physics::KeptContact {
+        position,
+        normal: [0.0, 0.0, 1.0],
+        relative_speed: speed,
+        feet: true,
+    }
+}
+
+fn delivery(
+    prim: u32,
+    colliders: Vec<(u32, ferroan_physics::KeptContact)>,
+) -> ferroan_physics::Delivery {
+    ferroan_physics::Delivery { prim, colliders }
+}
+
+/// `sounds_in` drains the feed, so a staged test accumulates the count it
+/// has heard and answers the running total.
+fn heard_total(total: &mut usize, feed: &ViewerFeed) -> usize {
+    *total += sounds_in(feed).len();
+    *total
+}
+
+/// 248-249: a presence with mute collisions receives nothing, before the
+/// distance test — both watchers stand at the same pose inside the radius, so
+/// the only difference between them is the flag. Unmuting and aging past both
+/// windows reaches the same presence with the next send.
+#[test]
+fn a_presence_with_mute_collisions_receives_nothing_before_the_distance_test() {
+    let (mut scene, _loud, quiet, loud_feed, quiet_feed) = watchers(true);
+    let struck = scene.objects.groups[0].parts[0].local_id;
+    let mut loud_heard = 0;
+
+    scene.collision_sound(&delivery(struck, vec![(0, contact(4.0, [4.0, 5.0, 6.0]))]));
+    assert_eq!(
+        heard_total(&mut loud_heard, &loud_feed),
+        1,
+        "the unmuted presence is served at full volume"
+    );
+    let quiet_first = sounds_in(&quiet_feed);
+    assert!(
+        quiet_first.is_empty(),
+        "the muted presence receives nothing, distance aside"
+    );
+
+    // Clear the started state, unmute, and age past both windows: the next
+    // terrain strike reaches the presence that now hears.
+    scene.collision_sound(&delivery(struck, Vec::new()));
+    set_mute(&mut scene, quiet, 0, 2);
+    set_clock(&scene, T0_MS + 500);
+    scene.collision_sound(&delivery(struck, vec![(0, contact(4.0, [1.0, 2.0, 3.0]))]));
+    assert_eq!(
+        heard_total(&mut loud_heard, &loud_feed),
+        2,
+        "the loud presence hears it again"
+    );
+    let quiet_second = sounds_in(&quiet_feed);
+    assert_eq!(
+        quiet_second.len(),
+        1,
+        "the unmuted presence hears the next send"
+    );
+    let packet = &quiet_second[0];
+    assert_eq!(
+        packet.sound_id, RECORDED_TERRAIN_SOUND,
+        "the terrain id the recording's table carries"
+    );
+    assert_eq!(f64::from(packet.gain).to_bits(), 0x3ff0_0000_0000_0000);
+}
+
+/// 241 and its write-back: the part's zero sound radius becomes `MaxDistance`
+/// on the first send, read back through the same overlay the pin's part
+/// carries (`SoundModule.cs` 195, 241).
+#[test]
+fn the_first_collision_send_writes_max_distance_as_the_part_sound_radius() {
+    let (scene, _loud, _quiet, loud_feed, _quiet_feed) = watchers(false);
+    let struck = scene.objects.groups[0].parts[0].local_id;
+    assert_eq!(
+        scene
+            .objects
+            .parts_of(struck)
+            .expect("the part")
+            .0
+            .sound_radius,
+        0.0,
+        "every loader leaves SoundRadius at zero"
+    );
+
+    scene.collision_sound(&delivery(struck, vec![(0, contact(4.0, [4.0, 5.0, 6.0]))]));
+    let mut heard = 0;
+    assert_eq!(heard_total(&mut heard, &loud_feed), 1, "the send played");
+    assert_eq!(
+        scene
+            .objects
+            .parts_of(struck)
+            .expect("the part")
+            .0
+            .sound_radius,
+        f64::from(crate::sound::DEFAULT_MAX_DISTANCE),
+        "MaxDistance was written back"
+    );
+}
+
+/// 3134: a nil sound id answers before the window and the stamp — the pin's
+/// zero-sound return. No recorded path reaches it (the selection always
+/// assigns an id), so the call drives it directly.
+#[test]
+fn a_nil_sound_id_sends_nothing_and_stamps_nothing() {
+    let (scene, _loud, _quiet, loud_feed, quiet_feed) = watchers(false);
+    let struck = scene.objects.groups[0].parts[0].local_id;
+    scene.send_collision_sound(crate::collision_sounds::CollisionSend {
+        receiver: struck,
+        sound_id: Uuid::nil(),
+        volume: 1.0,
+        position: [4.0, 5.0, 6.0],
+    });
+    assert!(sounds_in(&loud_feed).is_empty());
+    assert!(sounds_in(&quiet_feed).is_empty());
+    assert_eq!(
+        scene
+            .objects
+            .part_sound_state(struck)
+            .last_col_sound_sent_time,
+        None,
+        "3134 answers before the stamp at 3150"
+    );
+}
+
+/// 3007-3008, 3021, 3036, 3056: a collider in the last delivered update did
+/// not start, the land start reads `m_lastLandCollide`, and an empty delivery
+/// clears both. Each expected send is preceded by a clock age past the two
+/// windows, so what gates is the started state and nothing else.
+#[test]
+fn a_repeated_collider_does_not_start_and_an_empty_delivery_clears_the_state() {
+    let (scene, feed) = struck_and_partner();
+    let struck = scene.objects.groups[0].parts[0].local_id;
+    let partner = scene.objects.groups[1].parts[0].local_id;
+    let mut heard = 0;
+
+    // The first object contact starts: one send to the struck part.
+    scene.collision_sound(&delivery(
+        struck,
+        vec![(partner, contact(4.0, [4.0, 5.0, 6.0]))],
+    ));
+    assert_eq!(
+        heard_total(&mut heard, &feed),
+        1,
+        "the started contact plays"
+    );
+    let state = scene.objects.part_sound_state(struck);
+    assert_eq!(
+        state.last_colliders,
+        vec![partner],
+        "the delivered collider"
+    );
+    assert!(!state.last_land_collide, "no terrain in the update");
+
+    // The same collider again: not started, no sound, the state unchanged.
+    scene.collision_sound(&delivery(
+        struck,
+        vec![(partner, contact(4.0, [4.0, 5.0, 6.0]))],
+    ));
+    assert_eq!(
+        heard_total(&mut heard, &feed),
+        1,
+        "the repeat does not start"
+    );
+    assert_eq!(
+        scene.objects.part_sound_state(struck).last_colliders,
+        vec![partner]
+    );
+
+    // The empty delivery clears the state (3007-3008) and sends nothing.
+    scene.collision_sound(&delivery(struck, Vec::new()));
+    let cleared = scene.objects.part_sound_state(struck);
+    assert!(cleared.last_colliders.is_empty(), "the colliders cleared");
+    assert!(!cleared.last_land_collide, "the land flag cleared");
+    assert_eq!(heard_total(&mut heard, &feed), 1, "the clear sends nothing");
+
+    // Aged past both windows, the cleared collider starts again.
+    set_clock(&scene, T0_MS + 500);
+    scene.collision_sound(&delivery(
+        struck,
+        vec![(partner, contact(4.0, [4.0, 5.0, 6.0]))],
+    ));
+    assert_eq!(
+        heard_total(&mut heard, &feed),
+        2,
+        "the collider starts again"
+    );
+
+    // The terrain reads its own flag: started once, then held.
+    set_clock(&scene, T0_MS + 1_000);
+    scene.collision_sound(&delivery(struck, vec![(0, contact(4.0, [1.0, 2.0, 3.0]))]));
+    assert_eq!(heard_total(&mut heard, &feed), 3, "the land start plays");
+    assert!(scene.objects.part_sound_state(struck).last_land_collide);
+    scene.collision_sound(&delivery(struck, vec![(0, contact(4.0, [1.0, 2.0, 3.0]))]));
+    assert_eq!(
+        heard_total(&mut heard, &feed),
+        3,
+        "the held land start does not play"
+    );
+}
+
+/// The 2984 guard: an unknown prim resolves to nothing, and the delivery is
+/// dropped without touching any state.
+#[test]
+fn a_delivery_for_an_unknown_prim_is_dropped_without_a_sound() {
+    let (scene, _loud, _quiet, loud_feed, quiet_feed) = watchers(false);
+    scene.collision_sound(&delivery(999, vec![(0, contact(4.0, [4.0, 5.0, 6.0]))]));
+    assert!(sounds_in(&loud_feed).is_empty());
+    assert!(sounds_in(&quiet_feed).is_empty());
+    assert_eq!(
+        scene.objects.part_sound_state(999),
+        PartSoundState::default(),
+        "the unknown prim gained no state"
+    );
+}
+
+/// `remove_group` retires the runtime state with the owner: the part's tick,
+/// its started state and the group's stamp all go, and a late delivery for
+/// the removed part is dropped, as the pin's `Scene == null` guard drops it.
+#[test]
+fn removing_a_group_retires_its_collision_sound_state() {
+    let (scene, _loud, _quiet, loud_feed, _quiet_feed) = watchers(false);
+    let struck = scene.objects.groups[0].parts[0].local_id;
+    let mut heard = 0;
+    scene.collision_sound(&delivery(struck, vec![(0, contact(4.0, [4.0, 5.0, 6.0]))]));
+    assert_eq!(heard_total(&mut heard, &loud_feed), 1, "the strike played");
+    assert!(
+        scene.objects.group_collision_stamp(struck).is_some(),
+        "the strike stamped the group"
+    );
+    assert!(
+        scene
+            .objects
+            .part_sound_state(struck)
+            .last_col_sound_sent_time
+            .is_some(),
+        "the send stamped the part's tick"
+    );
+    assert!(scene.objects.part_sound_state(struck).last_land_collide);
+
+    assert!(scene.objects.remove_group(struck), "the group leaves");
+    assert_eq!(
+        scene.objects.part_sound_state(struck),
+        PartSoundState::default(),
+        "the part's state retired with it"
+    );
+    assert!(
+        scene.objects.group_collision_stamp(struck).is_none(),
+        "the group's stamp retired with it"
+    );
+    assert!(scene.objects.parts_of(struck).is_none(), "the part is gone");
+
+    scene.collision_sound(&delivery(struck, vec![(0, contact(4.0, [4.0, 5.0, 6.0]))]));
+    assert_eq!(
+        heard_total(&mut heard, &loud_feed),
+        1,
+        "the removed part sends nothing"
+    );
+    assert_eq!(
+        scene.objects.part_sound_state(struck),
+        PartSoundState::default(),
+        "the late delivery wrote no state"
+    );
+}
+
+/// Q610 F1 on this caller: an attached part's wearer is not modelled, so the
+/// pin's lookup finds no presence and returns without sending; the same guard
+/// answers the collision path (230-235).
+#[test]
+fn an_attached_part_sends_no_collision_sound() {
+    let (scene, agent, _quiet, loud_feed, quiet_feed) = watchers(false);
+    let struck = scene.objects.groups[0].parts[0].local_id;
+    assert!(
+        scene.add_attachment(agent, struck, 4).is_some(),
+        "the group seats on the presence"
+    );
+    scene.collision_sound(&delivery(struck, vec![(0, contact(4.0, [4.0, 5.0, 6.0]))]));
+    assert!(
+        sounds_in(&loud_feed).is_empty(),
+        "the attachment sends nothing"
+    );
+    assert!(sounds_in(&quiet_feed).is_empty());
+}
+
+/// The live wiring: P3.18a's dispatch answers one terrain contact for the
+/// struck prim, the delivery rides the inbound queue to the frame thread, and
+/// the root receives the packet with the terrain id, the part's identity and
+/// the region's handle.
+#[test]
+fn a_dispatched_delivery_reaches_the_roots_as_a_triggered_sound() {
+    let owner = Uuid::from_u128(0x6300);
+    let mut group = box_group(0x6301, owner, [1.0, 2.0, 3.0]);
+    // The pin's 123 guard: a part without the physics flag answers nothing.
+    group.parts[0].flags |= crate::prim_flags::PHYSICS;
+    let frame = TerrainFrame::with_objects(None, Arc::new(vec![group]), None).unwrap();
+    let prim_id = frame.stored_groups()[0].parts[0].local_id;
+    let root_uuid = frame.stored_groups()[0].parts[0].uuid;
+    let agent = Uuid::from_u128(0x6302);
+    let feed = attach(&frame, agent).1;
+    login(&frame, agent, pose_at([2.0, 3.0, 4.0]));
+    reuse(&frame, agent);
+    frame
+        .set_sound(100.0, 0x611_0000_0001, true)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+
+    let mut sets = ActorSets::new();
+    let output = sets.dispatch(&FrameInput {
+        time: 1.0,
+        merge_substeps: false,
+        overflow: false,
+        capacity: 2048,
+        actors: vec![Actor {
+            id: prim_id,
+            subscribed: true,
+            physical: true,
+            awake: true,
+            volume_detect: false,
+            avatar: false,
+        }],
+        contacts: vec![ContactReport {
+            phase: ContactPhase::Begin,
+            child_a: prim_id,
+            user_a: 0,
+            child_b: 0,
+            user_b: 0,
+            body_a: true,
+            body_b: false,
+            point: [1.0, 2.0, 3.0],
+            normal: [0.0, 0.0, 1.0],
+            relative_speed: 4.0,
+        }],
+    });
+    let struck = output
+        .sends
+        .iter()
+        .find(|send| send.prim == prim_id)
+        .expect("the struck prim is delivered");
+    assert!(
+        struck.colliders.iter().any(|(id, _)| *id == 0),
+        "the terrain names collider 0"
+    );
+    // Only the struck side is posted: the seam is one delivery, and the test
+    // reads one part's PhysicsCollision.
+    frame.collision_sound(struck.clone()).unwrap();
+    wait_frames(&frame, 2);
+
+    let sounds = sounds_in(&feed);
+    assert_eq!(sounds.len(), 1, "one packet from the dispatch");
+    let packet = &sounds[0];
+    assert_eq!(
+        packet.sound_id, RECORDED_TERRAIN_SOUND,
+        "the terrain id the recording's table carries"
+    );
+    assert_eq!(packet.owner_id, owner);
+    assert_eq!(packet.object_id, root_uuid);
+    assert_eq!(packet.parent_id, root_uuid);
+    assert_eq!(packet.handle, 0x611_0000_0001);
+    assert_eq!(packet.position, [1.0, 2.0, 3.0]);
+    assert_eq!(packet.gain, 1.0, "4 m/s scales to full volume");
+}
+
+/// The group window on the live frame, isolated from the part's: the second
+/// strike ages 250 ms — past the part's 200 ms window, inside the group's
+/// 300 ms — and drops on the group's stamp. A third strike past both windows
+/// plays. The clock cell is the test seam (`set_collision_clock_override`).
+#[test]
+fn the_group_window_drops_a_second_strike_inside_it_on_the_live_frame() {
+    let owner = Uuid::from_u128(0x6400);
+    let mut struck_group = box_group(0x6401, owner, [1.0, 2.0, 3.0]);
+    let mut partner_group = box_group(0x6402, owner, [10.0, 12.0, 13.0]);
+    // The pin's 123 guard, on both parts: the physics flag is what makes a
+    // delivered delivery sound at all.
+    struck_group.parts[0].flags |= crate::prim_flags::PHYSICS;
+    partner_group.parts[0].flags |= crate::prim_flags::PHYSICS;
+    let frame = TerrainFrame::with_objects(None, Arc::new(vec![struck_group, partner_group]), None)
+        .unwrap();
+    let prim_id = frame.stored_groups()[0].parts[0].local_id;
+    let partner_id = frame.stored_groups()[1].parts[0].local_id;
+    let agent = Uuid::from_u128(0x6403);
+    let feed = attach(&frame, agent).1;
+    login(&frame, agent, pose_at([2.0, 3.0, 4.0]));
+    reuse(&frame, agent);
+    frame
+        .set_sound(100.0, 0x611_0000_0002, true)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    frame.set_collision_clock_override(Some(T0_MS));
+
+    let actors = vec![
+        Actor {
+            id: prim_id,
+            subscribed: true,
+            physical: true,
+            awake: true,
+            volume_detect: false,
+            avatar: false,
+        },
+        Actor {
+            id: partner_id,
+            subscribed: true,
+            physical: true,
+            awake: true,
+            volume_detect: false,
+            avatar: false,
+        },
+    ];
+    let mut sets = ActorSets::new();
+    let mut heard = 0;
+
+    // The terrain strike at the frozen instant: one send, the group stamped.
+    let terrain = sets.dispatch(&FrameInput {
+        time: 1.0,
+        merge_substeps: false,
+        overflow: false,
+        capacity: 2048,
+        actors: vec![actors[0]],
+        contacts: vec![ContactReport {
+            phase: ContactPhase::Begin,
+            child_a: prim_id,
+            user_a: 0,
+            child_b: 0,
+            user_b: 0,
+            body_a: true,
+            body_b: false,
+            point: [1.0, 2.0, 3.0],
+            normal: [0.0, 0.0, 1.0],
+            relative_speed: 4.0,
+        }],
+    });
+    let first = terrain
+        .sends
+        .iter()
+        .find(|send| send.prim == prim_id)
+        .expect("the struck prim is delivered");
+    frame.collision_sound(first.clone()).unwrap();
+    wait_frames(&frame, 2);
+    assert_eq!(heard_total(&mut heard, &feed), 1, "the first strike plays");
+
+    // 250 ms later the object strike starts (a new collider), but the group's
+    // 300 ms window holds it: the part's window would have passed.
+    frame.set_collision_clock_override(Some(T0_MS + 250));
+    let object = sets.dispatch(&FrameInput {
+        time: 2.0,
+        merge_substeps: false,
+        overflow: false,
+        capacity: 2048,
+        actors: actors.clone(),
+        contacts: vec![ContactReport {
+            phase: ContactPhase::Begin,
+            child_a: prim_id,
+            user_a: prim_id,
+            child_b: partner_id,
+            user_b: partner_id,
+            body_a: true,
+            body_b: true,
+            point: [4.0, 5.0, 6.0],
+            normal: [0.0, 0.0, 1.0],
+            relative_speed: 4.0,
+        }],
+    });
+    let second = object
+        .sends
+        .iter()
+        .find(|send| send.prim == prim_id)
+        .expect("the struck prim is delivered");
+    assert!(
+        second.colliders.iter().any(|(id, _)| *id == partner_id),
+        "the partner names the collider"
+    );
+    frame.collision_sound(second.clone()).unwrap();
+    wait_frames(&frame, 2);
+    assert_eq!(
+        heard_total(&mut heard, &feed),
+        1,
+        "the group window drops the second strike"
+    );
+
+    // Past both windows the terrain strike plays again: the dropped update
+    // never named terrain, so the land start is clean.
+    frame.set_collision_clock_override(Some(T0_MS + 500));
+    let third = sets.dispatch(&FrameInput {
+        time: 3.0,
+        merge_substeps: false,
+        overflow: false,
+        capacity: 2048,
+        actors: vec![actors[0]],
+        contacts: vec![ContactReport {
+            phase: ContactPhase::Begin,
+            child_a: prim_id,
+            user_a: 0,
+            child_b: 0,
+            user_b: 0,
+            body_a: true,
+            body_b: false,
+            point: [1.5, 2.5, 3.5],
+            normal: [0.0, 0.0, 1.0],
+            relative_speed: 4.0,
+        }],
+    });
+    let third = third
+        .sends
+        .iter()
+        .find(|send| send.prim == prim_id)
+        .expect("the struck prim is delivered");
+    frame.collision_sound(third.clone()).unwrap();
+    wait_frames(&frame, 2);
+    let third_sounds = sounds_in(&feed);
+    assert_eq!(third_sounds.len(), 1, "the third strike plays");
+    assert_eq!(third_sounds[0].sound_id, RECORDED_TERRAIN_SOUND);
+    assert_eq!(heard, 1, "the running total before the third");
+}

@@ -1,17 +1,19 @@
 # groups-oracle
 
-One program, five shapes. The store shape is one `IGroupsData` call per
+One program, six shapes. The store shape is one `IGroupsData` call per
 process against the pinned `SQLiteGroupsData`, `MySQLGroupsData` or
 `PGSQLGroupsData` plugin, so `cargo xtask groups cross sqlite`,
 `cargo xtask groups cross mysql` and `cargo xtask groups cross postgres` can
 compare the Rust groups stores with the C# stores in both directions over the
-eight `os_groups_*` tables. The three HTTP shapes drive the real
-`GroupsServicePostHandler` over a loopback `BaseHttpServer`, always over the
-SQLite plugin: `service` records the nine `POST /groups` reads and the eleven writes into
+eight `os_groups_*` tables. Four HTTP shapes drive a real handler over a
+loopback `BaseHttpServer`, always over the SQLite plugin; three of them drive
+`GroupsServicePostHandler` — `service` records the nine `POST /groups` reads and the eleven writes into
 `fixtures/groups/service.json`, `notices` records the change-notice observations
 in `fixtures/groups/change-notices.json`, and `memberships` records the three
-`GETMEMBERSHIP` bodies in `fixtures/group-memberships`.
-`cargo xtask groups service-generate` and `service-verify` run all three HTTP shapes. The fifth, `membership`, records the three seed agents' active-membership answers (Q745) and `cargo xtask groups membership-generate` and `membership-verify` run it.
+`GETMEMBERSHIP` bodies in `fixtures/group-memberships` — and the fourth,
+`hg-groups` (Q37f1), drives the hypergrid `HGGroupsServicePostHandler` and, in
+its second half, the `GroupsServiceHGConnector` that calls a grid like it.
+`cargo xtask groups service-generate` and `service-verify` run all four HTTP shapes. The sixth, `membership`, records the three seed agents' active-membership answers (Q745) and `cargo xtask groups membership-generate` and `membership-verify` run it.
 
 The `service` shape's cases are not only the nine reads' hits and misses: ten of
 them pin OpenMetaverse's `UUID(string)` constructor, whose acceptance is wider
@@ -65,7 +67,31 @@ recorded request is the bytes `WebUtil.MakeRequest` (`WebUtil.cs` 1227-1315)
 puts on the wire. Both handlers share one `BaseHttpServer`, whose
 longest-prefix routing keeps `/groups` and `/groups-changed` apart.
 
-The `membership` mode is the tool's fifth shape (Q745). It records what the
+The `hg-groups` shape (Q37f1) is two halves in one document, run one after the
+other on the one port. The `steps` half drives the real `HGGroupsService` over
+the real `HGGroupsServicePostHandler` and the real `ControlPlaneAccess`
+(`HgGroupsCases.cs` 502 — a loopback recording can only reach the marker-header
+refusal, since `IsTrustedAddress` accepts loopback before it looks at the
+configured hosts), over `fixtures/groups/hg-seed.json`, which the same
+`GroupsServiceCases.WriteSeed` the Q33 shapes use writes through `IGroupsData`
+and `IGridUserData`. The `forms` half drives the real `GroupsServiceHGConnector`
+against a recording stub on that same port once the first server has stopped, so
+what is recorded is the bytes the connector puts on the wire, the reply the stub
+answered with and the answer the call read back out of it; the replies are the
+ones the first half recorded, so the parse is pinned against bytes the pin's own
+service wrote. Two writes leave rows no handler reads back, so each records them
+beside the reply, and the three placeholders both sides substitute — `<invite>`
+for the random `InviteID` on both sides of the witness, `<stamp>` for a stamp
+cell that is this run's own clock, which reaches it two ways: the invite row's
+`CURRENT_TIMESTAMP` `timestamp` column, which the ADO driver renders per host,
+and a notice row's `TMStamp`, an `int` column holding the seconds the service
+wrote — and `<remote-port>` for the ephemeral port the recorded request carries
+— are what let the two runs agree. It takes `hg-groups <generate|verify> <pin> <port>
+<fixture>`, reads the seed from `hg-seed.json` beside the fixture, and needs no
+environment variable beyond the two the other HTTP shapes treat as optional.
+The description is [docs/testing/oracles/hg-groups-service.md](../../docs/testing/oracles/hg-groups-service.md).
+
+The `membership` mode is the tool's sixth shape (Q745). It records what the
 pinned code answers for the three seed agents of
 `fixtures/group-memberships/seed.sql` — Local through
 `GroupsService.GetAgentActiveMembership`, and Remote through
@@ -96,7 +122,7 @@ Git to fetch a missing one. Deepen `.scratch/oracle-sources/OpenSim-Tranquillity
 and fetch those blobs before building, as `docs/TESTING.md` describes for CI.
 
 The connection strings stay in the environment. `FERROAN_GROUPS_ADO` is
-required by the store shape and optional for the three HTTP shapes, which each
+required by the store shape and optional for the four HTTP shapes, which each
 make a temporary copy of the committed `os_groups_Store.db` and
 `GridUserStore.db` so neither fixture is seeded in place;
 `FERROAN_GROUPS_GRIDUSER_ADO` overrides the second. Each shape removes the
@@ -104,7 +130,7 @@ copies it made when it returns or throws, as the estate and Experience oracles
 do, so a run whose comparison fails leaves nothing in `$TMPDIR` either; an
 override names no file to remove. `FERROAN_GROUPS_BACKEND` selects the plugin
 the store shape drives, `sqlite` (the default), `mysql` or `postgres`; any other value
-is a configuration mistake and exits 2, and the three HTTP shapes never read it.
+is a configuration mistake and exits 2, and the four HTTP shapes never read it.
 `FERROAN_GROUPS_REALM` defaults to `os_groups` and
 `FERROAN_GROUPS_GRIDUSER_REALM` to `GridUser`, the
 `[Groups] Realm` and `[GridUserService] Realm` defaults. In the store shape
@@ -137,7 +163,11 @@ shape's handler takes no `IServiceAuth` and no `SecretKey`, so its fixture
 records no 403 and no notices; the `notices` shape's is the four-argument
 handler the connector builds with the key and a notifier
 (`GroupsServiceRobustConnector.cs` 79), and its fixture records the gate's two
-403s and the tell branch's eleven notices. Ferroan implements the gate and the
+403s and the tell branch's eleven notices. The `hg-groups` shape's is neither of
+those two: it is `HGGroupsServicePostHandler` built the way
+`HGGroupsServiceRobustConnector.cs` 94 builds it, with a real `ControlPlaneAccess`
+over the same config, so its fixture records the gate's two marker-header 403s
+and the empty body each leaves behind. Ferroan implements the gate and the
 tell branch as of Q33f (see `crates/ferroan-services/README.md`).
 
 Each operation names the `IGroupsData` method it drives (`SQLiteGroupsData.cs`,
@@ -146,7 +176,7 @@ Each operation names the `IGroupsData` method it drives (`SQLiteGroupsData.cs`,
 `retrieve-principal-group-memberships` answer null, as all three plugins do.
 This tool is not part of `cargo xtask check`; the cross-reads run it through
 `cargo xtask groups cross sqlite`, `cargo xtask groups cross mysql` and
-`cargo xtask groups cross postgres`, the three HTTP shapes through
+`cargo xtask groups cross postgres`, the four HTTP shapes through
 `cargo xtask groups service-generate` and `service-verify`, and the membership
 recording through `cargo xtask groups membership-generate`
 and `cargo xtask groups membership-verify`, all of which need the .NET SDK.

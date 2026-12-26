@@ -73,6 +73,7 @@
 
 use crate::arrival::{land_at_complete, land_at_initial, string_to_bytes};
 use crate::chat::{ChatSeat, DEBUG_CHANNEL, RegionChat, ViewerBound};
+use crate::cross_attachment::CrossAttachment;
 use crate::datagram_log::DatagramLog;
 use crate::entity_feed::{
     AvatarPacket, EntityFeed, QUEUE_EMPTY_BELOW, QUEUE_EMPTY_INTERVAL, QUEUE_EMPTY_MS, agent_alert,
@@ -80,7 +81,9 @@ use crate::entity_feed::{
 };
 use crate::names::{CircuitNames, RegionNames, Requested, UserName};
 use crate::server_teleport::{
-    HomeOutcome, HomeSource, ServerTeleportCommand, ServerTeleportHub, ServerTeleportSeat,
+    HomeOutcome, HomeSource, LandmarkRegionOutcome, LandmarkRegionSource, ServerTeleportCommand,
+    ServerTeleportHub, ServerTeleportSeat, TeleportLandmarkDestination, TeleportNameDestination,
+    TeleportNameOutcome, TeleportNameSource,
 };
 use crate::source_hop::{HopCommand, HopOut, HopPose, HopRequest, SourceHop};
 use crate::teleport::{self, FAIL_INCOMPLETE, FAIL_PROCESS, GODLIKE, IS_FLYING, VIA_LOCATION};
@@ -100,22 +103,27 @@ use ferroan_diag::{
     UDP_PENDING_LOGIN_BURST, UDP_PENDING_LOGINS, UDP_UNACKED, UDP_WEARABLES_PENDING,
 };
 use ferroan_protocol::msgs::{
-    AgentAnimation, AgentCachedTexture, AgentDataUpdate, AgentDataUpdateRequest, AgentPause,
-    AgentRequestSit, AgentResume, AgentSetAppearance, AgentSit, AgentThrottle, AgentUpdate,
-    AgentWearablesRequest, ChatFromViewer, CompleteAgentMovement, CompletePingCheck, DeRezObject,
-    DisableSimulator, EconomyDataRequest, EstateCovenantRequest, EstateOwnerMessage,
-    ForceObjectSelect, ImprovedInstantMessage, KickUser, LayerData, LogoutReply, LogoutRequest,
-    MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest, MultipleObjectUpdate,
-    ObjectAdd, ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription, ObjectDeselect,
-    ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial,
-    ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck,
-    ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDivide,
-    ParcelDwellRequest, ParcelInfoRequest, ParcelJoin, ParcelOverlay, ParcelPropertiesRequest,
-    ParcelPropertiesUpdate, ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime,
-    RegionHandshakeReply, RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice,
-    RequestRegionInfo, RezObject, SetAlwaysRun, SoundTrigger, StartPingCheck, TeleportLocal,
-    TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, force_object_select, logout_reply,
-    packet_ack, start_ping_check,
+    AbortXfer, AgentAnimation, AgentCachedTexture, AgentDataUpdate, AgentDataUpdateRequest,
+    AgentPause, AgentRequestSit, AgentResume, AgentSetAppearance, AgentSit, AgentThrottle,
+    AgentUpdate, AgentWearablesRequest, ChatFromViewer, CompleteAgentMovement, CompletePingCheck,
+    ConfirmXferPacket, DeRezObject, DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest,
+    EjectUser, EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser,
+    ImprovedInstantMessage, KickUser, LayerData, LogoutReply, LogoutRequest, MapBlockRequest,
+    MapNameRequest, ModifyLand, MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectAttach,
+    ObjectBuy, ObjectClickAction, ObjectDeGrab, ObjectDelink, ObjectDescription, ObjectDeselect,
+    ObjectDetach, ObjectDrop, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectGrab,
+    ObjectGrabUpdate, ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner,
+    ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck,
+    ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDeedToGroup,
+    ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent,
+    ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest, ParcelOverlay,
+    ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
+    ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
+    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
+    RequestXfer, RezMultipleAttachmentsFromInv, RezObject, RezSingleAttachmentFromInv,
+    ScriptAnswerYes, SetAlwaysRun, SetStartLocationRequest, SoundTrigger, StartPingCheck,
+    TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, force_object_select,
+    logout_reply, packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -126,7 +134,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::net::UdpSocket;
@@ -219,6 +227,37 @@ const MAX_GROUP_UPDATES: usize = 8;
 /// readout and no packet, the shape a connector exception's dropped command
 /// already has (`EntityTransferModule.cs` 1722).
 const MAX_HOME_READS: usize = 16;
+
+/// Name reads running now for this circuit, against the region-by-name
+/// lookup a `ServerTeleport::RegionName` spec needs (Q511). The same
+/// argument as [`MAX_HOME_READS`']s applies one step further along the pin's
+/// path: `Scene.RequestTeleportLocation`'s name overload runs
+/// `GridService.GetRegionByName` synchronously on the caller's thread
+/// (`Scene.cs` 5402-5409 at Pin10 `7dbaf74dd6`), which the `os*` region-name
+/// bodies reach from `Util.FireAndForget`'s thread and not the script's
+/// (`LSLSystemAPI.cs` 4531-4534), so Ferroan's circuit runs it off its own
+/// loop and the queue's bound does not bound it either. Sixteen is the same
+/// number and the same reasoning: the seat queue's, four times the pin's
+/// `SlTeleportBurst = 4`.
+const MAX_NAME_READS: usize = 16;
+
+/// Landmark reads running now for this circuit, against the region-by-uuid
+/// lookup a `ServerTeleport::Landmark` spec needs (Q482e). The same argument
+/// as [`MAX_NAME_READS`']s applies one step further along the pin's path:
+/// `EntityTransferModule.RequestTeleportLandmark` runs
+/// `GridService.GetRegionByUUID(UUID.Zero, lm.RegionID)` synchronously on the
+/// caller's thread (`EntityTransferModule.cs` 1652 at Pin10 `7dbaf74dd6`),
+/// and that caller is the viewer's own packet thread — the module subscribes
+/// the method to `OnTeleportLandmarkRequest` (539) and
+/// `HandleTeleportLandmarkRequest` invokes it (`LLClientView.cs` 10754) — so
+/// only that one viewer's packets can be reading at once. Ferroan's seat
+/// decouples the frame's push from the loop's drain, the queue's bound does
+/// not bound a drained read, and the circuit runs the read off its own loop
+/// (D6), so the in-flight count needs its own bound. Sixteen is the seat
+/// queue's own number and the two siblings', four times the pin's
+/// `SlTeleportBurst = 4` (`LSLSystemAPI.cs` 4383). A command past the cap is
+/// dropped with a readout and no packet.
+const MAX_LANDMARK_READS: usize = 16;
 
 /// `[ClientStack.LindenUDP]` timing values. RTO settings use milliseconds in
 /// Tranquillity configuration; inactivity settings use seconds. Zero RTO values
@@ -450,9 +489,21 @@ pub enum SceneCall {
     /// inventory. One post, no answer.
     RezObject(InventoryRez),
     /// `ImprovedInstantMessage` whose dialog is `InventoryOffered` (4)
-    /// (Q625). One post, no answer. The other dialogs belong to modules this
-    /// row does not port and post nothing.
+    /// (Q625). One post, no answer. The module's other dialogs are
+    /// [`Self::InventoryResponse`] (Q665), the group chat session's four are
+    /// [`Self::GroupChat`] (Q753) and the rest post nothing, as the pin's
+    /// `switch` falls through for them.
     InventoryOffer(ferroan_scene::inventory_transfer::OfferPacket),
+    /// `ImprovedInstantMessage` whose dialog is one of the module's other
+    /// three arms — `InventoryAccepted` (5), `InventoryDeclined` (6),
+    /// `TaskInventoryAccepted` (10) or `TaskInventoryDeclined` (11) (Q665).
+    /// One post, no answer.
+    InventoryResponse(ferroan_scene::inventory_transfer::ResponsePacket),
+    /// `ImprovedInstantMessage` whose dialog is one of a group chat session's
+    /// four — `SessionAdd` (13), `SessionGroupStart` (15), `SessionSend` (17)
+    /// or `SessionDrop` (18) (Q753). One post, no answer: what a session costs
+    /// the viewer is two event-queue elements, and neither is a packet.
+    GroupChat(crate::group_chat::Packet),
     /// `ObjectName`. One post, no answer.
     ObjectName(Vec<(u32, String)>),
     /// `ObjectDescription`. One post, no answer.
@@ -534,6 +585,21 @@ pub enum SceneCall {
         owner_ids: Vec<Uuid>,
         task_ids: Vec<Uuid>,
     },
+    /// `ParcelRelease` (Q746): the parcel's abandon. One post, no answer.
+    /// The pin's `HandleParcelRelease` (`LLClientView.cs` 10963-10967) reads
+    /// only `Data.LocalID` and checks no AgentData id itself; the general
+    /// `NeedValidateIDs` check already dropped a mismatched packet.
+    ParcelRelease { local_id: i32 },
+    /// `ParcelReclaim` (Q746): the parcel's reclaim. One post, no answer.
+    /// `HandleParcelReclaim` (`LLClientView.cs` 10969-10973) reads only
+    /// `Data.LocalID`, as the release handler does.
+    ParcelReclaim { local_id: i32 },
+    /// `ParcelDeedToGroup` (Q746): the parcel's local id and the group it
+    /// deeds to. One post, no answer. `HandleParcelDeedToGroup`
+    /// (`LLClientView.cs` 12126-12133) returns before decoding while no
+    /// groups module is registered (12128-12129), so the arm below checks
+    /// the circuit's installed flag and drops the packet without it.
+    ParcelDeedToGroup { local_id: i32, group_id: Uuid },
     /// `ParcelAccessListRequest` (Q651). The frame queues the two
     /// `ParcelAccessListReply` packets to this viewer, then answers. The pin's
     /// handler passes the packet's agent, session, flags and sequence to
@@ -558,17 +624,33 @@ pub enum SceneCall {
     /// `ParcelData.LocalID`. One post, no answer. The general id check
     /// already covered the agent and the session.
     ParcelBuyPass { local_id: i32 },
+    /// `SetStartLocationRequest`, packet 324 (Q658b). The viewer's home
+    /// position and look-at, as `HandleSetStartLocationRequest`
+    /// (`LLClientView.cs` 9570-9594) reads them. Two of the handler's three
+    /// readings are not here. The `255.5` sentinel is the Linden client
+    /// limitation at 9577-9590, which substitutes the avatar's own
+    /// coordinate for each sentinel axis before it invokes the event; the
+    /// frame does that at the pose it froze, so the packet's raw pair is
+    /// posted. The packet's `LocationID` reaches `ClientOnSetHome` as
+    /// `flags` (`LandManagementModule.cs` 2646) and that handler's body never
+    /// reads it. One post, no answer: the alert the handler owes the viewer
+    /// comes back from the set-home worker through `Request::SetHomeAlert`.
+    /// The general id check already covered the agent and the session.
+    SetHome {
+        position: [f32; 3],
+        look_at: [f32; 3],
+    },
     /// A viewer's `ModifyLand` packet's blocks (Q624), in packet order. The
     /// circuit applied `HandlerModifyLand`'s rules already: an empty
     /// `ParcelData` list returns (the pin, `LLClientView.cs` 9290-9291), and
     /// each block's brush size is the extended list's when it reaches that
     /// block, else the old viewer's fallback `1 << min(brush_size, 2)`
-    /// (9298-9300). The pin's event also carries the block's `LocalID`; the
-    /// point branch never reads it — its only reference is the commented-out
-    /// debug line at `TerrainModule.cs` 1377 — and the flood branch that does
-    /// read it is Q728, which extends this post then. One post, no answer: the pin's
-    /// handler writes the heightmap, and the terrain check's patches answer
-    /// through the land bucket.
+    /// (9298-9300). The pin's event also carries the block's `LocalID`, as
+    /// `parcel_local_id` since Q728: the point branch reads it nowhere but the
+    /// commented-out debug line at `TerrainModule.cs` 1377, and the flood's
+    /// two arms turn on it — `-1` at 1471, any other id at 1485. One post, no
+    /// answer: the pin's handler writes the heightmap, and the terrain check's
+    /// patches answer through the land bucket.
     ModifyTerrain(Vec<ferroan_scene::BrushInput>),
     /// `ParcelSelectObjects` (Q705). The parcel's local id, the return type and
     /// the owner list, as `HandleParcelSelectObjects` (`LLClientView.cs`
@@ -579,8 +661,89 @@ pub enum SceneCall {
         request_type: u32,
         return_ids: Vec<Uuid>,
     },
+    /// `ParcelGodForceOwner` (Q706). The parcel's local id and the packet's new
+    /// owner, which `LLClientView.HandleParcelGodForceOwner` (10957-10961) reads
+    /// from `Data`. One post, no answer.
+    ParcelGodForceOwner { local_id: i32, owner: Uuid },
+    /// `ParcelGodMarkAsContent` (Q706). The parcel's local id, the one field
+    /// `LLClientView.HandleParcelGodMarkAsContent` (8911-8920) reads. One post,
+    /// no answer: the region resolves the mark's two existence tests before the
+    /// frame sees it, because the account service and the groups connector are
+    /// not the frame's to call.
+    ParcelGodMark { local_id: i32 },
+    /// `ParcelObjectOwnersRequest` (Q655): the parcel's local id. One post, no
+    /// answer on the circuit — the reply is the requester's own avatar packet,
+    /// and a refused caller gets nothing. The pin registers this handler
+    /// `doasync` (`LLClientView.cs` 8630), so a post off the packet thread is
+    /// the same shape; the general id check already covered the agent and the
+    /// session, which the packet's `AgentData` carries at the two offsets the
+    /// template marks.
+    ParcelObjectOwners { local_id: i32 },
+    /// `RezSingleAttachmentFromInv` (395, Q571e1): the item id the viewer asked
+    /// to wear from its inventory and the `AttachmentPt` the packet carries with
+    /// its `0x80` append bit still on, which the frame splits as
+    /// `AttachmentsModule.cs` 796–797 does. The circuit's own agent travels
+    /// beside it and not in the call, because the packet's `AgentData` already
+    /// carried the agent and the session and the template's id check covers
+    /// both (`message_template.msg` 8539–8558). One post, no answer:
+    /// `HandlerRezSingleAttachmentFromInv` (`LLClientView.cs` 9382–9387) invokes
+    /// `OnRezSingleAttachmentFromInv` and drops its `ISceneEntity`, and the
+    /// module's handler (1429–1443) sends nothing itself.
+    RezSingleAttachmentFromInv(Uuid, u8),
+    /// `RezMultipleAttachmentsFromInv` (396, Q571e1): every `(item id,
+    /// AttachmentPt)` pair the packet carries, in its own order. One post per
+    /// packet and not per block, as `HandleRezMultipleAttachmentsFromInv`
+    /// (`LLClientView.cs` 9389–9400) builds one list and invokes once; the
+    /// module's handler (1445–1452) calls `RezMultipleAttachmentsFromInventory`
+    /// (802–816), which loops the pairs at 813 and arms the save once at 815.
+    /// `HeaderData.TotalObjects` is not carried: the pin's handler loops
+    /// `rez.ObjectData` and never reads the count. One post, no answer.
+    RezMultipleAttachmentsFromInv(Vec<(Uuid, u8)>),
+    /// `FreezeUser` (Q658a): the packet's `Data.Flags` and `Data.TargetID`.
+    /// `LLClientView.HandleFreezeUser` (8922-8932) reads no id of its own — it
+    /// invokes the handler with `c.m_agentId` and those two fields — so the
+    /// general id check is the whole of the session gate, and the pin's own table
+    /// marks the handler `doasync` (8745). One post, no answer.
+    ParcelFreeze { flags: u32, target: Uuid },
+    /// `EjectUser` (Q658a): the same two fields, read by
+    /// `LLClientView.HandleEjectUser` (8934-8944) and registered `doasync`
+    /// (8746). One post, no answer.
+    ParcelEject { flags: u32, target: Uuid },
+    /// `ObjectAttach` (112, Q571c): the local id the viewer asked to wear, the
+    /// packet's `AttachmentPoint` with its `0x80` append bit still on, and the
+    /// circuit's own agent, which the frame reads as the wearer. One post, no
+    /// answer, and one per packet and not per block: `HandleObjectAttach`
+    /// (`LLClientView.cs` 9414–9422) reads `ObjectData[0]` and no later block,
+    /// unlike `HandleObjectDrop` (9437–9448), which loops. The pin's
+    /// `Client_OnObjectAttach` (`AttachmentsModule.cs` 1454–1503) invokes the
+    /// module and sends nothing itself; its one packet is the `CanTakeObject`
+    /// alert the frame writes.
+    ObjectAttach { local_id: u32, point: u8 },
     /// `ObjectDeselect`. One post, no answer. A still prim sends no terse update.
     ObjectDeselect(Vec<u32>),
+    /// `ObjectDrop` (114, Q571d): the local id the viewer dropped, and the
+    /// circuit's own agent, which the frame reads as the wearer. One post, no
+    /// answer: the pin's `Client_OnObjectDrop` (`AttachmentsModule.cs`
+    /// 1537–1546) invokes the module and sends nothing itself, and the module's
+    /// own replies are the frame's.
+    ObjectDrop(u32),
+    /// `ObjectDetach` (113, Q571h): the local id the viewer detached from its
+    /// own attachment list, and the circuit's own agent, which the frame reads
+    /// as the wearer. One post per block, as `HandleObjectDetach`
+    /// (`LLClientView.cs` 9424–9435) loops, and no answer: the pin's
+    /// `Client_OnObjectDetach` (`AttachmentsModule.cs` 1505–1516) invokes the
+    /// module and sends nothing itself.
+    ObjectDetach(u32),
+    /// `DetachAttachmentIntoInv` (397, Q571h): the item id the viewer asked to
+    /// detach an attachment into — a UUID, not a local id, which is the one
+    /// field on this circuit the frame matches against the group's
+    /// `FromItemID` — and the circuit's own agent. One post, no answer: the
+    /// pin's `Client_OnDetachAttachmentIntoInv`
+    /// (`AttachmentsModule.cs` 1518–1534) invokes the module and sends nothing
+    /// itself. Unlike every other packet on this circuit the packet carries no
+    /// `AgentData` block, so the template's id check does not cover it and the
+    /// handler compares the agent itself (9408–9410); the arm does the same.
+    DetachAttachmentIntoInv(Uuid),
     /// `MultipleObjectUpdate`. One post, no answer. The general id check already covered the agent and the session.
     MultipleObjectUpdate(Vec<ObjectEdit>),
     /// Texture, shape, extra parameters, click action or material. One post, no answer.
@@ -597,6 +760,45 @@ pub enum SceneCall {
     /// `ObjectDelink`. Every requested id; the frame decides which is the
     /// root. One post, no answer.
     ObjectDelink(Vec<u32>),
+    /// `ObjectGrab` (117, Q837): the viewer's hand on the object — the
+    /// touched part's local id and the packet's first surface block when it
+    /// carries one. `HandleObjectGrab` (`LLClientView.cs` 9890–9915) converts
+    /// every `SurfaceInfo` block and the region's `ProcessObjectGrab`
+    /// (`Scene.PacketHandlers.cs` 315–353) takes `surfaceArgs[0]` only, so
+    /// the arm carries the first. The packet's grab offset is not carried:
+    /// the pin's `OnObjectGrab` (`PhloxEngine.cs` 1115–1126) receives it and
+    /// builds the detect params with `Vector3.Zero` anyway, and the drag
+    /// movement that reads an offset is another row's, owned by none — the
+    /// shape `ObjectOwner`'s unread `HeaderData.Override` takes. The general
+    /// id check covers the agent and the session. One post, no answer: the
+    /// pin's handler returns void.
+    ObjectGrab {
+        local_id: u32,
+        surface: Option<ObjectSurface>,
+    },
+    /// `ObjectGrabUpdate` (118, Q837): the held drag's position update — the
+    /// touched part's uuid, the position the packet names and its first
+    /// surface block. The pin's `ProcessObjectGrabUpdate`
+    /// (`Scene.PacketHandlers.cs` 355–398) computes the detect's grab offset
+    /// as `pos - part.AbsolutePosition`, so the frame needs the position and
+    /// resolves the part by the uuid; `GrabOffsetInitial` and
+    /// `TimeSinceLast` are not carried — the movement that reads them
+    /// (`CanMoveObject`/`GrabMovement`) is another row's, owned by none, as
+    /// `ObjectGrab`'s offset is. One post, no answer.
+    ObjectGrabUpdate {
+        object_id: Uuid,
+        grab_position: [f32; 3],
+        surface: Option<ObjectSurface>,
+    },
+    /// `ObjectDeGrab` (119, Q837): the viewer let go — the touched part's
+    /// local id and the packet's first surface block. `HandleObjectDeGrab`
+    /// (`LLClientView.cs` 9946–9971) and `ProcessObjectDeGrab`
+    /// (`Scene.PacketHandlers.cs` 400–429) read nothing else. One post, no
+    /// answer.
+    ObjectDeGrab {
+        local_id: u32,
+        surface: Option<ObjectSurface>,
+    },
     /// `ObjectDuplicate`. One post carries every block. `group_id` is the
     /// packet's raw group; the frame folds it through the membership cache as
     /// `IsGroupMember` does in the client. One post, no answer.
@@ -604,6 +806,21 @@ pub enum SceneCall {
         group_id: Uuid,
         offset: [f32; 3],
         flags: u32,
+        local_ids: Vec<u32>,
+    },
+    /// `ObjectOwner` (100, Q757): the header's `OwnerID` and `GroupID` and
+    /// every `ObjectData.ObjectLocalID`, in packet order with duplicates kept.
+    /// `HandleObjectOwner` (`LLClientView.cs` 11536–11547) collects the list
+    /// the same way and hands the three to `Scene.ObjectOwner`, which
+    /// `Scene.cs` 3660 subscribes; that body deduplicates the linksets,
+    /// refuses a caller who is not a god and names an owner, and then walks
+    /// the raw list once more for the asker's properties. `HeaderData.Override`
+    /// rides the packet and no handler reads it, so it is not carried. The
+    /// list rides the format's u8 count, so one post copies at most 255 ids.
+    /// One post, no answer: the pin's handler returns void.
+    ObjectOwner {
+        owner_id: Uuid,
+        group_id: Uuid,
         local_ids: Vec<u32>,
     },
     /// `EconomyDataRequest`. The frame queues the money module's
@@ -631,6 +848,22 @@ pub enum SceneCall {
     /// already seated the avatar inline, so this is the child and
     /// already-seated guards and nothing else. One post, no answer.
     AgentSit,
+    /// `ScriptAnswerYes` (132, Q809): the granter's viewer answered a running
+    /// script's `llRequestPermissions`. The three fields are the packet's own
+    /// `Data` block — `TaskID`, `ItemID` and `Questions` — and the answering
+    /// agent is the circuit's, not the packet's `AgentData`, which the pin
+    /// ignores (`LLClientView.cs` 10121-10125 hands the three to the event and
+    /// nothing else; `LSLSystemAPI.cs` 3317 writes `client.AgentId`). One post,
+    /// no answer: the pin's handler returns void, and the grant and the
+    /// `run_time_permissions` post are the script's own thread's business.
+    /// The template carries no `ScriptAnswerNo` and the pin registers no other
+    /// answer packet (8516 is the only registration), so a "no" arrives here
+    /// as a `Questions` word lacking the requested bits.
+    ScriptAnswer {
+        task_id: Uuid,
+        item_id: Uuid,
+        questions: i32,
+    },
     /// `RequestMultipleObjects`. The frame queues a full update per known id.
     Objects(Vec<u32>),
     /// `AgentDataUpdateRequest`. The frame answers with the agent's active
@@ -727,10 +960,24 @@ pub enum SceneCall {
     /// it is not given (TerrainModule.cs 1553) — and the gate is the
     /// region's, the packet's `CanIssueEstateCommand(agentId, false)` at
     /// 11236 ahead of the handler's owner gate (1551). One post, no answer:
-    /// the pin's delegate returns nothing to the viewer. The case's other
-    /// two parameters are Q737's and Q738's and post nothing until they
-    /// land.
+    /// the pin's delegate returns nothing to the viewer. The case's
+    /// `download filename` parameter is Q737's, which posts
+    /// [`SceneCall::RequestTerrain`] beside this; its `upload filename`
+    /// parameter is Q738's and posts nothing until that lands.
     BakeTerrain,
+    /// `EstateOwnerMessage` with the method `terrain` whose first parameter
+    /// block is `download filename` and whose second carries the viewer's own
+    /// file name (Q737, LLClientView.cs 11247-11250): the viewer's terrain
+    /// tool asked to download this region's terrain. The post carries that
+    /// file name, which the region echoes back as the download's viewer-side
+    /// name; the gate is the region's, the packet's
+    /// `CanIssueEstateCommand(agentId, false)` at 11236 — the download's only
+    /// one, since `HandleTerrainRequest` (`EstateManagementModule.cs`
+    /// 1858-1891) runs no owner gate, unlike the bake's (`TerrainModule.cs`
+    /// 1551). One post, no answer: the pin's delegate returns nothing to the
+    /// viewer, and the download's alerts and `InitiateDownload` come back on
+    /// the viewer's feed.
+    RequestTerrain(String),
     /// A viewer's `SoundTrigger`. `HandleSoundTrigger`
     /// (`LLClientView.cs` 9516–9525) reads the packet's `SoundID`, `Gain`,
     /// `Position` and `Handle`, and substitutes the circuit's own agent id for
@@ -742,6 +989,28 @@ pub enum SceneCall {
         position: [f32; 3],
         handle: u64,
     },
+    /// `RequestXfer` (Q735): the viewer asked for a registered Xfer file by
+    /// name. `HandleRequestXfer` (`LLClientView.cs` 10348-10352) reads the
+    /// id and the name through `Util.FieldToString`, and the burst the module
+    /// sizes (`XferModule.cs` 269-273) reads this circuit's live task drip
+    /// and ping — `GetAgentThrottleSilent(Task)` and `PingTimeMS`, which the
+    /// frame thread cannot read — so both readings ride the post. One post,
+    /// no answer: the chunks the request started come back on the viewer's
+    /// feed as `AvatarPacket::Xfer`.
+    XferRequest {
+        xfer_id: u64,
+        file_name: String,
+        task_throttle: i64,
+        ping_ms: i64,
+    },
+    /// `ConfirmXferPacket` (Q735): the viewer acked an Xfer packet.
+    /// `HandleConfirmXferPacket` (10360-10364) reads the id and the packet
+    /// number with its high bit still on; `XferDownLoad.AckPacket` (441)
+    /// masks it. One post, no answer.
+    XferConfirm { xfer_id: u64, packet: u32 },
+    /// `AbortXfer` (Q735): the viewer ended an Xfer transfer.
+    /// `HandleAbortXfer` (10366-10370) reads the id. One post, no answer.
+    XferAbort { xfer_id: u64 },
     /// `EstateOwnerMessage` with the method `getinfo` (Q715,
     /// LLClientView.cs 11024–11029): the viewer opened the region's estate
     /// floater and asks for its detail. `invoice` is the packet's
@@ -784,6 +1053,18 @@ pub enum SceneCall {
     /// one `estateupdateinfo` packet onto this viewer's own feed, so a refused
     /// post waits on nothing.
     EstateChangeInfo(crate::estate_owner_message::EstateChangeInfoMessage),
+    /// `EstateOwnerMessage` with the method `telehub` (Q743,
+    /// LLClientView.cs 11273–11288): the telehub floater's command. The word
+    /// of parameter 0 and the guarded `param1` of 11280–11284 are converted
+    /// here, as every other (260) case's are. One post, no answer: the region
+    /// gates it on `CanIssueEstateCommand` (11274) and its arm is
+    /// `HandleOnEstateManageTelehub` (`EstateManagementModule.cs`
+    /// 1573–1616), which runs the command and then answers the one viewer with
+    /// a `TelehubInfo` packet — `SendTelehubInfo` (2413–2443) over
+    /// `LLClientView.SendTelehubInfo` (6727–6742), on the task category. A
+    /// refused post waits on nothing, as [`SceneCall::EstateChangeInfo`]'s
+    /// does not.
+    Telehub(crate::estate_owner_message::TelehubMessage),
     /// The stored pose. A missing record is [`SceneReply::Missing`].
     Read,
 }
@@ -843,6 +1124,47 @@ pub struct ObjectEdit {
     pub local_id: u32,
     pub kind: u8,
     pub data: Vec<u8>,
+}
+
+/// One `SurfaceInfo` block of a grab packet (Q837): the face the viewer
+/// touched and its surface data, in the wire's own field names. The pin's
+/// adapters convert every block 1:1 (`LLClientView.cs` 9890–9971) and the
+/// region's handlers take the first block only
+/// (`Scene.PacketHandlers.cs` 328–330's `surfaceArg = surfaceArgs[0]`); the
+/// frame builds the detect record's face, texture point, surface point,
+/// normal and binormal from it, and an absent block leaves the record's
+/// invalid defaults (`Helpers.cs` 156–164's
+/// `initializeSurfaceTouch`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ObjectSurface {
+    pub uv_coord: [f32; 3],
+    pub st_coord: [f32; 3],
+    pub face_index: i32,
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    pub binormal: [f32; 3],
+}
+
+/// One generated `SurfaceInfo` block's six fields as the wire carries them,
+/// in the shape the frame reads (Q837). The three grab packets each generate
+/// their own block type with the same six fields, so the conversion is one
+/// function over the fields rather than one over the type.
+fn object_surface(
+    uv_coord: glam::Vec3,
+    st_coord: glam::Vec3,
+    face_index: i32,
+    position: glam::Vec3,
+    normal: glam::Vec3,
+    binormal: glam::Vec3,
+) -> ObjectSurface {
+    ObjectSurface {
+        uv_coord: [uv_coord.x, uv_coord.y, uv_coord.z],
+        st_coord: [st_coord.x, st_coord.y, st_coord.z],
+        face_index,
+        position: [position.x, position.y, position.z],
+        normal: [normal.x, normal.y, normal.z],
+        binormal: [binormal.x, binormal.y, binormal.z],
+    }
 }
 
 /// The eighteen `ObjectShape` fields. The frame copies them onto the part.
@@ -941,6 +1263,9 @@ pub struct ParcelQuery {
 pub struct SceneDeparture {
     pub flying: bool,
     pub pose: HopPose,
+    /// The attachments worn at departure (`CopyAttachments` 315), carried
+    /// out as the returning `UpdateAgent`'s `attach_objects`.
+    pub attachments: Vec<CrossAttachment>,
 }
 
 /// The agent's active group as `GroupsModule.SendDataUpdate` copies it for
@@ -1060,6 +1385,16 @@ pub struct UdpCounters {
 struct CountingSocket {
     inner: UdpSocket,
     udp: Mutex<Option<Arc<UdpCounters>>>,
+    /// The region's frame health (Q805), the same `Arc` the frame's handle
+    /// holds. This socket is the one place a datagram enters and leaves the
+    /// region, so it stamps `Scene.ThreadAlive`'s two directions here for the
+    /// datagrams that move: the pin stamps them from its LLUDP inbound and
+    /// outbound packet threads (`LLUDPServer.cs` 1848 and 1894,
+    /// `Scene.cs` 6468–6479), which cycle whether or not a viewer sends. The
+    /// idle cadence beside it is [`packet_liveness`]'s, which runs while the
+    /// server does. `None` while no region has attached its health, which is
+    /// what a socket built without one stamps nothing.
+    health: Mutex<Option<Arc<ferroan_scene::FrameHealth>>>,
     log: Mutex<Option<Arc<DatagramLog>>>,
 }
 
@@ -1068,6 +1403,7 @@ impl CountingSocket {
         Ok(Self {
             inner: UdpSocket::bind(address).await?,
             udp: Mutex::new(None),
+            health: Mutex::new(None),
             log: Mutex::new(None),
         })
     }
@@ -1082,6 +1418,20 @@ impl CountingSocket {
 
     fn counters(&self) -> Option<Arc<UdpCounters>> {
         self.udp
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    fn set_health(&self, health: Arc<ferroan_scene::FrameHealth>) {
+        *self
+            .health
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(health);
+    }
+
+    fn health(&self) -> Option<Arc<ferroan_scene::FrameHealth>> {
+        self.health
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .clone()
@@ -1125,6 +1475,7 @@ impl DatagramIo for UdpSocket {
 impl DatagramIo for CountingSocket {
     async fn recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
         let counters = self.counters();
+        let health = self.health();
         let log = self.capture();
         let result = self.inner.recv_from(buf).await;
         if let Ok((size, _)) = &result {
@@ -1132,6 +1483,11 @@ impl DatagramIo for CountingSocket {
                 udp.packets_in.fetch_add(1, Ordering::Relaxed);
                 udp.bytes_in
                     .fetch_add(u64::try_from(*size).unwrap_or(u64::MAX), Ordering::Relaxed);
+            }
+            // `Scene.ThreadAlive(1)` (`Scene.cs` 6468–6473), the direction code
+            // the datagram log below already carries as 1 (Q805).
+            if let Some(health) = &health {
+                health.note_incoming(ferroan_scene::clock_ms(std::time::Instant::now()));
             }
             if let Some(log) = &log {
                 log.write(1, &buf[..*size]);
@@ -1141,6 +1497,7 @@ impl DatagramIo for CountingSocket {
     }
     async fn send_to(&self, buf: &[u8], to: SocketAddr) -> io::Result<usize> {
         let counters = self.counters();
+        let health = self.health();
         let log = self.capture();
         let result = self.inner.send_to(buf, to).await;
         if let Ok(size) = &result {
@@ -1148,6 +1505,11 @@ impl DatagramIo for CountingSocket {
                 udp.packets_out.fetch_add(1, Ordering::Relaxed);
                 udp.bytes_out
                     .fetch_add(u64::try_from(*size).unwrap_or(u64::MAX), Ordering::Relaxed);
+            }
+            // `Scene.ThreadAlive(2)` (`Scene.cs` 6474–6478), the direction code
+            // the datagram log below already carries as 2 (Q805).
+            if let Some(health) = &health {
+                health.note_outgoing(ferroan_scene::clock_ms(std::time::Instant::now()));
             }
             if let Some(log) = &log {
                 log.write(2, &buf[..*size]);
@@ -1303,6 +1665,19 @@ struct State {
     /// The loop takes the slot before it spawns the read; the read's task
     /// frees it when the task ends, on every path.
     home_reads: Arc<AtomicUsize>,
+    /// The region's region-by-name read for `ServerTeleport::RegionName`
+    /// (Q511). Absent in tests and on a circuit the region has not armed.
+    name_source: Option<Arc<dyn TeleportNameSource>>,
+    /// Name reads running now for this circuit, against [`MAX_NAME_READS`],
+    /// on the same slot-and-task shape as [`Self::home_reads`].
+    name_reads: Arc<AtomicUsize>,
+    /// The region's region-by-uuid read for `ServerTeleport::Landmark`
+    /// (Q482e). Absent in tests and on a circuit the region has not armed.
+    landmark_source: Option<Arc<dyn LandmarkRegionSource>>,
+    /// Landmark reads running now for this circuit, against
+    /// [`MAX_LANDMARK_READS`], on the same slot-and-task shape as
+    /// [`Self::name_reads`].
+    landmark_reads: Arc<AtomicUsize>,
     /// Set before the source hop is spawned. Cleared when that task settles.
     in_transit: bool,
     /// A far hop asked this circuit to stop without a viewer kick.
@@ -1318,6 +1693,11 @@ struct State {
     return_slot: Option<crate::return_hop::ReturnSlot>,
     /// Login pose owner. Absent in tests and on a circuit the region has not armed.
     login_scene: Option<LoginScene>,
+    /// Whether the region has a groups module registered: the 207 deed packet
+    /// is dropped without one (`LLClientView.cs` 12126-12133). False on a
+    /// circuit the region has not armed, as the shipped unregistered module
+    /// is.
+    groups_module: bool,
     /// The circuit's 386 bridges: the channel a finished answer returns on
     /// and the in-flight count. Created with the login scene in the serve
     /// loop; absent in unit tests that do not drive the bridge.
@@ -1343,6 +1723,14 @@ struct State {
     /// Scene parent plus this circuit's category buckets.
     throttle: ThrottleShare,
     throttle_clock: ThrottleClock,
+    /// The region's viewer-address board, published on `UseCircuitCode` so the
+    /// scene can read this viewer's circuit address back (Q374a). Absent in unit
+    /// tests that do not drive a login scene.
+    peers: Option<Arc<ViewerPeerBoard>>,
+    /// The lease removing this serve's published address when the serve ends, so
+    /// a logout clears the address the way the pin's `ControllingClient` goes
+    /// null with the presence.
+    viewer_peer_lease: Option<ViewerPeerLease>,
     /// Entity updates the region queues for this viewer.
     feed: Option<EntityFeed>,
     /// `m_nextOnQueueEmpty`: the feed is asked again from this instant.
@@ -1430,6 +1818,8 @@ impl State {
             root_arrival: None,
             connection_opened: None,
             arrival_completion: None,
+            peers: None,
+            viewer_peer_lease: None,
             timing,
             rto: timing.default_rto,
             resend_at: now + RESEND_INTERVAL,
@@ -1454,6 +1844,10 @@ impl State {
             teleport_seat: None,
             home_source: None,
             home_reads: Arc::new(AtomicUsize::new(0)),
+            name_source: None,
+            name_reads: Arc::new(AtomicUsize::new(0)),
+            landmark_source: None,
+            landmark_reads: Arc::new(AtomicUsize::new(0)),
             in_transit: false,
             leave: false,
             hop_agent: Uuid::nil(),
@@ -1462,6 +1856,7 @@ impl State {
             hop_rx,
             return_slot,
             login_scene: None,
+            groups_module: false,
             group: None,
             always_run: None,
             pending_update: None,
@@ -1717,6 +2112,16 @@ impl State {
                 // the packet class sets. The packet carries no `AgentData`, so
                 // there is no session to stamp.
                 AvatarPacket::EstateCovenantReply(packet) => encode_payload(packet.as_ref())?,
+                // `SendTelehubInfo` (Q743) ends with
+                // `OutPacket(packet, ThrottleOutPacketType.Task)`
+                // (`LLClientView.cs` 6741), which is the task outbox and
+                // reliable, and the template marks Low 10 `Unencoded` with the
+                // packet class leaving `Header.Zerocoded` off, so
+                // `encode_payload`'s two rules give plain exactly as they do
+                // for `EstateCovenantReply` above. The frame built this one
+                // from the installed telehub state and it carries no
+                // `AgentData`, so there is no session to stamp.
+                AvatarPacket::TelehubInfo(packet) => encode_payload(packet.as_ref())?,
                 // `SendEstateList` (Q617) ends with
                 // `OutPacket(packet, ThrottleOutPacketType.Task)`
                 // (`LLClientView.cs` 6562–6563), which is the task outbox and
@@ -1782,6 +2187,64 @@ impl State {
                 // trait. The packet carries no `AgentData`, so there is no
                 // session to stamp.
                 AvatarPacket::ScriptControlChange(packet) => encode_payload(packet.as_ref())?,
+                // `SendScriptQuestion` (Q809) writes the `ScriptQuestion` the
+                // same way — `OutPacket` on the `Task` category
+                // (`LLClientView.cs` 12498), 188 marked `Unencoded`
+                // (`message_template.msg` 4245): reliable and plain, and no
+                // `AgentData` block for a session to stamp. The packet's
+                // `Experience` group is a second `Single` block in the
+                // template and the generated writer emits it after `Data`
+                // whatever the experience id is, which is the shape
+                // `fixtures/oracle/packet/ScriptQuestion.bin` carries: 70
+                // bytes, 60 of body, the last 16 the block.
+                AvatarPacket::ScriptQuestion(packet) => encode_payload(packet.as_ref())?,
+                // `SendRemoveInventoryItem` (270, Q571d): the sender sets
+                // `Header.Zerocoded` on a packet class whose constructor
+                // leaves it off, so the template's `Unencoded` is overridden
+                // to zero coding, the override the `PreloadSound` arm below
+                // takes for the same shape — and the send path keeps the zero
+                // coding only when it is not longer and clears the flag
+                // otherwise (`LLUDPServer.cs` 774–792). `AgentData.SessionID`
+                // is the circuit's own session, which the frame leaves nil,
+                // as `RegionInfo` and `EstateAccessList` above. The pin's
+                // throttle category is `Asset`, which this circuit does not
+                // model, so the task outbox carries it as it carries
+                // `CreateUpdate` (Q213, Q683).
+                AvatarPacket::RemoveInventoryItem(packet) => {
+                    let mut stamped = (**packet).clone();
+                    stamped.agent_data.session_id = self.viewer_session;
+                    let mut payload = encode_payload(&stamped)?;
+                    payload.coding = Coding::Zero;
+                    payload
+                }
+                // `SendClearFollowCamProperties` (160, Q571d's ground detach
+                // and Q480c's `llClearCameraParams`): `OutPacket` on
+                // the task category, the template marks 160 `Trusted
+                // Unencoded` and the packet class sets no header field, so
+                // `encode_payload`'s reliable and plain defaults are the
+                // wire's. The packet carries no `AgentData`, so there is no
+                // session to stamp.
+                AvatarPacket::ClearFollowCamProperties(packet) => encode_payload(packet.as_ref())?,
+                // `SendGenericMessage` (Q569d) hand-builds the packet: the
+                // header is the static `GenericMessageHeader`
+                // (`LLClientView.cs` 1258-1263, reliable only — "not doing
+                // spec zeroencode on this"), so the template's zero coding for
+                // 261 does not apply, as with `InstantMessage` and `BlueBox`
+                // above. `AgentData` is the pin's `m_agentId` and
+                // `m_sessionId` (1344-1345) — the circuit's own viewer pair —
+                // and the transaction id is the pin's `UUID.Zero` (1346). The
+                // pin's category is `Task`, which the task outbox models, and
+                // the parameter cut at 255 (1377-1378) is the `var1`
+                // writer's own.
+                AvatarPacket::GenericMessage(packet) => {
+                    let mut stamped = (**packet).clone();
+                    stamped.agent_data.agent_id = self.viewer_agent;
+                    stamped.agent_data.session_id = self.viewer_session;
+                    Payload {
+                        coding: Coding::Plain,
+                        ..encode_payload(&stamped)?
+                    }
+                }
                 // `SendHealth` writes the `HealthMessage` through `OutPacket`,
                 // which is reliable, and the template declares it zerocoded.
                 AvatarPacket::Health(health) => {
@@ -1833,6 +2296,29 @@ impl State {
                 // while leaving `Zerocoded` clear, so `encode_payload`'s
                 // defaults are the pin's.
                 AvatarPacket::TriggeredSound(sound) => encode_payload(sound)?,
+                // `SendXferPacket` (Q735) hand-builds the datagram with the
+                // flag byte clear — "Xfer control must provide reliabialty"
+                // (`LLClientView.cs` 2991–2996) — and writes it on the task
+                // category (3037), so the payload is plain coding with the
+                // reliable flag off, as `SimStats` above. The frame built the
+                // message from the chunk through `xfer::send_xfer_packet`.
+                AvatarPacket::Xfer(packet) => Payload {
+                    reliable: false,
+                    ..encode_payload(packet)?
+                },
+                // `InitiateDownload` (Q737): `SendInitiateDownload` writes the
+                // packet with `OutPacket` on the `Asset` category
+                // (`LLClientView.cs` 6074), the packet class sets no header
+                // field and the template marks 403 `Unencoded`, so
+                // `encode_payload`'s reliable and plain defaults are the
+                // wire's — the `0x40` reliable flag and no zero coding the
+                // round trip in `fixtures/oracle/packet/InitiateDownload.bin`
+                // records. The frame stamped `AgentData.AgentID` with the
+                // requesting viewer's agent and there is no session field, so
+                // the circuit stamps nothing. The pin's `Asset` category is one
+                // this circuit does not model, so the task outbox carries it as
+                // it carries `CreateUpdate` (Q213, Q683).
+                AvatarPacket::InitiateDownload(packet) => encode_payload(packet.as_ref())?,
                 // `SendLandAccessListData` (Q651): `LLClientView.cs` 6916-6917
                 // zero-codes the packet and writes it on the task category;
                 // the packet class defaults the reliable flag (probed from
@@ -1909,6 +2395,48 @@ impl State {
                         .collect();
                     let mut payload = encode_payload(&message)?;
                     payload.coding = Coding::Zero;
+                    payload
+                }
+                // `SendLandObjectOwners` (Q655) ends with
+                // `OutPacket(pack, ThrottleOutPacketType.Task)`
+                // (`LLClientView.cs` 7006) after setting
+                // `pack.Header.Zerocoded = true` (7005), and the template marks
+                // 57 `Trusted Zerocoded`, so `encode_payload`'s two rules both
+                // apply as written. The packet carries no AgentData, so there
+                // is no session for this side to stamp.
+                AvatarPacket::ParcelObjectOwners(packet) => encode_payload(packet)?,
+                // `SendSetFollowCamProperties` (Q480c) ends with
+                // `OutPacket(packet, ThrottleOutPacketType.Task)`
+                // (`LLClientView.cs` 13120) and the template marks 159
+                // `Trusted Unencoded` (`message_template.msg` 3632), so
+                // `encode_payload`'s two rules both apply as written and the
+                // repeated `CameraProperty` block goes out under the one-byte
+                // count the template's `Variable` block gives it. The packet
+                // carries no AgentData, so there is no session for this side
+                // to stamp. Its clearer, 160, is the same shape with the count
+                // gone and an arm further up, where Q571d's ground detach put
+                // it: `OutPacket` on the `Task` category (13127), 160 marked
+                // `Trusted Unencoded` (3646).
+                AvatarPacket::SetFollowCamProperties(packet) => encode_payload(packet.as_ref())?,
+                // `SendViewerTime` (Q569e) sets both header fields by hand over
+                // a packet class the template marks `Trusted Unencoded`
+                // (`message_template.msg` 3406): `Header.Reliable = false`
+                // (`LLClientView.cs` 3362) and `Header.Zerocoded = true`
+                // (3363), then `OutPacket(viewertime,
+                // ThrottleOutPacketType.Task)` (3364). So this arm overrides
+                // both of `encode_payload`'s two rules — the template's
+                // `Unencoded` would answer plain coding and its `Trusted` a
+                // reliable packet — and the override is the pin's own and not a
+                // guess: the flag byte carries `MSG_RELIABLE` and the zero-code
+                // bit and nothing else decides either. An unreliable packet
+                // takes no retry slot, so `send_payload` skips both the
+                // reliable-room check and the unacked insert, and the task
+                // bucket drips it as the pin's `Task` category does. The packet
+                // carries no AgentData, so there is no session to stamp.
+                AvatarPacket::ViewerTime(packet) => {
+                    let mut payload = encode_payload(packet.as_ref())?;
+                    payload.coding = Coding::Zero;
+                    payload.reliable = false;
                     payload
                 }
             };
@@ -2736,6 +3264,13 @@ impl State {
                 return Ok(false);
             }
             self.peer = Some(from);
+            // Q374a: record the viewer's circuit address for the region to carry
+            // into the scene at the arrival seat. The lease is replaced when a
+            // child re-opens the circuit from another endpoint and removed when
+            // this serve ends.
+            if let Some(board) = &self.peers {
+                self.viewer_peer_lease = Some(board.publish(expect.agent_id, from));
+            }
             self.seat_bake(expect);
             if let Some((hub, name)) = self.pending_chat.take() {
                 self.chat = Some(hub.seat(expect.agent_id, name));
@@ -3084,6 +3619,48 @@ impl State {
                     },
                 );
             }
+        } else if packet.id == ParcelRelease::ID {
+            // HandleParcelRelease reads only `Data.LocalID`
+            // (LLClientView.cs 10963-10967); NeedValidateIDs already covered
+            // the agent and the session, so the arm checks no id itself.
+            if let Ok(request) = packet.decode::<ParcelRelease>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelRelease {
+                        local_id: request.data.local_id,
+                    },
+                );
+            }
+        } else if packet.id == ParcelReclaim::ID {
+            // HandleParcelReclaim reads only `Data.LocalID`
+            // (LLClientView.cs 10969-10973); NeedValidateIDs already covered
+            // the agent and the session.
+            if let Ok(request) = packet.decode::<ParcelReclaim>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelReclaim {
+                        local_id: request.data.local_id,
+                    },
+                );
+            }
+        } else if packet.id == ParcelDeedToGroup::ID {
+            // HandleParcelDeedToGroup (LLClientView.cs 12126-12133) returns
+            // before decoding while `m_GroupsModule is null` (12128-12129):
+            // with no groups module registered the packet is dropped and
+            // nothing posts. The region installs the flag from
+            // `GroupsClient::registered`; a circuit the region has not armed
+            // drops it too, as the shipped unregistered module does.
+            if self.groups_module
+                && let Ok(request) = packet.decode::<ParcelDeedToGroup>()
+            {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelDeedToGroup {
+                        local_id: request.data.local_id,
+                        group_id: request.data.group_id,
+                    },
+                );
+            }
         } else if packet.id == ModifyLand::ID {
             // HandleModifyLand (`LLClientView.cs` 9283-9307): an empty
             // `ParcelData` list returns, and otherwise the pin fires
@@ -3115,6 +3692,15 @@ impl State {
                             west: block.west,
                             south: block.south,
                             east: block.east,
+                            // The tenth argument (LLClientView.cs 9305, the
+                            // delegate's last parameter at `IClientAPI.cs`
+                            // 61-62): the block's own `LocalID`, which is
+                            // `parcelLocalID` at TerrainModule.cs 1365. It
+                            // chooses between the flood's two arms — `-1` at
+                            // 1471 and any other id at 1485 — and is unread on
+                            // the point branch's road (1380-1432), which the
+                            // corners decide.
+                            parcel_local_id: block.local_id,
                         }
                     })
                     .collect();
@@ -3140,6 +3726,83 @@ impl State {
                         local_id: request.parcel_data.local_id,
                         request_type: request.parcel_data.return_type,
                         return_ids,
+                    },
+                );
+            }
+        } else if packet.id == ParcelGodForceOwner::ID {
+            // HandleParcelGodForceOwner (LLClientView.cs 10957-10961) reads
+            // `Data.LocalID` and `Data.OwnerID` and passes the client itself;
+            // the module's gate is `Permissions.IsGod(remote_client.AgentId)`
+            // (1731), so the arm checks the packet's own ids the way
+            // HandleParcelPropertiesUpdate does. Neither field is text, so the
+            // `parcel.update-text` bound does not apply.
+            if let Ok(request) = packet.decode::<ParcelGodForceOwner>()
+                && same_agent(
+                    request.agent_data.agent_id,
+                    request.agent_data.session_id,
+                    expect,
+                )
+            {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelGodForceOwner {
+                        local_id: request.data.local_id,
+                        owner: request.data.owner_id,
+                    },
+                );
+            }
+        } else if packet.id == ParcelGodMarkAsContent::ID {
+            // HandleParcelGodMarkAsContent (LLClientView.cs 8911-8920) reads no
+            // id of its own: it invokes the handler with `c.m_agentId` and the
+            // packet's `ParcelData.LocalID`. NeedValidateIDs already dropped a
+            // packet whose agent or session mismatched the circuit.
+            if let Ok(request) = packet.decode::<ParcelGodMarkAsContent>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelGodMark {
+                        local_id: request.parcel_data.local_id,
+                    },
+                );
+            }
+        } else if packet.id == ParcelObjectOwnersRequest::ID {
+            // `HandleParcelObjectOwnersRequest` (LLClientView.cs 10951-10955)
+            // reads only `ParcelData.LocalID` and passes the client itself, so
+            // the general id check above is the whole of the session gate — as
+            // the pin's own table entry marks this handler `doasync` (8630),
+            // the post below is the queue.
+            if let Ok(request) = packet.decode::<ParcelObjectOwnersRequest>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelObjectOwners {
+                        local_id: request.parcel_data.local_id,
+                    },
+                );
+            }
+        } else if packet.id == FreezeUser::ID {
+            // HandleFreezeUser (LLClientView.cs 8922-8932) reads no id of its
+            // own: it invokes the handler with `c.m_agentId`, `Data.Flags` and
+            // `Data.TargetID`. NeedValidateIDs already dropped a packet whose
+            // agent or session mismatched the circuit. The pin returns early
+            // when no module subscribed to the event (8924-8925); the frame is
+            // the handler here, so there is no such leg.
+            if let Ok(request) = packet.decode::<FreezeUser>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelFreeze {
+                        flags: request.data.flags,
+                        target: request.data.target_id,
+                    },
+                );
+            }
+        } else if packet.id == EjectUser::ID {
+            // HandleEjectUser (8934-8944) is the same three reads, and the same
+            // null-delegate leg (8936-8937) with no counterpart here.
+            if let Ok(request) = packet.decode::<EjectUser>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelEject {
+                        flags: request.data.flags,
+                        target: request.data.target_id,
                     },
                 );
             }
@@ -3197,6 +3860,26 @@ impl State {
                     },
                 );
             }
+        } else if packet.id == SetStartLocationRequest::ID {
+            // HandleSetStartLocationRequest (LLClientView.cs 9570-9594) reads
+            // the packet's StartLocationData and invokes the event with the
+            // circuit's own client. The pin's 255.5 sentinel substitution at
+            // 9577-9590 runs at the frame, which holds the frozen pose, so the
+            // pair is posted raw; `LocationID` reaches ClientOnSetHome as
+            // `flags` (LandManagementModule.cs 2646), which its body never
+            // reads. The packet's AgentData ids are the template's id-check
+            // pair, which `valid_packet_ids` above already ran.
+            if let Ok(request) = packet.decode::<SetStartLocationRequest>() {
+                let position = request.start_location_data.location_pos;
+                let look_at = request.start_location_data.location_look_at;
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::SetHome {
+                        position: [position.x, position.y, position.z],
+                        look_at: [look_at.x, look_at.y, look_at.z],
+                    },
+                );
+            }
         } else if packet.id == RegionHandshakeReply::ID {
             if let Ok(reply) = packet.decode::<RegionHandshakeReply>() {
                 self.forward_handshake_reply(expect, reply.region_info.flags);
@@ -3249,6 +3932,26 @@ impl State {
             // which the authenticated context already holds, so the unencoded
             // body needs no decode.
             self.post_scene(expect.agent_id, SceneCall::AgentSit);
+        } else if packet.id == ScriptAnswerYes::ID {
+            // `LLClientView.HandleScriptAnswerYes` (10121-10125 at Pin10)
+            // reads the three `Data` fields and nothing else: the packet's
+            // `AgentData` is the viewer's own claim and the pin never reads
+            // it, so the answering agent is the circuit's authenticated one
+            // and `LSLSystemAPI.cs` 3317 writes that one onto the item. The
+            // packet is `NotTrusted` and carries `AgentID` at body offset 0
+            // and `SessionID` at 16, so `valid_packet_ids` has already held
+            // both against this circuit before the chain runs and a claim
+            // naming another agent never reaches the frame.
+            if let Ok(answer) = packet.decode::<ScriptAnswerYes>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ScriptAnswer {
+                        task_id: answer.data.task_id,
+                        item_id: answer.data.item_id,
+                        questions: answer.data.questions,
+                    },
+                );
+            }
         } else if packet.id == RequestObjectPropertiesFamily::ID {
             if let Ok(request) = packet.decode::<RequestObjectPropertiesFamily>() {
                 self.post_scene(
@@ -3343,33 +4046,95 @@ impl State {
             // own: `valid_packet_ids` above ran the template's `NeedValidateIDs`
             // check, which is what `LLClientView.ValidIDs` does, so the sender
             // is `expect.agent_id` and the packet's own agent id is the same
-            // value. Only the InventoryOffered dialog has a Ferroan path; the
-            // module's other dialogs are later rows and post nothing, as the
-            // pin's `switch` falls through for them.
-            if let Ok(request) = packet.decode::<ImprovedInstantMessage>()
-                && request.message_block.dialog
-                    == ferroan_scene::inventory_transfer::DIALOG_INVENTORY_OFFERED
-            {
+            // value. The offer (Q625), the module's three other arms
+            // (Q665: accept 5, decline 6, task accept 10, task decline 11) and
+            // a group chat session's four (Q753) have a Ferroan path; the
+            // remaining dialogs post nothing, as the pin's `switch` falls
+            // through for them.
+            if let Ok(request) = packet.decode::<ImprovedInstantMessage>() {
                 let block = &request.message_block;
-                self.post_scene(
-                    expect.agent_id,
-                    SceneCall::InventoryOffer(ferroan_scene::inventory_transfer::OfferPacket {
-                        recipient: block.to_agent_id,
-                        // `Util.FieldToString` for the name (9132): the last
-                        // byte goes, then the cut at the first NUL, CR or LF,
-                        // and a field with any byte outside printable ASCII,
-                        // tab, CR, LF or NUL becomes a hex dump of the whole
-                        // field (`Util.cs` 1680-1740). The recipient's packet
-                        // carries what that returns, written back at 1206.
-                        from_name: ferroan_protocol::field_to_string(&block.from_agent_name),
-                        // `Utils.BytesToString` for the message, which keeps an
-                        // embedded NUL and drops one trailing one.
-                        message: message_str(&block.message),
-                        position: block.position.to_array(),
-                        from_group: block.from_group,
-                        bucket: block.binary_bucket.clone(),
-                    }),
-                );
+                let dialog = block.dialog;
+                if dialog == ferroan_scene::inventory_transfer::DIALOG_INVENTORY_OFFERED {
+                    self.post_scene(
+                        expect.agent_id,
+                        SceneCall::InventoryOffer(ferroan_scene::inventory_transfer::OfferPacket {
+                            recipient: block.to_agent_id,
+                            // `Util.FieldToString` for the name (9132): the
+                            // last byte goes, then the cut at the first NUL, CR
+                            // or LF, and a field with any byte outside printable
+                            // ASCII, tab, CR, LF or NUL becomes a hex dump of
+                            // the whole field (`Util.cs` 1680-1740). The
+                            // recipient's packet carries what that returns,
+                            // written back at 1206.
+                            from_name: ferroan_protocol::field_to_string(&block.from_agent_name),
+                            // `Utils.BytesToString` for the message, which
+                            // keeps an embedded NUL and drops one trailing one.
+                            message: message_str(&block.message),
+                            position: block.position.to_array(),
+                            from_group: block.from_group,
+                            bucket: block.binary_bucket.clone(),
+                        }),
+                    );
+                } else if dialog == ferroan_scene::inventory_transfer::DIALOG_INVENTORY_ACCEPTED
+                    || dialog == ferroan_scene::inventory_transfer::DIALOG_INVENTORY_DECLINED
+                    || dialog == ferroan_scene::inventory_transfer::DIALOG_TASK_INVENTORY_ACCEPTED
+                    || dialog == ferroan_scene::inventory_transfer::DIALOG_TASK_INVENTORY_DECLINED
+                {
+                    // Q665: the acceptor answers an offer. `MessageBlock.ID` is
+                    // the session id the offer's message set to the copy's id
+                    // (243) and the viewer echoes back. The offline byte is
+                    // read the way the pin's handler reads it —
+                    // `MessageBlock.Offline != 0` at `LLClientView.cs` 9143,
+                    // handed to the constructor's `bool` and written 1 or 0
+                    // (`GridInstantMessage.cs` 88-91) — so a viewer byte above
+                    // 1 forwards as 1 and the raw byte never reaches the wire,
+                    // which writes `im.offline` unchanged at 1193. The offer's
+                    // rewrite forces 0 regardless (256, 262).
+                    self.post_scene(
+                        expect.agent_id,
+                        SceneCall::InventoryResponse(
+                            ferroan_scene::inventory_transfer::ResponsePacket {
+                                giver: block.to_agent_id,
+                                dialog,
+                                from_name: ferroan_protocol::field_to_string(
+                                    &block.from_agent_name,
+                                ),
+                                message: message_str(&block.message),
+                                position: block.position.to_array(),
+                                from_group: block.from_group,
+                                offline: u8::from(block.offline != 0),
+                                session: block.id,
+                                bucket: block.binary_bucket.clone(),
+                            },
+                        ),
+                    );
+                } else if crate::group_chat::is_session_dialog(dialog) {
+                    // Q753: a group chat session's four dialogs. The pin builds
+                    // its `GridInstantMessage` at `LLClientView.cs` 9135-9146
+                    // and raises `OnInstantMessage` at 9148, so
+                    // `im.fromAgentID` is the packet's own
+                    // `AgentData.AgentID` (9136) — the id `valid_packet_ids`
+                    // above already matched against this circuit, and not a
+                    // field a sender could put in the block — while
+                    // `im.toAgentID` is `MessageBlock.ToAgentID` (9138) and
+                    // `im.imSessionID` is `MessageBlock.ID` (9142), the same
+                    // session field the inventory acceptor reads at 3954.
+                    //
+                    // All four are posted and the module decides. Its
+                    // `OnInstantMessage` (649-725) acts on 15 and 17; 13 and 18
+                    // are read only by `ProcessMessageFromGroupSession`
+                    // (550-597), which at this pin is reached from the
+                    // fan-out (P5.23g) and never from a viewer's own packet.
+                    self.post_scene(
+                        expect.agent_id,
+                        SceneCall::GroupChat(crate::group_chat::Packet {
+                            dialog,
+                            from_agent: expect.agent_id,
+                            to_agent: block.to_agent_id,
+                            session: block.id,
+                        }),
+                    );
+                }
             }
         } else if packet.id == ObjectName::ID {
             // HandleObjectName does not check AgentData. NeedValidateIDs already did.
@@ -3434,6 +4199,138 @@ impl State {
                     .map(|block| block.object_local_id)
                     .collect();
                 self.post_scene(expect.agent_id, SceneCall::ObjectDeselect(ids));
+            }
+        } else if packet.id == RezSingleAttachmentFromInv::ID {
+            // `HandlerRezSingleAttachmentFromInv` (LLClientView.cs 9382–9387)
+            // casts the packet and invokes `OnRezSingleAttachmentFromInv` with
+            // the two `ObjectData` fields it reads, and unlike its neighbour at
+            // 397 it carries no agent check of its own — the packet's `AgentData`
+            // does that work, and the module's own presence test
+            // (`AttachmentsModule.cs` 1435–1440) is the frame's, which answers
+            // null for an agent it holds no presence for. Ferroan's circuit
+            // decodes and posts either way and the frame body's own presence
+            // test and enabled gate refuse, as the attach arm records.
+            // NeedValidateIDs already checked the packet's agent and session:
+            // 395 is `NotTrusted` and carries both
+            // (`message_template.msg` 8540–8545).
+            if let Ok(request) = packet.decode::<RezSingleAttachmentFromInv>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::RezSingleAttachmentFromInv(
+                        request.object_data.item_id,
+                        request.object_data.attachment_pt,
+                    ),
+                );
+            }
+        } else if packet.id == RezMultipleAttachmentsFromInv::ID {
+            // `HandleRezMultipleAttachmentsFromInv` (LLClientView.cs
+            // 9389–9400) returns while its event has no subscriber, then loops
+            // `rez.ObjectData` into one `KeyValuePair<UUID, uint>` list and
+            // invokes once, so one post carries every pair and not one per
+            // block. `HeaderData.TotalObjects` is not read there and is not
+            // carried here; the count byte that does precede the blocks is
+            // decode's own, so an over-claimed one fails decode and the `if let
+            // Ok` below posts nothing rather than posting a short batch. The
+            // module's presence test (1447–1451) is the frame's, as above.
+            // NeedValidateIDs already checked the packet's agent and session:
+            // 396 is `NotTrusted` and carries both (`message_template.msg`
+            // 8561–8566).
+            if let Ok(request) = packet.decode::<RezMultipleAttachmentsFromInv>() {
+                let items = request
+                    .object_data
+                    .iter()
+                    .map(|block| (block.item_id, block.attachment_pt))
+                    .collect();
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::RezMultipleAttachmentsFromInv(items),
+                );
+            }
+        } else if packet.id == ObjectAttach::ID {
+            // `HandleObjectAttach` (LLClientView.cs 9414–9422) invokes
+            // `OnObjectAttach` once per packet with `ObjectData[0]` and no
+            // later block, so a packet carrying two asks for one object and not
+            // two — the opposite of `HandleObjectDrop`'s loop below, and the
+            // template's own count is a `Variable` either way
+            // (`message_template.msg` 2393–2407). Its `is null` guard (9416–
+            // 9417) is the module's subscription, and Ferroan's circuit decodes
+            // and posts either way with the frame body's own enabled gate
+            // refusing, as the drop arm records. NeedValidateIDs already checked
+            // the packet's agent and session: 112 is `NotTrusted` and carries
+            // both (`message_template.msg` 2395–2401).
+            if let Ok(request) = packet.decode::<ObjectAttach>()
+                && let Some(block) = request.object_data.first()
+            {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ObjectAttach {
+                        local_id: block.object_local_id,
+                        point: request.agent_data.attachment_point,
+                    },
+                );
+            }
+        } else if packet.id == ObjectDetach::ID {
+            // `HandleObjectDetach` (LLClientView.cs 9424–9435) invokes
+            // `OnObjectDetach` once per block with the client itself, the same
+            // loop as `HandleObjectDrop` below, and its `is null` guard
+            // (9426–9427) is the module's subscription: the attachments module
+            // subscribes at `OnNewClient` only while it is registered
+            // (`AttachmentsModule.cs` 87, 995–1002), so a disabled module
+            // decodes nothing. Ferroan's circuit decodes and posts either way
+            // and the frame body's own enabled gate refuses, which is the same
+            // observable answer. NeedValidateIDs already checked the packet's
+            // agent and session: 113 is `NotTrusted` and carries both
+            // (`message_template.msg` 2411–2420).
+            if let Ok(request) = packet.decode::<ObjectDetach>() {
+                for block in &request.object_data {
+                    self.post_scene(
+                        expect.agent_id,
+                        SceneCall::ObjectDetach(block.object_local_id),
+                    );
+                }
+            }
+        } else if packet.id == ObjectDrop::ID {
+            // `HandleObjectDrop` (LLClientView.cs 9437–9448) invokes
+            // `OnObjectDrop` once per block with the client itself, and its
+            // `is null` guard (9439–9440) is the module's subscription: the
+            // attachments module subscribes at `OnNewClient` only while it is
+            // registered (`AttachmentsModule.cs` 87, 995–1002), so a disabled
+            // module decodes nothing. Ferroan's circuit decodes and posts
+            // either way and the frame body's own enabled gate refuses, which
+            // is the same observable answer. NeedValidateIDs already checked
+            // the packet's agent and session: 114 is `NotTrusted` and carries
+            // both (`message_template.msg` 2426–2435).
+            if let Ok(request) = packet.decode::<ObjectDrop>() {
+                for block in &request.object_data {
+                    self.post_scene(
+                        expect.agent_id,
+                        SceneCall::ObjectDrop(block.object_local_id),
+                    );
+                }
+            }
+            // `DetachAttachmentIntoInv` (397, Q571h) is placed here rather than
+            // in id order because it belongs to the same three subscriptions:
+            // `SubscribeToClientEvents` (`AttachmentsModule.cs` 995–1003) takes
+            // `OnObjectDetach` at 1000, `OnDetachAttachmentIntoInv` at 1001 and
+            // `OnObjectDrop` at 1002, and the arm reads the same way.
+        } else if packet.id == DetachAttachmentIntoInv::ID {
+            // `HandleDetachAttachmentIntoInv` (LLClientView.cs 9402–9412) is the
+            // one handler on this circuit that checks the agent itself, and it
+            // must: 397 carries no `AgentData` block (`message_template.msg`
+            // 8589–8595), only `ObjectData`, so the template's id check finds no
+            // offsets for it and `valid_packet_ids` lets it through unchecked.
+            // A mismatched agent posts nothing, as 9409 returns. Its `is
+            // null` guard (9404–9405) is the module's subscription and Ferroan's
+            // frame body refuses on its own enabled gate, as the two arms above
+            // record. The item id is a UUID and the frame matches it against the
+            // worn group's `FromItemID` (`AttachmentsModule.cs` 1525–1531).
+            if let Ok(request) = packet.decode::<DetachAttachmentIntoInv>()
+                && request.object_data.agent_id == expect.agent_id
+            {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::DetachAttachmentIntoInv(request.object_data.item_id),
+                );
             }
         } else if packet.id == MultipleObjectUpdate::ID {
             // HandleMultipleObjUpdate does not check AgentData. NeedValidateIDs already did.
@@ -3613,6 +4510,84 @@ impl State {
                     .collect();
                 self.post_scene(expect.agent_id, SceneCall::ObjectDelink(ids));
             }
+        } else if packet.id == ObjectGrab::ID {
+            // HandleObjectGrab converts every SurfaceInfo block and the
+            // region's ProcessObjectGrab takes the first only
+            // (`Scene.PacketHandlers.cs` 328-330). The general id check
+            // covered the agent and the session, as it does every
+            // AgentData-carrying packet on this circuit.
+            if let Ok(request) = packet.decode::<ObjectGrab>() {
+                let surface = request.surface_info.first().map(|block| {
+                    object_surface(
+                        block.uv_coord,
+                        block.st_coord,
+                        block.face_index,
+                        block.position,
+                        block.normal,
+                        block.binormal,
+                    )
+                });
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ObjectGrab {
+                        local_id: request.object_data.local_id,
+                        surface,
+                    },
+                );
+            }
+        } else if packet.id == ObjectGrabUpdate::ID {
+            // HandleObjectGrabUpdate converts every SurfaceInfo block and
+            // ProcessObjectGrabUpdate takes the first only. The packet's
+            // GrabOffsetInitial and TimeSinceLast ride to the movement the
+            // pin runs here and this row leaves out, so the arm does not
+            // carry them.
+            if let Ok(request) = packet.decode::<ObjectGrabUpdate>() {
+                let surface = request.surface_info.first().map(|block| {
+                    object_surface(
+                        block.uv_coord,
+                        block.st_coord,
+                        block.face_index,
+                        block.position,
+                        block.normal,
+                        block.binormal,
+                    )
+                });
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ObjectGrabUpdate {
+                        object_id: request.object_data.object_id,
+                        grab_position: [
+                            request.object_data.grab_position.x,
+                            request.object_data.grab_position.y,
+                            request.object_data.grab_position.z,
+                        ],
+                        surface,
+                    },
+                );
+            }
+        } else if packet.id == ObjectDeGrab::ID {
+            // HandleObjectDeGrab converts every SurfaceInfo block and
+            // ProcessObjectDeGrab takes the first only
+            // (`Scene.PacketHandlers.cs` 411-413).
+            if let Ok(request) = packet.decode::<ObjectDeGrab>() {
+                let surface = request.surface_info.first().map(|block| {
+                    object_surface(
+                        block.uv_coord,
+                        block.st_coord,
+                        block.face_index,
+                        block.position,
+                        block.normal,
+                        block.binormal,
+                    )
+                });
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ObjectDeGrab {
+                        local_id: request.object_data.local_id,
+                        surface,
+                    },
+                );
+            }
         } else if packet.id == ObjectDuplicate::ID {
             // HandleObjectDuplicate folds the packet's group through the
             // client's membership cache; the frame repeats the fold from its
@@ -3631,6 +4606,33 @@ impl State {
                         group_id: request.agent_data.group_id,
                         offset: [offset.x, offset.y, offset.z],
                         flags: request.shared_data.duplicate_flags,
+                        local_ids,
+                    },
+                );
+            }
+        } else if packet.id == ObjectOwner::ID {
+            // HandleObjectOwner (`LLClientView.cs` 11536–11547) reads the
+            // header's `OwnerID` and `GroupID` and collects every
+            // `ObjectData.ObjectLocalID`. Unlike `HandleParcelDeedToGroup`
+            // (12128–12129) it returns on no groups module, so the arm posts
+            // whenever the scene is installed; its registration at 8660 carries
+            // the table's `doasync` flag, as `UseCircuitCode`'s does, and the
+            // pin runs it on the client's async job queue. It checks no
+            // AgentData id: NeedValidateIDs already did. The list rides the
+            // format's u8 count, so the post copies at most 255 ids and keeps
+            // the packet's duplicates, which the frame's second walk sends
+            // twice as the pin does.
+            if let Ok(request) = packet.decode::<ObjectOwner>() {
+                let local_ids = request
+                    .object_data
+                    .iter()
+                    .map(|block| block.object_local_id)
+                    .collect();
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ObjectOwner {
+                        owner_id: request.header_data.owner_id,
+                        group_id: request.header_data.group_id,
                         local_ids,
                     },
                 );
@@ -3815,11 +4817,24 @@ impl State {
                 // is the region's, as the other gated cases' are. The pin's
                 // handler carries no parameter of the packet onward
                 // (`InterfaceBakeTerrain(null)`, TerrainModule.cs 1553), so
-                // the post carries nothing. `download filename` and
-                // `upload filename` under the same case are Q737's and
-                // Q738's and post nothing here until they land.
+                // the post carries nothing. The case's `download filename`
+                // arm is Q737's, just below; `upload filename` is Q738's and
+                // posts nothing here until it lands.
                 if crate::estate_owner_message::bake_terrain(&message) {
                     self.post_scene(expect.agent_id, SceneCall::BakeTerrain);
+                }
+                // Q737: `terrain`/`download filename` (11247-11250) reads the
+                // method name, the first parameter block and the viewer's own
+                // file name in the second, and the gate at 11236 is the
+                // region's as the bake's is. The post carries that file name,
+                // which the region echoes back as the download's viewer-side
+                // name; the pin's handler returns nothing to the viewer, so
+                // this is a post with no answer and the download's alerts and
+                // `InitiateDownload` come back on the viewer's feed.
+                if let Some(client_filename) =
+                    crate::estate_owner_message::request_terrain(&message)
+                {
+                    self.post_scene(expect.agent_id, SceneCall::RequestTerrain(client_filename));
                 }
                 // Q716: `estatechangeinfo` (11264–11271) is the pin's next
                 // gated estate write in the same switch, and the only one that
@@ -3838,6 +4853,23 @@ impl State {
                 // link in the chain below.
                 if let Some(change) = crate::estate_owner_message::estate_change_info(&message) {
                     self.post_scene(expect.agent_id, SceneCall::EstateChangeInfo(change));
+                }
+                // Q743: `telehub` (11273-11288) is the pin's next gated estate
+                // write in the same switch. It reads `ParamList[0]` as the
+                // command word and, for every command but `info ui`,
+                // `ParamList[1]` through `Convert.ToUInt32` inside a
+                // `try`/`catch` that leaves `param1` at zero when the word is
+                // missing or will not convert, and raises
+                // `OnEstateManageTelehub`. The gate at 11274 is the region's,
+                // as the other cases' are. A packet with no parameter block at
+                // all throws `IndexOutOfRangeException` on `ParamList[0]`
+                // outside that `catch`, into the job queue, which logs and
+                // continues (JobEngine.cs 218-252) and raises nothing; the
+                // recognizer answers `None` for it. The names are mutually
+                // exclusive and each case returns, so this is a recognizer of
+                // its own and not a link in the chain below.
+                if let Some(command) = crate::estate_owner_message::telehub(&message) {
+                    self.post_scene(expect.agent_id, SceneCall::Telehub(command));
                 }
                 if crate::estate_owner_message::refresh_map_visibility(&message) {
                     self.post_scene(expect.agent_id, SceneCall::RefreshMapVisibility);
@@ -3905,6 +4937,59 @@ impl State {
             // LogoutHandler sends a reliable reply then CloseWithoutChecks
             // closes without waiting for an acknowledgement.
             return Ok(true);
+        } else if packet.id == RequestXfer::ID {
+            // HandleRequestXfer (LLClientView.cs 10348-10352) reads the id
+            // and the name through Util.FieldToString, and nothing else: the
+            // path, the delete flag and the VFile fields belong to the
+            // upload direction. The template marks the message NotTrusted and
+            // it carries no AgentData, so no id check ran above and none runs
+            // here, as in the pin. The burst's two readings are this
+            // circuit's at arrival — the task bucket's requested drip
+            // (GetThrottleSetting(4), LLUDPClient.cs 771-777) and the ping
+            // the EMA tracks — because the frame thread cannot read them
+            // (XferModule.cs 269-270).
+            if let Ok(request) = packet.decode::<RequestXfer>() {
+                let task_throttle = self
+                    .throttle
+                    .requested_drips()
+                    .map_or(0, |drips| drips[TASK] as i64);
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::XferRequest {
+                        xfer_id: request.xfer_id.id,
+                        file_name: ferroan_protocol::field_to_string(&request.xfer_id.filename),
+                        task_throttle,
+                        ping_ms: i64::from(self.ping_ms),
+                    },
+                );
+            }
+        } else if packet.id == ConfirmXferPacket::ID {
+            // HandleConfirmXferPacket (10360-10364) reads the id and the
+            // packet number with its high bit still on; the module masks it
+            // (XferModule.cs 441).
+            if let Ok(confirm) = packet.decode::<ConfirmXferPacket>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::XferConfirm {
+                        xfer_id: confirm.xfer_id.id,
+                        packet: confirm.xfer_id.packet,
+                    },
+                );
+            }
+        } else if packet.id == AbortXfer::ID {
+            // HandleAbortXfer (10366-10370) reads the id. The pin queues this
+            // one and RequestXfer on its async packet processor (8590-8592)
+            // and runs ConfirmXferPacket on the packet thread (8521); every
+            // post here rides to the frame thread the same way, so the
+            // distinction carries nothing observable.
+            if let Ok(abort) = packet.decode::<AbortXfer>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::XferAbort {
+                        xfer_id: abort.xfer_id.id,
+                    },
+                );
+            }
         }
         Ok(false)
     }
@@ -4341,12 +5426,14 @@ impl State {
     }
 
     /// One command from the agent's server-teleport seat (Q482c): the spec the
-    /// frame queued, or the home resolution the seat's task pushed back.
-    /// `Home` is the one command with an async leg of its own — the pin's
-    /// `TeleportHome` reads `GridUserInfo` before it calls `Teleport`
-    /// (`EntityTransferModule.cs` 1722-1753) — and that read runs off this
-    /// loop, as the source hop's transfer does, with the answer pushed back
-    /// onto the same queue.
+    /// frame queued, or a resolution the seat's task pushed back. Three specs
+    /// carry an async leg of their own, because the pin reads the grid before
+    /// it reaches `Teleport`: `Home` reads `GridUserInfo`
+    /// (`EntityTransferModule.cs` 1722-1753), `RegionName` reads
+    /// `GetRegionByName` (`Scene.cs` 5402-5419, Q511) and `Landmark` reads
+    /// `GetRegionByUUID` (`EntityTransferModule.cs` 1652, Q482e). Each read
+    /// runs off this loop, as the source hop's transfer does, with the answer
+    /// pushed back onto the same queue.
     async fn server_teleport_command(
         &mut self,
         sock: &impl DatagramIo,
@@ -4378,11 +5465,60 @@ impl State {
                 self.teleport_to(sock, to, expect, handle, position, look_at, flags)
                     .await
             }
+            ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::RegionName {
+                name,
+                scope,
+                position,
+                look_at,
+                flags,
+            }) => {
+                let destination = TeleportNameDestination {
+                    position,
+                    look_at,
+                    flags,
+                };
+                self.teleport_name(name, scope, destination).await
+            }
+            ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::Landmark {
+                region_id,
+                region_handle,
+                position,
+                look_at,
+            }) => {
+                // The landmark's own handle and position ride with the answer:
+                // the pin reduces them against the row the grid answers
+                // (`EntityTransferModule.cs` 1660), and the circuit does not
+                // hold that row. The flags do not ride: the spec carries none,
+                // the pin's two being the module's own (1663, 1667), and
+                // [`Self::teleport_landmark_resolved`] adds them.
+                let destination = TeleportLandmarkDestination {
+                    region_id,
+                    region_handle,
+                    position,
+                    look_at,
+                };
+                self.teleport_landmark(sock, to, expect, destination).await
+            }
             ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::Home) => {
                 self.teleport_home(sock, to, expect).await
             }
             ServerTeleportCommand::Resolved(outcome) => {
                 self.teleport_home_resolved(sock, to, expect, outcome).await
+            }
+            ServerTeleportCommand::NameResolved {
+                name,
+                destination,
+                outcome,
+            } => {
+                self.teleport_name_resolved(sock, to, expect, name, destination, outcome)
+                    .await
+            }
+            ServerTeleportCommand::LandmarkResolved {
+                destination,
+                outcome,
+            } => {
+                self.teleport_landmark_resolved(sock, to, expect, destination, outcome)
+                    .await
             }
             // The estate handler's pre-start (Q663): `SendTeleportStart(16)`
             // is the pin's queue-and-send on the prey's own client
@@ -4397,6 +5533,350 @@ impl State {
                 Ok(())
             }
         }
+    }
+
+    /// `Scene.RequestTeleportLocation`'s name overload ahead of its
+    /// `EntityTransferModule.Teleport` call (`Scene.cs` 5402-5419 at Pin10
+    /// `7dbaf74dd6`, Q511): the grid lookup runs on a spawned task whose
+    /// answer returns on this seat, the [`Self::teleport_home`] shape and for
+    /// the same reason — the pin reaches the lookup from
+    /// `Util.FireAndForget`'s thread and not the script's, and Ferroan's
+    /// script thread and frame loop must not block on HTTP (D6). One task per
+    /// command, its concurrent count bounded by [`MAX_NAME_READS`] and each
+    /// task ended by its answer.
+    /// The three the sibling commands take and this one does not: the spawn
+    /// sends nothing, and the answer comes back on the seat for
+    /// [`Self::teleport_name_resolved`] to send from.
+    async fn teleport_name(
+        &mut self,
+        name: Box<str>,
+        scope: Uuid,
+        destination: TeleportNameDestination,
+    ) -> Result<(), CircuitError> {
+        // The child refusal `RequestTeleportLocation` does not carry but
+        // `Teleport` answers: a child agent is a copy and the module tells
+        // its own client (619-627). The seat's own in-transit state is
+        // `teleport_to`'s to answer, after the read.
+        if self
+            .return_slot
+            .as_ref()
+            .is_some_and(|slot| slot.is_child())
+        {
+            return Ok(());
+        }
+        let (Some(source), Some(tx)) = (
+            self.name_source.clone(),
+            self.teleport_seat.as_ref().map(ServerTeleportSeat::sender),
+        ) else {
+            // The region installs the seat and the source together; without
+            // either the call has nowhere to resolve. C#'s connector throwing
+            // kills the script and sends no packet (Scene.cs 5407), so this
+            // drops the same way, and the frame's caller already carries its
+            // answer.
+            return Ok(());
+        };
+        let name_reads = self.name_reads.clone();
+        let waiting = name_reads.fetch_add(1, Ordering::AcqRel);
+        if waiting >= MAX_NAME_READS {
+            name_reads.fetch_sub(1, Ordering::AcqRel);
+            ferroan_diag::drop_bound(
+                ferroan_diag::CLIENT_SERVER_TELEPORT_NAME_READS,
+                Kind::Hard,
+                MAX_NAME_READS as u64,
+                waiting as u64 + 1,
+                "server teleport",
+            );
+            return Ok(());
+        }
+        tokio::spawn(async move {
+            // The slot frees when the task ends on any path: the answer sent,
+            // the seat closed under it, or the serve that ended while the read
+            // ran. The name rides along so the answer lands on the spec it
+            // belongs to.
+            struct Slot(Arc<AtomicUsize>);
+            impl Drop for Slot {
+                fn drop(&mut self) {
+                    self.0.fetch_sub(1, Ordering::AcqRel);
+                }
+            }
+            let _slot = Slot(name_reads);
+            let outcome = source.region_handle_by_name(scope, &name).await;
+            match tx.try_send(ServerTeleportCommand::NameResolved {
+                name,
+                destination,
+                outcome,
+            }) {
+                Ok(()) => {}
+                // The queue is full of commands or answers the loop has not
+                // drained: the limit, and the readout for it.
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    ferroan_diag::drop_bound(
+                        ferroan_diag::CLIENT_SERVER_TELEPORT_QUEUE,
+                        Kind::Hard,
+                        crate::server_teleport::SERVER_TELEPORT_QUEUE as u64,
+                        crate::server_teleport::SERVER_TELEPORT_QUEUE as u64 + 1,
+                        "server teleport",
+                    );
+                }
+                // The seat ended while the read ran: the serve is over, and
+                // with it the agent's place here. Dropped silently, as
+                // `teleport_home`'s own push-back is.
+                Err(mpsc::error::TrySendError::Closed(_)) => {}
+            }
+        });
+        Ok(())
+    }
+
+    /// The name resolution's answer: `Scene.RequestTeleportLocation`'s own
+    /// zero-handle refusal (5411-5417), whose sentence interpolates the name
+    /// the caller asked for, and what remains is
+    /// `EntityTransferModule.Teleport(sp, regionHandle, position, lookAt,
+    /// teleportFlags)` (5419) with the flags the body passed — its own child
+    /// and in-transit checks included, since the read may have taken long
+    /// enough for a viewer request to start a hop meanwhile. A failed read
+    /// sends nothing, as C#'s exception does.
+    async fn teleport_name_resolved(
+        &mut self,
+        sock: &impl DatagramIo,
+        to: SocketAddr,
+        expect: &CircuitExpect,
+        name: Box<str>,
+        destination: TeleportNameDestination,
+        outcome: TeleportNameOutcome,
+    ) -> Result<(), CircuitError> {
+        let handle = match outcome {
+            TeleportNameOutcome::Found(handle) => handle,
+            TeleportNameOutcome::NotFound => {
+                let reason = teleport::fail_region_not_found(&name);
+                return self.send_teleport_failed(sock, to, expect, &reason).await;
+            }
+            TeleportNameOutcome::Failed => return Ok(()),
+        };
+        self.teleport_to(
+            sock,
+            to,
+            expect,
+            handle,
+            destination.position,
+            destination.look_at,
+            destination.flags,
+        )
+        .await
+    }
+
+    /// `EntityTransferModule.RequestTeleportLandmark` ahead of its two
+    /// `RequestTeleportLocation` calls (`EntityTransferModule.cs` 1643-1668 at
+    /// Pin10 `7dbaf74dd6`, Q482e): the grid lookup runs on a spawned task
+    /// whose answer returns on this seat, the [`Self::teleport_name`] shape and
+    /// for the same reason — the pin reaches the lookup from the viewer's own
+    /// packet thread (`LLClientView.cs` 10754 invoking the method the module
+    /// subscribed at 539) and not from a thread Ferroan may block, and
+    /// Ferroan's frame loop and circuit loop must not block on HTTP (D6). One
+    /// task per command, its concurrent count bounded by
+    /// [`MAX_LANDMARK_READS`] and each task ended by its answer.
+    /// The three the sibling commands take and this one does not: the spawn
+    /// sends nothing, and the answer comes back on the seat for
+    /// [`Self::teleport_landmark_resolved`] to reduce and send from.
+    ///
+    /// The script path this leg serves reaches the pin through
+    /// `Scene.RequestTeleportLandmark` (5453-5472 at Pin10 `7dbaf74dd6`), the
+    /// wrapper `llTeleportAgent`'s landmark leg calls (`LSLSystemAPI.cs`
+    /// 4634) and `LSL_Api.cs` 5704 calls too: an agent already in transit is
+    /// answered `FAIL_INCOMPLETE` (5466-5469) and the method returns before
+    /// the module, so no grid read starts for it. The wrapper does not look
+    /// at the child flag, so the sentence goes out for a child in transit as
+    /// well; the module's own guards (1648-1650) answer the same state — and
+    /// `IsChildAgent` — silently, and sit behind the wrapper on this path.
+    /// This leg repeats the wrapper's order: the sentence before the read,
+    /// the child's silence after it. The viewer's `OnTeleportLandmarkRequest`
+    /// goes to the module's two-argument overload (1638-1641) and never to
+    /// the wrapper, but no viewer landmark request rides this branch, so the
+    /// wrapper's order is the one this door measures.
+    ///
+    /// The name leg and this one answer the state with the same sentence;
+    /// where the check sits differs with the pin's two paths. The name leg's
+    /// `Scene.RequestTeleportLocation` overload answers `FAIL_INCOMPLETE`
+    /// before its read (`Scene.cs` 5395-5399), and [`Self::teleport_to`]
+    /// sends it after its read, so the name leg's packet is the pin's
+    /// whichever side of the read the check sits on; this leg's wrapper
+    /// answers before the module at all, and the check sits here so an agent
+    /// in transit spends no grid read.
+    ///
+    /// [`Self::teleport_to`]'s post-read in-transit check stays: an agent that
+    /// becomes in transit *while* the read runs is refused there with
+    /// `FAIL_INCOMPLETE`, the packet the pin's 5444 answers for that state.
+    ///
+    /// The `IsNPC` half of the same guard has no counterpart to read here.
+    /// Ferroan seats an NPC with no viewer circuit
+    /// (`ferroan_scene::npc::PresenceType::Npc`), so an NPC never opens a
+    /// circuit, never seats on the hub and never reaches this arm; the check
+    /// would be unreachable rather than wrong, and inventing a presence flag
+    /// on the circuit to carry it would cross the frame/circuit line D39 draws.
+    async fn teleport_landmark(
+        &mut self,
+        sock: &impl DatagramIo,
+        to: SocketAddr,
+        expect: &CircuitExpect,
+        destination: TeleportLandmarkDestination,
+    ) -> Result<(), CircuitError> {
+        // The `Scene` wrapper's guard, ahead of the module's: this leg's
+        // script path reaches `Scene.RequestTeleportLandmark`
+        // (`Scene.cs` 5453-5472 at Pin10), which answers an agent already in
+        // transit with `FAIL_INCOMPLETE` (5466-5469) and returns before the
+        // module, so no grid read starts. The wrapper does not look at the
+        // child flag, so the sentence goes out for a child in transit too;
+        // see the doc above.
+        if self.in_transit {
+            return self
+                .send_teleport_failed(sock, to, expect, FAIL_INCOMPLETE)
+                .await;
+        }
+        // The child refusal the pin's guard at 1649 carries and the wrapper
+        // leaves to it: a child agent that is not in transit is a copy and
+        // the module returns silently, telling its own client nothing here.
+        // `Teleport`'s own child leg (619-627) is what answers the packet,
+        // after the read.
+        if self
+            .return_slot
+            .as_ref()
+            .is_some_and(|slot| slot.is_child())
+        {
+            return Ok(());
+        }
+        let (Some(source), Some(tx)) = (
+            self.landmark_source.clone(),
+            self.teleport_seat.as_ref().map(ServerTeleportSeat::sender),
+        ) else {
+            // The region installs the seat and the sources together; without
+            // either the call has nowhere to resolve. The pin's null-region
+            // leg sends "Landmark region not found" (1653-1657), but that is
+            // the grid's answer and not the region's: a circuit the region has
+            // not armed has no seat to push an answer onto either, so this
+            // drops the same way the name leg's does, and the frame's caller
+            // already carries its answer.
+            return Ok(());
+        };
+        let landmark_reads = self.landmark_reads.clone();
+        let waiting = landmark_reads.fetch_add(1, Ordering::AcqRel);
+        if waiting >= MAX_LANDMARK_READS {
+            landmark_reads.fetch_sub(1, Ordering::AcqRel);
+            ferroan_diag::drop_bound(
+                ferroan_diag::CLIENT_SERVER_TELEPORT_LANDMARK_READS,
+                Kind::Hard,
+                MAX_LANDMARK_READS as u64,
+                waiting as u64 + 1,
+                "server teleport",
+            );
+            return Ok(());
+        }
+        tokio::spawn(async move {
+            // The slot frees when the task ends on any path: the answer sent,
+            // the seat closed under it, or the serve that ended while the read
+            // ran. The destination rides along so the answer lands on the spec
+            // it belongs to, and the region id goes to the read out of it.
+            struct Slot(Arc<AtomicUsize>);
+            impl Drop for Slot {
+                fn drop(&mut self) {
+                    self.0.fetch_sub(1, Ordering::AcqRel);
+                }
+            }
+            let _slot = Slot(landmark_reads);
+            let outcome = source.region_by_uuid(destination.region_id).await;
+            match tx.try_send(ServerTeleportCommand::LandmarkResolved {
+                destination,
+                outcome,
+            }) {
+                Ok(()) => {}
+                // The queue is full of commands or answers the loop has not
+                // drained: the limit, and the readout for it.
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    ferroan_diag::drop_bound(
+                        ferroan_diag::CLIENT_SERVER_TELEPORT_QUEUE,
+                        Kind::Hard,
+                        crate::server_teleport::SERVER_TELEPORT_QUEUE as u64,
+                        crate::server_teleport::SERVER_TELEPORT_QUEUE as u64 + 1,
+                        "server teleport",
+                    );
+                }
+                // The seat ended while the read ran: the serve is over, and
+                // with it the agent's place here. Dropped silently, as
+                // `teleport_name`'s own push-back is.
+                Err(mpsc::error::TrySendError::Closed(_)) => {}
+            }
+        });
+        Ok(())
+    }
+
+    /// The landmark resolution's answer: the pin's two branches at
+    /// `EntityTransferModule.cs` 1660-1667. A grid miss is its own
+    /// `SendTeleportFailed("Landmark region not found")` (1656). A row the
+    /// grid answers is reduced through `Util.CompareRegionHandles` against
+    /// *that row's* rectangle — the landmark's own handle and position in, the
+    /// row's world location and size as the rectangle (`Util.cs` 484-496) —
+    /// and the reduced offset (1662) or the landmark's own position (1666)
+    /// then rides `RequestTeleportLocation` with the row's handle and the
+    /// pin's own `SetLastToTarget | ViaLandmark` (1663, 1667) — a pair this
+    /// arm adds, because the spec carries no flags and the pin's two are the
+    /// module's and not the script's. The circuit does the reduction because
+    /// the grid source supplies the rectangle and the circuit holds the one
+    /// rule. A failed read sends nothing, which is where
+    /// this leg parts from the pin: the pin's connector catches its own
+    /// transport failure and answers null (`GridServicesConnector.cs`
+    /// 229-248), and a null is the miss at 1653, so the pin sends the same
+    /// sentence it sends for a grid that has no such region.
+    /// [`LandmarkRegionOutcome::Failed`] carries that reading and the reason;
+    /// this arm follows the two sibling doors rather than settling it alone.
+    async fn teleport_landmark_resolved(
+        &mut self,
+        sock: &impl DatagramIo,
+        to: SocketAddr,
+        expect: &CircuitExpect,
+        destination: TeleportLandmarkDestination,
+        outcome: LandmarkRegionOutcome,
+    ) -> Result<(), CircuitError> {
+        let (handle, position) = match outcome {
+            LandmarkRegionOutcome::Found {
+                handle,
+                world_x,
+                world_y,
+                size_x,
+                size_y,
+            } => {
+                let reduced = teleport::compare_region_handles(
+                    destination.region_handle,
+                    destination.position,
+                    world_x,
+                    world_y,
+                    size_x,
+                    size_y,
+                );
+                // `else //region may had move to other grid slot. assume the lm
+                // position is good` (1665): the compare failed, so the
+                // landmark's own position is the destination.
+                (handle, reduced.unwrap_or(destination.position))
+            }
+            LandmarkRegionOutcome::NotFound => {
+                return self
+                    .send_teleport_failed(sock, to, expect, teleport::LANDMARK_NO_REGION)
+                    .await;
+            }
+            LandmarkRegionOutcome::Failed => return Ok(()),
+        };
+        self.teleport_to(
+            sock,
+            to,
+            expect,
+            handle,
+            position,
+            destination.look_at,
+            // The module's own pair, not the caller's: both branches of
+            // 1660-1667 hand `RequestTeleportLocation`
+            // `SetLastToTarget | ViaLandmark` (1663, 1667), whatever flags the
+            // script behind the landmark passed. The home leg adds its own pair
+            // the same way (`EntityTransferModule.TeleportHome` 1753-1754).
+            teleport::SET_LAST_TO_TARGET | teleport::VIA_LANDMARK,
+        )
+        .await
     }
 
     /// `EntityTransferModule.TeleportHome` ahead of its `Teleport` call
@@ -4704,6 +6184,7 @@ impl State {
             client_ip: to.ip().to_string(),
             pose: HopPose::default(),
             throttle: self.throttle.clone(),
+            attachments: Vec::new(),
         };
         self.in_transit = true;
         self.bake = None;
@@ -4719,6 +6200,7 @@ impl State {
                     hop_request.flags |= IS_FLYING;
                 }
                 hop_request.pose = departure.pose;
+                hop_request.attachments = departure.attachments;
             }
             hop.start(hop_request, out).await;
         });
@@ -4880,6 +6362,12 @@ impl State {
             return Ok(true);
         }
         self.peer = Some(from);
+        // Q374a: a child re-opening the circuit from another endpoint moves the
+        // published address with the peer, the way the pin's `ControllingClient`
+        // follows the presence.
+        if let Some(board) = &self.peers {
+            self.viewer_peer_lease = Some(board.publish(expect.agent_id, from));
+        }
         self.seat_bake(expect);
         self.last_received = Instant::now();
         let handshake = self
@@ -5300,16 +6788,122 @@ impl Drop for ThrottleLease {
     }
 }
 
+struct PublishedPeer {
+    generation: u64,
+    address: SocketAddr,
+}
+
+/// The viewer's circuit address the region can read back, keyed by the agent the
+/// circuit serves (Q374a). The pin's `IsFromOwnersViewerInRegion` reads the
+/// owner viewer's own address off `ControllingClient.RemoteEndPoint.Address`
+/// (`LSLSystemAPI.cs` 15387); Ferroan's circuit keeps that peer in its private
+/// `State`, so this board is the per-agent lookup beside it, published when
+/// `UseCircuitCode` opens the peer and again when a child re-opens it from
+/// another endpoint, and read from outside the crate through
+/// [`ViewerAddresses`]. It mirrors [`ThrottleBoard`]: the lease removes this
+/// generation's entry when the serve ends, so a logout clears the address the
+/// way the pin's `ControllingClient` goes null with the presence, and a re-login
+/// that overlaps an ending serve cannot have the older lease drop the newer
+/// entry.
+struct ViewerPeerBoard {
+    slots: Mutex<HashMap<Uuid, PublishedPeer>>,
+    generation: AtomicU64,
+}
+
+impl ViewerPeerBoard {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            slots: Mutex::new(HashMap::new()),
+            generation: AtomicU64::new(1),
+        })
+    }
+
+    /// Record `address` for `agent` and return the lease that removes it when
+    /// the serve ends. A later publish for the same agent replaces the entry and
+    /// its generation, so the earlier lease leaves the newer one in place.
+    fn publish(self: &Arc<Self>, agent: Uuid, address: SocketAddr) -> ViewerPeerLease {
+        let generation = self.generation.fetch_add(1, Ordering::Relaxed);
+        let published = PublishedPeer {
+            generation,
+            address,
+        };
+        self.slots
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(agent, published);
+        ViewerPeerLease {
+            board: Arc::clone(self),
+            agent,
+            generation,
+        }
+    }
+
+    fn address(&self, agent: Uuid) -> Option<SocketAddr> {
+        self.slots
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(&agent)
+            .map(|slot| slot.address)
+    }
+}
+
+/// The region's read of one circuit's viewer addresses (Q374a). It holds the
+/// board and nothing that points back at the server, which is the whole reason
+/// it exists as a type of its own: the login-scene closure the region installs
+/// is stored on `CircuitInner`, so a closure capturing a [`CircuitServer`]
+/// would keep the `Arc<CircuitInner>` alive through its own field and neither
+/// the reader abort nor the map stop in `Drop for CircuitInner` would ever run.
+/// See [`CircuitServer::viewer_addresses`].
+pub struct ViewerAddresses(Arc<ViewerPeerBoard>);
+
+impl ViewerAddresses {
+    /// The address `agent`'s circuit was reached from, or `None` while that
+    /// viewer has no peer yet or its serve has ended. The value is the UDP peer
+    /// and nothing else: no packet field, header or script argument feeds it.
+    pub fn address(&self, agent: Uuid) -> Option<SocketAddr> {
+        self.0.address(agent)
+    }
+}
+
+/// Removes this generation's published address when the circuit, or the test, ends.
+struct ViewerPeerLease {
+    board: Arc<ViewerPeerBoard>,
+    agent: Uuid,
+    generation: u64,
+}
+
+impl Drop for ViewerPeerLease {
+    fn drop(&mut self) {
+        let mut slots = self
+            .board
+            .slots
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if slots
+            .get(&self.agent)
+            .is_some_and(|slot| slot.generation == self.generation)
+        {
+            slots.remove(&self.agent);
+        }
+    }
+}
+
 struct CircuitInner {
     shared: Arc<SharedUdp>,
     handshake: Mutex<HandshakeConfig>,
     timing: Mutex<CircuitTiming>,
     reader: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// The region's packet liveness task (`packet_liveness`), started when the
+    /// frame health is attached and aborted with the server, as the reader is.
+    liveness: Mutex<Option<tokio::task::JoinHandle<()>>>,
     next_id: AtomicU64,
     /// One parent bucket for every circuit on this listener.
     scene_throttle: Mutex<Arc<SceneThrottle>>,
     /// Live category trees, keyed by the agent the circuit is serving.
     throttles: Arc<ThrottleBoard>,
+    /// The viewer circuit addresses the region reads back per agent (Q374a),
+    /// published on `UseCircuitCode` and cleared when the serve ends.
+    peers: Arc<ViewerPeerBoard>,
     /// Shared by every serve on this socket. Empty until [`CircuitServer::enable_chat`].
     chat: Mutex<Option<RegionChat>>,
     /// Login metadata awaiting its serve. It cannot receive chat.
@@ -5320,22 +6914,52 @@ struct CircuitInner {
     names: Mutex<Option<RegionNames>>,
     /// World-map blocks for `MapBlockRequest`. Empty until the region installs it.
     world_map: Mutex<Option<WorldMap>>,
+    /// Whether the region has a groups module registered: the 207 deed packet
+    /// is dropped without one. The region installs it at startup; false until
+    /// then, as an unregistered module is.
+    groups_module: AtomicBool,
     /// Seats for server-initiated teleports (Q482c), one per served agent.
     /// Empty until the region installs its hub together with the home source.
     teleport_hub: Mutex<Option<ServerTeleportHub>>,
     /// The region's home read for `ServerTeleport::Home`. Empty with the hub.
     home_source: Mutex<Option<Arc<dyn HomeSource>>>,
+    /// The region's region-by-name read for `ServerTeleport::RegionName`
+    /// (Q511). Empty with the hub.
+    name_source: Mutex<Option<Arc<dyn TeleportNameSource>>>,
+    /// The region's region-by-uuid read for `ServerTeleport::Landmark`
+    /// (Q482e). Empty with the hub.
+    landmark_source: Mutex<Option<Arc<dyn LandmarkRegionSource>>>,
 }
 
 impl Drop for CircuitInner {
     fn drop(&mut self) {
-        if let Some(reader) = self
-            .reader
+        // Both tasks the server owns, and the reader is the only other one:
+        // the serves run on the caller's task and the world-map workers stop
+        // with the map installed through this server.
+        for slot in [&self.reader, &self.liveness] {
+            if let Some(task) = slot
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .take()
+            {
+                task.abort();
+            }
+        }
+        // Q819: the installed map's workers end with the circuit, the way the
+        // pin's map thread ends with the scene — `WorldMapModule.RemoveRegion`
+        // (`WorldMapModule.cs` 187-197) calls `RemoveHandlers` (250-252), which
+        // calls `StopThreads` (362-367), and `MapBlocksProcess` returns when
+        // `m_threadsRunning` is clear (993-1004). Dropping the map does not end
+        // them: both workers hold the shared state the stop sender lives in, so
+        // without this every restart leaves them and their grid clients running
+        // for the life of the process.
+        if let Some(world) = self
+            .world_map
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
         {
-            reader.abort();
+            world.stop();
         }
     }
 }
@@ -5567,6 +7191,59 @@ fn route(shared: &SharedUdp, from: SocketAddr, bytes: Vec<u8>) -> Option<(Socket
     Some((from, packet.sequence))
 }
 
+/// `LLUDPServer.cs` 1848–1851: the inbound packet thread stamps
+/// `Scene.ThreadAlive(1)` as the first statement of every iteration and then
+/// blocks in `packetInbox.TryTake(out incomingPacket, 4500)`, so with no viewer
+/// connected the incoming stamp is rewritten about every 4500 ms and never
+/// ages past the pin's 6000 ms window (`Scene.cs` 6078).
+const INBOUND_STAMP_INTERVAL: Duration = Duration::from_millis(4500);
+/// `LLUDPServer.cs` 1894 and 1944–1946: the outbound packet thread stamps
+/// `Scene.ThreadAlive(2)` on every iteration and sleeps 100 ms while the scene
+/// holds no client, so an idle region rewrites the outgoing stamp about ten
+/// times a second.
+const OUTBOUND_STAMP_INTERVAL: Duration = Duration::from_millis(100);
+
+/// The region's packet liveness (Q690): the two `Scene.ThreadAlive` stamps on
+/// the cadence the pin's two LLUDP packet threads write them on.
+///
+/// The pin's stamps are thread aliveness and not traffic, so a region with no
+/// viewer keeps both packet bits and `Scene.GetHealth` answers 4 with flags 7
+/// (`Scene.cs` 6078–6088). Ferroan has no such threads: its datagrams arrive on
+/// the read loop above, which starts with the first session and stamps a
+/// direction only when a datagram actually moves, and its sends are inline. An
+/// idle region would therefore lose both bits and answer the pin's "still
+/// starting" branch, which is the divergence this task closes.
+///
+/// It sends nothing, opens nothing and reads nothing. It writes the two stamps
+/// and no packet: one task carries both cadences where the pin has two threads,
+/// each direction on its own thread's idle interval. The socket's per-datagram
+/// stamps still stand beside it and carry the busy case, where the pin's threads
+/// iterate as fast as their packets let them.
+///
+/// The task runs while the circuit server does and is aborted with it, by
+/// [`CircuitInner`'s `Drop`](CircuitInner), so a dropped server leaves no task
+/// behind. It holds the health and nothing of the server's.
+async fn packet_liveness(health: Arc<ferroan_scene::FrameHealth>) {
+    let mut inbound = tokio::time::interval(INBOUND_STAMP_INTERVAL);
+    let mut outbound = tokio::time::interval(OUTBOUND_STAMP_INTERVAL);
+    // A runtime too busy to keep the cadence misses ticks. `Delay` waits out
+    // the miss instead of firing the whole backlog at once, so the stamps stay
+    // on the cadence and the age a query reads stays the pin's age.
+    inbound.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    outbound.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // There is no startup write, and none is needed: tokio's `interval` fires
+    // its first tick at once, so the loop below stamps both directions on its
+    // first poll. That is the pin's own order — `LLUDPServer.cs` 1848 stamps
+    // before the wait at 1851 and 1894 before the one at 1946 — and the pin
+    // makes no write outside its loop for Ferroan to mirror.
+    loop {
+        tokio::select! {
+            _ = inbound.tick() => health.note_incoming(ferroan_scene::FrameHealth::now()),
+            _ = outbound.tick() => health.note_outgoing(ferroan_scene::FrameHealth::now()),
+        }
+    }
+}
+
 async fn read_loop(shared: Arc<SharedUdp>) {
     let mut buf = [0u8; MAX_DATAGRAM + 1];
     loop {
@@ -5640,16 +7317,21 @@ impl CircuitServer {
                 handshake: Mutex::new(HandshakeConfig::for_region(Uuid::nil())),
                 timing: Mutex::new(CircuitTiming::default()),
                 reader: Mutex::new(None),
+                liveness: Mutex::new(None),
                 next_id: AtomicU64::new(1),
                 scene_throttle: Mutex::new(SceneThrottle::configured(CircuitThrottle::default())),
                 throttles: ThrottleBoard::new(),
+                peers: ViewerPeerBoard::new(),
                 chat: Mutex::new(None),
                 waiting_chat: Mutex::new(HashMap::new()),
                 login_scene: Mutex::new(None),
                 names: Mutex::new(None),
                 world_map: Mutex::new(None),
+                groups_module: AtomicBool::new(false),
                 teleport_hub: Mutex::new(None),
                 home_source: Mutex::new(None),
+                name_source: Mutex::new(None),
+                landmark_source: Mutex::new(None),
             }),
         })
     }
@@ -5661,6 +7343,26 @@ impl CircuitServer {
             .login_scene
             .lock()
             .unwrap_or_else(|poison| poison.into_inner()) = Some(scene);
+    }
+
+    /// Whether the region has a groups module registered.
+    /// `HandleParcelDeedToGroup` (`LLClientView.cs` 12126-12133) returns
+    /// before decoding while `m_GroupsModule is null` (12128-12129), so every
+    /// later serve drops the 207 deed packet unless the region installed
+    /// this. The region installs it from `GroupsClient::registered` at
+    /// startup; a circuit the region has not armed drops it too, as the
+    /// shipped unregistered module does.
+    pub fn set_groups_module(&self, registered: bool) {
+        self.inner
+            .groups_module
+            .store(registered, Ordering::Release);
+    }
+
+    /// Read the armed flag back. The region's startup test reads it from the
+    /// very server `dispatch_circuits` armed from the parsed config; the read
+    /// is the same `Acquire` the serve path takes and changes nothing.
+    pub fn groups_module(&self) -> bool {
+        self.inner.groups_module.load(Ordering::Acquire)
     }
 
     /// Record inbound and outbound datagrams. The region keeps running when this fails.
@@ -5797,12 +7499,22 @@ impl CircuitServer {
 
     /// Seat server-initiated teleports on every later serve (Q482c): `hub` is
     /// the region's seat map, whose deliver function the frame's teleport sink
-    /// points at, and `home` resolves `ServerTeleport::Home`'s `GridUserInfo`
-    /// read (`EntityTransferModule.TeleportHome` 1722, 1742). The region
-    /// installs both before logins are enabled, the way it installs the
-    /// parcel sink; a hub installed later seats only the serves that start
-    /// after it. An installed hub or source is left as it was.
-    pub fn install_server_teleport(&self, hub: ServerTeleportHub, home: Arc<dyn HomeSource>) {
+    /// points at, `home` resolves `ServerTeleport::Home`'s `GridUserInfo`
+    /// read (`EntityTransferModule.TeleportHome` 1722, 1742), `name` resolves
+    /// `ServerTeleport::RegionName`'s `GetRegionByName` read (`Scene.cs` 5407,
+    /// Q511) and `landmark` resolves `ServerTeleport::Landmark`'s
+    /// `GetRegionByUUID` read (`EntityTransferModule.RequestTeleportLandmark`
+    /// 1652, Q482e). The region installs all four before logins are enabled,
+    /// the way it installs the parcel sink; a hub installed later seats only
+    /// the serves that start after it. An installed hub or source is left as
+    /// it was.
+    pub fn install_server_teleport(
+        &self,
+        hub: ServerTeleportHub,
+        home: Arc<dyn HomeSource>,
+        name: Arc<dyn TeleportNameSource>,
+        landmark: Arc<dyn LandmarkRegionSource>,
+    ) {
         let mut slot = self
             .inner
             .teleport_hub
@@ -5818,6 +7530,22 @@ impl CircuitServer {
             .unwrap_or_else(|poison| poison.into_inner());
         if home_slot.is_none() {
             *home_slot = Some(home);
+        }
+        let mut name_slot = self
+            .inner
+            .name_source
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if name_slot.is_none() {
+            *name_slot = Some(name);
+        }
+        let mut landmark_slot = self
+            .inner
+            .landmark_source
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if landmark_slot.is_none() {
+            *landmark_slot = Some(landmark);
         }
     }
 
@@ -5844,6 +7572,36 @@ impl CircuitServer {
     pub fn with_udp_counters(self, udp: Arc<UdpCounters>) -> Self {
         self.inner.shared.socket.set_counters(udp);
         self
+    }
+    /// Attach the region's frame health (Q805), the same `Arc` the frame's
+    /// handle holds. The socket stamps `Scene.ThreadAlive`'s two directions
+    /// (`Scene.cs` 6468–6479) on every datagram it receives and sends, and this
+    /// is where the region's packet liveness task starts too
+    /// ([`packet_liveness`]): the pin's stamps come from its LLUDP packet
+    /// threads rather than from the socket, and those threads run from the
+    /// region's start, so an idle region keeps both bits from here on.
+    /// [docs/found/Q805.md](../../../docs/found/Q805.md) records what the
+    /// socket's own stamps leave, and Q690 the cadence beside them.
+    #[must_use]
+    pub fn with_frame_health(self, health: Arc<ferroan_scene::FrameHealth>) -> Self {
+        self.inner.shared.socket.set_health(Arc::clone(&health));
+        self.start_packet_liveness(health);
+        self
+    }
+
+    /// Start this server's packet liveness task, unless one is already running.
+    /// A second attach leaves the first task running, as [`Self::ensure_reader`]
+    /// leaves its reader.
+    fn start_packet_liveness(&self, health: Arc<ferroan_scene::FrameHealth>) {
+        let mut slot = self
+            .inner
+            .liveness
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if slot.is_some() {
+            return;
+        }
+        *slot = Some(tokio::spawn(packet_liveness(health)));
     }
     pub fn with_handshake(self, handshake: HandshakeConfig) -> Self {
         *self
@@ -5910,6 +7668,24 @@ impl CircuitServer {
 
     pub fn local_addr(&self) -> Result<SocketAddr, CircuitError> {
         Ok(self.inner.shared.socket.local_addr()?)
+    }
+
+    /// A handle on this server's viewer-address board (Q374a), for the region's
+    /// login-scene closure to read at the arrival seat: the address published
+    /// for an agent is the peer its `UseCircuitCode` opened, cleared when that
+    /// serve ends. The pin's `IsFromOwnersViewerInRegion` compares it to the
+    /// request's trimmed `x-remote-ip` (`LSLSystemAPI.cs` 15387, 15389–15390),
+    /// reading the IP half with no port and no forwarded-for header.
+    ///
+    /// The handle is deliberately not the server. The closure the region hands
+    /// to [`Self::set_login_scene`] is stored on `CircuitInner`, so one that
+    /// captured this server would hold an `Arc<CircuitInner>` from inside the
+    /// very field that owns it: the reference count would never reach zero,
+    /// `Drop for CircuitInner` would never run, and a region stop would leave
+    /// the reader task spawned and the UDP socket bound. [`ViewerAddresses`]
+    /// holds the board and nothing that points back.
+    pub fn viewer_addresses(&self) -> ViewerAddresses {
+        ViewerAddresses(Arc::clone(&self.inner.peers))
     }
 
     /// Reserve `expect` when the login is accepted, before the group and
@@ -6115,6 +7891,7 @@ impl CircuitServer {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .clone();
+        let groups_module = self.inner.groups_module.load(Ordering::Acquire);
         let teleport_hub = self
             .inner
             .teleport_hub
@@ -6124,6 +7901,18 @@ impl CircuitServer {
         let home = self
             .inner
             .home_source
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        let name = self
+            .inner
+            .name_source
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        let landmark = self
+            .inner
+            .landmark_source
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .clone();
@@ -6145,9 +7934,13 @@ impl CircuitServer {
                 login_scene,
                 names,
                 world_map,
+                groups_module,
                 teleport_hub,
                 home,
+                name,
+                landmark,
                 throttles: Some(Arc::clone(&self.inner.throttles)),
+                peers: Some(Arc::clone(&self.inner.peers)),
                 #[cfg(test)]
                 seated: None,
             },
@@ -6166,12 +7959,25 @@ struct ServeExtra<'a> {
     login_scene: Option<LoginScene>,
     names: Option<(CircuitNames, mpsc::Receiver<(Uuid, UserName)>)>,
     world_map: Option<WorldMap>,
+    /// Whether the region has a groups module registered: the 207 deed
+    /// packet is dropped without one.
+    groups_module: bool,
     /// The region's server-teleport hub and home read (Q482c). The serve seats
     /// the agent on the hub when the viewer opens, the way it takes the chat
     /// seat. Absent in tests and on a circuit the region has not armed.
     teleport_hub: Option<ServerTeleportHub>,
     home: Option<Arc<dyn HomeSource>>,
+    /// The region's region-by-name read for `ServerTeleport::RegionName`
+    /// (Q511). Absent with `home`.
+    name: Option<Arc<dyn TeleportNameSource>>,
+    /// The region's region-by-uuid read for `ServerTeleport::Landmark`
+    /// (Q482e). Absent with `home`.
+    landmark: Option<Arc<dyn LandmarkRegionSource>>,
     throttles: Option<Arc<ThrottleBoard>>,
+    /// The region's viewer-address board, published on `UseCircuitCode` so the
+    /// scene can read the owner viewer's circuit address back (Q374a). Absent in
+    /// unit tests that do not drive a login scene.
+    peers: Option<Arc<ViewerPeerBoard>>,
     /// A viewer already seated, so the first reliable send can be its chat.
     #[cfg(test)]
     seated: Option<SeatedViewer>,
@@ -6208,9 +8014,13 @@ async fn serve_socket(
             login_scene: None,
             names: None,
             world_map: None,
+            groups_module: false,
             teleport_hub: None,
             home: None,
+            name: None,
+            landmark: None,
             throttles: None,
+            peers: None,
             #[cfg(test)]
             seated: None,
         },
@@ -6256,6 +8066,8 @@ async fn serve_socket_reporting(
     state.root_arrival = extra.root_arrival;
     state.connection_opened = extra.connected;
     state.login_scene = extra.login_scene;
+    state.peers = extra.peers;
+    state.groups_module = extra.groups_module;
     // The 386 bridges answer off this loop, as C#'s async packet registration
     // does; the channel carries finished answers back to the select loop.
     let mut group_rx = None;
@@ -6282,6 +8094,8 @@ async fn serve_socket_reporting(
     state.pending_chat = extra.chat;
     state.pending_hub = extra.teleport_hub;
     state.home_source = extra.home;
+    state.name_source = extra.name;
+    state.landmark_source = extra.landmark;
     #[cfg(test)]
     if let Some(seated) = extra.seated {
         state.peer = Some(seated.peer);
@@ -6871,9 +8685,13 @@ impl SeatedSend {
                     login_scene: None,
                     names: None,
                     world_map: None,
+                    groups_module: false,
                     teleport_hub: None,
                     home: None,
+                    name: None,
+                    landmark: None,
                     throttles: None,
+                    peers: None,
                     seated: Some(SeatedViewer { peer, seat }),
                 },
             )
@@ -7169,6 +8987,7 @@ mod tests {
                 }
                 SceneCall::AgentUpdate(_)
                 | SceneCall::InventoryOffer(_)
+                | SceneCall::InventoryResponse(_)
                 | SceneCall::AlwaysRun(_)
                 | SceneCall::AgentAnimation(_)
                 | SceneCall::SetAppearance(_)
@@ -7193,24 +9012,43 @@ mod tests {
                 | SceneCall::ParcelJoin { .. }
                 | SceneCall::ParcelInfoRequest(_)
                 | SceneCall::ParcelReturnObjects { .. }
+                | SceneCall::ParcelRelease { .. }
+                | SceneCall::ParcelReclaim { .. }
+                | SceneCall::ParcelDeedToGroup { .. }
                 | SceneCall::ParcelAccessRequest { .. }
                 | SceneCall::ParcelAccessUpdate { .. }
                 | SceneCall::ParcelBuyPass { .. }
+                | SceneCall::SetHome { .. }
                 | SceneCall::ModifyTerrain(_)
                 | SceneCall::ParcelSelectObjects { .. }
+                | SceneCall::ParcelGodForceOwner { .. }
+                | SceneCall::ParcelGodMark { .. }
+                | SceneCall::ParcelObjectOwners { .. }
+                | SceneCall::RezSingleAttachmentFromInv(_, _)
+                | SceneCall::RezMultipleAttachmentsFromInv(_)
+                | SceneCall::ParcelFreeze { .. }
+                | SceneCall::ParcelEject { .. }
+                | SceneCall::ObjectAttach { .. }
                 | SceneCall::ObjectDeselect(_)
+                | SceneCall::ObjectDrop(_)
+                | SceneCall::ObjectDetach(_)
+                | SceneCall::DetachAttachmentIntoInv(_)
                 | SceneCall::MultipleObjectUpdate(_)
                 | SceneCall::PrimAppearance(_)
                 | SceneCall::PrimFlags(_)
                 | SceneCall::PrimPermissions(_)
                 | SceneCall::ObjectLink { .. }
                 | SceneCall::ObjectDelink(_)
+                | SceneCall::ObjectGrab { .. }
+                | SceneCall::ObjectGrabUpdate { .. }
+                | SceneCall::ObjectDeGrab { .. }
                 | SceneCall::EconomyDataRequest
                 | SceneCall::MoneyBalance { .. }
                 | SceneCall::RequestPayPrice { .. }
                 | SceneCall::SitRequest { .. }
                 | SceneCall::AgentSit
                 | SceneCall::ObjectDuplicate { .. }
+                | SceneCall::ObjectOwner { .. }
                 | SceneCall::ParcelBuy(_)
                 | SceneCall::SetRegionInfo(_)
                 | SceneCall::SetTerrainTextures(_)
@@ -7224,15 +9062,30 @@ mod tests {
                 | SceneCall::CommitEstateTerrainTexture
                 | SceneCall::EstateAccessDelta(_)
                 | SceneCall::BakeTerrain
+                | SceneCall::RequestTerrain(_)
                 | SceneCall::SoundTrigger { .. }
                 | SceneCall::EstateInfoRequest { .. }
                 | SceneCall::SimulatorBlueBox(_)
                 | SceneCall::EstateBlueBox(_)
-                | SceneCall::EstateChangeInfo(_) => Ok(SceneReply::Applied),
+                | SceneCall::XferRequest { .. }
+                | SceneCall::XferConfirm { .. }
+                | SceneCall::XferAbort { .. }
+                // Q809's permission answer is a post with no answer, like the
+                // five above it.
+                | SceneCall::ScriptAnswer { .. }
+                // Q753's group chat session dialogs are posts too: the module
+                // answers them on the event queue, not with a scene reply.
+                | SceneCall::GroupChat(_)
+                | SceneCall::EstateChangeInfo(_)
+                // Q743's telehub command is a post with no answer either: the
+                // pin's delegate returns void, and the viewer's reply is the
+                // `TelehubInfo` packet the frame puts on this client's feed.
+                | SceneCall::Telehub(_) => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                     flying: false,
                     pose: crate::source_hop::HopPose::default(),
+                    attachments: Vec::new(),
                 })),
                 SceneCall::Arrive(pose, _) => {
                     let position = *poses.entry(agent).or_insert(pose.position);
@@ -7548,6 +9401,164 @@ mod tests {
         logout.agent_data.agent_id = agent.agent_id;
         logout.agent_data.session_id = agent.session_id;
         send(&sock, addr, 3, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
+    /// The three ownership packets post as scene calls once the region armed
+    /// the groups module (Q746): the release (212) and reclaim (208) always,
+    /// and the deed (207) with the flag on. The recorder names each call in
+    /// the order the circuit processed them, so the packet order on the wire
+    /// is the order the frame is told.
+    #[tokio::test]
+    async fn the_three_parcel_ownership_packets_post_with_the_groups_module() {
+        use ferroan_protocol::msgs::{ParcelDeedToGroup, ParcelReclaim, ParcelRelease};
+        let server = CircuitServer::bind().await.unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorder = Arc::clone(&seen);
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            match call {
+                SceneCall::ParcelRelease { local_id } => {
+                    recorder.lock().unwrap().push(format!("release:{local_id}"));
+                }
+                SceneCall::ParcelReclaim { local_id } => {
+                    recorder.lock().unwrap().push(format!("reclaim:{local_id}"));
+                }
+                SceneCall::ParcelDeedToGroup { local_id, group_id } => {
+                    recorder
+                        .lock()
+                        .unwrap()
+                        .push(format!("deed:{local_id}:{group_id}"));
+                }
+                _ => {}
+            }
+            let result: crate::circuit::SceneResult = Ok(SceneReply::Missing);
+            result.into()
+        }));
+        server.set_groups_module(true);
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+
+        let group = Uuid::from_u128(0x0c);
+        let mut release = ParcelRelease::default();
+        release.agent_data.agent_id = agent.agent_id;
+        release.agent_data.session_id = agent.session_id;
+        release.data.local_id = 7;
+        send(&sock, addr, 2, &release, true).await;
+        let mut reclaim = ParcelReclaim::default();
+        reclaim.agent_data.agent_id = agent.agent_id;
+        reclaim.agent_data.session_id = agent.session_id;
+        reclaim.data.local_id = 8;
+        send(&sock, addr, 3, &reclaim, true).await;
+        let mut deed = ParcelDeedToGroup::default();
+        deed.agent_data.agent_id = agent.agent_id;
+        deed.agent_data.session_id = agent.session_id;
+        deed.data.local_id = 9;
+        deed.data.group_id = group;
+        send(&sock, addr, 4, &deed, true).await;
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut calls = seen.lock().unwrap().clone();
+        while calls.len() < 3 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            calls = seen.lock().unwrap().clone();
+        }
+        assert_eq!(
+            calls,
+            vec![
+                "release:7".to_string(),
+                "reclaim:8".to_string(),
+                format!("deed:9:{group}"),
+            ],
+            "all three posted, in the order the wire carried them"
+        );
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 5, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
+    /// The shipped configuration leaves the groups module unregistered:
+    /// `HandleParcelDeedToGroup` (`LLClientView.cs` 12126-12133) returns
+    /// before decoding while `m_GroupsModule is null`, so the 207 deed packet
+    /// posts nothing — while the release (212) and reclaim (208) packets,
+    /// whose handlers check no module (10963-10973), still post. The deed is
+    /// sent between the other two, so once the reclaim is recorded the deed's
+    /// absence is past proof: the circuit already processed its slot.
+    #[tokio::test]
+    async fn a_parcel_deed_packet_is_dropped_without_the_groups_module() {
+        use ferroan_protocol::msgs::{ParcelDeedToGroup, ParcelReclaim, ParcelRelease};
+        let server = CircuitServer::bind().await.unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorder = Arc::clone(&seen);
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            match call {
+                SceneCall::ParcelRelease { .. } => {
+                    recorder.lock().unwrap().push("release".to_string());
+                }
+                SceneCall::ParcelReclaim { .. } => {
+                    recorder.lock().unwrap().push("reclaim".to_string());
+                }
+                SceneCall::ParcelDeedToGroup { .. } => {
+                    recorder.lock().unwrap().push("deed".to_string());
+                }
+                _ => {}
+            }
+            let result: crate::circuit::SceneResult = Ok(SceneReply::Missing);
+            result.into()
+        }));
+        // No `set_groups_module`: the shipped default, false.
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+
+        let mut release = ParcelRelease::default();
+        release.agent_data.agent_id = agent.agent_id;
+        release.agent_data.session_id = agent.session_id;
+        release.data.local_id = 7;
+        send(&sock, addr, 2, &release, true).await;
+        let mut deed = ParcelDeedToGroup::default();
+        deed.agent_data.agent_id = agent.agent_id;
+        deed.agent_data.session_id = agent.session_id;
+        deed.data.local_id = 9;
+        deed.data.group_id = Uuid::from_u128(0x0c);
+        send(&sock, addr, 3, &deed, true).await;
+        let mut reclaim = ParcelReclaim::default();
+        reclaim.agent_data.agent_id = agent.agent_id;
+        reclaim.agent_data.session_id = agent.session_id;
+        reclaim.data.local_id = 8;
+        send(&sock, addr, 4, &reclaim, true).await;
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut calls = seen.lock().unwrap().clone();
+        while !calls.iter().any(|call| call == "reclaim") && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            calls = seen.lock().unwrap().clone();
+        }
+        assert_eq!(
+            calls,
+            vec!["release".to_string(), "reclaim".to_string()],
+            "the deed posted nothing without the groups module"
+        );
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 5, &logout, true).await;
         assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
         task.await.unwrap().unwrap();
     }

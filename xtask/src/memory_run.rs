@@ -39,6 +39,7 @@ use super::{
     start_proxies, start_region_with, start_robust,
 };
 use crate::live;
+use crate::live_args::Physics;
 use crate::memory::{self, Meter, Sample};
 
 /// Bulk store sizes, as QR22 measured them (docs/TESTING.md).
@@ -160,6 +161,9 @@ pub(super) fn run(bulk: bool) -> Result<String, String> {
             provision_account(
                 &mut robust,
                 None,
+                None,
+                // The memory run serves no Rust inventory service, so the
+                // skeleton stays on C# Robust's private port.
                 None,
                 robust_private,
                 AccountSeed {
@@ -370,6 +374,7 @@ fn start(
             login_only: true,
             name: HOME_NAME,
             uuid: live::REGION_UUID,
+            estate_owner: live::ESTATE_OWNER,
             x: HOME_X,
             y: HOME_Y,
             http_bind: HOME_BIND,
@@ -388,6 +393,7 @@ fn start(
             profiles_uri: None,
             presence_uri: None,
             avatar_uri: None,
+            inventory_uri: None,
             metrics_port: None,
             parcel_seed: None,
             store,
@@ -395,7 +401,13 @@ fn start(
             viewer_cache: false,
             probe_parts: false,
             sit_store: false,
-            basic_physics: !ferroan,
+            // `live memory` measures the two servers on the C# regions'
+            // BasicPhysics form; the Ferroan side carries no selection.
+            physics: if ferroan {
+                Physics::Shipped
+            } else {
+                Physics::Basic
+            },
             groups_uri: None,
             objects_culling: false,
             teleport_probe: None,

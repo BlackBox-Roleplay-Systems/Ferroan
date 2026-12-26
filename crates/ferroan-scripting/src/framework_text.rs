@@ -96,8 +96,10 @@ fn append_escaped(dest: &mut Vec<u16>, byte: u8) {
 
 /// `Encoding.UTF8.GetBytes` over a run of UTF-16 units, with the replacement fallback
 /// .NET's UTF-8 encoding uses: a surrogate pair becomes its astral code point's four
-/// bytes, and a lone surrogate becomes U+FFFD's three.
-fn utf8_encode(units: &[u16]) -> Vec<u8> {
+/// bytes, and a lone surrogate becomes U+FFFD's three. The hash arm of `iwStringCodec`
+/// (Q350) hashes this encoding of `str + ":" + nonce` (HalcyonStringCodec.cs 881),
+/// where the alphabets' encode uses `Encoding.Unicode`'s instead.
+pub(crate) fn utf8_encode(units: &[u16]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < units.len() {

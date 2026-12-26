@@ -1,6 +1,6 @@
 # dynamic-texture-oracle
 
-Records what the pinned `DynamicTextureModule` answers a dynamic-texture request with, and the improved-terse wire block the answer leaves behind, for `crates/ferroan-scene` and `crates/ferroan-region` (Q604, P5.60). It does not start a client stack, an HTTP server or the live harness. **It is not part of `cargo xtask check`; the Linux live workflow runs `verify` in the `scenarios_region` job's "Verify the region, land and physics oracles" step**, so the recording's binding to the pin is checked without a manual step.
+Records what the pinned `DynamicTextureModule` answers a dynamic-texture request with, and the improved-terse wire block the answer leaves behind, for `crates/ferroan-scene` and `crates/ferroan-region` (Q604, P5.60). It does not start a client stack, an HTTP server or the live harness. **It is not part of `cargo xtask check`; the Linux live workflow runs `verify` in the `scenarios_parcel` job's "Verify the parcel, sit and physics oracles" step**, so the recording's binding to the pin is checked without a manual step.
 
 ## What it runs
 

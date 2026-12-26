@@ -116,8 +116,15 @@ async fn delivered_event_batch_matches_captured_csharp_bytes() {
     let id = delivered.get("id").as_i32();
     assert!((0..30_000_000).contains(&id));
     // Only the random batch id changes. Events and their XML encoding retain
-    // every byte of the scrubbed C# capture.
-    let suffix = format!("<key>id</key><integer>{id}</integer></map></llsd>");
+    // every byte of the scrubbed C# capture. The footer is the builder
+    // family's, so an id drawn as 0 is written `<integer />` (measured at
+    // UtopiaSkye.OpenMetaverse.StructuredData 1.2.9; EventQueueGetModule.cs
+    // 503-508 over the 350 draw).
+    let suffix = if id == 0 {
+        "<key>id</key><integer /></map></llsd>".to_string()
+    } else {
+        format!("<key>id</key><integer>{id}</integer></map></llsd>")
+    };
     let captured_suffix = format!(
         "<key>id</key><integer>{}</integer></map></llsd>",
         captured.get("id").as_i32()

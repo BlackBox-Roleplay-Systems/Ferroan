@@ -1720,7 +1720,7 @@ fn the_module_param_gate_matches_the_pin() {
     // 1706 does. The subscriber below is what shows the refusal logging: a
     // dropped guard turns the stored value red, a dropped or changed `warn!`
     // turns the captured count or text red.
-    tracing::subscriber::with_default(store.clone(), || {
+    ferroan_testkit::log_capture::with_default(store.clone(), || {
         module
             .wind_param_set("SimpleRandomWind", "strength", 2.5)
             .expect("a finite value stores");
@@ -1810,7 +1810,7 @@ fn the_module_initialise_rate_gate_matches_the_pin() {
     let store = WarnStore::default();
     let mut out: Vec<String> = Vec::new();
 
-    tracing::subscriber::with_default(store.clone(), || {
+    ferroan_testkit::log_capture::with_default(store.clone(), || {
         for (name, ini) in [
             ("zero", "[Wind]\nwind_update_rate = 0\n"),
             ("negative", "[Wind]\nwind_update_rate = -5\n"),
@@ -1846,8 +1846,9 @@ fn weather_read_case(round: &Value, name: &str, ini: &str, done: &str) {
     let fixture = scenario(round, "weather", name);
     let config = Config::parse(ini).expect("the weather ini parses");
     let store = WarnStore::default();
-    let module =
-        tracing::subscriber::with_default(store.clone(), || WindModule::new(&config, "R", None));
+    let module = ferroan_testkit::log_capture::with_default(store.clone(), || {
+        WindModule::new(&config, "R", None)
+    });
     let limits = module.wind_volumes().limits();
 
     let mut out = vec![

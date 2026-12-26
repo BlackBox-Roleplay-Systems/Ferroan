@@ -90,6 +90,17 @@
 //! [`the_parse_string2list_cases_match_the_phlox_recording`] compares every
 //! case against it.
 
+// The two bodies of P4.G23.2 Apparent time (Q547), behind the four scene
+// bindings `osGetApparentTime`, `osGetApparentTimeString` and their two
+// region names. Like Q546's wall clock below, they read no scene state the
+// arithmetic needs — the frame hands over the region's day fraction through
+// Q803's door — and the float answer has no pure-binding route (`Outcome`
+// carries an integer or a text only), so the scene bridge carries it (D181).
+mod apparent_time;
+// The four bindable camera calls of Q480 (P4.G9.6): the two deprecated
+// take-and-release stubs and the two constant getters the frame relays, the
+// row's other eight still blocked on scene state (docs/found/Q480.md).
+mod camera;
 mod collation_tables;
 mod dotnet_sort;
 mod dotnet_tables;
@@ -116,6 +127,11 @@ mod ossl_pen_color;
 // font, pen-size, pen-colour and pen-cap calls, beside Q432d's three
 // `osSetPenColor` forms — the row's remaining twelve-command family.
 mod ossl_pen_font_transforms;
+// The three pure bodies of P4.G22.2 (Q545): the two simulator-memory
+// getters over the process's own working set and the console command behind
+// its Severe gate line. The stats and version bodies of the same row are
+// scene bindings and live in the frame's handler, not here.
+mod ossl_simulator;
 // The twelve plain string helpers of P4.F1.12 (Q346), and the collation
 // tables their culture-aware `StartsWith` and `EndsWith` read.
 mod ossl_strings;
@@ -144,6 +160,11 @@ mod strings;
 // float (D181).
 mod wallclock;
 
+// The two constant getters, re-exported at the crate root for the frame's
+// relay as the wallclock bodies are; the two deprecated stubs answer through
+// the generated pure dispatch, as every binding row's body does.
+pub use camera::{camera_aspect, camera_fov};
+pub(crate) use camera::{release_camera, take_camera};
 /// The walk's throttle sleep, re-exported for the binding's unit test (the
 /// port's own tests name it directly).
 #[cfg(test)]
@@ -154,8 +175,12 @@ pub use formatstrings::{
 pub(crate) use formatstrings::{engine_now_ms, transcode_text};
 /// The .NET `int.TryParse` integer grammar, re-exported for the state
 /// document reader's `<Permissions>` mask (P4.13d, Q250), which parses it
-/// the way `processXstate`'s case does (`XMRInstCtor.cs` 1064).
-pub(crate) use net::try_parse_integer;
+/// the way `processXstate`'s case does (`XMRInstCtor.cs` 1064), and for
+/// Q480c's `llSetCameraParams`, whose type element goes through the same
+/// `int.TryParse` (`LSLSystemAPI.cs` 3651 at Pin10). Public because the
+/// frame's handler reads it from another crate, as it reads
+/// [`net::try_parse_float_component`] and [`net::float_text`].
+pub use net::try_parse_integer;
 pub(crate) use numeric::{is_uuid, unix_time_to_timestamp, verify_type};
 pub(crate) use ossl_aes::{
     ossl_aes_decrypt_entry, ossl_aes_decrypt_from_entry, ossl_aes_encrypt_entry,
@@ -185,6 +210,11 @@ pub(crate) use ossl_pen_font_transforms::{
     os_draw_translation_transform, os_set_font_name, os_set_font_size, os_set_pen_cap,
     os_set_pen_colour, os_set_pen_size,
 };
+// The three Q545 bodies, re-exported for the generated dispatch as every
+// binding row's body is.
+pub(crate) use ossl_simulator::{
+    os_console_command, os_get_simulator_memory, os_get_simulator_memory_kb,
+};
 // The twelve plain string bodies of P4.F1.12 (Q346), re-exported for the
 // generated dispatch as every binding row's body is: the ten `*_entry` names
 // and the two that answer a text and an integer directly.
@@ -206,11 +236,18 @@ pub(crate) use crate::halcyon::string_codec_entry;
 pub(crate) use rsa::{sign_rsa, verify_rsa};
 pub(crate) use strings::{
     base64_to_integer, base64_to_string, char_from_code_point, char_to_int, delete_sub_string,
-    escape_url, get_sub_string, insert_string, int_to_char, integer_to_base64, ordinal_at,
+    get_sub_string, insert_string, int_to_char, integer_to_base64, ordinal_at,
     replace_sub_string_entry, reverse_string, string_length, string_to_base64, string_trim,
     sub_string_index, sub_string_index_iw_entry, to_lower, to_upper, unescape_url, xor_base64,
     xor_base64_strings_correct_entry, xor_base64_strings_entry,
 };
+// Q490: `Uri.EscapeDataString`, which `llEscapeURL` (LSLSystemAPI.cs 16025)
+// and the prim media whitelist read (14950-14955) both run. Public for the
+// region frame's scene handler — Q490's `llGetPrimMediaParams` escapes every
+// whitelist entry through it — for the reason Q558 made `iw_match_string`
+// public: a second copy of the escape would be a second behaviour to keep in
+// step with this one, and the two would answer a script differently.
+pub use strings::escape_url;
 
 pub use lists::{
     IwInt, IwList, IwListError, iw_list_includes_elements, iw_list_remove_duplicates,
@@ -271,6 +308,11 @@ pub(crate) use local_time::{format_time, get_local_time, get_local_time_offset};
 // The Pacific wall clock of P4.G23.1 (Q546), public for the same reason: the
 // frame's scene handler relays it and this crate's own tests fix its instants.
 pub use wallclock::{pst_wallclock_at, pst_wallclock_now};
+// The two apparent-time bodies of P4.G23.2 (Q547), public for the same reason
+// again. The sentinel is public with them because the frame's handler is the
+// caller that hands `None` over for a region with no environment module, and
+// the pin's `-1f` is what `None` stands for.
+pub use apparent_time::{NO_ENVIRONMENT_DAY_FRACTION, apparent_time_seconds, apparent_time_string};
 
 // The list sort of P4.F2.4 (Q357), reached from the shim's two sort entries.
 pub use list_sort::{
@@ -283,10 +325,18 @@ pub use list_sort::{
 // and the parse path (`iw_parse_string2_list`) reads `cast_to_int` and
 // `float_to_integer` through this module's own bodies. The UUID test itself is
 // main's `pub use omv::uuid_try_parse` above.
+//
+// Q491 promotes the two the parcel media handler reads: the pin's
+// `LSLList.GetLSLIntegerItem` (`InWorldz.Phlox/Types/LSLList.cs` 414-435)
+// reaches a code element's string and float arms through exactly these two,
+// and ferroan-scene's frame handler calls them rather than carry a second
+// transcription of the pin's rules. docs/found/Q491.md records the
+// misattribution the promotion fixes.
 pub(crate) use net::{
-    cast_to_float, cast_to_int, fixed_six, quaternion_fixed_six, try_parse_lsl_rotation,
-    try_parse_lsl_vector, vector_fixed_six,
+    cast_to_float, fixed_six, quaternion_fixed_six, try_parse_lsl_rotation, try_parse_lsl_vector,
+    vector_fixed_six,
 };
+pub use net::{cast_to_int, float_to_integer};
 use std::collections::HashSet;
 
 use ferroan_diag::{

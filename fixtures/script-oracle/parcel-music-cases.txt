@@ -1,0 +1,15 @@
+get-start	        llSay(0, "get-start " + llGetParcelMusicURL());;
+set-relative	        llSetParcelMusicURL("not a url"); | llSay(0, "set-relative " + llGetParcelMusicURL());;
+set-blank	        llSetParcelMusicURL("   "); | llSay(0, "set-blank " + llGetParcelMusicURL());;
+set-empty	        llSetParcelMusicURL(""); | llSay(0, "set-empty " + llGetParcelMusicURL());;
+set-stream	        llSetParcelMusicURL("http://oracle.invalid/stream"); | llSay(0, "set-stream " + llGetParcelMusicURL());;
+query-url	        llSay(0, "query-url " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_URL]), ","));;
+query-desc	        llSay(0, "query-desc " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_DESC]), ","));;
+query-texture	        llSay(0, "query-texture " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_TEXTURE]), ","));;
+query-type	        llSay(0, "query-type " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_TYPE]), ","));;
+query-size	        llSay(0, "query-size " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_SIZE]), ","));;
+query-mixed	        llSay(0, "query-mixed " + llDumpList2String(llParcelMediaQuery([PARCEL_MEDIA_COMMAND_URL, PARCEL_MEDIA_COMMAND_SIZE, PARCEL_MEDIA_COMMAND_TYPE]), ","));;
+query-brackets	        llSay(0, "query-brackets " + (string)llParcelMediaQuery([PARCEL_MEDIA_COMMAND_SIZE, PARCEL_MEDIA_COMMAND_URL]));;
+query-empty	        llSay(0, "query-empty " + llDumpList2String(llParcelMediaQuery([]), ","));;
+query-unsupported	        llSay(0, "query-unsupported " + llDumpList2String(llParcelMediaQuery([13]), ","));;
+query-negative	        llSay(0, "query-negative " + llDumpList2String(llParcelMediaQuery([-1]), ","));;

@@ -128,8 +128,9 @@ const NOT_FROZEN: u64 = u64::MAX;
 /// One session's run-time mark: the clock reading its run time started
 /// at (`RuntimeState.StartTimeOnSimulator`), the seconds carried in
 /// from earlier sessions (`RuntimeState.OtherRuntime`, which only a
-/// state restore sets — a Ferroan restore carries no marks until P4.27c
-/// wires host state into the save payload, D181), and the two per-script
+/// state restore sets — Q802's restore publishes a fresh mark with these at
+/// zero, and carrying the earlier sessions' seconds is P4.27b's host state,
+/// D181), and the two per-script
 /// figures Q772's four object-detail codes read behind it (the pin keeps
 /// both on the same `ScriptState` the run time lives on,
 /// `RuntimeState.cs` 347-352 and `MemInfo` beside it).
@@ -282,6 +283,27 @@ pub struct SharedRuntime {
     /// door's locks are short — the wire runs off both threads — so the
     /// pin's synchronous shape needs no command round trip.
     http_release: Mutex<Option<HttpReleaseHook>>,
+    /// The adjust handoff the session's running damage event carries (Q474),
+    /// published where a drive hands an `on_damage` or `final_damage` head to
+    /// its handler and read by the handler's `llAdjustDamage`.
+    damage: Mutex<HashMap<SessionId, DamageHandoff>>,
+}
+
+/// The handoff a running damage event publishes (Q474): which of the two
+/// events it is and the batch write its `llAdjustDamage` performs. The pin
+/// reads the same two off the running event — `RunningEvent.EventType` and
+/// the detect record's `AdjustDamage` hook (`LSLSystemAPI.cs` 20143-20155 at
+/// Pin10 `7dbaf74dd6`) — and this is the pair the hand-written entry reads
+/// where the pin reads them there.
+#[derive(Clone)]
+pub struct DamageHandoff {
+    /// Which of the two events the running handler is: only `OnDamage`
+    /// adjusts, and any other state shouts the pin's error.
+    pub kind: crate::events::DamageEventKind,
+    /// The batch write the `on_damage` kind carries
+    /// (`PhloxEngine.cs` 1932's adjustable hook), `None` for
+    /// `final_damage` and for a post that carried no hook.
+    pub hook: Option<Arc<dyn crate::events::DamageAdjust>>,
 }
 
 impl SharedRuntime {
@@ -292,6 +314,7 @@ impl SharedRuntime {
             depths: Mutex::new(HashMap::new()),
             detects: Mutex::new(HashMap::new()),
             http_release: Mutex::new(None),
+            damage: Mutex::new(HashMap::new()),
         })
     }
 
@@ -338,8 +361,10 @@ impl SharedRuntime {
         // Q494's published detect array goes with the mark: the two maps
         // hold the same session ids and are retired by the same calls, so a
         // frame reads no dead session's records however the thread ended
-        // (the entry above's list).
+        // (the entry above's list). Q474's damage handoff goes with them for
+        // the same reason: the three hold the same session ids.
         self.lock_detects().remove(&id);
+        self.lock_damage().remove(&id);
     }
 
     /// Publish the detect array the session's running event carries (Q494):
@@ -383,6 +408,42 @@ impl SharedRuntime {
         self.lock_detects().get(&id).cloned()
     }
 
+    /// Publish the adjust handoff the session's running damage event carries
+    /// (Q474): the thread calls this where a drive hands an `on_damage` or
+    /// `final_damage` head to its handler — and only there, for the same
+    /// reason the detect publication is made there — and the handler's
+    /// `llAdjustDamage` reads it through the drive's own session, the way
+    /// the pin's body reads `RunningEvent` and its detect record's
+    /// `AdjustDamage` hook (`LSLSystemAPI.cs` 20143-20155). `None` clears
+    /// the session's handoff, as every non-damage head's publication does:
+    /// the pin's `RunningEvent` is the timer, the listen or the touch's by
+    /// then, and `llAdjustDamage` outside `on_damage` shouts.
+    ///
+    /// Bounded by the same session bounds the maps mirror: an entry goes in
+    /// where a live session's drive publishes one and comes out where
+    /// [`Self::forget`] retires it, and each entry holds the kind, at most
+    /// one hook arc and no texts, so the map adds no bound and no limit id
+    /// of its own.
+    pub fn publish_damage(&self, id: SessionId, handoff: Option<DamageHandoff>) {
+        let mut damage = self.lock_damage();
+        match handoff {
+            Some(handoff) => {
+                damage.insert(id, handoff);
+            }
+            None => {
+                damage.remove(&id);
+            }
+        }
+    }
+
+    /// The handoff the session's running damage event carries, or `None`
+    /// when it carries none — the pin's `RunningEvent == null` or an event
+    /// that is not `ON_DAMAGE`, which `llAdjustDamage` answers with its
+    /// shout.
+    pub fn damage(&self, id: SessionId) -> Option<DamageHandoff> {
+        self.lock_damage().get(&id).cloned()
+    }
+
     /// Drop every mark. The thread runs it twice: on `Command::Stop`, and
     /// past the loop's closing brace, which covers every other route the loop
     /// leaves by breaking — the three breaks in the command select where the
@@ -395,6 +456,7 @@ impl SharedRuntime {
         let mut depths = self.lock_depths();
         depths.clear();
         self.lock_detects().clear();
+        self.lock_damage().clear();
     }
 
     /// The session's run time in seconds at the clock's reading now, or
@@ -580,6 +642,12 @@ impl SharedRuntime {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+
+    fn lock_damage(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, DamageHandoff>> {
+        self.damage
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 }
 
 #[cfg(test)]
@@ -635,9 +703,10 @@ mod tests {
         let runtime = frozen_runtime(1_000_000);
         let id = SessionId::Item(Uuid::nil());
         runtime.mark(id, 1_000_000);
-        // The pin's restore path sets `OtherRuntime` directly; Ferroan's
-        // marks carry 0 until P4.27c, so the test drives the arithmetic
-        // through the mark itself.
+        // The pin's restore path sets `OtherRuntime` directly; Q802's
+        // restore publishes a fresh mark with it at zero until P4.27b
+        // carries the earlier sessions' seconds, so the test drives the
+        // arithmetic through the mark itself.
         {
             let mut marks = runtime.lock_marks();
             marks.get_mut(&id).expect("the mark").other_s = 100.25;

@@ -3,7 +3,10 @@
 
 //! Every login under `xtask/src` goes through `login_when_settled`.
 //! Scenario logins call the harness hook first; the bot's own `login` stays
-//! in `tools/bot`.
+//! in `tools/bot`. The bot's entry also records every login session into the
+//! invocation's shared ledger (Q808), and `run_bot` assigns that ledger to the
+//! harness; both links are witnessed here because no unit test reaches them
+//! without a live UDP region.
 
 use std::fs;
 use std::path::Path;
@@ -12,14 +15,23 @@ pub(crate) fn check(root: &Path) -> bool {
     let mut problems = Vec::new();
     match fs::read_to_string(root.join("tools/bot/src/scenario.rs")) {
         Ok(text) => match function_body(&text, "async fn enter_prepared(") {
-            Some(enter) => match (enter.find("before_login"), enter.find("login::login")) {
-                (Some(hook), Some(call)) if hook < call && text.matches("login::login(").count() == 1 => {}
-                _ => problems.push(
-                    "tools/bot/src/scenario.rs enter_prepared must call before_login before the sole login::login call"
-                        .to_string(),
-                ),
-            },
-            None => problems.push("tools/bot/src/scenario.rs has no enter_prepared function".to_string()),
+            Some(enter) => {
+                match (enter.find("before_login"), enter.find("login::login")) {
+                    (Some(hook), Some(call)) if hook < call && text.matches("login::login(").count() == 1 => {}
+                    _ => problems.push(
+                        "tools/bot/src/scenario.rs enter_prepared must call before_login before the sole login::login call"
+                            .to_string(),
+                    ),
+                }
+                if !enter.contains(".record(account.principal_id, response.session_id)") {
+                    problems.push(
+                        "tools/bot/src/scenario.rs enter_prepared must record the login reply's session for the logging-in principal"
+                            .to_string(),
+                    );
+                }
+            }
+            None => problems
+                .push("tools/bot/src/scenario.rs has no enter_prepared function".to_string()),
         },
         Err(error) => problems.push(format!("could not read tools/bot/src/scenario.rs: {error}")),
     }
@@ -36,6 +48,14 @@ pub(crate) fn check(root: &Path) -> bool {
             }
         }
         Err(error) => problems.push(format!("could not read xtask/src/grid_probe.rs: {error}")),
+    }
+    match fs::read_to_string(root.join("xtask/src/grid.rs")) {
+        Ok(text) if text.contains("harness.login_sessions = std::sync::Arc::clone(&ledger)") => {}
+        Ok(_) => problems.push(
+            "xtask/src/grid.rs run_bot must assign the invocation's shared ledger to harness.login_sessions"
+                .to_string(),
+        ),
+        Err(error) => problems.push(format!("could not read xtask/src/grid.rs: {error}")),
     }
     for (relative, needle) in [
         ("xtask/src/ferrobot.rs", "before_login"),

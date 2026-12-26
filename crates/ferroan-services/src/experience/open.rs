@@ -45,7 +45,7 @@ use ferroan_db::{Backend, Pool};
 use super::http::ExperienceHttp;
 use super::service::ExperienceService;
 use super::store::ExperienceStore;
-use crate::connector;
+use crate::connector::{self, Selection};
 
 pub const SECTION: &str = "ExperienceService";
 pub const CONNECTOR: &str = "OpenSim.Server.Handlers.dll:ExperienceServiceConnector";
@@ -59,8 +59,9 @@ pub enum ExperienceError {
 }
 
 impl ExperienceHttp {
-    /// Whether this process serves the connector (see [`crate::connector`]).
-    pub fn selected(config: &Config, listen_port: u16) -> Result<bool, ExperienceError> {
+    /// The listener this process serves the connector on, and the section it
+    /// reads (see [`crate::connector::selected`]).
+    pub fn selected(config: &Config, listen_port: u16) -> Result<Selection, ExperienceError> {
         connector::selected(config, SECTION, CONNECTOR, listen_port)
             .map_err(ExperienceError::Config)
     }

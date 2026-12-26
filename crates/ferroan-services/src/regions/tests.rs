@@ -14,9 +14,9 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::{
-    MAX_FIELDS, MAX_NULL_REGIONS, MAX_RESULTS, MAX_ROW_BYTES, NullRegionData, RegionData,
+    CEILING_LOCK, MAX_FIELDS, MAX_NULL_REGIONS, MAX_ROW_BYTES, NullRegionData, RegionData,
     RegionFlag, RegionLimit, RegionStore, RegionStoreError, compare_floats, contains,
-    distance_compare, flagged, like_matcher, overlaps, unescape_like,
+    distance_compare, drops, flagged, hits, like_matcher, overlaps, unescape_like,
 };
 
 /// A limit refusal, whose `maximum` the tests compare with the figure published
@@ -587,92 +587,106 @@ fn bulk(index: u128, flags: &str) -> Arc<RegionData> {
     ))
 }
 
-#[tokio::test]
-async fn the_null_provider_refuses_a_lookup_past_its_result_bound() {
-    let store = NullRegionData::local();
-    for index in 0..=MAX_RESULTS {
-        assert!(store.store(bulk(index as u128, "0")).await.unwrap());
-    }
-
-    // Every name answers the pattern, and the bound refuses the 1,025th match.
-    let error = limit_of(store.get_by_name("Bulk%", Uuid::nil()).await.unwrap_err());
-    assert_eq!(error.id, "regions.results");
-    assert_eq!(error.maximum, 1024); // docs/LIMITS.md
-    assert_eq!(error.observed, MAX_RESULTS + 1);
-
-    // The refusal is on the lookup and not on the rows: what is held stays, and
-    // a pattern that matches one row still answers it.
-    assert!(store.get_by_id(id(0), Uuid::nil()).await.unwrap().is_some());
-    assert_eq!(
-        store
-            .get_by_name("Bulk 1024", Uuid::nil())
-            .await
-            .unwrap()
-            .unwrap()
-            .len(),
-        1
-    );
+/// A row the `Bulk%` pattern and the box both refuse: another name, and a
+/// position far away from it.
+fn bulk_elsewhere(index: u128, flags: &str) -> Arc<RegionData> {
+    let mut data = BTreeMap::new();
+    data.insert("flags".to_owned(), Some(flags.to_owned()));
+    Arc::new(RegionData::new(
+        id(index),
+        Uuid::nil(),
+        format!("Other {index}"),
+        0,
+        0,
+        256,
+        256,
+        data,
+    ))
 }
 
+/// The Null provider holds at most `MAX_NULL_REGIONS` regions, fewer than the
+/// `MAX_RESULTS` ceiling a list read stops at, so its name search and its box
+/// search answer every matching region it keeps and report no cut. That relation
+/// is what `const _: () = assert!(MAX_NULL_REGIONS <= MAX_RESULTS);` in
+/// `regions/mod.rs` proves; this witnesses it at the provider's own ceiling,
+/// with two rows neither search counts — which is also the match-counting point,
+/// a search answering the rows it matches and not the rows it visits.
+///
+/// Q823 raised the results ceiling and made the bound soft, so a read that
+/// reaches it answers the rows up to it and reports the cut under
+/// `regions.results`. That path is out of reach on this provider by
+/// construction, and the two SQL providers carry the witness:
+/// `mysql_regions_lookup_bound_answers_what_it_read` and
+/// `postgres_regions_lookup_bound_answers_what_it_read`. The flag lists are not
+/// among the searches here — a local instance hands them to the process
+/// instance, which no test in this binary builds — and
+/// `tests/regions_null_bounds.rs` is the binary that does.
+///
+/// The report of no cut cannot pass vacuously on a readout whose lines do not
+/// parse: the test crosses its own provider's bound once, requires the refusal
+/// to be reported on the readout, and only then compares the `regions.results`
+/// count before and after the searches, so a renamed metric or a reordered
+/// label pair reddens the presence assertion instead of reading `None` on both
+/// sides of the comparison.
 #[tokio::test]
-async fn the_null_provider_refuses_a_box_search_past_its_bound() {
+async fn the_null_provider_answers_every_region_it_holds_and_reports_no_cut() {
+    // This test reads the `regions.results` counter but cannot move it, and the
+    // two SQL providers' ceiling tests move it in other threads of this process;
+    // see `CEILING_LOCK`. It moves the `regions.null-regions` counter once,
+    // under the same lock, so the readout is witnessed to carry lines before
+    // the no-cut comparison below reads it.
+    let _serial = CEILING_LOCK.lock().await;
+
     let store = NullRegionData::local();
-    for index in 0..=MAX_RESULTS {
-        assert!(store.store(bulk(index as u128, "0")).await.unwrap());
+    let held = MAX_NULL_REGIONS - 2;
+    for index in 0..held as u128 {
+        assert!(store.store(bulk(index, "0")).await.unwrap());
     }
-    // Every row sits in the box and the bound refuses the 1,025th match. The
-    // flag lists are not tested here: a local instance hands them to the
-    // process instance, which no test in this binary builds.
-    let error = limit_of(
+    for index in held as u128..MAX_NULL_REGIONS as u128 {
+        assert!(store.store(bulk_elsewhere(index, "0")).await.unwrap());
+    }
+
+    // One row past the provider's own bound is refused under that bound's id,
+    // and the refusal is the readout line the presence assertion below needs.
+    // The refused row is not stored, so the searches see exactly the rows the
+    // fills above put there.
+    let limit = limit_of(
         store
-            .get_range(4200, 4200, 4455, 4455, Uuid::nil())
+            .store(bulk(MAX_NULL_REGIONS as u128, "0"))
             .await
             .unwrap_err(),
     );
-    assert_eq!(error.id, "regions.results");
-    assert_eq!(error.maximum, 1024); // docs/LIMITS.md
-    assert_eq!(error.observed, MAX_RESULTS + 1);
-}
+    assert_eq!(limit.id, "regions.null-regions");
+    assert!(
+        hits("regions.null-regions", "refuse").is_some(),
+        "the refusal above is reported on the readout, so the no-cut comparison below reads live lines"
+    );
 
-/// The cap counts the rows a lookup answers, not the rows it visits. A store
-/// holding the cap matching rows and further rows the pattern and the box both
-/// refuse still answers the cap, on both searches.
-#[tokio::test]
-async fn the_null_provider_counts_matches_not_rows_visited() {
-    let store = NullRegionData::local();
-    for index in 0..MAX_RESULTS {
-        assert!(store.store(bulk(index as u128, "0")).await.unwrap());
-    }
-    // Two rows stored after the matches: another name, and a box far away.
-    for index in MAX_RESULTS as u128..MAX_RESULTS as u128 + 2 {
-        assert!(
-            store
-                .store(Arc::new(RegionData::new(
-                    id(index),
-                    Uuid::nil(),
-                    format!("Other {index}"),
-                    0,
-                    0,
-                    256,
-                    256,
-                    fields("0"),
-                )))
-                .await
-                .unwrap()
-        );
-    }
-
+    let before = drops("regions.results");
     let named = store
         .get_by_name("Bulk%", Uuid::nil())
         .await
         .unwrap()
         .expect("a name search that matches answers a list");
-    assert_eq!(named.len(), MAX_RESULTS);
+    assert_eq!(
+        named.len(),
+        held,
+        "the two rows the pattern refuses are not answers"
+    );
     let boxed = store
         .get_range(4200, 4200, 4455, 4455, Uuid::nil())
         .await
         .unwrap();
-    assert_eq!(boxed.len(), MAX_RESULTS);
+    assert_eq!(
+        boxed.len(),
+        held,
+        "the two rows outside the box are not answers"
+    );
+    assert_eq!(
+        drops("regions.results"),
+        before,
+        "the provider's own ceiling is the stricter of the two, so no list read is cut"
+    );
 }
 
 #[tokio::test]

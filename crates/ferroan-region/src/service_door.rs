@@ -41,15 +41,23 @@
 //! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`
 //! (`Source/OpenSim.Region.Framework/Interfaces/IEmailModule.cs`,
 //! `Source/OpenSim.Region.CoreModules/Scripting/EMailModules/EmailModule.cs`,
-//! `Source/Phlox.ScriptEngine/LSLSystemAPI.cs`); no code is copied. The module
-//! itself is the Q332 port in [`crate::email`].
+//! `Source/Phlox.ScriptEngine/LSLSystemAPI.cs`, and for Q445's key-value
+//! reaches `Source/Phlox.ScriptEngine/PhloxExperienceAdapter.cs` and
+//! `Source/OpenSim.Services.ExperienceService/ExperienceService.cs`); no code
+//! is copied. The module itself is the Q332 port in [`crate::email`], and the
+//! connector the key-value reaches run is the Q641/Q642 port in
+//! [`crate::experience`].
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-use ferroan_scripting::{ServiceDoor, ServiceDoorSource, ServiceHost, ServiceMail};
+use ferroan_scripting::{
+    EmailSend, KvDoorError, ServiceDoor, ServiceDoorSource, ServiceHost, ServiceMail,
+};
 use uuid::Uuid;
 
-use crate::email::EmailModule;
+use crate::email::{EmailModule, SendRequest};
+use crate::experience::{ExperienceClient, ExperienceClientError};
 
 /// The seconds the email module charges its throttles and its queue expiry
 /// against (`GetNextEmail` 580-634 sweeps three hourly maps and expires the
@@ -92,6 +100,17 @@ pub struct RegionServices {
     now: Option<Now>,
     /// The account lookup, or `None` when the region holds no account service.
     accounts: Option<Arc<dyn AccountEmails>>,
+    /// The region's experience connector, or `None` when the region holds
+    /// none: the pin's `World.RequestModuleInterface<IExperienceService>()`
+    /// null, which Q445's wiki-form key-value calls answer `0,12`
+    /// (`LSLSystemAPI.cs` 20543-20544) and the SL forms fall to the owner's
+    /// namespace for (20448-20451 and its arms).
+    experience: Option<ExperienceClient>,
+    /// The runtime handle the connector's calls block on: a lane worker is a
+    /// std thread and the client's calls are async, the shape
+    /// `LaneSimulatorGrid` takes (`crate::grid`, Q460), installed at the
+    /// region's startup with the client.
+    experience_runtime: Option<tokio::runtime::Handle>,
 }
 
 impl RegionServices {
@@ -111,6 +130,23 @@ impl RegionServices {
     /// The services over one account lookup.
     pub fn with_accounts(mut self, accounts: Arc<dyn AccountEmails>) -> Self {
         self.accounts = Some(accounts);
+        self
+    }
+
+    /// The services over the region's experience connector and the runtime
+    /// its calls block on (Q445). A connector the config left off answers
+    /// [`ExperienceClient::enabled`] false, and the door's
+    /// [`ServiceDoor::kv_has_store`] false with it: the region starts with
+    /// the connector off, as the pin's module system leaves the interface
+    /// unregistered, and the key-value calls answer the pin's missing-store
+    /// returns.
+    pub fn with_experience(
+        mut self,
+        experience: ExperienceClient,
+        runtime: tokio::runtime::Handle,
+    ) -> Self {
+        self.experience = Some(experience);
+        self.experience_runtime = Some(runtime);
         self
     }
 
@@ -179,6 +215,149 @@ impl ServiceDoor for ScriptServiceDoor {
     fn account_email(&self, id: Uuid) -> Option<Vec<u8>> {
         let services = self.services.upgrade()?;
         services.accounts.as_ref()?.email_of(id)
+    }
+
+    fn email_send(&self, request: &EmailSend) -> Option<&'static str> {
+        // A region already gone answers the pin's missing module, as every reach
+        // here does: the worker that calls this is a lane worker.
+        let services = self.services.upgrade()?;
+        let email = services.email.as_ref()?;
+        let now = services.now.as_ref()?;
+        let address = text(&request.address)?;
+        let subject = text(&request.subject)?;
+        let body = text(&request.body)?;
+        let facts = &request.facts;
+        // The pin reads two clocks and this door has one of them: `now` is
+        // `Util.GetTimeStamp()`, a `Stopwatch` reading the throttles and the
+        // queue expiry run on (`EmailModule.cs` 384), while a queued
+        // inter-object mail's `time` text is `Util.UnixTimeSinceEpoch()`
+        // (`Util.cs` 1143-1148, read at `EmailModule.cs` 549), the wall clock.
+        // `RegionServices` supplies the first and no production path supplies
+        // either yet, so the second is read here; a fixed-value proof of that
+        // text is Q370b's, which supplies the module and its config
+        // (`docs/found/Q273a.md` records the gap).
+        let unix_time = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|since| since.as_secs())
+                .unwrap_or_default(),
+        )
+        .unwrap_or_default();
+        let local: BTreeSet<Uuid> = facts.local.iter().copied().collect();
+        let stamp = now();
+        // The module's own refusal under one of its caps reports on that cap's
+        // limit id and sends nothing, which is the pin's `SendEmail` returning
+        // after it logs the same refusal (`EmailModule.cs` 379-382,
+        // 415-419, 421-425): neither is observable to a script beyond the
+        // sleep its caller's `finally` carries, so the refusal reads as the
+        // pin's `emailModule?.SendEmail` no-op and the error text goes with it.
+        lock(email)
+            .send(SendRequest {
+                object_id: request.object_id,
+                owner_id: request.owner_id,
+                address: &address,
+                subject: &subject,
+                body: &body,
+                name: &facts.name,
+                position: &facts.position,
+                region: &facts.region,
+                present: facts.present,
+                now: stamp,
+                unix_time,
+                local: &local,
+            })
+            .ok()
+    }
+
+    fn kv_has_store(&self) -> bool {
+        self.services
+            .upgrade()
+            .and_then(|services| services.experience.as_ref().map(|client| client.enabled()))
+            .unwrap_or(false)
+    }
+
+    fn kv_size(&self, experience: Uuid) -> Result<i64, KvDoorError> {
+        let (client, runtime) = self.store()?;
+        let size = runtime
+            .block_on(client.get_size(experience))
+            .map_err(|error| self.call_failed("size", error))?;
+        Ok(i64::from(size))
+    }
+
+    fn kv_get(&self, experience: Uuid, key: &[u8]) -> Result<Option<Vec<u8>>, KvDoorError> {
+        let (client, runtime) = self.store()?;
+        // The wire text is the script's own: the pin's store reads .NET
+        // strings, and the bytes that are not UTF-8 decode the way the pin's
+        // boundary decodes them — one U+FFFD for what they cannot carry
+        // (`key_value.rs`'s `sl_key_too_long` doc).
+        let key = String::from_utf8_lossy(key).into_owned();
+        let value = runtime
+            .block_on(client.get_key_value(experience, &key))
+            .map_err(|error| self.call_failed("read", error))?;
+        Ok(value.map(|value| value.into_bytes()))
+    }
+
+    fn kv_create(&self, experience: Uuid, key: &[u8], value: &[u8]) -> Result<String, KvDoorError> {
+        let (client, runtime) = self.store()?;
+        let key = String::from_utf8_lossy(key).into_owned();
+        let value = String::from_utf8_lossy(value).into_owned();
+        runtime
+            .block_on(client.create_key_value(experience, &key, &value))
+            .map_err(|error| self.call_failed("create", error))
+    }
+
+    fn kv_update(
+        &self,
+        experience: Uuid,
+        key: &[u8],
+        value: &[u8],
+        check: bool,
+        original: &[u8],
+    ) -> Result<String, KvDoorError> {
+        let (client, runtime) = self.store()?;
+        let key = String::from_utf8_lossy(key).into_owned();
+        let value = String::from_utf8_lossy(value).into_owned();
+        let original = String::from_utf8_lossy(original).into_owned();
+        runtime
+            .block_on(client.update_key_value(experience, &key, &value, check, &original))
+            .map_err(|error| self.call_failed("update", error))
+    }
+}
+
+impl ScriptServiceDoor {
+    /// The region's store behind this door's call: the weak upgrade and the
+    /// runtime handle together. The region gone — or the connector off or
+    /// gone with it — answers [`KvDoorError::NoStore`], the abandoned-worker
+    /// case the module doc names: the bodies fold it into the pin's
+    /// storage-exception and `-1` answers (Q445), which is what the call does
+    /// there anyway.
+    ///
+    /// The calls these hand out block: they run on the lane worker that made
+    /// them, never on a runtime thread ([`ServiceDoor`]'s threading rule and
+    /// D6), and the worker is a std thread the handle blocks on the same way
+    /// `LaneSimulatorGrid`'s does (Q460).
+    fn store(&self) -> Result<(ExperienceClient, tokio::runtime::Handle), KvDoorError> {
+        let services = self.services.upgrade().ok_or(KvDoorError::NoStore)?;
+        let experience = services
+            .experience
+            .as_ref()
+            .filter(|client| client.enabled())
+            .cloned()
+            .ok_or(KvDoorError::NoStore)?;
+        let runtime = services
+            .experience_runtime
+            .clone()
+            .ok_or(KvDoorError::NoStore)?;
+        Ok((experience, runtime))
+    }
+
+    /// A failed store call, logged as the pin's catch-all logs the throw it
+    /// folds into `0,13` (`LSLSystemAPI.cs` 20552-20556 carries the call's
+    /// name and the exception's text) and carried on to the bodies, which
+    /// answer the code.
+    fn call_failed(&self, call: &str, error: ExperienceClientError) -> KvDoorError {
+        tracing::warn!("ferroan-region: [EXPERIENCE]: the key-value {call} call failed: {error}");
+        KvDoorError::Call(error.to_string())
     }
 }
 
@@ -474,5 +653,123 @@ mod tests {
         let bare =
             ScriptServiceDoorSource::new(&Arc::new(RegionServices::new())).door(ServiceHost::nil());
         assert_eq!(bare.account_email(prim(11)), None);
+    }
+
+    /// Q370's send half: the door's `email_send`, which the scripting crate's
+    /// three bodies call and whose own tests run against a fake door. Driven here
+    /// over the region's real module, so the weak upgrade, the module's clock
+    /// reading, the three text decodes, the membership set and the `SendRequest`
+    /// the door assembles are all executed and their result is read back out of
+    /// the module's queue: `send_inter` builds the mail's text from the request's
+    /// name, region and position (`object_body`, `EmailModule.cs` 556-566) and
+    /// queues it to the address's local-part id only when the membership set the
+    /// door built holds it.
+    #[test]
+    fn the_door_sends_the_facts_to_the_module_and_answers_no_module_with_nothing() {
+        let object = prim(21);
+        let owner = Uuid::from_u128(0x370_0004);
+        // The recipient, whose id the address carries and whose mailbox the mail
+        // is queued to.
+        let to = Uuid::from_u128(0x370_0006);
+        let address = format!("{to}@lsl.secondlife.com");
+        let first_module = module();
+        for mailbox in [object, to] {
+            lock(&first_module)
+                .add_mailbox(mailbox)
+                .expect("a fresh mailbox is inside the cap");
+        }
+        let services =
+            Arc::new(RegionServices::new().with_email(Arc::clone(&first_module), clock(1000.0)));
+        let sender = ScriptServiceDoorSource::new(&services).door(host(object));
+        let recipient = ScriptServiceDoorSource::new(&services).door(host(to));
+
+        let refusal = sender.email_send(&send_request(object, owner, &address, true));
+        assert_eq!(refusal, Some("queued"), "the module took the send");
+
+        // Read back out of the recipient's queue, which is the only place the
+        // facts the door assembled can be seen: the mail's text carries the
+        // request's name, region and position, and its sender carries the object
+        // id the door was given.
+        let mail = recipient
+            .email_next(b"", b"")
+            .expect("the send queued a mail for the recipient");
+        assert_eq!(mail.subject, b"subj".to_vec());
+        assert_eq!(
+            mail.message,
+            b"Object-Name: Q370 prim\nRegion: Unit test region (256000, 256000)\nLocal-Position: (12, 40, 23)\n\nbody"
+                .to_vec(),
+            "object_body over the four texts the door passed on"
+        );
+        assert_eq!(
+            mail.sender,
+            format!("{object}@lsl.secondlife.com").into_bytes(),
+            "the module builds the sender from the object id and its own host"
+        );
+        // The wall clock the door reads itself, because `RegionServices` supplies
+        // no production path for it yet and Q370b supplies one: a plausible
+        // unix-seconds reading, and not the module's `now`, which is 1000.
+        let time: i64 = std::str::from_utf8(&mail.time)
+            .expect("the time is text")
+            .parse()
+            .expect("and a number");
+        assert!(
+            time > 1_700_000_000 && time < 4_000_000_000,
+            "the mail's time is the wall clock, {time}"
+        );
+
+        // The membership set is what decides it: the same send with the
+        // recipient out of `local` is the pin's other-region send, which this
+        // configuration switches off, and nothing is queued.
+        let outside_module = module();
+        for mailbox in [object, to] {
+            lock(&outside_module)
+                .add_mailbox(mailbox)
+                .expect("a fresh mailbox is inside the cap");
+        }
+        let other_services =
+            Arc::new(RegionServices::new().with_email(Arc::clone(&outside_module), clock(1000.0)));
+        let other = ScriptServiceDoorSource::new(&other_services).door(host(object));
+        assert_eq!(
+            other.email_send(&send_request(object, owner, &address, false)),
+            Some("externaloff"),
+            "a recipient the region does not hold is not mailed when external              objects are off"
+        );
+        let other_recipient = ScriptServiceDoorSource::new(&other_services).door(host(to));
+        assert_eq!(other_recipient.email_next(b"", b""), None);
+
+        // A region with no module answers the pin's missing-module return and
+        // sends nothing: `World.RequestModuleInterface<IEmailModule>()` null at
+        // `LSLSystemAPI.cs` 15456 and the targeted form's `emailModule?.`.
+        let bare =
+            ScriptServiceDoorSource::new(&Arc::new(RegionServices::new())).door(host(object));
+        assert_eq!(
+            bare.email_send(&send_request(object, owner, &address, true)),
+            None
+        );
+    }
+
+    /// One `EmailSend` as the scripting crate's bodies build it, with the
+    /// membership set holding the recipient when `held` and not when it does not.
+    fn send_request(object: Uuid, owner: Uuid, address: &str, held: bool) -> EmailSend {
+        let to = Uuid::from_u128(0x370_0006);
+        EmailSend {
+            object_id: object,
+            owner_id: owner,
+            address: address.as_bytes().to_vec(),
+            subject: b"subj".to_vec(),
+            body: b"body".to_vec(),
+            facts: ferroan_scripting::PartFacts {
+                name: "Q370 prim".to_owned(),
+                position: "(12, 40, 23)".to_owned(),
+                region: "Unit test region (256000, 256000)".to_owned(),
+                present: true,
+                local: if held { vec![object, to] } else { vec![object] },
+                group_owner: owner,
+                group_id: Uuid::nil(),
+                root_creator: Uuid::from_u128(0x370_0005),
+                item_present: true,
+                item_creator: Uuid::from_u128(0x370_0005),
+            },
+        }
     }
 }

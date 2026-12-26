@@ -429,7 +429,7 @@ fn loaded(store: &mut LinksetStore, step: &Value, op: &str) -> Value {
     let parsed = LinksetStore::from_column(text(step, "text"))
         .unwrap_or_else(|| panic!("the recording loaded a column this store cannot: {step}"));
     *store = parsed;
-    let mut entry = account(store, json!({ "op": op, "count": store.keys().count() }));
+    let mut entry = account(store, json!({ "op": op, "count": store.count() }));
     entry["keys"] = key_list(store.keys());
     entry
 }
@@ -444,13 +444,15 @@ fn recorded(blob: &Option<String>) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// One root's surviving keys, byte account and entry count.
+/// One root's surviving keys, byte account and entry count. The count answers
+/// [`LinksetStore::count`], the port of the pin's `Count` 52–58, against the
+/// pin's own `store.Data.Count` recording.
 fn roots(store: &LinksetStore) -> Value {
     json!({
         "keys": key_list(store.keys()),
         "bytes_used": store.bytes_used(),
         "bytes_free": store.bytes_free(),
-        "count": store.keys().count(),
+        "count": store.count(),
     })
 }
 
@@ -466,7 +468,7 @@ fn restored(blob: Option<&str>) -> Value {
     json!({
         "bytes_used": store.bytes_used(),
         "bytes_free": store.bytes_free(),
-        "count": store.keys().count(),
+        "count": store.count(),
         "keys": key_list(store.keys()),
     })
 }
@@ -1055,8 +1057,8 @@ fn ferroan_and_the_pin_read_each_others_column() {
                     "case {name}: BytesFree after the pin's restart"
                 );
                 assert_eq!(
-                    back.keys().count(),
-                    want["count"].as_u64().unwrap() as usize,
+                    i64::from(back.count()),
+                    want["count"].as_i64().unwrap(),
                     "case {name}: the entry count after the pin's restart"
                 );
                 assert_eq!(
@@ -2589,4 +2591,38 @@ fn a_count_past_the_key_count_answers_the_whole_store() {
         ordered,
         "one past the key count still answers every key"
     );
+}
+
+/// `Count` 52–58, ported as [`LinksetStore::count`] for Q440: the Phlox
+/// shim's `llLinksetDataCountKeys` answers it (`LSLSystemAPI.cs` 17123) and
+/// `llLinksetDataReset` tests it above 0 for its changed flag (17248). The
+/// fixture replay answers the pin's recorded `store.Data.Count` through this
+/// method — [`roots`], [`restored`] and [`loaded`] all call it — and this is
+/// the same claim in its direct shape, with the two figures a store the
+/// write path built and one a column loaded can differ on.
+#[test]
+fn count_answers_the_entry_count_writes_deletes_and_a_loaded_blank_key() {
+    let mut store = LinksetStore::new();
+    assert_eq!(store.count(), 0, "a fresh store holds no keys");
+    assert_eq!(store.add_or_update_key("a", "1", ""), code::OK);
+    assert_eq!(store.add_or_update_key("b", "2", ""), code::OK);
+    assert_eq!(store.count(), 2);
+    assert_eq!(
+        store.add_or_update_key(" ", "3", ""),
+        code::NO_UPDATE,
+        "the blank key is refused"
+    );
+    assert_eq!(store.count(), 2, "a refused write adds no entry");
+    assert_eq!(store.delete_key("a", ""), delete::REMOVED);
+    assert_eq!(store.count(), 1);
+    // A column the pin's deserialiser keeps a blank key in counts it, because
+    // `Data.Count` counts dictionary entries and `GetCost` 444 charges a
+    // blank key nothing; the write path can never hold one, so this is the
+    // figure only a loaded store and the pin's own count agree on. The
+    // recorded `merge-seeded-column` case carries the same blank-key shape.
+    let loaded = LinksetStore::from_column(
+        r#"{"Data":{"":{"Password":"","Value":"blank"},"z":{"Password":"","Value":"v"}},"BytesFree":131062,"BytesUsed":10}"#,
+    )
+    .expect("the pin's deserialiser keeps the blank key");
+    assert_eq!(loaded.count(), 2);
 }

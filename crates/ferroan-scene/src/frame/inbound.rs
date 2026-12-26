@@ -29,6 +29,34 @@ pub(super) enum Inbound {
         agent: Uuid,
         child: bool,
     },
+    /// `EventManager.OnStartScript` for one prim (Q571b): the frame runs
+    /// `AttachmentsModule.OnScriptStarted` (290–295). The pin's handler takes
+    /// the item id beside the local id and never reads it, and the trigger
+    /// sites — `SetScriptRunning`, `llSetScriptState` and
+    /// `StopScriptInstance`'s companion starts — are later rows; the local id
+    /// is the whole of the event here.
+    ScriptStarted {
+        local_id: u32,
+    },
+    /// `EventManager.OnStopScript` for one prim (Q571b): the frame runs
+    /// `AttachmentsModule.OnScriptStopped` (297–309), behind the wearer's
+    /// active-client check.
+    ScriptStopped {
+        local_id: u32,
+    },
+    /// A permission question the granter's viewer answered (Q809, P4.12a): the
+    /// `ScriptAnswerYes` (132) the circuit decoded, carrying the task and item
+    /// ids and the `Questions` word, with the answering agent the circuit's
+    /// authenticated one and not the packet's own `AgentData`, which the pin
+    /// never reads (`LLClientView.cs` 10121-10125 at Pin10). The frame matches
+    /// the three against the question it holds for that item and writes the
+    /// grant; one post, no answer, as the pin's handler is void.
+    ScriptAnswer {
+        agent: Uuid,
+        task_id: Uuid,
+        item_id: Uuid,
+        questions: i32,
+    },
     Agent {
         agent: Uuid,
         update: MotionUpdate,
@@ -134,6 +162,13 @@ pub(super) enum Inbound {
         local_id: i32,
         seconds: i32,
     },
+    /// `ParcelObjectOwnersRequest` (Q655): the parcel's local id. The gate, the
+    /// recount and the reply all run on the frame thread
+    /// (`LandManagementModule.cs` 1711-1727).
+    ParcelObjectOwners {
+        agent: Uuid,
+        local_id: i32,
+    },
     /// `ParcelDwellRequest` (Q654): the `ParcelDwellReply` for the addressed
     /// parcel, or silence when the parcel is missing, its `LandData` is null
     /// or the `[Dwell]` module is off (`DwellModule.cs` 92-106).
@@ -166,6 +201,29 @@ pub(super) enum Inbound {
         east: i32,
         north: i32,
     },
+    /// `ParcelFreeze` (Q658a): the packet's `Data.Flags` and `Data.TargetID`,
+    /// as `LLClientView.HandleFreezeUser` (8922-8932) reads them beside the
+    /// circuit's own agent. The lowest bit picks the branch (2567): the frame
+    /// writes `AllowMovement`, sends the two alerts and starts or ends the
+    /// thirty-second deadline (`LandManagementModule.cs` 2553-2593). One post,
+    /// no answer — a refusal sends nothing either.
+    ParcelFreeze {
+        agent: Uuid,
+        flags: u32,
+        target: Uuid,
+    },
+    /// `ParcelEject` (Q658a): the same two fields, as
+    /// `LLClientView.HandleEjectUser` (8934-8944) reads them. The frame refuses
+    /// an administrator target (2603), walks the nearest allowed parcel
+    /// excluding the one the target stands on (2612), moves the target (2614),
+    /// sends the two alerts (2615-2616) and, on the lowest bit (2618), bans the
+    /// target from the parcel it stood on (2627)
+    /// (`LandManagementModule.cs` 2595-2629). One post, no answer.
+    ParcelEject {
+        agent: Uuid,
+        flags: u32,
+        target: Uuid,
+    },
     /// `ParcelInfoRequest` (Q701b): the requested parcel id, answered by a
     /// `ParcelInfoReply` from the 30-second cache or a fresh lookup
     /// (`LandManagementModule.cs` 2296-2373). The zero id, a failed parse, a
@@ -187,6 +245,32 @@ pub(super) enum Inbound {
         return_type: u32,
         owner_ids: Vec<Uuid>,
         task_ids: Vec<Uuid>,
+    },
+    /// `ParcelRelease` (Q746): the parcel's abandon. The gate and the stored
+    /// fields are `ClientOnParcelAbandonRequest` (`LandManagementModule.cs`
+    /// 1750-1772); the sends are the overlay to every client and
+    /// `SendLandUpdateToAvatars` (LandObject.cs 1028-1052). One post, no
+    /// answer; a refused gate stores and sends nothing.
+    ParcelRelease {
+        agent: Uuid,
+        local_id: i32,
+    },
+    /// `ParcelReclaim` (Q746): the parcel's reclaim, `ClientOnParcelReclaim`
+    /// (1774-1799): the abandon reset plus the claim time and the three
+    /// avatar fields, and the same sends. One post, no answer.
+    ParcelReclaim {
+        agent: Uuid,
+        local_id: i32,
+    },
+    /// `ParcelDeedToGroup` (Q746): the parcel's deed to its own group,
+    /// `ClientOnParcelDeedToGroup` (1884-1901) into `LandObject.DeedToGroup`
+    /// (772-784), with the same sends. The circuit drops the packet before it
+    /// posts while no groups module is registered (LLClientView.cs
+    /// 12126-12128). One post, no answer.
+    ParcelDeedToGroup {
+        agent: Uuid,
+        local_id: i32,
+        group_id: Uuid,
     },
     /// `ParcelAccessListUpdate` (Q651): the access and ban lists, as
     /// `ClientOnParcelAccessListUpdateRequest` (LandManagementModule.cs
@@ -218,6 +302,27 @@ pub(super) enum Inbound {
         request_type: u32,
         return_ids: Vec<Uuid>,
     },
+    /// `ParcelGodForceOwner` (Q706). The frame checks
+    /// `Permissions.IsGod`, stores the new owner and sends the overlay to every
+    /// client and the properties to the god
+    /// (`LandManagementModule.cs` 1729-1747).
+    ParcelGodForceOwner {
+        agent: Uuid,
+        local_id: i32,
+        owner: Uuid,
+    },
+    /// `ParcelGodMarkAsContent` (Q706). `config` is the region's resolved
+    /// `[LandManagement]` section and the two booleans are the region's answers
+    /// to `GetUserAccount` (2417) and `GetGroupRecord` (2422), which only the
+    /// region can make: the account service is an HTTP call and the frame thread
+    /// does not block on one (`LandManagementModule.cs` 2392-2488).
+    ParcelGodMark {
+        agent: Uuid,
+        local_id: i32,
+        config: crate::parcels::god::LandManagementConfig,
+        owner_exists: bool,
+        group_exists: bool,
+    },
     /// `ObjectDescription`. A later properties reply carries the text.
     ObjectDescription {
         agent: Uuid,
@@ -244,9 +349,50 @@ pub(super) enum Inbound {
         category: Uuid,
         blocks: Vec<(u32, u8, i32)>,
     },
+    /// `ObjectAttach` (112, Q571c): the local id the viewer asked to wear, the
+    /// packet's `AttachmentPoint` with its `0x80` append bit still on, and the
+    /// circuit's own agent as the wearer. The frame runs
+    /// `AttachmentsModule.Client_OnObjectAttach` (1454–1503) into `AttachObject`
+    /// (594–601) over `AttachObjectInternal` (613–746). The pin's
+    /// `HandleObjectAttach` (`LLClientView.cs` 9414–9422) reads `ObjectData[0]`
+    /// and no later block, so one post carries one object however many the
+    /// packet holds — unlike `ObjectDrop` (114), whose handler loops.
+    ObjectAttach {
+        agent: Uuid,
+        local_id: u32,
+        point: u8,
+    },
     /// `ObjectDeselect`. A still prim sends no terse update.
     ObjectDeselect {
         local_ids: Vec<u32>,
+    },
+    /// `ObjectDrop` (114, Q571d): the dropped local id and the circuit's own
+    /// agent as the wearer. The frame runs
+    /// `AttachmentsModule.Client_OnObjectDrop` (1537–1546) into
+    /// `DetachSingleAttachmentToGround`'s no-position form (818–824).
+    ObjectDrop {
+        agent: Uuid,
+        local_id: u32,
+    },
+    /// `ObjectDetach` (113, Q571h): the detached local id and the circuit's own
+    /// agent as the wearer. The frame runs `AttachmentsModule.Client_OnObjectDetach`
+    /// (1505–1516) into `DetachSingleAttachmentToInv` (916–977). The pin's
+    /// `HandleObjectDetach` (`LLClientView.cs` 9424–9435) loops the packet's
+    /// variable `ObjectData`, so the circuit posts one of these per block, as it
+    /// does for `ObjectDrop` (114) and unlike `ObjectAttach` (112).
+    ObjectDetach {
+        agent: Uuid,
+        local_id: u32,
+    },
+    /// `DetachAttachmentIntoInv` (397, Q571h): the item the viewer asked to
+    /// detach into the inventory and the circuit's own agent as the wearer. The
+    /// frame runs `AttachmentsModule.Client_OnDetachAttachmentIntoInv`
+    /// (1518–1534) into `DetachSingleAttachmentToInv` (916–977), matching the
+    /// item against the presence's worn groups. 397's `ObjectData` is a
+    /// `Single` block, so one post carries one item.
+    DetachAttachmentIntoInv {
+        agent: Uuid,
+        item: Uuid,
     },
     /// `MultipleObjectUpdate`. One block is one edit.
     ObjectChange {
@@ -289,6 +435,46 @@ pub(super) enum Inbound {
         agent: Uuid,
         local_ids: Vec<u32>,
     },
+    /// `ObjectGrab` (117, Q837): the viewer's hand on the object — the
+    /// touched part's local id and the packet's first `SurfaceInfo` block.
+    /// `HandleObjectGrab` (`LLClientView.cs` 9890–9915) converts every block
+    /// and `ProcessObjectGrab` (`Scene.PacketHandlers.cs` 315–353) takes
+    /// `surfaceArgs[0]` only, so the post carries the first. The packet's
+    /// grab offset is not carried: the pin's `OnObjectGrab`
+    /// (`PhloxEngine.cs` 1115–1126) builds the detect params with
+    /// `Vector3.Zero` anyway (1123), and the movement that reads an offset is
+    /// another row's, owned by none. One post, no answer.
+    ObjectGrab {
+        agent: Uuid,
+        local_id: u32,
+        surface: Option<GrabSurface>,
+    },
+    /// `ObjectGrabUpdate` (118, Q837): the held drag's position update — the
+    /// touched part's uuid, the position the packet names and its first
+    /// surface block. The pin's `ProcessObjectGrabUpdate`
+    /// (`Scene.PacketHandlers.cs` 355–398) computes the detect's grab offset
+    /// as `pos - part.AbsolutePosition` (381), so the frame needs the
+    /// position and resolves the part by the uuid; `GrabOffsetInitial` and
+    /// `TimeSinceLast` are not carried — the movement that reads them
+    /// (`CanMoveObject`/`GrabMovement`, 366–368) is another row's, owned by
+    /// none, as `ObjectGrab`'s offset is. One post, no answer.
+    ObjectGrabUpdate {
+        agent: Uuid,
+        object_id: Uuid,
+        grab_position: [f32; 3],
+        surface: Option<GrabSurface>,
+    },
+    /// `ObjectDeGrab` (119, Q837): the viewer let go — the touched part's
+    /// local id and the packet's first surface block. `HandleObjectDeGrab`
+    /// (`LLClientView.cs` 9946–9971) and `ProcessObjectDeGrab`
+    /// (`Scene.PacketHandlers.cs` 400–429) read nothing else; the hold's own
+    /// release (`ReleaseGrab`/`ReleaseSpin`, 408–409) is the movement this
+    /// row leaves out. One post, no answer.
+    ObjectDeGrab {
+        agent: Uuid,
+        local_id: u32,
+        surface: Option<GrabSurface>,
+    },
     /// `ObjectDuplicate`. One post carries every block; `group_id` is the
     /// packet's raw group, folded through the membership cache here as
     /// `IsGroupMember` does in the client.
@@ -297,6 +483,20 @@ pub(super) enum Inbound {
         group_id: Uuid,
         offset: [f32; 3],
         flags: u32,
+        local_ids: Vec<u32>,
+    },
+    /// `ObjectOwner` (Q757): the header's `OwnerID` and `GroupID` and every
+    /// `ObjectData.ObjectLocalID`, in packet order with the duplicates kept.
+    /// `HandleObjectOwner` (`LLClientView.cs` 11536–11547) collects the list
+    /// the same way and hands the three to `Scene.ObjectOwner`
+    /// (`Scene.Inventory.cs` 3581–3653), which deduplicates the linksets in
+    /// its own first walk and then sends the asker properties over the raw
+    /// list a second time. `HeaderData.Override` rides the packet and no
+    /// handler reads it, so the post does not carry it.
+    ObjectOwner {
+        agent: Uuid,
+        owner_id: Uuid,
+        group_id: Uuid,
         local_ids: Vec<u32>,
     },
     /// `EconomyDataRequest`. `HandleEconomyDataRequest`
@@ -356,6 +556,14 @@ pub(super) enum Inbound {
     /// `ISoundModule.TriggerSoundLimited` (`SoundModule.cs` 427–454). The
     /// script rows that call it are P4.G10.2 (Q488) and P4.G20.2 (Q539).
     SoundTriggerLimited(crate::sound::TriggerSoundLimited),
+    /// P3.18a's dispatch delivery for one struck part (Q611): the collision
+    /// event `SceneObjectPart.PhysicsCollision` (2982-3129) runs on, with the
+    /// dispatcher's own collider set and contact data. One inbound slot, no
+    /// answer: the pin's dispatch to a part replies to nothing, so a refused
+    /// post is lost. The production producer is the region's physics
+    /// hand-off, which no row has wired yet; the tests drive the real
+    /// `ActorSets::dispatch` output through this post.
+    CollisionSound(ferroan_physics::Delivery),
     /// `ISoundModule.LoopSound` (`SoundModule.cs` 323–346 and 348–368). The
     /// script rows that call it are P4.S10 and P4.S20 (`llLoopSound`,
     /// `osLoopSound`).
@@ -428,6 +636,21 @@ pub(super) enum Inbound {
     /// `client_OnBakeTerrain`'s owner gate (`TerrainModule.cs` 1551) — so
     /// the frame thread runs `UpdateBakedMap` (752-759) and nothing else.
     BakeTerrain,
+    /// A viewer's `terrain`/`download filename` (Q737, P5.18e): the `terrain`
+    /// method whose first parameter block is `download filename` and whose
+    /// second is the viewer's own file name (`LLClientView.cs` 11247-11250).
+    /// One post, no answer: `HandleTerrainRequest`
+    /// (`EstateManagementModule.cs` 1858-1891) returns nothing to its caller.
+    /// The packet's estate-command gate (11236) has already run on the region
+    /// side and there is no owner gate, unlike the bake, so the frame thread
+    /// saves the region's terrain, registers it with the Xfer engine under a
+    /// fresh key and sends the viewer the two alerts and the opening packet.
+    /// `client_filename` is the viewer's text; the frame cuts it against
+    /// `terrain.download-name-bytes` when it frames the opening packet.
+    RequestTerrain {
+        agent: Uuid,
+        client_filename: String,
+    },
     /// A viewer's `RequestRegionInfo` (141), the Region tab's read (Q714):
     /// `HandleRequestRegionInfo` (`LLClientView.cs` 11352-11356) invokes
     /// `OnRegionInfoRequest`, which `EstateManagementModule`'s
@@ -442,6 +665,67 @@ pub(super) enum Inbound {
     /// is the reply, so a refused post is lost.
     RequestRegionInfo {
         agent: Uuid,
+    },
+    /// `IXfer.Initialise` (Q735): the region opens the download machine's
+    /// two clocks, as the pin's module load does (`XferModule.cs` 68-72).
+    /// The handler reads the scene's own clock, so no reading rides the post.
+    XferInitialise,
+    /// `IXfer.AddNewFile` (`XferModule.cs` 155, Q735): a producer registered
+    /// a file for viewer download. The pin's callers are the terrain download
+    /// (P5.18e), the mute list and the task inventory; this is the producer
+    /// seam those rows call. A Ferroan bound refusal answers through the
+    /// diagnostics, as the module's doc records.
+    XferAddFile {
+        file_name: String,
+        data: Vec<u8>,
+    },
+    /// `RequestXfer` (`XferModule.cs` 258, Q735): the viewer asked for a
+    /// registered file by name. `task_throttle` and `ping_ms` are the
+    /// circuit's readings at arrival — `GetAgentThrottleSilent(Task)` and
+    /// `PingTimeMS` (269-270), which the frame thread cannot read — and the
+    /// chunks the request started ride the agent's viewer feed.
+    XferRequest {
+        agent: Uuid,
+        xfer_id: u64,
+        file_name: String,
+        task_throttle: i64,
+        ping_ms: i64,
+    },
+    /// `ConfirmXferPacket` (`XferModule.cs` 290, Q735): the viewer acked a
+    /// packet. `packet` still carries the high bit when the ack was for the
+    /// last one, as `AckPacket` (441) masks it. The chunks the ack sent ride
+    /// the feed of the transfer's own agent, not the acker's: the pin's
+    /// handler ignores which client acked ([docs/found/Q735.md](../../../../docs/found/Q735.md)
+    /// records it).
+    XferConfirm {
+        xfer_id: u64,
+        packet: u32,
+    },
+    /// `AbortXfer` (`XferModule.cs` 302, Q735): the viewer ended a transfer.
+    XferAbort {
+        xfer_id: u64,
+    },
+    /// Tests only (Q735): shift the clock the frame loop's `xfer_tick` hands
+    /// the module forward, so a short test reaches the frame loop's own resend
+    /// instead of waiting out the pin's wall-clock waits — the 30.75 s first
+    /// tick (70), the 750 ms gate (119) and the resend's two seconds
+    /// (403, 457-486). The gate math is the module's; this only moves its
+    /// reading.
+    #[cfg(test)]
+    XferClockShift {
+        ms: i64,
+    },
+    /// `SetStartLocationRequest` (packet 324, Q658b): the viewer asked for the
+    /// parcel it stands on to be its home. The circuit decoded the position and
+    /// the look-at and authenticated the agent, so the post carries those three
+    /// and nothing else. `Scene::apply_set_home` freezes the parcel and the
+    /// telehub and queues the job; the pin's own handler
+    /// (`LandManagementModule.cs` 2646-2696) runs on the viewer's thread and
+    /// makes three service calls, which is why the frame does not answer it.
+    SetHome {
+        agent: Uuid,
+        position: [f32; 3],
+        look_at: [f32; 3],
     },
 }
 
@@ -482,6 +766,62 @@ impl AttachmentList {
     /// serialization at this part, so there is nothing to clear yet.
     pub(super) fn add(&self, attachment: PresenceAttachment) {
         self.lock().push(attachment);
+    }
+
+    /// The append behind the bound's re-test (Q571c, P2.13c). The pin tests
+    /// `attachments.Count - toRemove.Count >= Constants.MaxAgentAttachments`
+    /// (`AttachmentsModule.cs` 703) on the copy `sp.GetAttachments()` took at
+    /// 677, and takes `sp.AttachmentsSyncLock` only at 714, so on the pin's
+    /// single-threaded frame the count it reads and the append at 1152 are the
+    /// same moment and the window between them cannot open. Ferroan cannot rest
+    /// on that: P2.13f's crossing receiver calls the same writer from the
+    /// inbound `PUT /agent/{id}/` handler and its `apply_agent_data`, which is
+    /// not the region frame loop (`Scene.cs` 3292 through
+    /// `EntityTransferModule.HandleIncomingAttachments` 3147). So this re-reads
+    /// the list and re-tests it under one hold of the list's lock, immediately
+    /// before the append, and the bound holds whichever thread calls.
+    ///
+    /// This is **not** a cap in [`Self::add`], which stays the unbound append
+    /// the pin's 5858 is and keeps its one test caller: the row decides the
+    /// enforcement point, and a cap inside `add` would test the count the
+    /// caller already read rather than the one the list holds at the append
+    /// (`crates/ferroan-scene/entries/child-agents-and-culling.md`). The
+    /// answer is `Err` with the count the lock found, so the caller reports
+    /// `region.attachments` with an observed value it read inside the lock and
+    /// not one it inferred, and appends nothing.
+    pub(super) fn add_within(
+        &self,
+        attachment: PresenceAttachment,
+        max: usize,
+    ) -> Result<(), usize> {
+        let mut list = self.lock();
+        if list.len() >= max {
+            return Err(list.len());
+        }
+        list.push(attachment);
+        Ok(())
+    }
+
+    /// The same bound read without the append (Q571c): `Ok(())` while the list
+    /// holds fewer than `max`, `Err` with the count the lock found when it does
+    /// not.
+    ///
+    /// [`Self::add_within`] is the test that **holds**, because it reads and
+    /// appends under one hold of the lock and no other thread can seat between
+    /// the two. This is that read taken earlier, for a caller with a side
+    /// effect it cannot take back: `AttachObjectInternal`'s 725–726 leg posts a
+    /// take-copy job for a group with no item id and writes an appearance row
+    /// and arms the save for one with, and it runs before the seat, so a refusal
+    /// at the seat would leave both behind. It cannot be the only test — P2.13f's
+    /// crossing receiver can seat between this read and the append — and the
+    /// seat's own refusal answers false through `attach_to_agent`, so no save is
+    /// armed behind that one either. (Q571c)
+    pub(super) fn room(&self, max: usize) -> Result<(), usize> {
+        let list = self.lock();
+        if list.len() >= max {
+            return Err(list.len());
+        }
+        Ok(())
     }
 
     /// `ScenePresence.GetAttachmentsCount` (5873). The C# reads `Count` outside
@@ -532,11 +872,38 @@ impl AttachmentList {
         let mut list = self.lock();
         std::mem::take(&mut *list)
     }
+
+    /// Whether the list carries `root`: the wearer lookup
+    /// `OnScriptStopped`'s attached-avatar read stands in for (Q571b). The
+    /// pin's `RemoveAttachment` keeps at most one entry per root
+    /// (`AttachmentsModule.cs` 681–691's duplicate refusal), so the first
+    /// match is the whole answer.
+    pub(super) fn holds(&self, root: u32) -> bool {
+        self.lock()
+            .iter()
+            .any(|attachment| attachment.root_local_id == root)
+    }
 }
 
 pub(super) struct Avatar {
     pub(super) pose: Presence,
     pub(super) body: Body,
+    /// `ScenePresence.CollisionPlane` (`ScenePresence.cs` 311 at both pins), the
+    /// plane the viewer's terse and full avatar blocks carry (`LLClientView.cs`
+    /// 7300-7304 and 7429 at Pin10). Its field initialiser is `Vector4.UnitW`,
+    /// which is what [`crate::terse::UNIT_W`] is, and the pin's writers are
+    /// `PhysicsCollisionUpdate` — the lowest `CharacterFeet` contact of the
+    /// frame's set, its normal reversed, W the position dotted with it (5718-5743
+    /// at Pin10, 5708-5733 at Pin9) — and `MakeChildAgent`, which puts it back
+    /// (1802 at Pin10, 1792 at Pin9).
+    ///
+    /// Q153e's writer is the character leg: [`super::character::apply`] takes the
+    /// plane the worker's dispatch answered for this presence, and
+    /// [`super::character::acknowledge`] puts the constant back when the seat
+    /// goes. The stand-in owns no character, is answered no plane and keeps the
+    /// constant, which is what it wrote before this row and what its own comment
+    /// said.
+    pub(super) collision_plane: [f32; 4],
     /// `ScenePresence.Overrides` (`ScenePresence.cs` 1187-1188 at Pin10,
     /// created beside the animator): the movement-state overrides scripts set
     /// (Q476, P4.G9.2). Runtime presence state like the animator's — the pin
@@ -579,6 +946,48 @@ pub(super) struct Avatar {
     pub(super) parcel_hide: bool,
     /// `ScenePresence.posLastMove`. Starts at the pose this avatar was built with.
     pub(super) last_move: [f32; 3],
+    /// `ScenePresence.posLastSignificantMove` (506), the 16 m squared
+    /// significant-movement anchor `CheckForSignificantMovement` (4747-4751)
+    /// reads beside `posLastMove`. Starts with the constructor's three
+    /// position writes (1226), at the pose this avatar was built with. Q653.
+    pub(super) pos_last_significant_move: [f32; 3],
+    /// `ScenePresence.lastKnownAllowedPosition` (308), the position the ban
+    /// enforcement's forced branch reads and writes
+    /// (`LandManagementModule.cs` 366, 390, 408-423, 442). The field carries
+    /// no initialiser and the constructor's chain (1226) does not reach it,
+    /// so a fresh presence starts at the zero position, as the pin's does.
+    /// Q653.
+    pub(super) last_known_allowed: [f32; 3],
+    /// `LandManagementModule.forcedPosition`'s (104) membership for this
+    /// avatar: the pin's module-level `HashSet<UUID>` read at 387 and 397
+    /// and written at 365, 389, 414, 428 and 446. A per-presence flag leaves
+    /// with the presence; the pin's set outlives it and would answer on a
+    /// relogin's fresh presence, the divergence docs/found/Q653.md records. Q653.
+    pub(super) forced: bool,
+    /// The position the ban enforcement moved this avatar from, the pin's
+    /// `pos` — [`CheckForSignificantMovement`]'s one read at 4738, which
+    /// 4743 writes to `posLastMove` *ahead of* the trigger that may force the
+    /// avatar. `note_parcel_crossings` runs after the ban pass and would
+    /// otherwise write the post-force pose into [`Self::last_move`], closing
+    /// the next frame's 0.5 m gate on an avatar standing still where the
+    /// pin's opens and re-enters `EnforceBans`. The crossing pass takes this
+    /// and drops it, so the anchor stays the pre-force position across the
+    /// tick; `None` while no enforcement has moved the avatar. Q653.
+    pub(super) forced_from: Option<[f32; 3]>,
+    /// `LandManagementModule.Timers`'s (2551) entry for this avatar: the instant
+    /// its thirty-second freeze deadline falls (2573), `Some` while a freeze runs
+    /// and `None` otherwise. [`Scene::freeze_due`] drains it.
+    ///
+    /// The pin's dictionary is module-level and keyed by the target's UUID, so
+    /// its timer outlives the presence: an avatar that logs out while frozen
+    /// leaves a timer that fires on the abandoned presence and alerts its
+    /// disconnected client (2592), and one that sits or crosses a border keeps
+    /// its deadline, which then releases movement it never took away and sends an
+    /// alert nobody asked for. A per-presence deadline leaves with the presence,
+    /// so the logout needs no leg of its own, and [`Scene::freeze_due`] drops
+    /// one whose avatar has sat or gone to another region. Both divergences are
+    /// recorded in docs/found/Q658a.md. Q658a.
+    pub(super) frozen_until: Option<Instant>,
     pub(super) interest: Interest,
     /// Circuit generation that seated this presence. A later generation's
     /// remove leaves it in place.
@@ -590,12 +999,41 @@ pub(super) struct Avatar {
     #[cfg_attr(not(test), allow(dead_code))]
     /// `ScenePresence.m_attachments`, the groups this presence wears (Q571a).
     pub(super) attachments: AttachmentList,
+    /// `ScenePresence.Appearance`'s attachment half — `AvatarAppearance
+    /// .m_attachments` (`Source/OpenSim.Framework/AvatarAppearance.cs`
+    /// 566–773 at Pin10 `7dbaf74dd6`), the item/asset records this presence
+    /// wears by point (Q571d). It is the half the pin's `AvatarAppearance`
+    /// carries beside the look, and Ferroan's look (`AvatarLook`, which the
+    /// viewer link holds) carries no attachment: the two lists are separate
+    /// at the pin too, `m_attachments` on the appearance and `m_attachments`
+    /// on the presence (ScenePresence.cs 300), and this field is the first.
+    /// P2.13c's attach form and the login replay are its writers; the login replay
+    /// has landed, the stored `_ap_` rows an arriving avatar carries draining into
+    /// the presence the frame builds on arrival (Q571e), and the lift is the ground
+    /// detach's `DetachAttachment` (`AttachmentsModule.cs` 859).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) appearance_attachments: super::scene_detach::AppearanceAttachments,
     #[cfg_attr(not(test), allow(dead_code))]
     /// `ScenePresence.GotAttachmentsData` (88). P2.13f's receiver sets it and
     /// nothing reads it at Pin10 — its one read, `if(!GotAttachmentsData)` at
     /// 4291, sits inside the block comment at 4290–4298 — so no arrival waits on
     /// it and this part only declares the field.
     pub(super) got_attachments_data: bool,
+    #[cfg_attr(not(test), allow(dead_code))]
+    /// The owner viewer's own circuit address, the one
+    /// `IsFromOwnersViewerInRegion` reads at `LSLSystemAPI.cs` 15387 as
+    /// `agent.ControllingClient?.RemoteEndPoint?.Address` — the UDP peer the
+    /// viewer's circuit opened from, held whole so the port the circuit saw is
+    /// not lost on the way; the pin's read is the `.Address` half alone, as a
+    /// string. Q374a carries it from the circuit into the presence at the arrival
+    /// (`Request::SetViewerAddress`); it follows the presence through crossing
+    /// and goes with it at logout. The pin's `llSetContentType` HTML case
+    /// re-stores `text/html` only when this equals the request's trimmed
+    /// `x-remote-ip` (15389–15390), and reads no forwarded-for header, so the
+    /// address is the circuit's peer and nothing else. Q374's predicate is the
+    /// first reader, so this part only writes the field and the gate keeps a
+    /// non-test build quiet (docs/found/Q374a.md).
+    pub(super) viewer_address: Option<std::net::SocketAddr>,
 }
 
 /// The tests' two-argument entry: a post with no heightmap, as every post
@@ -624,6 +1062,43 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
                 viewer.initial.made_child();
             }
         }
+        Inbound::ScriptStarted { local_id } => {
+            // `AttachmentsModule.OnScriptStarted` (290–295): the group the
+            // prim belongs to, marked when it is worn. The handler carries no
+            // enabled check — `AddRegion` subscribes it only while registered
+            // (87–89), and the gate (116–118) and `RemoveRegion` (101–103)
+            // unsubscribe —
+            // so the module's registered state is this check. The mark is the
+            // `HasGroupChanged` P2.13d's `UpdateKnownItem` (1030) gates on.
+            if scene.attachments.registered() && scene.objects.is_attachment(local_id) {
+                scene.objects.mark_changed(local_id);
+            }
+        }
+        Inbound::ScriptStopped { local_id } => {
+            // `AttachmentsModule.OnScriptStopped` (297–309): the same mark,
+            // behind the wearer's presence and its client's active flag
+            // (305–307). The pin reads the group's `AttachedAvatar` field;
+            // Ferroan resolves the wearer from the presence-side list, the
+            // group-side registry carrying none (Q571a). The FIXME the pin
+            // carries above the lookup (301–303) notes the stop's cause — a
+            // manual stop or the detach path's own — is tangled at the pin
+            // too, and the mark does not read the cause.
+            if scene.attachments.registered()
+                && let Some(root) = scene.objects.root_local(local_id)
+                && scene.objects.is_attachment(root)
+                && scene
+                    .wearer_of(root)
+                    .is_some_and(|wearer| scene.wearer_active(wearer))
+            {
+                scene.objects.mark_changed(root);
+            }
+        }
+        Inbound::ScriptAnswer {
+            agent,
+            task_id,
+            item_id,
+            questions,
+        } => scene.script_answer(agent, task_id, item_id, questions),
         Inbound::HandshakeReply { agent, flags } => {
             if let Some(viewer) = scene.viewers.get_mut(&agent) {
                 viewer.cache_empty = flags & CACHE_EMPTY != 0;
@@ -667,6 +1142,23 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
                 .get(&agent)
                 .map(|avatar| avatar.controls.ignored_controls)
                 .unwrap_or(0);
+            // The pin gathers the stand pose inside `StandUp` (2831-2843),
+            // ahead of the rotation write at 2871: while the avatar sits,
+            // `m_bodyRot` is the sit's value — `HandleAgentUpdate` returns at
+            // the actor check (2856-2860) before 2871 on every seated update —
+            // and the stand steps off that value, not the packet's.
+            // `Body::apply` is the 2871 write for Ferroan's body half: its
+            // CONTROL_STAND_UP branch clears the seat flag and then replaces
+            // both rotation stores with the packet's, so the gather runs ahead
+            // of `apply` here, in the order the pin's two statements are in,
+            // and rides to the reconcile beside it. A gather the gates below
+            // discard — a dropped or movement-quiet update leaves the body
+            // seated — costs one lookup and changes nothing.
+            let stand_pose = if update.control_flags & crate::motion::CONTROL_STAND_UP != 0 {
+                scene.stand_pose_for(agent)
+            } else {
+                None
+            };
             let applied = scene
                 .presences
                 .get_mut(&agent)
@@ -684,7 +1176,7 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             // and `RemoveScriptsPermissions`) is the core-release lifecycle's,
             // a later row's (docs/found/Q475.md).
             if update.control_flags & crate::motion::CONTROL_STAND_UP != 0 {
-                scene.release_object_seat_after_stand(agent);
+                scene.release_object_seat_after_stand(agent, stand_pose);
             }
             // `HandleAgentUpdate` (2842–2843) checks when only the movement
             // half was kept, and `HandleAgentCameraUpdate` (3053–3054) when
@@ -771,6 +1263,9 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             local_id,
             seconds,
         } => scene.apply_parcel_clean_time(agent, local_id, seconds),
+        Inbound::ParcelObjectOwners { agent, local_id } => {
+            scene.apply_parcel_object_owners(agent, local_id)
+        }
         Inbound::ParcelDwellRequest { agent, local_id } => {
             scene.answer_parcel_dwell(agent, local_id)
         }
@@ -788,6 +1283,16 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             east,
             north,
         } => scene.apply_parcel_join(agent, west, south, east, north),
+        Inbound::ParcelFreeze {
+            agent,
+            flags,
+            target,
+        } => scene.apply_parcel_freeze(agent, flags, target, Instant::now()),
+        Inbound::ParcelEject {
+            agent,
+            flags,
+            target,
+        } => scene.apply_parcel_eject(agent, flags, target, map.as_deref()),
         Inbound::ParcelInfoRequest { agent, parcel_id } => {
             scene.apply_parcel_info_request(agent, parcel_id, Instant::now())
         }
@@ -806,15 +1311,57 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             entries,
         } => scene.apply_access_list_update(agent, flags, transaction_id, local_id, &entries),
         Inbound::ParcelBuyPass { agent, local_id } => scene.apply_parcel_buy_pass(agent, local_id),
+        Inbound::SetHome {
+            agent,
+            position,
+            look_at,
+        } => scene.apply_set_home(agent, position, look_at),
         Inbound::ModifyTerrain { agent, blocks } => scene.apply_modify_terrain(agent, &blocks, map),
         Inbound::BakeTerrain => scene.apply_bake_terrain(map.as_deref()),
+        Inbound::RequestTerrain {
+            agent,
+            client_filename,
+        } => scene.apply_request_terrain(agent, client_filename, map.as_deref()),
         Inbound::ParcelSelectObjects {
             agent,
             local_id,
             request_type,
             return_ids,
         } => scene.apply_parcel_select_objects(agent, local_id, request_type, &return_ids),
+        Inbound::ParcelGodForceOwner {
+            agent,
+            local_id,
+            owner,
+        } => scene.apply_god_force_owner(agent, local_id, owner),
+        Inbound::ParcelGodMark {
+            agent,
+            local_id,
+            config,
+            owner_exists,
+            group_exists,
+        } => scene.apply_god_mark(agent, local_id, &config, owner_exists, group_exists),
+        Inbound::ParcelRelease { agent, local_id } => scene.apply_parcel_release(agent, local_id),
+        Inbound::ParcelReclaim { agent, local_id } => scene.apply_parcel_reclaim(agent, local_id),
+        Inbound::ParcelDeedToGroup {
+            agent,
+            local_id,
+            group_id,
+        } => scene.apply_parcel_deed(agent, local_id, group_id),
+        Inbound::ObjectAttach {
+            agent,
+            local_id,
+            point,
+        } => scene.client_on_object_attach(agent, local_id, point),
         Inbound::ObjectDeselect { local_ids } => scene.deselect_prims(&local_ids),
+        Inbound::ObjectDrop { agent, local_id } => {
+            scene.detach_single_attachment_to_ground(agent, local_id, Instant::now())
+        }
+        Inbound::ObjectDetach { agent, local_id } => {
+            scene.client_on_object_detach(agent, local_id, Instant::now())
+        }
+        Inbound::DetachAttachmentIntoInv { agent, item } => {
+            scene.client_on_detach_attachment_into_inv(agent, item, Instant::now())
+        }
         Inbound::ObjectChange { agent, edits } => scene.change_objects(agent, &edits),
         Inbound::PrimAppearance { agent, edits } => scene.apply_appearances(agent, &edits),
         Inbound::PrimFlags { agent, edit } => scene.apply_flag_packet(agent, &edit),
@@ -840,6 +1387,7 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
         }
         Inbound::SoundTrigger(sound) => scene.trigger_sound(&sound),
         Inbound::SoundTriggerLimited(limited) => scene.trigger_sound_limited(&limited),
+        Inbound::CollisionSound(delivery) => scene.collision_sound(&delivery),
         Inbound::LoopSound(sound) => scene.loop_sound(&sound),
         Inbound::SendSound(sound) => scene.send_sound(&sound),
         Inbound::AdjustSoundGain(change) => scene.adjust_sound_gain(&change),
@@ -858,6 +1406,22 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             children,
         } => scene.link_objects(agent, parent, &children),
         Inbound::ObjectDelink { agent, local_ids } => scene.delink_objects(agent, &local_ids),
+        Inbound::ObjectGrab {
+            agent,
+            local_id,
+            surface,
+        } => scene.apply_object_grab(agent, local_id, surface),
+        Inbound::ObjectGrabUpdate {
+            agent,
+            object_id,
+            grab_position,
+            surface,
+        } => scene.apply_object_grab_update(agent, object_id, grab_position, surface),
+        Inbound::ObjectDeGrab {
+            agent,
+            local_id,
+            surface,
+        } => scene.apply_object_de_grab(agent, local_id, surface),
         Inbound::ObjectDuplicate {
             agent,
             group_id,
@@ -865,6 +1429,12 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             flags,
             local_ids,
         } => scene.duplicate_objects(agent, group_id, offset, flags, &local_ids),
+        Inbound::ObjectOwner {
+            agent,
+            owner_id,
+            group_id,
+            local_ids,
+        } => scene.apply_object_owner(agent, owner_id, group_id, &local_ids),
         Inbound::EconomyDataRequest { agent } => {
             // `EconomyDataRequestHandler` (698–706) reads the module's fields
             // and `RegionInfo.ObjectCapacity`. An unregistered module left no
@@ -932,6 +1502,53 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             offset,
         } => scene.sit_request(agent, target, offset),
         Inbound::AgentSit { agent } => scene.agent_sit(agent),
+        // Q735's Xfer machine: the posts below are the pin's event handlers
+        // (`NewClient` 199-204 wires the three viewer events, and the frame
+        // tick stands in for `OnRegionHeartbeatEnd` 79). Every chunk the
+        // module answers with rides the feed of the transfer's own agent.
+        Inbound::XferInitialise => scene.xfer.initialise(scene_now_ms()),
+        Inbound::XferAddFile { file_name, data } => {
+            // 159: the pin reads its own clock inside `AddNewFile`.
+            let now = scene_now_ms();
+            scene.xfer.add_new_file(&file_name, data, now);
+        }
+        Inbound::XferRequest {
+            agent,
+            xfer_id,
+            file_name,
+            task_throttle,
+            ping_ms,
+        } => {
+            let now = scene_now_ms();
+            if let crate::xfer::RequestOutcome::Started { chunks } =
+                scene
+                    .xfer
+                    .request_xfer(agent, xfer_id, &file_name, task_throttle, ping_ms, now)
+            {
+                scene.deliver_xfer_chunks(chunks);
+            }
+        }
+        Inbound::XferConfirm { xfer_id, packet } => {
+            let now = scene_now_ms();
+            if let crate::xfer::AckOutcome::Sent { chunks } =
+                scene.xfer.ack_packet(xfer_id, packet, now)
+            {
+                scene.deliver_xfer_chunks(chunks);
+            }
+        }
+        Inbound::XferAbort { xfer_id } => {
+            scene.xfer.abort_xfer(xfer_id);
+        }
+        #[cfg(test)]
+        Inbound::XferClockShift { ms } => {
+            // The first tick waits 30 s past the open (70), the gate is
+            // 750 ms (119), and a stalled transfer's resend waits out its own
+            // deadline against the stamp `SendBurst` left in real time (403,
+            // 457-486): shifting the tick's reading forward opens all three on
+            // the next frame. The expiry sweep's gate stays shut for a shift
+            // under its 330 s (71 plus the 120 s gate, 184).
+            scene.xfer.shift_tick_clock(ms);
+        }
     }
 }
 
@@ -949,6 +1566,9 @@ impl Avatar {
         Self {
             body,
             pose,
+            // `ScenePresence.cs` 311: `public Vector4 CollisionPlane =
+            // Vector4.UnitW;`. Only the character leg writes anything else.
+            collision_plane: crate::terse::UNIT_W,
             overrides: AnimationOverrides::default(),
             controls: ControlState::default(),
             // 1243: the constructor's `HealRate = 0.5f`, with the frame's own
@@ -960,11 +1580,22 @@ impl Avatar {
             parcel: None,
             parcel_hide: false,
             last_move: pose.position,
+            // 1226: `AbsolutePosition = posLastMove = posLastSignificantMove =
+            // CameraPosition =` the spawn pose. `lastKnownAllowedPosition`
+            // (308) is not in that chain and keeps its zero.
+            pos_last_significant_move: pose.position,
+            last_known_allowed: [0.0; 3],
+            forced: false,
+            forced_from: None,
+            // 1184 leaves a fresh presence movable, and no freeze has run.
+            frozen_until: None,
             interest,
             owner: Uuid::nil(),
             seat: None,
             attachments: AttachmentList::default(),
+            appearance_attachments: super::scene_detach::AppearanceAttachments::default(),
             got_attachments_data: false,
+            viewer_address: None,
         }
     }
 }

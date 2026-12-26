@@ -558,7 +558,13 @@ fn hex_string(bytes: &[u8]) -> String {
 /// `Position` key of the reply: `<x, y, z>`, each coordinate in the en-US
 /// general format. `crate::griduser::format_f32` spells that format and
 /// `fixtures/griduser/float-text.txt` records it against 7,450,000 C# values.
-fn position_text(position: (f32, f32, f32)) -> String {
+///
+/// Public beside `decode` for the hypergrid groups replay, which reads back the
+/// invitation's stored message and compares its thirteen fields against
+/// `fixtures/groups/hg-groups.json` (`HgGroupsCases.cs` `Messages` writes the
+/// same `Position.ToString()` under a different key name); a second spelling of
+/// this text in the test could then disagree with the reply's own.
+pub fn position_text(position: (f32, f32, f32)) -> String {
     format!(
         "<{}, {}, {}>",
         crate::griduser::format_f32(position.0),
@@ -714,7 +720,7 @@ fn forbidden(character: char) -> bool {
 
 /// What the pinned `XmlSerializer.Deserialize` refuses on a stored row.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum DecodeFailure {
+pub enum DecodeFailure {
     /// Not XML 1.0, or a doctype, which the serializer does not read.
     Document,
     /// The root element is not `GridInstantMessage`.
@@ -808,7 +814,11 @@ fn close_depth(depth: usize) -> Result<usize, DecodeFailure> {
 /// `<X>` landed on the second; the depth two rule was carried over from
 /// `auth/authorize.rs`, which states it for Pin8's authorization request and
 /// whose own recording holds no doubled field either.
-pub(crate) fn decode(text: &str) -> Result<StoredMessage, DecodeFailure> {
+/// Public because [`StoredMessage`] and [`ParseFailure`] already are: the
+/// hypergrid groups replay reads back what an invitation stored and compares
+/// the fields, and the only thing a store hands it is the `Message` text
+/// (Q37f1). The service's own read path is [`crate::offlineim::OfflineImHttp`]'s.
+pub fn decode(text: &str) -> Result<StoredMessage, DecodeFailure> {
     use ::xml::common::XmlVersion;
     use ::xml::reader::{ParserConfig, XmlEvent};
     use ferroan_http::MAX_XML_DEPTH;

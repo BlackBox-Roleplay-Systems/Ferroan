@@ -35,6 +35,17 @@
 // packets it would send and the pose it would compute are the scene tests'
 // and the cited lines', not this fixture's.
 //
+// Q630 (P5.43) adds the fifth fixture, say.txt: the pinned `Say` (294-312),
+// `Shout` (314-327) and `Whisper` (348-362) run over the same doubles, and each
+// scenario records the module's answer and the call it handed the avatar — the
+// channel, the text and its byte length, and the type the avatar's method names
+// (`NPCAvatar.cs` 143-156). The three methods read `m_avatars` alone and never
+// the scene, so `say-record-without-presence` answers true where Q629's
+// `move-record-without-presence` answers false. `NPCAvatar.cs` is not compiled
+// here either: the trim (260), the empty channel-0 drop (261-262) and the
+// null-handler return (257-258) are cited lines, and the reflection scenario
+// records that neither compiled pin type has a broadcast route.
+//
 // It writes fixtures/npc/. Ordinary `cargo xtask check` does not run it.
 // See README.md.
 
@@ -62,6 +73,8 @@ static class NpcOracle
     const string MoveSitStandDigestFile = "move-sit-stand-digest.txt";
     const string SessionFile = "session.txt";
     const string SessionDigestFile = "session-digest.txt";
+    const string SayFile = "say.txt";
+    const string SayDigestFile = "say-digest.txt";
     const string NavigationFile = "navigation.txt";
     const string NavigationDigestFile = "navigation-digest.txt";
     const string MovementFile = "movement.txt";
@@ -103,13 +116,14 @@ static class NpcOracle
         string create = RenderCreate(revision);
         string moveSitStand = RenderMoveSitStand(revision);
         string session = RenderSession(revision);
+        string say = RenderSay(revision);
         string navigation = RenderNavigation(revision);
         string movement = RenderMovement(revision);
         string scratch = directory + ".partial";
         if (Directory.Exists(scratch))
             Directory.Delete(scratch, true);
         Directory.CreateDirectory(scratch);
-        WriteAll(scratch, config, create, moveSitStand, session, navigation, movement);
+        WriteAll(scratch, config, create, moveSitStand, session, say, navigation, movement);
         Publish(scratch, directory);
         Directory.Delete(scratch, true);
         Console.WriteLine(
@@ -117,6 +131,7 @@ static class NpcOracle
             + CreateScenarios().Count + " create and delete scenarios, "
             + MoveSitStandScenarios().Count + " move, sit and stand scenarios, "
             + SessionScenarios().Count + " bot session scenarios, "
+            + SayScenarios().Count + " say, shout and whisper scenarios, "
             + NavigationScenarios().Count + " navigation and follow scenarios and "
             + MovementScenarios().Count + " wander, pause, speed and teleport scenarios");
     }
@@ -132,6 +147,7 @@ static class NpcOracle
             ReadMoveSitStand(directory),
             RenderMoveSitStand(revision));
         Compare(directory, SessionFile, SessionDigestFile, ReadSession(directory), RenderSession(revision));
+        Compare(directory, SayFile, SayDigestFile, ReadSay(directory), RenderSay(revision));
         Compare(
             directory,
             NavigationFile,
@@ -149,6 +165,7 @@ static class NpcOracle
             + CreateScenarios().Count + " create and delete scenarios, "
             + MoveSitStandScenarios().Count + " move, sit and stand scenarios, "
             + SessionScenarios().Count + " bot session scenarios, "
+            + SayScenarios().Count + " say, shout and whisper scenarios, "
             + NavigationScenarios().Count + " navigation and follow scenarios and "
             + MovementScenarios().Count
             + " wander, pause, speed and teleport scenarios match the pin");
@@ -185,6 +202,7 @@ static class NpcOracle
         string create,
         string moveSitStand,
         string session,
+        string say,
         string navigation,
         string movement)
     {
@@ -196,6 +214,8 @@ static class NpcOracle
         File.WriteAllText(Path.Combine(directory, MoveSitStandDigestFile), Sha256Line(moveSitStand));
         File.WriteAllText(Path.Combine(directory, SessionFile), session);
         File.WriteAllText(Path.Combine(directory, SessionDigestFile), Sha256Line(session));
+        File.WriteAllText(Path.Combine(directory, SayFile), say);
+        File.WriteAllText(Path.Combine(directory, SayDigestFile), Sha256Line(say));
         File.WriteAllText(Path.Combine(directory, NavigationFile), navigation);
         File.WriteAllText(Path.Combine(directory, NavigationDigestFile), Sha256Line(navigation));
         File.WriteAllText(Path.Combine(directory, MovementFile), movement);
@@ -228,6 +248,11 @@ static class NpcOracle
         return File.ReadAllText(Path.Combine(directory, SessionFile));
     }
 
+    static string ReadSay(string directory)
+    {
+        return File.ReadAllText(Path.Combine(directory, SayFile));
+    }
+
     static string ReadNavigation(string directory)
     {
         return File.ReadAllText(Path.Combine(directory, NavigationFile));
@@ -252,6 +277,8 @@ static class NpcOracle
                 MoveSitStandDigestFile,
                 SessionFile,
                 SessionDigestFile,
+                SayFile,
+                SayDigestFile,
                 NavigationFile,
                 NavigationDigestFile,
                 MovementFile,
@@ -376,6 +403,320 @@ static class NpcOracle
                 text.Append(line).Append('\n');
         }
         return text.ToString();
+    }
+
+    /// <summary>
+    /// The Q630 fixture's text: the stack, the sender path, and one block per
+    /// scenario. The sender line names the three module methods that run, and
+    /// `NPCAvatar.cs` is not among the compiled sources — the double stands in
+    /// for it — so what each block records is the pinned `NPCModule.cs`
+    /// 294-362 deciding and the call it handed the avatar. The avatar's own
+    /// trim (260), its empty channel-0 drop (261-262) and its null-handler
+    /// return (257-258) are cited lines, not recordings, and
+    /// docs/found/Q630.md names them as such.
+    /// </summary>
+    static string RenderSay(string revision)
+    {
+        var text = new StringBuilder();
+        text.Append("pin ").Append(revision).Append('\n');
+        // The scenarios initialise the module through Nini like the other three
+        // fixtures, so the stack line names it too.
+        text.Append("nini 0.9.2.16\n");
+        text.Append("openmetaverse 1.2.9\n");
+        text.Append("source Source/OpenSim.Region.OptionalModules/World/NPC/NPCModule.cs\n");
+        text.Append("source Source/OpenSim.Region.OptionalModules/World/NPC/INPCModule.cs\n");
+        text.Append("doubles Scene ScenePresence NPCAvatar AuthenticateHandler AvatarAppearance\n");
+        text.Append("sender NPCModule.Say NPCModule.Shout NPCModule.Whisper\n");
+        text.Append("module-section [NPC]\n");
+        foreach ((string id, Action<CreateRun> run) in SayScenarios())
+        {
+            var verdicts = new CreateRun();
+            run(verdicts);
+            text.Append("scenario ").Append(id).Append('\n');
+            foreach (string line in verdicts.Lines)
+                text.Append(line).Append('\n');
+        }
+        return text.ToString();
+    }
+
+    /// <summary>Whether the compiled pin type declares a method of that name.
+    /// Q630 reads it to record that neither `NPCModule` nor `INPCModule` has a
+    /// `Broadcast` route, so the row's broadcast is the avatar's own method
+    /// (`NPCAvatar.cs` 158-161) and not a module call.</summary>
+    static bool DeclaresBroadcast(Type type) =>
+        type.GetMethods(BindingFlags.Public | BindingFlags.Instance).Any(method => method.Name == "Broadcast");
+
+    /// <summary>A doubled scene with the shipped module and one created NPC:
+    /// the world the say, shout and whisper scenarios drive. The same create
+    /// `MoveSitScene` runs, under the names the chat scenarios read back, and
+    /// the avatar is the module's own record for the id (`GetNPC`, 406-415),
+    /// which is what the three chat methods look up.</summary>
+    static (NPCModule Module, Scene Scene, UUID AgentId, NPCAvatar Avatar) SayScene()
+    {
+        var scene = new Scene();
+        var module = ShippedModule();
+        var agentId = UUID.Random();
+        module.CreateNPC(
+            "Speaker",
+            "Npc",
+            ScenarioPosition,
+            agentId,
+            UUID.Random(),
+            "- NPC -",
+            UUID.Random(),
+            true,
+            scene,
+            new AvatarAppearance());
+        return (module, scene, agentId, SayAvatar(module, scene, agentId, "SayScene"));
+    }
+
+    /// <summary>The module's record for one id, or a named failure. The check
+    /// names the scenario the way `Compare` names a differing line, so a pin
+    /// change that stops the create storing a record fails as a named line
+    /// rather than a null dereference carrying no fixture line and no digest.</summary>
+    static NPCAvatar SayAvatar(NPCModule module, Scene scene, UUID agentId, string scenario)
+    {
+        if (module.GetNPC(agentId, scene) is not NPCAvatar avatar)
+        {
+            throw new InvalidOperationException(
+                $"{scenario}: the module holds no NPC record for {agentId}; "
+                + "the pinned create did not store one");
+        }
+        return avatar;
+    }
+
+    /// <summary>
+    /// The Q630 scenarios. Each runs the pinned module's real `Say`, `Shout`
+    /// and `Whisper` over the doubled world and records the answer and the call
+    /// the module handed the avatar: the channel and the text it passed, and
+    /// the type the avatar's method names (`NPCAvatar.cs` 143-156).
+    ///
+    /// The three methods read `m_avatars` alone (303, 318, 353) and never the
+    /// scene — there is no `TryGetScenePresence` at 294-362, unlike the move
+    /// (251, 254), the sit (333-336) and the stand (366-371) — so
+    /// `say-record-without-presence` answers true where Q629's
+    /// `move-record-without-presence` answers false. That asymmetry is the
+    /// strongest single verdict this fixture carries: a port that copied the
+    /// presence test into the chat fails it, and a port that dropped the
+    /// dictionary test fails `say-unknown`.
+    /// </summary>
+    static List<(string Id, Action<CreateRun> Run)> SayScenarios() => new()
+    {
+        // The three-argument overload (294-297) delegates to the four-argument
+        // one with channel 0 (296), so the recorded channel is the proof the
+        // delegation ran.
+        ("say-default-channel", run =>
+        {
+            var (module, scene, agentId, avatar) = SayScene();
+            bool returned = module.Say(agentId, scene, "hello");
+            AppendSayVerdicts(run, returned, avatar);
+        }),
+
+        ("say-chosen-channel", run =>
+        {
+            var (module, scene, agentId, avatar) = SayScene();
+            bool returned = module.Say(agentId, scene, "hello", 5);
+            AppendSayVerdicts(run, returned, avatar);
+        }),
+
+        // The channel is passed through whatever it is: the pin does not test
+        // it before the call (305), and only `SendOnChatFromClient`'s drop at
+        // 261-262 reads it.
+        ("say-negative-channel", run =>
+        {
+            var (module, scene, agentId, avatar) = SayScene();
+            bool returned = module.Say(agentId, scene, "hello", -3);
+            AppendSayVerdicts(run, returned, avatar);
+        }),
+
+        ("say-max-channel", run =>
+        {
+            var (module, scene, agentId, avatar) = SayScene();
+            bool returned = module.Say(agentId, scene, "hello", int.MaxValue);
+            AppendSayVerdicts(run, returned, avatar);
+        }),
+
+        // The module trims nothing: the text reaches the avatar exactly as the
+        // caller passed it (305), and the trim is `NPCAvatar.cs` 260. The byte
+        // length beside the text is what proves the two padding spaces
+        // survived, the fixture's framing keeping a value's leading and
+        // trailing spaces but a reader trusting its own parser less.
+        ("say-text-verbatim", run =>
+        {
+            var (module, scene, agentId, avatar) = SayScene();
+            bool returned = module.Say(agentId, scene, "  padded  ");
+            AppendSayVerdicts(run, returned, avatar);
+        }),
+
+        // An empty text still reaches the avatar and still answers true: the
+        // drop at 261-262 is the avatar's, and it tests the channel first, so
+        // this channel-0 case is the one the pin drops.
+        ("say-empty-text", run =>
+        {
+            var (module, scene, agentId, avatar) = SayScene();
+            bool returned = module.Say(agentId, scene, "");
+            AppendSayVerdicts(run, returned, avatar);
+        }),
+
+        ("say-empty-text-nonzero-channel", run =>
+        {
+            var (module, scene, agentId, avatar) = SayScene();
+            bool returned = module.Say(agentId, scene, "", 4);
+            AppendSayVerdicts(run, returned, avatar);
+        }),
+
+        // The dictionary test alone (303): an id nothing holds answers false
+        // and calls nothing.
+        ("say-unknown", run =>
+        {
+            var scene = new Scene();
+            var module = ShippedModule();
+            bool returned = module.Say(UUID.Random(), scene, "hello");
+            AppendSayVerdicts(run, returned, null);
+        }),
+
+        // A viewer's presence is not an NPC record: `StandinViewer` seats one
+        // through `AddNewAgent`, and `m_avatars` holds nothing for it (303).
+        ("say-viewer", run =>
+        {
+            var scene = new Scene();
+            var module = ShippedModule();
+            var viewerId = UUID.Random();
+            NPCAvatar viewer = StandinViewer(scene, viewerId, out _);
+            bool returned = module.Say(viewerId, scene, "hello");
+            AppendSayVerdicts(run, returned, viewer);
+        }),
+
+        // The asymmetry: the record survives, the presence is gone. The module
+        // answers true (307) and calls the avatar (305), which at the pin then
+        // throws on `Position`'s entity read (NPCAvatar.cs 242-246) — a fact
+        // this fixture cannot record, because NPCAvatar.cs is not compiled.
+        ("say-record-without-presence", run =>
+        {
+            var (module, scene, agentId, avatar) = SayScene();
+            scene.Presences.Remove(agentId);
+            bool returned = module.Say(agentId, scene, "hello");
+            AppendSayVerdicts(run, returned, avatar);
+        }),
+
+        // `DeleteNPC` (417-449) drops the record, so the dictionary test
+        // refuses afterwards. The delete logs the removal (440-441), so it runs
+        // under a probe like the create fixture's does.
+        ("say-after-delete", run =>
+        {
+            var (module, scene, agentId, avatar) = SayScene();
+            bool deleted = false;
+            Probe(() => deleted = module.DeleteNPC(agentId, scene));
+            bool returned = module.Say(agentId, scene, "hello");
+            run.Flag("deleted", deleted);
+            AppendSayVerdicts(run, returned, avatar);
+        }),
+
+        // Two records, two calls, each to its own avatar: a port that spoke to
+        // the wrong record, or to both, fails the per-avatar counts.
+        ("say-two-npcs", run =>
+        {
+            var (module, scene, first, firstAvatar) = SayScene();
+            var second = UUID.Random();
+            module.CreateNPC(
+                "Second", "Npc", ScenarioPosition, second, UUID.Random(),
+                "- NPC -", UUID.Random(), true, scene, new AvatarAppearance());
+            bool firstReturned = module.Say(first, scene, "one");
+            bool secondReturned = module.Say(second, scene, "two");
+            run.Flag("ids_differ", first != second);
+            AppendSayCalls(run, "first", firstReturned, firstAvatar);
+            AppendSayCalls(run, "second", secondReturned, SayAvatar(module, scene, second, "say-two-npcs"));
+        }),
+
+        ("shout-chosen-channel", run =>
+        {
+            var (module, scene, agentId, avatar) = SayScene();
+            bool returned = module.Shout(agentId, scene, "hello", 7);
+            AppendSayVerdicts(run, returned, avatar);
+        }),
+
+        ("shout-unknown", run =>
+        {
+            var scene = new Scene();
+            var module = ShippedModule();
+            bool returned = module.Shout(UUID.Random(), scene, "hello", 7);
+            AppendSayVerdicts(run, returned, null);
+        }),
+
+        ("whisper-chosen-channel", run =>
+        {
+            var (module, scene, agentId, avatar) = SayScene();
+            bool returned = module.Whisper(agentId, scene, "hello", 3);
+            AppendSayVerdicts(run, returned, avatar);
+        }),
+
+        ("whisper-unknown", run =>
+        {
+            var scene = new Scene();
+            var module = ShippedModule();
+            bool returned = module.Whisper(UUID.Random(), scene, "hello", 3);
+            AppendSayVerdicts(run, returned, null);
+        }),
+
+        // The three types are distinct on one record and one channel, in one
+        // order: a port that swapped `Shout` and `Whisper`, or that routed all
+        // three through `Say`, records a different kind here.
+        ("shout-whisper-say-distinct", run =>
+        {
+            var (module, scene, agentId, avatar) = SayScene();
+            bool shouted = module.Shout(agentId, scene, "loud", 7);
+            bool whispered = module.Whisper(agentId, scene, "quiet", 7);
+            bool said = module.Say(agentId, scene, "plain", 7);
+            run.Flag("shouted", shouted);
+            run.Flag("whispered", whispered);
+            run.Flag("said", said);
+            AppendSayCalls(run, "call", null, avatar);
+        }),
+
+        // Neither compiled pin type has a broadcast route: `INPCModule`
+        // declares the two `Say` overloads, `Shout`, `Whisper`, `Touch` and the
+        // rest, and `NPCModule` implements only those. The row's broadcast is
+        // `NPCAvatar.Broadcast` (158-161), reachable only through the avatar.
+        ("broadcast-no-module-route", run =>
+        {
+            run.Flag("module_has_broadcast", DeclaresBroadcast(typeof(NPCModule)));
+            run.Flag("interface_has_broadcast", DeclaresBroadcast(typeof(INPCModule)));
+        }),
+    };
+
+    /// <summary>
+    /// The verdicts one chat scenario records: the module's answer, then the
+    /// calls under <c>call</c>.
+    /// </summary>
+    static void AppendSayVerdicts(CreateRun run, bool returned, NPCAvatar avatar)
+        => AppendSayCalls(run, "call", returned, avatar);
+
+    /// <summary>
+    /// The module's answer and every call it handed one avatar, each on its own
+    /// line: the channel, the type the avatar's method names, the text and the
+    /// text's UTF-8 byte length. The type is the double's, mirroring the one
+    /// line each `NPCAvatar` method forwards with (143-156); what the pin
+    /// decided is which of the three methods ran. A null <paramref name="returned"/>
+    /// records no answer line, for a scenario that already flagged each call's.
+    /// </summary>
+    static void AppendSayCalls(
+        CreateRun run,
+        string prefix,
+        bool? returned,
+        NPCAvatar avatar)
+    {
+        if (returned.HasValue)
+            run.Flag($"{prefix}_returned", returned.Value);
+        List<NpcChatCall> chats = avatar?.Chats ?? new List<NpcChatCall>();
+        run.Num($"{prefix}_calls", chats.Count);
+        for (int index = 0; index < chats.Count; index++)
+        {
+            NpcChatCall call = chats[index];
+            run.Num($"{prefix}{index}_channel", call.Channel);
+            run.Set($"{prefix}{index}_kind", call.Kind.ToString());
+            run.Set($"{prefix}{index}_text", Escape(call.Text));
+            run.Num($"{prefix}{index}_text_bytes", Encoding.UTF8.GetByteCount(call.Text));
+        }
     }
 
     /// <summary>One scenario's recorded verdicts, one `key value` line each.</summary>

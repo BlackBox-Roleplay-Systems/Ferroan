@@ -13,6 +13,8 @@ cargo xtask http auth-generate
 cargo xtask http auth-verify
 cargo xtask http estate-generate
 cargo xtask http estate-verify
+cargo xtask http map-generate
+cargo xtask http map-verify
 ```
 
 The auth commands call Pin8's authorization and authentication handlers and its web-key service with an isolated data plugin. See the [authentication edge fixtures](../../fixtures/auth-edges/README.md).
@@ -21,6 +23,8 @@ The estate commands construct the pin's real `EstateSimpleRequestHandler` over a
 
 The status commands also capture Pin8 simulation transfer fields and neighbour refusal reasons in `simulation-transfer.json`.
 
-The [Linux live workflow](../../.github/workflows/live.yml) runs `cargo xtask http verify`, `status-verify`, `auth-verify` and `estate-verify` (lines 204–207). Ordinary CI runs the Rust tests comparing `ferroan-http` with the committed files, and the estate tests with both committed fixture files.
+The map commands call the unmodified pinned `MapImageServicesConnector.AddMapTile` against a loopback responder that injects the reply and captures the request, so what is recorded is the wire the region's map upload actually puts on the network and the only two answers the pin's own `MapServerPostHandler` ever writes, plus the shapes a non-Tranquillity or half-written map service can send. Each case records the request bytes, what the pin's own `ServerUtils.ParseQueryString` recovers from them, the bytes `Convert.FromBase64String` gives the `DATA` term, the injected status and body, and the connector's `bool` and `out string reason`. Every case runs twice and must produce the same JSON. `MapImageServicesConnector.GetMapTile` is `throw new Exception("GetMapTile method not Implemented")` at Pin10 line 226, so the connector records no fetch; `MapServiceCases.cs` records the fetch from the pin's map image **service** instead, constructing the unmodified `MapImageService` over a temporary `TilesStoragePath`, posting the tile Ferroan's own production worker drew, and fetching `map-1-0-0-objects.jpg` back with both sides decoded and censused for the prim. That is the one suite here that references a service project and needs two packages the others do not — `nini-core`, for the `IConfigSource` the service's constructor reads its storage path from, and `SkiaSharp.NativeAssets.Linux`, for the native decoder `AddMapTile` and `GetMapTile` call — each justified in the project file beside it. The fetch is the service's and is not lane H's Q30. See the [map-upload fixtures](../../fixtures/map-upload/README.md) and [docs/found/Q675.md](../../docs/found/Q675.md).
+
+The [Linux live workflow](../../.github/workflows/live.yml) runs `cargo xtask http verify`, `status-verify`, `auth-verify`, `estate-verify` and `map-verify` (lines 320–324). Ordinary CI runs the Rust tests comparing `ferroan-http` with the committed files, the estate tests with both committed fixture files, and the map-upload fixture test with the committed cases.
 
 `status-generate` and `status-verify` call the pinned Grid, Presence and GridUser connector methods against a loopback responder. The responder injects HTTP 200, 201, 302 without a `Location`, and 500, each with valid-looking success XML. Each case runs twice and must produce the same request and connector result. The build uses the task-owned clone under `.scratch/oracle-sources`, the same clone as `http verify`, and does not write into the read-only reference checkout. The fixtures are [fixtures/http-status](../../fixtures/http-status/README.md).

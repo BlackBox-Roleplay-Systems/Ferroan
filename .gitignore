@@ -77,6 +77,8 @@ tools/profiles-oracle/bin/
 tools/profiles-oracle/obj/
 tools/npc-oracle/bin/
 tools/npc-oracle/obj/
+tools/attachments-oracle/bin/
+tools/attachments-oracle/obj/
 tools/linkset-data-oracle/bin/
 tools/linkset-data-oracle/obj/
 tools/parcel-id-oracle/bin/
@@ -111,3 +113,7 @@ tools/casemap-oracle/bin/
 tools/casemap-oracle/obj/
 tools/sculpt-j2k-oracle/bin/
 tools/sculpt-j2k-oracle/obj/
+tools/single-oracle/bin/
+tools/single-oracle/obj/
+tools/region-health-oracle/bin/
+tools/region-health-oracle/obj/

@@ -1,10 +1,10 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 //
-// iwStringCodec (P4.F1.14, Q349): a string, the codec name, the operation and
-// the extraParams list, a string result — Halcyon's alphabets over the pin's
-// Codecs/HalcyonStringCodec.cs at Pin10 7dbaf74dd6, ported in
-// crates/ferroan-scripting/src/halcyon.rs. The Rust body is
+// iwStringCodec (P4.F1.14, Q349; hash arm P4.F1.14b, Q350): a string, the codec
+// name, the operation and the extraParams list, a string result — Halcyon's
+// alphabets and hash names over the pin's Codecs/HalcyonStringCodec.cs at Pin10
+// 7dbaf74dd6, ported in crates/ferroan-scripting/src/halcyon.rs. The Rust body is
 // crate::functions::string_codec_entry, which maps the port onto the outcome
 // and answers the pin's two host effects; the pin's lines are cited there.
 //
@@ -37,6 +37,14 @@
 // records nothing. The wake itself is P4.23's table, so this records the number
 // and does not park the script.
 //
+// Q350's hash arm added a killed call's other half: when the codec answers the
+// null the VM refuses to push (a bad output codec, HalcyonStringCodec.cs
+// 219-224 with Interpreter.Actions.cs 28-31), the arm's own shout parks on the
+// thread-local channel beside the sleep's, and `pure_invoke`'s kill path in
+// executor.cpp speaks it on DEBUG_CHANNEL before the stop — the pin's chat
+// carries the shout line before the stop's line. This trampoline clears that
+// channel before the call for the reason it clears the sleep's.
+//
 // A fragment of the shim's one translation unit, not a standalone source: the
 // generated ferroan_bindings.inc includes it at the register_pure site in
 // executor.cpp, where FerroanPureArgs, pure_string, pure_int, pure_list,
@@ -54,6 +62,10 @@
 int iw_string_codec(lua_State *L) {
     // A previous call's number must not survive into this one.
     ferroan_codec_sleep_clear();
+    // Nor a previous killed call's parked shout (Q350): the kill path takes it,
+    // and a call that never reaches the body must not leave one for a later
+    // kill to speak.
+    ferroan_codec_shout_clear();
     // The registry's per-call clear (D181's Notes): a previous list call's
     // engine-reader raise may have left arenas for this entry to free.
     scene_arena_drain();

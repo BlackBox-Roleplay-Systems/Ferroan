@@ -51,8 +51,9 @@
 //! The estate ban delta's frame half (Q618): the ban branch the region's
 //! gate routes here runs against the live estate model — the cap, the
 //! duplicate, `EstateSettings.AddBan`'s own fold, the allow entry, the two
-//! removals — and answers the branch's alerts, the flush's allow-and-ban
-//! lists and the root agent's send-home.
+//! removals — and answers the branch's alerts, the flag that queues the
+//! flush's allow-and-ban lists, the two fan-out flags Q719's verdict
+//! reduces, and the root agent's send-home.
 //!
 //! The pin's worker mutates its one live `EstateSettings` object
 //! (`Scene.RegionInfo.EstateSettings`, `EstateManagementModule.cs` 915) and
@@ -118,20 +119,33 @@
 //!   es.EstateID)` — the allow list unfiltered, the ban list through
 //!   `SendBannedUserList`'s zero-id drop (6621–6633; a Rust row is never
 //!   null, so the zero test is the whole of what is left). The add branch
-//!   queues the reply only when neither refusal fired (1155–1156).
+//!   queues the entry only when neither refusal fired (1155–1156). Since
+//!   Q619 the branch answers the entry's flag and not the packets: the
+//!   allow branch (960–1013) writes the same dictionary entry for the same
+//!   client, and the flush reads the live lists after both ran, so the
+//!   frame's arm builds the pair once through
+//!   [`crate::estate::estate_allowed_or_ban_packets`].
 //!
 //! The store swap is not this row's: the pin's flush persists the changed
-//! settings (871) before it sends, and Ferroan writes no store row — the
-//! estate store's write path is the P2.0e4.w4 row's, the reopen P5.16e's
-//! (docs/found/Q618.md records it, as docs/found/Q617.md records the same
-//! for the manager list). The all-estates fan-out (bits 1 and 2, 920 and
-//! 936–956) is Q719's; this branch runs against this estate alone.
+//! settings (871) before it sends, and Ferroan writes no store row for this
+//! estate — the estate store's write path is the P2.0e4.w4 row's, the reopen
+//! P5.16e's (docs/found/Q618.md records it, as docs/found/Q617.md records
+//! the same for the manager list). The all-estates fan-out (Q719) rides this
+//! branch's flags: bits 1 and 2 (920, `doOtherEstates`) make the pin's
+//! worker walk `Scene.EstateDataService.GetEstatesByOwner` over the owner's
+//! other estates with the same ops per estate — the add's, with each estate's
+//! own row built at 1107–1115 (1097–1121), and the remove's at 1179–1188 —
+//! and [`EstateBranchSends::ran_add`] and [`EstateBranchSends::ran_remove`]
+//! say whether each loop would run. The live model stays this branch's
+//! alone; the region's fan-out worker applies the ops store-side, one
+//! bounded write per touched estate, stamping its rows with the verdict's
+//! one reading.
 
 use super::*;
 
 use crate::estate::{
     BAN_ADMIN_ALERT, BAN_ALREADY_ALERT, BAN_FULL_ALERT, BAN_NOT_LIST_ALERT, ESTATE_BAN_LIMIT,
-    ESTATE_CODE_ALLOW, ESTATE_CODE_BANS, EstateBanSends, EstateBansDelta, estate_list_packets,
+    EstateBansDelta, EstateBranchSends,
 };
 use crate::estate_store::EstateBan;
 
@@ -141,8 +155,10 @@ impl Scene {
     /// startup. The gate has already answered the outer gate (11149), the
     /// owner drop (816–817) and the permissions read (1068); what remains
     /// reads and writes the model, and the answer is what the requesting
-    /// viewer's feed receives — [`EstateBanSends::alerts`] in the pin's
-    /// inline order and [`EstateBanSends::replies`] the flush's two lists.
+    /// viewer's feed receives — [`EstateBranchSends::alerts`] in the pin's
+    /// inline order, [`EstateBranchSends::queued`] the flag that makes the
+    /// frame's arm send the flush's two lists, and the two fan-out flags
+    /// (Q719) the frame's arm reduces into the verdict.
     ///
     /// The send-home leg runs after both branches: the pin runs it inside
     /// the add branch, before the remove branch (1138–1150 then 1159), and
@@ -154,13 +170,22 @@ impl Scene {
         &mut self,
         agent: Uuid,
         delta: &EstateBansDelta,
-    ) -> EstateBanSends {
+    ) -> EstateBranchSends {
         let mut alerts = Vec::new();
         let mut queue_reply = false;
+        let mut changed = false;
         let mut send_home = false;
+        // The fan-out flags (Q719): the pin's `doOtherEstates` loops (1097–
+        // 1121 add, 1179–1188 remove) sit inside the structures below, so the
+        // flags say whether each loop would run for the owner's other
+        // estates — the add's inside all three refusals, the remove's inside
+        // the duplicate's hit.
+        let mut ran_add = false;
+        let mut ran_remove = false;
         // `Util.UnixTimeSinceEpoch()` (1143–1148), the stamp the pin writes
-        // into every new row (1132), through the frame's wall-clock seam so
-        // a replay pins the instant (Q510's `wall_override`).
+        // into every new row (1114 for the fan-out's, 1130 for this
+        // estate's), through the frame's wall-clock seam so a replay pins the
+        // instant (Q510's `wall_override`).
         let now = unix_seconds(self.wall_now());
         {
             let estate = &mut self.region_info.estate;
@@ -193,6 +218,10 @@ impl Scene {
                     alerts.push(BAN_ALREADY_ALERT.to_owned());
                     queue_reply = delta.need_reply;
                 } else {
+                    // 1097: the pin's fan-out loop runs here, before this
+                    // estate's own row (1123–1135) — the flag says the loop
+                    // ran (Q719).
+                    ran_add = true;
                     // The new row (1126–1133) through `AddBan`'s own fold
                     // (435–441). The cap needs no re-read: this branch's
                     // structure passed it a moment ago on the same thread,
@@ -226,6 +255,9 @@ impl Scene {
                     {
                         estate.allowed.remove(position);
                     }
+                    // 1135: the changed settings. Q723 stores the row here,
+                    // off the frame thread, through the region's estate writer.
+                    changed = true;
                     queue_reply = delta.need_reply;
                     // 1138: the send-home leg, run whether or not `AddBan`
                     // stored the row — the handler does not read the fold.
@@ -235,9 +267,17 @@ impl Scene {
             if delta.remove {
                 // 1166–1175: the first matching row decides `alreadyInList`.
                 if estate.bans.iter().any(|ban| ban.banned == delta.target) {
+                    // 1179: the pin's fan-out loop runs here, inside the
+                    // found row's branch and before this estate's own removal
+                    // (1190) — the flag says the loop ran (Q719).
+                    ran_remove = true;
                     // `RemoveBan` (448–452) iterates a copy and removes every
                     // matching row, so the retain form is the port.
                     estate.bans.retain(|ban| ban.banned != delta.target);
+                    // 1191: the changed settings, and only on the found path —
+                    // the miss alerts at 1192–1195 and marks nothing, so Q723
+                    // stores no row for it.
+                    changed = true;
                 } else {
                     // 1192–1195: the miss alerts; the reply queues either way.
                     alerts.push(BAN_NOT_LIST_ALERT.to_owned());
@@ -249,39 +289,18 @@ impl Scene {
         if send_home {
             self.estate_ban_send_home(delta.target);
         }
-        let mut replies = Vec::new();
-        if queue_reply {
-            // The flush's two lists (880–882), read after both branches ran:
-            // the allow list as `SendEstateList` takes it, unfiltered, and
-            // the ban list through `SendBannedUserList`'s zero-id drop
-            // (6624–6631).
-            let estate = &self.region_info.estate;
-            for packet in estate_list_packets(
-                agent,
-                delta.invoice,
-                estate.estate_id,
-                ESTATE_CODE_ALLOW,
-                &estate.allowed,
-            ) {
-                replies.push(packet);
-            }
-            let banned: Vec<Uuid> = estate
-                .bans
-                .iter()
-                .map(|ban| ban.banned)
-                .filter(|banned| !banned.is_nil())
-                .collect();
-            for packet in estate_list_packets(
-                agent,
-                delta.invoice,
-                estate.estate_id,
-                ESTATE_CODE_BANS,
-                &banned,
-            ) {
-                replies.push(packet);
-            }
+        // The pin's dictionary entry (845) rather than the pair itself: the
+        // allow branch may have queued the same entry for this client in the
+        // same delta (991–992, 1011–1012), and the flush reads the live lists
+        // after both branches ran (876–884), so the frame's arm builds the
+        // pair once from the two flags.
+        EstateBranchSends {
+            alerts,
+            queued: queue_reply,
+            ran_add,
+            ran_remove,
+            changed,
         }
-        EstateBanSends { alerts, replies }
     }
 
     /// The send-home leg (1138–1150): the pin reads

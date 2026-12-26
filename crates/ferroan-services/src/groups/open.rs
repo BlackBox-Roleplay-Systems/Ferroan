@@ -26,11 +26,17 @@
 // Copyright (c) 2026 Ferroan contributors
 //
 // Ported to Rust for Ferroan from
-//   Addons/OpenSim.Addons.Groups/Service/GroupsServiceBase.cs 36-90
+//   Addons/OpenSim.Addons.Groups/Service/GroupsServiceBase.cs 36-94
+//   Addons/OpenSim.Addons.Groups/Hypergrid/HGGroupsServiceRobustConnector.cs
+//     49-95 (the connector Q37f1 opens: the HomeURI chain, the two LoadPlugin
+//     keys and the ControlPlaneAccess the handler is built with)
+//   Addons/OpenSim.Addons.Groups/Local/GroupsServiceLocalConnectorModule.cs
+//     64-88 (the Init and Initialise Q747's local open follows)
 //   Addons/OpenSim.Addons.Groups/Remote/GroupsServiceRobustConnector.cs
 //     49-80 and 84-111 (the key gate's config half and the change-notifier
 //     factory Q33f ports; the gate itself is in http.rs)
 //   Addons/OpenSim.Addons.Groups/GroupsChangeNotice.cs 217-221 (ServersOf)
+//   Source/OpenSim.Framework/Util.cs 2154-2174 (GetConfigVarFromSections)
 //   Source/OpenSim.Services.GridService/GridService.cs 845-870 (GetOnlineRegions)
 //   Source/OpenSim.Services.Interfaces/IGridService.cs 150-161 (the ServerURI
 //     getter the list answers)
@@ -38,18 +44,27 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! Which ini turns `POST /groups` on, the two pools it opens, and the change
-//! notifier `[Groups] SecretKey` selects (P1.10f, Q33f).
+//! Which ini turns `POST /groups` on, the two pools it opens, the change
+//! notifier `[Groups] SecretKey` selects (P1.10f, Q33f), the standalone
+//! region's local service over the same two pools (Q747), and the hypergrid
+//! connector's own ini pass — the `HomeURI` chain, the two `LoadPlugin` keys and
+//! the `ControlPlaneAccess` its handler is built with (P1.14f1, Q37f1).
+
+use std::sync::Arc;
 
 use ferroan_config::Config;
-use ferroan_db::{Backend, Pool};
+use ferroan_db::{Backend, Pool, PoolCloser};
+use ferroan_http::control_plane::ControlPlaneAccess;
 
 use super::backend::GroupsStoreBackend;
+use super::hg::{HgGroupsHttp, HgGroupsService, HttpNoticeOrigin, NoticeOrigin};
 use super::http::GroupsHttp;
 use super::model::DEFAULT_REALM;
 use super::service::{GroupsError, GroupsService};
-use crate::connector;
+use crate::account::{AccountError, AccountPlugins, AccountService, AccountStore, SystemClock};
+use crate::connector::{self, Selection};
 use crate::griduser::{GridUserStore, StoreError as GridUserStoreError};
+use crate::offlineim::OfflineImService;
 
 /// The ini section the connector reads.
 pub const SECTION: &str = "Groups";
@@ -57,8 +72,36 @@ pub const SECTION: &str = "Groups";
 /// The connector Robust lists in `[ServiceList]` or `[Startup] ServiceConnectors`.
 pub const CONNECTOR: &str = "OpenSim.Addons.Groups.dll:GroupsServiceRobustConnector";
 
+/// The connector Robust lists for the hypergrid groups service, and the one
+/// `GridServer.HG.ini.example` names under `[ServiceList]`
+/// (`HGGroupsServiceRobustConnector.cs` 49-95, Q37f1). It is a second connector
+/// over the same `[Groups]` section, and a grid that serves both lists both
+/// gets both routes, each on the listener its own entry names:
+/// `GridServer.HG.ini.example` names them on two (140 the private one, 162 the
+/// public one).
+pub const HG_CONNECTOR: &str = "OpenSim.Addons.Groups.dll:HGGroupsServiceRobustConnector";
+
 /// The `[GridUserService] Realm` default (`GroupsServiceBase.cs` 42).
 const USER_REALM: &str = "GridUser";
+
+/// The `[Startup]` section of the `HomeURI` chain (`HGGroupsServiceRobustConnector.cs`
+/// 63-64), which reads `[Startup]`, then `[Hypergrid]`, then `[Groups]`.
+const STARTUP_SECTION: &str = "Startup";
+const HYPERGRID_SECTION: &str = "Hypergrid";
+
+/// The names `[Groups] OfflineIMService` and `[Groups] UserAccountService` carry
+/// in `GridServer.HG.ini.example` (1069-1070), and the bare class names the pin's
+/// `LoadPlugin` accepts for the same two interfaces.
+const OFFLINE_IM_SERVED: &[&str] = &[
+    "OfflineIMService",
+    "OpenSim.Addons.OfflineIM.dll",
+    "OpenSim.Addons.OfflineIM.dll:OfflineIMService",
+];
+const USER_ACCOUNT_SERVED: &[&str] = &[
+    "UserAccountService",
+    "OpenSim.Services.UserAccountService.dll",
+    "OpenSim.Services.UserAccountService.dll:UserAccountService",
+];
 
 /// Why the connector could not be opened.
 #[derive(Debug, thiserror::Error)]
@@ -73,11 +116,19 @@ pub enum GroupsOpenError {
     GridUser(#[from] GridUserStoreError),
     #[error(transparent)]
     Groups(#[from] super::store::StoreError),
+    /// The `[Groups] OfflineIMService` this connector opens for its invitations.
+    #[error(transparent)]
+    OfflineIm(#[from] crate::offlineim::OfflineImError),
+    /// The `[Groups] UserAccountService` the two universal-identifier
+    /// conversions read.
+    #[error(transparent)]
+    Account(#[from] AccountError),
 }
 
 impl GroupsHttp {
-    /// Whether this process serves the connector (see [`crate::connector`]).
-    pub fn selected(config: &Config, listen_port: u16) -> Result<bool, GroupsOpenError> {
+    /// The listener this process serves the connector on, and the section it
+    /// reads (see [`crate::connector::selected`]).
+    pub fn selected(config: &Config, listen_port: u16) -> Result<Selection, GroupsOpenError> {
         connector::selected(config, SECTION, CONNECTOR, listen_port)
             .map_err(GroupsOpenError::Config)
     }
@@ -94,31 +145,268 @@ impl GroupsHttp {
             .unwrap_or("")
             .to_string();
 
-        // `GroupsServiceBase` 46-92: `[Groups]` overrides `[DatabaseService]`,
-        // and `[GridUserService]` then overrides what `[Groups]` left. A key
-        // that is present wins, even when its value is empty, as Nini's
-        // `GetString` does; only an absent key falls through.
-        let ((provider, connection), (user_provider, user_connection)) = plugin_settings(config);
-        let backend = groups_backend(&provider)?;
-        let realm = setting(config, SECTION, "Realm", DEFAULT_REALM);
-        let pool = Pool::open(backend, &connection, &["os_groups_Store"]).await?;
-        let store = GroupsStoreBackend::open(pool, &realm)?;
-
-        let user_backend = griduser_backend(&user_provider)?;
-        let user_realm = setting(config, "GridUserService", "Realm", USER_REALM);
-        let user_pool = Pool::open(user_backend, &user_connection, &["GridUserStore"]).await?;
-        let griduser = GridUserStore::new(user_pool, &user_realm)?;
+        let service = open_service(config).await?;
 
         // `Initialise` 78-80: the notifier the key selects, built beside the
         // service it tells of changes.
         let (notifier, grid_closer) = change_notifier(config, &secret_key).await;
-        Ok(Self::with_key(
-            GroupsService::new(store, griduser),
-            secret_key,
-            notifier,
-            grid_closer,
+        Ok(Self::with_key(service, secret_key, notifier, grid_closer))
+    }
+}
+
+impl HgGroupsHttp {
+    /// The listener this process serves the hypergrid connector on, and the
+    /// section it reads (see [`crate::connector::selected`]). `[Groups]` is the
+    /// section [`GroupsHttp::selected`] reads and `HG_CONNECTOR` a different
+    /// module name in the same list, so the two entries are separate and may
+    /// name separate listeners: `GridServer.HG.ini.example` 162 names the
+    /// hypergrid connector on `${Const|PublicPort}` where its Groups V2 line
+    /// at 140 and `[Network] port` at 168 are on the private one.
+    pub fn selected(config: &Config, listen_port: u16) -> Result<Selection, GroupsOpenError> {
+        connector::selected(config, SECTION, HG_CONNECTOR, listen_port)
+            .map_err(GroupsOpenError::Config)
+    }
+
+    /// `HGGroupsServiceRobustConnector`'s constructor (49-95): the `HomeURI`
+    /// chain, the two plugin keys, then the service over the four pools they
+    /// name — the group store, the grid user store, the offline IM store and
+    /// the account store — and the `ControlPlaneAccess` its handler gates
+    /// `POSTGROUP` and `ADDNOTICE` with (94). The origin is the pin's default,
+    /// [`HttpNoticeOrigin`].
+    pub async fn open(config: &Config) -> Result<Self, GroupsOpenError> {
+        Self::open_with_origin(config, Arc::new(HttpNoticeOrigin)).await
+    }
+
+    /// [`HgGroupsHttp::open`] with the origin seam the pin's own property is
+    /// (`HGGroupsService.cs` 58-63, "Replaced in tests"): the grid a notice's
+    /// origin check asks. The pin assigns the property after construction and
+    /// its oracle assigns a recording lambda there; this is the same seam, and
+    /// [`crate::groups::NoticeOrigin`]'s own document names it as the test's.
+    pub async fn open_with_origin(
+        config: &Config,
+        origin: Arc<dyn NoticeOrigin>,
+    ) -> Result<Self, GroupsOpenError> {
+        let home_uri = home_uri(config)?;
+        if !config.section_names().any(|name| name == SECTION) {
+            return Err(GroupsOpenError::Config(format!(
+                "[Groups.RobustHGConnector]: {SECTION} section does not exist"
+            )));
+        }
+        connector::require_http(config).map_err(GroupsOpenError::Config)?;
+        connector::require_no_auth(config, SECTION).map_err(GroupsOpenError::Config)?;
+
+        let (offline_im, im_closer) = open_offline_im(config).await?;
+        // A refusal below here returns no `HgGroupsHttp`, so its `close` cannot
+        // run for it and every pool already open is closed on the way out,
+        // leaving no handle behind for the folder a test opened it in to be removed
+        // from. `open_user_accounts` (314-364) closes its own pool at 344 and 360;
+        // these close the handles the caller holds.
+        let (accounts, account_closer) = match open_user_accounts(config).await {
+            Ok(pair) => pair,
+            Err(error) => {
+                im_closer.close().await;
+                return Err(error);
+            }
+        };
+        let service = match open_service(config).await {
+            Ok(service) => service,
+            Err(error) => {
+                im_closer.close().await;
+                account_closer.close().await;
+                return Err(error);
+            }
+        };
+        let service = HgGroupsService::new(
+            Arc::new(service),
+            Arc::new(offline_im),
+            Arc::new(accounts),
+            &home_uri,
+            origin,
+        );
+        // The trusted-host list is read last, as the pin reads it at
+        // `HGGroupsServiceRobustConnector.cs` 94 beside the handler it builds
+        // there, so a refusal of it arrives with all four pools already open.
+        let access = match ControlPlaneAccess::from_config(config) {
+            Ok(access) => access,
+            Err(error) => {
+                service.service().close().await;
+                im_closer.close().await;
+                account_closer.close().await;
+                return Err(GroupsOpenError::Config(error.to_string()));
+            }
+        };
+        Ok(Self::new(
+            Arc::new(service),
+            access,
+            vec![im_closer, account_closer],
         ))
     }
+}
+
+/// `Util.GetConfigVarFromSections<string>(config, "HomeURI", ["Startup",
+/// "Hypergrid", "Groups"], "")` (`HGGroupsServiceRobustConnector.cs` 63-64).
+///
+/// The chain does **not** stop at the first section that has the key. The loop
+/// (`Util.cs` 2154-2174) walks all three and lets the last one overwrite what
+/// came before, and `cnf.GetString(varname, val)` answers the stored value
+/// whenever the key is present — an empty one included — so an empty
+/// `[Groups] HomeURI` overwrites a `[Hypergrid] HomeURI` beside it and the
+/// throw below answers. A section that is absent, or present without the key,
+/// leaves the running value alone.
+///
+/// An empty result is the pin's throw (65-66) with its message, which names the
+/// config section the connector reads rather than the literal `Groups`.
+fn home_uri(config: &Config) -> Result<String, GroupsOpenError> {
+    let mut home = String::new();
+    for section in [STARTUP_SECTION, HYPERGRID_SECTION, SECTION] {
+        if let Some(text) = config.get(section, "HomeURI") {
+            home = text.to_string();
+        }
+    }
+    if home.is_empty() {
+        return Err(GroupsOpenError::Config(format!(
+            "[Groups.RobustHGConnector]: please provide the HomeURI [Startup] or in section {SECTION}"
+        )));
+    }
+    Ok(home)
+}
+
+/// `cnf.GetString(key, string.Empty)` then `ServerUtils.LoadPlugin<T>`
+/// (72-90): the empty key is the pin's throw with its message, and a name this
+/// build does not serve is the load that fails. `LoadPlugin` throws when the DLL
+/// is not the interface named, so the connector's constructor throws either way
+/// and Robust's start stops; the two answers are one here, and the message names
+/// the key, as the pin's does.
+fn served_module(config: &Config, key: &str, served: &[&str]) -> Result<(), GroupsOpenError> {
+    let module = setting(config, SECTION, key, "");
+    if module.is_empty() {
+        return Err(GroupsOpenError::Config(format!(
+            "[Groups.RobustHGConnector]: please provide {key} in section {SECTION}"
+        )));
+    }
+    if !served.contains(&module.as_str()) {
+        return Err(GroupsOpenError::Config(format!(
+            "[Groups.RobustHGConnector]: could not load {module}"
+        )));
+    }
+    Ok(())
+}
+
+/// `[Groups] OfflineIMService` (72-80), the service the group invitation is
+/// stored with (`HGGroupsService.cs` 333-334). `OpenSim.Addons.OfflineIM.dll`
+/// reads `[Messaging]` over `[DatabaseService]`, which is what
+/// [`crate::offlineim::open_service`] does.
+///
+/// The closer comes back beside the service because the service does not hand
+/// its pool back: [`HgGroupsHttp::close`] holds it and closes it there.
+async fn open_offline_im(
+    config: &Config,
+) -> Result<(OfflineImService, PoolCloser), GroupsOpenError> {
+    served_module(config, "OfflineIMService", OFFLINE_IM_SERVED)?;
+    let service = crate::offlineim::open_service(config)
+        .await
+        .map_err(GroupsOpenError::OfflineIm)?;
+    let closer = service.closer();
+    Ok((service, closer))
+}
+
+/// `[Groups] UserAccountService` (82-90), the account store the two
+/// universal-identifier conversions read. `OpenSim.Services.UserAccountService.dll`
+/// reads `[UserAccountService]` over `[DatabaseService]`, the same two sections
+/// [`crate::account::AccountHttp::open`] and `profiles/http.rs`'s account lookup
+/// read, and an empty value there falls through to the next one as it does in
+/// both of them. Only the SQLite store this build opens is served; MySQL and
+/// PostgreSQL wait for P1.A1 (#59), and the refusal is
+/// [`crate::account::AccountHttp::open`]'s own message.
+async fn open_user_accounts(
+    config: &Config,
+) -> Result<(AccountService, PoolCloser), GroupsOpenError> {
+    served_module(config, "UserAccountService", USER_ACCOUNT_SERVED)?;
+    let provider = connector::nonempty(config, "UserAccountService", "StorageProvider")
+        .or_else(|| connector::nonempty(config, "DatabaseService", "StorageProvider"))
+        .ok_or(GroupsOpenError::Config(
+            "No StorageProvider configured".to_string(),
+        ))?;
+    if !provider.contains("SQLite") {
+        return Err(GroupsOpenError::Config(
+            "this account service only opens a SQLite store; MySQL and PostgreSQL wait for \
+             P1.A1 (#59)"
+                .to_string(),
+        ));
+    }
+    let connection = connector::nonempty(config, "UserAccountService", "ConnectionString")
+        .or_else(|| connector::nonempty(config, "DatabaseService", "ConnectionString"))
+        .ok_or(GroupsOpenError::Config(
+            "No ConnectionString configured".to_string(),
+        ))?;
+    let realm =
+        connector::nonempty(config, "UserAccountService", "Realm").unwrap_or("UserAccounts");
+    let pool = Pool::open(Backend::Sqlite, connection, &["UserAccount"]).await?;
+    // The handle is taken before the pool moves into the store, which does not
+    // hand it back; [`HgGroupsHttp::close`] holds it.
+    let closer = pool.closer();
+    let store = match AccountStore::new(pool, realm) {
+        Ok(store) => store,
+        Err(error) => {
+            closer.close().await;
+            return Err(GroupsOpenError::from(AccountError::Store(error)));
+        }
+    };
+    // The hypergrid service reads account rows to convert an id into a
+    // universal identifier — its one call is `get_by_principal`
+    // (`groups/hg.rs` 1070-1074) — and never creates one, so it holds no
+    // plugins, as the profiles account lookup does. `CreateDefaultAvatarEntries`
+    // is not read from here either: its only reader is `create_user`
+    // (`account/service.rs` 330), which this path cannot reach.
+    match AccountService::open(store, Arc::new(SystemClock), AccountPlugins::none()).await {
+        Ok(service) => Ok((service, closer)),
+        // `open` writes the god row before it answers, so a store that refuses
+        // it has been opened already and its handle is closed here rather than
+        // left to the pool's own drop.
+        Err(error) => {
+            closer.close().await;
+            Err(GroupsOpenError::from(AccountError::Store(error)))
+        }
+    }
+}
+
+/// The service both connectors open: `GroupsServiceBase` 46-94 — `[Groups]`
+/// overrides `[DatabaseService]`, and `[GridUserService]` then overrides what
+/// `[Groups]` left. A key that is present wins, even when its value is empty,
+/// as Nini's `GetString` does; only an absent key falls through. The two pools
+/// open beside the service, and an empty `StorageProvider` is the pin's first
+/// throw (74-75), carrying its message.
+async fn open_service(config: &Config) -> Result<GroupsService, GroupsOpenError> {
+    let ((provider, connection), (user_provider, user_connection)) = plugin_settings(config);
+    let backend = groups_backend(&provider)?;
+    let realm = setting(config, SECTION, "Realm", DEFAULT_REALM);
+    let pool = Pool::open(backend, &connection, &["os_groups_Store"]).await?;
+    let store = GroupsStoreBackend::open(pool, &realm)?;
+
+    let user_backend = griduser_backend(&user_provider)?;
+    let user_realm = setting(config, "GridUserService", "Realm", USER_REALM);
+    let user_pool = Pool::open(user_backend, &user_connection, &["GridUserStore"]).await?;
+    let griduser = GridUserStore::new(user_pool, &user_realm)?;
+
+    // `GroupsService.cs` 150-165: the connector's constructor starts the
+    // once-a-day retention pass, and this is the constructor both connectors
+    // run, so the pass starts here and not in `GroupsService::new`, which a
+    // test also calls.
+    Ok(GroupsService::new(store, griduser).start_cleanup())
+}
+
+/// `GroupsServiceLocalConnectorModule.Init` (64-68): what a standalone region
+/// constructs when its configuration names the local connector — the service
+/// over the two pools the config names, with no HTTP checks, no secret key and
+/// no change notifier, because the pin's local module has none of those. The
+/// module's own gates (`Initialise` 72-88: the `[Groups]` section, `Enabled`,
+/// the connector's name) belong to the caller — the region reads them in its
+/// config pass, as the pin's `Initialise` reads them before it calls `Init`
+/// at 84. A failure here is the pin's constructor throwing inside
+/// `Initialise`, which the module loader does not catch
+/// (`RegionModulesControllerPlugin.cs` 173-184): the region's start stops.
+pub async fn open_local_service(config: &Config) -> Result<GroupsService, GroupsOpenError> {
+    open_service(config).await
 }
 
 /// `ChangeNotifier` (`GroupsServiceRobustConnector.cs` 84-111): the notifier
@@ -241,11 +529,11 @@ async fn online_region_servers(
 }
 
 /// `GroupsServiceBase` 46-92: the two plugins' `StorageProvider` and
-/// `ConnectionString`, the groups pair first. One function, and the one `open`
-/// calls, so that the inheritance the test below reads is the inheritance the
-/// connector uses: a private function `open` does not call is a build error
-/// under this workspace's warnings as errors, so the pair cannot be quietly
-/// re-derived from `[DatabaseService]` at the call site.
+/// `ConnectionString`, the groups pair first. One function, and the one
+/// `open_service` calls, so that the inheritance the test below reads is the
+/// inheritance both opens use: a private function neither open calls is a
+/// build error under this workspace's warnings as errors, so the pair cannot
+/// be quietly re-derived from `[DatabaseService]` at the call site.
 fn plugin_settings(config: &Config) -> ((String, String), (String, String)) {
     let groups = groups_settings(config);
     let users = grid_user_settings(config, (&groups.0, &groups.1));
@@ -296,7 +584,16 @@ fn setting(config: &Config, section: &str, key: &str, default: &str) -> String {
 /// its store opens, and an unknown provider is a configuration mistake that
 /// names what the service opens, as `griduser_backend` does. The mapping is
 /// the name only — each store's own `new` refuses a pool of another engine.
+/// An empty provider is the pin's first throw (`GroupsServiceBase.cs` 74-75),
+/// and both opens carry its message; `griduser_backend` keeps its narrowing,
+/// because the pin's users-module throw (93-94) is a load that failed and not
+/// an empty check.
 fn groups_backend(provider: &str) -> Result<Backend, GroupsOpenError> {
+    if provider.is_empty() {
+        return Err(GroupsOpenError::Config(
+            "No StorageProvider configured".to_string(),
+        ));
+    }
     if provider.contains("SQLite") {
         Ok(Backend::Sqlite)
     } else if provider.contains("MySQL") {
@@ -752,5 +1049,189 @@ mod tests {
         assert!(groups_backend("OpenSim.Data.InMemory.dll").is_err());
         assert!(griduser_backend("OpenSim.Data.PGSQL.dll").is_ok());
         assert!(griduser_backend("OpenSim.Data.InMemory.dll").is_err());
+    }
+
+    /// `GroupsServiceBase.cs` 74-75: an empty `StorageProvider` is the pin's
+    /// first throw, and both opens carry its message — the region's start
+    /// stops with it (Q747). The users-module throw (93-94) is a load that
+    /// failed and not an empty check, so `griduser_backend` keeps its own
+    /// narrowing message for the empty name.
+    #[test]
+    fn an_empty_provider_carries_the_pins_message() {
+        let error = groups_backend("").expect_err("empty is the pin's throw");
+        assert!(
+            matches!(&error, GroupsOpenError::Config(message) if message == "No StorageProvider configured"),
+            "{error}"
+        );
+        assert!(matches!(
+            griduser_backend(""),
+            Err(GroupsOpenError::Config(_))
+        ));
+    }
+
+    /// Seeds the membership seed's East group into a copied store. The SQLite
+    /// fixture carries the pin's schema and no rows — the oracle and the live
+    /// phase seed before they read — so a test that reads a row has to seed
+    /// it. The insert is the seed's own (`fixtures/group-memberships/seed.sql`
+    /// 3-4), with the ids the service's row read requires explicit.
+    async fn seed_east_group(path: &std::path::Path) {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(path)
+                    .create_if_missing(false),
+            )
+            .await
+            .expect("the seed pool opens");
+        sqlx::query(
+            "INSERT INTO os_groups_groups(GroupID,Name,InsigniaID,FounderID,OwnerRoleID) \
+             VALUES ('00000000-0000-0000-0000-00000000000a','East', \
+             '00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000002', \
+             '00000000-0000-0000-0000-000000000020')",
+        )
+        .execute(&pool)
+        .await
+        .expect("the seed insert lands");
+        ferroan_db::close_sqlx_pool(&pool).await;
+    }
+
+    /// `open_local_service` (Q747): the standalone connector's construction
+    /// over the same two pools `GroupsHttp::open` takes — no section gate, no
+    /// HTTP checks, no notifier — and `close` leaves no handle behind, which
+    /// Windows removal needs (docs/TESTING.md). The groups fixture holds the
+    /// pin's schema and no rows, so the test seeds East and the read proves
+    /// the row comes back through the service the connector holds.
+    #[tokio::test]
+    async fn the_local_service_opens_the_same_two_pools() {
+        let stores = sealed_stores("ferroan-groups-local-service");
+        seed_east_group(&stores.groups_db).await;
+        let service = open_local_service(&config_for(&stores, None))
+            .await
+            .expect("the local service opens");
+        let group = service
+            .group_by_id(Uuid::from_u128(10))
+            .await
+            .expect("the seeded group reads")
+            .expect("the seeded East group is present");
+        assert_eq!(group.group_name, "East");
+        service.close().await;
+        stores.dir.assert_removed();
+    }
+
+    /// `Util.GetConfigVarFromSections`'s chain rule over `HomeURI`
+    /// (`HGGroupsServiceRobustConnector.cs` 63-64 over `Util.cs` 2154-2174):
+    /// all three sections are walked, a section that has the key replaces what
+    /// came before it, and a section that is absent or present without the key
+    /// leaves the running value alone. An empty value is a value, so the last
+    /// section to carry the key wins even when it carries nothing and the chain
+    /// then answers empty — the pin's throw at 65-66, whose message names
+    /// `[Startup]` and the config section and leaves `[Hypergrid]` out of its
+    /// own text.
+    ///
+    /// The accepted values are read off `home_uri` itself, because an opened
+    /// connector does not expose the URI it was built with and the four pools
+    /// behind `open_with_origin` are not the point of a chain rule. The two
+    /// empty results are driven through the connector's real open in
+    /// `tests/groups_service.rs`'s `the_connector_ini_pass_refuses_before_it_opens_a_pool`.
+    #[test]
+    fn the_home_uri_chain_takes_the_last_section_that_has_the_key() {
+        /// The pin's throw message, written out rather than read from the
+        /// product: a test that quotes `home_uri`'s own string cannot notice
+        /// the message moving.
+        const EMPTY_HOME: &str = "[Groups.RobustHGConnector]: please provide the HomeURI \
+                                  [Startup] or in section Groups";
+        let chain = |text: &str| {
+            home_uri(&Config::parse(text).expect("config")).map_err(|error| error.to_string())
+        };
+
+        // `[Startup]` alone, and `[Hypergrid]` replacing it.
+        assert_eq!(
+            chain("[Startup]\nHomeURI=http://startup.example/\n"),
+            Ok("http://startup.example/".to_string())
+        );
+        assert_eq!(
+            chain(
+                "[Startup]\nHomeURI=http://startup.example/\n\
+                  [Hypergrid]\nHomeURI=http://hypergrid.example/\n"
+            ),
+            Ok("http://hypergrid.example/".to_string())
+        );
+        // A section that is absent, and one present without the key, leave the
+        // running value alone: `[Groups]` is last of the three and holds only a
+        // realm here.
+        assert_eq!(
+            chain(
+                "[Hypergrid]\nHomeURI=http://hypergrid.example/\n\
+                  [Groups]\nRealm=os_groups\n"
+            ),
+            Ok("http://hypergrid.example/".to_string())
+        );
+        // The last section wins even when what it carries is nothing, which is
+        // the face a `[Startup]` URI alone cannot reach: an empty `[Groups]
+        // HomeURI` overwrites both URIs beside it and the chain answers nothing.
+        assert_eq!(
+            chain(
+                "[Startup]\nHomeURI=http://startup.example/\n\
+                  [Hypergrid]\nHomeURI=http://hypergrid.example/\n\
+                  [Groups]\nHomeURI=\n"
+            ),
+            Err(EMPTY_HOME.to_string())
+        );
+        assert_eq!(chain("[Startup]\nHomeURI=\n"), Err(EMPTY_HOME.to_string()));
+        // No section carries the key at all.
+        assert_eq!(
+            chain("[Groups]\nRealm=os_groups\n"),
+            Err(EMPTY_HOME.to_string())
+        );
+    }
+
+    /// `open_service` is the production caller of the retention pass, and this
+    /// is the only witness that reaches it. Every retention test in
+    /// `groups/tests.rs` builds its service by hand and calls
+    /// `start_cleanup_after` itself, so a pass that `open_service` never started
+    /// would leave the whole suite green and `delete_old_notices` and
+    /// `delete_old_invites` back with no caller but a test — the defect this
+    /// item's second point exists to close. Both opens are read here, the
+    /// connector's and the region's, each over its own temporary stores: the
+    /// pin starts its timer in the constructor each of its connectors runs
+    /// (`GroupsService.cs` 150-165), and Ferroan's one `open_service` stands in
+    /// for that constructor.
+    #[tokio::test]
+    async fn both_opens_attach_the_retention_pass_and_close_stops_it() {
+        let stores = sealed_stores("ferroan-groups-open-retention");
+        let http = GroupsHttp::open(&config_for(&stores, None))
+            .await
+            .expect("the connector opens");
+        assert!(
+            http.service().retention_pass_attached(),
+            "the connector's open attaches the pin's once-a-day pass"
+        );
+        assert!(
+            !http.service().retention_pass_stopped(),
+            "the pass reads as running before the close"
+        );
+        http.close().await;
+        assert!(
+            http.service().retention_pass_stopped(),
+            "the connector's close stopped the pass its open attached"
+        );
+        stores.dir.assert_removed();
+
+        let stores = sealed_stores("ferroan-groups-local-open-retention");
+        let service = open_local_service(&config_for(&stores, None))
+            .await
+            .expect("the local service opens");
+        assert!(
+            service.retention_pass_attached(),
+            "the region's open attaches the same pass"
+        );
+        assert!(!service.retention_pass_stopped());
+        service.close().await;
+        assert!(
+            service.retention_pass_stopped(),
+            "the region's close stopped the pass its open attached"
+        );
+        stores.dir.assert_removed();
     }
 }

@@ -41,11 +41,13 @@
 //! comparison asserts the two agree: a cap raised in the product fails that
 //! comparison instead of moving the input with it. Three published bounds are
 //! not crossed, and the record says so in each one's own row:
-//! `regions.results` and `regions.null-regions`, which no fuzzed input grows to
-//! 1,024 rows or 4,096 distinct ids and which `regions_null_bounds.rs` 66–78
-//! and `src/regions/tests.rs` 679–703 refuse one past, and
-//! `experience.list-rows`, which this file's pool refuses every store call
-//! before it can reach.
+//! `regions.null-regions`, which no fuzzed input grows to 4,096 distinct ids
+//! and which `src/regions/tests.rs` refuses one past; `experience.list-rows`,
+//! which this file's pool refuses every store call before it can reach; and
+//! `regions.results`, which no fuzzed input grows to 16,384 rows and which Q823
+//! turned soft — it answers the rows up to its ceiling and reports the cut — so
+//! `REGIONS_RESULTS` below is an upper bound on these lists and not a refusal
+//! this file drives.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -78,8 +80,10 @@ const EXPERIENCE_ITERATIONS: usize = 300;
 const FORM_ITERATIONS: usize = 1_000;
 
 /// `regions.results` (`docs/LIMITS.md`), written out because the constant that
-/// fills it is not public.
-const REGIONS_RESULTS: usize = 1_024;
+/// fills it is not public. Every check below is an upper bound on a list this
+/// fuzz builds far smaller than the ceiling, so the figure it names is the
+/// published one and not a count this file reaches.
+const REGIONS_RESULTS: usize = 16 * 1024;
 /// `regions.fields` (`docs/LIMITS.md`).
 const REGIONS_FIELDS: usize = 64;
 /// `regions.row-bytes` (`docs/LIMITS.md`).

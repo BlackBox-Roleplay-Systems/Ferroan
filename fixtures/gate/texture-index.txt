@@ -1,0 +1,6 @@
+# Observation index for the texture row. The green manifest line (Q81,
+# P2.12) names this file as the observation:
+# texture required pass xtask/src/gate_baselines/texture.txt fixtures/gate/texture-index.txt
+scenario: texture
+csharp: fixtures/gate/texture-csharp.txt
+ferroan: fixtures/gate/texture-ferroan.txt

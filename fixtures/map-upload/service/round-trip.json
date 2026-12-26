@@ -1,0 +1,66 @@
+{
+  "case": "service-round-trip",
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "input": {
+    "path": "tiles/ferroan-prim-256.jpg",
+    "length": 2689,
+    "sha256": "a5d4281967c1d68727b009045c6cae41cbba6a76ce26e186bb4a375832a99a44",
+    "decoded": [
+      256,
+      256
+    ]
+  },
+  "add": {
+    "accepted": true,
+    "reason": ""
+  },
+  "water": {
+    "size": [
+      256,
+      256
+    ],
+    "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+  },
+  "fetch": {
+    "file_name": "map-1-0-0-objects.jpg",
+    "length": 1260,
+    "sha256": "69dcd3382298655494ab5dde48dbfc830468fb5b17cd1917674c799b5aa2b406",
+    "format": ".jpg",
+    "is_water_jpeg": false,
+    "decoded": [
+      256,
+      256
+    ]
+  },
+  "missing": {
+    "file_name": "map-1-9-9-objects.jpg",
+    "format": ".jpg",
+    "is_water_jpeg": true
+  },
+  "pixels": {
+    "prim_colour": [
+      55,
+      155,
+      205
+    ],
+    "tolerance": 24,
+    "posted": {
+      "count": 64,
+      "bounds": [
+        6,
+        231,
+        13,
+        238
+      ]
+    },
+    "fetched": {
+      "count": 50,
+      "bounds": [
+        6,
+        231,
+        13,
+        238
+      ]
+    }
+  }
+}

@@ -261,7 +261,7 @@ impl LaneMode {
 
 /// One argument on the request wire the host function packed
 /// (`executor.cpp` `LaneArgKind`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum LaneArg {
     /// An LSL string.
     String(Vec<u8>),
@@ -269,6 +269,10 @@ pub enum LaneArg {
     Key(Vec<u8>),
     /// An LSL integer.
     Int(i64),
+    /// An LSL float (Q474), the f32 the engine's `LST_FLOATINGPOINT` value
+    /// narrows to — the same widening the VM stores, so the bits crossing are
+    /// the VM's own. NaN and the infinities cross as their bit patterns.
+    Float(f32),
 }
 
 /// The value a lane call answers with, which the host function's continuation
@@ -1115,10 +1119,12 @@ const MAX_LANE_FUNCTION_BYTES: usize = 128;
 const WIRE_ARG_STRING: u8 = 0;
 const WIRE_ARG_KEY: u8 = 1;
 const WIRE_ARG_INT: u8 = 2;
+const WIRE_ARG_FLOAT: u8 = 3;
 
 /// Parses the request wire the host function packed
 /// (`[u32 fn_len][fn bytes][u32 count][args...]`, each argument
-/// `[u8 kind][u32 len][bytes]` or `[u8 kind][i64 value]`, little endian).
+/// `[u8 kind][u32 len][bytes]`, `[u8 kind][i64 value]` or
+/// `[u8 kind][u32 float bits]`, little endian).
 /// Every length is checked against the wire before it is copied, so a wire the
 /// shim could not have produced is a clean fault, not an out-of-bounds read.
 /// The wire is the script's own strings and keys, bounded by the engine's
@@ -1187,6 +1193,14 @@ pub(crate) fn parse_request(wire: &[u8]) -> Result<(String, Vec<LaneArg>), LaneF
                 ]);
                 at += 8;
                 args.push(LaneArg::Int(value));
+            }
+            WIRE_ARG_FLOAT => {
+                if wire.len().saturating_sub(at) < 4 {
+                    return Err(truncated());
+                }
+                let bits = u32::from_le_bytes([wire[at], wire[at + 1], wire[at + 2], wire[at + 3]]);
+                at += 4;
+                args.push(LaneArg::Float(f32::from_bits(bits)));
             }
             _ => {
                 return Err(LaneFault {

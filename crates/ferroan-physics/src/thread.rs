@@ -28,7 +28,9 @@
 //! and 3107–3118). The stock scenario places the drop box and caches the pose
 //! read after the backend step (P3.64). An ordinary region leaves that box
 //! absent. A zero-step reply keeps the cached pose. Avatars stay on the
-//! stand-in until P3.76.
+//! stand-in until P3.76. A frame whose region ini says `[Startup] physics = Jolt`
+//! puts its walking avatars on Jolt characters and reads the drain off that same
+//! heartbeat post instead (Q153c, D38).
 
 use std::cell::Cell;
 use std::error::Error;
@@ -46,6 +48,7 @@ use crate::camera_ray::{
     CAMERA_RAY_BACKLOG, CameraRay, CameraReply, CastLimits, PendingRay, queue_miss,
 };
 
+use crate::character::HoverRequest;
 use crate::dilation::DilationWindow;
 use crate::jolt_config::{self, BasicForces, JoltLoad};
 use crate::native::{NativeError, PhysicsSystem, RegionScene, SceneBodyState, SceneSettings};
@@ -295,6 +298,172 @@ pub struct BodyReply {
     pub changed: bool,
 }
 
+/// The movement one character reads on the step it is created or next stepped
+/// on: `SetCharacterMovement`'s four arguments (`JoltPhysicsBackend.cs` 3954),
+/// which `JoltCharacter.PushMovement` (239-248) sends as the desired velocity,
+/// the stored jump latch and the flying flag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CharacterMovement {
+    /// The handle `add_character` returned for this character.
+    pub handle: u32,
+    /// `DesiredVelocity()` (254-265): the request the scene's movement wrote,
+    /// already scaled by the `[Jolt]` speed factor.
+    pub desired: [f32; 3],
+    /// `_jumpLatched`, sent as it stands and not cleared here (245).
+    pub jump: bool,
+    /// `_flying` (245), which the backend reads to scale gravity and the push.
+    pub flying: bool,
+}
+
+/// One avatar to create, with the intent it is pushed with on the same post
+/// (Q153c, the independent review's FIX 2).
+///
+/// The pin has no frame between a create and its first intent: `CreateCharacterInternal`
+/// calls `PushMovement` straight after `_backend.CreateCharacter`, "so frame 1
+/// already has flying/desired set and reports a valid state"
+/// (`JoltCharacter.cs` 155-174), and `ScenePresence.AddToPhysicalScene` then sets
+/// `SetAlwaysRun`, whose setter pushes again (`ScenePresence.cs` 5550-5559,
+/// `JoltCharacter.cs` 429-432). A handle-keyed movement list cannot carry that:
+/// the handle does not exist until the worker answers, and the answer arrives
+/// after the step. So the intent rides the create.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CharacterCreate {
+    /// The `CharacterDesc` `CreateCharacter` receives.
+    pub desc: crate::MarkerDesc,
+    /// `DesiredVelocity()` (`JoltCharacter.cs` 254-265) as the presence already
+    /// holds it, which `PushMovement` (239-248) sends with the stored latch and
+    /// the flying flag.
+    pub desired: [f32; 3],
+    /// `_jumpLatched` (`JoltCharacter.cs` 245), false at construction.
+    pub jump: bool,
+    /// `_flying` (`JoltCharacter.cs` 104), which the constructor stores from
+    /// `AddAvatar`'s `isFlying` and the backend reads to scale gravity.
+    pub flying: bool,
+}
+
+/// One character's position set, on the post that carries it (Q153c, the
+/// independent review's FIX 1).
+///
+/// `SetCharacterTransform` (`JoltPhysicsBackend.cs` 3795-3807) is what the
+/// actor's `Position` setter forwards (`JoltCharacter.cs` 281-293), which is
+/// what `ScenePresence.AbsolutePosition`'s setter writes
+/// (`ScenePresence.cs` 829-843) on a teleport, a bot teleport and a ban
+/// enforcement. The controller takes the position and the rotation and is marked
+/// `Placed`, so the next step reads the placed set-out and the drain does not
+/// hand the old position back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CharacterTransform {
+    /// The handle `add_character` returned for this character.
+    pub handle: u32,
+    /// The position the scene wrote, in region coordinates, the capsule centre.
+    pub position: [f32; 3],
+    /// The rotation the actor holds, which the pin forwards beside the position.
+    pub orientation: [f32; 4],
+}
+
+/// One heartbeat's character work: what the frame's owner decided this frame,
+/// applied on the physics thread before the step (Q153c).
+///
+/// The four lists are the pin's entry points and their order is the frame's, not
+/// the pin's: `RemoveAvatar` and `CreateAvatar` run outside `Simulate` on the
+/// login and leave threads (`JoltScene.cs` 1157-1231), `PushMovement` runs from
+/// `ScenePresence.Update` before it (`JoltCharacter.cs` 239-248) and the
+/// `AbsolutePosition` setter's `SetCharacterTransform` runs on the teleport
+/// thread (`ScenePresence.cs` 829-843). Ferroan's frame thread owns the scene
+/// (D39) and makes one blocking post per frame, so all of them ride that post
+/// and the thread applies them in the order here — removes, then creates with
+/// the intent each is pushed with, then position sets, then movement — before
+/// anything it steps. A frame with no characters to change sends empty lists,
+/// and the heartbeat costs what it costs today.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CharacterWork {
+    /// Avatars to create, in the order the frame walked them, each with the
+    /// intent the pin pushes on the same post. Each descriptor's `user_data` is
+    /// that avatar's local id, which the pin's `CreateAvatar` puts on the record
+    /// as `LocalID` (`JoltCharacter.cs` 100, 165) and the drain echoes back
+    /// (`SceneCharacterState::user_data`).
+    pub create: Vec<CharacterCreate>,
+    /// Handles to remove. A handle the scene does not hold is reported, not
+    /// fatal: the frame's owner and the scene can disagree for one frame when
+    /// a create was refused.
+    pub remove: Vec<u32>,
+    /// Position sets for live characters, by handle, applied after the creates
+    /// and before the movements. An empty list is the ordinary frame.
+    pub transforms: Vec<CharacterTransform>,
+    /// The movement each live character reads on this heartbeat's step, by
+    /// handle.
+    pub movement: Vec<CharacterMovement>,
+}
+
+/// One character operation the physics thread refused, and the id it names. A
+/// refused [`CharacterWork::create`] carries the descriptor's local id, the one
+/// id the frame can name a presence by. Every other entry carries the handle the
+/// worker gave it, and a create's own pushed intent is one of them: the worker
+/// pushes that as a [`CharacterOp::Movement`] only once the create has answered
+/// with a handle to refuse. The frame logs one line per entry; the list is
+/// bounded by the work it answers, which is bounded by the region's presence
+/// count and, for a create, by `physics.scene-characters`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CharacterRefusal {
+    /// The id the operation named.
+    pub id: u32,
+    /// Which of the four it was.
+    pub op: CharacterOp,
+}
+
+/// Which list a [`CharacterRefusal`] came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CharacterOp {
+    /// `CreateCharacter` refused the descriptor (`JoltPhysicsBackend.cs` 3037).
+    Create,
+    /// `RemoveCharacter` found no such handle (3760).
+    Remove,
+    /// `SetCharacterTransform` refused the position, the orientation or the
+    /// handle (3795-3807).
+    Transform,
+    /// `SetCharacterMovement` refused the desired velocity or the handle (3954).
+    Movement,
+}
+
+/// What one heartbeat's character work answered (Q153c).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CharacterAnswer {
+    /// The handles the creates made, as `(user_data, handle)` pairs in the
+    /// order the frame asked. A create the scene refused is absent and named in
+    /// [`Self::refused`].
+    pub created: Vec<(u32, u32)>,
+    /// The operations that were refused, in the order the work listed them.
+    pub refused: Vec<CharacterRefusal>,
+    /// The states the step produced, drained after the body drain and before
+    /// the pose reply, which is where `JoltScene.ReportStep` runs it
+    /// (`JoltScene.cs` 3203-3215 at Pin10, called from `Simulate` at 3300).
+    /// Empty when the scene refused the drain.
+    pub states: Vec<crate::SceneCharacterState>,
+    /// The collision plane each avatar this heartbeat told now carries, as
+    /// `(local_id, plane)` pairs sorted by local id (Q153e).
+    ///
+    /// This is [`crate::FrameOutput::planes`], and it rides the same post as the
+    /// states because it comes from the same place in the pin:
+    /// `DispatchContacts` runs inside `ReportStep` (`JoltScene.cs` 3219 at
+    /// Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and
+    /// `ScenePresence.PhysicsCollisionUpdate` reads the set it built for one
+    /// avatar (`ScenePresence.cs` 5718-5743 at Pin10, 5708-5733 at Pin9
+    /// `41f18f983bb2bfc82e033fed410d361ba57d5aa4`), so the plane and the
+    /// character state of one heartbeat are one answer and not two waits. An
+    /// avatar the frame did not tell is absent and keeps the plane it had; an
+    /// avatar the frame told with an empty set is present with
+    /// [`crate::UNIT_W`].
+    pub planes: Vec<(u32, [f32; 4])>,
+}
+
+/// The work a heartbeat carries and the channel its answer goes back on.
+/// Private: the frame reaches it only through
+/// [`Physics::frame_tick_held_characters`].
+struct CharacterJob {
+    work: CharacterWork,
+    answer: Sender<CharacterAnswer>,
+}
+
 enum Job {
     Heartbeat {
         frame_seconds: f64,
@@ -302,6 +471,13 @@ enum Job {
         /// The held list, drained before the step, and the reply. Empty for
         /// a heartbeat with nothing held.
         reply: HeldReply,
+        /// `Some` when the frame's avatar owner put its characters on this
+        /// heartbeat (Q153c). The thread applies the work before the step,
+        /// drains the states after the body drain and before the pose reply,
+        /// and answers on the channel — so a frame that owns characters waits
+        /// on this one post and no other. `None` leaves the characters alone,
+        /// and a heartbeat that does not ask for them costs nothing more.
+        characters: Option<CharacterJob>,
     },
     Sample {
         reply: Sender<Result<Pose, Refusal>>,
@@ -519,10 +695,19 @@ struct Share {
     /// Viewer camera rays. Not [`REQUEST_QUEUE`]. Depth [`CAMERA_RAY_BACKLOG`].
     camera: SyncSender<PendingRay>,
     camera_budget_ms: f64,
+    /// `[Jolt] PhysicsSit` (`JoltConfig.cs`, parsed at `jolt_config.rs` 589),
+    /// which `JoltScene.SitAvatar` gates its dispatch on (2481–2490 at Pin10).
+    /// Read once at start and held here: the frame asks the handle, as it asks
+    /// [`Physics::supports_camera_ray`], rather than re-parsing the ini.
+    physics_sit: bool,
     wake: SyncSender<()>,
     stopping: Arc<AtomicBool>,
     heartbeat_seconds: f32,
     effective_rate: f32,
+    /// The `[Jolt]` avatar knobs the frame's character leg reads (Q153c), taken
+    /// from the load this worker already ran so the frame parses no ini twice
+    /// and logs no warning twice.
+    avatar_tuning: crate::AvatarTuning,
 }
 
 struct Engine {
@@ -558,6 +743,22 @@ struct Engine {
     /// (`JoltPhysicsBackend.RayCasts.cs` 183–187). `BeginRayCastBudget` starts
     /// them again at the top of every simulate (`JoltScene.cs` 2794).
     budgets: crate::ray_budget::RayBudgets,
+    /// `JoltScene._collisions`, the [`crate::ActorSets`] the dispatch accumulates
+    /// into and ends frames from (Q153e). One per worker and not per heartbeat:
+    /// the pin's tracker holds `Current` and `Previous` across calls
+    /// (`CollisionFrameTracker.cs` 22–36, with the swap of the two at 104–105;
+    /// that file is identical at both pins), and an avatar with no contact this
+    /// heartbeat and none last frame is in neither list, so it is not told and
+    /// keeps the plane it had — which only a stateful tracker can answer.
+    sets: crate::collision::ActorSets,
+    /// Seconds of physics simulated since the worker started, which is what the
+    /// dispatch reads as `now`. The pin's tracker reads `JoltScene.SimTime` for
+    /// the 0.13 s repeat window (`CollisionFrameTracker.cs` 45, opened and
+    /// stamped by `ShouldDeliverToPart` at 58–67); only the prim path opens that
+    /// window and the prim path tells nobody here
+    /// (`RegionScene::frame_avatars`), so the accumulate is the frame's own
+    /// `frame_seconds` and not a wall clock.
+    simulate_time: f64,
     /// `JoltScene.TimeDilation`. Starts at 1. The first heartbeat does not
     /// sample, matching `NoteHeartbeatGap` when no earlier simulate exists.
     dilation: DilationWindow,
@@ -681,10 +882,12 @@ impl Physics {
             heartbeats: heartbeats_tx,
             camera: camera_tx,
             camera_budget_ms: f64::from(loaded.config.camera_ray_budget_ms),
+            physics_sit: loaded.config.physics_sit,
             wake: wake_tx,
             stopping: Arc::clone(&stopping),
             heartbeat_seconds: loaded.heartbeat_seconds,
             effective_rate: loaded.effective_step_rate,
+            avatar_tuning: loaded.config.avatar_tuning(),
         };
 
         let thread = std::thread::Builder::new()
@@ -703,6 +906,33 @@ impl Physics {
             share,
             thread: Some(thread),
         })
+    }
+
+    /// Stop the worker thread and wait for it to leave, keeping this handle.
+    ///
+    /// Every call the handle makes afterwards is refused with
+    /// [`Refusal::Stopped`], the answer a region that has stopped stepping gives
+    /// and the one the frame's placement record reads as "the worker holds
+    /// nothing I can vouch for" (`ferroan-scene`'s `sync_prim_bodies`).
+    ///
+    /// [`Drop`] stops the thread the same way and detaches, because a region's
+    /// handle is dropped with the region and nobody is left to read an answer.
+    /// This joins instead, so a caller that stops the worker and then posts
+    /// gets the refusal from the closed channel and not from a race with the
+    /// thread's exit: the thread drains what is already posted and leaves, and
+    /// the join is what makes the refusal after it deterministic. Calling this
+    /// twice, or after a drop has taken the handle, changes nothing.
+    ///
+    /// The frame loop does not call it. A region's handle is owned by the frame
+    /// thread and lives and dies with it, so the worker reaches this state only
+    /// by leaving on its own; the arms that read it are driven through this
+    /// method rather than left undrivable.
+    pub fn stop(&mut self) {
+        self.share.stopping.store(true, Ordering::Release);
+        self.share.poke();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 
     /// The heartbeat passed to [`jolt_config::load`].
@@ -733,7 +963,7 @@ impl Physics {
         frame_seconds: f64,
         held: Vec<HeldWork>,
     ) -> Result<Pose, (Refusal, Vec<HeldWork>)> {
-        let step = self.share.heartbeat_held(frame_seconds, None, held)?;
+        let step = self.share.heartbeat_held(frame_seconds, None, held, None)?;
         Ok(Pose {
             ready: true,
             last_count: step.count,
@@ -741,6 +971,60 @@ impl Physics {
             time_dilation_bits: step.time_dilation_bits,
             stock_box: step.stock_box,
         })
+    }
+
+    /// [`Self::frame_tick_held`] with one frame's character work and the
+    /// character drain on the same post (Q153c).
+    ///
+    /// The thread applies `work` before it steps, drains the characters after
+    /// the body drain and before it answers the pose, which is the order
+    /// `JoltScene.ReportStep` runs them in (`JoltScene.cs` 3203-3215, called
+    /// from `Simulate` at 3300). The answer comes back on its own channel and
+    /// is already sent by the time the pose reply arrives, so the caller makes
+    /// the one wait it makes today and posts no second request —
+    /// [`Self::add_scene_character`], [`Self::remove_scene_character`],
+    /// [`Self::set_scene_character_transform`] and [`Self::set_scene_character_movement`] are
+    /// each a blocking post, and one per avatar per frame would multiply what the frame thread
+    /// waits on the worker; [`Self::scene_character_drain`] alone would double it.
+    ///
+    /// A post that does not reach the worker returns `held` and answers nothing,
+    /// as [`Self::frame_tick_held`] does.
+    pub fn frame_tick_held_characters(
+        &self,
+        frame_seconds: f64,
+        held: Vec<HeldWork>,
+        work: CharacterWork,
+    ) -> Result<(Pose, CharacterAnswer), (Refusal, Vec<HeldWork>)> {
+        let (tx, rx) = mpsc::channel();
+        let step = self.share.heartbeat_held(
+            frame_seconds,
+            None,
+            held,
+            Some(CharacterJob { work, answer: tx }),
+        )?;
+        // The thread sends the answer before it answers the pose, so this read
+        // is already satisfied and the frame does not wait on the worker twice.
+        let characters = rx.recv().unwrap_or_default();
+        Ok((
+            Pose {
+                ready: true,
+                last_count: step.count,
+                total_steps: step.total_steps,
+                time_dilation_bits: step.time_dilation_bits,
+                stock_box: step.stock_box,
+            },
+            characters,
+        ))
+    }
+
+    /// The `[Jolt]` avatar knobs this worker loaded (Q153c): the four speed
+    /// factors `DesiredVelocity` scales by and the jump speed the character
+    /// descriptor carries. The frame's character owner reads them here rather
+    /// than parsing the region's ini a second time, which would log the same
+    /// warnings [`Self::start`] already logged.
+    #[must_use]
+    pub fn avatar_tuning(&self) -> crate::AvatarTuning {
+        self.share.avatar_tuning
     }
 
     /// Post one heartbeat and wait for its step count.
@@ -758,6 +1042,16 @@ impl Physics {
     #[must_use]
     pub fn supports_camera_ray(&self) -> bool {
         crate::camera_ray::supports_ray(self.share.camera_budget_ms)
+    }
+
+    /// `[Jolt] PhysicsSit`, the gate `JoltScene.SitAvatar` reads before it
+    /// dispatches (`JoltScene.cs` 2481–2490 at Pin10: `if (!_joltConfig.PhysicsSit)
+    /// return 0;`). Absent is true, as [`crate::jolt_config::JoltConfig::default`]
+    /// sets it. The frame reads it once per sit through [`Self::sit_ray_post`]'s
+    /// caller rather than per heartbeat, so the handle holds the parsed value.
+    #[must_use]
+    pub fn physics_sit(&self) -> bool {
+        self.share.physics_sit
     }
 
     /// Read the post-step pose.
@@ -891,7 +1185,9 @@ impl Physics {
     /// (`ScenePresence.cs` 3695 at Pin10). The answer is what
     /// `PhysicsSitResponse` receives: the status, the part's id, and the seat
     /// offset and orientation relative to the part. The `[Jolt] PhysicsSit`
-    /// gate and core's own seating are the sit rows' (P3.78, P3.79).
+    /// gate is the caller's to read, through [`Self::physics_sit`] (Q199a), and
+    /// core's own seating is the scene's: this call blocks its caller until the
+    /// worker answers, which is what [`Self::sit_ray_post`] does not do.
     pub fn sit_ray(
         &self,
         local: u32,
@@ -900,6 +1196,29 @@ impl Physics {
         av_offset: [f32; 3],
     ) -> Result<crate::sit_ray::SitResponse, Refusal> {
         self.share.sit_ray(local, camera, offset, av_offset)
+    }
+
+    /// `JoltScene.SitAvatar`'s dispatch as the pin runs it (2481–2490 at Pin10):
+    /// `Util.FireAndForget(delegate { new JoltSitAvatar(this).Sit(...); });
+    /// return 1;` — the sit ray goes to the worker and the caller is answered at
+    /// once. This is [`Self::sit_ray`]'s queue post without the wait: it returns
+    /// the receiver the worker answers on, and the frame's completion pass reads
+    /// it on a later tick (Q199a, P3.79a).
+    ///
+    /// A post that does not reach the worker answers on the receiver at once
+    /// with its own [`Refusal`], so the caller never waits and never holds a
+    /// record whose answer cannot come: a full [`REQUEST_QUEUE`] reports through
+    /// `physics.request-queue` inside [`Self::try_post`] and answers
+    /// [`Refusal::Full`], and a stopped worker answers [`Refusal::Stopped`].
+    /// The gate is the caller's, through [`Self::physics_sit`].
+    pub fn sit_ray_post(
+        &self,
+        local: u32,
+        camera: [f32; 3],
+        offset: [f32; 3],
+        av_offset: [f32; 3],
+    ) -> Receiver<Result<crate::sit_ray::SitResponse, Refusal>> {
+        self.share.sit_ray_post(local, camera, offset, av_offset)
     }
 
     /// Both ray-cast budgets' counters, as `GetCapacityStats`' ray fields answer
@@ -1315,6 +1634,171 @@ impl Physics {
         self.with_scene(|scene| scene.character_states())
     }
 
+    /// The actor's per-frame drain, position half (`JoltCharacter.cs`
+    /// 183-212): the state readout with `KeepInRegion` (221-234) applied to it
+    /// and a clamped pose written back through the controller. An avatar allowed
+    /// outside the region is not clamped. Ferroan ports no actor object, so this
+    /// is the pass a host runs once per frame, after the heartbeat and before it
+    /// reads the state.
+    ///
+    /// A frame's own drain is [`Self::frame_tick_held_characters`], which
+    /// carries this pass on the heartbeat post so the frame thread waits once
+    /// (Q153c). This door is the same pass posted as its own request: a
+    /// blocking round trip, and the one a caller that is not the frame thread
+    /// uses. Every caller of this and of `scene_character_states` inside this
+    /// crate is inside `mod tests` in `crates/ferroan-physics/src/native.rs`,
+    /// and the one caller outside it is Q468's push replay, which reads a
+    /// state from a test in `crates/ferroan-scene` to measure a delivered
+    /// push; the scene side is `crates/ferroan-scene/src/frame/character.rs`,
+    /// which puts a walking avatar on a Jolt character only when the region's
+    /// ini says `[Startup] physics = Jolt` and leaves every other region on
+    /// the walking stand-in (D38, removed by P3.76).
+    pub fn scene_character_drain(&self) -> Result<Vec<crate::SceneCharacterState>, NativeError> {
+        self.with_scene(|scene| scene.drain_characters())
+    }
+
+    /// `SetCharacterCarry` (3989-3997): the velocity an avatar arrived with,
+    /// which `StepCharacter` fades to its controls' intent (4213-4214 on the
+    /// ground, 4153-4159 in flight). `JoltCharacter.SetMomentum`
+    /// (`JoltCharacter.cs` 378-382) is the pin's one caller. A non-finite
+    /// velocity is counted and refused, as the pin's non-finite guard counts
+    /// it; the stored carry stays.
+    ///
+    /// Q511b (P4.G14.1b) gave this its first caller: the frame's local-teleport
+    /// arm, which writes the call's clamped velocity to a placed character's
+    /// carry as the pin's `PhysicsActor?.SetMomentum` (1995) does. Q153c (P3.15c)
+    /// left it without one when it wired the character to the production frame,
+    /// because the pin's caller is the actor's `SetMomentum`, which Ferroan had
+    /// not ported, and Ferroan's own arrival zeroes the pose's velocity
+    /// (`arrive_at_rest`) before its owner creates the character, so an arrival
+    /// carries no momentum to set.
+    pub fn set_scene_character_carry(
+        &self,
+        handle: u32,
+        velocity: [f32; 3],
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_character_carry(handle, velocity))
+    }
+
+    /// `AddCharacterImpulse` (3968-3987): a push as a velocity change, spent
+    /// against the avatar's push allowance and folded into its next step by
+    /// `ApplyPushes` (4031). `JoltCharacter.AddForce` (`JoltCharacter.cs`
+    /// 477-482) is the pin's caller, dividing the force by the avatar's mass
+    /// first; [`Self::add_scene_character_force`] is that division on this
+    /// side. A non-finite change is counted and refused; a zero-length one and
+    /// no allowance left are no-ops, as they are there.
+    pub fn add_scene_character_impulse(
+        &self,
+        handle: u32,
+        velocity_change: [f32; 3],
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.add_character_impulse(handle, velocity_change))
+    }
+
+    /// `SetCharacterConstantForce` (4453-4459): an attachment's `llSetForce`
+    /// acceleration on its wearer, in region axes. `StepCharacter` reads it each
+    /// step and adds its vertical part to gravity while walking or in the air
+    /// (4130-4135), carrying its velocity as a push's is. A non-finite
+    /// acceleration is counted and refused, as the pin's non-finite guard counts
+    /// it; the stored acceleration stays.
+    ///
+    /// Ferroan has no caller yet: the pin's caller is
+    /// `JoltCharacter.SetConstantForce` (`JoltCharacter.cs` 483-497), reached
+    /// from an attachment's `llSetForce`, which Ferroan's script layer (Phase 4)
+    /// has not ported. Q174 (P3.26) wires the backend and leaves this seam for
+    /// that caller.
+    pub fn set_scene_character_constant_force(
+        &self,
+        handle: u32,
+        acceleration: [f32; 3],
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_character_constant_force(handle, acceleration))
+    }
+
+    /// `SetCharacterHover` (4436-4451): where a worn attachment's hover holds
+    /// the capsule centre, as the height and base the pin's `HoverAt` delegate
+    /// closes over, and the spring's timescale. A closure cannot cross the thread
+    /// seam, so the delegate is kept as a [`HoverRequest`] and the height is
+    /// computed from the terrain, the water and the avatar's stand half each
+    /// step. A non-finite tau is counted and refused; on a hover and no-hover
+    /// transition the spring's carry and rise are cleared, as they are there.
+    ///
+    /// Ferroan has no caller yet: the pin's caller is `JoltCharacter.PushHover`
+    /// (`JoltCharacter.cs` 556-562), reached from an attachment's
+    /// `llSetHoverHeight` and the hover properties, which Ferroan's script layer
+    /// (Phase 4) has not ported. Q174 (P3.26) wires the backend and leaves this
+    /// seam for that caller.
+    pub fn set_scene_character_hover(
+        &self,
+        handle: u32,
+        request: Option<HoverRequest>,
+        tau: f32,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_character_hover(handle, request, tau))
+    }
+
+    /// `AddForce` (`JoltCharacter.cs` 477-482): a push as a force —
+    /// `llPushObject` on this avatar, or an attachment's `llApplyImpulse` on
+    /// its wearer (`ScenePresence.PushForce`, `ScenePresence.cs`
+    /// 6298-6301) — divided by the avatar's mass before it reaches
+    /// [`Self::add_scene_character_impulse`], as the pin does. The
+    /// `pushforce` parameter is ignored in the pin's body and here; Second
+    /// Life ignores the angular part on an avatar and its attachments, so the
+    /// pin's inert `AddAngularForce` (483) has no counterpart. A non-finite
+    /// force is counted and refused, as the pin's `NonFiniteGuard` (479)
+    /// counts it; a zero or negative mass, which the descriptor may carry, is
+    /// a no-op as the pin's `_mass > 0f` (480) leaves it; an unknown handle is
+    /// a no-op as its `_character.IsValid` arm is.
+    ///
+    /// Q468 (P4.G8.5) is the caller: the frame's `llPushObject` handler
+    /// (`crates/ferroan-scene/src/frame/scene_push.rs`) reaches an avatar's
+    /// handle through the scene's character seat map, `Scene::characters`, which
+    /// Q153c (P3.15c) writes for a walking avatar under `[Startup] physics =
+    /// Jolt` and which a seated or non-stepping presence leaves empty. The
+    /// handler reads the placed seat as the pin's `PhysicsActor` and refuses a
+    /// presence with none, as the pin refuses a null actor at `LSLSystemAPI.cs`
+    /// 6605, so a region the stand-in owns pushes nothing.
+    pub fn add_scene_character_force(
+        &self,
+        handle: u32,
+        force: [f32; 3],
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.add_character_force(handle, force))
+    }
+
+    /// `SetCharacterWantsContactEvents` (3810-3818): the avatar's half of the
+    /// Persist gate. Q814 (P3.14c2) lands its reader,
+    /// `PushCharacterBodyContact` (3195-3216), which forwards a `Persist` only
+    /// if the avatar or the touched body wants events; the flag lives on the
+    /// character's contact slot — the boxed block the character listener's user
+    /// data carries, which is why a callback can read it — and this is its
+    /// writer.
+    pub fn set_scene_character_wants_contact_events(
+        &self,
+        handle: u32,
+        wants: bool,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_character_wants_contact_events(handle, wants))
+    }
+
+    /// `JoltCharacter.AllowOutsideRegion` (`JoltCharacter.cs` 97): an avatar
+    /// allowed outside the region is not clamped by the drain. An ordinary
+    /// avatar stays `0.01` m inside it.
+    ///
+    /// Ferroan has no writer yet, so every character carries the flag's default
+    /// `false` — the pin's own constructor default, `allowOutsideRegion = false`
+    /// (`JoltCharacter.cs` 94) — and the drain clamps it. Q153c (P3.15c) wired
+    /// the character to the production frame and left this unwritten: no Ferroan
+    /// path knows an avatar is allowed outside its region, so every character
+    /// its owner creates is clamped to `EDGE_MARGIN` inside one.
+    pub fn set_scene_character_allow_outside(
+        &self,
+        handle: u32,
+        allow: bool,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_character_allow_outside(handle, allow))
+    }
+
     /// Test read-out: the record's and the controller's shape state for one
     /// character (3867-3912), or `None` when the scene holds no such
     /// character. Q151's size recording reflects the same fields off the pin's
@@ -1395,6 +1879,23 @@ impl Physics {
         handle: u32,
     ) -> Result<Option<([f32; 3], bool, bool)>, NativeError> {
         self.with_scene(move |scene| Ok(scene.read_character_desired(handle)))
+    }
+
+    /// Test read-out: the arrival carry the record holds (`rec.Carry`), or
+    /// `None` when the scene holds no such character. Q149's carry proof reads
+    /// what `SetCharacterCarry` (3989-3997) stored through this rather than
+    /// deriving 3995 inside the test, the way [`Self::scene_character_desired`]
+    /// does for Q574's guard recording.
+    ///
+    /// Q511b (P4.G14.1b) gave [`Self::set_scene_character_carry`] its first
+    /// caller, the frame's local-teleport arm, and that arm's witness is in
+    /// `crates/ferroan-scene` - so this read-out is gated on the crate's
+    /// `test-support` feature as well as on `cfg(test)`, and `ferroan-scene`
+    /// enables it through its dev-dependency. An ordinary library consumer
+    /// still cannot reach it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn scene_character_carry(&self, handle: u32) -> Result<Option<[f32; 3]>, NativeError> {
+        self.with_scene(move |scene| Ok(scene.read_character_carry(handle)))
     }
 
     /// Test read-out: the controller's mass, the record's own `Mass` and its
@@ -1533,6 +2034,74 @@ impl Physics {
     pub fn set_scene_prim_float_on_water(&self, local: u32, on: bool) -> Result<(), NativeError> {
         self.with_scene(move |scene| {
             scene.set_prim_float_on_water(local, on);
+            Ok(())
+        })
+    }
+
+    /// `JoltPrim.Buoyancy` (`JoltPrim.cs` 2000–2014 at Pin10) for one placed
+    /// part, the Q466a scene route's write: the guard, InWorldz's 0.977-to-1
+    /// boundary, the unchanged skip, the stored `_buoyancy` and the gravity
+    /// factor the body rewrites with a wake (`ApplyScriptGravity`,
+    /// 2018–2024). A refusal is the guard's own `physics.prim-finite` report
+    /// and note, not an error: the call arrived and the pin's setter would
+    /// have ignored it too.
+    ///
+    /// # Errors
+    /// As [`Self::set_scene_prim_float_on_water`].
+    pub fn set_scene_prim_buoyancy(&self, local: u32, value: f32) -> Result<(), NativeError> {
+        self.with_scene(move |scene| {
+            scene.set_prim_buoyancy(local, value);
+            Ok(())
+        })
+    }
+
+    /// The move-to-target writes (`JoltPrim.Targets.cs` 89–118's `PIDTarget`,
+    /// `PIDTau` and `PIDActive`) for one placed part, the Q466a scene route's
+    /// write: an active request stores the target and the tau on the drive
+    /// the region scene hosts and registers the prim for its Update-rate
+    /// walk; a stop clears `PIDActive` and leaves the remembered target and
+    /// tau. The finiteness guard is the drive's own — a refused request
+    /// reports `physics.prim-finite` and stores nothing, as the pin's setter
+    /// refusals do — so this seam answers nothing about it.
+    ///
+    /// # Errors
+    /// As [`Self::set_scene_prim_float_on_water`].
+    pub fn set_scene_prim_move(
+        &self,
+        local: u32,
+        target: [f32; 3],
+        tau: f32,
+        active: bool,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| {
+            scene.set_prim_move(local, target, tau, active);
+            Ok(())
+        })
+    }
+
+    /// The hover writes (`JoltPrim.Targets.cs` 120–172's `PIDHoverHeight`,
+    /// `PIDHoverType`, `PIDHoverTau`, `PIDHoverRepel` and `PIDHoverActive`)
+    /// for one placed part, on the same standing as
+    /// [`Self::set_scene_prim_move`]'s: an active request stores the height
+    /// — clamped to ±4096, as the pin's setter does — the surface the water
+    /// flag picked, the tau and the repel flag, and registers the prim; the
+    /// zero height's and the stop's write clears `PIDHoverActive` and leaves
+    /// the remembered fields. The finiteness guard is the drive's own, as in
+    /// [`Self::set_scene_prim_move`].
+    ///
+    /// # Errors
+    /// As [`Self::set_scene_prim_float_on_water`].
+    pub fn set_scene_prim_hover(
+        &self,
+        local: u32,
+        height: f32,
+        hover_type: u8,
+        tau: f32,
+        repel: bool,
+        active: bool,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| {
+            scene.set_prim_hover(local, height, hover_type, tau, repel, active);
             Ok(())
         })
     }
@@ -1878,6 +2447,26 @@ impl Physics {
     /// heartbeats since the last drain, in push order (`PushContact`,
     /// `JoltPhysicsBackend.cs` 1607–1680, Pin9). A drain empties the ring;
     /// a report past its cap is counted as `physics.contacts` and not held.
+    ///
+    /// Since Q814 (P3.14c2) the ring also carries a character's own reports:
+    /// `PushCharacterBodyContact` (3195–3216) from `OnContactRemoved`'s `End`
+    /// (3152–3153) and from `FinishCharacterContacts`'s per-note call (3410),
+    /// and `PushCharacterCharacterContact` (3718–3739). Their side A is the
+    /// avatar and carries no body, so `SceneContactReport::a` reads 0 there —
+    /// `BodyId.Invalid` — and the four user-data fields name the two sides the
+    /// way `JoltScene.cs` 3351–3362 reads them. What a report is *for* (the
+    /// collision plane, the feet, the script collision events) is P3.15e
+    /// (Q153e).
+    ///
+    /// Q153e gives the ring its first production reader, but not through this
+    /// door: the plane is written by the worker's own heartbeat, so the
+    /// `Job::Heartbeat` arm drains the ring on the worker thread and hands it
+    /// to [`dispatch_avatar_planes`] there, and this method stays the test and
+    /// oracle door onto the same ring. The two drains compete, so a heartbeat
+    /// that asked for the characters empties the ring before a caller outside
+    /// gets to it; a test that wants both the reports and the planes has to run
+    /// the frames that carry no characters first, which is the order the crate's
+    /// own contact tests already use.
     pub fn scene_contacts(&self) -> Result<Vec<crate::SceneContactReport>, NativeError> {
         self.with_scene(|scene| Ok(scene.drain_contacts()))
     }
@@ -2112,11 +2701,17 @@ impl Engine {
                             loaded.config.avatar_enhanced_edge_removal,
                             loaded.config.avatar_push_max_speed,
                             loaded.config.avatar_push_recovery,
+                            loaded.config.avatar_object_push_per_momentum,
+                            loaded.config.avatar_object_push_max_force,
                         )
                         // `[Jolt] BodyMaxAngularSpeed` (`JoltConfig.cs` 97–98):
                         // the spin cap `JoltPrim.LimitTorque` cuts an ordinary
                         // angular request to (`JoltPrim.cs` 1771).
                         .with_body_max_angular_speed(loaded.config.body_max_angular_speed)
+                        // `[Jolt] BodyMaxLinearSpeed` (`JoltConfig.cs`
+                        // 154–155): the speed cap a constant force on an
+                        // avatar is limited to (`JoltPhysicsBackend.cs` 4472).
+                        .with_body_max_linear_speed(loaded.config.body_max_linear_speed)
                         // `[Jolt] KeyframedMotionCarriesRiders`
                         // (`JoltConfig.cs` 141): the hint arm of
                         // `KinematicWanted` (`JoltPrim.Kinematic.cs`
@@ -2137,6 +2732,8 @@ impl Engine {
             ray_limits: CastLimits::from_config(&loaded.config),
             clock: clock.unwrap_or_else(|| Arc::new(crate::ray_budget::SystemClock::new())),
             budgets: crate::ray_budget::RayBudgets::new(),
+            sets: crate::collision::ActorSets::new(),
+            simulate_time: 0.0,
             owner: {
                 let mut owner = crate::body_flags::StepOwner::new(
                     [0.0, 0.0, loaded.config.gravity],
@@ -2284,7 +2881,7 @@ fn body_budget(max_bodies: i32) -> u32 {
 
 impl Share {
     fn heartbeat(&self, frame_seconds: f64, hold: Option<Hold>) -> Result<Step, Refusal> {
-        self.heartbeat_held(frame_seconds, hold, Vec::new())
+        self.heartbeat_held(frame_seconds, hold, Vec::new(), None)
             .map_err(|(refusal, _held)| refusal)
     }
 
@@ -2293,6 +2890,7 @@ impl Share {
         frame_seconds: f64,
         hold: Option<Hold>,
         held: Vec<HeldWork>,
+        characters: Option<CharacterJob>,
     ) -> Result<Step, (Refusal, Vec<HeldWork>)> {
         if held.len() > REQUEST_QUEUE {
             refuse(
@@ -2309,9 +2907,10 @@ impl Share {
             frame_seconds,
             hold,
             reply: HeldReply::new(held, tx),
+            characters,
         };
         if let Err((refusal, job)) = self.post_heartbeat(job) {
-            let held = match job {
+            let held = match *job {
                 Job::Heartbeat { reply, .. } => reply.reclaim(),
                 _ => Vec::new(),
             };
@@ -2325,13 +2924,19 @@ impl Share {
 
     /// The one-deep heartbeat path. A second heartbeat waits until the thread
     /// takes the one already waiting. It is not [`Refusal::Full`].
-    fn post_heartbeat(&self, job: Job) -> Result<(), (Refusal, Job)> {
+    ///
+    /// The refused job comes back boxed. `Job::Heartbeat` has carried a frame's
+    /// character work since Q153c, and an unboxed `Result` holding that job is
+    /// past the size a `Result` may carry, so the box is what keeps this
+    /// signature inside it. The allocation is on the path only a worker that
+    /// has already stopped reaches; a frame that posts pays nothing.
+    fn post_heartbeat(&self, job: Job) -> Result<(), (Refusal, Box<Job>)> {
         match self.heartbeats.send(job) {
             Ok(()) => {
                 self.poke();
                 Ok(())
             }
-            Err(mpsc::SendError(job)) => Err((Refusal::Stopped, job)),
+            Err(mpsc::SendError(job)) => Err((Refusal::Stopped, Box::new(job))),
         }
     }
 
@@ -2458,6 +3063,34 @@ impl Share {
             av_offset,
             reply,
         })
+    }
+
+    /// [`Physics::sit_ray_post`]'s half of `Share`: the queue post without the
+    /// wait. The sender is cloned before the job takes it, so a post that did
+    /// not land still answers on the receiver — the frame's record never holds a
+    /// job whose reply can never come.
+    fn sit_ray_post(
+        &self,
+        local: u32,
+        camera: [f32; 3],
+        offset: [f32; 3],
+        av_offset: [f32; 3],
+    ) -> Receiver<Result<crate::sit_ray::SitResponse, Refusal>> {
+        let (tx, rx) = mpsc::channel();
+        let job = Job::SitRay {
+            local,
+            camera,
+            offset,
+            av_offset,
+            reply: tx.clone(),
+        };
+        match self.try_post(job) {
+            Ok(()) => rx,
+            Err(refusal) => {
+                let _ = tx.send(Err(refusal));
+                rx
+            }
+        }
     }
 
     fn ray_budget_report(&self) -> Result<crate::ray_budget::RayBudgetReport, Refusal> {
@@ -2632,13 +3265,101 @@ fn worker_cast(
     )
 }
 
+/// One `DispatchContacts` call over the reports the ring holds since the last
+/// heartbeat, and the collision planes it answers for the avatars it told
+/// (Q153e).
+///
+/// Every `JoltScene.cs` and `ScenePresence.cs` line in this doc is at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, which is where the numbers move;
+/// `CollisionFrameTracker.cs` is identical at Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`
+/// and so carries no pin of its own.
+///
+/// The pin runs `DispatchContacts` from inside `ReportStep` (`JoltScene.cs`
+/// 3219), which `Simulate` calls once per heartbeat after the step and the two
+/// drains (`3203-3215`), and `ScenePresence.PhysicsCollisionUpdate` then reads
+/// the set the dispatch built for one avatar to choose its plane
+/// (`ScenePresence.cs` 5718-5743). This is the same order on the same thread:
+/// the step has run, the characters are drained and the contacts the step pushed
+/// are in the ring.
+///
+/// **The reports are drained once per heartbeat and not once per substep, and
+/// `merge_substeps` is true because of that.** `Simulate`'s substepping path
+/// accumulates `contactCount` over its steps, ORs their overflow flags and
+/// passes `mergeSubsteps: true` (`JoltScene.cs` 3290-3300), so the buffer holds
+/// every step's reports and a pair several steps reported is deduplicated by its
+/// two child ids and counted once (`3455-3462`). Ferroan's ring is drained the
+/// same way, so the same flag is the faithful one; the single-step path passes
+/// `false` (3034), and deduplicating one step's reports changes nothing, since a
+/// pair appears once per step.
+///
+/// `overflow` is false, and that is a recorded divergence and not an oversight.
+/// The pin passes `r.ContactBufferOverflowed`, and on an overflowed frame
+/// `EndFrame` ends nobody (`CollisionFrameTracker.cs` 189-201), so no avatar's
+/// plane is reset. Ferroan's step result carries no such flag — `Step` holds the
+/// count, the totals and the dilation and nothing else — and its ring counts a
+/// drop as `physics.contacts` instead of telling the caller. docs/found/Q153e.md
+/// records it.
+///
+/// `capacity` is [`CONTACT_RING_CAP`], the ring's own cap and therefore the
+/// outside bound on what one drain can return: a production frame admits every
+/// report it is given, and the dispatch's `physics.contacts` count can only fire
+/// if the ring ever holds more than its cap, which it cannot. The actors are the
+/// scene's avatars and no prim, for the reason [`RegionScene::frame_avatars`]
+/// gives.
+fn dispatch_avatar_planes(engine: &mut Engine, frame_seconds: f64) -> Vec<(u32, [f32; 4])> {
+    let (actors, contacts) = match engine.scene.as_mut() {
+        Some(scene) => {
+            let contacts: Vec<crate::ContactReport> = scene
+                .drain_contacts()
+                .iter()
+                .map(crate::SceneContactReport::dispatch_form)
+                .collect();
+            (scene.frame_avatars(), contacts)
+        }
+        // A worker that holds no region scene pushed no contact, so there is
+        // nothing to dispatch and no avatar to tell.
+        None => return Vec::new(),
+    };
+    engine.simulate_time += frame_seconds.max(0.0);
+    let frame = crate::FrameInput {
+        time: engine.simulate_time,
+        merge_substeps: true,
+        overflow: false,
+        capacity: super::native::CONTACT_RING_CAP,
+        actors,
+        contacts,
+    };
+    engine.sets.dispatch(&frame).planes
+}
+
 fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
     match job {
         Job::Heartbeat {
             frame_seconds,
             hold,
             mut reply,
+            characters,
         } => {
+            // The frame's characters first, before anything this heartbeat
+            // steps or casts: `CreateAvatar` and `RemoveAvatar` run outside
+            // `Simulate` on the login and leave threads (`JoltScene.cs`
+            // 1157-1231), `PushMovement` runs from `ScenePresence.Update`
+            // before it (`JoltCharacter.cs` 239-248) and the `AbsolutePosition`
+            // setter's `SetCharacterTransform` runs on the teleport thread
+            // (`ScenePresence.cs` 829-843). So by the time the pin steps, every
+            // character it steps already holds this frame's intent, its placed
+            // position and the push the create made behind itself. A heartbeat
+            // with no characters leaves this alone, and the answer the frame gets
+            // back carries the creates' handles with the states, so the owner
+            // learns both from the one wait (Q153c).
+            let character_job = characters;
+            let mut character_answer = match character_job.as_ref() {
+                Some(job) => match engine.scene.as_mut() {
+                    Some(scene) => scene.apply_character_work(&job.work),
+                    None => CharacterAnswer::default(),
+                },
+                None => CharacterAnswer::default(),
+            };
             // `backend.BeginRayCastBudget()` is the first thing `Simulate` does
             // (`JoltScene.cs` 2794), before the linkset drain and the camera
             // rays, and at every `PhysicsStepRate`: both budgets' spent time and
@@ -2730,6 +3451,30 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
             engine.remember_stock_box();
             step.stock_box = engine.stock_cache;
             reply_held_bodies(engine, bodies);
+            // The character drain, after the body drain above and before the
+            // pose reply, which is the order `JoltScene.ReportStep` runs it in
+            // (`JoltScene.cs` 3203-3215, called from `Simulate` at 3300): the
+            // backend stepped every `CharacterVirtual` before `_system.Update`
+            // and filled the character buffer, and the scene reads it here so
+            // the avatar sees the new transform in the same reply as the pose.
+            // Riding this job is what keeps a frame that owns characters on the
+            // one wait it makes today (Q153c). A heartbeat that did not ask for
+            // the characters leaves it alone, so the readouts the crate's own
+            // tests take after a step are untouched.
+            if let Some(job) = character_job {
+                character_answer.states = match engine.scene.as_mut() {
+                    Some(scene) => scene.drain_characters().unwrap_or_default(),
+                    None => Vec::new(),
+                };
+                // `DispatchContacts` (Q153e), which is where an avatar's collision
+                // plane comes from: it runs after the step and the two drains and
+                // before the frame reads the answer, so the plane rides this one
+                // post with the states and the frame still waits once. See
+                // [`dispatch_avatar_planes`] for the pin's order and for the two
+                // divergences it records.
+                character_answer.planes = dispatch_avatar_planes(engine, frame_seconds);
+                let _ = job.answer.send(character_answer);
+            }
             reply.answer(result.map(|()| step));
         }
         Job::Sample { reply } => {
@@ -3365,6 +4110,77 @@ mod tests {
         );
     }
 
+    /// [`Physics::stop`] leaves the handle answering the refusal a stopped
+    /// region answers, and leaves it idempotent: the worker has joined, so the
+    /// post after it is the closed channel's refusal and not a race with the
+    /// thread's exit. The frame's placement record reads exactly this answer as
+    /// "the worker holds nothing I can vouch for", and a scene test drives that
+    /// arm through this method.
+    #[test]
+    fn a_stopped_handle_answers_the_refusal_and_stops_twice() {
+        let mut physics = Physics::for_frame(0.0909).expect("thread");
+        // A live handle answers, and the call the frame's sync makes is the one
+        // this proves about.
+        assert_eq!(
+            physics.sync_scene_prims(Vec::new(), Vec::new()),
+            Ok(0),
+            "a live worker answers the sync"
+        );
+        physics.stop();
+        assert_eq!(
+            physics
+                .sync_scene_prims(Vec::new(), Vec::new())
+                .unwrap_err(),
+            NativeError::Refused(Refusal::Stopped),
+            "the stopped handle refuses the sync"
+        );
+        assert_eq!(
+            physics.scene_prim_states(&[1]).unwrap_err(),
+            NativeError::Refused(Refusal::Stopped),
+            "and every other scene call with it"
+        );
+        // A second stop has no handle left to join and changes no answer.
+        physics.stop();
+        assert_eq!(
+            physics
+                .sync_scene_prims(Vec::new(), Vec::new())
+                .unwrap_err(),
+            NativeError::Refused(Refusal::Stopped)
+        );
+    }
+
+    /// `[Jolt] PhysicsSit` reaches the handle, and the handle is the source the
+    /// frame copies into `scene.physics_sit_gate` once at start
+    /// (`ferroan-scene`'s `run.rs` 322) — the gate `JoltScene.SitAvatar`
+    /// dispatches on (`JoltScene.cs` 2481–2490 at Pin10) and answers 0 with
+    /// when it is off. The key absent is the shipped `true`, the default the
+    /// config oracle dumps against the pin's own C# reader; an explicit `true`
+    /// and `false` each reach the handle as themselves.
+    #[test]
+    fn the_handle_answers_the_physics_sit_gate_from_the_ini() {
+        // The ini `for_frame` builds carries no `[Jolt] PhysicsSit` key.
+        let mut physics = Physics::for_frame(0.0909).expect("thread");
+        assert!(
+            physics.physics_sit(),
+            "the key absent is the shipped default, true"
+        );
+        physics.stop();
+
+        for (raw, wanted) in [("false", false), ("true", true)] {
+            let config = Config::parse(&format!(
+                "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsSit = {raw}\n"
+            ))
+            .expect("the ini parses");
+            let mut physics = Physics::start(&config, 0.0909).expect("thread");
+            assert_eq!(
+                physics.physics_sit(),
+                wanted,
+                "PhysicsSit = {raw} reaches the handle the frame reads"
+            );
+            physics.stop();
+        }
+    }
+
     #[test]
     fn a_refused_system_create_carries_the_refusal() {
         let physics = Physics::for_frame(0.0909).expect("thread");
@@ -3605,6 +4421,247 @@ mod tests {
         );
     }
 
+    /// Q153c first-pass review, check 4: the frame's reconcile reads this
+    /// answer, so every refusal rule on that side assumes the worker answers a
+    /// refused create, a refused remove, a refused position set and a refused
+    /// movement with the [`CharacterOp`] and the id the work carried. Nothing
+    /// proved it — every scene-side refusal test hand-builds its
+    /// [`CharacterAnswer`] — so this posts real [`CharacterWork`] through
+    /// [`Physics::frame_tick_held_characters`] carrying all four and reads the
+    /// answer back.
+    ///
+    /// Two posts, because the disagreement the [`CharacterWork`] doc describes
+    /// happens in that order. The first creates one character and is the
+    /// positive control: a scene that could not make one at all would refuse
+    /// everything below and prove nothing. The second removes the handle that
+    /// post answered — which succeeds, so the remove door is witnessed open —
+    /// and then names a slot the scene never allocated in `remove`, the same
+    /// slot in `transforms`, that same now-dead handle in `movement`, and a
+    /// descriptor whose position is not finite in `create`, which is the refusal
+    /// [`RegionScene::add_character`] documents for a field the pin guards.
+    #[test]
+    fn a_refused_character_work_answers_one_refusal_per_entry_with_its_id() {
+        let shipped =
+            Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n").expect("ini");
+        let physics = Physics::start(&shipped, 1.0 / 11.0).expect("thread");
+        let cells = crate::native::REGION_METRES.pow(2);
+        physics
+            .set_scene_terrain(&vec![25.0f32; cells])
+            .expect("the terrain");
+
+        /// One create as the frame's reconcile builds it: a descriptor at a size
+        /// the pin's own `BuildStandingCapsule` cooks, with the intent the
+        /// presence already holds, which `CreateCharacterInternal` pushes behind
+        /// the create (`JoltCharacter.cs` 155-174).
+        fn standing(user_data: u32) -> CharacterCreate {
+            CharacterCreate {
+                desc: crate::marker_descriptor(crate::MarkerRequest {
+                    position: [170.0, 60.0, 26.0],
+                    orientation: [0.0, 0.0, 0.0, 1.0],
+                    size: crate::DEFAULT_AVATAR_SIZE,
+                    jump_speed: 6.0,
+                    // The window the frame's reconcile carries at construction
+                    // (Q153e), so the descriptor wants contact events and the
+                    // character's `Persist` reports reach the ring.
+                    subscribed_ms: 100,
+                    user_data,
+                }),
+                desired: [0.0, 0.0, 0.0],
+                jump: false,
+                flying: false,
+            }
+        }
+
+        let (_pose, first) = physics
+            .frame_tick_held_characters(
+                1.0 / 11.0,
+                Vec::new(),
+                CharacterWork {
+                    create: vec![standing(4242)],
+                    ..CharacterWork::default()
+                },
+            )
+            .expect("the first post");
+        assert!(
+            first.refused.is_empty(),
+            "a finite descriptor was refused: {first:?}"
+        );
+        assert_eq!(
+            first.created.len(),
+            1,
+            "the create answered nothing: {first:?}"
+        );
+        assert_eq!(first.created[0].0, 4242, "the answer carries the local id");
+        let handle = first.created[0].1;
+        assert_ne!(handle, 0, "the answer carries no handle");
+
+        // A slot `HandleSlots::add` never opened. The one character above took
+        // the first slot, so this generation-and-slot pair names nothing the
+        // scene holds: the handle a refused create leaves its owner holding.
+        let slot_bits = (1_u32 << 24) - 1;
+        let never = (handle & !slot_bits) | 7;
+        let mut refused = standing(4243);
+        refused.desc.position = [f32::NAN, 60.0, 26.0];
+
+        let (_pose, answer) = physics
+            .frame_tick_held_characters(
+                1.0 / 11.0,
+                Vec::new(),
+                CharacterWork {
+                    create: vec![refused],
+                    remove: vec![handle, never],
+                    transforms: vec![CharacterTransform {
+                        handle: never,
+                        position: [170.0, 60.0, 26.0],
+                        orientation: [0.0, 0.0, 0.0, 1.0],
+                    }],
+                    movement: vec![CharacterMovement {
+                        handle,
+                        desired: [1.0, 0.0, 0.0],
+                        jump: false,
+                        flying: false,
+                    }],
+                },
+            )
+            .expect("the second post");
+
+        assert!(
+            answer.created.is_empty(),
+            "a create the scene refused answered a handle: {answer:?}"
+        );
+        assert_eq!(
+            answer.refused,
+            vec![
+                CharacterRefusal {
+                    id: never,
+                    op: CharacterOp::Remove,
+                },
+                CharacterRefusal {
+                    id: 4243,
+                    op: CharacterOp::Create,
+                },
+                CharacterRefusal {
+                    id: never,
+                    op: CharacterOp::Transform,
+                },
+                CharacterRefusal {
+                    id: handle,
+                    op: CharacterOp::Movement,
+                },
+            ],
+            "one refusal per entry, each with the op and the id the work \
+             carried, in the order the work listed them"
+        );
+        assert!(
+            answer.states.is_empty(),
+            "the step drained a character the same post removed: {answer:?}"
+        );
+    }
+
+    /// Q153c's second-pass FIX 2 on the worker side: the intent a create carries
+    /// has to reach the step the same post takes, because the pin's
+    /// `CreateCharacterInternal` pushes it behind `CreateCharacter` "so frame 1
+    /// already has flying/desired set and reports a valid state"
+    /// (`JoltCharacter.cs` 155-174). A handle-keyed list cannot carry it — the
+    /// handle does not exist until this post answers — so the frame's recording
+    /// compare is the other half of the witness and this is the cheap one.
+    ///
+    /// Two creates on one post, and the second's intent is not finite. The push
+    /// door refuses that, which is the refusal [`CharacterOp::Movement`] names
+    /// for a handle the create just made, and the create itself must still answer
+    /// or the frame loses a character it was told to build.
+    ///
+    /// What proves the push ran is the first character's `asked_velocity`:
+    /// `rec.StepVelocity` is the velocity the step asked for, and the recording's
+    /// first stepped state carries `ax 404CCCCD`, the 3.2 its `intent_desired`
+    /// asked for. An intent that never arrived reads zero there and the position
+    /// does not move.
+    #[test]
+    fn a_create_carries_its_intent_into_the_step_the_same_post_takes() {
+        let shipped =
+            Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n").expect("ini");
+        let physics = Physics::start(&shipped, 1.0 / 11.0).expect("thread");
+        let cells = crate::native::REGION_METRES.pow(2);
+        physics
+            .set_scene_terrain(&vec![25.0f32; cells])
+            .expect("the terrain");
+
+        /// One create as the frame's reconcile builds it, at the seat the pin's
+        /// `ArrivalCentreZ` lifts an arrival to and at the recording's own jump
+        /// speed.
+        fn create(user_data: u32, position: [f32; 3], desired: [f32; 3]) -> CharacterCreate {
+            CharacterCreate {
+                desc: crate::marker_descriptor(crate::MarkerRequest {
+                    position,
+                    orientation: [0.0, 0.0, 0.0, 1.0],
+                    size: crate::DEFAULT_AVATAR_SIZE,
+                    jump_speed: 4.0,
+                    // The window the frame's reconcile carries at construction
+                    // (Q153e).
+                    subscribed_ms: 100,
+                    user_data,
+                }),
+                desired,
+                jump: false,
+                flying: false,
+            }
+        }
+
+        let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        let spawn = [170.0f32, 60.0, 25.0 + stand_half + 0.01];
+        let (_pose, answer) = physics
+            .frame_tick_held_characters(
+                1.0 / 11.0,
+                Vec::new(),
+                CharacterWork {
+                    create: vec![
+                        create(4242, spawn, [3.2, 0.0, 0.0]),
+                        create(4243, [180.0, 60.0, spawn[2]], [f32::NAN, 0.0, 0.0]),
+                    ],
+                    ..CharacterWork::default()
+                },
+            )
+            .expect("the post");
+
+        let asked: Vec<u32> = answer.created.iter().map(|pair| pair.0).collect();
+        assert_eq!(
+            asked,
+            vec![4242, 4243],
+            "a refused push must not lose the create: {answer:?}"
+        );
+        assert_eq!(
+            answer.refused,
+            vec![CharacterRefusal {
+                id: answer.created[1].1,
+                op: CharacterOp::Movement,
+            }],
+            "the non-finite intent refused at the push door and nowhere else: {answer:?}"
+        );
+        let stepped = answer
+            .states
+            .first()
+            .expect("the post stepped a character it created");
+        assert_eq!(
+            stepped.user_data, 4242,
+            "the first drained state is the first create: {answer:?}"
+        );
+        assert_eq!(
+            [stepped.asked_velocity[0], stepped.asked_velocity[1]],
+            [3.2, 0.0],
+            "the step did not ask for the horizontal intent the create carried; \
+             the vertical is the gravity the controller integrates, which the \
+             recording's own first stepped state carries in its `az`: {stepped:?}"
+        );
+        assert!(
+            stepped.asked_velocity[2] < 0.0,
+            "the step asked for no gravity: {stepped:?}"
+        );
+        assert!(
+            stepped.position[0] > spawn[0],
+            "the character did not move on the intent: {stepped:?}"
+        );
+    }
+
     #[test]
     fn a_configured_body_table_refuses_and_releases() {
         let _guard = crate::terrain::test_refusal_lock();
@@ -3827,7 +4884,7 @@ mod tests {
         let started = Instant::now();
         loop {
             let (tx, _rx) = mpsc::channel();
-            match share.heartbeat_held(0.0, None, vec![HeldWork::Ray(tx)]) {
+            match share.heartbeat_held(0.0, None, vec![HeldWork::Ray(tx)], None) {
                 Err((Refusal::Stopped, returned)) => {
                     assert_eq!(returned.len(), 1);
                     break;
@@ -3853,6 +4910,7 @@ mod tests {
             frame_seconds: 0.0,
             hold: None,
             reply: HeldReply::new(vec![HeldWork::Ray(ray_tx)], reply_tx),
+            characters: None,
         };
         assert!(slot_tx.send(job).is_ok());
         drop(slot_rx);
@@ -4061,6 +5119,395 @@ mod tests {
         line.split_whitespace()
             .find_map(|word| word.strip_prefix(&prefix))
             .unwrap_or_else(|| panic!("missing {key}"))
+    }
+
+    /// Q153e: what the frame's subscription window is for, measured on a real
+    /// worker.
+    ///
+    /// The frame's reconcile raises `SUBSCRIBED_MS` from zero to the pin's 100
+    /// (`pa.SubscribeEvents(100)` straight after `AddAvatar`:
+    /// `ScenePresence.cs` 5547 at Pin9, 5557 at Pin10), and
+    /// [`crate::marker_descriptor`] reads it as
+    /// `wants_contact_events`. The backend then gates the report on that window:
+    /// `push_character_body_contact` (`native/avatar.rs`) drops a `Persist` when
+    /// neither side wants events, and lets a `Begin` and an `End` through. The
+    /// recorded fixture is the same difference —
+    /// `fixtures/jolt-record/avatar-contacts.txt`'s `standing` case runs
+    /// `wants 0` and answers one `begin` on beat 0 and nothing on beats 1-11,
+    /// while `stepping` runs `wants 1` and a `persist` every beat.
+    ///
+    /// Two characters on one worker at two X, one at each window, so the
+    /// difference is measured and not argued. What the run shows is three things
+    /// and the test pins all three: the create frame tells both (Jolt reports a
+    /// `Begin` for a character that is already at rest, and a `Begin` is not
+    /// gated); the frame after it ends the zero-window avatar and answers
+    /// [`crate::UNIT_W`] for it while the windowed one keeps its plane; and from
+    /// then on the zero-window avatar is told nothing at all, because
+    /// [`crate::collision::ActorSets::end_frame`] only ends an id it still holds
+    /// in `collided_last` and that frame removed it. So a zero window does not
+    /// leave an avatar with no plane, it leaves one with a plane frozen at the
+    /// last frame it was told — which is why the pin subscribes every root
+    /// avatar and why Q153e raises the window.
+    #[test]
+    fn a_window_of_zero_freezes_the_plane_one_frame_after_the_create() {
+        const TERRAIN: f32 = 25.0;
+        /// How far the plane's W may sit from the ground it was measured on. The
+        /// contact points are at 25.000013 and the capsule rests a little above
+        /// the heightmap, so this is the same tolerance the scene side uses.
+        const PLANE_W_TOLERANCE: f32 = 0.05;
+        const SUBSEQUENT: u32 = 12;
+
+        let shipped =
+            Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n").expect("ini");
+        let physics = Physics::start(&shipped, 1.0 / 11.0).expect("thread");
+        let cells = crate::native::REGION_METRES.pow(2);
+        physics
+            .set_scene_terrain(&vec![TERRAIN; cells])
+            .expect("the terrain");
+
+        /// One character at rest on the terrain, as the frame's reconcile builds
+        /// it. The window is the only thing the two differ in.
+        fn at_rest(user_data: u32, x: f32, window: i32) -> CharacterCreate {
+            CharacterCreate {
+                desc: crate::marker_descriptor(crate::MarkerRequest {
+                    position: [
+                        x,
+                        60.0,
+                        TERRAIN + crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE),
+                    ],
+                    orientation: [0.0, 0.0, 0.0, 1.0],
+                    size: crate::DEFAULT_AVATAR_SIZE,
+                    jump_speed: 6.0,
+                    subscribed_ms: window,
+                    user_data,
+                }),
+                desired: [0.0, 0.0, 0.0],
+                jump: false,
+                flying: false,
+            }
+        }
+
+        /// The plane the dispatch answered for `local_id`, or `None` when it
+        /// answered none. An avatar the frame did not tell is absent and keeps
+        /// the plane it had, which is the whole of the third assertion below.
+        fn plane_of(planes: &[(u32, [f32; 4])], local_id: u32) -> Option<[f32; 4]> {
+            planes
+                .iter()
+                .find(|(id, _)| *id == local_id)
+                .map(|(_, p)| *p)
+        }
+
+        let (windowed, blind) = (11u32, 22u32);
+        let (_pose, created) = physics
+            .frame_tick_held_characters(
+                1.0 / 11.0,
+                Vec::new(),
+                CharacterWork {
+                    create: vec![at_rest(windowed, 100.0, 100), at_rest(blind, 120.0, 0)],
+                    ..CharacterWork::default()
+                },
+            )
+            .expect("the create post");
+        assert!(
+            created.refused.is_empty(),
+            "a character the scene refused proves nothing: {:?}",
+            created.refused
+        );
+        assert_eq!(
+            created.created.len(),
+            2,
+            "the create answered fewer than both: {:?}",
+            created.created
+        );
+        // The loop below asserts once per plane, so an empty answer would run none
+        // of them and frame two's comparison would then match None against None.
+        assert_eq!(
+            created.planes.len(),
+            2,
+            "the create frame answered {} planes and not both avatars'",
+            created.planes.len()
+        );
+        for local_id in [windowed, blind] {
+            assert!(
+                plane_of(&created.planes, local_id).is_some(),
+                "avatar {local_id} was not told on the frame it landed: {:?}",
+                created.planes
+            );
+        }
+
+        // Frame one of the run: both avatars are at rest on the terrain, Jolt
+        // reports a `Begin` for each, and a `Begin` is not gated by the window,
+        // so both are told and both are told the ground under them.
+        for (local_id, plane) in &created.planes {
+            assert!(
+                *plane != crate::UNIT_W,
+                "avatar {local_id} was told nothing on the frame it landed: {plane:?}"
+            );
+            assert!(
+                plane[2] > crate::AVATAR_FEET_NORMAL_Z,
+                "the feet contact on avatar {local_id} did not qualify: {plane:?}"
+            );
+            assert!(
+                (plane[3] - TERRAIN).abs() < PLANE_W_TOLERANCE,
+                "avatar {local_id}'s plane is not the terrain it rests on: {plane:?}"
+            );
+        }
+
+        // Frame two: the windowed avatar is still in contact and still told; the
+        // zero-window one has no `Persist` report to show, so `end_frame` ends it
+        // and the dispatch answers unit W for it.
+        let (_pose, ended) = physics
+            .frame_tick_held_characters(1.0 / 11.0, Vec::new(), CharacterWork::default())
+            .expect("the first heartbeat");
+        assert_eq!(
+            plane_of(&ended.planes, windowed),
+            plane_of(&created.planes, windowed),
+            "the windowed avatar's plane moved between two frames at rest"
+        );
+        assert_eq!(
+            plane_of(&ended.planes, blind),
+            Some(crate::UNIT_W),
+            "a zero window kept the create frame's plane: {:?}",
+            ended.planes
+        );
+
+        // And from then on the zero-window avatar is not told at all: it left
+        // `collided_last` on the frame above, so `end_frame` has nothing to end
+        // and the dispatch names neither avatar it stopped telling. The frame
+        // reads an absent avatar as "keeps the plane it had", and the plane it
+        // had is the unit W it was just told.
+        for frame in 0..SUBSEQUENT {
+            let (_pose, answer) = physics
+                .frame_tick_held_characters(1.0 / 11.0, Vec::new(), CharacterWork::default())
+                .expect("a heartbeat");
+            let windowed_plane = plane_of(&answer.planes, windowed)
+                .unwrap_or_else(|| panic!("frame {frame}: the windowed avatar went untold"));
+            assert!(
+                windowed_plane != crate::UNIT_W,
+                "frame {frame}: the windowed avatar lost its plane: {:?}",
+                answer.planes
+            );
+            assert!(
+                (windowed_plane[3] - TERRAIN).abs() < PLANE_W_TOLERANCE,
+                "frame {frame}: the windowed avatar's plane left the terrain: {windowed_plane:?}"
+            );
+            assert_eq!(
+                plane_of(&answer.planes, blind),
+                None,
+                "frame {frame}: a zero-window avatar was told again: {:?}",
+                answer.planes
+            );
+        }
+    }
+
+    /// Q153e's jump case on a real worker, and the brief's "a jump".
+    ///
+    /// The plane is the contact's and not the avatar's, so a jump takes it away
+    /// and the landing brings it back. While the character is in the air the
+    /// backend reports no contact, the dispatch has an empty set for it and
+    /// `EndFrame` ends it, and an empty set is unit W
+    /// (`ScenePresence.cs` 5708-5709 at Pin9, 5718-5719 at Pin10) — the same
+    /// reading the constant carries when nothing ever qualified.
+    ///
+    /// The jump is the production post and not a teleport. `CharacterMovement::jump`
+    /// is `_jumpLatched` sent as it stands (`JoltCharacter.cs` 245), the backend
+    /// turns it into `vz = jump_speed` while the character is on walkable ground
+    /// (`native/avatar.rs`'s `jump_requested && on_walkable`), and the drained
+    /// state's own `position` and `ground_state` say the character really left the
+    /// ground rather than the plane merely flickering. `ground_state` is
+    /// `JPH_GroundState`: 0 OnGround, 1 OnSteepGround, 2 NotSupported, 3 InAir.
+    #[test]
+    fn a_jump_takes_the_plane_away_and_the_landing_brings_it_back() {
+        const TERRAIN: f32 = 25.0;
+        const JUMP_SPEED: f32 = 6.0;
+        /// The plane's W may sit from the ground it was measured on by no more than
+        /// the penetration the solver leaves, which is the tolerance the scene side
+        /// uses for the same reading.
+        const PLANE_W_TOLERANCE: f32 = 0.05;
+        /// How far above its resting seat the jump has to carry the character for
+        /// the test to call it a jump. `jump_speed` is 6 m/s against the region's
+        /// gravity, so the rise is far above this; the figure is here to refuse a
+        /// run that only ever hopped.
+        const MIN_RISE: f32 = 0.5;
+
+        let shipped =
+            Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n").expect("ini");
+        let physics = Physics::start(&shipped, 1.0 / 11.0).expect("thread");
+        let cells = crate::native::REGION_METRES.pow(2);
+        physics
+            .set_scene_terrain(&vec![TERRAIN; cells])
+            .expect("the terrain");
+
+        let local_id = 31u32;
+        let (_pose, created) = physics
+            .frame_tick_held_characters(
+                1.0 / 11.0,
+                Vec::new(),
+                CharacterWork {
+                    create: vec![CharacterCreate {
+                        desc: crate::marker_descriptor(crate::MarkerRequest {
+                            position: [
+                                100.0,
+                                60.0,
+                                TERRAIN + crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE),
+                            ],
+                            orientation: [0.0, 0.0, 0.0, 1.0],
+                            size: crate::DEFAULT_AVATAR_SIZE,
+                            jump_speed: JUMP_SPEED,
+                            // The window the frame carries at construction
+                            // (Q153e), so the character answers a plane every frame
+                            // it is in contact and not only its first.
+                            subscribed_ms: 100,
+                            user_data: local_id,
+                        }),
+                        desired: [0.0, 0.0, 0.0],
+                        jump: false,
+                        flying: false,
+                    }],
+                    ..CharacterWork::default()
+                },
+            )
+            .expect("the create post");
+        assert!(created.refused.is_empty(), "refused: {:?}", created.refused);
+        assert_eq!(
+            created.created.len(),
+            1,
+            "the create answered neither one handle nor two: {:?}",
+            created.created
+        );
+        let (id, handle) = created.created[0];
+        assert_eq!(id, local_id, "the answer carries the wrong id");
+        assert_ne!(handle, 0, "the answer carries no handle");
+
+        /// The plane this post answered for `local_id`, or `None` when it answered
+        /// none, and the state that came with it.
+        fn answered<'a>(
+            planes: &'a [(u32, [f32; 4])],
+            states: &'a [crate::SceneCharacterState],
+            local_id: u32,
+        ) -> (Option<[f32; 4]>, Option<&'a crate::SceneCharacterState>) {
+            (
+                planes
+                    .iter()
+                    .find(|(id, _)| *id == local_id)
+                    .map(|(_, p)| *p),
+                states.iter().find(|state| state.user_data == local_id),
+            )
+        }
+
+        // Settle first. The character is at rest on the terrain, so it is supported
+        // and told the ground under it.
+        let mut rest_z = 0.0f32;
+        for frame in 0..5u32 {
+            let (_pose, answer) = physics
+                .frame_tick_held_characters(1.0 / 11.0, Vec::new(), CharacterWork::default())
+                .expect("a settling heartbeat");
+            let (plane, state) = answered(&answer.planes, &answer.states, local_id);
+            let plane = plane.unwrap_or_else(|| panic!("frame {frame}: no plane at rest"));
+            assert_ne!(plane, crate::UNIT_W, "frame {frame}: {plane:?}");
+            assert!(
+                (plane[3] - TERRAIN).abs() < PLANE_W_TOLERANCE,
+                "frame {frame}: the plane's W is {:?} and the terrain is {TERRAIN}",
+                plane[3]
+            );
+            let state = state.expect("the state of a character the frame owns");
+            assert!(state.supported, "frame {frame}: not supported at rest");
+            rest_z = state.position[2];
+        }
+
+        // The jump: one post carrying `_jumpLatched`.
+        let (_pose, _) = physics
+            .frame_tick_held_characters(
+                1.0 / 11.0,
+                Vec::new(),
+                CharacterWork {
+                    movement: vec![CharacterMovement {
+                        handle,
+                        desired: [0.0, 0.0, 0.0],
+                        jump: true,
+                        flying: false,
+                    }],
+                    ..CharacterWork::default()
+                },
+            )
+            .expect("the jump post");
+
+        // Airborne: the plane goes, and the character is above its seat and off the
+        // ground. Both halves, because a plane that went while the character never
+        // left would prove nothing about the jump. The whole rise is walked and not
+        // one frame of it, so the peak and the ground state are read off the arc:
+        // no frame of the rise may answer a plane. The walk stops past the apex,
+        // where the fall begins and the landing check below owns the plane again.
+        let mut gone = None;
+        let mut rise = 0.0f32;
+        let mut off_ground = false;
+        let mut last_z = rest_z;
+        for frame in 0..40u32 {
+            let (_pose, answer) = physics
+                .frame_tick_held_characters(1.0 / 11.0, Vec::new(), CharacterWork::default())
+                .expect("an airborne heartbeat");
+            let (plane, state) = answered(&answer.planes, &answer.states, local_id);
+            let rising = match state {
+                Some(state) => {
+                    let z = state.position[2];
+                    rise = rise.max(z - rest_z);
+                    off_ground |= state.ground_state != 0;
+                    let rising = z > last_z;
+                    last_z = z;
+                    rising
+                }
+                None => true,
+            };
+            match plane {
+                Some(plane) if plane != crate::UNIT_W && rising => panic!(
+                    "frame {frame}: the character is off the ground and still told \
+                     a plane: {plane:?}"
+                ),
+                _ => {
+                    gone.get_or_insert(frame);
+                }
+            }
+            if gone.is_some() && !rising {
+                break;
+            }
+        }
+        let gone =
+            gone.unwrap_or_else(|| panic!("the jump never took the plane away; rise {rise}"));
+        assert!(
+            rise > MIN_RISE,
+            "the character rose {rise} m, which is not a jump off {JUMP_SPEED} m/s"
+        );
+        assert!(
+            off_ground,
+            "the plane went on frame {gone} and the character's ground state never \
+             left OnGround"
+        );
+
+        // And the landing: the plane comes back, on the terrain, with the character
+        // supported again.
+        let mut landed = None;
+        for frame in 0..120u32 {
+            let (_pose, answer) = physics
+                .frame_tick_held_characters(1.0 / 11.0, Vec::new(), CharacterWork::default())
+                .expect("a falling heartbeat");
+            let (plane, state) = answered(&answer.planes, &answer.states, local_id);
+            if let (Some(plane), Some(state)) = (plane, state)
+                && plane != crate::UNIT_W
+                && state.supported
+            {
+                assert!(
+                    (plane[3] - TERRAIN).abs() < PLANE_W_TOLERANCE,
+                    "the landing's plane's W is {:?} and the terrain is {TERRAIN}",
+                    plane[3]
+                );
+                landed.get_or_insert(frame);
+                break;
+            }
+        }
+        assert!(
+            landed.is_some(),
+            "the character never came back to the ground it jumped from"
+        );
     }
 
     fn drop_bits(line: &str, key: &str) -> u32 {

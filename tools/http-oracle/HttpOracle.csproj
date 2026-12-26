@@ -22,6 +22,8 @@
            Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing OpenSim.Server.Base." />
     <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Services.Connectors/OpenSim.Services.Connectors.csproj')"
            Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing OpenSim.Services.Connectors." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Services.MapImageService/OpenSim.Services.MapImageService.csproj')"
+           Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing OpenSim.Services.MapImageService." />
   </Target>
 
   <ItemGroup>
@@ -39,5 +41,24 @@
          EstateSimpleRequestHandler over an empty scene list and records its
          answers. -->
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/OpenSim.Region.CoreModules.csproj" AdditionalProperties="GeneratePackageOnBuild=false" />
+    <!-- The map image service itself (Q675, P5.59): the acceptance fetch is the
+         service's own AddMapTile and GetMapTile, not the region connector's,
+         whose GetMapTile throws. MapServiceCases.cs stands it over a temporary
+         TilesStoragePath and records one whole round trip. -->
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Services.MapImageService/OpenSim.Services.MapImageService.csproj">
+      <Private>true</Private>
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The service reads its storage path from an IConfigSource, so the oracle
+         builds one the way tools/maptile-oracle does. -->
+    <PackageReference Include="nini-core" Version="0.9.2.16" />
+    <!-- MapImageService's constructor erases an SKBitmap and encodes it, and
+         AddMapTile decodes what it is posted, so the native SkiaSharp asset is
+         needed at run time. The same package and version
+         tools/dynamic-texture-oracle names, for the reason its comment gives. -->
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux" Version="4.157.0" />
   </ItemGroup>
 </Project>

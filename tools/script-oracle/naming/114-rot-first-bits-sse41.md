@@ -1,0 +1,1 @@
+`rot-first-bits-sse41` (the Q338 review's bits, SSE4.1 path)

@@ -14,7 +14,7 @@ Ferroan must work on grids where the rest is still Tranquillity ([D2](DECISIONS.
 | Storage | Existing databases | Tranquillity's MySQL, PostgreSQL and SQLite schemas and applied migrations |
 | Archives | OAR and IAR files | The C# XML serialization of objects, shapes, inventory and terrain |
 | Scripts | Residents' scripts | Function results, event order and quirks, as the SLua engine plan's conformance suite checks them |
-| Configuration | Operators | Tranquillity's INI sections and keys |
+| Configuration | Operators | Tranquillity's INI sections and keys. The grid server opens one listener per port its connector list names and serves each route only on the port of its own entry, so the shipped `GridServer.ini.example` starts with its ports unchanged |
 
 ## How it is checked
 

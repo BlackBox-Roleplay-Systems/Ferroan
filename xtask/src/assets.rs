@@ -425,6 +425,25 @@ pub(crate) struct GridServiceDatabases<'a> {
     /// A copy of the UserProfiles fixture the regions' `ProfileServiceURL`
     /// points at (Q34f). `[UserProfilesService]` alone selects the service.
     pub(crate) profiles: Option<&'a Path>,
+    /// A copy of the XInventoryStore fixture the login's reply reads its
+    /// inventory sections from (Q36g2), and the store `--rust inventory`
+    /// (Q28g) serves. The seventh section the mount requires.
+    pub(crate) inventory: Option<&'a Path>,
+    /// Presence on the Null provider in this process (Q36g2's decision one).
+    /// A flag, not a database: SQLite has no `IPresenceData`, and the sessions
+    /// the mounted login's `LoginAgent`/`LogoutAgent` write are the ones the
+    /// C# regions' `PresenceServerURI` and the settle probes read.
+    pub(crate) presence: bool,
+    /// The pin's `inventory/Libraries.xml` and the `[LoginService]` section
+    /// that selects the native service (Q36g1's mount, wired by Q36g2).
+    /// `None` leaves login off and writes neither `[LibraryService]` nor
+    /// `[LoginService]`. The friends service stays unconfigured: the mount
+    /// refuses a `FriendsService` key the grid carries no section for, and
+    /// the key's absence is the pin's own null path at `LLLoginService.cs`
+    /// 658, which skips the fetch and leaves the reply's friends section
+    /// empty — the same answer a compare's C# side gives when its own key is
+    /// blank.
+    pub(crate) login: Option<&'a Path>,
 }
 
 /// One `ferroan-robust` for the grid `--rust` services named here.
@@ -436,8 +455,9 @@ pub(crate) struct GridServiceDatabases<'a> {
 /// `os_groups_Store` the regions' remote connector posts to: `[Groups]` alone
 /// selects the connector in an ini without a connector list, the way the
 /// estate and Experience connectors are selected, and a griduser database
-/// beside it is what the members read. Asset-only keeps the ini the harness
-/// used before accounts were wired.
+/// beside it is what the members read. An inventory database is a copy of the
+/// `XInventoryStore` fixture, which the pin ships as an empty schema.
+/// Asset-only keeps the ini the harness used before accounts were wired.
 #[cfg(target_os = "linux")]
 pub(crate) fn start_grid_services(
     databases: GridServiceDatabases<'_>,
@@ -515,9 +535,60 @@ pub(crate) fn start_grid_services(
     Ok(server)
 }
 
+/// The `[UserAccountService]` plugin keys `services_ini` appends after
+/// `AllowCreateUser`, in the order the C# Robust ini writes them
+/// (`xtask/src/grid.rs` 681, 682 and 684), each one gated on the database this
+/// process serves. The C# ini writes all three unconditionally in its
+/// in-process branch because that Robust has every database; this ini must not
+/// name a service its own sections do not open, or `AccountHttp::open_with`
+/// refuses the key for want of a handle
+/// (`crates/ferroan-services/src/account/open.rs` 127-132) instead of loading
+/// the plugin the pin loads at `UserAccountService.cs` 76-82.
+///
+/// `CreateDefaultAvatarEntries` is written only with `InventoryService`, which
+/// is the whole of the pin's reach for it: 841 sits inside the
+/// `m_InventoryService != null` test at 827, so a `true` with no inventory
+/// handle is never read and would claim a behaviour the process does not have.
+/// An inventory handle with no avatar handle is a different case, and the pin
+/// serves it. 843 sends an empty `model` to `CreateDefaultAppearanceEntries`
+/// (856-983), which builds the six items and the six current-outfit links and
+/// then guards its own appearance block with `if (m_AvatarService != null)` at
+/// 962; `EstablishAppearance` (985-1033) is the sibling 846 reaches for a
+/// non-empty `model`, and 1010 is the only unconditional read of the field.
+/// The recording carries the case: `no-avatar-service` in
+/// `fixtures/useraccount/service.json` names the flag with `avatar: "none"` and
+/// counts 22 folders, 12 items, 6 links and 0 `Avatars` rows. So this ini
+/// writes the flag there too, and `create_user` answers it the same way —
+/// `account/service.rs` 439 skips the `set_appearance` under
+/// `if let Some(avatar)` exactly where the pin skips 962. A run naming a model
+/// and no avatar service does reach `EstablishAppearance`, and this build
+/// refuses it `StoreError::NoAvatarPlugin`, which is the pin's
+/// `NullReferenceException` at 1010 answered as an error; the account row
+/// stored at 791 stays either way.
+#[cfg(target_os = "linux")]
+fn account_plugin_keys(inventory: bool, avatar: bool) -> String {
+    let mut keys = String::new();
+    if inventory {
+        keys.push_str(
+            "\n    InventoryService = \"OpenSim.Services.InventoryService.dll:XInventoryService\"",
+        );
+    }
+    if avatar {
+        keys.push_str("\n    AvatarService = \"OpenSim.Services.AvatarService.dll:AvatarService\"");
+    }
+    if inventory {
+        keys.push_str("\n    CreateDefaultAvatarEntries = true");
+    }
+    keys
+}
+
 /// The `ferroan-robust` ini for the services `databases` names, built in the
 /// order the sections appear in the file. Split out of `start_grid_services`
 /// so the grid flag line and the section separators carry a unit test (Q29f).
+/// The inventory section carries `AllowDelete`, the value the C# Robust ini
+/// in `xtask/src/grid.rs` writes for the same service; a missing key reads as
+/// true at the pin (`XInventoryService.cs` 45, read at 77) and
+/// `ferroan-services` refuses a value that is not a boolean.
 #[cfg(target_os = "linux")]
 fn services_ini(
     databases: GridServiceDatabases<'_>,
@@ -534,7 +605,22 @@ fn services_ini(
         avatar: avatar_database,
         groups: groups_database,
         profiles: profiles_database,
+        inventory: inventory_database,
+        presence: presence_service,
+        login: login_library,
     } = databases;
+    // The three `[UserAccountService]` keys the C# Robust ini sets and this one
+    // did not (`xtask/src/grid.rs` 675-685, measured in `docs/found/Q813.md`
+    // question 3). Each plugin key is written only when this process serves the
+    // service it names, because `AccountHttp::open_with` refuses a key with no
+    // handle behind it rather than opening a second pool on the store; the flag
+    // names no service, and is written when the inventory key is, which is the
+    // whole of `CreateUser`'s reach for it (841 sits inside the
+    // `m_InventoryService != null` test at 827, and an empty `model` then takes
+    // `CreateDefaultAppearanceEntries`, which guards its own appearance block at
+    // 962 and not `EstablishAppearance` at 1010).
+    let inventory_plugin = inventory_database.is_some();
+    let avatar_plugin = avatar_database.is_some();
     if !grid_service
         && asset_database.is_none()
         && account_database.is_none()
@@ -544,9 +630,12 @@ fn services_ini(
         && avatar_database.is_none()
         && groups_database.is_none()
         && profiles_database.is_none()
+        && inventory_database.is_none()
+        && !presence_service
+        && login_library.is_none()
     {
         return Err(
-            "ferroan-robust needs an asset, account, auth, griduser, agentprefs, avatar, groups or profiles database, or the grid service"
+            "ferroan-robust needs an asset, account, auth, griduser, agentprefs, avatar, groups, profiles or inventory database, presence, the grid service or the login service"
                 .to_string(),
         );
     }
@@ -570,7 +659,8 @@ fn services_ini(
              LocalServiceModule = \"OpenSim.Services.UserAccountService.dll:UserAccountService\"\n    \
              StorageProvider = \"OpenSim.Data.SQLite.dll\"\n    \
              ConnectionString = \"Data Source={db};Version=3;\"\n    \
-             AllowCreateUser = true\n"
+             AllowCreateUser = true{plugins}\n",
+            plugins = account_plugin_keys(inventory_plugin, avatar_plugin)
         ));
     }
     if let Some(database) = auth_database {
@@ -710,6 +800,90 @@ fn services_ini(
              ConnectionString = \"Data Source={db};Version=3;\"\n    \
              UserAccountService = \"OpenSim.Services.UserAccountService.dll:UserAccountService\"\n"
         ));
+    }
+    // The three sections Q36g2's login adds, appended after the ones above
+    // and before `[Monitoring]`. Each takes the same separator the sections
+    // above take: `[Network]`'s own block already ends on a blank line, so a
+    // section that is first in the file needs none and one that follows
+    // another takes exactly one. The sections above spell that out with a
+    // per-section `if` over every field before it; these three read the
+    // accumulated text instead, which is the same rule and stays correct as
+    // the list grows.
+    let lead = |text: &str| if text.ends_with("\n\n") { "" } else { "\n" };
+    if let Some(database) = inventory_database {
+        // `[InventoryService]` selects the service in an ini with no
+        // connector list, the way `[Groups]` does, and the login's reply
+        // reads its inventory sections from this store (Q36g2). `--rust
+        // inventory` (Q28g) points the regions and the login at the same
+        // store. `AllowDelete` is the value the C# Robust ini in
+        // `xtask/src/grid.rs` writes for the service, and a missing key
+        // reads as true at the pin (`XInventoryService.cs` 45, read at 77).
+        let db = database.display();
+        ini.push_str(lead(&ini));
+        ini.push_str(&format!(
+            "[InventoryService]\n    \
+             LocalServiceModule = \"OpenSim.Services.InventoryService.dll:XInventoryService\"\n    \
+             StorageProvider = \"OpenSim.Data.SQLite.dll\"\n    \
+             ConnectionString = \"Data Source={db};Version=3;\"\n    \
+             AllowDelete = true\n"
+        ));
+    }
+    if presence_service {
+        // Q36g2's decision one. SQLite has no `IPresenceData`, so the Null
+        // provider keeps the sessions in this process — the one the mounted
+        // login's `LoginAgent`/`LogoutAgent` write and the C# regions'
+        // `PresenceServerURI` and the settle probes read. A second instance
+        // anywhere else would print pass lines over divergent state.
+        let separator = lead(&ini);
+        ini.push_str(separator);
+        ini.push_str(
+            "[PresenceService]\n    \
+             LocalServiceModule = \"OpenSim.Services.PresenceService.dll:PresenceService\"\n    \
+             ;; SQLite has no IPresenceData. Null keeps sessions in this process.\n    \
+             StorageProvider = \"OpenSim.Data.Null.dll\"\n",
+        );
+    }
+    if let Some(library) = login_library {
+        // Q36g1's mount, wired by Q36g2. The two required keys are the
+        // pin's own (`LLLoginService.cs` 236–238, checked last); the library
+        // key and its section are what the reply's library sections read,
+        // and the mount refuses the startup naming the path when the tree
+        // will not open rather than serve the LLSD login's `Internal Error`
+        // on every account (TB350). The module is the pin's and the only one
+        // this build serves. `AllowRemoteSetLoginLevel` stays off, the
+        // harness ini's own value, so `set_login_level` answers the gate's
+        // `{"success": "false"}`.
+        let db = library.display();
+        let separator = lead(&ini);
+        ini.push_str(separator);
+        ini.push_str(&format!(
+            "[LibraryService]\n    \
+             LibraryName = \"OpenSim Library\"\n    \
+             DefaultLibrary = \"{db}\"\n\n\
+             [LoginService]\n    \
+             LocalServiceModule = \"{module}\"\n    \
+             UserAccountService = \"OpenSim.Services.UserAccountService.dll:UserAccountService\"\n    \
+             AuthenticationService = \"OpenSim.Services.AuthenticationService.dll:PasswordAuthenticationService\"\n    \
+             LibraryService = \"OpenSim.Services.InventoryService.dll:LibraryService\"\n    \
+             WelcomeMessage = \"Welcome, Avatar!\"\n    \
+             AllowRemoteSetLoginLevel = \"false\"\n    \
+             AllowLoginFallbackToAnyRegion = false\n\n\
+             [GridInfoService]\n    \
+             login = http://127.0.0.1:{port}/\n    \
+             gridname = \"Ferroan Test Grid\"\n    \
+             gridnick = \"ferroan\"\n",
+            module = ferroan_services::login::PIN_MODULE,
+        ));
+        // Q816: the grid-info surface moves to `ferroan-robust` with the
+        // login. `grid.rs`'s `robust_ini` templates `[GridInfoService]` for
+        // C# Robust unconditionally, and this carries the same three values
+        // with one difference: `login` names *this* process's port, because
+        // that is the URL a Grid Manager is told to log in at and the one
+        // whose root the merged dispatch (`BaseHttpServer.cs` 659-693) now
+        // answers `get_grid_info` on. The section was unreachable before Q816
+        // — `main.rs` refused it beside `[LoginService]` — and
+        // `status.rs`'s three simple-stream routes read it, so `/get_grid_info`
+        // answers on the printed login URL.
     }
     if let Some(metrics) = metrics_port {
         ini.push_str(&format!(
@@ -1141,6 +1315,9 @@ mod tests {
                 avatar: None,
                 groups: None,
                 profiles: None,
+                inventory: None,
+                presence: false,
+                login: None,
             },
             8080,
             None,
@@ -1149,6 +1326,12 @@ mod tests {
         assert!(grid_only.starts_with(
             "[Network]\n    port = 8080\n    bind_ip_address = \"127.0.0.1\"\n\n[GridService]\n"
         ));
+        // Q816: the grid-info section belongs to the login form alone, so a
+        // grid-only ini carries none and C# Robust keeps the surface.
+        assert!(
+            !grid_only.contains("[GridInfoService]"),
+            "the grid-only ini carries a grid-info section: {grid_only}"
+        );
         assert!(
             grid_only
                 .contains("LocalServiceModule = \"OpenSim.Services.GridService.dll:GridService\"")
@@ -1174,6 +1357,9 @@ mod tests {
                 avatar: None,
                 groups: None,
                 profiles: None,
+                inventory: None,
+                presence: false,
+                login: None,
             },
             8080,
             Some(8081),
@@ -1186,7 +1372,9 @@ mod tests {
         );
 
         // The grid flag alone satisfies the guard that needs at least one
-        // service; with nothing named the message still ends on it.
+        // service; with nothing named the message still ends on the login,
+        // the last of the nine the guard counts (Q36g2 added inventory,
+        // presence and the login to it).
         let error = services_ini(
             GridServiceDatabases {
                 asset: None,
@@ -1198,12 +1386,139 @@ mod tests {
                 avatar: None,
                 groups: None,
                 profiles: None,
+                inventory: None,
+                presence: false,
+                login: None,
             },
             8080,
             None,
         )
         .expect_err("no service named");
-        assert!(error.contains("or the grid service"));
+        assert!(error.ends_with("or the login service"));
+        assert!(error.contains("the grid service"));
+    }
+
+    /// Q36g2: the login's three sections. The seven the mount requires are
+    /// the six databases and flags above plus `[InventoryService]`; the
+    /// library tree and the `[LoginService]` section carry the pin's module
+    /// and its two required keys, and a login alone satisfies the guard.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_login_ini_names_the_seven_sections_the_library_and_the_pin_module() {
+        let login = services_ini(
+            GridServiceDatabases {
+                asset: Some(Path::new("asset.db")),
+                account: Some(Path::new("accounts.db")),
+                auth: Some(Path::new("auth.db")),
+                grid: true,
+                griduser: Some(Path::new("griduser.db")),
+                agentprefs: None,
+                avatar: Some(Path::new("avatar.db")),
+                groups: None,
+                profiles: None,
+                inventory: Some(Path::new("inventory.db")),
+                presence: true,
+                login: Some(Path::new("Libraries.xml")),
+            },
+            8080,
+            None,
+        )
+        .unwrap();
+        // The seven sections the mount's `required` list names, each present.
+        for section in [
+            "UserAccountService",
+            "AuthenticationService",
+            "GridUserService",
+            "GridService",
+            "PresenceService",
+            "AvatarService",
+            "InventoryService",
+        ] {
+            assert!(
+                login.contains(&format!("\n[{section}]\n")),
+                "the login ini carries no [{section}] section: {login}"
+            );
+        }
+        assert!(login.contains("\n[LibraryService]\n"));
+        assert!(login.contains("DefaultLibrary = \"Libraries.xml\""));
+        assert!(login.contains("\n[LoginService]\n"));
+        // The module the pin's grid ini names, asserted as the literal the
+        // pin's own refusal text carries, and the constant the mount compares
+        // against pinned to that literal: asserting only the constant would
+        // pass on a wrong constant, because `services_ini` writes that same
+        // constant into the section this assertion reads.
+        assert!(login.contains(
+            "LocalServiceModule = \"OpenSim.Services.LLLoginService.dll:LLLoginService\""
+        ));
+        assert_eq!(
+            ferroan_services::login::PIN_MODULE,
+            "OpenSim.Services.LLLoginService.dll:LLLoginService"
+        );
+        // The two required keys, and the gate the harness ini has always
+        // carried off.
+        assert!(login.contains(
+            "UserAccountService = \"OpenSim.Services.UserAccountService.dll:UserAccountService\""
+        ));
+        assert!(login.contains(
+            "AuthenticationService = \"OpenSim.Services.AuthenticationService.dll:PasswordAuthenticationService\""
+        ));
+        assert!(login.contains("AllowRemoteSetLoginLevel = \"false\""));
+        // No friends key: the mount refuses one the grid carries no section
+        // for, and its absence is the pin's null path at `LLLoginService.cs`
+        // 658.
+        assert!(
+            !login.contains("FriendsService ="),
+            "the login ini names a friends service the grid carries no section for: {login}"
+        );
+        // Q816: the grid-info surface, with the three values `robust_ini`
+        // writes and its `login` naming *this* process's port — the URL the
+        // report prints as the login URL, and the one whose root answers
+        // `get_grid_info` once the merged root dispatch owns `/`.
+        assert!(login.contains("\n[GridInfoService]\n"));
+        assert!(login.contains("login = http://127.0.0.1:8080/"));
+        assert!(login.contains("gridname = \"Ferroan Test Grid\""));
+        assert!(login.contains("gridnick = \"ferroan\""));
+        // Presence is the Null provider, not a database: SQLite has no
+        // IPresenceData, and the sessions stay in this process.
+        assert!(login.contains("OpenSim.Services.PresenceService.dll:PresenceService"));
+        assert!(!login.contains("ConnectionString = \"Data Source=Presence"));
+
+        // The library alone satisfies the guard that needs at least one
+        // service, and writes the library, the login and — from Q816 — the
+        // grid-info sections, and nothing else.
+        let alone = services_ini(
+            GridServiceDatabases {
+                asset: None,
+                account: None,
+                auth: None,
+                grid: false,
+                griduser: None,
+                agentprefs: None,
+                avatar: None,
+                groups: None,
+                profiles: None,
+                inventory: None,
+                presence: false,
+                login: Some(Path::new("Libraries.xml")),
+            },
+            8080,
+            None,
+        )
+        .unwrap();
+        assert!(alone.starts_with(
+            "[Network]\n    port = 8080\n    bind_ip_address = \"127.0.0.1\"\n\n[LibraryService]\n"
+        ));
+        // The tail is the grid-info section, which Q816 added beside the
+        // login: its `login` value is this process's own port, so a Grid
+        // Manager pointed at the printed login URL is told to log in where
+        // the merged root dispatch answers.
+        assert!(alone.ends_with(
+            "AllowLoginFallbackToAnyRegion = false\n\n\
+             [GridInfoService]\n    \
+             login = http://127.0.0.1:8080/\n    \
+             gridname = \"Ferroan Test Grid\"\n    \
+             gridnick = \"ferroan\"\n"
+        ));
     }
 
     /// Q34f: the profiles database alone writes the `[UserProfilesService]`
@@ -1224,6 +1539,9 @@ mod tests {
                 avatar: None,
                 groups: None,
                 profiles: Some(Path::new("profiles.db")),
+                inventory: None,
+                presence: false,
+                login: None,
             },
             8080,
             None,
@@ -1253,12 +1571,289 @@ mod tests {
                 avatar: None,
                 groups: None,
                 profiles: Some(Path::new("profiles.db")),
+                inventory: None,
+                presence: false,
+                login: None,
             },
             8080,
             None,
         )
         .unwrap();
         assert!(behind.contains("Version=3;\"\n\n[UserProfilesService]"));
+    }
+
+    /// Q28g: `--rust inventory` hands `ferroan-robust` its own copy of the
+    /// inventory store, and the section written for it names the in-process
+    /// service the C# Robust ini drops.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_rust_inventory_database_writes_its_own_service_section() {
+        let inventory = Path::new("/tmp/XInventoryStore.db");
+        let alone = services_ini(
+            GridServiceDatabases {
+                asset: None,
+                account: None,
+                auth: None,
+                grid: false,
+                griduser: None,
+                agentprefs: None,
+                avatar: None,
+                groups: None,
+                profiles: None,
+                inventory: Some(inventory),
+                presence: false,
+                login: None,
+            },
+            4321,
+            None,
+        )
+        .unwrap();
+        // Alone, the section follows [Network] with the one blank line and no
+        // separator of its own.
+        assert_eq!(
+            alone,
+            "[Network]\n    port = 4321\n    bind_ip_address = \"127.0.0.1\"\n\n\
+             [InventoryService]\n    \
+             LocalServiceModule = \"OpenSim.Services.InventoryService.dll:XInventoryService\"\n    \
+             StorageProvider = \"OpenSim.Data.SQLite.dll\"\n    \
+             ConnectionString = \"Data Source=/tmp/XInventoryStore.db;Version=3;\"\n    \
+             AllowDelete = true\n"
+        );
+
+        // With a service above it the separator still appears exactly once,
+        // between the two sections and after the one [Network] already took.
+        let both = services_ini(
+            GridServiceDatabases {
+                asset: None,
+                account: None,
+                auth: None,
+                grid: false,
+                griduser: None,
+                agentprefs: None,
+                avatar: Some(Path::new("/tmp/Avatar.db")),
+                groups: None,
+                profiles: None,
+                inventory: Some(inventory),
+                presence: false,
+                login: None,
+            },
+            4321,
+            Some(9411),
+        )
+        .unwrap();
+        assert!(both.contains("\n\n[AvatarService]\n"), "{both}");
+        assert!(
+            both.contains(
+                "ConnectionString = \"Data Source=/tmp/Avatar.db;Version=3;\"\n\n\
+                 [InventoryService]\n"
+            ),
+            "{both}"
+        );
+        assert_eq!(both.matches("[InventoryService]").count(), 1, "{both}");
+        assert!(
+            both.ends_with(
+                "AllowDelete = true\n\n[Monitoring]\n    Metrics = true\n    Listen = \"127.0.0.1:9411\"\n"
+            ),
+            "{both}"
+        );
+
+        // Asset-only keeps the ini the harness used before the other services
+        // were wired: no inventory section, and no trailing separator.
+        let asset_only = services_ini(
+            GridServiceDatabases {
+                asset: Some(Path::new("/tmp/Assets.db")),
+                account: None,
+                auth: None,
+                grid: false,
+                griduser: None,
+                agentprefs: None,
+                avatar: None,
+                groups: None,
+                profiles: None,
+                inventory: None,
+                presence: false,
+                login: None,
+            },
+            4321,
+            None,
+        )
+        .unwrap();
+        assert!(!asset_only.contains("[InventoryService]"), "{asset_only}");
+        assert!(
+            asset_only.ends_with("Data Source=/tmp/Assets.db;Version=3;\"\n"),
+            "{asset_only}"
+        );
+    }
+
+    /// Q813b: `--rust accounts,inventory,avatars` writes the three plugin keys
+    /// the C# Robust ini sets at `xtask/src/grid.rs` 681-684, each of the two
+    /// plugin keys gated on the section that serves the service it names, so a
+    /// partial config never hands `AccountHttp::open_with` a key with no handle
+    /// behind it, and the flag gated on the inventory section alone, which is
+    /// where 827 puts the test that reads it. The five cases are all three,
+    /// inventory without avatar, avatar without inventory, the account alone,
+    /// and the two services with no account section.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_account_ini_names_the_plugins_the_process_serves() {
+        let account = Path::new("/tmp/UserAccounts.db");
+        let inventory = Path::new("/tmp/XInventoryStore.db");
+        let avatar = Path::new("/tmp/Avatar.db");
+
+        let full = services_ini(
+            GridServiceDatabases {
+                asset: None,
+                account: Some(account),
+                auth: None,
+                grid: false,
+                griduser: None,
+                agentprefs: None,
+                avatar: Some(avatar),
+                groups: None,
+                profiles: None,
+                inventory: Some(inventory),
+                presence: false,
+                login: None,
+            },
+            4321,
+            None,
+        )
+        .unwrap();
+        assert!(
+            full.contains(
+                "AllowCreateUser = true\n    \
+                 InventoryService = \"OpenSim.Services.InventoryService.dll:XInventoryService\"\n    \
+                 AvatarService = \"OpenSim.Services.AvatarService.dll:AvatarService\"\n    \
+                 CreateDefaultAvatarEntries = true\n"
+            ),
+            "{full}"
+        );
+
+        // Inventory without avatar: the flag lands with it, because 841 reads it
+        // inside the 827 inventory test and an empty `model` then takes
+        // `CreateDefaultAppearanceEntries`, which guards its own appearance block
+        // at 962 and never reaches `EstablishAppearance` at 1010. The recording's
+        // `no-avatar-service` case is this configuration and counts 22 folders,
+        // 12 items, 6 links and no `Avatars` rows.
+        let no_avatar = services_ini(
+            GridServiceDatabases {
+                asset: None,
+                account: Some(account),
+                auth: None,
+                grid: false,
+                griduser: None,
+                agentprefs: None,
+                avatar: None,
+                groups: None,
+                profiles: None,
+                inventory: Some(inventory),
+                presence: false,
+                login: None,
+            },
+            4321,
+            None,
+        )
+        .unwrap();
+        assert!(
+            no_avatar.contains(
+                "AllowCreateUser = true\n    \
+                 InventoryService = \"OpenSim.Services.InventoryService.dll:XInventoryService\"\n    \
+                 CreateDefaultAvatarEntries = true\n"
+            ),
+            "{no_avatar}"
+        );
+        assert!(!no_avatar.contains("AvatarService = "), "{no_avatar}");
+
+        // Avatar without inventory: the flag does not land either, because 841
+        // is inside the 827 inventory test and so never reads it.
+        let no_inventory = services_ini(
+            GridServiceDatabases {
+                asset: None,
+                account: Some(account),
+                auth: None,
+                grid: false,
+                griduser: None,
+                agentprefs: None,
+                avatar: Some(avatar),
+                groups: None,
+                profiles: None,
+                inventory: None,
+                presence: false,
+                login: None,
+            },
+            4321,
+            None,
+        )
+        .unwrap();
+        assert!(
+            no_inventory.contains(
+                "AllowCreateUser = true\n    \
+                 AvatarService = \"OpenSim.Services.AvatarService.dll:AvatarService\"\n"
+            ),
+            "{no_inventory}"
+        );
+        assert!(
+            !no_inventory.contains("CreateDefaultAvatarEntries"),
+            "{no_inventory}"
+        );
+
+        // Account alone writes no key at all, and the section still ends on the
+        // flag line the harness has always carried.
+        let alone = services_ini(
+            GridServiceDatabases {
+                asset: None,
+                account: Some(account),
+                auth: None,
+                grid: false,
+                griduser: None,
+                agentprefs: None,
+                avatar: None,
+                groups: None,
+                profiles: None,
+                inventory: None,
+                presence: false,
+                login: None,
+            },
+            4321,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            alone,
+            "[Network]\n    port = 4321\n    bind_ip_address = \"127.0.0.1\"\n\n\
+             [UserAccountService]\n    \
+             LocalServiceModule = \"OpenSim.Services.UserAccountService.dll:UserAccountService\"\n    \
+             StorageProvider = \"OpenSim.Data.SQLite.dll\"\n    \
+             ConnectionString = \"Data Source=/tmp/UserAccounts.db;Version=3;\"\n    \
+             AllowCreateUser = true\n"
+        );
+
+        // The two services without the account service: the keys live in the
+        // account section, so nothing names them.
+        let no_account = services_ini(
+            GridServiceDatabases {
+                asset: None,
+                account: None,
+                auth: None,
+                grid: false,
+                griduser: None,
+                agentprefs: None,
+                avatar: Some(avatar),
+                groups: None,
+                profiles: None,
+                inventory: Some(inventory),
+                presence: false,
+                login: None,
+            },
+            4321,
+            None,
+        )
+        .unwrap();
+        assert!(!no_account.contains("[UserAccountService]"), "{no_account}");
+        assert!(
+            !no_account.contains("CreateDefaultAvatarEntries"),
+            "{no_account}"
+        );
     }
 
     fn capture(request: &[u8], response: &[u8]) -> Vec<u8> {

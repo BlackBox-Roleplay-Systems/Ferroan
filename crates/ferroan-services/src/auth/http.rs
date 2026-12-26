@@ -78,6 +78,12 @@ impl AuthHttp {
         self.inner.service.pool_occupancy()
     }
 
+    /// In-process login and the HTTP handler use the same configured service
+    /// (Q36g1): the login adapter authenticates through this.
+    pub(crate) fn service(&self) -> &AuthService {
+        &self.inner.service
+    }
+
     /// A handle that closes the service's pool after the service has moved
     /// into its router.
     pub fn closer(&self) -> ferroan_db::PoolCloser {

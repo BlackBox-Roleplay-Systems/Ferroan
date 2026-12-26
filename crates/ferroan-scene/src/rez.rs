@@ -54,11 +54,14 @@ use crate::xml::blank_part;
 pub(crate) const CREATE_SELECTED: u32 = 2;
 /// `PrimFlags.Phantom`. `VegetationModule.CreateEntity` sets it on grass and trees.
 const PHANTOM: u32 = 0x400;
-/// `PCode.Grass`, `PCode.NewTree` and `PCode.Tree`. The default region registers
-/// `VegetationModule` for these three.
+/// `PCode.Grass`, `PCode.NewTree` and `PCode.Tree`
+/// (`PrimitiveBaseShape.cs` 62–65 at Pin10 `7dbaf74dd6`). The default region
+/// registers `VegetationModule` for these three, and the two tree codes are
+/// crate-visible beyond this module because `SceneObjectGroup
+/// .ClearPartAttachmentData`'s "Don't zap trees" skip (Q571d) reads them.
 const PCODE_GRASS: u8 = 95;
-const PCODE_NEW_TREE: u8 = 111;
-const PCODE_TREE: u8 = 255;
+pub(crate) const PCODE_NEW_TREE: u8 = 111;
+pub(crate) const PCODE_TREE: u8 = 255;
 /// `Tree.Cypress1` and `Tree.Cypress2` (`EnumsPrimitive.cs`).
 const CYPRESS_1: u8 = 7;
 const CYPRESS_2: u8 = 8;

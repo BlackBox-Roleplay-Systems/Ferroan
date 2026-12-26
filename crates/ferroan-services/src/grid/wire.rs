@@ -161,7 +161,12 @@ impl std::error::Error for GridRegionError {}
 impl GridRegion {
     /// The field defaults a fresh C# object carries (the field initializers,
     /// which run for the dictionary constructor too).
-    fn blank() -> Self {
+    ///
+    /// Public because `GatekeeperServiceConnector.GetHyperlinkRegion`
+    /// (`GatekeeperServiceConnector.cs` 274) starts from `new GridRegion()` and
+    /// assigns ten fields onto it rather than through the dictionary
+    /// constructor, which is what [`GridRegion::from_cells`] is.
+    pub fn blank() -> Self {
         Self {
             region_id: Uuid::nil(),
             scope_id: Uuid::nil(),
@@ -468,16 +473,15 @@ pub fn region_document(region: Option<&GridRegion>) -> Result<Vec<u8>, GridRegio
 /// rather than either caller's.
 ///
 /// One key per row and no bound of its own, because the slice cannot outgrow
-/// what the store answers. `regions.results` is 1,024 rows per lookup
-/// (`docs/LIMITS.md`), `MAX_RESULTS` is that at `regions/mod.rs` 94, and each
-/// provider refuses past it reporting `REGIONS_RESULTS`: `get_range` at
-/// `regions/mod.rs` 721 on Null, `rows` at `regions/mysql.rs` 311 and 314 on
-/// MySQL, `read` at `regions/pgsql.rs` 327 and 331 on PostgreSQL. A second
-/// bound here could not fire and would report a limit the store has already
-/// refused. It is tested where it is enforced, at `regions/mysql_tests.rs`
-/// 754 and 774 and `regions/pgsql_tests.rs` 1002.
+/// what the store answers. `regions.results` is the store's ceiling for one
+/// lookup (`docs/LIMITS.md`), `MAX_RESULTS` is that in `regions/mod.rs`, and
+/// each provider stops at it reporting `REGIONS_RESULTS` soft: `get_by_name`,
+/// `get_range` and `get_flagged` on Null, `rows` in `regions/mysql.rs` and
+/// `read` in `regions/pgsql.rs`. A second bound here could not fire and would
+/// report a limit the store has already reported. It is tested where it is
+/// enforced, in `regions/mysql_tests.rs` and `regions/pgsql_tests.rs`.
 ///
-/// `get_regions_by_name` reaches the same 1,024 through a different path:
+/// `get_regions_by_name` reaches the same ceiling through a different path:
 /// `GetRegionsByURI` adds at most one row per row `get_by_name` returned, so
 /// the list cannot outgrow the store's answer either
 /// (`GridService.cs` 672–682).
@@ -605,7 +609,12 @@ fn convert_access_level_to_maturity(access: u8) -> u32 {
 
 /// The `ServerURI` setter (`IGridService.cs` 162–178): a null cell stores the
 /// empty string, and a value that does not end with `/` gains one.
-fn server_uri_setter(cell: Option<&str>) -> String {
+///
+/// Public because the connector's `GetHyperlinkRegion` assigns
+/// `region.ServerURI = (string)hash["server_uri"]` (`GatekeeperServiceConnector.cs`
+/// 330) through the property and not through the dictionary constructor, so the
+/// appended slash is the connector's to apply.
+pub fn server_uri_setter(cell: Option<&str>) -> String {
     match cell {
         None => String::new(),
         Some(text) if text.ends_with('/') => text.to_owned(),

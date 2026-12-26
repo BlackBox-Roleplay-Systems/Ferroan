@@ -147,16 +147,39 @@ extern "C" {
  * number is the script-chunk buffer bound (script.chunk-bytes), which the
  * other script-supplied-text bounds reuse. The Rust side refuses a longer
  * event before the call and reports it under script.link-message-bytes; the
- * call refuses this cap too as the boundary's own bound. The key is fixed at
- * 16 bytes and the two integers are the caller's own, so none of the three
- * needs a cap here. Keep this equal to POST_LINK_TEXT_BYTES in src/events.rs. */
+ * call refuses this cap too as the boundary's own bound. The key is the id's
+ * text, not fixed 16 bytes (Q371's fix): it rides head_lm_key with
+ * head_lm_key_len at most FERROAN_EXECUTOR_POST_KEY_BYTES, the same key-text
+ * cap the remote_data head's keys ride, the Rust side refusing a longer post
+ * and reporting it under script.scene-key-bytes, and the two integers are the
+ * caller's own. Keep this equal to POST_LINK_TEXT_BYTES in src/events.rs. */
 #define FERROAN_EXECUTOR_POST_LINK_TEXT_BYTES 1048576
+
+/* Cap on a posted linkset_data event's name and value bytes, each (Q440).
+ * Ferroan's own bound, as the link message's: the pin's PostLinksetData
+ * builds its EventParams from the write call's own strings and bounds no
+ * text (LSLSystemAPI.cs 17147-17154 at Pin10), the engine's script memory
+ * limit (131072 on both engines, MemoryInfo.cs 26 and Executor.h 24) being
+ * the only ceiling the pin has. The number is the script-chunk buffer bound
+ * (script.chunk-bytes), which the other script-supplied-text bounds reuse,
+ * and it is above every text the scene-call bridge can hand a handler: the
+ * two text arguments of llLinksetDataWrite crossed it under that bound
+ * already (pure_string's cap in src/executor.cpp), so no post the frame's
+ * fan-out makes can be longer. The Rust side refuses a longer event before
+ * the post and reports it under script.linkset-data-bytes; the call refuses
+ * these caps too as the boundary's own bound. Keep this equal to
+ * POST_LINKSET_BYTES in src/events.rs. */
+#define FERROAN_EXECUTOR_POST_LINKSET_BYTES 1048576
+
 /* The posted event kinds a drive is handed (the head of the session's
  * posted queue, P4.6; the remote_data kind, Q443; the dataserver kind,
  * Q375; the object-event kind, Q272; the changed and control kinds, Q432d
  * (the frame posts a part's changed mask to its scripts and the viewer's
  * control flags to the scripts holding the controls), the email kind, Q273a,
- * the link_message kind, Q243 and the http_response kind, Q372). */
+ * the link_message kind, Q243, the http_response kind, Q372, the object_rez
+ * kind, Q450c, the linkset_data kind, Q440 (the frame posts the linkset
+ * store's action, name and value to every script of the linkset when a
+ * llLinksetData* body changes it) and the damage kind, Q474). */
 #define FERROAN_HEAD_NONE 0
 #define FERROAN_HEAD_TIMER 1
 #define FERROAN_HEAD_LISTEN 2
@@ -207,6 +230,111 @@ extern "C" {
  * published 8 and 9 for the changed and control kinds on this one; main's is
  * the published one each time, so this row takes the next free kind, 10. */
 #define FERROAN_HEAD_HTTP_RESPONSE 10
+/* The object_rez kind (Q450c): the rezzed object's root key, posted by the
+ * region to every script of the prim a rez named, as the pin's `PostObjectRez`
+ * posts it to the calling prim's lane (`LSLSystemAPI.cs` 6418-6423 at Pin10
+ * `7dbaf74dd6`, into `PhloxEngine.PostObjectEvent` and its `DrainPrimLane`,
+ * PhloxEngine.cs 1968-2059). The head carries the key's 16 bytes in
+ * head_oz_key and nothing else: the event's detect array is the empty one the
+ * pin's call builds (`new DetectParams[0]`, 6420) and its handler's one
+ * parameter is that key (`object_rez( key id )`, builtins.txt 1643 at SLua
+ * a02d459a). Code 11 — this row held 10 while it was unmerged, and
+ * origin/main's Q372 published 10 for the http_response kind on this
+ * merge; main's is the published one each time, so the chase renumbered
+ * this row's kind to the next free code, 11. The ten before it are
+ * Q272's object event 4, Q375's dataserver 5, Q273a's email 6, Q243's
+ * link message 7, Q507's changed 8, Q475's control 9 and Q372's http
+ * response 10, every one of them published on main before this merge. The
+ * engine's own event number for `object_rez` is 31 (`LSLBuiltins.h`'s
+ * `LUAU_LSL_EVENTS` in file order from 1); unlike the object-event kind, whose
+ * index the head carries, this kind names one event and the head carries no
+ * index. */
+#define FERROAN_HEAD_OBJECT_REZ 11
+/* The linkset_data kind (Q440): the store's action code in head_ld_action,
+ * the entry's name in head_ld_name and the entry's value in
+ * head_ld_value, each pointer valid for the call and its length at most
+ * FERROAN_EXECUTOR_POST_LINKSET_BYTES. Code 12 — main's Q272 object-event,
+ * Q375 dataserver, Q273a email, Q243 link-message, Q507 changed, Q475
+ * control, Q372 http_response and Q450c object_rez kinds took 4, 5, 6, 7,
+ * 8, 9, 10 and 11 first, this row's branch claimed the then-free 10, and
+ * each merge behind it published the next kind; main's is the published one
+ * each time, so this row takes the next free code, 12. */
+#define FERROAN_HEAD_LINKSET_DATA 12
+/* The damage events (Q474): one kind carrying the engine's event index in
+ * head_event (the slua LSLEvent numbers 42 `on_damage` and 43
+ * `final_damage`, `LSLBuiltins.h`'s `LUAU_LSL_EVENTS` in file order from 1)
+ * and the batch's entry count in head_count (every damage handler reads the
+ * one count, `PhloxEngine.cs` 1882 and 1905's `new object[] { batch.Count }`
+ * at Pin10 `7dbaf74dd6`). The engine's builtins.txt declares the two handler
+ * shapes (`event on_damage( integer num_detected )` 1654 and
+ * `event final_damage( integer num_detected )` 1655). Code 13 — main's Q272
+ * object-event, Q375 dataserver, Q273a email, Q243 link-message, Q507
+ * changed, Q475 control and P4.6 timer/listen/remote-data kinds took 0
+ * through 9 first, then origin/main's Q372 published 10 for the
+ * http_response kind, Q450c published 11 for the object_rez kind and Q440
+ * published 12 for the linkset_data kind; main's are the published ones, so
+ * the chase leaves this row the next free kind, 13. */
+#define FERROAN_HEAD_DAMAGE 13
+/* The run_time_permissions kind (Q809): the mask the granted permission
+ * carries, posted by the frame to the one script whose `llRequestPermissions`
+ * the granter's viewer answered, as the pin's `PostScriptEvent(m_itemID,
+ * new EventParams("run_time_permissions", new object[] { (int)item.PermsMask
+ * }, new DetectParams[0]))` posts it (`LSLSystemAPI.cs` 3281-3283, 3318-3320
+ * and 3345-3352 at Pin10 7dbaf74dd6). The head carries the mask in
+ * head_rtp_mask and nothing else: the event's detect array is the empty one
+ * the pin's call builds (`new DetectParams[0]`) and its handler's one
+ * parameter is that integer (`event run_time_permissions( integer perm )`,
+ * builtins.txt 1636 at SLua a02d459a). Code 14 — the chase that left Q474's
+ * damage kind 13 on the merge this round lands on, the linkset_data,
+ * object_rez, http_response, control, changed, link message, email,
+ * dataserver, object event and the timer, listen and remote-data kinds having
+ * taken 0 through 12 before it, and main's the published ones, so this row
+ * takes the next free code, 14. The engine's own event number for
+ * `run_time_permissions` is 24 (`LSLBuiltins.h`'s `LUAU_LSL_EVENTS` in file
+ * order from 1, the 24th `X(...)` row); unlike the object-event kind, whose
+ * index the head carries, this kind names one event and the head carries no
+ * index. */
+#define FERROAN_HEAD_RUN_TIME_PERMISSIONS 14
+/* The target events (Q466, P4.G8.3): one kind carrying a FerroanTargetHead
+ * (below), non-null for this kind — the engine's event index in its `event`
+ * (the slua LSLEvent numbers 20 `at_target` through 23 `not_at_rot_target`,
+ * `LSLBuiltins.h`'s `LUAU_LSL_EVENTS` in file order from 1, the four
+ * builtins.txt 1632-1635 declares as handler shapes), the target's handle in
+ * its `handle`, and the two position vectors and two rotation quaternions the
+ * four kinds read. The two `not_at` kinds post no arguments and carry the
+ * struct's four value fields unused. Code 15 — main's P4.6 timer, listen and
+ * remote-data kinds took 1 through 3, Q272's object-event 4, Q375's
+ * dataserver 5, Q273a's email 6, Q243's link-message 7, Q507's changed 8,
+ * Q475's control 9, Q372's http_response 10, Q450c's object_rez 11, Q440's
+ * linkset_data 12, Q474's damage 13 and main's Q809 run_time_permissions 14,
+ * so the chase leaves this row the next free kind, 15. This row's 15 December
+ * draft held 6, which origin/main's Q273a email publishes, and the merge that
+ * brought Q809's 14 in renumbered it here. */
+#define FERROAN_HEAD_TARGET_EVENT 15
+/* The attach kind (Q478): the wearer's key, posted by the frame to every
+ * script of the attached prim's lane, as the pin's
+ * `AttachmentsModule.AttachObjectInternal` ends the attach with
+ * `EventManager.TriggerOnAttach(group.LocalId, group.FromItemID, sp.UUID)`
+ * (`AttachmentsModule.cs` 743 at Pin10 7dbaf74dd6, 1170-1189 handing it to
+ * the engine's delegate) and `PhloxEngine.OnAttach` posts it with
+ * `PostObjectEvent(localID, new EventParams("attach", new object[] {
+ * avatarID.ToString() }, s_emptyDetectParams))` (`PhloxEngine.cs`
+ * 1315-1323). The head carries the key's 16 bytes in head_attach_key and
+ * nothing else: the event's detect array is the empty one the pin's post
+ * builds (`s_emptyDetectParams`) and its handler's one parameter is that key
+ * (`event attach( key avatar )`, builtins.txt 1638 at SLua a02d459a). Code
+ * 16 — the chase that left main's Q466 target kind 15 and Q809's
+ * run_time_permissions kind 14 on the merge this round lands on, the
+ * linkset_data, object_rez, http_response, control, changed, link message,
+ * email, dataserver, object event and the timer, listen and remote-data
+ * kinds having taken 0 through 13 before them, and main's the published ones,
+ * so this row takes the next free code, 16. This row's pre-merge draft held
+ * 15, which the target kind publishes, and the merge that brought Q466's 15
+ * in renumbered it here. The engine's own event number for `attach` is 26
+ * (`LSLBuiltins.h`'s `LUAU_LSL_EVENTS` in file order from 1, the 26th
+ * `X(...)` row); unlike the object-event kind, whose index the head carries,
+ * this kind names one event and the head carries no index. */
+#define FERROAN_HEAD_ATTACH 16
 
 /* The posted event's outcome a drive reports: 0 it stays queued, 1 it was
  * delivered to its handler, 2 the current state has no handler for it and it
@@ -236,7 +364,16 @@ extern "C" {
  * the time of this merge, so the chase renumbered CONTROL off all four) and
  * 21 HTTP_RESPONSE (Q372: the completed request the module's pump posts to
  * the prim's scripts; 20 was this row's by the time this merge landed, so it
- * moved to 21 behind Q432d's control event).
+ * moved to 21 behind Q432d's control event), and 22 OBJECT_REZ (Q450c: the
+ * rezzed root's key the region posts to the scripts of the prim a rez named,
+ * `LSLSystemAPI.cs` 6418-6423 at Pin10; 21 was this row's by the time this
+ * merge landed, so it moved to 22 behind Q372's http response event), and the
+ * four target events Q466 delivers: 27 AT_TARGET, 28 NOT_AT_TARGET,
+ * 29 AT_ROT_TARGET and 30 NOT_AT_ROT_TARGET (25 was Q474's final_damage and 26
+ * Q809's run_time_permissions by the time this row arrived, so the chase leaves
+ * the four 27 through 30; this row's 15 December draft held 17 through 20,
+ * which origin/main's Q273a email, Q450b rez post, Q243 link message and Q432d
+ * control event all publish).
  * A drive's completion list writes the codes positive for an event that ran
  * to completion and negative for one the pin dropped without running it
  * (Q245): a state change's posted STATE_EXIT when the departing state has no
@@ -257,7 +394,11 @@ extern "C" {
  * and moved this row to 16, over 16, which origin/main's Q375 publishes for its
  * dataserver event, over 17, which origin/main's Q273a publishes for its email
  * event, and over 18, which origin/main's Q450b publishes for its rez post;
- * main's is the published one each time, so this row moves to 19 here. */
+ * main's is the published one each time, so this row moves to 19 here. The
+ * linkset_data event Q440 delivers takes the code after the http_response's,
+ * 22, for the same reason: this row's branch claimed the then-free 21, and
+ * origin/main's Q372 http_response publishes 21 on this merge, so the row
+ * moves to 22 here. */
 #define FERROAN_RAN_STATE_ENTRY 1
 #define FERROAN_RAN_STATE_EXIT 2
 #define FERROAN_RAN_CHANGED 3
@@ -291,6 +432,56 @@ extern "C" {
  * published one — 20 by origin/main's Q432d control event on this merge —
  * so this row holds 21. */
 #define FERROAN_RAN_HTTP_RESPONSE 21
+/* The object_rez event (Q450c) takes the code after the http response
+ * event's, for the same reason: this row held 21 while it was unmerged, and
+ * origin/main's Q372 published 21 on this merge; main's is the published one
+ * each time, so the chase renumbered this row's code to the next free one,
+ * 22. */
+#define FERROAN_RAN_OBJECT_REZ 22
+/* The linkset_data event takes the code after the object_rez's (Q440),
+ * for the same reason: this row's branch claimed the then-free 21, and
+ * origin/main's Q372 http_response and Q450c object_rez published 21 and
+ * 22 on the two merges behind it, so the row takes the next free code,
+ * 23. */
+#define FERROAN_RAN_LINKSET_DATA 23
+/* The two damage events (Q474) take the codes after the linkset_data one,
+ * for the same reason: main's is the published one each time — origin/main's
+ * Q440 published 23 on this merge — so the chase leaves them 24 `ON_DAMAGE`
+ * and 25 `FINAL_DAMAGE`. */
+#define FERROAN_RAN_ON_DAMAGE 24
+#define FERROAN_RAN_FINAL_DAMAGE 25
+/* The run_time_permissions event takes the code after the two damage ones
+ * (Q809), for the same reason: this row held 24 while it was unmerged, and
+ * origin/main's Q474 published 24 and 25 for `ON_DAMAGE` and `FINAL_DAMAGE`
+ * on the merge this round lands on; main's are the published ones, so the
+ * chase renumbered this row's code to the next free one, 26. The rows behind
+ * it — main's Q272 object event, Q375 dataserver, Q273a email, Q243 link
+ * message, Q507 changed, Q475 control, Q372 http response, Q450c object_rez
+ * and Q440 linkset_data — published 4 through 23 first. */
+#define FERROAN_RAN_RUN_TIME_PERMISSIONS 26
+/* The four target events (Q466) take the codes after main's Q809 one, for the
+ * same reason as every row above: main's is the published one each time —
+ * origin/main's Q474 published 24 and 25, and the merge this round lands on
+ * published 26 for Q809's `RUN_TIME_PERMISSIONS` — so the chase leaves them 27
+ * `AT_TARGET`, 28 `NOT_AT_TARGET`, 29 `AT_ROT_TARGET` and 30
+ * `NOT_AT_ROT_TARGET`, spelled as the pin's `SupportedEventList.cs` enum
+ * members. This row's 15 December draft held 17 through 20, which origin/main's
+ * Q273a email, Q450b rez post, Q243 link message and Q432d control event all
+ * publish, and the merge that brought Q809's 26 in renumbered the four here. */
+#define FERROAN_RAN_AT_TARGET 27
+#define FERROAN_RAN_NOT_AT_TARGET 28
+#define FERROAN_RAN_AT_ROT_TARGET 29
+#define FERROAN_RAN_NOT_AT_ROT_TARGET 30
+/* The attach event (Q478) takes the code after the four target ones, for the
+ * same reason: main's is the published one each time — origin/main's Q466
+ * published 27 through 30 for the four target events — so this row takes the
+ * next free code, 31. This row's pre-merge draft held 27, which the target
+ * events publish, and the merge that brought Q466's four in renumbered it
+ * here. The rows behind it published 4 through 26 first: main's Q272 object
+ * event, Q375 dataserver, Q273a email, Q243 link message, Q507 changed, Q475
+ * control, Q372 http response, Q450c object_rez, Q440 linkset_data, Q474's
+ * two damage events and Q809's run_time_permissions. */
+#define FERROAN_RAN_ATTACH 31
 
 /* Bytes one saved thread payload may carry, saved out and restored in. Keep
  * these equal to STATE_BYTES in src/executor.rs. The pin caps the state an
@@ -382,6 +573,27 @@ typedef struct FerroanUrlBridge {
      */
     int (*release)(void *user, const char *url, size_t url_len, char *err, size_t err_cap);
 } FerroanUrlBridge;
+
+/*
+ * The values one posted target event carries (Q466, P4.G8.3): the engine's
+ * event index in `event` (20 `at_target` through 23 `not_at_rot_target`), the
+ * target's handle in `handle`, and the four kinds' arguments — the target and
+ * group positions in `target`/`pos` and the target and group rotations in
+ * `target_rot`/`rot` — of which the two `at` kinds each read one pair and the
+ * two `not_at` kinds read none. The Rust side fills one per kind-15 head and
+ * passes its address; the shim copies the struct and validates the index
+ * before anything runs, which is the boundary validation doing its job for a
+ * kind whose arguments are not scalar. Fixed size, no length field and no
+ * pointer inside, so there is nothing for a caller to bound.
+ */
+typedef struct FerroanTargetHead {
+    int32_t event;
+    int32_t handle;
+    float target[3];
+    float pos[3];
+    float target_rot[4];
+    float rot[4];
+} FerroanTargetHead;
 
 /*
  * One fresh start of one LSL script — a region start or a rez (Q450b).
@@ -585,11 +797,12 @@ FerroanRegion *ferroan_executor_region_open_document(const uint8_t *source, size
  * event when the session reaches its delivery point. The head is the front of
  * the session's posted queue: head_kind is FERROAN_HEAD_NONE, _TIMER,
  * _LISTEN, _REMOTE_DATA, _DATASERVER, _OBJECT_EVENT, _CHANGED, _CONTROL
- * (Q432d), _EMAIL (Q273a), _LINK_MESSAGE (Q243) or _HTTP_RESPONSE (Q372); a
- * listen head carries its four arguments (head_channel, the name bytes, the
+ * (Q432d), _EMAIL (Q273a), _LINK_MESSAGE (Q243), _HTTP_RESPONSE (Q372),
+ * _OBJECT_REZ (Q450c), _LINKSET_DATA (Q440) or _ATTACH (Q478); a listen
+ * head carries its four arguments (head_channel, the name bytes, the
  * 16-byte key, the message bytes), each pointer valid for the call and its
- * length at most
- * FERROAN_EXECUTOR_POST_NAME_BYTES / FERROAN_EXECUTOR_POST_MESSAGE_BYTES. A
+ * length at most FERROAN_EXECUTOR_POST_NAME_BYTES /
+ * FERROAN_EXECUTOR_POST_MESSAGE_BYTES. A
  * remote-data head carries the event's arguments but the sender, which every
  * kind posts empty (head_rd_type, the channel bytes, the message-id bytes,
  * head_rd_idata, the sdata bytes), each pointer valid for the call and its
@@ -622,9 +835,28 @@ FerroanRegion *ferroan_executor_region_open_document(const uint8_t *source, size
  * at most FERROAN_EXECUTOR_EMAIL_POST_BYTES; the packed buffer is that plus
  * twenty bytes for the four lengths and the trailing integer, and the call
  * refuses a buffer longer than that. A link-message head carries the four
- * the pin's call builds (head_lm_sender, head_lm_num, the str bytes, the
- * 16-byte key), each pointer valid for the call and its text length at most
- * FERROAN_EXECUTOR_POST_LINK_TEXT_BYTES (Q243).
+ * the pin's call builds (head_lm_sender, head_lm_num, the str bytes at most
+ * FERROAN_EXECUTOR_POST_LINK_TEXT_BYTES, and the key's text — head_lm_key
+ * with head_lm_key_len at most FERROAN_EXECUTOR_POST_KEY_BYTES; the push is
+ * the engine's string-to-key cast, which compresses the canonical spelling
+ * and keeps every other text, Q371's fix), each pointer valid for the call.
+ * An object_rez head (Q450c) carries the rezzed root's key in head_oz_key,
+ * the 16 bytes valid for the call, and nothing else: a head of that kind
+ * whose key is null is refused, as a control head's agent is, and every
+ * other kind passes null and the call ignores it.
+ * An attach head (Q478) carries the wearer's key in head_attach_key, the
+ * 16 bytes valid for the call, and nothing else: a head of that kind whose
+ * key is null is refused, as the object_rez head's is, and every other kind
+ * passes null and the call ignores it.
+ * A linkset_data head (Q440) carries the store's action code
+ * (head_ld_action) and the entry's name and value (head_ld_name,
+ * head_ld_value), each pointer valid for the call and its length at most
+ * FERROAN_EXECUTOR_POST_LINKSET_BYTES.
+ * A target head (Q466) carries a non-null FerroanTargetHead at head_target:
+ * the engine's event index (20 to 23), the handle, and the two position
+ * vectors and two rotation quaternions the four kinds read. The shim copies
+ * the struct and validates the index before anything runs, and refuses the
+ * call when the index is not one of the four.
  * *head_outcome reports what the drive
  * did with the head (the codes above). The other outputs have the shape of
  * ferroan_executor_region_open's, including the minimum event delay
@@ -662,11 +894,21 @@ int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float
                                      const uint8_t *head_lm_text,
                                      size_t head_lm_text_len,
                                      const uint8_t *head_lm_key,
+                                     size_t head_lm_key_len,
+                                     int32_t head_ld_action,
+                                     const uint8_t *head_ld_name,
+                                     size_t head_ld_name_len,
+                                     const uint8_t *head_ld_value,
+                                     size_t head_ld_value_len,
                                      const uint8_t *head_hr_key,
                                      size_t head_hr_key_len,
                                      int32_t head_hr_status,
                                      const uint8_t *head_hr_body,
                                      size_t head_hr_body_len,
+                                     const uint8_t *head_oz_key,
+                                     const uint8_t *head_attach_key,
+                                     int32_t head_rtp_mask,
+                                     const FerroanTargetHead *head_target,
                                      uint8_t *says, size_t says_cap, size_t *says_len,
                                      int *truncated, int *trunc_says, int *trunc_bytes,
                                      size_t *trunc_observed, int *queued_state_entry,
@@ -1116,6 +1358,24 @@ int ferroan_executor_quanta_resume(FerroanQuanta *script, int *status, int *yiel
 
 /* Frees the script. A null pointer does nothing. */
 void ferroan_executor_quanta_close(FerroanQuanta *script);
+
+/*
+ * The rotation arithmetic the port runs, as the pin's OpenMetaverse types
+ * answer it: 1 for the Sse41.IsSupported branch the port follows with the
+ * divide and the pairwise quaternion square sum, 0 for the scalar branch it
+ * follows with the reciprocal multiply and the left-to-right sum. The host's
+ * CPU answers once per process; every non-x86 architecture answers 0, as
+ * Sse41.IsSupported does there.
+ */
+int ferroan_executor_rotation_arithmetic(void);
+
+/*
+ * Forces the rotation arithmetic for every later call: 0 the scalar branch,
+ * 1 the SSE4.1 branch, any other value restores the host's answer. A test
+ * drives one host against both of the pin's recordings with it; production
+ * callers leave the host's answer in place.
+ */
+void ferroan_executor_rotation_arithmetic_force(int path);
 
 /*
  * The process-wide limit reporter for the native bounds inside the shim.

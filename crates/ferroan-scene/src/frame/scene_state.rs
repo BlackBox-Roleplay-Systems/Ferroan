@@ -23,16 +23,39 @@
 
 use super::*;
 
+use std::collections::VecDeque;
+
+use ferroan_scripting::ListenManager;
+
 /// The presences, the attached viewers and the board their blocks read.
 pub(super) struct Scene {
     pub(super) presences: HashMap<Uuid, Avatar>,
     pub(super) viewers: HashMap<Uuid, Viewer>,
+    /// The stored `_ap_` rows an attached viewer has not arrived with yet
+    /// (Q571e). The region posts them between [`Request::Attach`] and the
+    /// arrival that builds the presence, because the pin's appearance carries
+    /// them from the presence's construction and both readers of them — the
+    /// startup wear's already-worn check and the arrival rez — run after that.
+    /// [`Request::Arrive`] drains the entry into the model the presence is
+    /// built with, and a departure takes the entry with the viewer and the
+    /// presence beside it, so this holds one entry per attached agent that has
+    /// not arrived and nothing else — the same shape [`Self::viewers`] and
+    /// [`Self::presences`] hold, and no bound of its own.
+    pub(super) pending_attachments: HashMap<Uuid, Vec<crate::attachments::StoredAttachment>>,
     pub(super) board: AvatarBoard,
     pub(super) local_ids: Arc<LocalIds>,
     pub(super) watch: Arc<ChildWatch>,
     pub(super) parcels: Option<Arc<crate::parcels::ParcelMap>>,
     pub(super) parcel_out: Option<ParcelSender>,
     pub(super) parcel_region: crate::parcels::ParcelRegion,
+    /// The `[LandManagement]` ban-line keys the enforcement reads (Q653):
+    /// `LandManagementModule`'s `m_showBansLines` (93), `m_allowedForcefulBans`
+    /// (92) and `m_BanLineSafeHeight` (111). Q704 (P5.12d) resolves the three
+    /// ini keys (143-148), the 147-148 fold and the kept-as-read height
+    /// included, and the region installs the result through `set_ban_lines`
+    /// before logins; the field initialisers are the defaults until then, and
+    /// the enforcement is [`scene_ban_enforcement`](super::scene_ban_enforcement).
+    pub(super) ban_lines: scene_ban_enforcement::BanLines,
     /// The sink a given copy's bulk-update element is queued through
     /// (`EventQueueGetModule.SendBulkUpdateInventoryItem`, 466-516). The region
     /// points it at the recipient's own event queue, as it does
@@ -141,6 +164,32 @@ pub(super) struct Scene {
     /// the key commented out at `RegionServerDefaults.ini` 503, so it resolves
     /// to its `"WorldMap"` default and the module registers.
     pub(super) world_map: crate::map_refresh::WorldMapModule,
+    /// The region's environment module, installed before logins (Q803): the
+    /// same [`Arc`](crate::environment_door::SharedEnvironment) the region's
+    /// `SimulationState::environment` holds, so the frame reads the module the
+    /// cap handlers, the stores and the light-share push write and there is one
+    /// `m_DefaultEnv` per region and not one per half of it. `None` before the
+    /// region installs it, and a getter read answers `None` — the pin's
+    /// pre-`RegionLoaded` state, which its `GetRegionEnvironment`
+    /// (`EnvironmentModule.cs` 1007-1010) reaches as a throw on `m_scene`.
+    ///
+    /// The guard is tokio's because the region awaits its row write under it;
+    /// the frame thread reads with `blocking_lock`, which a plain thread may do
+    /// (D6, and `TerrainFrame::thread` is a `std::thread::JoinHandle`). No
+    /// region-side completion holds the guard across an await that waits on
+    /// this thread: `light_share_push`'s three all scope it to their store and
+    /// drop it before they post the refresh.
+    pub(super) environment: Option<crate::environment_door::SharedEnvironment>,
+    /// The region's viewer-time wiring, installed before logins (Q569e): the
+    /// two closures the per-tick delivery reads and the scene crate cannot
+    /// build, as [`RefreshSpec`](crate::light_share::RefreshSpec)'s two fields
+    /// are for Q569d's walk — the caps registration behind `GetViewerCaps`
+    /// (`EnvironmentModule.cs` 924, 957) and the viewer's own event queue
+    /// behind `WindlightRefreshEvent` (928). `None` before the region installs
+    /// it, and both the delivery and the parcel-entry handler answer it as no
+    /// wiring: the pin's two subscribers do not exist before `RegionLoaded`
+    /// (208-209) attaches them.
+    pub(super) viewer_delivery: Option<crate::viewer_time::ViewerDelivery>,
     /// The pin's `m_lastMapRegenTime` static (LLClientView.cs 11015): the
     /// two-minute map regeneration cooldown every client's
     /// `refreshmapvisibility` shares (Q740). The region is one process with
@@ -160,6 +209,16 @@ pub(super) struct Scene {
     /// (Q616a), which the `RegionInfo` packet reads. Installed before logins
     /// and replaced when a write lands.
     pub(super) region_info: crate::region_info::RegionInfoModel,
+    /// The estate row the region loaded at startup (Q723), which every admitted
+    /// estate write overlays the live model onto through
+    /// [`estate_row_for_write`](crate::estate_write::estate_row_for_write). It
+    /// is not a second copy of the model: each column has exactly one source,
+    /// the twenty-five the model carries coming from it and the three it has no
+    /// field for — `UseGlobalTime`, `FixedSun`, `SunPosition` — plus the three
+    /// experience lists and `regions` coming from here. `None` before the region
+    /// installs it and for a region whose store gave no row, and then no write
+    /// is admitted at all.
+    pub(super) estate_base: Option<crate::estate_store::StoredEstate>,
     /// The terrain half of `Scene.RegionInfo.RegionSettings` (Q621):
     /// `TerrainTexture1` to `_4`, `TerrainPBR1` to `_4` and the eight
     /// elevations. The `RegionInfo` packet does not read them and
@@ -174,6 +233,15 @@ pub(super) struct Scene {
     /// `sendRegionHandshakeToAll` (205-208) always has the estate module
     /// beside it, so a region that fans out without one has a wiring bug.
     pub(super) handshake_builder: Option<crate::terrain_handshake::HandshakeBuilder>,
+    /// The region's Xfer download machine (`XferModule.cs` 39, Q735): the
+    /// files producers registered for viewer download and the transfers their
+    /// requests started. One instance per region, as `INonSharedRegionModule`
+    /// makes it, on the frame thread: the viewer's `RequestXfer`,
+    /// `ConfirmXferPacket` and `AbortXfer` arrive as inbound posts, and the
+    /// frame tick drives the resend and expiry sweep where the pin subscribes
+    /// `OnRegionHeartbeatEnd` (79). It starts uninitialised, as the pin's two
+    /// clock fields start at 0, until [`TerrainFrame::xfer_initialise`] runs.
+    pub(super) xfer: crate::xfer::XferModule,
     /// The `ParcelInfoRequest` reply cache (`LandManagementModule.cs` 99,
     /// Q701b). The frame thread owns it: no lock and no timer thread, the
     /// purge riding the frame tick the way `appearance_due` stands in for
@@ -206,6 +274,13 @@ pub(super) struct Scene {
     /// started, read at the top of the run loop. `region_start_time` answers
     /// it and `region_up_time` the difference from now (Q460).
     pub(super) unix_start: i64,
+    /// The region's frame health (Q805): the same [`Arc`] the frame's handle
+    /// holds, so the run loop writes `Scene.m_lastFrameTick` and
+    /// `m_firstHeartbeat` (`Scene.cs` 1964, 1971–1972) and the root arrival
+    /// writes `m_LastLogin` (3476) on state a query outside the frame thread
+    /// reads. The two packet stamps are written by the circuit's counting
+    /// socket, not from here.
+    pub(super) health: Arc<crate::frame_health::FrameHealth>,
     /// `Scene.m_scripts_enabled` (`Scene.cs` 173), the live scripts-enabled
     /// value (Q741). The constructor writes it from `!DisableScripts`
     /// (`Scene.cs` 960), which is what installing the model does here, and
@@ -260,6 +335,21 @@ pub(super) struct Scene {
     /// then run the pin's null-module case (`NPCModule.cs` 132–133,
     /// 142–143; `ScenePresence.cs` 2531–2546).
     pub(super) npc_attachments: Option<Arc<dyn crate::npc::NpcAttachments>>,
+    /// The region's attachments module (`AttachmentsModule`), installed from
+    /// the resolved `[Attachments]` section and the gate's input before logins
+    /// (Q571b). The default is the region with no module: `Initialise` has
+    /// not run, so nothing is enabled or registered and the script rows'
+    /// null-module cases hold.
+    pub(super) attachments: crate::attachments::AttachmentsModule,
+    /// `Scene.m_extraSettings` (Scene.cs 359, 896): the region's extra
+    /// settings, by name (Q571b). The pin loads the dictionary from
+    /// `simDataService.GetExtra` at construction and persists each store
+    /// through `SaveExtra` (6789); Ferroan's store is in-memory and starts
+    /// empty, and the region-extra write and the change trigger — which has
+    /// no subscribers at this pin — are deferred (docs/found/Q571b.md). The
+    /// one writer at this part is `set auto_grant_attach_perms`; the pin's
+    /// one reader is `LSL_Api.cs` 4780, a phase 4 row.
+    pub(super) extra_settings: HashMap<String, String>,
     /// The region's bot session (`BotManager.m_bots` and the two outfit maps,
     /// `BotManager.cs` 144–151), by bot id (Q631). A bot is an NPC plus this
     /// record: the seat each record describes rides the presence's
@@ -359,6 +449,32 @@ pub(super) struct Scene {
     pub(super) interest: CullSettings,
     /// `RegionInfo.RegionSettings.WaterHeight`. Twenty until a stored row is installed.
     pub(super) water_height: f32,
+    /// `RegionInfo.RegionSettings.TelehubObject` (Q658b), which the set-home
+    /// chain's group arm resolves to a group before it tests whether that group
+    /// stands on the parcel (`LandManagementModule.cs` 2659-2660, 2673). Nil
+    /// until a stored row is installed, so a region with no telehub answers no
+    /// group allow, as the pin's `IsNotZero` guard does.
+    pub(super) telehub_object: Uuid,
+    /// `RegionInfo.RegionSettings.l_SpawnPoints` (Q743), the connected
+    /// telehub's spawn points, in the order the store returned them and the
+    /// order `spawnpoint remove` addresses. Each is a yaw, a pitch and a
+    /// distance relative to the telehub object, not a region coordinate
+    /// (`RegionSettings.cs` 32–55, 486–517), and `SendTelehubInfo` (2424–2427)
+    /// turns each into a world direction with `GetLocation(Vector3.Zero,
+    /// Quaternion.Identity)` before the packet carries it.
+    ///
+    /// Empty while [`Self::telehub_object`] is nil, which is the pin's state
+    /// after `Disconnect` (TelehubManager.cs 57–65) and before any `Connect`
+    /// (48–54): `Connect` clears the list first and then sets the object, so
+    /// the two fields are never half-applied by a command that ran. The region
+    /// installs the stored row's list once at startup, beside the object.
+    ///
+    /// The pin's `AddSpawnPoint` (495–498) has no cap; Ferroan bounds this list
+    /// at [`crate::settings::MAX_SPAWN_POINTS`] and reports
+    /// `region.spawn-points`, the id the store load and the settings writer
+    /// already bound, and refuses the add past it (docs/limits/
+    /// region.spawn-points.md).
+    pub(super) spawn_points: Vec<crate::settings::SpawnPoint>,
     /// `RegionInfo.RegionSettings.AllowLandResell`, which
     /// `LandObject.CanResell` (737-742) reads on every sale edit. True until
     /// a stored row is installed: the pin's field initializer is true
@@ -388,6 +504,15 @@ pub(super) struct Scene {
     /// feed this queue from the frame's own request loop, as the Q573 posts
     /// do.
     pub(super) inertia_pending: Vec<(u32, ferroan_physics::InertiaData)>,
+    /// The `llModifyLand` brushes waiting for the loop's map (Q458), as
+    /// `(owner, input)` pairs in post order: the handler posts and the
+    /// loop's `drain_script_brushes` takes, right after the answer that
+    /// posted it (`frame/run.rs`). The `Scene`'s own field and not a
+    /// thread-local: the answer and the drain belong to one scene by
+    /// construction, no brush can reach another scene's drain, and the
+    /// queue dies with the scene when the loop leaves. The cap is
+    /// `script.modify-land-brushes`.
+    pub(super) pending_script_brushes: Vec<(Uuid, crate::terrain_brush::BrushInput)>,
     /// Tests only: every `(root, data)` pair [`submit_inertia`] has forwarded
     /// to the worker, in hand-off order. The worker accepts each value and
     /// writes nothing, so this record is the only observation that the
@@ -404,6 +529,46 @@ pub(super) struct Scene {
     /// (`PhysicsActor.cs` 541), leaves nothing to read.
     #[cfg(test)]
     pub(super) float_on_water_forwarded: Vec<(u32, bool)>,
+    /// Tests only: every `(root, call)` pair the Q472 vehicle handlers
+    /// forwarded to the worker through [`Scene::forward_vehicle`], in call
+    /// order, refusals included. The worker's controller keeps the record the
+    /// pin's `PhysActor` keeps and nothing in a scene reads it back, so like
+    /// [`submit_inertia`]'s and [`Scene::float_on_water_forwarded`]'s records
+    /// this is the only observation that the forward ran.
+    #[cfg(test)]
+    pub(super) vehicle_forwarded: Vec<(u32, VehicleForward)>,
+    /// Tests only: every `(root, write)` pair the `llMoveToTarget` and
+    /// `llStopMoveToTarget` handlers (Q466a) forwarded to the worker's move
+    /// seam, in call order. The worker's seam keeps the stored request until
+    /// the region's drive reads it, and nothing in a scene reads it back, so
+    /// like [`Scene::float_on_water_forwarded`]'s record this is the
+    /// observation that the handler ran the forward the pin's body runs.
+    #[cfg(test)]
+    pub(super) move_forwarded: Vec<(u32, MoveWrite)>,
+    /// Tests only: every `(root, write)` pair the `llSetHoverHeight`,
+    /// `llGroundRepel` and `llStopHover` handlers (Q466a) forwarded to the
+    /// worker's hover seam, in call order — the same standing as
+    /// [`Scene::move_forwarded`]'s, for the hover writes.
+    #[cfg(test)]
+    pub(super) hover_forwarded: Vec<(u32, HoverWrite)>,
+    /// Tests only: every `(root, value)` pair the `llSetBuoyancy` handler
+    /// (Q466a) forwarded to the worker's buoyancy seam, in call order — the
+    /// same standing as [`Scene::move_forwarded`]'s, for the actor writes.
+    #[cfg(test)]
+    pub(super) buoyancy_forwarded: Vec<(u32, f32)>,
+    /// Tests only: every push the Q468 `llPushObject` handler
+    /// (`scene_push.rs`) forwarded to the worker through
+    /// [`Scene::send_push`], in call order, ones the worker refused to take
+    /// included, as [`Scene::vehicle_forwarded`]'s are. The pin's own rule
+    /// refusals forward nothing, and the replays prove those by the absence
+    /// of a record. The worker's controller keeps the push and the step
+    /// consumes it, and nothing in a scene reads either back, so like
+    /// [`submit_inertia`]'s and [`Scene::forward_vehicle`]'s records this is
+    /// the only observation that the forward ran — the pin's own recorder
+    /// (`PushObjectTests.cs`'s `Recorder` actor) keeps what the handler's
+    /// counterpart would hand it, and the replay compares the two.
+    #[cfg(test)]
+    pub(super) push_forwarded: Vec<super::scene_push::PushForward>,
     /// `RegionInfo.RegionSettings.AllowDamage`. False until the region installs
     /// the stored row, as `RegionSettings.cs` 148–152 defaults it.
     pub(super) allow_damage: bool,
@@ -417,6 +582,25 @@ pub(super) struct Scene {
     /// 15555-15557 at Pin10). Nothing installs one until the transport row
     /// mounts the module and its listener (`docs/found/Q568.md`).
     pub(super) remote_data: Option<Arc<dyn RemoteDataDoor>>,
+    /// The region's listens (P4.F3.3, Q366): `PhloxEngine`'s
+    /// `ListenManager`, which the pin's script API reaches as
+    /// `m_ScriptEngine.ListenManager` (`LSLSystemAPI.cs` 5326, 5355, 5357 and
+    /// 14059 at Pin10) and the scene's chat hook reaches as the delivering
+    /// side. The frame owns it because the four listen calls are scene calls
+    /// (D39) and the registration is scene state; the caps and the chat ranges
+    /// come from the region's config the way `PhloxEngine.Initialise` reads
+    /// them (`PhloxEngine.cs` 279-290). This is the only registration store a
+    /// prim's listens reach today: the channel-0 object say path delivers
+    /// through a `ListenRouter` (`ferroan-client`'s `deliver_script_say`),
+    /// which carries a manager of its own and which the region start builds
+    /// fresh on every start (`ferroan-region`'s `region_scripts`), so no
+    /// production path reads these registrations yet. The one read is
+    /// `Request::ListenDeliver`, gated with tests, which delivers a chat
+    /// through this manager so that a case can see what `llListenControl` did
+    /// to a registration. Unifying the two is a cross-thread hand-off recorded
+    /// in `docs/found/Q366.md`; until then the manager holds registrations and
+    /// answers controls and removals. The handlers are in `scene_listen.rs`.
+    pub(super) listens: ListenManager,
     /// The HTTP-request door the `llHTTPRequest` handler and the frame's
     /// response pump reach the region's HTTP request module through (Q372).
     /// `None` is the pin's null-module case —
@@ -450,6 +634,23 @@ pub(super) struct Scene {
     /// that puts its message on the wire (P4.30 leaves both pending, and
     /// `docs/found/Q369.md` records the deferral).
     pub(super) instant_message: Option<Arc<dyn InstantMessageDoor>>,
+    /// The door the give's off-region branch hands a stored copy's message to
+    /// (Q666, `InventoryTransferModule.cs` 260-271). `None` is the pin's
+    /// null-module case at 263: the branch sends nothing and raises no alert,
+    /// because the copy is already stored and nothing can tell the giver
+    /// otherwise. It wraps the same region transfer module
+    /// [`Self::instant_message`] reaches, and the region installs it through
+    /// [`TerrainFrame::set_off_region_send_door`]; nothing installs one until a
+    /// row mounts a region-wide transfer module (Q331 left both pending, and
+    /// `docs/found/Q666.md` records the gap).
+    pub(super) off_region_send: Option<Arc<dyn OffRegionSendDoor>>,
+    /// The frame's own request channel (Q666), so the off-region hand-off can
+    /// give the door a completion that posts back onto this frame from whatever
+    /// thread the pin's callback runs on (`MessageTransferModule.cs` 183,
+    /// 455-464). Nothing else here answers on it: the seat
+    /// [`Self::hand_off_region`] builds is the only caller, and a scene built by
+    /// hand holds a channel nobody drains.
+    pub(super) frame_tx: Sender<Request>,
     /// The dialog door the `llDialog`, `llTextBox`, `llLoadURL` and
     /// `llMapDestination` handlers reach the region's dialog module and the
     /// avatar circuits through (Q367). `None` is the pin's null-module case
@@ -491,8 +692,30 @@ pub(super) struct Scene {
     /// [`ferroan_physics::CAMERA_RAY_BACKLOG`]: a ray the worker answers at
     /// once is delivered at once, and the worker queues no more than that.
     pub(super) camera_waiting: Vec<CameraWait>,
+    /// Sit queries the viewer's route queued for the worker and the loop has not
+    /// posted yet (Q199a). `JoltScene.SitAvatar`'s `FireAndForget` delegate has
+    /// no queue of its own; this is the frame's, drained by
+    /// [`super::physics_sit::submit_sit_rays`] on the loop's next turn.
+    pub(super) sit_out: Vec<super::physics_sit::SitRequest>,
+    /// Posted sit queries the worker has not answered yet. With [`Self::sit_out`]
+    /// bounded at [`super::physics_sit::SIT_INFLIGHT`] (`region.sit-inflight`):
+    /// the pin caps nothing, Ferroan does because the frame thread owns the
+    /// record and the answers arrive on a later turn.
+    pub(super) sit_waiting: Vec<super::physics_sit::SitWait>,
+    /// `[Jolt] PhysicsSit`, read from the worker's loaded config at start
+    /// (`JoltScene.cs` 2483–2484 at Pin10 gates the dispatch on it). False is
+    /// the base `PhysicsScene.SitAvatar`'s 0, and core then seats the avatar at
+    /// the clicked point itself.
+    pub(super) physics_sit_gate: bool,
     /// The prims placed in the worker's region scene, by root, as they were
-    /// placed.
+    /// placed and corrected to the worker's own answer after every sync that
+    /// placed fewer than it asked for, or that it did not answer because the
+    /// worker is gone (`run.rs`'s `reconcile_placed` and `worker_is_gone`,
+    /// Q199a): the sit route reads the record as the pin reads
+    /// `PhysActor != null` (`ScenePresence.cs` 3681–3692), so a claim the
+    /// worker refused must not survive in it, and an error a live worker
+    /// gave keeps the batch's claims — the worker may still hold those
+    /// bodies — until the next correction.
     pub(super) physics_placed: HashMap<u32, Vec<ferroan_physics::ScenePrim>>,
     /// Stand-in rays waiting for simulate. A disabled frame leaves them. Only
     /// a successful heartbeat clears them. This is not a queued simulator ray.
@@ -515,6 +738,46 @@ pub(super) struct Scene {
     /// thread admits a script rez job into the region's script-rez queue from
     /// here, because the checks that decide whether to admit it run here (Q450d).
     pub(super) script_rez_tx: tokio::sync::mpsc::Sender<ScriptRezSlot>,
+    /// A clone of the handle the frame's script-driven settings save sends on
+    /// (Q803): the frame thread admits one into the queue the region's write
+    /// worker drains from here, because the admit runs here and the worker must
+    /// not be the frame thread. The sender lives on the scene and the handle
+    /// keeps only the receiver, to hand the worker once, as Q450d's script rez
+    /// does for the same reason. Bounded by
+    /// [`SETTINGS_SAVE_JOBS`](crate::environment_door::SETTINGS_SAVE_JOBS) and
+    /// reporting `region.settings-saves` when it is full.
+    pub(super) settings_save_tx:
+        tokio::sync::mpsc::Sender<crate::environment_door::SettingsSaveJob>,
+    /// Script-driven environment stores [`Scene`] has admitted and the region's
+    /// environment worker has not taken yet (Q462), bounded by
+    /// [`ENVIRONMENT_STORE_JOBS`](crate::environment_door::ENVIRONMENT_STORE_JOBS)
+    /// and reporting `region.environment-stores` when it is full. A second queue
+    /// and not a second job on the settings-save sender above, because the two
+    /// workers hold different handles: the row writer holds an `ObjectStore` and
+    /// a region uuid, while this one holds the environment's own `Pool` and the
+    /// region's `CapsRegistry`, which the light-share walk needs. The sender
+    /// lives on the scene and the handle keeps only the receiver, for the same
+    /// reason the settings save's does.
+    pub(super) environment_store_tx:
+        tokio::sync::mpsc::Sender<crate::environment_door::EnvironmentStoreJob>,
+    /// A clone of the handle the estate write sends on (Q723): the frame thread
+    /// admits a whole [`StoredEstate`](crate::estate_store::StoredEstate) row
+    /// into the queue the region's estate writer drains from here, because all
+    /// three admitting callers — the two flag handlers and the delta worker's
+    /// flush — run here and the writer must not be the frame thread. The sender
+    /// lives on the scene and the handle keeps only the receiver, to hand the
+    /// writer once through
+    /// [`TerrainFrame::estate_write_inbox`](super::TerrainFrame::estate_write_inbox),
+    /// as Q803's settings save does for the same reason. Bounded by
+    /// [`ESTATE_WRITE_JOBS`](crate::estate_write::ESTATE_WRITE_JOBS) and
+    /// reporting `estate.write-queue` when it is full.
+    pub(super) estate_write_tx: tokio::sync::mpsc::Sender<crate::estate_write::EstateWriteJob>,
+    /// The frame's half of an OAR object load's two queues (Q219b): the job
+    /// queue's writer, the event queue's reader, the load being drained and the
+    /// shared summary. One per scene and one load at a time, which is what
+    /// `oar.objects-concurrent` bounds; the handle keeps the job queue's other
+    /// end and the event queue's writer, to hand the region's reader once.
+    pub(super) oar_objects: oar_objects::OarObjectDriver,
     /// Installed by the region. Off until then, so a bare scene does not back up.
     pub(super) backup: crate::persist::BackupPolicy,
     pub(super) backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
@@ -523,6 +786,20 @@ pub(super) struct Scene {
     pub(super) _backup_hold: Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>,
     /// Set by the shutdown backup so a later tick does not queue an older batch.
     pub(super) backup_stopped: bool,
+    /// The default parcel's pending store write (Q648): the latest queued edit
+    /// while the writer's channel is full, and whether its drop on a closed
+    /// channel was already reported. The frame never runs the SQL (D39, Q74).
+    pub(super) land_queue: crate::persist::LandQueue,
+    /// The local ids an OAR load installed and has not stored yet (Q221), each
+    /// beside the `GlobalID` it named when the load installed it, in install
+    /// order. [`crate::persist::MAX_PENDING_LAND_STORES`] bounds
+    /// [`Scene::land_queue`]'s pending list and a load can install more parcels
+    /// than that, so the stores go out a bounded number at a time from
+    /// `Scene::oar_parcels_tick` in the frame loop and the rest wait here. Empty
+    /// between loads, and the pair is what makes a slot a join renumbered
+    /// (`parcels/join.rs` 493) skip rather than store another parcel's row under
+    /// this one's key.
+    pub(super) oar_parcels: VecDeque<(i32, Uuid)>,
     /// `TerrainModule._modifyLock` (`TerrainModule.cs` 69 at Pin10, the same
     /// at the Pin8 this row cites). The pin's terrain check and tick handlers
     /// gate on `Monitor.TryEnter` (898, 951), as does the only other holder,
@@ -553,6 +830,30 @@ pub(super) struct Scene {
     /// pin's `AddRegion` fallback (`UpdateBakedMap`, 752-758:
     /// `m_baked = m_channel.MakeCopy()` when `Scene.Bakedmap` is null).
     pub(super) baked: Option<Heightmap>,
+    /// One heightmap mutation a scene call answered and the frame loop has
+    /// not yet applied (Q519): `osSetTerrainHeight`/`osTerrainSetHeight`'s
+    /// cell write or `osTerrainFlush`'s taint of every patch. The running map
+    /// is a local of the frame loop and `scene_call` holds it immutably, so
+    /// the mutation waits here and [`super::run`] applies it after `answer`
+    /// and before the next request is answered — the same iteration, so a
+    /// script's next call reads what this one wrote.
+    pub(super) pending_height_mutation: Option<super::scene_os_terrain_height::HeightMutation>,
+    /// One admin heightmap install that a gated request answered and the
+    /// frame loop has not yet applied (Q734): `XmlRpcLoadHeightmapMethod`'s
+    /// replace or merge — the channel assignment and the merge
+    /// (`TerrainModule.cs` 373-374 and 462). The running map is a local of
+    /// the frame loop and `answer` holds it immutably, so the install waits
+    /// here and [`super::run`] applies it after `answer` and after a queued
+    /// height mutation — the same iteration, and one slot is enough because
+    /// the loop answers one request per iteration.
+    pub(super) pending_terrain_install: Option<super::scene_admin_heightmap::HeightmapInstall>,
+    /// `LSLSystemAPI.m_lastOsTerrainFlush` (`LSLSystemAPI.cs` 13484, Q519):
+    /// the last flush stamp per running script session, the 60-second
+    /// throttle the pin's `osTerrainFlush` runs before its gate. Every stamp
+    /// prunes the expired entries and the cap
+    /// (`region.terrain-flush-stamps`) evicts the oldest, so only sessions
+    /// that flushed inside the window are kept.
+    pub(super) terrain_flush_stamps: Vec<(SessionId, Instant)>,
     /// `Scene.m_update_terrain` (`Scene.cs` 388, 1158): the terrain tick's
     /// period in frames, read from `[Startup] UpdateTerrainEveryNFrames` at
     /// open, default 1000.
@@ -583,6 +884,18 @@ pub(super) struct Scene {
     /// snapshots anything; [`crate::buy::BuyInbox`] frees one as the worker
     /// takes the job.
     pub(super) buy_waiting: Arc<AtomicUsize>,
+    /// Admitted set-home requests bound for the region's set-home worker
+    /// (Q658b).
+    pub(super) set_home_tx: tokio::sync::mpsc::Sender<crate::set_home::SetHomeJob>,
+    /// Keeps the set-home channel open when no region task has taken the
+    /// receiver. The value is held for its drop, so nothing reads it.
+    pub(super) _set_home_hold: Option<tokio::sync::mpsc::Receiver<crate::set_home::SetHomeJob>>,
+    /// Set-home requests accepted and not yet taken by the set-home worker —
+    /// the `region.set-home-jobs` count. A [`SetHomeSlot`] is reserved *after*
+    /// the frame has read the parcel at the request's position and tested for
+    /// a telehub, so a request the pin turns away spends none;
+    /// [`crate::set_home::SetHomeInbox`] frees one as the worker takes the job.
+    pub(super) set_home_waiting: Arc<AtomicUsize>,
     /// Cache-missed notecard fetches bound for the region's notecard worker
     /// (Q375).
     pub(super) notecard_tx: tokio::sync::mpsc::Sender<NotecardJob>,
@@ -622,6 +935,61 @@ pub(super) struct Scene {
     /// pin's own deferral has the same one-at-a-time shape (`Defer` parks the
     /// script in `Syscall`, `SyscallShim.cs` 1145-1150 at Pin10).
     pub(super) pending_sync_reply: Option<(u32, Uuid, Sender<SceneAnswer>)>,
+    /// The reply of the one `llName2Key` call whose account lookup is in flight
+    /// (Q484b), parked the way Q376's synchronous notecard read parks one: the
+    /// handler takes the arm's sender out of the scene reply slot, so the
+    /// arm has nothing to answer with and the script thread waits for the
+    /// region's account worker instead of for the call. At most one entry, for
+    /// the bridge's one-call-in-flight rule, and `None` again once the answer
+    /// lands or the frame drops it.
+    pub(super) pending_name_reply: Option<Sender<SceneAnswer>>,
+    /// The region's user-account reach (Q484b), installed before the region's
+    /// scripts start: `Option<Arc<dyn AccountNames>>`, `None` for a region with
+    /// no `[UserAccountService] UserAccountServerURI`, which answers the pin's
+    /// own null-service answer — no account, and so the owed silence at
+    /// `LSLSystemAPI.cs` 4924-4925 for the two requests and the zero key for
+    /// `llName2Key`.
+    pub(super) account_names: Option<Arc<dyn crate::name_requests::AccountNames>>,
+    /// Cache-missed account lookups bound for the region's account worker
+    /// (Q484b).
+    pub(super) account_tx: tokio::sync::mpsc::Sender<crate::name_requests::AccountJob>,
+    /// Keeps the account channel open when no region task has taken the
+    /// receiver. The value is held for its drop, so nothing reads it.
+    pub(super) _account_hold: Option<tokio::sync::mpsc::Receiver<crate::name_requests::AccountJob>>,
+    /// The places Q484b's two requests hold for their outstanding account
+    /// lookups, of at most [`NAME_REQUEST_PLACES`](crate::name_requests::NAME_REQUEST_PLACES) —
+    /// the pin's `MAX_ASYNC_WORKERS`. A request takes a place when the frame
+    /// accepts its lookup and gives it back when the answer lands; the requests
+    /// past the cap wait in [`Self::name_queue`]. Shared with the frame's handle
+    /// side, as `buy_waiting` and `notecard_waiting` are, so a reader can watch
+    /// the cap fill and drain without a round trip through the request loop.
+    pub(super) name_places: Arc<AtomicUsize>,
+    /// The count of requests waiting for a place. [`Self::name_queue`] holds the
+    /// jobs and the two move together at its only two ends, the push in
+    /// `name_request_enqueue` and the pop in `name_fill`.
+    pub(super) name_waiters: Arc<AtomicUsize>,
+    /// The lookups handed to the region's account worker since the frame opened,
+    /// the count the recording's `entered` line reads.
+    pub(super) name_entered: Arc<AtomicUsize>,
+    /// The jobs waiting for a place, in the FIFO order the pin's async queue
+    /// drains (`DrainAsyncQueue` 3503-3523), bounded by
+    /// [`NAME_REQUEST_WAITING`](crate::name_requests::NAME_REQUEST_WAITING).
+    pub(super) name_queue: VecDeque<crate::name_requests::AccountJob>,
+    /// The agent-data and user-key requests one script holds open (Q485): the
+    /// asking script's item to the query ids it has drawn and no answer has
+    /// landed for, bounded by
+    /// [`OPEN_AGENT_REQUESTS_PER_SCRIPT`](crate::name_requests::OPEN_AGENT_REQUESTS_PER_SCRIPT)
+    /// entries per item. The frame's half of the pin's `m_PendingDataserver`
+    /// (`LSLSystemAPI.cs` 840-853 at Pin10), scoped to the two requests'
+    /// queries: an answer that lands while its entry is present finds the asker
+    /// still owed it, and one that lands while it is absent finds the asker
+    /// reset or changed state, which the fan-out answers by skipping the asker
+    /// (`PostDataserverEvent` 19538-19546). A reset or a state change drops the
+    /// whole entry (`Scene::scene_listen_release`), an answer drops its own, and
+    /// a job the queue did not take is dropped where it is refused. Frame-thread
+    /// only — every touchpoint runs on the frame's thread, so it carries no
+    /// atomics.
+    pub(super) open_agent_requests: HashMap<Uuid, Vec<[u8; 16]>>,
     /// Admitted `osMakeNotecard` assets bound for the region's asset worker,
     /// bounded by [`NOTECARD_ASSET_JOBS`].
     pub(super) notecard_asset_tx: tokio::sync::mpsc::Sender<crate::notecard::NotecardAsset>,
@@ -629,6 +997,14 @@ pub(super) struct Scene {
     /// the receiver. The value is held for its drop, so nothing reads it.
     pub(super) _notecard_asset_hold:
         Option<tokio::sync::mpsc::Receiver<crate::notecard::NotecardAsset>>,
+    /// Landmark assets `llRequestInventoryData` admitted, bound for the
+    /// region's landmark worker (Q448), bounded by
+    /// [`crate::inventory_edits::LANDMARK_JOBS`].
+    pub(super) landmark_tx: tokio::sync::mpsc::Sender<crate::inventory_edits::LandmarkJob>,
+    /// Keeps the landmark channel open when no region task has taken the
+    /// receiver. The value is held for its drop, so nothing reads it.
+    pub(super) _landmark_hold:
+        Option<tokio::sync::mpsc::Receiver<crate::inventory_edits::LandmarkJob>>,
     /// `AvatarFactoryModule.m_sendqueue` and `m_savequeue`: one entry per agent
     /// with an `AgentSetAppearance` change still awaiting its deferred broadcast
     /// or row write. An entry leaves when both its instants have fired.
@@ -636,6 +1012,23 @@ pub(super) struct Scene {
     /// Appearance save jobs bound for the region's save worker. `None` until the
     /// region installs it, so a bare scene queues the broadcast and drops the row.
     pub(super) save_tx: Option<tokio::sync::mpsc::Sender<AppearanceSave>>,
+    /// Inventory item deletes bound for the region's delete worker (Q571d):
+    /// `AttachmentsModule.DetachSingleAttachmentToGround`'s
+    /// `InventoryService.DeleteItems` (891 at Pin10 `7dbaf74dd6`). `None`
+    /// until the region installs it, so a bare scene logs the loss and drops
+    /// the job, the shape [`Self::save_tx`]'s closed channel takes.
+    pub(super) delete_tx: Option<tokio::sync::mpsc::Sender<crate::item_delete::ItemDelete>>,
+    /// Inventory saves of worn attachments bound for the region's save worker
+    /// (Q571h): `AttachmentsModule.UpdateDetachedObject`'s `UpdateKnownItem`
+    /// (1271 at Pin10 `7dbaf74dd6`), reached from the logout derez (546) and the
+    /// inventory detach (916). The moved-away delete (576) reaches no
+    /// `UpdateDetachedObject` at all and so posts nothing, as the pin's own
+    /// 586–591 loop does. `None` until the region installs it, so a bare scene
+    /// logs the loss and drops the job, the shape [`Self::delete_tx`]'s
+    /// no-worker arm takes. Bounded by
+    /// [`crate::attachment_save::ATTACHMENT_SAVE_JOBS`].
+    pub(super) attachment_save_tx:
+        Option<tokio::sync::mpsc::Sender<crate::attachment_save::AttachmentSave>>,
     /// Crossings bound for the region's crossing worker.
     pub(super) cross_tx: tokio::sync::mpsc::Sender<crate::crossing::CrossJob>,
     /// Keeps the crossing channel open when no region task has taken the
@@ -666,6 +1059,20 @@ pub(super) struct Scene {
     pub(super) sound_enabled: bool,
     /// The reporter's frame sums and the script thread they reach.
     pub(super) script_clock: FrameScriptClock,
+    /// The permission questions an `llRequestPermissions` has left open against
+    /// a granter's viewer (Q809, P4.12a), keyed by the asking script's
+    /// inventory item — the pin's one `m_waitingForScriptAnswer` and one
+    /// `m_requestedPerms` per script instance (`LSLSystemAPI.cs` 3166-3168 at
+    /// Pin10 `7dbaf74dd6`), which die with that instance and which
+    /// `CancelPermissionRequests` (3177-3194) ends on a reset, an unload and an
+    /// owner change. Ferroan's registry is scene state, so an entry outlives a
+    /// stopped script until that script's answer arrives or the request that
+    /// opened it is replaced; [`ferroan_diag::REGION_PERMS_OPEN_QUESTIONS`] is
+    /// the bound and a request that would open one more is refused with a
+    /// readout. The frame thread owns the map alone (D39): an answer arrives on
+    /// the inbound queue and is applied in frame order, and the question it
+    /// matches is the one this map held when the answer was applied.
+    pub(super) perms_questions: HashMap<Uuid, PermsQuestion>,
     /// Remote-load starts bound for the region's remote-load worker (Q452),
     /// bounded by [`REMOTE_LOAD_JOBS`]. The frame's `llRemoteLoadScriptPin`
     /// handler posts one per admitted start, after the copied item has
@@ -699,6 +1106,16 @@ pub(super) struct Scene {
     /// reads the host clock. Shared with [`TerrainFrame::wall_override`],
     /// as `time_dilation` is shared with the region.
     pub(super) wall_override: Arc<Mutex<Option<i64>>>,
+    /// The collision-sound clock cell (Q611): a fixed millisecond instant
+    /// [`Scene::collision_now_ms`] reads when a test injects one, and `None`
+    /// reads the scene clock. The pin reads two boot-based clocks through
+    /// this behaviour — `Util.GetTimeStampMS` for the group windows and
+    /// `Util.EnvironmentTickCount` for the part window — and one millisecond
+    /// clock feeds both, the tick mask and the subtract rule
+    /// ([`crate::collision_sounds`]) reproducing the pin's arithmetic on it.
+    /// Shared with [`TerrainFrame::collision_clock`] the way
+    /// `wall_override` is; the frame never writes it from the handle side.
+    pub(super) collision_clock: Arc<Mutex<Option<i64>>>,
     /// The attached-sound seam's record sink (Q612's first-pass review,
     /// check 4): the six arguments [`Self::send_sound`]'s attached branch
     /// passes to [`Self::play_attached_sound`], recorded by the seam's
@@ -724,6 +1141,18 @@ pub(super) struct Scene {
     /// post count.
     #[cfg(test)]
     pub(super) sale_seam: Option<Arc<Mutex<Vec<SaleSeamRecord>>>>,
+    /// The target walk's hold (Q466's replay seam): `true` keeps
+    /// [`Scene::check_targets`] out of the tick, so a replay raises the walk by
+    /// hand through `Request::TargetWalk` the way the pin's own harness does —
+    /// `YEngineTargetsStateChangeTests.cs` 133, 147 and 179 call
+    /// `SceneObjectGroup.CheckAtTargets` itself. The pin's oracle harness never
+    /// runs `Scene.Update`, so its recordings carry the posts one raise
+    /// answers; Ferroan's frame loop does run, and an automatic walk at every
+    /// tick would post to the same 64-deep queues the hand raise fills.
+    /// Tests only, as the two seams above are: the production build carries no
+    /// field and no gate, and the walk runs every tick.
+    #[cfg(test)]
+    pub(super) targets_walk_held: bool,
     /// `WindModule` for this region (`[Wind]` and `[Weather]`), built from the
     /// region ini at open and ticked with the frame. The frame thread owns it.
     pub(super) wind: crate::wind::WindModule,
@@ -738,6 +1167,34 @@ pub(super) struct Scene {
     /// owner, so a past-the-bound session clears the state rather than let
     /// retired sessions accumulate.
     pub(super) cast_refused_logs: Arc<Mutex<HashMap<SessionId, CastRefusedLog>>>,
+    /// The region's rolling-hour return charge (Q456): the pin's
+    /// `ReturnThrottle`, which `ConditionalWeakTable<Scene, ReturnThrottle>`
+    /// keys by the scene (`LSLSystemAPI.cs` 14662-14668, 14687 at Pin10), so
+    /// it lives and dies with this region exactly as the pin's does. The two
+    /// scripted returns charge it through
+    /// [`crate::frame::scene_return_objects::Scene::return_groups_to_owners`];
+    /// nothing else reads it, and the parcel return and the autoreturn sweep
+    /// Q657 and Q707 built do not charge it — the pin's throttle is the
+    /// Phlox API's own, reached only from these two bodies.
+    pub(super) return_throttle: Mutex<crate::frame::scene_return_objects::ReturnThrottle>,
+    /// Who writes an avatar's position on this frame (Q153c). Decided once when
+    /// the scene opens, from the region's ini and from nothing that changes
+    /// later, so the stand-in and the character cannot both write one presence:
+    /// the owner says whether the character leg runs at all, and the seats say
+    /// which presence it runs for. `run` never re-resolves it.
+    pub(super) pose_owner: super::character::PoseOwner,
+    /// The characters this region's frame thread holds, by the presence that
+    /// owns each — the frame thread's half of `JoltScene._avatars`
+    /// (`JoltScene.cs` 1196-1197), and empty on every frame the stand-in owns.
+    /// Bounded by [`Self::presences`]: a seat is inserted for a stepping
+    /// presence, and only the post's answer lets one go, either arm.
+    pub(super) characters: HashMap<Uuid, super::character::CharacterSeat>,
+    /// The region's extent in metres, which `KeepInRegion` clamps an arrived
+    /// pose to (`JoltCharacter.cs` 221-234) and the stand-in's border fail reads.
+    /// Set once from the heightmap when the frame thread starts, because `run`
+    /// never replaces its map; the default extent stands for a region with no
+    /// terrain, as [`crate::walk::DEFAULT_EXTENT`] does for the stand-in.
+    pub(super) character_extent: (f32, f32),
 }
 
 /// One agent's deferred appearance broadcast and row write
@@ -864,6 +1321,50 @@ impl Drop for BuySlot {
     }
 }
 
+/// One `region.set-home-jobs` slot, the [`BuySlot`] pattern for the set-home
+/// queue (Q658b). The frame reserves it after the parcel lookup and the
+/// telehub test at the request's position, so a request the pin turns away
+/// allocates nothing and spends no slot. Dropping it — the request refused, or
+/// the queue dropped the job — frees the slot;
+/// [`SetHomeSlot::keep`] hands it to the queued job, whose
+/// [`crate::set_home::SetHomeInbox`] frees it when the set-home worker takes
+/// the job.
+pub(super) struct SetHomeSlot(Option<Arc<AtomicUsize>>);
+
+impl SetHomeSlot {
+    /// Take a slot, or refuse and report when [`SET_HOME_JOBS`] requests are
+    /// already accepted and untaken.
+    pub(super) fn take(waiting: &Arc<AtomicUsize>) -> Option<Self> {
+        let held = waiting.fetch_add(1, Ordering::AcqRel);
+        if held < SET_HOME_JOBS {
+            return Some(Self(Some(Arc::clone(waiting))));
+        }
+        waiting.fetch_sub(1, Ordering::AcqRel);
+        refuse(
+            REGION_SET_HOME_JOBS,
+            Kind::Hard,
+            SET_HOME_JOBS as u64,
+            held as u64 + 1,
+            "set home",
+        );
+        None
+    }
+
+    /// Hand the slot to the queued job: the set-home worker's inbox frees it on
+    /// receipt, so the frame keeps nothing.
+    pub(super) fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for SetHomeSlot {
+    fn drop(&mut self) {
+        if let Some(waiting) = self.0.as_ref() {
+            waiting.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
 /// One `region.notecard-fetch-jobs` slot, the [`BuySlot`] pattern for the
 /// notecard queue (Q375). The frame reserves it before it queues the fetch
 /// job, so a refused read allocates nothing. Dropping it — the job sent
@@ -917,6 +1418,13 @@ pub(super) struct FrameScriptClock {
     pub(super) stats: Arc<Mutex<StatsShared>>,
     /// `RegionInfo.RegionLocX` and `RegionLocY`, installed by the region.
     pub(super) location: [u32; 2],
+    /// The region's saved-script store (Q802), installed by the region
+    /// before the first start: the run loop's exit hook writes the stop's
+    /// save here, and the next start's walk reads the entries back through
+    /// the frame. `None` when the region runs no store — the frame's own
+    /// tests and any start that holds scripts without a restart — and the
+    /// exit hook then saves nowhere.
+    pub(super) store: Option<Arc<ScriptStore>>,
 }
 
 impl FrameScriptClock {
@@ -929,6 +1437,7 @@ impl FrameScriptClock {
                 Instant::now(),
             ))),
             location: [0, 0],
+            store: None,
         }
     }
 }
@@ -955,6 +1464,14 @@ impl SceneBridge for FrameBridge {
         let answer = self.deliver(call);
         self.in_flight.store(false, Ordering::Release);
         answer
+    }
+
+    fn release_listens(&self, item: Option<Uuid>, forget: bool) {
+        self.deliver_release(item, forget);
+    }
+
+    fn end_permissions(&self, owner: SceneOwner, item: Option<Uuid>) {
+        self.deliver_end_permissions(owner, item);
     }
 }
 
@@ -989,5 +1506,71 @@ impl FrameBridge {
                 SceneAnswer::Failed("the frame dropped the scene call without an answer".into())
             }
         }
+    }
+
+    /// One listen release on the frame's request channel, blocked until it has
+    /// landed (Q366's review FIX). The wait is what makes the drive's ordering a
+    /// fact rather than an argument about the channel: the frame applies the
+    /// release here, on the thread that owns the registrations, and answers, so
+    /// the drive's next slice arms the fresh state's listens against an empty
+    /// item.
+    ///
+    /// A closed channel or a dropped reply is not an answer the script can act
+    /// on and not a failure the script caused: both mean the frame has stopped,
+    /// the region is closing and the session goes with it, so there is no
+    /// manager left to release from. The pin's release cannot fail and its
+    /// script carries on either way (`PhloxListenManager.Remove` 415–423 and
+    /// `Forget` 429–439 return void), so this returns nothing and reports
+    /// nothing. It takes no part in the one-in-flight rule [`SceneBridge::call`]
+    /// keeps: the release is the same thread's, made between two of its own
+    /// calls and never beside one.
+    pub(super) fn deliver_release(&self, item: Option<Uuid>, forget: bool) {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self
+            .tx
+            .send(Request::ListenRelease {
+                item,
+                forget,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return;
+        }
+        let _ = reply_rx.recv();
+    }
+
+    /// One permission end on the frame's request channel, blocked until it has
+    /// landed (Q809's review FIX). The shape is [`Self::deliver_release`]'s and
+    /// for the same reason: the grant, the open question and the control
+    /// registrations are scene state the frame thread owns alone (D39), and the
+    /// reset's ordering is a fact rather than an argument about the channel only
+    /// once the script thread has waited for the answer — the drive's next slice
+    /// runs the fresh `state_entry`, whose own `llGetPermissions` has to read the
+    /// zeroed grant.
+    ///
+    /// It takes no part in the one-in-flight rule [`SceneBridge::call`] keeps,
+    /// for the reason that rule's refusal states: the end is the same thread's,
+    /// made between two of its own calls and never beside one, the drive's reset
+    /// arm running it straight after the listen release above.
+    ///
+    /// A closed channel or a dropped reply means the frame has stopped and the
+    /// region is closing, as it does for the release: there is no grant left to
+    /// end and no manager to end it from, so this returns nothing and reports
+    /// nothing. The pin's `EndPermissions` answers void too.
+    pub(super) fn deliver_end_permissions(&self, owner: SceneOwner, item: Option<Uuid>) {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self
+            .tx
+            .send(Request::PermsEnd {
+                owner,
+                item,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return;
+        }
+        let _ = reply_rx.recv();
     }
 }

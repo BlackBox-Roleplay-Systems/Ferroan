@@ -93,7 +93,7 @@ impl LoginReply {
 /// blocks on its database and grid reads inside the handler
 /// (`LLLoginService.cs` 376–522). Ferroan's account, authentication,
 /// grid-user, grid and presence services are `async`, and the trait is used
-/// as `dyn LoginService` (`login/http.rs` 119), where an `async fn` in a trait
+/// as `dyn LoginService` (`login/http.rs` 111), where an `async fn` in a trait
 /// is not dyn-compatible. So the methods return a boxed future, the way
 /// `presence::PresenceFuture` boxes the seven store operations
 /// (`crates/ferroan-services/src/presence/mod.rs` 127–128). Nothing is

@@ -1,0 +1,80 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+nini 0.9.2.16
+openmetaverse 1.2.0.0
+env culture=
+source Source/OpenSim.Region.CoreModules/Avatar/Attachments/AttachmentsModule.cs (Initialise 64-76)
+source Source/OpenSim.Region.CoreModules/Framework/InventoryAccess/InventoryAccessModule.cs (Initialise 76-91)
+sender AttachmentsModule.Initialise reads Configs["Attachments"], GetBoolean("Enabled", true), GetBoolean("WearReplacesAll", true)
+shipped-section RegionServerDefaults.ini [Attachments], Enabled = true uncommented, WearReplacesAll commented (1128-1137)
+shipped-master whole RegionServerDefaults.ini, the loader's inimaster
+shipped-modules-key Standalone.ini [Modules] InventoryAccessModule, quoted in the file (22)
+variant bare
+section [Attachments]\n
+read enabled true
+read wear-replaces-all true
+variant missing
+section [Terrain]\n    InitialTerrain = "pinhead-island"\n
+read enabled section-absent
+read wear-replaces-all section-absent
+variant enabled-false
+section [Attachments]\n    Enabled = false\n
+read enabled false
+read wear-replaces-all true
+variant enabled-true
+section [Attachments]\n    Enabled = true\n
+read enabled true
+read wear-replaces-all true
+variant enabled-garbage
+section [Attachments]\n    Enabled = maybe\n
+read enabled threw ArgumentException
+message Alias value not found: maybe. Add it to the Alias property.
+read wear-replaces-all not-read
+variant enabled-empty
+section [Attachments]\n    Enabled =\n
+read enabled threw ArgumentException
+message Alias value not found: . Add it to the Alias property.
+read wear-replaces-all not-read
+variant enabled-padded-case
+section [Attachments]\n    Enabled =  TRUE \n
+read enabled true
+read wear-replaces-all true
+variant enabled-quoted
+section [Attachments]\n    Enabled = "true"\n
+read enabled true
+read wear-replaces-all true
+variant lower-key-miss
+section [Attachments]\n    enabled = false\n
+read enabled true
+read wear-replaces-all true
+variant section-lower-miss
+section [attachments]\n    Enabled = false\n
+read enabled section-absent
+read wear-replaces-all section-absent
+variant wear-false
+section [Attachments]\n    WearReplacesAll = false\n
+read enabled true
+read wear-replaces-all false
+variant wear-garbage
+section [Attachments]\n    WearReplacesAll = maybe\n
+read enabled true
+read wear-replaces-all threw ArgumentException
+message Alias value not found: maybe. Add it to the Alias property.
+variant wear-missing-key-default
+section [Attachments]\n    Enabled = true\n
+read enabled true
+read wear-replaces-all true
+variant disabled-reads-wear
+section [Attachments]\n    Enabled = false\n    WearReplacesAll = false\n
+read enabled false
+read wear-replaces-all false
+variant shipped-section
+section [Attachments]\n    ; Controls whether avatar attachments are enabled.\n    ; Defaults to true - only set to false for debugging purposes\n    Enabled = true\n\n    ; Inventory object wear did replace all the worn objects on same attachment point\n    ; if this option is set false, only oldest worn object will be replaced on that point.\n    ; true will do as older versions\n    ;WearReplacesAll = true\n\n\n
+read enabled true
+read wear-replaces-all true
+variant shipped-master
+section <the pin's RegionServerDefaults.ini, embedded>
+read enabled true
+read wear-replaces-all true
+inventory-access shipped-standalone BasicInventoryAccessModule
+inventory-access shipped-master
+gate-warning [ATTACHMENTS MODULE]: InventoryService unvailable!. Module disabled

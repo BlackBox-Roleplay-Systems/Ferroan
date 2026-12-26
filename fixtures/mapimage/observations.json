@@ -1,0 +1,3008 @@
+{
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "suite": "mapimage",
+  "inputs": {
+    "tile-a.jpg": {
+      "sha256": "919c5a4de7303c2b627bcd04fa70c6e08c2cf0cbff4236c82afcf9656a9f38ea",
+      "size": 18790
+    },
+    "tile-b.png": {
+      "sha256": "5fd65b83622ef86d28cc235b4b68652d1b41a7e6d216a3839a36f0f563e5a3e5",
+      "size": 887
+    },
+    "tile-small.png": {
+      "sha256": "16a7eab632d7b2562b19e1c9929b76d40f12400d9edfe72312fd8fde72793dce",
+      "size": 347
+    },
+    "brick-256.jp2": {
+      "sha256": "f849841a9e9de7ec6de2caa897692b41a853d84c2f7f4b50e388e7336b285235",
+      "size": 24468
+    }
+  },
+  "water": {
+    "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8",
+    "size": 670
+  },
+  "phases": [
+    {
+      "name": "empty",
+      "steps": [
+        {
+          "label": "get /map exact",
+          "method": "GET",
+          "target": "/map",
+          "wire": "/map",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e4661696c7572653c2f526573756c743e3c4d6573736167653e42616420726571756573742e3c2f4d6573736167653e3c2f536572766572526573706f6e73653e"
+        },
+        {
+          "label": "get missing zero",
+          "method": "GET",
+          "target": "/map/00000000-0000-0000-0000-000000000000/missing.jpg",
+          "wire": "/map/00000000-0000-0000-0000-000000000000/missing.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          }
+        },
+        {
+          "label": "get missing scope a",
+          "method": "GET",
+          "target": "/map/11111111-2222-3333-4444-555555555555/missing.jpg",
+          "wire": "/map/11111111-2222-3333-4444-555555555555/missing.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          }
+        },
+        {
+          "label": "get bad scope uuid",
+          "method": "GET",
+          "target": "/map/not-a-uuid/map-1-0-0-objects.jpg",
+          "wire": "/map/not-a-uuid/map-1-0-0-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "application/xml",
+          "reply": "000000000000000000"
+        },
+        {
+          "label": "get two segments",
+          "method": "GET",
+          "target": "/map/file.jpg",
+          "wire": "/map/file.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          }
+        },
+        {
+          "label": "get trailing slash",
+          "method": "GET",
+          "target": "/map/",
+          "wire": "/map/",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e4661696c7572653c2f526573756c743e3c4d6573736167653e42616420726571756573742e3c2f4d6573736167653e3c2f536572766572526573706f6e73653e"
+        },
+        {
+          "label": "get double slash",
+          "method": "GET",
+          "target": "/map//",
+          "wire": "/map//",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          }
+        },
+        {
+          "label": "get empty segment",
+          "method": "GET",
+          "target": "/map/11111111-2222-3333-4444-555555555555//x",
+          "wire": "/map/11111111-2222-3333-4444-555555555555//x",
+          "body": null,
+          "shard": false,
+          "status": 404,
+          "contentType": "text/plain",
+          "reply": ""
+        },
+        {
+          "label": "get traversal encoded slashes",
+          "method": "GET",
+          "target": "/map/11111111-2222-3333-4444-555555555555/..%2F..%2F..%2Fetc%2Fpasswd",
+          "wire": "/map/11111111-2222-3333-4444-555555555555/..%2F..%2F..%2Fetc%2Fpasswd",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          }
+        },
+        {
+          "label": "get traversal collapsed by client",
+          "method": "GET",
+          "target": "/map/11111111-2222-3333-4444-555555555555/../../../etc/passwd",
+          "wire": "/etc/passwd",
+          "body": null,
+          "shard": false,
+          "status": 404,
+          "contentType": "text/html",
+          "reply": "3c48544d4c3e3c484541443e3c5449544c453e3430342050616765206e6f7420666f756e643c2f5449544c453e3c424f44593e3c4252202f3e3c48313e4f6f6f7073213c2f48313e3c503e546865207061676520796f752072657175657374656420686173206265656e206f6273636f6e6465642077697468206279206b6e6f6d65732e2046696e6420686970706f7320717569636b213c2f503e3c2f424f44593e3c2f48544d4c3e"
+        },
+        {
+          "label": "get empty scope absolute",
+          "method": "GET",
+          "target": "/map//etc/passwd",
+          "wire": "/map//etc/passwd",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "application/xml",
+          "reply": "000000000000000000"
+        },
+        {
+          "label": "get prefix quirk",
+          "method": "GET",
+          "target": "/mapping/whatever",
+          "wire": "/mapping/whatever",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          }
+        },
+        {
+          "label": "options cors",
+          "method": "OPTIONS",
+          "target": "/map",
+          "wire": "/map",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "",
+          "headers": {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, POST, DELETE, PUT, OPTIONS",
+            "Access-Control-Allow-Headers": "Content-Type"
+          }
+        },
+        {
+          "label": "post unmatched",
+          "method": "POST",
+          "target": "/map/x",
+          "wire": "/map/x",
+          "body": null,
+          "shard": false,
+          "status": 404,
+          "contentType": "text/html",
+          "reply": "3c48544d4c3e3c484541443e3c5449544c453e3430342050616765206e6f7420666f756e643c2f5449544c453e3c424f44593e3c4252202f3e3c48313e4f6f6f7073213c2f48313e3c503e546865207061676520796f752072657175657374656420686173206265656e206f6273636f6e6465642077697468206279206b6e6f6d65732e2046696e6420686970706f7320717569636b213c2f503e3c2f424f44593e3c2f48544d4c3e"
+        },
+        {
+          "label": "post remove unmatched",
+          "method": "POST",
+          "target": "/removemap/x",
+          "wire": "/removemap/x",
+          "body": null,
+          "shard": false,
+          "status": 404,
+          "contentType": "text/html",
+          "reply": "3c48544d4c3e3c484541443e3c5449544c453e3430342050616765206e6f7420666f756e643c2f5449544c453e3c424f44593e3c4252202f3e3c48313e4f6f6f7073213c2f48313e3c503e546865207061676520796f752072657175657374656420686173206265656e206f6273636f6e6465642077697468206279206b6e6f6d65732e2046696e6420686970706f7320717569636b213c2f503e3c2f424f44593e3c2f48544d4c3e"
+        },
+        {
+          "label": "delete /map",
+          "method": "DELETE",
+          "target": "/map",
+          "wire": "/map",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e4661696c7572653c2f526573756c743e3c4d6573736167653e42616420726571756573742e3c2f4d6573736167653e3c2f536572766572526573706f6e73653e"
+        }
+      ]
+    },
+    {
+      "name": "adds",
+      "steps": [
+        {
+          "label": "add zero 0 0",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "0"
+            ],
+            [
+              "Y",
+              "0"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/tile-a.jpg",
+                "sha256": "919c5a4de7303c2b627bcd04fa70c6e08c2cf0cbff4236c82afcf9656a9f38ea",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        },
+        {
+          "label": "add zero 1 0",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "1"
+            ],
+            [
+              "Y",
+              "0"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/tile-a.jpg",
+                "sha256": "919c5a4de7303c2b627bcd04fa70c6e08c2cf0cbff4236c82afcf9656a9f38ea",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        },
+        {
+          "label": "add zero 0 1",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "0"
+            ],
+            [
+              "Y",
+              "1"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/tile-b.png",
+                "sha256": "5fd65b83622ef86d28cc235b4b68652d1b41a7e6d216a3839a36f0f563e5a3e5",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        },
+        {
+          "label": "add zero 1 1 j2k",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e4661696c7572653c2f526573756c743e3c4d6573736167653e556e657870656374656420736572766572206572726f723c2f4d6573736167653e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "1"
+            ],
+            [
+              "Y",
+              "1"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/brick-256.jp2",
+                "sha256": "f849841a9e9de7ec6de2caa897692b41a853d84c2f7f4b50e388e7336b285235",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        },
+        {
+          "label": "add scope a 0 0",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "0"
+            ],
+            [
+              "Y",
+              "0"
+            ],
+            [
+              "SCOPE",
+              "11111111-2222-3333-4444-555555555555"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/tile-a.jpg",
+                "sha256": "919c5a4de7303c2b627bcd04fa70c6e08c2cf0cbff4236c82afcf9656a9f38ea",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        },
+        {
+          "label": "add scope a 1 0 shard",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": true,
+          "status": 403,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "",
+          "fields": [
+            [
+              "X",
+              "1"
+            ],
+            [
+              "Y",
+              "0"
+            ],
+            [
+              "SCOPE",
+              "11111111-2222-3333-4444-555555555555"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/tile-a.jpg",
+                "sha256": "919c5a4de7303c2b627bcd04fa70c6e08c2cf0cbff4236c82afcf9656a9f38ea",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        },
+        {
+          "label": "add scope a 0 1",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "0"
+            ],
+            [
+              "Y",
+              "1"
+            ],
+            [
+              "SCOPE",
+              "11111111-2222-3333-4444-555555555555"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/tile-b.png",
+                "sha256": "5fd65b83622ef86d28cc235b4b68652d1b41a7e6d216a3839a36f0f563e5a3e5",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        },
+        {
+          "label": "add scope a 1 1",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "1"
+            ],
+            [
+              "Y",
+              "1"
+            ],
+            [
+              "SCOPE",
+              "11111111-2222-3333-4444-555555555555"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/tile-b.png",
+                "sha256": "5fd65b83622ef86d28cc235b4b68652d1b41a7e6d216a3839a36f0f563e5a3e5",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        },
+        {
+          "label": "add garbage",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e4661696c7572653c2f526573756c743e3c4d6573736167653e556e657870656374656420736572766572206572726f723c2f4d6573736167653e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "5"
+            ],
+            [
+              "Y",
+              "5"
+            ],
+            [
+              "DATA",
+              "bm90IGFuIGltYWdlIGF0IGFsbCEh"
+            ]
+          ]
+        },
+        {
+          "label": "add small png",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e4661696c7572653c2f526573756c743e3c4d6573736167653e54686520696d616765206973206e6f7420323536783235362e20497420697320313030783130303c2f4d6573736167653e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "6"
+            ],
+            [
+              "Y",
+              "6"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/tile-small.png",
+                "sha256": "16a7eab632d7b2562b19e1c9929b76d40f12400d9edfe72312fd8fde72793dce",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        },
+        {
+          "label": "add empty data",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e4661696c7572653c2f526573756c743e3c4d6573736167653e42616420726571756573742e3c2f4d6573736167653e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "7"
+            ],
+            [
+              "Y",
+              "7"
+            ],
+            [
+              "DATA",
+              ""
+            ]
+          ]
+        },
+        {
+          "label": "add nine bytes",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e4661696c7572653c2f526573756c743e3c4d6573736167653e42616420726571756573742e3c2f4d6573736167653e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "8"
+            ],
+            [
+              "Y",
+              "8"
+            ],
+            [
+              "DATA",
+              "BwcHBwcHBwcH"
+            ]
+          ]
+        },
+        {
+          "label": "add ten bytes",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e4661696c7572653c2f526573756c743e3c4d6573736167653e556e657870656374656420736572766572206572726f723c2f4d6573736167653e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "9"
+            ],
+            [
+              "Y",
+              "9"
+            ],
+            [
+              "DATA",
+              "CQkJCQkJCQkJCQ%3D%3D"
+            ]
+          ]
+        },
+        {
+          "label": "add at signs",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e4661696c7572653c2f526573756c743e3c4d6573736167653e42616420726571756573742e3c2f4d6573736167653e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "10"
+            ],
+            [
+              "Y",
+              "10"
+            ],
+            [
+              "DATA",
+              "@@@"
+            ]
+          ]
+        },
+        {
+          "label": "add raw plus",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e4661696c7572653c2f526573756c743e3c4d6573736167653e42616420726571756573742e3c2f4d6573736167653e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "11"
+            ],
+            [
+              "Y",
+              "11"
+            ],
+            [
+              "DATA",
+              "\u002BwAAAAAAAAAAAAAA"
+            ]
+          ]
+        },
+        {
+          "label": "add encoded plus",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e4661696c7572653c2f526573756c743e3c4d6573736167653e556e657870656374656420736572766572206572726f723c2f4d6573736167653e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "12"
+            ],
+            [
+              "Y",
+              "12"
+            ],
+            [
+              "DATA",
+              "%2BwAAAAAAAAAAAAAA"
+            ]
+          ]
+        },
+        {
+          "label": "add duplicate x",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "13"
+            ],
+            [
+              "Y",
+              "0"
+            ],
+            [
+              "X",
+              "14"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/tile-a.jpg",
+                "sha256": "919c5a4de7303c2b627bcd04fa70c6e08c2cf0cbff4236c82afcf9656a9f38ea",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        },
+        {
+          "label": "add scope no hyphen",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "17"
+            ],
+            [
+              "Y",
+              "17"
+            ],
+            [
+              "SCOPE",
+              "aabbccddeeff00112233445566778899"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/tile-b.png",
+                "sha256": "5fd65b83622ef86d28cc235b4b68652d1b41a7e6d216a3839a36f0f563e5a3e5",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        },
+        {
+          "label": "add scope braced",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "18"
+            ],
+            [
+              "Y",
+              "18"
+            ],
+            [
+              "SCOPE",
+              "{11111111-2222-3333-4444-555555555555}"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/tile-b.png",
+                "sha256": "5fd65b83622ef86d28cc235b4b68652d1b41a7e6d216a3839a36f0f563e5a3e5",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        },
+        {
+          "label": "add scope not a uuid",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "19"
+            ],
+            [
+              "Y",
+              "19"
+            ],
+            [
+              "SCOPE",
+              "not-a-uuid"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/tile-a.jpg",
+                "sha256": "919c5a4de7303c2b627bcd04fa70c6e08c2cf0cbff4236c82afcf9656a9f38ea",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        },
+        {
+          "label": "add negative",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "-1"
+            ],
+            [
+              "Y",
+              "-1"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/tile-a.jpg",
+                "sha256": "919c5a4de7303c2b627bcd04fa70c6e08c2cf0cbff4236c82afcf9656a9f38ea",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        },
+        {
+          "label": "add extreme x",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "2147483647"
+            ],
+            [
+              "Y",
+              "0"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/tile-a.jpg",
+                "sha256": "919c5a4de7303c2b627bcd04fa70c6e08c2cf0cbff4236c82afcf9656a9f38ea",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        },
+        {
+          "label": "add missing x",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e4661696c7572653c2f526573756c743e3c4d6573736167653e42616420726571756573742e3c2f4d6573736167653e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "Y",
+              "0"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/tile-a.jpg",
+                "sha256": "919c5a4de7303c2b627bcd04fa70c6e08c2cf0cbff4236c82afcf9656a9f38ea",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        },
+        {
+          "label": "add missing y",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e4661696c7572653c2f526573756c743e3c4d6573736167653e42616420726571756573742e3c2f4d6573736167653e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "20"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/tile-a.jpg",
+                "sha256": "919c5a4de7303c2b627bcd04fa70c6e08c2cf0cbff4236c82afcf9656a9f38ea",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        },
+        {
+          "label": "add x not a number",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e4661696c7572653c2f526573756c743e3c4d6573736167653e42616420726571756573742e3c2f4d6573736167653e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "abc"
+            ],
+            [
+              "Y",
+              "21"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/tile-a.jpg",
+                "sha256": "919c5a4de7303c2b627bcd04fa70c6e08c2cf0cbff4236c82afcf9656a9f38ea",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        },
+        {
+          "label": "add x overflow",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e4661696c7572653c2f526573756c743e3c4d6573736167653e42616420726571756573742e3c2f4d6573736167653e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "99999999999"
+            ],
+            [
+              "Y",
+              "22"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/tile-a.jpg",
+                "sha256": "919c5a4de7303c2b627bcd04fa70c6e08c2cf0cbff4236c82afcf9656a9f38ea",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        },
+        {
+          "label": "add x empty",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e4661696c7572653c2f526573756c743e3c4d6573736167653e42616420726571756573742e3c2f4d6573736167653e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              ""
+            ],
+            [
+              "Y",
+              "23"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/tile-a.jpg",
+                "sha256": "919c5a4de7303c2b627bcd04fa70c6e08c2cf0cbff4236c82afcf9656a9f38ea",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        },
+        {
+          "label": "add without data removes",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "20"
+            ],
+            [
+              "Y",
+              "20"
+            ]
+          ]
+        },
+        {
+          "label": "add overwrite zero 0 0",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "0"
+            ],
+            [
+              "Y",
+              "0"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/tile-a.jpg",
+                "sha256": "919c5a4de7303c2b627bcd04fa70c6e08c2cf0cbff4236c82afcf9656a9f38ea",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        }
+      ],
+      "manifest": {
+        "00000000-0000-0000-0000-000000000000/map-1--1--1-objects.jpg": {
+          "sha256": "4f0293f8046434cb66a9ca7856f5c7bb66430a18416e8f017b517e1b90bb6136",
+          "size": 12431
+        },
+        "00000000-0000-0000-0000-000000000000/map-1-0-0-objects.jpg": {
+          "sha256": "4f0293f8046434cb66a9ca7856f5c7bb66430a18416e8f017b517e1b90bb6136",
+          "size": 12431
+        },
+        "00000000-0000-0000-0000-000000000000/map-1-0-1-objects.jpg": {
+          "sha256": "dc1493d56ca1f5af633907838faa63e84378f8857e6ef6f28af5273256a33018",
+          "size": 1539
+        },
+        "00000000-0000-0000-0000-000000000000/map-1-1-0-objects.jpg": {
+          "sha256": "4f0293f8046434cb66a9ca7856f5c7bb66430a18416e8f017b517e1b90bb6136",
+          "size": 12431
+        },
+        "00000000-0000-0000-0000-000000000000/map-1-13-0-objects.jpg": {
+          "sha256": "4f0293f8046434cb66a9ca7856f5c7bb66430a18416e8f017b517e1b90bb6136",
+          "size": 12431
+        },
+        "00000000-0000-0000-0000-000000000000/map-1-18-18-objects.jpg": {
+          "sha256": "dc1493d56ca1f5af633907838faa63e84378f8857e6ef6f28af5273256a33018",
+          "size": 1539
+        },
+        "00000000-0000-0000-0000-000000000000/map-1-19-19-objects.jpg": {
+          "sha256": "4f0293f8046434cb66a9ca7856f5c7bb66430a18416e8f017b517e1b90bb6136",
+          "size": 12431
+        },
+        "00000000-0000-0000-0000-000000000000/map-1-2147483647-0-objects.jpg": {
+          "sha256": "4f0293f8046434cb66a9ca7856f5c7bb66430a18416e8f017b517e1b90bb6136",
+          "size": 12431
+        },
+        "00000000-0000-0000-0000-000000000000/map-2--2--2-objects.jpg": {
+          "sha256": "018517703260548f7e18c9a3bc05bde4d7a3ea921e006d26ad295f8a5d3f5bb3",
+          "size": 4246
+        },
+        "00000000-0000-0000-0000-000000000000/map-2-0-0-objects.jpg": {
+          "sha256": "658a390888fdb41f4659171fc5859da6f2c8bea471c0cf560f9638df81d12b74",
+          "size": 8055
+        },
+        "00000000-0000-0000-0000-000000000000/map-2-12-0-objects.jpg": {
+          "sha256": "23c6087db5b51c0fb26509a8edf68f5edf91f9b463f892e74116407cc409861a",
+          "size": 4241
+        },
+        "00000000-0000-0000-0000-000000000000/map-2-18-18-objects.jpg": {
+          "sha256": "fd6c80db801ee28257f658949cdd9661c52f25826e4ed30ea89dc2e37f46be8c",
+          "size": 4823
+        },
+        "00000000-0000-0000-0000-000000000000/map-2-2147483646-0-objects.jpg": {
+          "sha256": "23c6087db5b51c0fb26509a8edf68f5edf91f9b463f892e74116407cc409861a",
+          "size": 4241
+        },
+        "00000000-0000-0000-0000-000000000000/map-3--4--4-objects.jpg": {
+          "sha256": "783d2a672ef1049c4fbfb6132c50bca4679ef49374c2c24b1cfe21d2dff9a133",
+          "size": 1582
+        },
+        "00000000-0000-0000-0000-000000000000/map-3-0-0-objects.jpg": {
+          "sha256": "9ca2e426d4575c9849e70f9bee145433d714f9beb4b009583e7db5662c8db503",
+          "size": 2914
+        },
+        "00000000-0000-0000-0000-000000000000/map-3-12-0-objects.jpg": {
+          "sha256": "c709c639550b627e0265e632c17881cc07e07f4655386b4cf8dbebf9bb2095a1",
+          "size": 1584
+        },
+        "00000000-0000-0000-0000-000000000000/map-3-16-16-objects.jpg": {
+          "sha256": "603c377a50d1d0b479cfef45b41d51ee7b74828b1df635c3caba3f0fa03da9e4",
+          "size": 2029
+        },
+        "00000000-0000-0000-0000-000000000000/map-3-2147483644-0-objects.jpg": {
+          "sha256": "5d13ed9351b6d60cfca7d9ce8f4df6381ff43eb6227e53a1c3fc995ce13b22aa",
+          "size": 1577
+        },
+        "00000000-0000-0000-0000-000000000000/map-4--8--8-objects.jpg": {
+          "sha256": "633ae3e81adf54076609c1629d98ec1ba5657ae3d98ae47e7fc2abb46531956e",
+          "size": 854
+        },
+        "00000000-0000-0000-0000-000000000000/map-4-0-0-objects.jpg": {
+          "sha256": "ac535adccaa39aca0a1558a68d1f2de903174487e38d3865d9be400a37b6ebe5",
+          "size": 1383
+        },
+        "00000000-0000-0000-0000-000000000000/map-4-16-16-objects.jpg": {
+          "sha256": "5971372a87d1323ea13180c496d86bf4f5cdfe7e2ccf38f0c4ac516d7279356c",
+          "size": 1221
+        },
+        "00000000-0000-0000-0000-000000000000/map-4-2147483640-0-objects.jpg": {
+          "sha256": "1bc6f22adf9a491e2ef47e37a18ca16416b9f197c82baa8f59f5d1d5462c4707",
+          "size": 849
+        },
+        "00000000-0000-0000-0000-000000000000/map-4-8-0-objects.jpg": {
+          "sha256": "81acb89b9c5847d9f942b6948c60822dfcf9a02c737ae6009c0186c07600625c",
+          "size": 857
+        },
+        "00000000-0000-0000-0000-000000000000/map-5--16--16-objects.jpg": {
+          "sha256": "65eeb9759b9e8268da12a24548ddb3321269ac2f0428cd498fd9e5dc242accbd",
+          "size": 721
+        },
+        "00000000-0000-0000-0000-000000000000/map-5-0-0-objects.jpg": {
+          "sha256": "42b45326eb76f48e8cf9e0e76f211e60ec1b2b7af0dad639cdf6b39e95a67427",
+          "size": 908
+        },
+        "00000000-0000-0000-0000-000000000000/map-5-16-16-objects.jpg": {
+          "sha256": "84545e3714d59fd7830a17e53c8e2a3e8a21fb0068ac7e59d10bcb9c929b14db",
+          "size": 826
+        },
+        "00000000-0000-0000-0000-000000000000/map-5-2147483632-0-objects.jpg": {
+          "sha256": "89cd7f7d137a6d0bc59217d57398b832d41112d94dd40ac290a42998ceefe506",
+          "size": 717
+        },
+        "00000000-0000-0000-0000-000000000000/map-6--32--32-objects.jpg": {
+          "sha256": "f0a7d95135d73eda5f39259deccafac37bc593be6d14c7d94a4b98042ba42630",
+          "size": 706
+        },
+        "00000000-0000-0000-0000-000000000000/map-6-0-0-objects.jpg": {
+          "sha256": "f2d3ed4b05032b057afd2a63ab7ebf2991dd04270f29cc513a30fbd10979ce42",
+          "size": 830
+        },
+        "00000000-0000-0000-0000-000000000000/map-6-2147483616-0-objects.jpg": {
+          "sha256": "b1fd05fbeb4220065513706ee25326dff937d06f9d0b262302bdbbd983d5b62a",
+          "size": 709
+        },
+        "00000000-0000-0000-0000-000000000000/map-7--64--64-objects.jpg": {
+          "sha256": "2526ff97654c1e54f784ea79e54f9b2e19fb01cacdfc1381096422e3c46a9d1f",
+          "size": 725
+        },
+        "00000000-0000-0000-0000-000000000000/map-7-0-0-objects.jpg": {
+          "sha256": "136ade0b8e0e068a7c23c5cc1d1f20347a36d2ae8d490d40b5e76d571f428b12",
+          "size": 809
+        },
+        "00000000-0000-0000-0000-000000000000/map-7-2147483584-0-objects.jpg": {
+          "sha256": "2d06c5af8839b3e9dc978c2fc8123a380de95a83e4294adb30512ea8dfe6028c",
+          "size": 718
+        },
+        "00000000-0000-0000-0000-000000000000/map-8--128--128-objects.jpg": {
+          "sha256": "24abcb36afe55098ab40b162eb1badcef9c895041382f3cd358efb1a9850172f",
+          "size": 707
+        },
+        "00000000-0000-0000-0000-000000000000/map-8-0-0-objects.jpg": {
+          "sha256": "807a21d52de30221242c05ba361201c8f55a951f306d473cb72b8d9479d61362",
+          "size": 779
+        },
+        "00000000-0000-0000-0000-000000000000/map-8-2147483520-0-objects.jpg": {
+          "sha256": "f3c9bd1c1d94bd676494d2158be1d3e361f13586ecfc984f7453da55dc4752a2",
+          "size": 699
+        },
+        "11111111-2222-3333-4444-555555555555/map-1-0-0-objects.jpg": {
+          "sha256": "4f0293f8046434cb66a9ca7856f5c7bb66430a18416e8f017b517e1b90bb6136",
+          "size": 12431
+        },
+        "11111111-2222-3333-4444-555555555555/map-1-0-1-objects.jpg": {
+          "sha256": "dc1493d56ca1f5af633907838faa63e84378f8857e6ef6f28af5273256a33018",
+          "size": 1539
+        },
+        "11111111-2222-3333-4444-555555555555/map-1-1-1-objects.jpg": {
+          "sha256": "dc1493d56ca1f5af633907838faa63e84378f8857e6ef6f28af5273256a33018",
+          "size": 1539
+        },
+        "11111111-2222-3333-4444-555555555555/map-2-0-0-objects.jpg": {
+          "sha256": "d0935a5f16bb300c8d11919595c2ad399c50ef6486aaaa5a8c09738dac85ee80",
+          "size": 5279
+        },
+        "11111111-2222-3333-4444-555555555555/map-3-0-0-objects.jpg": {
+          "sha256": "210f3e8a5c17c4fa384fd5120465637268577492eaf5a2939914e1fdda710482",
+          "size": 2407
+        },
+        "11111111-2222-3333-4444-555555555555/map-4-0-0-objects.jpg": {
+          "sha256": "a12c53bedf9aac576ed3f43753198d1112ef403bb52955198241b7a6dde5c766",
+          "size": 1508
+        },
+        "11111111-2222-3333-4444-555555555555/map-5-0-0-objects.jpg": {
+          "sha256": "c1e33b35966e540aa623e2e105e4872c233cfbf1597c9037a7ea6706c3460ec5",
+          "size": 897
+        },
+        "11111111-2222-3333-4444-555555555555/map-6-0-0-objects.jpg": {
+          "sha256": "6079dfbb8b815b475c8885cdac9b5a2c378c234e7107754b25c266856266908e",
+          "size": 749
+        },
+        "11111111-2222-3333-4444-555555555555/map-7-0-0-objects.jpg": {
+          "sha256": "6d997c8f1d45d863e992f97d014c2660d50d2e3d00d84c96ca4095a285f4533b",
+          "size": 720
+        },
+        "11111111-2222-3333-4444-555555555555/map-8-0-0-objects.jpg": {
+          "sha256": "184ab43c6b90a2a9d28f12fd0f0dc9884457fce4403bc9e50fa877ab495c24da",
+          "size": 716
+        },
+        "11111111-2222-3333-4444-555555555555/planted": {
+          "sha256": "5838da9e577c361d146f0e1998169f5acb5819251f62db68196a2414e47d4ecf",
+          "size": 8068
+        },
+        "11111111-2222-3333-4444-555555555555/planted.jpg": {
+          "sha256": "cbdfbebf5211c22d9c58db2872e79c3ffce1fea98f757268c1ec3b4946e2c15f",
+          "size": 773
+        },
+        "11111111-2222-3333-4444-555555555555/planted.png": {
+          "sha256": "a2704afe12bf1b64b94d7139d901ce7c9b5ed2b60bc5f4928d3e7f231a991556",
+          "size": 3976
+        },
+        "11111111-2222-3333-4444-555555555555/small-valid.jpg": {
+          "sha256": "b6533e8024bcf7a4617ba64437996a46805e74736219dce28eb54589e0bc19e5",
+          "size": 849
+        },
+        "11111111-2222-3333-4444-555555555555/trunc.jpg": {
+          "sha256": "6a4193e745aeff75bf38b1037bcde46ef8a89605184c188aeecaa36a05a3a42e",
+          "size": 128
+        },
+        "aabbccdd-eeff-0011-2233-445566778899/map-1-17-17-objects.jpg": {
+          "sha256": "dc1493d56ca1f5af633907838faa63e84378f8857e6ef6f28af5273256a33018",
+          "size": 1539
+        },
+        "aabbccdd-eeff-0011-2233-445566778899/map-2-16-16-objects.jpg": {
+          "sha256": "6b57ddff2c2bf3577b1259acedc78bd8c5694f5cfe9d85d19cb418a22825f145",
+          "size": 1199
+        },
+        "aabbccdd-eeff-0011-2233-445566778899/map-3-16-16-objects.jpg": {
+          "sha256": "cfdceef2006fba0a362fbdd580f4c1786225ac31bdd6c4ab16b8375d7d5b9b50",
+          "size": 1095
+        },
+        "aabbccdd-eeff-0011-2233-445566778899/map-4-16-16-objects.jpg": {
+          "sha256": "11c65ed3529043b55c4b500d71067a23ad3e76a9ca20014fddcc2cbc371c0a45",
+          "size": 996
+        },
+        "aabbccdd-eeff-0011-2233-445566778899/map-5-16-16-objects.jpg": {
+          "sha256": "bda8e1d663f824d279743e9fa5248b2202c0cfb905f2a6b7af2f80d027b0aea0",
+          "size": 766
+        },
+        "aabbccdd-eeff-0011-2233-445566778899/map-6-0-0-objects.jpg": {
+          "sha256": "4e17d871c9f7535cbcb5a227eef3aa2fafc81dfe5f7407559352746c02c4a7ce",
+          "size": 710
+        },
+        "aabbccdd-eeff-0011-2233-445566778899/map-7-0-0-objects.jpg": {
+          "sha256": "3e8b5ea78bcc3535b6e060e979d46fe701d0f7e9474c87c8aec91179515f3bc1",
+          "size": 709
+        },
+        "aabbccdd-eeff-0011-2233-445566778899/map-8-0-0-objects.jpg": {
+          "sha256": "beeb9778413303e8ab2d7543be9b905e3a78e88ea8084cbf785f2a9212b273c9",
+          "size": 703
+        }
+      }
+    },
+    {
+      "name": "get-tiles",
+      "steps": [
+        {
+          "label": "get zero l1 0 0",
+          "method": "GET",
+          "target": "/map/00000000-0000-0000-0000-000000000000/map-1-0-0-objects.jpg",
+          "wire": "/map/00000000-0000-0000-0000-000000000000/map-1-0-0-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "tiles/adds/11111111-2222-3333-4444-555555555555/map-1-0-0-objects.jpg",
+            "sha256": "4f0293f8046434cb66a9ca7856f5c7bb66430a18416e8f017b517e1b90bb6136"
+          }
+        },
+        {
+          "label": "get zero l1 1 0",
+          "method": "GET",
+          "target": "/map/00000000-0000-0000-0000-000000000000/map-1-1-0-objects.jpg",
+          "wire": "/map/00000000-0000-0000-0000-000000000000/map-1-1-0-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "tiles/adds/11111111-2222-3333-4444-555555555555/map-1-0-0-objects.jpg",
+            "sha256": "4f0293f8046434cb66a9ca7856f5c7bb66430a18416e8f017b517e1b90bb6136"
+          }
+        },
+        {
+          "label": "get zero l1 0 1",
+          "method": "GET",
+          "target": "/map/00000000-0000-0000-0000-000000000000/map-1-0-1-objects.jpg",
+          "wire": "/map/00000000-0000-0000-0000-000000000000/map-1-0-1-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "tiles/adds/aabbccdd-eeff-0011-2233-445566778899/map-1-17-17-objects.jpg",
+            "sha256": "dc1493d56ca1f5af633907838faa63e84378f8857e6ef6f28af5273256a33018"
+          }
+        },
+        {
+          "label": "get zero l1 1 1 j2k",
+          "method": "GET",
+          "target": "/map/00000000-0000-0000-0000-000000000000/map-1-1-1-objects.jpg",
+          "wire": "/map/00000000-0000-0000-0000-000000000000/map-1-1-1-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          }
+        },
+        {
+          "label": "get scope a l1 1 0",
+          "method": "GET",
+          "target": "/map/11111111-2222-3333-4444-555555555555/map-1-1-0-objects.jpg",
+          "wire": "/map/11111111-2222-3333-4444-555555555555/map-1-1-0-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          }
+        },
+        {
+          "label": "get scope b l1 17 17",
+          "method": "GET",
+          "target": "/map/aabbccdd-eeff-0011-2233-445566778899/map-1-17-17-objects.jpg",
+          "wire": "/map/aabbccdd-eeff-0011-2233-445566778899/map-1-17-17-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "tiles/adds/aabbccdd-eeff-0011-2233-445566778899/map-1-17-17-objects.jpg",
+            "sha256": "dc1493d56ca1f5af633907838faa63e84378f8857e6ef6f28af5273256a33018"
+          }
+        },
+        {
+          "label": "get zero l2 composite",
+          "method": "GET",
+          "target": "/map/00000000-0000-0000-0000-000000000000/map-2-0-0-objects.jpg",
+          "wire": "/map/00000000-0000-0000-0000-000000000000/map-2-0-0-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "tiles/adds/00000000-0000-0000-0000-000000000000/map-2-0-0-objects.jpg",
+            "sha256": "658a390888fdb41f4659171fc5859da6f2c8bea471c0cf560f9638df81d12b74"
+          }
+        },
+        {
+          "label": "get zero l3 single",
+          "method": "GET",
+          "target": "/map/00000000-0000-0000-0000-000000000000/map-3-0-0-objects.jpg",
+          "wire": "/map/00000000-0000-0000-0000-000000000000/map-3-0-0-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "tiles/adds/00000000-0000-0000-0000-000000000000/map-3-0-0-objects.jpg",
+            "sha256": "9ca2e426d4575c9849e70f9bee145433d714f9beb4b009583e7db5662c8db503"
+          }
+        },
+        {
+          "label": "get zero l8 single",
+          "method": "GET",
+          "target": "/map/00000000-0000-0000-0000-000000000000/map-8-0-0-objects.jpg",
+          "wire": "/map/00000000-0000-0000-0000-000000000000/map-8-0-0-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "tiles/adds/00000000-0000-0000-0000-000000000000/map-8-0-0-objects.jpg",
+            "sha256": "807a21d52de30221242c05ba361201c8f55a951f306d473cb72b8d9479d61362"
+          }
+        },
+        {
+          "label": "get zero l2 single child 13 0",
+          "method": "GET",
+          "target": "/map/00000000-0000-0000-0000-000000000000/map-2-12-0-objects.jpg",
+          "wire": "/map/00000000-0000-0000-0000-000000000000/map-2-12-0-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "tiles/adds/00000000-0000-0000-0000-000000000000/map-2-2147483646-0-objects.jpg",
+            "sha256": "23c6087db5b51c0fb26509a8edf68f5edf91f9b463f892e74116407cc409861a"
+          }
+        },
+        {
+          "label": "get scope a l2 composite",
+          "method": "GET",
+          "target": "/map/11111111-2222-3333-4444-555555555555/map-2-0-0-objects.jpg",
+          "wire": "/map/11111111-2222-3333-4444-555555555555/map-2-0-0-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "tiles/adds/11111111-2222-3333-4444-555555555555/map-2-0-0-objects.jpg",
+            "sha256": "d0935a5f16bb300c8d11919595c2ad399c50ef6486aaaa5a8c09738dac85ee80"
+          }
+        },
+        {
+          "label": "get scope a l2 single child 18 18",
+          "method": "GET",
+          "target": "/map/11111111-2222-3333-4444-555555555555/map-2-18-18-objects.jpg",
+          "wire": "/map/11111111-2222-3333-4444-555555555555/map-2-18-18-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          }
+        },
+        {
+          "label": "get negative coords",
+          "method": "GET",
+          "target": "/map/00000000-0000-0000-0000-000000000000/map-1--1--1-objects.jpg",
+          "wire": "/map/00000000-0000-0000-0000-000000000000/map-1--1--1-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "tiles/adds/11111111-2222-3333-4444-555555555555/map-1-0-0-objects.jpg",
+            "sha256": "4f0293f8046434cb66a9ca7856f5c7bb66430a18416e8f017b517e1b90bb6136"
+          }
+        },
+        {
+          "label": "get extreme coords",
+          "method": "GET",
+          "target": "/map/00000000-0000-0000-0000-000000000000/map-1-2147483647-0-objects.jpg",
+          "wire": "/map/00000000-0000-0000-0000-000000000000/map-1-2147483647-0-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "tiles/adds/11111111-2222-3333-4444-555555555555/map-1-0-0-objects.jpg",
+            "sha256": "4f0293f8046434cb66a9ca7856f5c7bb66430a18416e8f017b517e1b90bb6136"
+          }
+        },
+        {
+          "label": "get extreme l8",
+          "method": "GET",
+          "target": "/map/00000000-0000-0000-0000-000000000000/map-8-2147483520-0-objects.jpg",
+          "wire": "/map/00000000-0000-0000-0000-000000000000/map-8-2147483520-0-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "tiles/adds/00000000-0000-0000-0000-000000000000/map-8-2147483520-0-objects.jpg",
+            "sha256": "f3c9bd1c1d94bd676494d2158be1d3e361f13586ecfc984f7453da55dc4752a2"
+          }
+        },
+        {
+          "label": "get duplicate x winner",
+          "method": "GET",
+          "target": "/map/00000000-0000-0000-0000-000000000000/map-1-13-0-objects.jpg",
+          "wire": "/map/00000000-0000-0000-0000-000000000000/map-1-13-0-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "tiles/adds/11111111-2222-3333-4444-555555555555/map-1-0-0-objects.jpg",
+            "sha256": "4f0293f8046434cb66a9ca7856f5c7bb66430a18416e8f017b517e1b90bb6136"
+          }
+        },
+        {
+          "label": "get braced scope file",
+          "method": "GET",
+          "target": "/map/11111111-2222-3333-4444-555555555555/map-1-18-18-objects.jpg",
+          "wire": "/map/11111111-2222-3333-4444-555555555555/map-1-18-18-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          }
+        },
+        {
+          "label": "get notauuid scope lands zero",
+          "method": "GET",
+          "target": "/map/00000000-0000-0000-0000-000000000000/map-1-19-19-objects.jpg",
+          "wire": "/map/00000000-0000-0000-0000-000000000000/map-1-19-19-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "tiles/adds/11111111-2222-3333-4444-555555555555/map-1-0-0-objects.jpg",
+            "sha256": "4f0293f8046434cb66a9ca7856f5c7bb66430a18416e8f017b517e1b90bb6136"
+          }
+        },
+        {
+          "label": "get planted png name",
+          "method": "GET",
+          "target": "/map/11111111-2222-3333-4444-555555555555/planted.png",
+          "wire": "/map/11111111-2222-3333-4444-555555555555/planted.png",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/png",
+          "reply": {
+            "file": "tiles/adds/11111111-2222-3333-4444-555555555555/planted.png",
+            "sha256": "a2704afe12bf1b64b94d7139d901ce7c9b5ed2b60bc5f4928d3e7f231a991556"
+          }
+        },
+        {
+          "label": "get planted no extension",
+          "method": "GET",
+          "target": "/map/11111111-2222-3333-4444-555555555555/planted",
+          "wire": "/map/11111111-2222-3333-4444-555555555555/planted",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "application/xml",
+          "reply": {
+            "file": "tiles/adds/11111111-2222-3333-4444-555555555555/planted",
+            "sha256": "5838da9e577c361d146f0e1998169f5acb5819251f62db68196a2414e47d4ecf"
+          }
+        },
+        {
+          "label": "get planted jpg png content",
+          "method": "GET",
+          "target": "/map/11111111-2222-3333-4444-555555555555/planted.jpg",
+          "wire": "/map/11111111-2222-3333-4444-555555555555/planted.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          }
+        },
+        {
+          "label": "get truncated jpg",
+          "method": "GET",
+          "target": "/map/11111111-2222-3333-4444-555555555555/trunc.jpg",
+          "wire": "/map/11111111-2222-3333-4444-555555555555/trunc.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          }
+        },
+        {
+          "label": "get small valid jpg",
+          "method": "GET",
+          "target": "/map/11111111-2222-3333-4444-555555555555/small-valid.jpg",
+          "wire": "/map/11111111-2222-3333-4444-555555555555/small-valid.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          }
+        },
+        {
+          "label": "get failed garbage",
+          "method": "GET",
+          "target": "/map/00000000-0000-0000-0000-000000000000/map-1-5-5-objects.jpg",
+          "wire": "/map/00000000-0000-0000-0000-000000000000/map-1-5-5-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          }
+        }
+      ]
+    },
+    {
+      "name": "removes",
+      "steps": [
+        {
+          "label": "remove scope a 1 0",
+          "method": "POST",
+          "target": "/removemap",
+          "wire": "/removemap",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "1"
+            ],
+            [
+              "Y",
+              "0"
+            ],
+            [
+              "SCOPE",
+              "11111111-2222-3333-4444-555555555555"
+            ]
+          ]
+        },
+        {
+          "label": "remove zero 0 0",
+          "method": "POST",
+          "target": "/removemap",
+          "wire": "/removemap",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "0"
+            ],
+            [
+              "Y",
+              "0"
+            ]
+          ]
+        },
+        {
+          "label": "remove missing",
+          "method": "POST",
+          "target": "/removemap",
+          "wire": "/removemap",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "100"
+            ],
+            [
+              "Y",
+              "100"
+            ]
+          ]
+        },
+        {
+          "label": "remove bad x parses zero",
+          "method": "POST",
+          "target": "/removemap",
+          "wire": "/removemap",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "abc"
+            ],
+            [
+              "Y",
+              "555"
+            ]
+          ]
+        },
+        {
+          "label": "remove missing y",
+          "method": "POST",
+          "target": "/removemap",
+          "wire": "/removemap",
+          "shard": false,
+          "status": 400,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e4661696c7572653c2f526573756c743e3c4d6573736167653e42616420726571756573742e3c2f4d6573736167653e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "30"
+            ]
+          ]
+        },
+        {
+          "label": "remove missing x",
+          "method": "POST",
+          "target": "/removemap",
+          "wire": "/removemap",
+          "shard": false,
+          "status": 400,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e4661696c7572653c2f526573756c743e3c4d6573736167653e42616420726571756573742e3c2f4d6573736167653e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "Y",
+              "30"
+            ]
+          ]
+        },
+        {
+          "label": "remove empty both",
+          "method": "POST",
+          "target": "/removemap",
+          "wire": "/removemap",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              ""
+            ],
+            [
+              "Y",
+              ""
+            ]
+          ]
+        },
+        {
+          "label": "remove ignores data",
+          "method": "POST",
+          "target": "/removemap",
+          "wire": "/removemap",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "0"
+            ],
+            [
+              "Y",
+              "1"
+            ],
+            [
+              "SCOPE",
+              "11111111-2222-3333-4444-555555555555"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/tile-a.jpg",
+                "sha256": "919c5a4de7303c2b627bcd04fa70c6e08c2cf0cbff4236c82afcf9656a9f38ea",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        },
+        {
+          "label": "remove cascade 1 0",
+          "method": "POST",
+          "target": "/removemap",
+          "wire": "/removemap",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "1"
+            ],
+            [
+              "Y",
+              "0"
+            ]
+          ]
+        },
+        {
+          "label": "remove cascade 0 1",
+          "method": "POST",
+          "target": "/removemap",
+          "wire": "/removemap",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "0"
+            ],
+            [
+              "Y",
+              "1"
+            ]
+          ]
+        },
+        {
+          "label": "remove cascade 1 1",
+          "method": "POST",
+          "target": "/removemap",
+          "wire": "/removemap",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "1"
+            ],
+            [
+              "Y",
+              "1"
+            ]
+          ]
+        }
+      ],
+      "manifest": {
+        "00000000-0000-0000-0000-000000000000/map-1--1--1-objects.jpg": {
+          "sha256": "4f0293f8046434cb66a9ca7856f5c7bb66430a18416e8f017b517e1b90bb6136",
+          "size": 12431
+        },
+        "00000000-0000-0000-0000-000000000000/map-1-13-0-objects.jpg": {
+          "sha256": "4f0293f8046434cb66a9ca7856f5c7bb66430a18416e8f017b517e1b90bb6136",
+          "size": 12431
+        },
+        "00000000-0000-0000-0000-000000000000/map-1-18-18-objects.jpg": {
+          "sha256": "dc1493d56ca1f5af633907838faa63e84378f8857e6ef6f28af5273256a33018",
+          "size": 1539
+        },
+        "00000000-0000-0000-0000-000000000000/map-1-19-19-objects.jpg": {
+          "sha256": "4f0293f8046434cb66a9ca7856f5c7bb66430a18416e8f017b517e1b90bb6136",
+          "size": 12431
+        },
+        "00000000-0000-0000-0000-000000000000/map-1-2147483647-0-objects.jpg": {
+          "sha256": "4f0293f8046434cb66a9ca7856f5c7bb66430a18416e8f017b517e1b90bb6136",
+          "size": 12431
+        },
+        "00000000-0000-0000-0000-000000000000/map-2--2--2-objects.jpg": {
+          "sha256": "018517703260548f7e18c9a3bc05bde4d7a3ea921e006d26ad295f8a5d3f5bb3",
+          "size": 4246
+        },
+        "00000000-0000-0000-0000-000000000000/map-2-12-0-objects.jpg": {
+          "sha256": "23c6087db5b51c0fb26509a8edf68f5edf91f9b463f892e74116407cc409861a",
+          "size": 4241
+        },
+        "00000000-0000-0000-0000-000000000000/map-2-18-18-objects.jpg": {
+          "sha256": "fd6c80db801ee28257f658949cdd9661c52f25826e4ed30ea89dc2e37f46be8c",
+          "size": 4823
+        },
+        "00000000-0000-0000-0000-000000000000/map-2-2147483646-0-objects.jpg": {
+          "sha256": "23c6087db5b51c0fb26509a8edf68f5edf91f9b463f892e74116407cc409861a",
+          "size": 4241
+        },
+        "00000000-0000-0000-0000-000000000000/map-3--4--4-objects.jpg": {
+          "sha256": "783d2a672ef1049c4fbfb6132c50bca4679ef49374c2c24b1cfe21d2dff9a133",
+          "size": 1582
+        },
+        "00000000-0000-0000-0000-000000000000/map-3-12-0-objects.jpg": {
+          "sha256": "c709c639550b627e0265e632c17881cc07e07f4655386b4cf8dbebf9bb2095a1",
+          "size": 1584
+        },
+        "00000000-0000-0000-0000-000000000000/map-3-16-16-objects.jpg": {
+          "sha256": "603c377a50d1d0b479cfef45b41d51ee7b74828b1df635c3caba3f0fa03da9e4",
+          "size": 2029
+        },
+        "00000000-0000-0000-0000-000000000000/map-3-2147483644-0-objects.jpg": {
+          "sha256": "5d13ed9351b6d60cfca7d9ce8f4df6381ff43eb6227e53a1c3fc995ce13b22aa",
+          "size": 1577
+        },
+        "00000000-0000-0000-0000-000000000000/map-4--8--8-objects.jpg": {
+          "sha256": "633ae3e81adf54076609c1629d98ec1ba5657ae3d98ae47e7fc2abb46531956e",
+          "size": 854
+        },
+        "00000000-0000-0000-0000-000000000000/map-4-16-16-objects.jpg": {
+          "sha256": "5971372a87d1323ea13180c496d86bf4f5cdfe7e2ccf38f0c4ac516d7279356c",
+          "size": 1221
+        },
+        "00000000-0000-0000-0000-000000000000/map-4-2147483640-0-objects.jpg": {
+          "sha256": "1bc6f22adf9a491e2ef47e37a18ca16416b9f197c82baa8f59f5d1d5462c4707",
+          "size": 849
+        },
+        "00000000-0000-0000-0000-000000000000/map-4-8-0-objects.jpg": {
+          "sha256": "81acb89b9c5847d9f942b6948c60822dfcf9a02c737ae6009c0186c07600625c",
+          "size": 857
+        },
+        "00000000-0000-0000-0000-000000000000/map-5--16--16-objects.jpg": {
+          "sha256": "65eeb9759b9e8268da12a24548ddb3321269ac2f0428cd498fd9e5dc242accbd",
+          "size": 721
+        },
+        "00000000-0000-0000-0000-000000000000/map-5-0-0-objects.jpg": {
+          "sha256": "5696aeeb918483ded6f1e98d1b74cfe2612fb006433d5eca6729f3f3183c0b0c",
+          "size": 725
+        },
+        "00000000-0000-0000-0000-000000000000/map-5-16-16-objects.jpg": {
+          "sha256": "84545e3714d59fd7830a17e53c8e2a3e8a21fb0068ac7e59d10bcb9c929b14db",
+          "size": 826
+        },
+        "00000000-0000-0000-0000-000000000000/map-5-2147483632-0-objects.jpg": {
+          "sha256": "89cd7f7d137a6d0bc59217d57398b832d41112d94dd40ac290a42998ceefe506",
+          "size": 717
+        },
+        "00000000-0000-0000-0000-000000000000/map-6--32--32-objects.jpg": {
+          "sha256": "f0a7d95135d73eda5f39259deccafac37bc593be6d14c7d94a4b98042ba42630",
+          "size": 706
+        },
+        "00000000-0000-0000-0000-000000000000/map-6-0-0-objects.jpg": {
+          "sha256": "c12f21f72dba5cce8cee6e0bdda6c5b94b978af9c9ecd82e632aeb8f8c7a1077",
+          "size": 769
+        },
+        "00000000-0000-0000-0000-000000000000/map-6-2147483616-0-objects.jpg": {
+          "sha256": "b1fd05fbeb4220065513706ee25326dff937d06f9d0b262302bdbbd983d5b62a",
+          "size": 709
+        },
+        "00000000-0000-0000-0000-000000000000/map-7--64--64-objects.jpg": {
+          "sha256": "2526ff97654c1e54f784ea79e54f9b2e19fb01cacdfc1381096422e3c46a9d1f",
+          "size": 725
+        },
+        "00000000-0000-0000-0000-000000000000/map-7-0-0-objects.jpg": {
+          "sha256": "3bc50a4121d3a8b3a7a978dd5f1484564e2cfd63fb7eaa9b9f67b2f8d800d842",
+          "size": 762
+        },
+        "00000000-0000-0000-0000-000000000000/map-7-2147483584-0-objects.jpg": {
+          "sha256": "2d06c5af8839b3e9dc978c2fc8123a380de95a83e4294adb30512ea8dfe6028c",
+          "size": 718
+        },
+        "00000000-0000-0000-0000-000000000000/map-8--128--128-objects.jpg": {
+          "sha256": "24abcb36afe55098ab40b162eb1badcef9c895041382f3cd358efb1a9850172f",
+          "size": 707
+        },
+        "00000000-0000-0000-0000-000000000000/map-8-0-0-objects.jpg": {
+          "sha256": "e0e97ea3b6bb4c07acb89432fa3f678c952efefa64852aca1a73d055d4a23301",
+          "size": 737
+        },
+        "00000000-0000-0000-0000-000000000000/map-8-2147483520-0-objects.jpg": {
+          "sha256": "f3c9bd1c1d94bd676494d2158be1d3e361f13586ecfc984f7453da55dc4752a2",
+          "size": 699
+        },
+        "11111111-2222-3333-4444-555555555555/map-1-0-0-objects.jpg": {
+          "sha256": "4f0293f8046434cb66a9ca7856f5c7bb66430a18416e8f017b517e1b90bb6136",
+          "size": 12431
+        },
+        "11111111-2222-3333-4444-555555555555/map-1-1-1-objects.jpg": {
+          "sha256": "dc1493d56ca1f5af633907838faa63e84378f8857e6ef6f28af5273256a33018",
+          "size": 1539
+        },
+        "11111111-2222-3333-4444-555555555555/map-2-0-0-objects.jpg": {
+          "sha256": "e3835998eb6fbf0035d9a06c39a8ee208f7e0347e2798fa5240e1f20a5bd7cb1",
+          "size": 4823
+        },
+        "11111111-2222-3333-4444-555555555555/map-3-0-0-objects.jpg": {
+          "sha256": "012c1c1215de324756399061e34bdf7ba3ff5e67a678ced350762e2f6f8ef84e",
+          "size": 2039
+        },
+        "11111111-2222-3333-4444-555555555555/map-4-0-0-objects.jpg": {
+          "sha256": "dcbdd054deeb7b52865a1cc482499383af68e342f6cacc3472b1c3b5bf048a80",
+          "size": 1220
+        },
+        "11111111-2222-3333-4444-555555555555/map-5-0-0-objects.jpg": {
+          "sha256": "f58a089869979b9d433714891a34c4eb75989a46fb1156fe5e797f3e031be4ac",
+          "size": 831
+        },
+        "11111111-2222-3333-4444-555555555555/map-6-0-0-objects.jpg": {
+          "sha256": "6968cf1e62cbcd59f194da650cbd47dfacc19d3ee5c016eacf4f5362840395bc",
+          "size": 737
+        },
+        "11111111-2222-3333-4444-555555555555/map-7-0-0-objects.jpg": {
+          "sha256": "e4567c8fa697cc88410e44c4ebc08cac6bcdbd406de6075b3c08ab835cd8b8eb",
+          "size": 724
+        },
+        "11111111-2222-3333-4444-555555555555/map-8-0-0-objects.jpg": {
+          "sha256": "828def114a160e74ef8a8fde4b5cb7ab66e4ed711133e21a086e99796caa240f",
+          "size": 712
+        },
+        "11111111-2222-3333-4444-555555555555/planted": {
+          "sha256": "5838da9e577c361d146f0e1998169f5acb5819251f62db68196a2414e47d4ecf",
+          "size": 8068
+        },
+        "11111111-2222-3333-4444-555555555555/planted.jpg": {
+          "sha256": "cbdfbebf5211c22d9c58db2872e79c3ffce1fea98f757268c1ec3b4946e2c15f",
+          "size": 773
+        },
+        "11111111-2222-3333-4444-555555555555/planted.png": {
+          "sha256": "a2704afe12bf1b64b94d7139d901ce7c9b5ed2b60bc5f4928d3e7f231a991556",
+          "size": 3976
+        },
+        "11111111-2222-3333-4444-555555555555/small-valid.jpg": {
+          "sha256": "b6533e8024bcf7a4617ba64437996a46805e74736219dce28eb54589e0bc19e5",
+          "size": 849
+        },
+        "11111111-2222-3333-4444-555555555555/trunc.jpg": {
+          "sha256": "6a4193e745aeff75bf38b1037bcde46ef8a89605184c188aeecaa36a05a3a42e",
+          "size": 128
+        },
+        "aabbccdd-eeff-0011-2233-445566778899/map-1-17-17-objects.jpg": {
+          "sha256": "dc1493d56ca1f5af633907838faa63e84378f8857e6ef6f28af5273256a33018",
+          "size": 1539
+        },
+        "aabbccdd-eeff-0011-2233-445566778899/map-2-16-16-objects.jpg": {
+          "sha256": "6b57ddff2c2bf3577b1259acedc78bd8c5694f5cfe9d85d19cb418a22825f145",
+          "size": 1199
+        },
+        "aabbccdd-eeff-0011-2233-445566778899/map-3-16-16-objects.jpg": {
+          "sha256": "cfdceef2006fba0a362fbdd580f4c1786225ac31bdd6c4ab16b8375d7d5b9b50",
+          "size": 1095
+        },
+        "aabbccdd-eeff-0011-2233-445566778899/map-4-16-16-objects.jpg": {
+          "sha256": "11c65ed3529043b55c4b500d71067a23ad3e76a9ca20014fddcc2cbc371c0a45",
+          "size": 996
+        },
+        "aabbccdd-eeff-0011-2233-445566778899/map-5-16-16-objects.jpg": {
+          "sha256": "bda8e1d663f824d279743e9fa5248b2202c0cfb905f2a6b7af2f80d027b0aea0",
+          "size": 766
+        },
+        "aabbccdd-eeff-0011-2233-445566778899/map-6-0-0-objects.jpg": {
+          "sha256": "4e17d871c9f7535cbcb5a227eef3aa2fafc81dfe5f7407559352746c02c4a7ce",
+          "size": 710
+        },
+        "aabbccdd-eeff-0011-2233-445566778899/map-7-0-0-objects.jpg": {
+          "sha256": "3e8b5ea78bcc3535b6e060e979d46fe701d0f7e9474c87c8aec91179515f3bc1",
+          "size": 709
+        },
+        "aabbccdd-eeff-0011-2233-445566778899/map-8-0-0-objects.jpg": {
+          "sha256": "beeb9778413303e8ab2d7543be9b905e3a78e88ea8084cbf785f2a9212b273c9",
+          "size": 703
+        }
+      }
+    },
+    {
+      "name": "get-after-removes",
+      "steps": [
+        {
+          "label": "get zero l2 deleted",
+          "method": "GET",
+          "target": "/map/00000000-0000-0000-0000-000000000000/map-2-0-0-objects.jpg",
+          "wire": "/map/00000000-0000-0000-0000-000000000000/map-2-0-0-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          }
+        },
+        {
+          "label": "get zero l3 deleted",
+          "method": "GET",
+          "target": "/map/00000000-0000-0000-0000-000000000000/map-3-0-0-objects.jpg",
+          "wire": "/map/00000000-0000-0000-0000-000000000000/map-3-0-0-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          }
+        },
+        {
+          "label": "get zero l8 deleted",
+          "method": "GET",
+          "target": "/map/00000000-0000-0000-0000-000000000000/map-8-0-0-objects.jpg",
+          "wire": "/map/00000000-0000-0000-0000-000000000000/map-8-0-0-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "tiles/removes/00000000-0000-0000-0000-000000000000/map-8-0-0-objects.jpg",
+            "sha256": "e0e97ea3b6bb4c07acb89432fa3f678c952efefa64852aca1a73d055d4a23301"
+          }
+        },
+        {
+          "label": "get zero l1 0 0 deleted",
+          "method": "GET",
+          "target": "/map/00000000-0000-0000-0000-000000000000/map-1-0-0-objects.jpg",
+          "wire": "/map/00000000-0000-0000-0000-000000000000/map-1-0-0-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          }
+        },
+        {
+          "label": "get scope a 0 1 deleted",
+          "method": "GET",
+          "target": "/map/11111111-2222-3333-4444-555555555555/map-1-0-1-objects.jpg",
+          "wire": "/map/11111111-2222-3333-4444-555555555555/map-1-0-1-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          }
+        },
+        {
+          "label": "get scope a l2 recomputed",
+          "method": "GET",
+          "target": "/map/11111111-2222-3333-4444-555555555555/map-2-0-0-objects.jpg",
+          "wire": "/map/11111111-2222-3333-4444-555555555555/map-2-0-0-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "tiles/removes/11111111-2222-3333-4444-555555555555/map-2-0-0-objects.jpg",
+            "sha256": "e3835998eb6fbf0035d9a06c39a8ee208f7e0347e2798fa5240e1f20a5bd7cb1"
+          }
+        },
+        {
+          "label": "get zero l1 13 0 remains",
+          "method": "GET",
+          "target": "/map/00000000-0000-0000-0000-000000000000/map-1-13-0-objects.jpg",
+          "wire": "/map/00000000-0000-0000-0000-000000000000/map-1-13-0-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "tiles/removes/11111111-2222-3333-4444-555555555555/map-1-0-0-objects.jpg",
+            "sha256": "4f0293f8046434cb66a9ca7856f5c7bb66430a18416e8f017b517e1b90bb6136"
+          }
+        }
+      ]
+    },
+    {
+      "name": "grid-on",
+      "steps": [
+        {
+          "label": "grid add match",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "0"
+            ],
+            [
+              "Y",
+              "0"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/tile-a.jpg",
+                "sha256": "919c5a4de7303c2b627bcd04fa70c6e08c2cf0cbff4236c82afcf9656a9f38ea",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        },
+        {
+          "label": "grid add mismatch log only",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "2"
+            ],
+            [
+              "Y",
+              "2"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/tile-a.jpg",
+                "sha256": "919c5a4de7303c2b627bcd04fa70c6e08c2cf0cbff4236c82afcf9656a9f38ea",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        },
+        {
+          "label": "grid add default host",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "5"
+            ],
+            [
+              "Y",
+              "0"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/tile-b.png",
+                "sha256": "5fd65b83622ef86d28cc235b4b68652d1b41a7e6d216a3839a36f0f563e5a3e5",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        },
+        {
+          "label": "grid add not found log only",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "7"
+            ],
+            [
+              "Y",
+              "7"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/tile-b.png",
+                "sha256": "5fd65b83622ef86d28cc235b4b68652d1b41a7e6d216a3839a36f0f563e5a3e5",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        },
+        {
+          "label": "grid add any address nre",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e4661696c7572653c2f526573756c743e3c4d6573736167653e556e657870656374656420736572766572206572726f723c2f4d6573736167653e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "4"
+            ],
+            [
+              "Y",
+              "4"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/tile-b.png",
+                "sha256": "5fd65b83622ef86d28cc235b4b68652d1b41a7e6d216a3839a36f0f563e5a3e5",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        },
+        {
+          "label": "grid add missing port nre",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e4661696c7572653c2f526573756c743e3c4d6573736167653e556e657870656374656420736572766572206572726f723c2f4d6573736167653e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "6"
+            ],
+            [
+              "Y",
+              "6"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/tile-b.png",
+                "sha256": "5fd65b83622ef86d28cc235b4b68652d1b41a7e6d216a3839a36f0f563e5a3e5",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        },
+        {
+          "label": "grid add wrapped coords not found",
+          "method": "POST",
+          "target": "/map",
+          "wire": "/map",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "-1"
+            ],
+            [
+              "Y",
+              "-1"
+            ],
+            [
+              "DATA",
+              {
+                "file": "inputs/tile-a.jpg",
+                "sha256": "919c5a4de7303c2b627bcd04fa70c6e08c2cf0cbff4236c82afcf9656a9f38ea",
+                "encoding": "pct"
+              }
+            ]
+          ]
+        },
+        {
+          "label": "grid remove mismatch blocks",
+          "method": "POST",
+          "target": "/removemap",
+          "wire": "/removemap",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e4661696c7572653c2f526573756c743e3c4d6573736167653e49502061646472657373206f662063616c6c657220646f6573206e6f74206d617463682049502061646472657373206f66207265676973746572656420726567696f6e3c2f4d6573736167653e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "2"
+            ],
+            [
+              "Y",
+              "2"
+            ]
+          ]
+        },
+        {
+          "label": "grid remove scope quirk zero",
+          "method": "POST",
+          "target": "/removemap",
+          "wire": "/removemap",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "5"
+            ],
+            [
+              "Y",
+              "0"
+            ],
+            [
+              "SCOPE",
+              "11111111-2222-3333-4444-555555555555"
+            ]
+          ]
+        },
+        {
+          "label": "grid remove not found blocks",
+          "method": "POST",
+          "target": "/removemap",
+          "wire": "/removemap",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e4661696c7572653c2f526573756c743e3c4d6573736167653e526567696f6e206e6f7420666f756e6420617420676976656e20636f6f7264696e617465733c2f4d6573736167653e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "7"
+            ],
+            [
+              "Y",
+              "7"
+            ]
+          ]
+        },
+        {
+          "label": "grid remove nre",
+          "method": "POST",
+          "target": "/removemap",
+          "wire": "/removemap",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e4661696c7572653c2f526573756c743e3c4d6573736167653e556e657870656374656420736572766572206572726f723c2f4d6573736167653e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "4"
+            ],
+            [
+              "Y",
+              "4"
+            ]
+          ]
+        },
+        {
+          "label": "grid remove bad x zero match",
+          "method": "POST",
+          "target": "/removemap",
+          "wire": "/removemap",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e537563636573733c2f526573756c743e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "abc"
+            ],
+            [
+              "Y",
+              "0"
+            ]
+          ]
+        },
+        {
+          "label": "grid remove missing y",
+          "method": "POST",
+          "target": "/removemap",
+          "wire": "/removemap",
+          "shard": false,
+          "status": 400,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e4661696c7572653c2f526573756c743e3c4d6573736167653e42616420726571756573742e3c2f4d6573736167653e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "9"
+            ]
+          ]
+        },
+        {
+          "label": "grid remove empty y",
+          "method": "POST",
+          "target": "/removemap",
+          "wire": "/removemap",
+          "shard": false,
+          "status": 200,
+          "contentType": "text/html; charset=UTF-8",
+          "reply": "3c3f786d6c2076657273696f6e203d22312e30223f3e3c536572766572526573706f6e73653e3c526573756c743e4661696c7572653c2f526573756c743e3c4d6573736167653e526567696f6e206e6f7420666f756e6420617420676976656e20636f6f7264696e617465733c2f4d6573736167653e3c2f536572766572526573706f6e73653e",
+          "fields": [
+            [
+              "X",
+              "9"
+            ],
+            [
+              "Y",
+              ""
+            ]
+          ]
+        }
+      ],
+      "manifest": {
+        "00000000-0000-0000-0000-000000000000/map-1--1--1-objects.jpg": {
+          "sha256": "4f0293f8046434cb66a9ca7856f5c7bb66430a18416e8f017b517e1b90bb6136",
+          "size": 12431
+        },
+        "00000000-0000-0000-0000-000000000000/map-1-13-0-objects.jpg": {
+          "sha256": "4f0293f8046434cb66a9ca7856f5c7bb66430a18416e8f017b517e1b90bb6136",
+          "size": 12431
+        },
+        "00000000-0000-0000-0000-000000000000/map-1-18-18-objects.jpg": {
+          "sha256": "dc1493d56ca1f5af633907838faa63e84378f8857e6ef6f28af5273256a33018",
+          "size": 1539
+        },
+        "00000000-0000-0000-0000-000000000000/map-1-19-19-objects.jpg": {
+          "sha256": "4f0293f8046434cb66a9ca7856f5c7bb66430a18416e8f017b517e1b90bb6136",
+          "size": 12431
+        },
+        "00000000-0000-0000-0000-000000000000/map-1-2-2-objects.jpg": {
+          "sha256": "4f0293f8046434cb66a9ca7856f5c7bb66430a18416e8f017b517e1b90bb6136",
+          "size": 12431
+        },
+        "00000000-0000-0000-0000-000000000000/map-1-2147483647-0-objects.jpg": {
+          "sha256": "4f0293f8046434cb66a9ca7856f5c7bb66430a18416e8f017b517e1b90bb6136",
+          "size": 12431
+        },
+        "00000000-0000-0000-0000-000000000000/map-1-5-0-objects.jpg": {
+          "sha256": "dc1493d56ca1f5af633907838faa63e84378f8857e6ef6f28af5273256a33018",
+          "size": 1539
+        },
+        "00000000-0000-0000-0000-000000000000/map-1-7-7-objects.jpg": {
+          "sha256": "dc1493d56ca1f5af633907838faa63e84378f8857e6ef6f28af5273256a33018",
+          "size": 1539
+        },
+        "00000000-0000-0000-0000-000000000000/map-2--2--2-objects.jpg": {
+          "sha256": "018517703260548f7e18c9a3bc05bde4d7a3ea921e006d26ad295f8a5d3f5bb3",
+          "size": 4246
+        },
+        "00000000-0000-0000-0000-000000000000/map-2-12-0-objects.jpg": {
+          "sha256": "23c6087db5b51c0fb26509a8edf68f5edf91f9b463f892e74116407cc409861a",
+          "size": 4241
+        },
+        "00000000-0000-0000-0000-000000000000/map-2-18-18-objects.jpg": {
+          "sha256": "fd6c80db801ee28257f658949cdd9661c52f25826e4ed30ea89dc2e37f46be8c",
+          "size": 4823
+        },
+        "00000000-0000-0000-0000-000000000000/map-2-2-2-objects.jpg": {
+          "sha256": "ab280ff6dd4cd778ab85d73fd2d7492ee4c45cd92e1eafb6e55b2f22ba68cdf8",
+          "size": 4246
+        },
+        "00000000-0000-0000-0000-000000000000/map-2-2147483646-0-objects.jpg": {
+          "sha256": "23c6087db5b51c0fb26509a8edf68f5edf91f9b463f892e74116407cc409861a",
+          "size": 4241
+        },
+        "00000000-0000-0000-0000-000000000000/map-2-4-0-objects.jpg": {
+          "sha256": "c7bdee53349edf506cf9042e6f154d1b2ef221c4fe37975a7f62c1291884af50",
+          "size": 1195
+        },
+        "00000000-0000-0000-0000-000000000000/map-2-6-6-objects.jpg": {
+          "sha256": "6b57ddff2c2bf3577b1259acedc78bd8c5694f5cfe9d85d19cb418a22825f145",
+          "size": 1199
+        },
+        "00000000-0000-0000-0000-000000000000/map-3--4--4-objects.jpg": {
+          "sha256": "783d2a672ef1049c4fbfb6132c50bca4679ef49374c2c24b1cfe21d2dff9a133",
+          "size": 1582
+        },
+        "00000000-0000-0000-0000-000000000000/map-3-0-0-objects.jpg": {
+          "sha256": "c33a407903db051ccb14922c1db02af61c1767b99af0d15dd6d7a50e6eed34de",
+          "size": 1591
+        },
+        "00000000-0000-0000-0000-000000000000/map-3-12-0-objects.jpg": {
+          "sha256": "c709c639550b627e0265e632c17881cc07e07f4655386b4cf8dbebf9bb2095a1",
+          "size": 1584
+        },
+        "00000000-0000-0000-0000-000000000000/map-3-16-16-objects.jpg": {
+          "sha256": "603c377a50d1d0b479cfef45b41d51ee7b74828b1df635c3caba3f0fa03da9e4",
+          "size": 2029
+        },
+        "00000000-0000-0000-0000-000000000000/map-3-2147483644-0-objects.jpg": {
+          "sha256": "5d13ed9351b6d60cfca7d9ce8f4df6381ff43eb6227e53a1c3fc995ce13b22aa",
+          "size": 1577
+        },
+        "00000000-0000-0000-0000-000000000000/map-3-4-0-objects.jpg": {
+          "sha256": "ab06e91d27033ce0010095e17fcd6973e1f7de4e9ef8d90ea680f9b541eac68f",
+          "size": 1090
+        },
+        "00000000-0000-0000-0000-000000000000/map-3-4-4-objects.jpg": {
+          "sha256": "d14ae12d01ae67372686bdfa10dfe277e47e25944440a125d4199d8bd34dc8ca",
+          "size": 1095
+        },
+        "00000000-0000-0000-0000-000000000000/map-4--8--8-objects.jpg": {
+          "sha256": "633ae3e81adf54076609c1629d98ec1ba5657ae3d98ae47e7fc2abb46531956e",
+          "size": 854
+        },
+        "00000000-0000-0000-0000-000000000000/map-4-0-0-objects.jpg": {
+          "sha256": "013b83687dd91fa3fc093825ba2d817bae64540cc22f9cfc4acc245ff66842d8",
+          "size": 1535
+        },
+        "00000000-0000-0000-0000-000000000000/map-4-16-16-objects.jpg": {
+          "sha256": "5971372a87d1323ea13180c496d86bf4f5cdfe7e2ccf38f0c4ac516d7279356c",
+          "size": 1221
+        },
+        "00000000-0000-0000-0000-000000000000/map-4-2147483640-0-objects.jpg": {
+          "sha256": "1bc6f22adf9a491e2ef47e37a18ca16416b9f197c82baa8f59f5d1d5462c4707",
+          "size": 849
+        },
+        "00000000-0000-0000-0000-000000000000/map-4-8-0-objects.jpg": {
+          "sha256": "81acb89b9c5847d9f942b6948c60822dfcf9a02c737ae6009c0186c07600625c",
+          "size": 857
+        },
+        "00000000-0000-0000-0000-000000000000/map-5--16--16-objects.jpg": {
+          "sha256": "65eeb9759b9e8268da12a24548ddb3321269ac2f0428cd498fd9e5dc242accbd",
+          "size": 721
+        },
+        "00000000-0000-0000-0000-000000000000/map-5-0-0-objects.jpg": {
+          "sha256": "43c67b74746abb708a732befd6114335f17433472ae18db55c9cfb0271c47e4b",
+          "size": 959
+        },
+        "00000000-0000-0000-0000-000000000000/map-5-16-16-objects.jpg": {
+          "sha256": "84545e3714d59fd7830a17e53c8e2a3e8a21fb0068ac7e59d10bcb9c929b14db",
+          "size": 826
+        },
+        "00000000-0000-0000-0000-000000000000/map-5-2147483632-0-objects.jpg": {
+          "sha256": "89cd7f7d137a6d0bc59217d57398b832d41112d94dd40ac290a42998ceefe506",
+          "size": 717
+        },
+        "00000000-0000-0000-0000-000000000000/map-6--32--32-objects.jpg": {
+          "sha256": "f0a7d95135d73eda5f39259deccafac37bc593be6d14c7d94a4b98042ba42630",
+          "size": 706
+        },
+        "00000000-0000-0000-0000-000000000000/map-6-0-0-objects.jpg": {
+          "sha256": "72bcb59593a3b35e2a383462f06bc2f8b2184e764d7f140a619190d2faec1ceb",
+          "size": 859
+        },
+        "00000000-0000-0000-0000-000000000000/map-6-2147483616-0-objects.jpg": {
+          "sha256": "b1fd05fbeb4220065513706ee25326dff937d06f9d0b262302bdbbd983d5b62a",
+          "size": 709
+        },
+        "00000000-0000-0000-0000-000000000000/map-7--64--64-objects.jpg": {
+          "sha256": "2526ff97654c1e54f784ea79e54f9b2e19fb01cacdfc1381096422e3c46a9d1f",
+          "size": 725
+        },
+        "00000000-0000-0000-0000-000000000000/map-7-0-0-objects.jpg": {
+          "sha256": "25e7c2900fa7e13ab0f5cc0c1f2e3b9cece05355926ac05bc6d246601d71690a",
+          "size": 848
+        },
+        "00000000-0000-0000-0000-000000000000/map-7-2147483584-0-objects.jpg": {
+          "sha256": "2d06c5af8839b3e9dc978c2fc8123a380de95a83e4294adb30512ea8dfe6028c",
+          "size": 718
+        },
+        "00000000-0000-0000-0000-000000000000/map-8--128--128-objects.jpg": {
+          "sha256": "24abcb36afe55098ab40b162eb1badcef9c895041382f3cd358efb1a9850172f",
+          "size": 707
+        },
+        "00000000-0000-0000-0000-000000000000/map-8-0-0-objects.jpg": {
+          "sha256": "723f6c3f4f4e0aa35b8ac3ed58d82ee37116bc57d91f5d4f43828ca2d4cf726a",
+          "size": 809
+        },
+        "00000000-0000-0000-0000-000000000000/map-8-2147483520-0-objects.jpg": {
+          "sha256": "f3c9bd1c1d94bd676494d2158be1d3e361f13586ecfc984f7453da55dc4752a2",
+          "size": 699
+        },
+        "11111111-2222-3333-4444-555555555555/map-1-0-0-objects.jpg": {
+          "sha256": "4f0293f8046434cb66a9ca7856f5c7bb66430a18416e8f017b517e1b90bb6136",
+          "size": 12431
+        },
+        "11111111-2222-3333-4444-555555555555/map-1-1-1-objects.jpg": {
+          "sha256": "dc1493d56ca1f5af633907838faa63e84378f8857e6ef6f28af5273256a33018",
+          "size": 1539
+        },
+        "11111111-2222-3333-4444-555555555555/map-2-0-0-objects.jpg": {
+          "sha256": "e3835998eb6fbf0035d9a06c39a8ee208f7e0347e2798fa5240e1f20a5bd7cb1",
+          "size": 4823
+        },
+        "11111111-2222-3333-4444-555555555555/map-3-0-0-objects.jpg": {
+          "sha256": "012c1c1215de324756399061e34bdf7ba3ff5e67a678ced350762e2f6f8ef84e",
+          "size": 2039
+        },
+        "11111111-2222-3333-4444-555555555555/map-4-0-0-objects.jpg": {
+          "sha256": "dcbdd054deeb7b52865a1cc482499383af68e342f6cacc3472b1c3b5bf048a80",
+          "size": 1220
+        },
+        "11111111-2222-3333-4444-555555555555/map-5-0-0-objects.jpg": {
+          "sha256": "f58a089869979b9d433714891a34c4eb75989a46fb1156fe5e797f3e031be4ac",
+          "size": 831
+        },
+        "11111111-2222-3333-4444-555555555555/map-6-0-0-objects.jpg": {
+          "sha256": "6968cf1e62cbcd59f194da650cbd47dfacc19d3ee5c016eacf4f5362840395bc",
+          "size": 737
+        },
+        "11111111-2222-3333-4444-555555555555/map-7-0-0-objects.jpg": {
+          "sha256": "e4567c8fa697cc88410e44c4ebc08cac6bcdbd406de6075b3c08ab835cd8b8eb",
+          "size": 724
+        },
+        "11111111-2222-3333-4444-555555555555/map-8-0-0-objects.jpg": {
+          "sha256": "828def114a160e74ef8a8fde4b5cb7ab66e4ed711133e21a086e99796caa240f",
+          "size": 712
+        },
+        "11111111-2222-3333-4444-555555555555/planted": {
+          "sha256": "5838da9e577c361d146f0e1998169f5acb5819251f62db68196a2414e47d4ecf",
+          "size": 8068
+        },
+        "11111111-2222-3333-4444-555555555555/planted.jpg": {
+          "sha256": "cbdfbebf5211c22d9c58db2872e79c3ffce1fea98f757268c1ec3b4946e2c15f",
+          "size": 773
+        },
+        "11111111-2222-3333-4444-555555555555/planted.png": {
+          "sha256": "a2704afe12bf1b64b94d7139d901ce7c9b5ed2b60bc5f4928d3e7f231a991556",
+          "size": 3976
+        },
+        "11111111-2222-3333-4444-555555555555/small-valid.jpg": {
+          "sha256": "b6533e8024bcf7a4617ba64437996a46805e74736219dce28eb54589e0bc19e5",
+          "size": 849
+        },
+        "11111111-2222-3333-4444-555555555555/trunc.jpg": {
+          "sha256": "6a4193e745aeff75bf38b1037bcde46ef8a89605184c188aeecaa36a05a3a42e",
+          "size": 128
+        },
+        "aabbccdd-eeff-0011-2233-445566778899/map-1-17-17-objects.jpg": {
+          "sha256": "dc1493d56ca1f5af633907838faa63e84378f8857e6ef6f28af5273256a33018",
+          "size": 1539
+        },
+        "aabbccdd-eeff-0011-2233-445566778899/map-2-16-16-objects.jpg": {
+          "sha256": "6b57ddff2c2bf3577b1259acedc78bd8c5694f5cfe9d85d19cb418a22825f145",
+          "size": 1199
+        },
+        "aabbccdd-eeff-0011-2233-445566778899/map-3-16-16-objects.jpg": {
+          "sha256": "cfdceef2006fba0a362fbdd580f4c1786225ac31bdd6c4ab16b8375d7d5b9b50",
+          "size": 1095
+        },
+        "aabbccdd-eeff-0011-2233-445566778899/map-4-16-16-objects.jpg": {
+          "sha256": "11c65ed3529043b55c4b500d71067a23ad3e76a9ca20014fddcc2cbc371c0a45",
+          "size": 996
+        },
+        "aabbccdd-eeff-0011-2233-445566778899/map-5-16-16-objects.jpg": {
+          "sha256": "bda8e1d663f824d279743e9fa5248b2202c0cfb905f2a6b7af2f80d027b0aea0",
+          "size": 766
+        },
+        "aabbccdd-eeff-0011-2233-445566778899/map-6-0-0-objects.jpg": {
+          "sha256": "4e17d871c9f7535cbcb5a227eef3aa2fafc81dfe5f7407559352746c02c4a7ce",
+          "size": 710
+        },
+        "aabbccdd-eeff-0011-2233-445566778899/map-7-0-0-objects.jpg": {
+          "sha256": "3e8b5ea78bcc3535b6e060e979d46fe701d0f7e9474c87c8aec91179515f3bc1",
+          "size": 709
+        },
+        "aabbccdd-eeff-0011-2233-445566778899/map-8-0-0-objects.jpg": {
+          "sha256": "beeb9778413303e8ab2d7543be9b905e3a78e88ea8084cbf785f2a9212b273c9",
+          "size": 703
+        }
+      }
+    },
+    {
+      "name": "get-after-grid",
+      "steps": [
+        {
+          "label": "get mismatch file remains",
+          "method": "GET",
+          "target": "/map/00000000-0000-0000-0000-000000000000/map-1-2-2-objects.jpg",
+          "wire": "/map/00000000-0000-0000-0000-000000000000/map-1-2-2-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "tiles/grid/11111111-2222-3333-4444-555555555555/map-1-0-0-objects.jpg",
+            "sha256": "4f0293f8046434cb66a9ca7856f5c7bb66430a18416e8f017b517e1b90bb6136"
+          }
+        },
+        {
+          "label": "get nre file absent",
+          "method": "GET",
+          "target": "/map/00000000-0000-0000-0000-000000000000/map-1-4-4-objects.jpg",
+          "wire": "/map/00000000-0000-0000-0000-000000000000/map-1-4-4-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          }
+        },
+        {
+          "label": "get missing port file absent",
+          "method": "GET",
+          "target": "/map/00000000-0000-0000-0000-000000000000/map-1-6-6-objects.jpg",
+          "wire": "/map/00000000-0000-0000-0000-000000000000/map-1-6-6-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          }
+        },
+        {
+          "label": "get scope quirk zero remains",
+          "method": "GET",
+          "target": "/map/00000000-0000-0000-0000-000000000000/map-1-5-0-objects.jpg",
+          "wire": "/map/00000000-0000-0000-0000-000000000000/map-1-5-0-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "tiles/grid/aabbccdd-eeff-0011-2233-445566778899/map-1-17-17-objects.jpg",
+            "sha256": "dc1493d56ca1f5af633907838faa63e84378f8857e6ef6f28af5273256a33018"
+          }
+        },
+        {
+          "label": "get scope quirk a absent",
+          "method": "GET",
+          "target": "/map/11111111-2222-3333-4444-555555555555/map-1-5-0-objects.jpg",
+          "wire": "/map/11111111-2222-3333-4444-555555555555/map-1-5-0-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          }
+        },
+        {
+          "label": "get not found file remains",
+          "method": "GET",
+          "target": "/map/00000000-0000-0000-0000-000000000000/map-1-7-7-objects.jpg",
+          "wire": "/map/00000000-0000-0000-0000-000000000000/map-1-7-7-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "tiles/grid/aabbccdd-eeff-0011-2233-445566778899/map-1-17-17-objects.jpg",
+            "sha256": "dc1493d56ca1f5af633907838faa63e84378f8857e6ef6f28af5273256a33018"
+          }
+        },
+        {
+          "label": "get removed by bad x",
+          "method": "GET",
+          "target": "/map/00000000-0000-0000-0000-000000000000/map-1-0-0-objects.jpg",
+          "wire": "/map/00000000-0000-0000-0000-000000000000/map-1-0-0-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          }
+        },
+        {
+          "label": "get wrapped file remains",
+          "method": "GET",
+          "target": "/map/00000000-0000-0000-0000-000000000000/map-1--1--1-objects.jpg",
+          "wire": "/map/00000000-0000-0000-0000-000000000000/map-1--1--1-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "tiles/grid/11111111-2222-3333-4444-555555555555/map-1-0-0-objects.jpg",
+            "sha256": "4f0293f8046434cb66a9ca7856f5c7bb66430a18416e8f017b517e1b90bb6136"
+          }
+        },
+        {
+          "label": "get zero l2 deleted again",
+          "method": "GET",
+          "target": "/map/00000000-0000-0000-0000-000000000000/map-2-0-0-objects.jpg",
+          "wire": "/map/00000000-0000-0000-0000-000000000000/map-2-0-0-objects.jpg",
+          "body": null,
+          "shard": false,
+          "status": 200,
+          "contentType": "image/jpeg",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          }
+        }
+      ]
+    },
+    {
+      "name": "direct",
+      "steps": [],
+      "direct": [
+        {
+          "label": "water property",
+          "op": "WaterProperty",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          }
+        },
+        {
+          "label": "missing tile",
+          "op": "GetMapTile",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          },
+          "file": "missing.jpg",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "format": ".jpg"
+        },
+        {
+          "label": "planted png name",
+          "op": "GetMapTile",
+          "reply": {
+            "file": "tiles/grid/11111111-2222-3333-4444-555555555555/planted.png",
+            "sha256": "a2704afe12bf1b64b94d7139d901ce7c9b5ed2b60bc5f4928d3e7f231a991556"
+          },
+          "file": "planted.png",
+          "scope": "11111111-2222-3333-4444-555555555555",
+          "format": ".png"
+        },
+        {
+          "label": "planted no extension",
+          "op": "GetMapTile",
+          "reply": {
+            "file": "tiles/grid/11111111-2222-3333-4444-555555555555/planted",
+            "sha256": "5838da9e577c361d146f0e1998169f5acb5819251f62db68196a2414e47d4ecf"
+          },
+          "file": "planted",
+          "scope": "11111111-2222-3333-4444-555555555555",
+          "format": ""
+        },
+        {
+          "label": "planted jpg png content",
+          "op": "GetMapTile",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          },
+          "file": "planted.jpg",
+          "scope": "11111111-2222-3333-4444-555555555555",
+          "format": ".jpg"
+        },
+        {
+          "label": "truncated jpg",
+          "op": "GetMapTile",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          },
+          "file": "trunc.jpg",
+          "scope": "11111111-2222-3333-4444-555555555555",
+          "format": ".jpg"
+        },
+        {
+          "label": "small valid jpg",
+          "op": "GetMapTile",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          },
+          "file": "small-valid.jpg",
+          "scope": "11111111-2222-3333-4444-555555555555",
+          "format": ".jpg"
+        },
+        {
+          "label": "sub directory name",
+          "op": "GetMapTile",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          },
+          "file": "sub/dir.jpg",
+          "scope": "11111111-2222-3333-4444-555555555555",
+          "format": ".jpg"
+        },
+        {
+          "label": "absolute name",
+          "op": "GetMapTile",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          },
+          "file": "/etc/passwd",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "format": ".jpg"
+        },
+        {
+          "label": "dot dot name",
+          "op": "GetMapTile",
+          "reply": {
+            "file": "water.jpg",
+            "sha256": "91e6c669ac05d1fb913b52b5b1123902189dad6b6ae57b2a3930ccf7caf4a1f8"
+          },
+          "file": "../../etc/passwd",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "format": ".jpg"
+        },
+        {
+          "label": "existing tile",
+          "op": "GetMapTile",
+          "reply": {
+            "file": "tiles/grid/11111111-2222-3333-4444-555555555555/map-1-0-0-objects.jpg",
+            "sha256": "4f0293f8046434cb66a9ca7856f5c7bb66430a18416e8f017b517e1b90bb6136"
+          },
+          "file": "map-1-13-0-objects.jpg",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "format": ".jpg"
+        }
+      ]
+    }
+  ]
+}

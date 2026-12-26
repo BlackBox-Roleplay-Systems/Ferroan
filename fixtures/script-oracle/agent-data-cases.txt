@@ -1,0 +1,35 @@
+online_resident	agentdata	region	llRequestAgentData((key)"00000000-0000-0000-0000-000048500011", DATA_ONLINE)	event
+online_stranger	agentdata	region	llRequestAgentData((key)"00000000-0000-0000-0000-000048500013", DATA_ONLINE)	event
+name_resident	agentdata	region	llRequestAgentData((key)"00000000-0000-0000-0000-000048500011", DATA_NAME)	event
+name_stranger	agentdata	region	llRequestAgentData((key)"00000000-0000-0000-0000-000048500013", DATA_NAME)	event
+rating_resident	agentdata	region	llRequestAgentData((key)"00000000-0000-0000-0000-000048500011", DATA_RATING)	event
+born_stranger	agentdata	region	llRequestAgentData((key)"00000000-0000-0000-0000-000048500013", DATA_BORN)	event
+type_stranger	agentdata	region	llRequestAgentData((key)"00000000-0000-0000-0000-000048500013", 11001)	event
+payinfo_stranger	agentdata	region	llRequestAgentData((key)"00000000-0000-0000-0000-000048500013", DATA_PAYINFO)	event
+simpos_region	agentdata	region	llRequestAgentData((key)"00000000-0000-0000-0000-000048500011", DATA_SIM_POS)	event
+simstatus_region	agentdata	region	llRequestAgentData((key)"00000000-0000-0000-0000-000048500011", DATA_SIM_STATUS)	event
+simrating_region	agentdata	region	llRequestAgentData((key)"00000000-0000-0000-0000-000048500011", DATA_SIM_RATING)	event
+unknown_code_region	agentdata	region	llRequestAgentData((key)"00000000-0000-0000-0000-000048500011", 999999)	event
+malformed_region	agentdata	region	llRequestAgentData((key)"not-a-key", DATA_NAME)	event
+userkey_here	userkey	region	llRequestUserKey("Nora Present")	event
+online_child	agentdata	child	llRequestAgentData((key)"00000000-0000-0000-0000-000048500015", DATA_ONLINE)	event
+name_child	agentdata	child	llRequestAgentData((key)"00000000-0000-0000-0000-000048500015", DATA_NAME)	event
+name_account	agentdata	account	llRequestAgentData((key)"00000000-0000-0000-0000-000048500014", DATA_NAME)	event
+born_account	agentdata	account	llRequestAgentData((key)"00000000-0000-0000-0000-000048500014", DATA_BORN)	event
+type_account	agentdata	account	llRequestAgentData((key)"00000000-0000-0000-0000-000048500014", 11001)	event
+payinfo_account	agentdata	account	llRequestAgentData((key)"00000000-0000-0000-0000-000048500014", DATA_PAYINFO)	event
+online_account	agentdata	account	llRequestAgentData((key)"00000000-0000-0000-0000-000048500014", DATA_ONLINE)	event
+userkey_account	userkey	account	llRequestUserKey("Ade Account")	event
+userkey_dot	userkey	account	llRequestUserKey("Ade.Account")	event
+userkey_third	userkey	account	llRequestUserKey("Ade Extra Account")	event
+userkey_default_last	userkey	account	llRequestUserKey("Lane")	event
+userkey_unknown	userkey	account	llRequestUserKey("Zed Unknown")	event
+userkey_empty	userkey	account	llRequestUserKey("")	silent
+online_owner_remote_hidden	agentdata	privacy	llRequestAgentData((key)"00000000-0000-0000-0000-000000002222", DATA_ONLINE)	event
+online_friend_remote_hidden	agentdata	privacy	llRequestAgentData((key)"00000000-0000-0000-0000-000048500017", DATA_ONLINE)	event
+online_stranger_remote_clear	agentdata	privacy	llRequestAgentData((key)"00000000-0000-0000-0000-000048500013", DATA_ONLINE)	event
+online_stranger_remote_hidden	agentdata	privacy	llRequestAgentData((key)"00000000-0000-0000-0000-000048500013", DATA_ONLINE)	event
+online_offer_unanswered_remote_hidden	agentdata	privacy	llRequestAgentData((key)"00000000-0000-0000-0000-000048500019", DATA_ONLINE)	event
+online_friend_offline	agentdata	privacy	llRequestAgentData((key)"00000000-0000-0000-0000-000048500018", DATA_ONLINE)	event
+primwide_ask	agentdata	primwide	primwide	event
+primwide_listen	listen	primwide	primwide	event

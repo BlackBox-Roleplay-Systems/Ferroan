@@ -20,15 +20,20 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 
 use ferroan_region::config::RemoteAdminSettings;
 use ferroan_region::remote_admin::{
     AdminRegion, BindPolicy, BindRefusal, CONSOLE_COMMAND_METHOD, MAX_REQUEST_BODY, METHOD_NAMES,
-    RemoteAdmin, Reply, SERVER_ERROR_METHOD, SHIPPED_PASSWORD,
+    RemoteAdmin, Reply, SERVER_ERROR_METHOD, SHIPPED_PASSWORD, StopSlot,
 };
+use ferroan_scene::parcels::{ParcelBand, ParcelMap, test_parcel_bands};
 use ferroan_scene::terse::ViewerFeed;
-use ferroan_scene::{AvatarLook, AvatarPacket, DeleteRights, Presence, TerrainFrame, ViewerLink};
+use ferroan_scene::{
+    AnimationTransfer, AvatarLook, AvatarPacket, DeleteRights, HopReturn, Presence, ReturnData,
+    ServerTeleport, ServerTeleportSender, TerrainFrame, ViewerLink,
+};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -1252,6 +1257,25 @@ async fn the_five_bodies_answer_the_recording() {
     assert_eq!(seen, 50, "every recorded case ran");
 }
 
+/// The link one seated presence answers through, and the feed it is read from:
+/// a circuit already open and its seeds already sent, the look the presence's
+/// name is read off, and the flags the rest of this file's seats share. Both
+/// replays below build their seats through this, so the two answer alike for
+/// the same presence.
+fn seated_link(frame: &TerrainFrame, look: Arc<AvatarLook>) -> (Arc<ViewerFeed>, ViewerLink) {
+    let feed = frame.new_feed();
+    let link = ViewerLink {
+        feed: Arc::clone(&feed),
+        seeds_sent: Arc::new(AtomicBool::new(true)),
+        circuit_open: Arc::new(AtomicBool::new(true)),
+        look,
+        teleport_flags: 1 << 7,
+        rights: DeleteRights::default(),
+        viewer_god: false,
+    };
+    (feed, link)
+}
+
 async fn seated_host(regions: &[&Value], identity: &Value) -> Host {
     let frame = TerrainFrame::start_without_map().expect("a frame");
     let mut feeds: HashMap<Uuid, Arc<ViewerFeed>> = HashMap::new();
@@ -1276,17 +1300,8 @@ async fn seated_host(regions: &[&Value], identity: &Value) -> Host {
                     .await
                     .expect("the seat answers");
             } else {
-                let feed = frame.new_feed();
-                feeds.insert(agent, Arc::clone(&feed));
-                let link = ViewerLink {
-                    feed,
-                    seeds_sent: Arc::new(AtomicBool::new(true)),
-                    circuit_open: Arc::new(AtomicBool::new(true)),
-                    look: look(agent),
-                    teleport_flags: 1 << 7,
-                    rights: DeleteRights::default(),
-                    viewer_god: false,
-                };
+                let (feed, link) = seated_link(&frame, look(agent));
+                feeds.insert(agent, feed);
                 frame
                     .attach(agent, link)
                     .expect("the attach posts")
@@ -1316,6 +1331,7 @@ async fn seated_host(regions: &[&Value], identity: &Value) -> Host {
                 .unwrap_or_else(|error| panic!("the recorded id: {error}")),
             name: identity["name"].as_str().expect("a name").to_owned(),
             frame: Some(Arc::new(frame)),
+            stop: Arc::new(StopSlot::new()),
         });
     Host { admin, feeds }
 }
@@ -1491,15 +1507,786 @@ fn pose(position: [f32; 3]) -> Presence {
 }
 
 fn look(agent: Uuid) -> Arc<AvatarLook> {
+    avatar_look(&agent.as_u128().to_string(), "Resident")
+}
+
+/// One look as a seated presence's viewer carries it: the two name parts the
+/// row's `name` is formatted from, and the appearance fields every seat in this
+/// file shares.
+fn avatar_look(first: &str, last: &str) -> Arc<AvatarLook> {
     Arc::new(AvatarLook {
-        first_name: agent.as_u128().to_string(),
-        last_name: "Resident".to_owned(),
+        first_name: first.to_owned(),
+        last_name: last.to_owned(),
         title: String::new(),
         visual_params: vec![1, 2, 3],
         texture: vec![4, 5],
         height: 1.9,
         hover: 0.0,
     })
+}
+
+// ------------------------------------------------------- the agents replay
+
+/// The sixteen members every agent row carries, in the order the pin's
+/// `Hashtable` serializer wrote them — ordinal, so alphabetical — which is the
+/// set `RemoteAdminPlugin.cs` 2176–2198 stores. The replay reads them off the
+/// recording's own `reply_members`, the pin's Hashtable as the oracle saw it,
+/// and the byte comparison ties Ferroan's reply to that recording, so a row
+/// Ferroan wrote without one of these sixteen cannot pass.
+const AGENT_MEMBERS: [&str; 16] = [
+    "current_parcel_id",
+    "id",
+    "is_flying",
+    "is_sat_on_ground",
+    "is_sat_on_object",
+    "lookat_x",
+    "lookat_y",
+    "lookat_z",
+    "name",
+    "pos_x",
+    "pos_y",
+    "pos_z",
+    "type",
+    "vel_x",
+    "vel_y",
+    "vel_z",
+];
+
+/// The one case the recording and Ferroan part on, named at
+/// [`assert_transfers`], which is why it is a constant and not a branch on a
+/// value read out of the request.
+const FOREIGN_REGION_CASE: &str = "the region name is another region's";
+
+/// `fixtures/remote-admin/agents.json` (P5.76d, Q693a): the twenty-nine cases
+/// `XmlRpcGetAgentsMethod` (2145–2208) and `XmlRpcTeleportAgentMethod`
+/// (2210–2263) wrote over regions holding a second presence, each driven
+/// through the real dispatch on a Ferroan frame that seats the presences the
+/// recording's own block holds, the reply compared byte for byte, and every
+/// teleport compared against the transfer lines the pin's entity-transfer
+/// module recorded beside it.
+///
+/// The seats are the recording's and not constants. The block carries thirteen
+/// members per presence — the sixteen's sources under their own names, plus
+/// `IsChildAgent` and the two name parts `Name` formats — and a host is built
+/// from it before a single case runs, so the state the replies are compared
+/// against is the state the pin held. [`assert_seated`] reads that state back
+/// out of the frame first, which is the row's first evidence item: a region up
+/// with two presences, and the two the recording seats.
+///
+/// A child is attached before it is seated, and the order is measured rather
+/// than assumed. `seat_view_child` builds a fresh avatar and keeps the viewer
+/// entry, and the row's name is formatted from the link's look
+/// (`crates/ferroan-scene/src/frame/scene_attachments.rs` 353,
+/// `presence_name_parts`), so a child seated with no viewer answers the single
+/// space that format leaves between two empty parts; skipping the attach for
+/// the child alone reddens [`assert_seated`] on `Second Child: the name`, left
+/// `" "` against the recording's `"Second Child"`. The pin reaches the same
+/// order from the other side: `MakeChildAgent` (`ScenePresence.cs` 1744) is
+/// called at `EntityTransferModule.cs` 1288, 1467 and 2143 and at the
+/// stale-root repair `Scene.cs` 4445, each on a presence the scene already
+/// holds, so a pin child is a root demoted and never one created as a child.
+///
+/// The parcel comes from a map and not from a write. The pin stamps
+/// `currentParcelUUID` in `CompleteMovement` from the land object the presence
+/// landed on (`ScenePresence.cs` 2431), Ferroan's `stamp_arrival_parcel` reads
+/// the load-time map at the arrival's position and leaves a child alone, and
+/// the block records what the two produced: one id for a region's roots and
+/// the nil uuid for its child. [`recorded_parcels`] builds that map.
+///
+/// What the teleport half witnesses, and what it does not. The body's claim is
+/// that it resolves the agent through the two root lookups, reads the six
+/// components the pin defaults off the presence, and hands the frame a spec;
+/// the recording carries that hand-off as one transfer line per case and the
+/// replay compares against it field for field. The landing is neither the
+/// body's nor this replay's. The frame's door queues the spec to the sink the
+/// region installs, which in production is `ServerTeleportHub::deliver`
+/// (`crates/ferroan-client/src/server_teleport.rs` 224) and the circuit answers
+/// it through `frame.teleport_local` — so a landing does happen, only further
+/// along than this body and behind a circuit's arrival, a session and a region
+/// handle (Q482c); and the pin's own recording cannot witness a landing either,
+/// because the oracle's transfer proxy records the call and performs no
+/// teleport — `RecordingTransfer.Invoke` in
+/// `tools/remote-admin-oracle/Program.cs` 5535–5549 writes the line and returns
+/// null at 5548. That is measurable in the file: the case labelled "the
+/// position is given and the look is not" asks for 10.5/20.25/30.125, and the
+/// next case that carries a line still carries the seat's 128/128/25.960001,
+/// because the presence never moved and the seat is held against the frame's
+/// clock ([`hold_recorded_seat`], which is also why the roots are the only
+/// presences that can fail here). A landing is a `ferroan-bot` scenario in
+/// the live harness, the third shape P5.76d's row names, and
+/// docs/found/Q693a.md records the gap.
+#[tokio::test]
+async fn the_agents_and_the_teleport_answer_the_recording() {
+    let recorded = fixture("agents.json");
+    let regions: Vec<&Value> = recorded["regions"]
+        .as_array()
+        .expect("an array")
+        .iter()
+        .collect();
+    assert_eq!(regions.len(), 2, "the recording seats two regions");
+
+    // One host per recorded region, and no merged one: every case names the
+    // region it ran against, and a Ferroan region process hosts one scene, so
+    // the case that names the other region answers this region's not-found text
+    // rather than the recording's list.
+    let mut hosts: HashMap<String, AgentsHost> = HashMap::new();
+    for region in &regions {
+        let name = region["name"].as_str().expect("a name").to_owned();
+        hosts.insert(name.clone(), agent_host(region).await);
+    }
+    for region in &regions {
+        let name = region["name"].as_str().expect("a name");
+        assert_seated(region, hosts.get(name).expect("the host")).await;
+    }
+
+    let mut seen = 0;
+    let mut rows = 0;
+    for case in recorded["cases"].as_array().expect("an array") {
+        let label = case["label"].as_str().expect("a label");
+        let method = case["method"].as_str().expect("a method");
+        let region = case["region"].as_str().expect("a region");
+        let host = hosts
+            .get(region)
+            .unwrap_or_else(|| panic!("{label}: no host named {region}"));
+        // Drain first: the specs read after the call are the call's alone.
+        host.teleports.lock().expect("the sink").clear();
+        // The request the oracle sent is recorded as the body's UTF-8 text and
+        // the reply as both hex and text: the hex is the byte-for-byte
+        // comparison, the text the member reading below takes.
+        let request = case["request"].as_str().expect("a request").as_bytes();
+        let Reply::Xml { body, cors } = host
+            .admin
+            .handle(request, "127.0.0.1".parse().expect("a caller"), false)
+            .await
+        else {
+            panic!("{label}: the dispatch did not answer a body");
+        };
+        assert!(
+            cors,
+            "{label}: a method was found, so 1258 adds the CORS header"
+        );
+        assert_eq!(
+            &body,
+            &hex(case["reply_hex"].as_str().expect("hex")),
+            "{label}: the reply the pinned body wrote"
+        );
+        if method == "XmlRpcGetAgentsMethod" {
+            rows += assert_sixteen_members(label, case);
+        }
+        assert_transfers(label, case, &host.teleports);
+        seen += 1;
+    }
+    assert_eq!(seen, 29, "every recorded case ran");
+    // Ten of the fourteen list cases, and thirteen rows across them: four whose
+    // region holds one root, three whose region holds a root and a child and
+    // whose `include_children` parses, and three — the unparseable text, the
+    // empty text and the absent key — where the filter at 2172–2173 drops the
+    // child and leaves the root. The other four are the list body's own
+    // refusals and carry no `regions` member at all. A walk that read no row at
+    // all would pass every assertion above it, so the total is asserted beside
+    // them.
+    assert_eq!(rows, 13, "the recorded agent rows read");
+}
+
+/// One recorded region and the Ferroan frame that seats it: the listener the
+/// cases are driven through, the frame the agent list reads and the teleport
+/// hands to, and every spec the frame's sink took since the last drain.
+///
+/// The recording's `handle` is deliberately not carried, because the
+/// comparison it would feed has no second operand. The spec the transfer half
+/// matches is `ServerTeleport::WithinRegion`, which carries no handle field:
+/// the circuit answers with the one its arrival carries, so the caller never
+/// names one (`crates/ferroan-scene/src/server_teleport.rs` 47–50, 51–64). The
+/// frame does hold a handle of its own — `set_region_handle` installs one and
+/// `region_handle` reads it back
+/// (`crates/ferroan-scene/src/frame.rs` 7719, 7730) — but `start_region` takes
+/// neither a handle nor a location
+/// (`crates/ferroan-scene/src/frame/scene_open.rs` 32–34), this rig never
+/// installs one, and a fresh frame answers 0 (7729), so reading it back here
+/// would measure the fixture against this test's own omission. The scene
+/// crate's teleport replay does read it back and holds it against the
+/// recording's own (`crates/ferroan-scene/src/frame/tests/teleports_replay.rs`
+/// 783–787, 805–809); that witnesses the install and not the spec. The
+/// recorded handle is therefore a fixture value with nothing on the other side
+/// of this comparison, and `parse_transfer` reads the token for its shape and
+/// not for a match.
+struct AgentsHost {
+    admin: RemoteAdmin,
+    frame: Arc<TerrainFrame>,
+    teleports: Arc<Mutex<Vec<(Uuid, ServerTeleport)>>>,
+}
+
+/// The frame that seats one recorded region, and the listener that answers
+/// through it.
+async fn agent_host(region: &Value) -> AgentsHost {
+    let name = region["name"].as_str().expect("a name");
+    let presences: Vec<&Value> = region["presences"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{name}: the region carries no presences block"))
+        .iter()
+        .collect();
+    let frame = Arc::new(
+        TerrainFrame::start_region(None, Some(recorded_parcels(name, &presences)))
+            .unwrap_or_else(|error| panic!("{name}: the frame: {error}")),
+    );
+    // The sink the region installs beside the parcel one (`startup.rs`), and
+    // the only observable the teleport half has here: the frame's door answers
+    // the refusal and the body swallows it, so without a sink every teleport
+    // case would answer the same reply and prove nothing.
+    let teleports: Arc<Mutex<Vec<(Uuid, ServerTeleport)>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink: ServerTeleportSender = {
+        let seen = Arc::clone(&teleports);
+        Arc::new(move |agent, spec| {
+            seen.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push((agent, spec));
+            true
+        })
+    };
+    frame
+        .set_server_teleport_sender(sink)
+        .expect("the install posts")
+        .wait()
+        .await
+        .expect("the install answers");
+
+    let mut roots: Vec<Uuid> = Vec::new();
+    for presence in &presences {
+        let label = presence["name"].as_str().expect("a name");
+        let agent = recorded_uuid(presence, "agent", label);
+        let parts = avatar_look(
+            presence["first_name"].as_str().expect("a first name"),
+            presence["last_name"].as_str().expect("a last name"),
+        );
+        // Attach first for every presence, child included, and the order is
+        // load-bearing rather than incidental: `presence_name_parts` reads the
+        // two parts off the viewer entry, so a child seated with no viewer
+        // answers the single space the format leaves between two empty parts
+        // instead of the recorded name. Skipping the attach for the child
+        // reddens `assert_seated` on `Second Child: the name`, left " "
+        // against the recording's "Second Child". The pin reaches the same
+        // order from the other side: `MakeChildAgent` (`ScenePresence.cs`
+        // 1744) is called at `EntityTransferModule.cs` 1288, 1467 and 2143 and
+        // at the stale-root repair `Scene.cs` 4445, each on a presence the
+        // scene already holds, so a pin child is a root demoted and not one
+        // created as a child.
+        let (feed, link) = seated_link(&frame, parts);
+        frame
+            .attach(agent, link)
+            .unwrap_or_else(|error| panic!("{label}: the attach {error}"))
+            .wait()
+            .await
+            .unwrap_or_else(|error| panic!("{label}: the attach answers {error}"));
+        drop(feed);
+        if presence["is_child_agent"].as_bool().expect("a flag") {
+            // The owner is the region's first root; the seat's only use of it
+            // is cleanup, as the frame's own tests hold.
+            let owner = *roots
+                .first()
+                .expect("the recording seats every root before the child");
+            frame
+                .seat_view_child(
+                    agent,
+                    pose(recorded_vector(presence, "position", label)),
+                    owner,
+                )
+                .unwrap_or_else(|error| panic!("{label}: the seat {error}"))
+                .wait()
+                .await
+                .unwrap_or_else(|error| panic!("{label}: the seat answers {error}"));
+        } else {
+            let position = recorded_vector(presence, "position", label);
+            let look_at = recorded_vector(presence, "look_at", label);
+            let stored = frame
+                .arrive(agent, pose(position), look_at)
+                .unwrap_or_else(|error| panic!("{label}: the arrive {error}"))
+                .wait()
+                .await
+                .unwrap_or_else(|error| panic!("{label}: the arrive answers {error}"));
+            // The arrival path stored the recording's position, and this is the
+            // one reading of it that cannot race. `hold_recorded_seat` below
+            // hands the frame the same vector, so from there on the row's
+            // position is this rig's input travelled through two doors and
+            // [`assert_seated`] would stay green if `arrive` stored something
+            // else. The answer is `avatar.pose` sent from inside the handler
+            // (`crates/ferroan-scene/src/frame.rs` 9411-9428), so no tick lands
+            // between the store and the read, which a `presence_rows` call here
+            // could not promise — that is the gap Q820 closes. Neither the look
+            // nor the velocity is read here, and no reading of this answer could
+            // witness the look. The recording carries `[0, 0, 0]` for all three
+            // presences, which `look_rotation` (frame.rs 11535-11548) answers
+            // with the identity `pose` already wrote, so `arrive`'s `turn_to`
+            // overwrites it with itself. The row's own look cannot move on a
+            // door's look handling either: it is `terse::look_at` of
+            // `camera_at_axis` (frame.rs 16256, motion.rs 594-596), a field
+            // `turn_to` (932-935) does not write and only `handle_camera` (1220)
+            // sets, from a decoded `AgentUpdate` (2001). The answer's velocity is
+            // the zero `arrive_at_rest` writes over the zero the seat already
+            // carries.
+            assert_eq!(
+                stored.position, position,
+                "{label}: the arrive stored a position other than the recording's"
+            );
+            hold_recorded_seat(
+                &frame,
+                agent,
+                label,
+                position,
+                look_at,
+                recorded_vector(presence, "velocity", label),
+            )
+            .await;
+            roots.push(agent);
+        }
+    }
+    let admin = RemoteAdmin::new(&settings(REPLAY_PASSWORD, &[]))
+        .expect("a listener")
+        .with_region(AdminRegion {
+            id: recorded_uuid(region, "id", name),
+            name: name.to_owned(),
+            frame: Some(Arc::clone(&frame)),
+            stop: Arc::new(StopSlot::new()),
+        });
+    AgentsHost {
+        admin,
+        frame,
+        teleports,
+    }
+}
+
+/// The recorded seat, held against the frame's clock.
+///
+/// [`TerrainFrame::arrive`] gives a root a physics actor, and its own note says
+/// the tick may run after it returns (`crates/ferroan-scene/src/frame.rs`
+/// 11433-11441). The frame ticks every `FRAME_TIME`, 90.9 ms, and
+/// `step_avatars` (34541) runs `step_physics` on every avatar that has one;
+/// the non-flying branch of `walk::integrate` sets Z to the ground plus
+/// `AVATAR_SIZE_Z` (`crates/ferroan-scene/src/walk.rs` 82-97). This rig opens
+/// its regions with no heightmap, so that ground is 0.0 (`walk.rs` 61-67), and
+/// one tick moves a root's Z from the recorded 25.960001 to 2.1 — the CI
+/// failure on #1031, left 2.1 against the recording's 25.96, wherever it lands:
+/// before [`assert_seated`] reads the row, or before the teleport body reads it
+/// and hands the door 2.1.
+///
+/// The recording cannot have moved either, and that is the whole of the
+/// disagreement. The oracle seats through `SceneHelpers.AddScenePresence` in a
+/// `TestScene` that `SceneHelpers.SetupScene` never starts — no `MainTask`, so
+/// no `BasicScene.Simulate`, so `AbsolutePosition` (`ScenePresence.cs` 784)
+/// answers the stored login position for ever. The pin measured a frozen scene
+/// and this rig runs a ticking one. `docs/found/Q820.md` carries the
+/// measurement, the loop that reproduces it, and the two alternatives this
+/// rule out.
+///
+/// The state that reproduces a frozen scene is the one the production holds a
+/// pose in when no tick may move it: `hold_for_arrival` (11443-11453), "root
+/// and at rest, as `arrive_at_rest`, but the actor waits for the arrival
+/// packet's sample … A tick in between would move the avatar".
+/// [`TerrainFrame::complete_hop`] (7784-7795) is the door to it, and its
+/// contract is the one this needs — "the position stays the one this answer
+/// carries". It runs on the avatar the region already holds (9578-9596), so the
+/// parcel `arrive` stamped survives; `arrive` comes first for that reason
+/// alone, and this seat's actor is released only by a later arrival packet.
+///
+/// Every compared value is still the recording's: the position, the look and
+/// the velocity are its own three vectors, and the rest of the `ReturnData` is
+/// what the pin's `CopyFrom` would have taken from a returning `UpdateAgent`
+/// this recording does not carry. No member of the sixteen reads a draw
+/// distance, and `apply_return`'s setter floors 0 at 32 (`ScenePresence.cs`
+/// 721); a zero body rotation is not usable, so `turn_to` writes the recorded
+/// look and not the quaternion — and that recorded look is `[0, 0, 0]` for all
+/// three presences, the identity `look_rotation` answers for a vector with no
+/// horizontal length, so the hold's turn moves nothing on this fixture. The hold
+/// does rewrite the position `arrive` stored, so the caller reads the recording's
+/// position back out of the arrival's own answer first and asserts it there — see
+/// the comment at that call, which is the one place a tick cannot land between the
+/// store and the read. The child is not held here: `seat_view_child` seats it
+/// with its actor already waiting, which is why `Second Child`'s Z of 2 survived
+/// every tick and why only a root — the one presence `arrive` gives a fresh
+/// actor — can fail here.
+async fn hold_recorded_seat(
+    frame: &TerrainFrame,
+    agent: Uuid,
+    label: &str,
+    position: [f32; 3],
+    look_at: [f32; 3],
+    velocity: [f32; 3],
+) {
+    frame
+        .complete_hop(
+            agent,
+            HopReturn {
+                position,
+                look_at,
+                data: ReturnData {
+                    velocity,
+                    far: 0.0,
+                    body_rotation: [0.0, 0.0, 0.0, 0.0],
+                    head_rotation: [0.0, 0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    always_run: false,
+                    animations: AnimationTransfer {
+                        animations: Vec::new(),
+                        default_animation: None,
+                        animation_state: None,
+                        motion_state: 0,
+                    },
+                },
+                // This hold records no dress, so the hop returns none.
+                attachments: Vec::new(),
+            },
+        )
+        .unwrap_or_else(|error| panic!("{label}: the hold {error}"))
+        .wait()
+        .await
+        .unwrap_or_else(|error| panic!("{label}: the hold answers {error}"));
+}
+
+/// The frame's rows against the recording's block, field for field: the region
+/// is up, and it holds the presences the recording seats, with the names, the
+/// child flags, the parcels, the three vectors and the three flags the pin
+/// held. `presence_type` and the reply's `type` are the row's `kind` through
+/// the ported text, which the byte comparison reads and not this.
+async fn assert_seated(region: &Value, host: &AgentsHost) {
+    let name = region["name"].as_str().expect("a name");
+    let block = region["presences"].as_array().expect("presences");
+    let rows = host
+        .frame
+        .presence_rows()
+        .expect("the rows post")
+        .wait()
+        .await
+        .expect("the rows answer");
+    assert_eq!(
+        rows.len(),
+        block.len(),
+        "{name}: the frame holds a different number of presences than the recording seats"
+    );
+    for row in &rows {
+        let id = row.uuid.to_string();
+        let presence = block
+            .iter()
+            .find(|recorded| recorded["agent"].as_str() == Some(id.as_str()))
+            .unwrap_or_else(|| {
+                panic!("{name}: the frame holds {id}, which the recording does not seat")
+            });
+        let label = presence["name"].as_str().expect("a name");
+        assert_eq!(
+            row.name,
+            presence["name"].as_str().expect("a name"),
+            "{label}: the name"
+        );
+        assert_eq!(
+            row.child,
+            presence["is_child_agent"].as_bool().expect("a flag"),
+            "{label}: the child flag"
+        );
+        assert_eq!(
+            row.parcel.unwrap_or_else(Uuid::nil).to_string(),
+            presence["parcel"].as_str().expect("a parcel"),
+            "{label}: the parcel the row reports"
+        );
+        for (member, got) in [
+            ("position", row.position),
+            ("look_at", row.look_at),
+            ("velocity", row.velocity),
+        ] {
+            assert_eq!(
+                got,
+                recorded_vector(presence, member, label),
+                "{label}: the row's {member}"
+            );
+        }
+        for (field, member) in [
+            (row.flying, "flying"),
+            (row.sit_ground, "sit_on_ground"),
+            (row.sat_on_object, "sit_on_object"),
+        ] {
+            assert_eq!(
+                field,
+                presence[member].as_bool().expect("a flag"),
+                "{label}: the row's {member}"
+            );
+        }
+    }
+}
+
+/// One recorded presence's uuid, whose text the fixture spells as a uuid and
+/// the frame takes as one.
+fn recorded_uuid(value: &Value, member: &str, label: &str) -> Uuid {
+    let text = value[member].as_str().expect("a uuid text");
+    Uuid::parse_str(text)
+        .unwrap_or_else(|error| panic!("{label}: the recorded {member} {text}: {error}"))
+}
+
+/// One recorded `[x, y, z]`, read as the three f32 the pin's `Vector3` held.
+/// The recording writes the widened doubles (`25.96000099182129` for the f32
+/// `25.960001`), so an exact comparison against the frame's own f32 holds; the
+/// narrowing is the same one the oracle's `Vector3Node` undid.
+fn recorded_vector(value: &Value, member: &str, label: &str) -> [f32; 3] {
+    let parts = value[member]
+        .as_array()
+        .unwrap_or_else(|| panic!("{label}: the recorded {member} is not an array"));
+    assert_eq!(
+        parts.len(),
+        3,
+        "{label}: the recorded {member} is not a vector"
+    );
+    let mut read = [0.0f32; 3];
+    for (slot, part) in read.iter_mut().zip(parts) {
+        *slot = part
+            .as_f64()
+            .unwrap_or_else(|| panic!("{label}: the recorded {member} carries a non-number"))
+            as f32;
+    }
+    read
+}
+
+/// The parcel map the recorded region's roots stand on, and the only map
+/// [`TerrainFrame::start_region`] takes at open.
+///
+/// The pin stamps `currentParcelUUID` in `CompleteMovement` from the land
+/// object the presence landed on (`ScenePresence.cs` 2431) and never for a
+/// child — the field initial at 197 is `UUID.Zero` and `MakeChildAgent` (1800)
+/// leaves it — so the block records one id for a region's roots and the nil
+/// uuid for its child, which is what the map has to produce. One band covers
+/// the whole region, so every root lands on the one parcel; the band's own
+/// parcel carries a random uuid from the builder, which
+/// [`ParcelMap::replaced`] then sets to the recorded one the way a region edit
+/// sets a field the builder does not carry.
+fn recorded_parcels(name: &str, presences: &[&Value]) -> ParcelMap {
+    let roots: Vec<&Value> = presences
+        .iter()
+        .filter(|presence| !presence["is_child_agent"].as_bool().expect("a flag"))
+        .copied()
+        .collect();
+    assert!(
+        !roots.is_empty(),
+        "{name}: the recording seats no root for a parcel to stand on"
+    );
+    let parcel = roots[0]["parcel"].as_str().expect("a parcel");
+    for root in &roots[1..] {
+        assert_eq!(
+            root["parcel"].as_str().expect("a parcel"),
+            parcel,
+            "{name}: the region's roots stand on two parcels and one band cannot carry both"
+        );
+    }
+    let recorded: Uuid = parcel
+        .parse()
+        .unwrap_or_else(|error| panic!("{name}: the recorded parcel {parcel}: {error}"));
+    let map = test_parcel_bands(&[ParcelBand {
+        min_x: 0,
+        // The band's metre bounds are the region's own, so the whole map is one
+        // parcel: `ParcelMap::empty([256, 256])` is 256 m across and a band
+        // covers `[min_x, max_x)` in integer metres.
+        max_x: 256,
+        owner: Uuid::nil(),
+        group: Uuid::nil(),
+        flags: 0,
+        // The name is not read here — the agent list reads the parcel's uuid and
+        // nothing else — so it carries the region's and no field of a recording.
+        name: name.to_owned(),
+    }]);
+    let mut parcel = map.parcels()[0].clone();
+    parcel.id = recorded;
+    map.replaced(parcel.local_id, parcel)
+        .expect("the band's parcel")
+}
+
+/// Every agent row's member names in one recorded case, in the order the reply
+/// wrote them, and empty for a case whose reply carries no region row.
+fn recorded_agent_rows(case: &Value) -> Vec<Vec<&str>> {
+    let members = case["reply_members"].as_array().expect("the members");
+    let Some(regions) = members
+        .iter()
+        .find(|member| member["name"].as_str() == Some("regions"))
+    else {
+        return Vec::new();
+    };
+    let Some(rows) = regions["value"]
+        .as_array()
+        .and_then(|value| value.first())
+        .and_then(|row| row.as_array())
+    else {
+        panic!(
+            "{}: the recorded region row is not a row",
+            case["label"].as_str().expect("a label")
+        );
+    };
+    let agents = rows
+        .iter()
+        .find(|member| member["name"].as_str() == Some("agents"))
+        .unwrap_or_else(|| {
+            panic!(
+                "{}: the recorded region row carries no agents",
+                case["label"].as_str().expect("a label")
+            )
+        });
+    agents["value"]
+        .as_array()
+        .expect("an agent list")
+        .iter()
+        .map(|agent| {
+            agent
+                .as_array()
+                .expect("an agent row")
+                .iter()
+                .map(|member| member["name"].as_str().expect("a member name"))
+                .collect()
+        })
+        .collect()
+}
+
+/// The sixteen members, on every recorded agent row, in the pin's order, and
+/// the number of rows read so the caller can prove the walk was not empty.
+fn assert_sixteen_members(label: &str, case: &Value) -> usize {
+    let rows = recorded_agent_rows(case);
+    for row in &rows {
+        assert_eq!(
+            row.as_slice(),
+            AGENT_MEMBERS.as_slice(),
+            "{label}: the recorded agent row does not carry the sixteen members in the pin's order"
+        );
+    }
+    rows.len()
+}
+
+/// The specs the frame's sink took against the transfer lines the pin's
+/// entity-transfer module recorded, field for field: the agent, the three
+/// position components, the three look components and the flags.
+///
+/// The handle is not one of the compared fields. The pin's caller passes the
+/// region's own at `Scene.cs` 5404 when the name is this region's, and the
+/// recording carries that same value in `regions[].handle`, so comparing them
+/// would read the fixture against itself and could not redden on anything
+/// Ferroan did; `AgentsHost` carries why the spec on the other side has no
+/// handle to be compared with.
+fn assert_transfers(label: &str, case: &Value, teleports: &Mutex<Vec<(Uuid, ServerTeleport)>>) {
+    let recorded: Vec<String> = case["transfers"]
+        .as_array()
+        .expect("the transfers")
+        .iter()
+        .map(|line| line.as_str().expect("a transfer line").to_owned())
+        .collect();
+    let taken = teleports.lock().expect("the sink");
+    if label == FOREIGN_REGION_CASE {
+        // 5406–5416: a name that is not this region's goes to
+        // `GridService.GetRegionByName`, which in the recording's two-region
+        // scene resolves and teleports, and the line below carries the handle
+        // it resolved. A Ferroan request handler holds no grid read — a
+        // standalone region's local grid table holds only the region it hosts —
+        // so nothing is requested here, and the reply is the pin's either way
+        // because 2261 says the method cannot tell the two apart. This is the
+        // one case where the recording and Ferroan part, and it parts on the
+        // transfer and not on the reply; docs/found/Q693a.md records it.
+        assert!(
+            !recorded.is_empty(),
+            "{label}: the recording carries no transfer for the case that is the divergence"
+        );
+        assert!(
+            taken.is_empty(),
+            "{label}: Ferroan requested a teleport for a name that is not this region's"
+        );
+        return;
+    }
+    assert_eq!(
+        taken.len(),
+        recorded.len(),
+        "{label}: the frame's door took a different number of teleports than the pin's transfer module recorded"
+    );
+    for (line, (agent, spec)) in recorded.iter().zip(taken.iter()) {
+        let transfer = parse_transfer(label, line);
+        assert_eq!(*agent, transfer.agent, "{label}: the agent teleported");
+        let ServerTeleport::WithinRegion {
+            position,
+            look_at,
+            flags,
+        } = spec
+        else {
+            panic!(
+                "{label}: the spec is not a within-region teleport, and the pin's own name is this region's"
+            );
+        };
+        assert_eq!(
+            *flags, transfer.flags,
+            "{label}: the teleport flags are not the ones the pin's caller passed"
+        );
+        assert_eq!(
+            *position, transfer.position,
+            "{label}: the position the body handed the door"
+        );
+        assert_eq!(
+            *look_at, transfer.look_at,
+            "{label}: the look the body handed the door"
+        );
+    }
+}
+
+/// One recorded transfer line: `Teleport {agent} {handle} {x} {y} {z} {look x}
+/// {look y} {look z} {flags}`, which `RecordingTransfer.Invoke` writes at
+/// `tools/remote-admin-oracle/Program.cs` 5535–5549.
+fn parse_transfer(label: &str, line: &str) -> Transfer {
+    // The ten fields are counted before any of them is read, because the second
+    // one is not read at all: `ServerTeleport::WithinRegion` carries no handle,
+    // so the recorded handle has no counterpart here and is consumed below.
+    // `RecordingTransfer.Invoke` (`tools/remote-admin-oracle/Program.cs`
+    // 5544–5547) writes the ten fields with single spaces and no trailing one.
+    // A line that gained a field would read the first ten and pass, and the
+    // count is the only thing that catches it. A line that lost the handle
+    // would fail either way, but only at the end: the six components read one
+    // slot early, `lookat_z` reading the flags' text, which a uint spells and
+    // so parses as a float, and the read after them finds no token and reports
+    // a missing `flags` on a line whose flags are there. The count reports the
+    // shape instead.
+    let tokens: Vec<&str> = line.split(' ').collect();
+    assert_eq!(
+        tokens.len(),
+        10,
+        "{label}: the transfer line carries {} fields and the recording's format is ten",
+        tokens.len()
+    );
+    let mut fields = tokens.into_iter();
+    assert_eq!(
+        fields.next(),
+        Some("Teleport"),
+        "{label}: the transfer line does not start with the call"
+    );
+    let text = fields
+        .next()
+        .unwrap_or_else(|| panic!("{label}: the transfer line carries no agent"));
+    let agent = Uuid::parse_str(text)
+        .unwrap_or_else(|error| panic!("{label}: the transfer line's agent {text}: {error}"));
+    // The handle the pin's caller passed, consumed and not kept: `Scene.cs` 5404
+    // puts this region's own `RegionInfo.RegionHandle` there when the name is
+    // this region's, and the recording carries the same value in
+    // `regions[].handle`, so there is nothing on the Ferroan side of the
+    // comparison for it to be measured against. `AgentsHost` carries the reason.
+    fields.next();
+    // The last six fields are the pin's `Text()` of three floats and a flag, so
+    // they are read back as floats: the body parsed the same text into the same
+    // f32 the recording widened, and an exact comparison holds.
+    let mut number = |member: &str| -> f32 {
+        let text = fields
+            .next()
+            .unwrap_or_else(|| panic!("{label}: the transfer line carries no {member}"));
+        text.parse()
+            .unwrap_or_else(|error| panic!("{label}: the transfer line's {member} {text}: {error}"))
+    };
+    Transfer {
+        agent,
+        position: [number("pos_x"), number("pos_y"), number("pos_z")],
+        look_at: [number("lookat_x"), number("lookat_y"), number("lookat_z")],
+        flags: number("flags") as u32,
+    }
+}
+
+/// One parsed transfer line, with the handle the pin's caller passed left out:
+/// the variant the spec must be to compare against it carries none.
+struct Transfer {
+    agent: Uuid,
+    position: [f32; 3],
+    look_at: [f32; 3],
+    flags: u32,
 }
 
 // ------------------------------------------------- the stopped-frame arm
@@ -1533,6 +2320,7 @@ async fn the_alert_to_a_stopped_frame_rides_the_catch_shape() {
             id: Uuid::parse_str("00000691-0000-4000-8000-000000000001").expect("the recorded id"),
             name: "Ferroan Messages".to_owned(),
             frame: Some(Arc::new(frame)),
+            stop: Arc::new(StopSlot::new()),
         });
     // The request the recording's alert cases send, with the host's own
     // root as the agent: the parse at 413 accepts the text, so the door is

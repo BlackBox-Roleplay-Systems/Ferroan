@@ -86,6 +86,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::live;
+use crate::live_args::Physics;
 use crate::memory;
 
 #[path = "animations_capture.rs"]
@@ -102,6 +103,15 @@ mod child_teleport_capture;
 mod edit_linkset;
 #[path = "edit_transform.rs"]
 mod edit_transform;
+/// The harness's second grid (Q37a1a): `--hg` runs bring an HG Robust, its
+/// account and one region of its own up beside the first grid.
+#[path = "grid_hg.rs"]
+mod grid_hg;
+/// The hypergrid pair's recording runs (Q37a1b, Q37a1c): `cargo xtask live
+/// hg-pair` and `hg-cross` start the two HG grids from the `grid_hg.rs`
+/// template, probe and link them, and each records its own baseline fixture.
+#[path = "hg_pair.rs"]
+pub(crate) mod hg_pair;
 #[path = "grid_capture.rs"]
 mod login_capture;
 #[path = "grid_probe.rs"]
@@ -168,8 +178,10 @@ pub fn memory(bulk: bool) -> std::process::ExitCode {
     }
 }
 
-pub fn up(bind: Ipv4Addr) -> std::process::ExitCode {
-    live::finish(persistent::up(bind))
+/// The persistent grid. `rust_login` is Q815's `--rust login`: the seven
+/// services it subsumes run on `ferroan-robust` and the grid is left up.
+pub fn up(bind: Ipv4Addr, rust_login: bool) -> std::process::ExitCode {
+    live::finish(persistent::up(bind, rust_login))
 }
 
 #[path = "ferrobot_capture.rs"]
@@ -227,8 +239,8 @@ pub fn parity_fixtures(directory: &Path) -> std::process::ExitCode {
     live::finish(login_probe::generate(directory))
 }
 
-pub fn root_arrival_fixtures(directory: &Path) -> std::process::ExitCode {
-    live::finish(login_probe::generate_root_arrival(directory))
+pub fn root_arrival_fixtures(directory: &Path, second: Option<&Path>) -> std::process::ExitCode {
+    live::finish(login_probe::generate_root_arrival(directory, second))
 }
 
 fn run_inner(spec: &crate::live_args::RunSpec) -> Result<String, String> {
@@ -252,6 +264,10 @@ struct RegionIni<'a> {
     viewer_cache: bool,
     name: &'a str,
     uuid: &'a str,
+    /// `[Estates] DefaultEstateOwnerUUID`: the account this region's estate
+    /// belongs to on the grid it serves. The first grid's regions name
+    /// [`live::ESTATE_OWNER`]; the second grid's names its own (Q37a1a).
+    estate_owner: &'a str,
     x: u32,
     y: u32,
     http_bind: Ipv4Addr,
@@ -261,12 +277,16 @@ struct RegionIni<'a> {
     regions_dir: &'a str,
     public_proxy: u16,
     private_proxy: u16,
+    /// The physics selection this region's ini carries (Q153a).
+    physics: Physics,
+    /// True when this region is the Ferroan one, which reads the pass-through
+    /// key and carries no `[Jolt]` section.
+    ferroan: bool,
     password: &'a str,
     /// `[Network] ConsoleUser`/`ConsolePass` for the Ferroan region's remote
     /// console (Q482c). The C# regions never carry it.
     console_pass: Option<&'a str>,
     capture: Option<&'a str>,
-    basic_physics: bool,
 }
 
 fn region_server_ini(region: &RegionIni<'_>) -> Result<String, String> {
@@ -281,10 +301,16 @@ fn region_server_ini(region: &RegionIni<'_>) -> Result<String, String> {
     if region.http_port == 0 || region.public_proxy == 0 || region.private_proxy == 0 {
         return Err("grid mode needs a region port and two Robust proxy ports".to_string());
     }
-    let physics_line = if region.basic_physics {
-        "\n    physics = basicphysics"
+    // Q153a: the selection's own `[Startup]` lines for this region's kind. A
+    // C# region takes both keys the pin reads, `physics` to select the module
+    // and `meshing` because `JoltScene.Initialise` throws without it; the
+    // Ferroan region takes the `physics` pass-through Q153c reads and no
+    // `meshing` key, Ferroan having no mesher choice to set (D109). Empty for
+    // the shipped default, so no key appears where none appeared before.
+    let physics_line = if region.ferroan {
+        region.physics.ferroan_startup_lines()
     } else {
-        ""
+        region.physics.csharp_startup_lines()
     };
     // Q482c: the Ferroan home region's remote console, which the bot's
     // `teleport home` trigger speaks. The C# regions never carry it.
@@ -327,10 +353,18 @@ fn region_server_ini(region: &RegionIni<'_>) -> Result<String, String> {
         dir = region.regions_dir,
         http_port = region.http_port,
         http_bind = region.http_bind,
-        owner = live::ESTATE_OWNER,
+        owner = region.estate_owner,
         password = region.password,
         console_line = console_line,
     );
+    // Q153b: the key Pin10's loader names for a build you made yourself, and
+    // only for a C# region, where the overlaid library is not one the module
+    // has a record of. The Ferroan region links its own Jolt through
+    // `oxijolt-sys` and reads no native hash record, so a key written into its
+    // config would be one its own physics reader answers for nothing.
+    if !region.ferroan {
+        ini.push_str(region.physics.csharp_jolt_section());
+    }
     if let Some(capture) = region.capture {
         ini.push_str(&format!(
             "\n[ClientStack.LindenUDP]\n    CaptureFile = \"{capture}\"\n"
@@ -382,10 +416,24 @@ struct ServiceUris<'a> {
     griduser: Option<&'a str>,
     /// Remote agent-preferences service. Absent keeps the in-process connector.
     agentprefs: Option<&'a str>,
-    /// Remote presence reads. Login stays on the in-process service.
+    /// Remote presence reads. Absent keeps the in-process connector and the
+    /// Null provider in this process. With `--rust login` this names
+    /// `ferroan-robust`, because the mounted login writes the sessions the
+    /// regions and the settle probes read (Q36g2's decision one).
     presence: Option<&'a str>,
     /// Remote avatar service. Absent keeps the in-process connector.
     avatar: Option<&'a str>,
+    /// Remote inventory service. Absent keeps the in-process connector and its
+    /// `XInventoryInConnector` HTTP handler.
+    inventory: Option<&'a str>,
+    /// `ferroan-robust` serves login. True drops
+    /// `LLLoginServiceInConnector` from `[ServiceList]`, the way the other
+    /// `--rust` flags drop their connectors: a process cannot serve the same
+    /// root path twice, and the bot logs in at the Rust listener instead
+    /// (Q36g2). `[LoginService]` itself stays — without the connector nothing
+    /// loads it, and the section's keys are what a run that moves login back
+    /// to C# would read.
+    login: bool,
 }
 
 impl<'a> ServiceUris<'a> {
@@ -400,6 +448,8 @@ impl<'a> ServiceUris<'a> {
             agentprefs: None,
             presence: None,
             avatar: None,
+            inventory: None,
+            login: false,
         }
     }
 }
@@ -556,14 +606,45 @@ fn robust_ini(
             grid_module,
         )
     };
+    // XInventoryServicesConnector reads InventoryServerURI from
+    // [InventoryService] (XInventoryServicesConnector.cs 95-129, the read at
+    // 104). Login and the account service both load it with the IConfigSource,
+    // so one section serves both (LLLoginService.cs 240 and 245,
+    // UserAccountService.cs 76-79). The ServiceList handler is dropped so C#
+    // does not also listen on /xinventory.
+    // AllowDelete belongs to XInventoryService, which this configuration does
+    // not construct, so the remote section carries the URI alone.
+    let inventory_class = "OpenSim.Services.Connectors.dll:XInventoryServicesConnector";
+    let local_inventory = "OpenSim.Services.InventoryService.dll:XInventoryService";
+    let (inventory_connector, inventory_section, inventory_module) = if let Some(uri) =
+        services.inventory
+    {
+        service_uri(uri)?;
+        (
+            String::new(),
+            format!("[InventoryService]\n    InventoryServerURI = \"{uri}\"\n\n"),
+            inventory_class,
+        )
+    } else {
+        (
+            format!(
+                "    InventoryInConnector = \"{private_port}/OpenSim.Server.Handlers.dll:XInventoryInConnector\"\n"
+            ),
+            "[InventoryService]\n    \
+             LocalServiceModule = \"OpenSim.Services.InventoryService.dll:XInventoryService\"\n    \
+             AllowDelete = true\n\n"
+                .to_string(),
+            local_inventory,
+        )
+    };
     // LoginService.UserAccountService and the ServiceList connector are the
     // harness Robust loads of UserAccountService. The connector reads
     // UserAccountServerURI from [UserAccountService]. The account service's
     // GridUserService stays in process: it is a different class in the same
     // DLL. Login's GridUserService moves only when a grid-user URI is set.
-    // A remote account section still names AvatarService when that service is
-    // Rust: the connector ignores keys it does not read, and login reads the
-    // same class.
+    // A remote account section still names AvatarService and InventoryService
+    // when those services are Rust: the connector ignores keys it does not
+    // read, and login reads the same class.
     let (account_connector, account_section, login_account, allow_set_password) = if let Some(uri) =
         services.account
     {
@@ -573,10 +654,15 @@ fn robust_ini(
         } else {
             String::new()
         };
+        let remote_inventory = if services.inventory.is_some() {
+            format!("    InventoryService = \"{inventory_module}\"\n")
+        } else {
+            String::new()
+        };
         (
             String::new(),
             format!(
-                "[UserAccountService]\n    UserAccountServerURI = \"{uri}\"\n{remote_avatar}\n"
+                "[UserAccountService]\n    UserAccountServerURI = \"{uri}\"\n{remote_avatar}{remote_inventory}\n"
             ),
             "OpenSim.Services.Connectors.dll:UserAccountServicesConnector",
             "\n    AllowSetPassword = true",
@@ -592,7 +678,7 @@ fn robust_ini(
                  AuthenticationService = \"{account_auth}\"\n    \
                  PresenceService = \"OpenSim.Services.PresenceService.dll:PresenceService\"\n    \
                  GridService = \"{login_grid}\"\n    \
-                 InventoryService = \"OpenSim.Services.InventoryService.dll:XInventoryService\"\n    \
+                 InventoryService = \"{inventory_module}\"\n    \
                  AvatarService = \"{avatar_module}\"\n    \
                  GridUserService = \"OpenSim.Services.UserAccountService.dll:GridUserService\"\n    \
                  CreateDefaultAvatarEntries = true\n\n"
@@ -667,8 +753,12 @@ fn robust_ini(
             .to_string(),
         )
     };
-    // Login writes presence itself until Q36. A URI drops the HTTP connector
-    // and is what a region reads. The in-process module stays.
+    // A presence URI drops the HTTP connector and is what a region reads;
+    // the in-process module stays for Robust's own use. Since Q36g2 a
+    // `--rust login` run sets it: the mounted login's `LoginAgent` and
+    // `LogoutAgent` write the presence service `ferroan-robust` opened, so
+    // the regions and the settle probes must read that one and not a second
+    // Null instance in this process.
     let login_presence = "OpenSim.Services.PresenceService.dll:PresenceService";
     let (presence_connector, presence_section) = if let Some(uri) = services.presence {
         service_uri(uri)?;
@@ -697,6 +787,18 @@ fn robust_ini(
             .to_string(),
         )
     };
+    // `--rust login` (Q36g2): `ferroan-robust` serves the login connector,
+    // so Robust's `[ServiceList]` drops the line the way the other six flags
+    // drop theirs. `ferrobot` and `ferroan-bot` then log in at the Rust
+    // listener, and the `[LoginService]` section below is inert — with no
+    // connector nothing loads it.
+    let login_connector = if services.login {
+        String::new()
+    } else {
+        format!(
+            "    LLLoginServiceInConnector = \"{public_port}/OpenSim.Server.Handlers.dll:LLLoginServiceInConnector\"\n"
+        )
+    };
     Ok(format!(
         r#"[Const]
     BaseHostname = "{bind}"
@@ -716,10 +818,8 @@ fn robust_ini(
     bind_ip_address = "{bind}"
 
 [ServiceList]
-{asset_connector}    InventoryInConnector = "{private_port}/OpenSim.Server.Handlers.dll:XInventoryInConnector"
-{grid_connector}    GridInfoServerInConnector = "{public_port}/OpenSim.Server.Handlers.dll:GridInfoServerInConnector"
-{auth_connector}{avatar_connector}    LLLoginServiceInConnector = "{public_port}/OpenSim.Server.Handlers.dll:LLLoginServiceInConnector"
-{presence_connector}{account_connector}{griduser_connector}{prefs_connector}    FriendsServiceConnector = "{private_port}/OpenSim.Server.Handlers.dll:FriendsServiceConnector"
+{asset_connector}{inventory_connector}{grid_connector}    GridInfoServerInConnector = "{public_port}/OpenSim.Server.Handlers.dll:GridInfoServerInConnector"
+{auth_connector}{avatar_connector}{login_connector}{presence_connector}{account_connector}{griduser_connector}{prefs_connector}    FriendsServiceConnector = "{private_port}/OpenSim.Server.Handlers.dll:FriendsServiceConnector"
     MapAddServiceConnector = "{private_port}/OpenSim.Server.Handlers.dll:MapAddServiceConnector"
     MapGetServiceConnector = "{public_port}/OpenSim.Server.Handlers.dll:MapGetServiceConnector"
     MuteListConnector = "{private_port}/OpenSim.Server.Handlers.dll:MuteListServiceConnector"
@@ -728,11 +828,7 @@ fn robust_ini(
     StorageProvider = "OpenSim.Data.SQLite.dll"
     ConnectionString = "{accounts}"
 
-{asset_section}[InventoryService]
-    LocalServiceModule = "OpenSim.Services.InventoryService.dll:XInventoryService"
-    AllowDelete = true
-
-{grid_section}{auth_section}{account_section}{griduser_section}{prefs_section}{presence_section}{avatar_section}[FriendsService]
+{asset_section}{inventory_section}{grid_section}{auth_section}{account_section}{griduser_section}{prefs_section}{presence_section}{avatar_section}[FriendsService]
     LocalServiceModule = "OpenSim.Services.FriendsService.dll:FriendsService"
 
 [MuteListService]
@@ -747,7 +843,7 @@ fn robust_ini(
     UserAccountService = "{login_account}"
     GridUserService = "{login_griduser}"
     AuthenticationService = "{login_auth}"
-    InventoryService = "OpenSim.Services.InventoryService.dll:XInventoryService"
+    InventoryService = "{inventory_module}"
     AvatarService = "{avatar_module}"
     PresenceService = "{login_presence}"
     GridService = "{login_grid}"
@@ -890,13 +986,21 @@ const PROXY_ROBUST_PRIVATE: usize = 0;
 const PROXY_ROBUST_PUBLIC: usize = 1;
 const PROXY_HOME: usize = 2;
 const PROXY_NEIGHBOUR: usize = 3;
+/// The capture in front of the Rust presence listener (Q36g2). Only a
+/// `--region ferroan --rust login` run starts it, and `upstream_stopping` on
+/// an index the run never bound is a no-op, so the stop order can name it
+/// unconditionally.
+const PROXY_PRESENCE: usize = 4;
 
 /// The proxies in front of home, the neighbour and Robust, in the order
 /// `Grid::stop` stops those servers.
 const STOP_ORDER: [&[usize]; 3] = [
     &[PROXY_HOME],
     &[PROXY_NEIGHBOUR],
-    &[PROXY_ROBUST_PRIVATE, PROXY_ROBUST_PUBLIC],
+    // The presence capture's upstream is `ferroan-robust`, so it is marked
+    // with Robust's own two: home stops first and its stop-time
+    // `logoutregion` reaches it while that upstream is still meant to be up.
+    &[PROXY_ROBUST_PRIVATE, PROXY_ROBUST_PUBLIC, PROXY_PRESENCE],
 ];
 
 /// Stop each started server in `STOP_ORDER`, marking its proxies first.
@@ -928,6 +1032,11 @@ struct Grid {
     rust_assets: Option<crate::assets::Owned>,
     proxies: Option<crate::live_proxy::Proxies>,
     passwords: Vec<String>,
+    /// The second grid's HG Robust and region (Q37a1a), when `--hg` asked
+    /// for them. Neither carries a proxy or a capture; the region stops
+    /// before its Robust, as the first grid's regions stop before theirs.
+    hg_robust: Option<Proc>,
+    hg_region: Option<Proc>,
     _state: crate::grid_state::Run,
 }
 
@@ -938,6 +1047,8 @@ impl Grid {
             [&mut self.home, &mut self.neighbour, &mut self.robust],
             self.proxies.as_ref(),
         );
+        drop(self.hg_region.take());
+        drop(self.hg_robust.take());
         drop(self.rust_assets.take());
         self.proxies
             .take()
@@ -994,18 +1105,49 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     let scenario = spec.scenario.as_str();
     let ferroan = spec.ferroan_region;
     let rust_assets = spec.rust_assets();
-    let rust_accounts = spec.rust_accounts();
-    let rust_auth = spec.rust_auth();
-    let rust_avatar = spec.rust_avatar();
-    let rust_griduser = spec.rust_griduser();
+    // Q36g2's decision one (`docs/found/Q36g1.md`'s first recommendation):
+    // `--rust login` **subsumes** the seven-service wiring rather than
+    // riding beside it. Ferroan's mount refuses a `[LoginService]` section
+    // carrying fewer than the seven sections the seam reads, so a run that
+    // serves login configures all seven and the C# side points at the one
+    // Rust process; a run that does not ask for login is unchanged. The
+    // seven are `live_args::rust_service_union`'s and not this function's:
+    // the union is pure, carries the reasoning and the one section that is
+    // not a flag, and `a_login_run_wires_the_seven_services` pins it.
+    // Presence is deliberately not `--rust presence`: that flag on SQLite
+    // leaves presence in the C# process, the opposite of what a login
+    // writing sessions needs, so login's presence is a section of its own on
+    // the Null provider and `rust_login_presence` carries it. Destructured
+    // rather than read field by field, so an eighth service in the union is
+    // a compile error here and not a silent omission.
+    let rust_login = spec.rust_login();
+    let crate::live_args::RustServiceUnion {
+        accounts: rust_accounts,
+        auth: rust_auth,
+        avatar: rust_avatar,
+        griduser: rust_griduser,
+        grid: rust_grid,
+        login_presence: rust_login_presence,
+        inventory: rust_inventory,
+    } = crate::live_args::rust_service_union(spec);
     let rust_agentprefs = spec.rust_agentprefs();
     let rust_presence = spec.rust_presence();
-    let rust_grid = spec.rust_grid();
     let rust_groups = spec.rust_groups();
     let rust_profiles = spec.rust_profiles();
+    if rust_presence && rust_login {
+        return Err(
+            "--rust presence on SQLite leaves presence in the C# process; --rust login serves it from ferroan-robust, so the two cannot both be asked for".to_string(),
+        );
+    }
     if rust_presence && spec.db != crate::live_args::Database::Sqlite {
         return Err(
             "the grid harness starts on sqlite; live compare presence --db mysql or pgsql shares the table"
+                .to_string(),
+        );
+    }
+    if spec.hg && docker {
+        return Err(
+            "the Docker smoke run starts one grid; --hg needs a host run: cargo xtask live run <scenario> grid --hg"
                 .to_string(),
         );
     }
@@ -1017,6 +1159,11 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     };
     if ferroan && matches!(row.ferroan, ferroan_bot::register::Ferroan::Deny) {
         return Err(ferroan_bot::register::ferroan_denied());
+    }
+    if spec.hg && row.runner == ferroan_bot::register::Runner::Handoff {
+        return Err(format!(
+            "--hg does not run with the {scenario} scenario: it stops the grid before a second grid starts"
+        ));
     }
     if let Some(message) = row.ferroan.require_message()
         && !ferroan
@@ -1049,7 +1196,15 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         || rust_avatar
         || rust_grid
         || rust_groups
-        || rust_profiles;
+        || rust_profiles
+        // Redundant while `rust_login` ORs the flags above, and stated
+        // anyway: the port the login run allocates is the same one port, and
+        // a future flag that drops one of those ORs must not silently stop
+        // allocating. `rust_inventory` is the union's seventh — Q28g's
+        // `--rust inventory` flag OR-ed with the login — and it is named here
+        // for the reason the login is.
+        || rust_inventory
+        || rust_login;
     let port_count = 6
         + usize::from(rust_services)
         + usize::from(needs_region_metrics)
@@ -1065,6 +1220,16 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     let region_metrics = needs_region_metrics.then(|| ports[6 + usize::from(rust_services)]);
     let robust_metrics = rust_services
         .then(|| ports[6 + usize::from(rust_services) + usize::from(needs_region_metrics)]);
+    // The second grid's slots (Q37a1a), allocated only when `--hg` asked
+    // for them: a run without `--hg` allocates exactly the ports it always
+    // did, and the slots carry no fixture port to rewrite. Taking them moves
+    // the dynamic floor past them; a run that does not take them keeps the
+    // whole tail for dynamic allocation.
+    let hg_ports = if spec.hg {
+        Some(crate::ports::alloc_second_grid()?)
+    } else {
+        None
+    };
     let root = grid_root();
     if root.exists() {
         fs::remove_dir_all(&root)
@@ -1101,17 +1266,53 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         rust_assets: None,
         proxies: None,
         passwords: vec![estate.clone(), chat.clone()],
+        hg_robust: None,
+        hg_region: None,
         _state: state,
     };
+    // The address of this run's presence service, which since Q36g2 is
+    // `ferroan-robust`'s when the login moved there and C# Robust's private
+    // port otherwise. `capture_missing_presence` and the presence capture
+    // below read it from here, so one expression names it for both.
+    let presence_upstream = match (rust_login_presence, rust_port) {
+        (true, Some(port)) => SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+        _ => SocketAddr::from((ROBUST_BIND, robust_private)),
+    };
+    // Q36g2: `--region ferroan --rust login` sends the Ferroan region's
+    // presence calls to the Rust listener, where no proxy of the run sits in
+    // front of it, so neither `logoutregion` is in a capture and
+    // `compare_logout_region` has nothing to read. A capturing proxy in front
+    // of that listener witnesses both, and the home region's
+    // `PresenceServerURI` is the one thing that moves behind it: the C#
+    // neighbour, Robust's own `[PresenceService]`, the settle probes and the
+    // bot keep the listener they have always used. Its port comes from the
+    // run's dynamic tail, so every other configuration allocates exactly the
+    // ports it always did.
+    let presence_capture = if ferroan && rust_login_presence {
+        Some(root.join("proxy-presence.cap"))
+    } else {
+        None
+    };
+    let presence_listen = match &presence_capture {
+        Some(_) => Some(SocketAddr::from((ADVERTISED, live::allocate_port()?))),
+        None => None,
+    };
+    // The URI the home region's `PresenceServerURI` rewrite carries: the
+    // proxy's own address when this run bound one, and the listener the rest
+    // of the run reads otherwise.
+    let presence_proxy_uri = presence_listen.map(|address| format!("http://{address}"));
     let captures = ProxyPaths {
         robust_private: root.join("proxy-robust-private.cap"),
         robust_public: root.join("proxy-robust-public.cap"),
         home: root.join("proxy-home.cap"),
         neighbour: root.join("proxy-neighbour.cap"),
+        presence: presence_capture.clone(),
     };
-    // In the order of PROXY_ROBUST_PRIVATE, PROXY_ROBUST_PUBLIC, PROXY_HOME
-    // and PROXY_NEIGHBOUR, which STOP_ORDER uses.
-    grid.proxies = Some(start_proxies(&[
+    // In the order of PROXY_ROBUST_PRIVATE, PROXY_ROBUST_PUBLIC, PROXY_HOME,
+    // PROXY_NEIGHBOUR and PROXY_PRESENCE, which STOP_ORDER uses. The fifth
+    // bind exists only for the configuration above, so the indexes below it
+    // are the ones every run has.
+    let mut binds = vec![
         (
             SocketAddr::from((ADVERTISED, private_proxy)),
             SocketAddr::from((ROBUST_BIND, robust_private)),
@@ -1132,7 +1333,11 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             SocketAddr::from((NEIGHBOUR_BIND, neighbour_port)),
             captures.neighbour.clone(),
         ),
-    ])?);
+    ];
+    if let (Some(path), Some(listen)) = (presence_capture.clone(), presence_listen) {
+        binds.push((listen, presence_upstream, path));
+    }
+    grid.proxies = Some(start_proxies(&binds)?);
     let udp_relay = if ferroan && row.relay {
         Some(
             require_started(&grid.proxies, "proxies")?
@@ -1155,6 +1360,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         agentprefs_uri,
         profiles_uri,
         avatar_uri,
+        inventory_uri,
     ) = if let Some(port) = rust_port {
         let uri = format!("http://127.0.0.1:{port}");
         let asset_database = if rust_assets {
@@ -1230,6 +1436,17 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         } else {
             None
         };
+        // The login's seventh section, and the store `--rust inventory`
+        // serves (Q28g). `[InventoryService]` selects the service in an ini
+        // with no connector list, the way `[Groups]` does, and the reply's
+        // inventory skeleton reads this store (Q36g2).
+        let inventory_database = if rust_inventory {
+            let database = root.join("inventory.db");
+            copy_sqlite_fixture("XInventoryStore.db", &database)?;
+            Some(database)
+        } else {
+            None
+        };
         let (log_name, ini_name) = if rust_accounts
             || rust_auth
             || rust_griduser
@@ -1238,11 +1455,17 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             || rust_grid
             || rust_groups
             || rust_profiles
+            || rust_inventory
+            || rust_login
         {
             ("rust-services.log", "rust-services.ini")
         } else {
             ("assets-ferroan.log", "assets-ferroan.ini")
         };
+        // One library tree for both sides of a login compare: the C# Robust's
+        // `[LibraryService] DefaultLibrary` names the same file
+        // (`start_robust_at`), so the two replies carry the same folders.
+        let library_file = live::library_path();
         grid.rust_assets = Some(crate::assets::start_grid_services(
             crate::assets::GridServiceDatabases {
                 asset: asset_database.as_deref(),
@@ -1258,6 +1481,17 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                 avatar: avatar_database.as_deref(),
                 groups: groups_database.as_deref(),
                 profiles: profiles_database.as_deref(),
+                inventory: inventory_database.as_deref(),
+                // Presence follows the login (Q36g2's decision one): the
+                // Null provider keeps the sessions in this process, which is
+                // the one the mounted login writes and the C# regions and
+                // the settle probes read. SQLite has no IPresenceData, so
+                // this is a flag and not a database.
+                presence: rust_login_presence,
+                // The library the reply's library sections read, and the
+                // section that selects the native login service. `None`
+                // leaves login off and writes neither section.
+                login: rust_login.then_some(library_file.as_path()),
             },
             port,
             robust_metrics,
@@ -1292,6 +1526,15 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         if rust_profiles {
             println!("live: rust profiles on {uri}");
         }
+        if rust_inventory {
+            println!("live: rust inventory on {uri}");
+        }
+        if rust_login {
+            println!("live: rust login on {uri}");
+            println!(
+                "live: login subsumes the seven services; presence, the regions' PresenceServerURI and the settle probes follow it"
+            );
+        }
         (
             rust_assets.then(|| uri.clone()),
             rust_accounts.then(|| uri.clone()),
@@ -1300,10 +1543,16 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             rust_griduser.then(|| uri.clone()),
             rust_agentprefs.then(|| uri.clone()),
             rust_profiles.then(|| uri.clone()),
-            rust_avatar.then_some(uri),
+            rust_avatar.then(|| uri.clone()),
+            // The inventory store the mounted login reads its skeleton from
+            // (Q36g2), and the one `--rust inventory` serves (Q28g). `None`
+            // leaves the skeleton on C# Robust, which is where it has always
+            // gone; the flag or the login moves the service, the skeleton and
+            // both regions' `InventoryServerURI` with it.
+            rust_inventory.then_some(uri),
         )
     } else {
-        (None, None, None, None, None, None, None, None)
+        (None, None, None, None, None, None, None, None, None)
     };
     if rust_presence {
         println!("live: presence stays in the C# process (sqlite Null)");
@@ -1330,6 +1579,55 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     println!(
         "live: grid Robust on {ROBUST_BIND}:{robust_public} (private {robust_private}), proxies {public_proxy}/{private_proxy}"
     );
+    // The one Rust listener the subsumed services and the login share
+    // (Q36g2's decision one). It is the same string the service URIs above
+    // carry, recomputed rather than moved out of their tuple so the presence
+    // rewrite, the settle probes and the bot's `login_uri` can all name it
+    // without borrowing one of the eight.
+    let rust_uri = rust_port.map(|port| format!("http://127.0.0.1:{port}"));
+    // The URI both regions' `GridCommon.ini` rewrite sends `PresenceServerURI`
+    // to, and the one the settle probes read Presence from. It is `Some`
+    // exactly when `ferroan-robust` carries a `[PresenceService]` section,
+    // which since Q36g2 is exactly when login is served from it.
+    let region_presence_uri = if rust_login_presence {
+        rust_uri.clone()
+    } else {
+        None
+    };
+    // The home region's `PresenceServerURI`: the capturing proxy's address
+    // when this run bound one (Q36g2), and the listener itself otherwise.
+    // Only the home region moves — it is the one whose two `logoutregion`
+    // calls `compare_logout_region` reads — so the C# neighbour keeps reading
+    // the listener directly, as do Robust's own presence section, the settle
+    // probes and the bot.
+    let home_presence_uri = match &presence_proxy_uri {
+        Some(uri) => Some(uri.clone()),
+        None => region_presence_uri.clone(),
+    };
+    let private_probe_uri = format!("http://{ADVERTISED}:{private_proxy}");
+    // Where the settle, the online observation and the bot's own service
+    // probes read Presence from. Every probe the `online` tuple feeds is a
+    // Presence or GridUser read, so a login that moves retargets all of them
+    // (Q36g2's decision one); GridUser keeps its own fallback to Robust's
+    // private proxy, which `--rust griduser` and `--rust login` both replace
+    // with the Rust listener before it is reached. The probes read the
+    // listener itself and not the home region's presence capture: a capture
+    // witnesses what the region posted, and a probe has to read the service.
+    let presence_probe_uri = region_presence_uri
+        .clone()
+        .unwrap_or_else(|| private_probe_uri.clone());
+    // Where `ferroan-bot` and Ferrobot log in. The row names the Rust
+    // listener for both; without `--rust login` the two keep the addresses
+    // they have always used, the bot on Robust's own public port and
+    // Ferrobot on the public proxy in front of it.
+    let bot_login_uri = match (rust_login, rust_uri.as_deref()) {
+        (true, Some(uri)) => format!("{uri}/"),
+        _ => format!("http://{ROBUST_BIND}:{robust_public}/"),
+    };
+    let ferrobot_login_uri = match (rust_login, rust_uri.as_deref()) {
+        (true, Some(uri)) => format!("{uri}/"),
+        _ => format!("http://{ADVERTISED}:{public_proxy}/"),
+    };
     grid.robust = Some(start_robust(
         &root,
         robust_public,
@@ -1343,15 +1641,38 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             grid: grid_uri.as_deref(),
             griduser: griduser_uri.as_deref(),
             agentprefs: agentprefs_uri.as_deref(),
-            presence: None,
+            presence: if rust_login_presence {
+                rust_uri.as_deref()
+            } else {
+                None
+            },
             avatar: avatar_uri.as_deref(),
+            inventory: inventory_uri.as_deref(),
+            login: rust_login,
         },
         docker,
     )?);
-    if rust_accounts || rust_griduser || rust_agentprefs || rust_avatar || rust_grid {
+    if rust_accounts
+        || rust_griduser
+        || rust_agentprefs
+        || rust_avatar
+        || rust_grid
+        || rust_inventory
+        || rust_login
+    {
         let log = require_started(&grid.robust, "Robust")?.log.clone();
         let text = fs::read_to_string(&log)
             .map_err(|error| format!("could not read {}: {error}", log.display()))?;
+        // Q36g2: the loader logs the same line for every connector it
+        // loads (`GridServiceConnectorLoader.cs` 123), so a
+        // `LLLoginServiceInConnector` line here witnesses the C# process
+        // serving a login the run moved to `ferroan-robust`.
+        if rust_login && in_process_connector(&text, "LLLoginServiceInConnector") {
+            return Err(
+                "C# Robust loaded LLLoginServiceInConnector in process; --rust login requires the connector to be dropped"
+                    .to_string(),
+            );
+        }
         if rust_grid && in_process_connector(&text, "GridServiceConnector") {
             return Err(
                 "C# Robust loaded GridServiceConnector in process; --rust grid requires the remote connector"
@@ -1382,11 +1703,18 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                     .to_string(),
             );
         }
+        if rust_inventory && in_process_connector(&text, "XInventoryInConnector") {
+            return Err(
+                "C# Robust loaded XInventoryInConnector in process; --rust inventory requires the remote connector"
+                    .to_string(),
+            );
+        }
     }
     provision_account(
         require_started_mut(&mut grid.robust, "Robust")?,
         account_uri.as_deref(),
         auth_uri.as_deref(),
+        inventory_uri.as_deref(),
         robust_private,
         AccountSeed {
             first: "Test",
@@ -1401,6 +1729,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         require_started_mut(&mut grid.robust, "Robust")?,
         account_uri.as_deref(),
         auth_uri.as_deref(),
+        inventory_uri.as_deref(),
         robust_private,
         AccountSeed {
             first: "Chat",
@@ -1413,6 +1742,14 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     )?;
     let publish = live::publish_dir();
     live::copy_example(&publish, "GridCommon.ini")?;
+    // Q153b: build or reuse the deterministic library and overlay it over the
+    // published region output before any region starts, checking the record on
+    // both sides of the copy. Each region's working directory symlinks the
+    // publish tree, so one overlay serves the home region and the neighbour.
+    // Only a `--physics jolt` run reaches this.
+    if spec.physics.is_jolt() {
+        crate::jolt_library::overlay_for_run(&crate::repo_root(), &publish)?;
+    }
     let source = live::source_dir();
     println!("live: grid region {HOME_NAME} on {HOME_BIND}:{home_port}");
     let home = RegionStart {
@@ -1420,6 +1757,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         login_only: ferroan || row.login_only,
         name: HOME_NAME,
         uuid: live::REGION_UUID,
+        estate_owner: live::ESTATE_OWNER,
         x: HOME_X,
         y: HOME_Y,
         http_bind: HOME_BIND,
@@ -1448,8 +1786,18 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         griduser_uri: griduser_uri.clone(),
         agentprefs_uri: agentprefs_uri.clone(),
         profiles_uri: profiles_uri.clone(),
-        presence_uri: None,
+        // Q36g2's decision one: presence follows the login. The mounted
+        // login's `LoginAgent`/`LogoutAgent` write the presence service
+        // `ferroan-robust` opened, so the home region reads that one and not
+        // a second Null instance of its own. Gated on the login's presence
+        // section and not on `rust_uri`: a run with `--rust assets` alone
+        // has a Rust listener that serves no presence. Under
+        // `--region ferroan --rust login` it is the capturing proxy in front
+        // of that listener instead (Q36g2), so both of the region's
+        // `logoutregion` calls are witnessed.
+        presence_uri: home_presence_uri.clone(),
         avatar_uri: avatar_uri.clone(),
+        inventory_uri: inventory_uri.clone(),
         metrics_port: region_metrics,
         parcel_seed: ParcelSeed::scenario(scenario),
         store: region_store(row.home_store),
@@ -1457,7 +1805,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         viewer_cache: row.viewer_cache,
         probe_parts: scenario == "prim-probes",
         sit_store: scenario == "seeded-sit",
-        basic_physics: spec.basic_physics && !ferroan,
+        physics: spec.physics,
         groups_uri: groups_uri.clone(),
         objects_culling: scenario == "object-culling" || scenario == "object-culling-edge",
         // Q482c: the C# home region's probe mirrors llTeleportAgentHome and
@@ -1504,6 +1852,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             login_only: row.login_only,
             name: NEIGHBOUR_NAME,
             uuid: NEIGHBOUR_UUID,
+            estate_owner: live::ESTATE_OWNER,
             x: NEIGHBOUR_X + u32::from(ParcelSeed::scenario(scenario) == Some(ParcelSeed::Legacy)),
             y: NEIGHBOUR_Y,
             http_bind: NEIGHBOUR_BIND,
@@ -1522,8 +1871,12 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             griduser_uri: griduser_uri.clone(),
             agentprefs_uri: agentprefs_uri.clone(),
             profiles_uri: profiles_uri.clone(),
-            presence_uri: None,
+            // The neighbour reads the same presence service the home region
+            // does (Q36g2's decision one): a child agent's session is written
+            // by the login either side of a hop.
+            presence_uri: region_presence_uri.clone(),
             avatar_uri: avatar_uri.clone(),
+            inventory_uri: inventory_uri.clone(),
             metrics_port: None,
             store: region_store(row.neighbour_store),
             patch_materials: false,
@@ -1532,7 +1885,26 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             sit_store: false,
             parcel_seed: None,
             groups_uri: None,
-            basic_physics: spec.basic_physics && row.name != "child-mirror",
+            // The child-mirror neighbour is the Ferroan region, not the C#
+            // build: Q80b made that row's neighbour Ferroan and suppressed the
+            // selection for it in the same commit, and the child-mirror policy
+            // keeps the home region C# and refuses `--region ferroan`
+            // (the ChildMirror arm of `enforce_flags`). The Pin8 capture the
+            // row compares against is the C# region's; the neighbour is not it.
+            // `physics = basicphysics` is that C# module's key, and the
+            // Ferroan reader takes `[Startup] physics` and warns for anything
+            // that is not exactly `Jolt` (`jolt_config.rs` 358-366), so a
+            // selection the capture does not carry is not written into it.
+            // Both non-Jolt fragments are empty for a Ferroan region
+            // (`ferroan_startup_lines`), which makes the suppression
+            // byte-inert today; it stays because the field now names a
+            // selection rather than a boolean, and `region_server_ini` takes
+            // the fragment by the region's own kind (Q153a).
+            physics: if row.name == "child-mirror" {
+                Physics::Shipped
+            } else {
+                spec.physics
+            },
             objects_culling: false,
             // Q482c: the neighbour is the C# build on both sides; its probe
             // fires the within and cross-back legs for the fixture and the
@@ -1547,6 +1919,27 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         &grid.passwords,
         docker,
     )?);
+    // The second grid (Q37a1a), when `--hg` asked for it: its HG Robust,
+    // its account and its region, after the first grid is fully up. Its
+    // estate password joins the redaction list before anything can print
+    // it; the witness lines join the report at the end of the run.
+    let hg_witness = if let Some(hg_allocated) = hg_ports.as_deref() {
+        let hg_estate = live::generate_password()?;
+        grid.passwords.push(hg_estate.clone());
+        let second = grid_hg::start_second_grid(
+            &root,
+            &publish,
+            &source,
+            hg_allocated,
+            &hg_estate,
+            &grid.passwords,
+        )?;
+        grid.hg_robust = Some(second.robust);
+        grid.hg_region = Some(second.region);
+        second.witness
+    } else {
+        String::new()
+    };
     let home_log = require_started(&grid.home, "home region")?.log.clone();
     let meter = watch_grid(&grid, ferroan, docker)?;
     let stored_appearance = if !ferroan && row.compare == ferroan_bot::register::Compare::Login {
@@ -1571,12 +1964,16 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         let extra = docker.then(|| crate::docker::host_log_dir(crate::docker::NAME_HOME));
         ferroan_bot::set_log_redaction_check(true, extra);
     }
+    // Q808: one session ledger per invocation, shared by every bot run, so
+    // the post-run settles recover at most one lost C# region logout per
+    // user per run and the final summary counts every recovery.
+    let ledger = std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new());
     let report = if let Some(executable) = ferrobot_binary {
-        let private_uri = format!("http://{ADVERTISED}:{private_proxy}");
+        let private_uri = private_probe_uri.clone();
         let griduser_probe = griduser_uri.as_deref().unwrap_or(private_uri.as_str());
         let harness = live::harness(
-            &format!("http://{ADVERTISED}:{public_proxy}/"),
-            &private_uri,
+            &ferrobot_login_uri,
+            &presence_probe_uri,
             griduser_probe,
             &estate,
             &chat,
@@ -1620,12 +2017,12 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             .build()
             .map_err(|error| format!("could not start limits runtime: {error}"))?;
         let line = runtime.block_on(crate::limits_probe::run(
-            &format!("http://{ROBUST_BIND}:{robust_public}/"),
+            &bot_login_uri,
             &estate,
             home_port,
             &format!("http://127.0.0.1:{metrics_port}"),
             &home_log,
-            &format!("http://{ADVERTISED}:{private_proxy}"),
+            &presence_probe_uri,
         ))?;
         Ok(BotReport {
             child: None,
@@ -1641,7 +2038,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                 format!("http://127.0.0.1:{port}"),
             )
         });
-        let private_uri = format!("http://{ADVERTISED}:{private_proxy}");
+        let private_uri = private_probe_uri.clone();
         let griduser_probe = griduser_uri.clone().unwrap_or_else(|| private_uri.clone());
         // Q482c: the Ferroan home region's remote console, which the bot's
         // `teleport home` trigger speaks. Only the Ferroan side carries it.
@@ -1655,13 +2052,13 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             .map(|url| (url, CONSOLE_USER, estate.as_str()));
         run_bot(
         scenario,
-        spec.basic_physics,
-        &format!("http://{ROBUST_BIND}:{robust_public}/"),
+        &bot_login_uri,
         &estate,
         &chat,
         &home_log,
         ferroan,
-        (&private_uri, &griduser_probe, &root, ferroan),
+        (&presence_probe_uri, &griduser_probe, &root, ferroan, login_probe::LoginLeg::First, spec.physics),
+        std::sync::Arc::clone(&ledger),
         status.as_ref().map(|(region, metrics)| (region.as_str(), metrics.as_str())),
         Some(meter.after_login()),
         stored_appearance.as_deref(),
@@ -1681,21 +2078,50 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                     }
                     report.lines.push_str("\nmetrics: root agents 0 after logout");
                 }
-                let second = run_bot(scenario, spec.basic_physics, &format!("http://{ROBUST_BIND}:{robust_public}/"), &estate, &chat, &home_log, true, (&private_uri, &griduser_probe, &root, true), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
+                // Q833: this arm logs in twice too, and the live online file holds
+                // only the last leg to write it. Both legs' observations are
+                // copied out here so that what the stand-in answered on the first
+                // login survives the run and can be committed as the capture the
+                // gate reads for the pair it holds. The Ferroan arm copies the
+                // online file alone: its proxy carries no private capture to cut,
+                // which is why the C# arm's `snapshot_first_login` is not used.
+                login_capture::snapshot_online_leg(&root, "first")?;
+                let second = run_bot(scenario, &bot_login_uri, &estate, &chat, &home_log, true, (&presence_probe_uri, &griduser_probe, &root, true, login_probe::LoginLeg::Second, spec.physics), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
+                login_capture::snapshot_online_leg(&root, "second")?;
                 report.http.extend(second.http);
+                // Q833: the second leg's own arrival line is what witnesses that
+                // this login was read against the fixture's second block and on
+                // which axes, so it travels into the report instead of being
+                // discarded with the rest of the leg's text. The summary under it
+                // is unchanged.
+                if row.observe_login {
+                    let arrival = second.lines.lines()
+                        .find(|line| line.starts_with("root arrival:"))
+                        .ok_or("the second login's report carries no root-arrival line")?;
+                    report.lines.push('\n');
+                    report.lines.push_str(arrival);
+                }
                 report.lines.push_str("\nlogout state: GridUser offline, Presence empty; second login and logout pass");
             }
-            if !ferroan && rust_avatar && row.compare == ferroan_bot::register::Compare::Login {
+            // Q833: the C# arm logs in twice too, so that a Ferroan run's
+            // second login — which arrives at the row the first one's logout
+            // left — is compared with a C# second login and not with a C#
+            // first one. Both legs' observations are snapshotted here, because
+            // the live online file holds only the last one to write it.
+            if !ferroan && row.compare == ferroan_bot::register::Compare::Login {
                 login_capture::snapshot_first_login(&root)?;
-                let owner = uuid::Uuid::parse_str(live::ESTATE_OWNER)
-                    .map_err(|_| "estate owner id is not a uuid".to_string())?;
-                avatars_capture::wait_for_owner_appearance(&root.join("capture-udp.cap"), owner)?;
-                let second = run_bot(scenario, spec.basic_physics, &format!("http://{ROBUST_BIND}:{robust_public}/"), &estate, &chat, &home_log, false, (&private_uri, &griduser_probe, &root, false), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
+                if rust_avatar {
+                    let owner = uuid::Uuid::parse_str(live::ESTATE_OWNER)
+                        .map_err(|_| "estate owner id is not a uuid".to_string())?;
+                    avatars_capture::wait_for_owner_appearance(&root.join("capture-udp.cap"), owner)?;
+                }
+                let second = run_bot(scenario, &bot_login_uri, &estate, &chat, &home_log, false, (&presence_probe_uri, &griduser_probe, &root, false, login_probe::LoginLeg::Second, spec.physics), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
                 report.http.extend(second.http);
+                login_capture::snapshot_second_login(&root)?;
                 report.lines.push_str("\nsecond login: pass");
             }
             let line = runtime.block_on(login_probe::probe(&format!("http://{ADVERTISED}:{home_port}"), &root, ferroan))?;
-            capture_missing_presence(SocketAddr::from((ROBUST_BIND, robust_private)), &root)?;
+            capture_missing_presence(presence_upstream, &root)?;
             report.lines.push('\n'); report.lines.push_str(&line);
         }
         if ferroan && row.inventory_probe {
@@ -1704,9 +2130,9 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                 .build()
                 .map_err(|error| format!("could not start inventory probe runtime: {error}"))?;
             let line = runtime.block_on(crate::inventory_probe::compare(
-                &format!("http://{ROBUST_BIND}:{robust_public}/"),
+                &bot_login_uri,
                 &estate,
-                &format!("http://{ADVERTISED}:{private_proxy}"),
+                &presence_probe_uri,
                 &root,
             ))?;
             report.lines.push('\n');
@@ -1773,7 +2199,9 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     // Rust service, so it runs before the regions are stopped.
     let grid_note = grid_service_note(grid_uri.as_deref());
     let cleanup = grid.stop();
-    let report = match (
+    // `mut` because the login-position substitution below appends a line to
+    // the report the run made (Q36g2).
+    let mut report = match (
         report,
         relay_result,
         cleanup,
@@ -1815,6 +2243,19 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                 report.lines.push('\n');
                 report.lines.push_str(&line);
             }
+            if !hg_witness.is_empty() {
+                report.lines.push('\n');
+                report.lines.push_str(&hg_witness);
+            }
+            // Q808: the report drains the invocation's shared ledger once —
+            // every cleared row's naming line, including one a second bot run
+            // recorded (that run's own report lines are replaced by its fixed
+            // "second login" line above) — then the summary count they
+            // reconcile with.
+            for line in login_probe::recovery_readout(&ledger) {
+                report.lines.push('\n');
+                report.lines.push_str(&line);
+            }
             report
         }
         (report, relay, cleanup, scrape, smoke, redaction, memory, griduser_note, grid_note) => {
@@ -1832,6 +2273,10 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             .into_iter()
             .flatten()
             .collect::<Vec<_>>();
+            // Q808: a recovery recorded before the failure stays visible —
+            // the ledger's cleared rows and the count, through the same
+            // readout the success report ends with.
+            parts.extend(login_probe::recovery_readout(&ledger));
             if !diag_note.is_empty() {
                 parts.push(diag_note);
             }
@@ -1841,13 +2286,25 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     let proxy_report = proxy_report(&captures, &grid.passwords)?;
     let compare = row.compare;
     if compare == ferroan_bot::register::Compare::Login && !ferroan {
-        if rust_avatar {
-            login_probe::verify_csharp_login_files(
+        if rust_griduser {
+            // Q36g2: the region posts `setposition` at `GridUserServerURI`,
+            // which this run rewrites to the Rust listener, and no proxy of
+            // the run sits in front of it — so the capture the check below
+            // reads holds no `setposition` record and the run would refuse a
+            // login that stored its position correctly. The two witnesses
+            // the run does capture are compared instead, and the line says
+            // so, because a reader must not take the capture check for
+            // having run.
+            let line = login_probe::verify_rust_login_position(
                 &root.join("root-arrival-online-first.json"),
-                &root.join("proxy-robust-private-first.cap"),
             )?;
+            report.lines.push('\n');
+            report.lines.push_str(&line);
         } else {
-            login_probe::verify_csharp_login_position(&root)?;
+            // Q833: every C# login run now keeps the first login's pair of
+            // files, so this reads the same two whichever avatar ran it, and
+            // reads the login the fixture is about rather than the relog.
+            login_probe::verify_csharp_first_login(&root)?;
         }
     }
     if compare == ferroan_bot::register::Compare::ParcelTiming {
@@ -2047,11 +2504,28 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         // `live compare grid` witnesses that surface against C#.
         let comparison = login_capture::compare(&root, !rust_grid)?;
         let arrival = if compare == ferroan_bot::register::Compare::Login {
-            login_capture::compare_root_arrival(&root)?
+            // The same retarget one branch above, and the same capture as the
+            // comparison below: `--rust login` sends both regions' Presence
+            // report and GridUser `setposition` to the Rust listener. The home
+            // region's Presence report is behind the presence capture this run
+            // binds, so the comparison reads it from there and still compares
+            // it with the C# baseline; the setposition has no proxy in front
+            // of it, so the settle probe witnesses it — reading the stored
+            // row, comparing its XY axes with the C# baseline and requiring
+            // the row to equal the observed arrival — and the comparison's own
+            // line names it (Q36g2).
+            login_capture::compare_root_arrival(&root, captures.presence.as_deref())?
         } else {
             String::new()
         };
-        let logout_region = login_capture::compare_logout_region(&root)?;
+        // Q36g2: under `--region ferroan --rust login` the home region posts
+        // its presence behind a capturing proxy in front of the Rust
+        // listener, so both `logoutregion` calls are in `proxy-presence.cap`
+        // and the comparison reads them there. Every other Ferroan run reads
+        // the private capture as it always has, and no configuration answers
+        // `not compared` any more.
+        let logout_region =
+            login_capture::compare_logout_region(&root, captures.presence.as_deref())?;
         Ok(format!(
             "{}\nlogout: LogoutReply\n{comparison}\n{arrival}\n{logout_region}\n{proxy_report}",
             report.lines
@@ -2080,7 +2554,10 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             let path = root.join("capture-udp.cap");
             let digest = avatars_capture::login_appearance_line(&path, owner)?;
             if let Some(stored) = stored_appearance.as_deref() {
-                let circuits = if rust_avatar { 2 } else { 1 };
+                // Q833: the count is the run's login count and not the
+                // avatar flag, so both arms of the second-login gate above
+                // ask the proof for what they just performed.
+                let circuits = login_circuits(*row, ferroan);
                 let bodies =
                     avatars_capture::prove_owner_appearance(&path, owner, stored, circuits)?;
                 let recorded = bodies
@@ -2175,8 +2652,8 @@ fn run_title(spec: &crate::live_args::RunSpec, docker: bool) -> String {
     if !spec.rust_services.is_empty() {
         title.push_str(&format!(" --rust {}", spec.rust_services.join(",")));
     }
-    if spec.basic_physics {
-        title.push_str(" --physics basicphysics");
+    if let Some(flag) = spec.physics.flag() {
+        title.push_str(&format!(" --physics {flag}"));
     }
     if !docker && (spec.ferroan_region || !spec.rust_services.is_empty()) {
         title.push_str(" (debug Ferroan builds)");
@@ -2221,6 +2698,11 @@ struct ProxyPaths {
     robust_public: PathBuf,
     home: PathBuf,
     neighbour: PathBuf,
+    /// The capture in front of the Rust presence listener (Q36g2), and only
+    /// for a `--region ferroan --rust login` run. `None` on every other
+    /// configuration, which is why `proxy_report` names it only when it is
+    /// there and those runs' line is unchanged.
+    presence: Option<PathBuf>,
 }
 
 #[cfg(target_os = "linux")]
@@ -2255,8 +2737,10 @@ fn capture_missing_presence(upstream: SocketAddr, root: &Path) -> Result<(), Str
     }
 }
 
+/// A bounded HTTP GET: five seconds to connect and to read, one megabyte of
+/// response. `grid_smoke`'s grid-info probe (Q815) reads through it too.
 #[cfg(target_os = "linux")]
-fn http_get_url(base: &str, path: &str) -> Result<(u16, String), String> {
+pub(crate) fn http_get_url(base: &str, path: &str) -> Result<(u16, String), String> {
     use std::io::{Read, Write};
     use std::net::TcpStream;
     use std::time::Duration;
@@ -2391,6 +2875,21 @@ fn scrape_one(name: &str, port: u16, marker: &str) -> Result<String, String> {
     Ok(format!("metrics scrape: {name} pass"))
 }
 
+/// How many login circuits a run performs, and so how many the estate
+/// owner's appearance proof expects to find in the capture. The home region
+/// logs in once; a second login follows whenever the row carries the login
+/// probe and the arm can take a second one — the Ferroan arm always, and the
+/// C# arm on a `Compare::Login` row, which is the only row that carries the
+/// probe. Q833 widened the C# arm's second login, and the proof's count read
+/// the `--rust avatar` flag and not the run, so a plain C# login run refused
+/// the two circuits it had just been told to produce.
+#[cfg(target_os = "linux")]
+fn login_circuits(row: ferroan_bot::register::Scenario, ferroan: bool) -> usize {
+    let second =
+        row.login_probe && (ferroan || row.compare == ferroan_bot::register::Compare::Login);
+    1 + usize::from(second)
+}
+
 #[cfg(target_os = "linux")]
 fn rust_avatar_port(uri: Option<&str>) -> Result<u16, String> {
     let uri = uri.ok_or("the rust avatar service has no URI")?;
@@ -2403,19 +2902,31 @@ fn rust_avatar_port(uri: Option<&str>) -> Result<u16, String> {
 #[allow(clippy::too_many_arguments)]
 fn run_bot(
     scenario: &str,
-    basic_physics: bool,
     login_uri: &str,
     estate: &str,
     chat: &str,
     region_log: &Path,
     strict_logout: bool,
-    online: (&str, &str, &Path, bool),
+    // The physics selection travels inside the `online` tuple, because the
+    // arrival comparison reads it to decide which axes the fixture's numbers
+    // govern, and the hop's landing height reads it to decide which module the
+    // neighbour region ran. It is one fact and not two, so `run_bot` takes it
+    // once.
+    online: (
+        &str,
+        &str,
+        &Path,
+        bool,
+        login_probe::LoginLeg,
+        crate::live_args::Physics,
+    ),
+    ledger: std::sync::Arc<ferroan_bot::session_ledger::SessionLedger>,
     status: Option<(&str, &str)>,
     after_login: Option<ferroan_bot::scenario::AfterLogin>,
     stored_visual_params: Option<&[u8]>,
     console: Option<(&str, &str, &str)>,
 ) -> Result<BotReport, String> {
-    let (private_uri, griduser_uri, directory, ferroan) = online;
+    let (private_uri, griduser_uri, directory, ferroan, leg, physics) = online;
     let neighbour_id = uuid::Uuid::parse_str(NEIGHBOUR_UUID)
         .map_err(|_| "the neighbour uuid is not a uuid".to_string())?;
     let mut harness = live::harness(
@@ -2430,6 +2941,14 @@ fn run_bot(
     harness.after_login = after_login;
     harness.stored_visual_params = stored_visual_params.map(|bytes| bytes.to_vec());
     harness.home_ferroan = ferroan;
+    // Q808: the run's shared ledger. The bot records every login session
+    // into it, and the post-run settles read it back so a lost C# region
+    // logout is cleared at most once per user per run.
+    harness.login_sessions = std::sync::Arc::clone(&ledger);
+    let settle = login_probe::SettleContext {
+        ferroan_region: ferroan,
+        ledger: std::sync::Arc::clone(&harness.login_sessions),
+    };
     // Q482c: the Ferroan side's home leg is triggered through the region's
     // remote console; the C# side's probe module fires it on its own settle.
     harness.home_console = console.map(|(url, user, pass)| ferroan_bot::scenario::RegionConsole {
@@ -2443,7 +2962,7 @@ fn run_bot(
     // Pin9 BasicPhysicsScene.Simulate adds the avatar box height to the
     // 25 m PinHeadIsland peak. Under ubODE, five Pin9 hop pairs stored
     // resting centres of 26.032139–26.032417 m at the same destination.
-    let hop_landing_z = if basic_physics {
+    let hop_landing_z = if physics.is_basic() {
         25.0 + login_capture::NEIGHBOUR_AVATAR_HEIGHT + login_capture::NEIGHBOUR_PHYSICS_BOX_ADJUST
     } else {
         26.032
@@ -2466,16 +2985,29 @@ fn run_bot(
         let evidence = runtime.block_on(async {
             let observed =
                 ferroan_bot::scenario::child_view::run(&harness, HOME_NAME, NEIGHBOUR_NAME).await?;
-            login_probe::settle_services(private_uri, griduser_uri, live::ESTATE_OWNER).await?;
-            login_probe::settle_services(private_uri, griduser_uri, live::CHAT_USER).await?;
+            login_probe::settle_services_after_run(
+                private_uri,
+                griduser_uri,
+                live::ESTATE_OWNER,
+                &settle,
+            )
+            .await?;
+            login_probe::settle_services_after_run(
+                private_uri,
+                griduser_uri,
+                live::CHAT_USER,
+                &settle,
+            )
+            .await?;
             Ok::<_, String>(observed)
         })?;
+        let lines = format!(
+            "child view: home root walked and logged out; neighbour avatar {}, stored prim {}",
+            evidence.avatar.is_some(),
+            evidence.prim.is_some()
+        );
         return Ok(BotReport {
-            lines: format!(
-                "child view: home root walked and logged out; neighbour avatar {}, stored prim {}",
-                evidence.avatar.is_some(),
-                evidence.prim.is_some()
-            ),
+            lines,
             http: Vec::new(),
             child: Some(evidence),
             teleport: None,
@@ -2489,12 +3021,25 @@ fn run_bot(
             let seen =
                 ferroan_bot::scenario::child_teleport::run(&harness, HOME_NAME, NEIGHBOUR_NAME)
                     .await?;
-            login_probe::settle_services(private_uri, griduser_uri, live::ESTATE_OWNER).await?;
-            login_probe::settle_services(private_uri, griduser_uri, live::CHAT_USER).await?;
+            login_probe::settle_services_after_run(
+                private_uri,
+                griduser_uri,
+                live::ESTATE_OWNER,
+                &settle,
+            )
+            .await?;
+            login_probe::settle_services_after_run(
+                private_uri,
+                griduser_uri,
+                live::CHAT_USER,
+                &settle,
+            )
+            .await?;
             Ok::<_, String>(seen)
         })?;
+        let lines = ferroan_bot::scenario::child_teleport::line(&seen)?;
         return Ok(BotReport {
-            lines: ferroan_bot::scenario::child_teleport::line(&seen)?,
+            lines,
             http: Vec::new(),
             child: None,
             teleport: Some(seen),
@@ -2507,12 +3052,25 @@ fn run_bot(
         let trace = runtime.block_on(async {
             let http = ferroan_bot::login::http_client().map_err(|e| e.to_string())?;
             let trace = ferroan_bot::scenario::perm_deny::observe(&http, &harness).await?;
-            login_probe::settle_services(private_uri, griduser_uri, live::ESTATE_OWNER).await?;
-            login_probe::settle_services(private_uri, griduser_uri, live::CHAT_USER).await?;
+            login_probe::settle_services_after_run(
+                private_uri,
+                griduser_uri,
+                live::ESTATE_OWNER,
+                &settle,
+            )
+            .await?;
+            login_probe::settle_services_after_run(
+                private_uri,
+                griduser_uri,
+                live::CHAT_USER,
+                &settle,
+            )
+            .await?;
             Ok::<_, String>(trace)
         })?;
+        let lines = trace.line.clone();
         return Ok(BotReport {
-            lines: trace.line.clone(),
+            lines,
             http: Vec::new(),
             child: None,
             teleport: None,
@@ -2524,6 +3082,8 @@ fn run_bot(
         scenario,
         private_uri,
         griduser_uri,
+        &settle,
+        login_probe::SERVICE_DEADLINE,
         |selected| async move {
             let selected_row = ferroan_bot::register::get(selected);
             if selected_row.is_some_and(|row| row.bot == ferroan_bot::register::Bot::ParcelTiming) {
@@ -2562,9 +3122,16 @@ fn run_bot(
                 ))
             } else if ferroan_bot::register::get(scenario).is_some_and(|row| row.observe_login) {
                 ferroan_bot::scenario::run_login_observed(harness_ref, |arrival| async move {
-                    let mut line =
-                        login_probe::online(private_uri, griduser_uri, directory, ferroan, arrival)
-                            .await?;
+                    let mut line = login_probe::online(
+                        private_uri,
+                        griduser_uri,
+                        directory,
+                        ferroan,
+                        arrival,
+                        leg,
+                        physics,
+                    )
+                    .await?;
                     if let Some((region, metrics)) = status {
                         line.push('\n');
                         line.push_str(&status_while_online(region, metrics).await?);
@@ -2632,8 +3199,7 @@ fn start_robust_at(
         return Err("run cargo xtask live build first".to_string());
     }
     let database = root.join("robust.db");
-    let library = live::source_dir()
-        .join("Source/OpenSim.Services.InventoryService/AppData/inventory/Libraries.xml");
+    let library = live::library_path();
     let assets = live::asset_set_path();
     if !library.is_file() {
         return Err(format!("missing {}", library.display()));
@@ -2734,12 +3300,13 @@ fn provision_account(
     proc: &mut Proc,
     account_uri: Option<&str>,
     auth_uri: Option<&str>,
+    inventory_uri: Option<&str>,
     private_port: u16,
     user: AccountSeed<'_>,
     passwords: &[String],
 ) -> Result<(), String> {
     if let Some(uri) = account_uri {
-        provision_remote_account(uri, auth_uri, private_port, user)?;
+        provision_remote_account(uri, auth_uri, inventory_uri, private_port, user)?;
         if live::log_contains(&proc.log, user.password)? {
             return Err("the Robust log contains a password".to_string());
         }
@@ -2800,15 +3367,61 @@ fn create_account(
     Ok(())
 }
 
+/// The address a provisioning post goes to: the Rust service the `--rust` flag
+/// names, or Robust's private port when it names none.
+///
+/// Both posts `provision_remote_account` makes use it, because each flag that
+/// moves its service to `ferroan-robust` drops the connector that would
+/// otherwise answer on Robust's private port: `--rust auth` drops the route to
+/// `PasswordAuthenticationService` and `--rust inventory` drops
+/// `XInventoryInConnector`. The Rust service binds the loopback address the
+/// harness publishes, never `ROBUST_BIND`.
+///
+/// Since Q813b only the password post reaches the `Some` arm. The
+/// `CREATEUSERINVENTORY` post is made on a run that named no Rust inventory
+/// service, so its own argument is `None` there and this answers Robust's
+/// private port; the authentication post still takes either arm, and the drive
+/// test in `mod tests` witnesses both.
+#[cfg(target_os = "linux")]
+fn rust_service_address(uri: Option<&str>, private_port: u16) -> Result<SocketAddr, String> {
+    match uri {
+        Some(uri) => Ok(SocketAddr::from((
+            Ipv4Addr::LOCALHOST,
+            rust_service_port(uri)?,
+        ))),
+        None => Ok(SocketAddr::from((ROBUST_BIND, private_port))),
+    }
+}
+
 /// The in-process `create user` command is registered by `UserAccountService`.
-/// With the remote connector, the account row is `POST /accounts`, the
-/// password is `POST /auth/plain`, and the inventory skeleton is
-/// `POST /xinventory`. The password stays on C# Robust unless `--rust auth`
-/// points it at the Rust service. None of these requests is written to a log.
+/// With the remote connector, the account row is `POST /accounts` and the
+/// password is `POST /auth/plain`. The password stays on C# Robust unless
+/// `--rust auth` points it at the Rust service.
+///
+/// The inventory skeleton is a third post only when no Rust inventory service
+/// is named. Q813b gave `CreateUser` the inventory plugin, so a run whose
+/// `[UserAccountService]` section carries `InventoryService` gets its
+/// twenty-two folders from the account row itself: `assets::services_ini`
+/// writes that key on the same flag — `--rust inventory` (Q28g) or `--rust
+/// login` (Q36g2) — that sets `inventory_uri`, and `ferroan-robust` opens the
+/// inventory service that flag names and hands the account service the handle
+/// its router holds. A `CREATEUSERINVENTORY` post after it would answer the
+/// pin's compact `False`, because `CreateUserInventoryLocked` sets `result`
+/// false at 152 and true at 159 only when it created the root
+/// (`XInventoryService.cs` 146-159), and the `True` check below would refuse
+/// the run. With no Rust inventory service the account service has no handle
+/// either, so the skeleton still has to be posted, to Robust's private port
+/// where `XInventoryInConnector` answers it. The mounted login refuses an
+/// empty skeleton (`LLLoginService.cs` 539–545) and either flag drops Robust's
+/// `XInventoryInConnector`, so its private port no longer answers
+/// `/xinventory`; both regions' `InventoryServerURI` is rewritten to the one
+/// store, so the folder ids the login reply names are the ids the region
+/// reads. None of these requests is written to a log.
 #[cfg(target_os = "linux")]
 fn provision_remote_account(
     account_uri: &str,
     auth_uri: Option<&str>,
+    inventory_uri: Option<&str>,
     private_port: u16,
     user: AccountSeed<'_>,
 ) -> Result<(), String> {
@@ -2833,10 +3446,7 @@ fn provision_remote_account(
     if !created.contains(uuid) {
         return Err(format!("could not create account {first} {last}"));
     }
-    let auth_address = match auth_uri {
-        Some(uri) => SocketAddr::from((Ipv4Addr::LOCALHOST, rust_service_port(uri)?)),
-        None => SocketAddr::from((ROBUST_BIND, private_port)),
-    };
+    let auth_address = rust_service_address(auth_uri, private_port)?;
     let auth = post_form(
         auth_address,
         "/auth/plain",
@@ -2848,13 +3458,23 @@ fn provision_remote_account(
     if !auth.contains("Success") {
         return Err(format!("could not store the password for {first} {last}"));
     }
-    let inventory = post_form(
-        SocketAddr::from((ROBUST_BIND, private_port)),
-        "/xinventory",
-        &format!("METHOD=CREATEUSERINVENTORY&PRINCIPAL={uuid}"),
-    )?;
-    if !inventory.contains("True") {
-        return Err(format!("could not create inventory for {first} {last}"));
+    // The skeleton the account service made, or the one nobody made yet.
+    // `services_ini` writes the `InventoryService` key on the same flag that
+    // sets `inventory_uri`, so a run naming a Rust inventory service already
+    // has its folders and a second creation answers the pin's compact `False`
+    // (`XInventoryService.cs` 146-159), which the check below would refuse. A
+    // run naming none has the account service with no handle either, so the
+    // post still goes, to the one store left that can answer it.
+    if inventory_uri.is_none() {
+        let inventory_address = rust_service_address(inventory_uri, private_port)?;
+        let inventory = post_form(
+            inventory_address,
+            "/xinventory",
+            &format!("METHOD=CREATEUSERINVENTORY&PRINCIPAL={uuid}"),
+        )?;
+        if !inventory.contains("True") {
+            return Err(format!("could not create inventory for {first} {last}"));
+        }
     }
     Ok(())
 }
@@ -3530,6 +4150,10 @@ struct RegionStart {
     login_only: bool,
     name: &'static str,
     uuid: &'static str,
+    /// `[Estates] DefaultEstateOwnerUUID` for this region's ini: the
+    /// account the region's estate belongs to on the grid it serves
+    /// (Q37a1a). The first grid's regions name [`live::ESTATE_OWNER`].
+    estate_owner: &'static str,
     x: u32,
     y: u32,
     http_bind: Ipv4Addr,
@@ -3554,8 +4178,12 @@ struct RegionStart {
     profiles_uri: Option<String>,
     presence_uri: Option<String>,
     avatar_uri: Option<String>,
+    /// `[InventoryService] InventoryServerURI` for the region. Absent keeps the
+    /// published example's value, Robust's private port.
+    inventory_uri: Option<String>,
     metrics_port: Option<u16>,
-    basic_physics: bool,
+    /// The physics selection `--physics` makes (Q153a).
+    physics: Physics,
     store: RegionStore,
     parcel_seed: Option<ParcelSeed>,
     /// Groups Remote Service Connector target. Absent keeps the local connector.
@@ -3788,6 +4416,7 @@ fn start_region_with(
         viewer_cache: spec.viewer_cache,
         name: spec.name,
         uuid: spec.uuid,
+        estate_owner: spec.estate_owner,
         x: spec.x,
         y: spec.y,
         http_bind: spec.http_bind,
@@ -3804,7 +4433,8 @@ fn start_region_with(
             None
         },
         capture: capture_text.as_deref(),
-        basic_physics: spec.basic_physics,
+        physics: spec.physics,
+        ferroan: spec.ferroan,
     };
     let mut ini = region_server_ini(&region)?;
     if spec.objects_culling {
@@ -3882,6 +4512,19 @@ fn start_region_with(
         _ => "region.log",
     });
     let config_arg = config.to_str().ok_or("region config path is not utf-8")?;
+    // Q153a: the region's own Serilog file is appended across starts and
+    // nothing truncates it, so measure it before the spawn and let the
+    // evidence check below read only what this start appended. Taken after
+    // `prepare_region_cwd` has made the directory and before anything writes
+    // to it. `run_linux` clears this root once before any region starts
+    // (1226-1230), so the home and neighbour starts find nothing here. A
+    // `store-handoff` or `prim-load` run then starts a second C# region in the
+    // same directory after the first has exited - `RegionStore::Existing` at
+    // 4207 skips `prepare_region_cwd` - and there this snapshot does carry the
+    // first start's bytes. A Docker region points `LOGDIR` at `/app/logdata`,
+    // mounted from `docker.rs`'s `host_log_dir` (1265-1272), which is neither
+    // folder the check joins, so there it reads the capture alone.
+    let window = live::snapshot_region_logs(&log, cwd)?;
     let mut proc = if docker {
         // region-start.sh cds to /app. The prepared working directory holds
         // the harness ini and the config-include links, so the image process
@@ -3961,8 +4604,15 @@ fn start_region_with(
             passwords,
         )?;
     }
-    if spec.basic_physics && !spec.ferroan {
-        live::require_basic_physics(&log, cwd, region.name)?;
+    if spec.physics.is_basic() && !spec.ferroan {
+        live::require_basic_physics(&log, cwd, region.name, &window)?;
+    }
+    // Q153a: the C# region must have logged the module's load, the physics
+    // value and - past the meshing test, which has no success line of its own -
+    // the library the harness overlaid. A Ferroan region runs the stand-in and
+    // logs none of it, so it is not checked.
+    if spec.physics.is_jolt() && !spec.ferroan {
+        live::require_jolt_physics(&log, cwd, region.name, &window)?;
     }
     live::require_listen(proc.listen_pid, region.http_bind, region.http_port)?;
     live::require_udp(proc.listen_pid, region.udp_bind, region.http_port)?;
@@ -4219,6 +4869,12 @@ fn first_file(paths: &[PathBuf]) -> Result<PathBuf, String> {
 /// the Ferroan region reads the same key
 /// (`crates/ferroan-region/src/config.rs` 607), so both region kinds
 /// register with and read from the one service the rewrite names.
+///
+/// The inventory entry (Q28g): `InventoryServerURI` is read by both region
+/// kinds: the C# one through `RemoteXInventoryServiceConnector`, which builds
+/// an `XInventoryServicesConnector` over the region's own config
+/// (`RemoteXInventoryServiceConnector.cs` 103-106), and the Ferroan one at
+/// `crates/ferroan-region/src/config.rs` 581.
 #[cfg(target_os = "linux")]
 fn region_service_rewrites(spec: &RegionStart) -> Vec<(&'static str, String)> {
     let mut rewrites = Vec::new();
@@ -4245,6 +4901,9 @@ fn region_service_rewrites(spec: &RegionStart) -> Vec<(&'static str, String)> {
     }
     if let Some(uri) = &spec.avatar_uri {
         rewrites.push(("AvatarServerURI", uri.clone()));
+    }
+    if let Some(uri) = &spec.inventory_uri {
+        rewrites.push(("InventoryServerURI", uri.clone()));
     }
     rewrites
 }
@@ -4468,8 +5127,17 @@ fn proxy_report(paths: &ProxyPaths, passwords: &[String]) -> Result<String, Stri
     if home_n == 0 && neighbour_n == 0 {
         return Err("neither region proxy recorded an HTTP request".to_string());
     }
+    // The presence capture exists only for a `--region ferroan --rust login`
+    // run (Q36g2), so naming it here leaves every other run's line as it was
+    // and puts the same password check over the fifth capture as the four. A
+    // run that bound it and recorded nothing is refused by
+    // `compare_logout_region`, which is the check that owns it.
+    let presence = match &paths.presence {
+        Some(path) => format!(", presence {}", request_count(path, passwords)?),
+        None => String::new(),
+    };
     Ok(format!(
-        "grid http: robust-private {private_n}, robust-public {public_n}, home {home_n}, neighbour {neighbour_n}"
+        "grid http: robust-private {private_n}, robust-public {public_n}, home {home_n}, neighbour {neighbour_n}{presence}"
     ))
 }
 
@@ -4491,6 +5159,24 @@ fn request_count(path: &Path, passwords: &[String]) -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_handoff_runner_carries_exactly_the_documented_pair() {
+        // The run_linux guard refuses --hg by runner class, and the docs
+        // name the scenarios that class carries. This pins the two together:
+        // a later row taking the Handoff runner reddens here instead of
+        // drifting from the docs unnoticed.
+        let handoff: Vec<&str> = ferroan_bot::register::SCENARIOS
+            .iter()
+            .filter(|scenario| scenario.runner == ferroan_bot::register::Runner::Handoff)
+            .map(|scenario| scenario.name)
+            .collect();
+        assert_eq!(
+            handoff,
+            ["store-handoff", "prim-load"],
+            "the Handoff runner's scenarios drifted from the documented pair"
+        );
+    }
 
     #[test]
     fn hop_griduser_comparison_rejects_a_moved_position() {
@@ -4757,6 +5443,7 @@ mod tests {
             viewer_cache: false,
             name: HOME_NAME,
             uuid: live::REGION_UUID,
+            estate_owner: live::ESTATE_OWNER,
             x: HOME_X,
             y: HOME_Y,
             http_bind: HOME_BIND,
@@ -4769,7 +5456,8 @@ mod tests {
             password: "generated-password",
             console_pass: None,
             capture,
-            basic_physics: false,
+            physics: Physics::Shipped,
+            ferroan: false,
         }
     }
 
@@ -4834,7 +5522,7 @@ mod tests {
         assert!(!ini.contains("physics ="));
         assert!(!ini.contains("ServiceProbe"));
         let mut basic = sample_region(None);
-        basic.basic_physics = true;
+        basic.physics = Physics::Basic;
         let basic_ini = region_server_ini(&basic).unwrap();
         assert!(basic_ini.contains("physics = basicphysics"));
         assert!(
@@ -4852,6 +5540,79 @@ mod tests {
         assert!(regions.contains("InternalAddress = 127.0.0.1"));
         assert!(regions.contains("ExternalHostName = 127.0.0.1"));
         assert!(regions.contains("InternalPort = 9000"));
+    }
+
+    /// Q153a: the grid writer takes the pins' keys by the region's own kind,
+    /// and the *placement* is what is under test here. `live_args.rs`'s
+    /// `the_selection_writes_the_pins_own_literals_and_nothing_else` asserts
+    /// the strings the enum returns; this asserts the ini this writer
+    /// assembles around them, so a key written outside `[Startup]`, a `[Jolt]`
+    /// section appended in the wrong place, or the Ferroan region carrying a
+    /// key its own physics reader answers for nothing, each fails here.
+    #[test]
+    fn the_grid_writer_takes_the_pins_keys_by_the_regions_own_kind() {
+        // A C# region takes both keys inside `[Startup]`, and the section that
+        // lets the loader take a library the module has no record of, placed
+        // where the writer puts it: after `[Architecture]` and before the
+        // capture file's `[ClientStack.LindenUDP]`.
+        let mut csharp = sample_region(Some("capture-udp.cap"));
+        csharp.physics = Physics::Jolt;
+        let ini = region_server_ini(&csharp).unwrap();
+        for key in ["physics = Jolt", "meshing = Meshmerizer"] {
+            assert!(ini.contains(key), "no {key}");
+            assert_eq!(ini.matches(key).count(), 1, "{key} appears twice");
+            assert!(
+                ini.find("[Startup]").unwrap() < ini.find(key).unwrap(),
+                "{key} sits outside [Startup]"
+            );
+            assert!(
+                ini.find(key).unwrap() < ini.find("[Network]").unwrap(),
+                "{key} sits after [Network]"
+            );
+        }
+        assert!(ini.contains("[Jolt]\n    AllowUnrecordedNative = true\n"));
+        assert_eq!(ini.matches("[Jolt]").count(), 1);
+        assert!(ini.find("[Architecture]").unwrap() < ini.find("[Jolt]").unwrap());
+        assert!(
+            ini.find("[Jolt]").unwrap() < ini.find("[ClientStack.LindenUDP]").unwrap(),
+            "[Jolt] sits after the capture file's section"
+        );
+
+        // The Ferroan region takes the pass-through key Q153c reads and nothing
+        // else: no meshing key, Ferroan having no mesher choice to set (D109),
+        // and no `[Jolt]` section, whose key it links no native to read.
+        let mut ferroan = sample_region(Some("capture-udp.cap"));
+        ferroan.physics = Physics::Jolt;
+        ferroan.ferroan = true;
+        let ini = region_server_ini(&ferroan).unwrap();
+        assert!(ini.contains("physics = Jolt"));
+        assert!(!ini.contains("meshing"));
+        assert!(!ini.contains("[Jolt]"));
+        assert!(!ini.contains("AllowUnrecordedNative"));
+        assert!(ini.find("[Startup]").unwrap() < ini.find("physics = Jolt").unwrap());
+        assert!(ini.find("physics = Jolt").unwrap() < ini.find("[Network]").unwrap());
+
+        // The two selections that are not Jolt carry no `[Jolt]` section, which
+        // is what they carried before this row, and the shipped default writes
+        // no physics key at all.
+        for physics in [Physics::Shipped, Physics::Basic] {
+            let mut region = sample_region(Some("capture-udp.cap"));
+            region.physics = physics;
+            let ini = region_server_ini(&region).unwrap();
+            assert!(
+                !ini.contains("[Jolt]"),
+                "{physics:?} carries a [Jolt] section"
+            );
+            assert!(
+                !ini.contains("AllowUnrecordedNative"),
+                "{physics:?} carries the unrecorded key"
+            );
+        }
+        let mut shipped = sample_region(Some("capture-udp.cap"));
+        shipped.physics = Physics::Shipped;
+        let ini = region_server_ini(&shipped).unwrap();
+        assert!(!ini.contains("physics ="));
+        assert!(!ini.contains("meshing"));
     }
 
     #[test]
@@ -5192,6 +5953,76 @@ mod tests {
         assert!(local.contains("AgentPreferencesServiceConnector"));
     }
 
+    /// Q36g2: `--rust login` drops `LLLoginServiceInConnector` from Robust's
+    /// `[ServiceList]` the way the other six flags drop theirs, and a
+    /// presence URI alongside it keeps the regions' read on the one service
+    /// the mounted login writes. The `[LoginService]` section stays — with no
+    /// connector nothing loads it — so a run that moves login back to C#
+    /// reads the keys it has always read.
+    #[test]
+    fn a_rust_login_run_drops_the_connector_and_keeps_the_section() {
+        let remote = robust_ini(
+            ROBUST_BIND,
+            8002,
+            8003,
+            "ferroan-robust.db",
+            "Libraries.xml",
+            "AssetSets.xml",
+            ServiceUris {
+                login: true,
+                presence: Some("http://127.0.0.1:9"),
+                ..ServiceUris::local()
+            },
+        )
+        .unwrap();
+        assert!(
+            !remote.contains("LLLoginServiceInConnector"),
+            "Robust still lists the login connector: {remote}"
+        );
+        // The section's own heading and its module stay: the line the
+        // `[ServiceList]` carried is gone, and the section is not.
+        assert!(remote.contains("\n[LoginService]\n"));
+        assert!(remote.contains(
+            "LocalServiceModule = \"OpenSim.Services.LLLoginService.dll:LLLoginService\""
+        ));
+        assert!(remote.contains("PresenceServerURI = \"http://127.0.0.1:9\""));
+        assert!(!remote.contains("PresenceServiceConnector"));
+        // Every other connector the subsumed seven drop is still dropped by
+        // its own flag, and the ones login does not subsume stay.
+        assert!(remote.contains("GridUserServiceConnector"));
+        assert!(remote.contains("AgentPreferencesServiceConnector"));
+        // The placeholder shares its template line with the connectors after
+        // it, so an empty one leaves no blank line behind in `[ServiceList]`.
+        // A blank line there is ini the C# loader reads as the end of the
+        // section, which would drop every connector after it.
+        let listing = remote
+            .split_once("InventoryInConnector")
+            .map(|(_, rest)| rest)
+            // Anchored on the newline and the indent, so the head ends on a
+            // whole line and a trailing partial indent cannot read as blank.
+            .and_then(|rest| rest.split_once("\n    MuteListConnector"))
+            .map(|(head, _)| head)
+            .expect("the [ServiceList] connectors");
+        assert!(
+            !listing.lines().any(|line| line.trim().is_empty()),
+            "the dropped login left a blank line in [ServiceList]: {listing}"
+        );
+        assert!(listing.contains("FriendsServiceConnector"));
+        let local = robust_ini(
+            ROBUST_BIND,
+            8002,
+            8003,
+            "ferroan-robust.db",
+            "Libraries.xml",
+            "AssetSets.xml",
+            ServiceUris::local(),
+        )
+        .unwrap();
+        assert!(local.contains(
+            "    LLLoginServiceInConnector = \"8002/OpenSim.Server.Handlers.dll:LLLoginServiceInConnector\"\n"
+        ));
+    }
+
     #[test]
     fn a_rust_avatar_uri_points_login_and_accounts_at_the_connector() {
         let ini = robust_ini(
@@ -5267,6 +6098,417 @@ mod tests {
         assert!(!both.contains("AvatarServiceConnector"));
         assert!(!both.contains("CreateDefaultAvatarEntries"));
         assert!(!both.contains("avatar.db"));
+    }
+
+    /// Q28g: `--rust inventory` points login and the account service at
+    /// `XInventoryServicesConnector` and drops the in-process connector, the
+    /// way `--rust avatar` does for the avatar service.
+    #[test]
+    fn a_rust_inventory_uri_points_login_and_accounts_at_the_connector() {
+        const CONNECTOR: &str = "OpenSim.Services.Connectors.dll:XInventoryServicesConnector";
+        const LOCAL: &str = "OpenSim.Services.InventoryService.dll:XInventoryService";
+        let ini = robust_ini(
+            ROBUST_BIND,
+            8002,
+            8003,
+            "ferroan-robust.db",
+            "Libraries.xml",
+            "AssetSets.xml",
+            ServiceUris {
+                inventory: Some("http://127.0.0.1:9"),
+                ..ServiceUris::local()
+            },
+        )
+        .unwrap();
+        assert!(ini.contains("InventoryServerURI = \"http://127.0.0.1:9\""));
+        assert_eq!(ini.matches(CONNECTOR).count(), 2, "{ini}");
+        assert!(!ini.contains("InventoryInConnector"));
+        assert!(!ini.contains(LOCAL), "{ini}");
+        // AllowDelete belongs to XInventoryService, which this ini no longer
+        // constructs, so the remote section carries the URI alone.
+        assert!(!ini.contains("AllowDelete"), "{ini}");
+        // The check the run makes is on the server connector's own line, which
+        // the client class name does not contain.
+        assert!(in_process_connector(
+            "[SERVER]: XInventoryInConnector loaded successfully",
+            "XInventoryInConnector"
+        ));
+        assert!(!in_process_connector(
+            "[SERVER]: XInventoryServicesConnector loaded successfully",
+            "XInventoryInConnector"
+        ));
+
+        // The local ini keeps all three: the HTTP handler, the service section
+        // and the two services that load the class in process.
+        let local = robust_ini(
+            ROBUST_BIND,
+            8002,
+            8003,
+            "ferroan-robust.db",
+            "Libraries.xml",
+            "AssetSets.xml",
+            ServiceUris::local(),
+        )
+        .unwrap();
+        assert!(local.contains("InventoryInConnector"));
+        assert!(!local.contains("InventoryServerURI"));
+        assert_eq!(local.matches(LOCAL).count(), 3, "{local}");
+        assert!(local.contains("AllowDelete = true"));
+
+        // A remote account section names InventoryService too, the way it
+        // names AvatarService when that service is Rust.
+        let both = robust_ini(
+            ROBUST_BIND,
+            8002,
+            8003,
+            "ferroan-robust.db",
+            "Libraries.xml",
+            "AssetSets.xml",
+            ServiceUris {
+                account: Some("http://127.0.0.1:9"),
+                inventory: Some("http://127.0.0.1:9"),
+                ..ServiceUris::local()
+            },
+        )
+        .unwrap();
+        assert!(both.contains("UserAccountServerURI = \"http://127.0.0.1:9\""));
+        assert_eq!(both.matches(CONNECTOR).count(), 2, "{both}");
+        assert!(!both.contains("UserAccountServiceConnector"));
+        assert!(!both.contains("InventoryInConnector"));
+
+        // A URI with a space cannot reach the ini: the connector reads it
+        // verbatim and would request a broken URL.
+        assert!(
+            robust_ini(
+                ROBUST_BIND,
+                8002,
+                8003,
+                "ferroan-robust.db",
+                "Libraries.xml",
+                "AssetSets.xml",
+                ServiceUris {
+                    inventory: Some("http://bad uri"),
+                    ..ServiceUris::local()
+                },
+            )
+            .is_err()
+        );
+    }
+
+    /// A `RegionStart` with no service URI, for the rewrite list's own test.
+    #[cfg(target_os = "linux")]
+    fn sample_start() -> RegionStart {
+        RegionStart {
+            ferroan: false,
+            login_only: false,
+            name: HOME_NAME,
+            uuid: live::REGION_UUID,
+            estate_owner: live::ESTATE_OWNER,
+            x: HOME_X,
+            y: HOME_Y,
+            http_bind: HOME_BIND,
+            advertised: ADVERTISED,
+            udp_bind: ADVERTISED,
+            http_port: 9000,
+            public_proxy: 8002,
+            private_proxy: 8003,
+            capture: None,
+            asset_uri: None,
+            account_uri: None,
+            auth_uri: None,
+            grid_uri: None,
+            griduser_uri: None,
+            agentprefs_uri: None,
+            profiles_uri: None,
+            presence_uri: None,
+            avatar_uri: None,
+            inventory_uri: None,
+            metrics_port: None,
+            physics: Physics::Shipped,
+            store: RegionStore::Standard,
+            parcel_seed: None,
+            groups_uri: None,
+            patch_materials: false,
+            viewer_cache: false,
+            objects_culling: false,
+            probe_parts: false,
+            sit_store: false,
+            teleport_probe: None,
+            remote_console: false,
+        }
+    }
+
+    /// Q28g: dropping Robust's `XInventoryInConnector` leaves the region's
+    /// `InventoryServerURI` pointing at a port that no longer answers, so a
+    /// Rust inventory URI has to reach the region's own `GridCommon.ini` the
+    /// way the other seven service URIs already do.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_rust_inventory_uri_reaches_the_region_rewrite_list() {
+        let mut spec = sample_start();
+        assert!(region_service_rewrites(&spec).is_empty());
+
+        spec.inventory_uri = Some("http://127.0.0.1:9".to_string());
+        let rewrites = region_service_rewrites(&spec);
+        let refs: Vec<(&str, &str)> = rewrites
+            .iter()
+            .map(|(key, uri)| (*key, uri.as_str()))
+            .collect();
+        assert_eq!(refs, vec![("InventoryServerURI", "http://127.0.0.1:9")]);
+
+        // The published example carries the key once, so the rewrite lands;
+        // a second occurrence is refused rather than silently half-applied.
+        let common = "[InventoryService]\n    InventoryServerURI = \"${Const|PrivURL}:${Const|PrivatePort}\"\n";
+        let pointed =
+            rewrite_named_server_uri(common, "InventoryServerURI", "http://127.0.0.1:9").unwrap();
+        assert!(
+            pointed.contains("InventoryServerURI = \"http://127.0.0.1:9\""),
+            "{pointed}"
+        );
+        assert!(!pointed.contains("${Const|PrivURL}"), "{pointed}");
+        assert!(
+            rewrite_named_server_uri(
+                "[InventoryService]\n",
+                "InventoryServerURI",
+                "http://127.0.0.1:9"
+            )
+            .is_err()
+        );
+        let twice = "InventoryServerURI = \"a\"\nInventoryServerURI = \"b\"\n";
+        assert!(
+            rewrite_named_server_uri(twice, "InventoryServerURI", "http://127.0.0.1:9").is_err()
+        );
+
+        // Every wired service keeps its own key in the list's own order, and
+        // an unwired one adds nothing.
+        spec.asset_uri = Some("http://127.0.0.1:10".to_string());
+        spec.avatar_uri = Some("http://127.0.0.1:11".to_string());
+        spec.griduser_uri = Some("http://127.0.0.1:12".to_string());
+        let rewrites = region_service_rewrites(&spec);
+        let refs: Vec<(&str, &str)> = rewrites
+            .iter()
+            .map(|(key, uri)| (*key, uri.as_str()))
+            .collect();
+        assert_eq!(
+            refs,
+            vec![
+                ("AssetServerURI", "http://127.0.0.1:10"),
+                ("GridUserServerURI", "http://127.0.0.1:12"),
+                ("AvatarServerURI", "http://127.0.0.1:11"),
+                ("InventoryServerURI", "http://127.0.0.1:9"),
+            ]
+        );
+    }
+
+    /// Q28g: a provisioning post goes to the Rust service the `--rust` flag
+    /// names, or to Robust's private port when it names none, because each flag
+    /// that moves its service drops the connector answering on that port. This
+    /// test pins the address helper alone — `--rust inventory` alone leaves
+    /// `account_uri` unset, so no live run with that flag reaches
+    /// `provision_remote_account` at all. Since Q813b the call site makes its
+    /// `CREATEUSERINVENTORY` post only on the `None` arm, so the authentication
+    /// post is what still reaches `Some` from there; the drive test below
+    /// witnesses both halves and reddens on a revert this test cannot see.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_provisioning_post_goes_to_the_rust_service_or_to_robust() {
+        // The Rust service binds the loopback address, never Robust's.
+        let rust = rust_service_address(Some("http://127.0.0.1:46139"), 36725).unwrap();
+        assert_eq!(rust.ip(), SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).ip());
+        assert_eq!(rust.port(), 46139);
+
+        // With no URI the post stays where it has always gone.
+        let robust = rust_service_address(None, 36725).unwrap();
+        assert_eq!(robust.ip(), SocketAddr::from((ROBUST_BIND, 0)).ip());
+        assert_eq!(robust.port(), 36725);
+
+        // The two answers differ, so a redirect that quietly kept Robust's
+        // address cannot pass for both.
+        assert_ne!(rust, robust);
+
+        // A URI the connector could not request is refused rather than parsed
+        // into some other address.
+        assert!(rust_service_address(Some("http://bad uri"), 36725).is_err());
+        assert!(rust_service_address(Some("not a url"), 36725).is_err());
+        assert!(rust_service_address(Some("http://127.0.0.1:99999"), 36725).is_err());
+        assert!(rust_service_address(Some("http://192.0.2.1:80"), 36725).is_err());
+    }
+
+    /// A loopback stub that answers every post with one body and records what
+    /// landed on it — the request path and the body. The body answers all
+    /// three of `provision_remote_account`'s content checks at once: it
+    /// carries the seed's uuid and the words `Success` and `True`, and never
+    /// the password.
+    #[cfg(target_os = "linux")]
+    struct ProvisionStub {
+        port: u16,
+        taken: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for ProvisionStub {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl ProvisionStub {
+        /// Binds `address` on an OS-assigned port and serves until dropped.
+        fn bind(address: &str, uuid: &str) -> ProvisionStub {
+            use std::io::{Read, Write};
+            use std::net::{Shutdown, TcpListener};
+            use std::sync::atomic::Ordering;
+
+            let listener = TcpListener::bind(address).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            listener.set_nonblocking(true).unwrap();
+            let body = format!("True Success {uuid}");
+            let taken = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let records = std::sync::Arc::clone(&taken);
+            let flag = std::sync::Arc::clone(&stop);
+            let thread = std::thread::spawn(move || {
+                while !flag.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                            let mut bytes = [0_u8; 4096];
+                            let read = stream.read(&mut bytes).unwrap_or(0);
+                            let text = String::from_utf8_lossy(&bytes[..read]).into_owned();
+                            let (head, request_body) =
+                                text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
+                            let path = head
+                                .lines()
+                                .next()
+                                .and_then(|line| line.split_whitespace().nth(1))
+                                .unwrap_or("")
+                                .to_string();
+                            records
+                                .lock()
+                                .unwrap()
+                                .push((path, request_body.to_string()));
+                            let response = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                            let _ = stream.write_all(response.as_bytes());
+                            let _ = stream.shutdown(Shutdown::Both);
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            ProvisionStub {
+                port,
+                taken,
+                stop,
+                thread: Some(thread),
+            }
+        }
+
+        /// The posts recorded so far, as `(path, body)` pairs.
+        fn posts(&self) -> Vec<(String, String)> {
+            self.taken.lock().unwrap().clone()
+        }
+    }
+
+    /// Q813b: the call site's witness, in both directions. The test above pins
+    /// `rust_service_address` alone; this drives `provision_remote_account`
+    /// over loopback stubs and asserts what the `CREATEUSERINVENTORY` post does
+    /// in each configuration — nothing at all when the run names a Rust
+    /// inventory service, because `create_user` made the skeleton and a second
+    /// creation answers the pin's compact `False`
+    /// (`XInventoryService.cs` 146-159), and the post on Robust's private port
+    /// when it names none, where `XInventoryInConnector` still answers it. A
+    /// call site that posted unconditionally reddens here on the first half,
+    /// and one that dropped the post altogether reddens on the second.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_inventory_provisioning_post_survives_only_where_no_rust_service_is_named() {
+        let uuid = "3f1a9c2e-7b4d-4e8a-9c1f-2d6b5a8e0f34";
+        let seed = AccountSeed {
+            first: "Probe",
+            last: "One",
+            password: "a-password-no-body-carries",
+            email: "probe.one@invalid.test",
+            uuid,
+        };
+
+        // The inventory URI set: the account and auth posts share one stub, and
+        // the two stores that could have taken the skeleton each carry a stub
+        // that must stay empty of it.
+        let shared = ProvisionStub::bind("127.0.0.1:0", uuid);
+        let inventory = ProvisionStub::bind("127.0.0.1:0", uuid);
+        let robust = ProvisionStub::bind("127.0.0.4:0", uuid);
+        provision_remote_account(
+            &format!("http://127.0.0.1:{}", shared.port),
+            Some(&format!("http://127.0.0.1:{}", shared.port)),
+            Some(&format!("http://127.0.0.1:{}", inventory.port)),
+            robust.port,
+            seed,
+        )
+        .unwrap();
+        assert!(
+            inventory.posts().is_empty(),
+            "the account service made the skeleton, so the Rust inventory service took {:?}",
+            inventory.posts()
+        );
+        assert!(
+            robust.posts().is_empty(),
+            "the run names a Rust inventory service, but Robust's private port took {:?}",
+            robust.posts()
+        );
+        let shared_posts = shared.posts();
+        let mut shared_paths: Vec<&str> =
+            shared_posts.iter().map(|(path, _)| path.as_str()).collect();
+        shared_paths.sort_unstable();
+        assert_eq!(
+            shared_paths,
+            vec!["/accounts", "/auth/plain"],
+            "the two posts that remain are the account row and the password"
+        );
+
+        // The inventory URI unset: the account service has no inventory handle,
+        // so the same post still goes to Robust's private port, where
+        // `XInventoryInConnector` has always answered it.
+        let shared_unset = ProvisionStub::bind("127.0.0.1:0", uuid);
+        let robust_unset = ProvisionStub::bind("127.0.0.4:0", uuid);
+        provision_remote_account(
+            &format!("http://127.0.0.1:{}", shared_unset.port),
+            None,
+            None,
+            robust_unset.port,
+            seed,
+        )
+        .unwrap();
+        let robust_posts = robust_unset.posts();
+        let landed = robust_posts
+            .iter()
+            .find(|(path, _)| path == "/xinventory")
+            .unwrap_or_else(|| {
+                panic!(
+                    "the unset URI dropped the post, and Robust took {robust_posts:?} instead \
+                     of the CREATEUSERINVENTORY it is the only store left that can answer"
+                )
+            });
+        assert!(landed.1.contains("METHOD=CREATEUSERINVENTORY"));
+        assert!(landed.1.contains(uuid));
+        assert!(
+            shared_unset
+                .posts()
+                .iter()
+                .all(|(path, _)| path != "/xinventory"),
+            "the unset URI did not reach the Rust service"
+        );
     }
 
     #[test]
@@ -5385,6 +6627,7 @@ mod tests {
             login_only: false,
             name: HOME_NAME,
             uuid: live::REGION_UUID,
+            estate_owner: live::ESTATE_OWNER,
             x: HOME_X,
             y: HOME_Y,
             http_bind: HOME_BIND,
@@ -5403,8 +6646,9 @@ mod tests {
             profiles_uri: None,
             presence_uri: None,
             avatar_uri: None,
+            inventory_uri: None,
             metrics_port: None,
-            basic_physics: false,
+            physics: Physics::Shipped,
             store: RegionStore::Standard,
             parcel_seed: None,
             groups_uri: None,
@@ -5606,5 +6850,40 @@ mod tests {
         assert!(contains_secret(b"create user secret", "secret"));
         assert!(!contains_secret(b"create user", ""));
         assert!(!contains_secret(b"create user", "secret"));
+    }
+
+    /// Q833: the appearance proof's circuit count is the run's login count.
+    /// The row that carries the login probe is the `login` row, which is a
+    /// `Compare::Login` row, so it logs in twice on either arm; a row without
+    /// the probe logs in once on either arm. A count read from `--rust avatar`
+    /// reddens here on the second pair.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_login_circuit_count_follows_the_runs_logins_and_not_the_avatar_flag() {
+        let row = |name: &str| {
+            *ferroan_bot::register::SCENARIOS
+                .iter()
+                .find(|scenario| scenario.name == name)
+                .expect("the scenario list carries the row")
+        };
+        let login = row("login");
+        assert!(login.login_probe, "the login row carries the probe");
+        assert_eq!(
+            login.compare,
+            ferroan_bot::register::Compare::Login,
+            "the login row is the login comparison"
+        );
+        assert_eq!(login_circuits(login, true), 2);
+        assert_eq!(login_circuits(login, false), 2);
+
+        let walk = row("walk");
+        assert!(!walk.login_probe);
+        assert_ne!(
+            walk.compare,
+            ferroan_bot::register::Compare::Login,
+            "the walk row is not the login comparison"
+        );
+        assert_eq!(login_circuits(walk, true), 1);
+        assert_eq!(login_circuits(walk, false), 1);
     }
 }

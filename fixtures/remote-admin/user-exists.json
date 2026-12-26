@@ -1,0 +1,434 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "culture": "en-US",
+  "scope_id": "00000000-0000-4000-8000-000000000d01",
+  "cases": [
+    {
+      "label": "a name the account service holds and the grid user has a login for",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_exists_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6c6173746c6f67696e3c2f6e616d653e3c76616c75653e3c69343e313730303030303030303c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e757365725f66697273746e616d653c2f6e616d653e3c76616c75653e3c737472696e673e416c7068613c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e757365725f6c6173746e616d653c2f6e616d653e3c76616c75653e3c737472696e673e4176617461723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Elastlogin\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1700000000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "lastlogin",
+          "type": "Int32",
+          "value": 1700000000
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "user_firstname",
+          "type": "String",
+          "value": "Alpha"
+        },
+        {
+          "name": "user_lastname",
+          "type": "String",
+          "value": "Avatar"
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UserExists: new request",
+        "[RADMIN]: UserExists: request complete"
+      ],
+      "account_service": "StubAccountService",
+      "service_calls": [
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d01 -\u003E found principal 00000000-0000-4000-8000-000000000e01",
+        "GetGridUserInfo id=00000000-0000-4000-8000-000000000e01 -\u003E row, Login cell 11/14/2023 10:13:20\u202FPM"
+      ],
+      "principal": "00000000-0000-4000-8000-000000000e01",
+      "login_cell": "11/14/2023 10:13:20\u202FPM"
+    },
+    {
+      "label": "a user who has never logged in",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_exists_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EGamma\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EGhost\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6c6173746c6f67696e3c2f6e616d653e3c76616c75653e3c69343e303c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e757365725f66697273746e616d653c2f6e616d653e3c76616c75653e3c737472696e673e47616d6d613c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e757365725f6c6173746e616d653c2f6e616d653e3c76616c75653e3c737472696e673e47686f73743c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Elastlogin\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E0\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EGamma\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EGhost\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "lastlogin",
+          "type": "Int32",
+          "value": 0
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "user_firstname",
+          "type": "String",
+          "value": "Gamma"
+        },
+        {
+          "name": "user_lastname",
+          "type": "String",
+          "value": "Ghost"
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UserExists: new request",
+        "[RADMIN]: UserExists: request complete"
+      ],
+      "account_service": "StubAccountService",
+      "service_calls": [
+        "GetUserAccount name=Gamma Ghost scope=00000000-0000-4000-8000-000000000d01 -\u003E found principal 00000000-0000-4000-8000-000000000e02",
+        "GetGridUserInfo id=00000000-0000-4000-8000-000000000e02 -\u003E row, Login cell 1/1/1970 12:00:00\u202FAM"
+      ],
+      "principal": "00000000-0000-4000-8000-000000000e02",
+      "login_cell": "1/1/1970 12:00:00\u202FAM"
+    },
+    {
+      "label": "a name no account holds",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_exists_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ENobody\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EHere\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6c6173746c6f67696e3c2f6e616d653e3c76616c75653e3c69343e303c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e757365725f66697273746e616d653c2f6e616d653e3c76616c75653e3c737472696e673e4e6f626f64793c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e757365725f6c6173746e616d653c2f6e616d653e3c76616c75653e3c737472696e673e486572653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Elastlogin\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E0\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ENobody\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EHere\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "lastlogin",
+          "type": "Int32",
+          "value": 0
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        },
+        {
+          "name": "user_firstname",
+          "type": "String",
+          "value": "Nobody"
+        },
+        {
+          "name": "user_lastname",
+          "type": "String",
+          "value": "Here"
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UserExists: new request",
+        "[RADMIN]: UserExists: request complete"
+      ],
+      "account_service": "StubAccountService",
+      "service_calls": [
+        "GetUserAccount name=Nobody Here scope=00000000-0000-4000-8000-000000000d01 -\u003E missing"
+      ],
+      "principal": null,
+      "login_cell": null
+    },
+    {
+      "label": "an account whose grid-user row is missing",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_exists_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EBeta\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUser\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6c6173746c6f67696e3c2f6e616d653e3c76616c75653e3c69343e303c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e757365725f66697273746e616d653c2f6e616d653e3c76616c75653e3c737472696e673e426574613c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e757365725f6c6173746e616d653c2f6e616d653e3c76616c75653e3c737472696e673e557365723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Elastlogin\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E0\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EBeta\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUser\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "lastlogin",
+          "type": "Int32",
+          "value": 0
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "user_firstname",
+          "type": "String",
+          "value": "Beta"
+        },
+        {
+          "name": "user_lastname",
+          "type": "String",
+          "value": "User"
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UserExists: new request",
+        "[RADMIN]: UserExists: request complete"
+      ],
+      "account_service": "StubAccountService",
+      "service_calls": [
+        "GetUserAccount name=Beta User scope=00000000-0000-4000-8000-000000000d01 -\u003E found principal 00000000-0000-4000-8000-000000000e01",
+        "GetGridUserInfo id=00000000-0000-4000-8000-000000000e01 -\u003E missing"
+      ],
+      "principal": "00000000-0000-4000-8000-000000000e01",
+      "login_cell": null
+    },
+    {
+      "label": "an account service that does not answer",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_exists_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EZeta\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ESilent\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6c6173746c6f67696e3c2f6e616d653e3c76616c75653e3c69343e303c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e757365725f66697273746e616d653c2f6e616d653e3c76616c75653e3c737472696e673e5a6574613c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e757365725f6c6173746e616d653c2f6e616d653e3c76616c75653e3c737472696e673e53696c656e743c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Elastlogin\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E0\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EZeta\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ESilent\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "lastlogin",
+          "type": "Int32",
+          "value": 0
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        },
+        {
+          "name": "user_firstname",
+          "type": "String",
+          "value": "Zeta"
+        },
+        {
+          "name": "user_lastname",
+          "type": "String",
+          "value": "Silent"
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UserExists: new request",
+        "[RADMIN]: UserExists: request complete"
+      ],
+      "account_service": "UserAccountServicesConnector with an empty server URI",
+      "service_calls": [],
+      "principal": "00000000-0000-4000-8000-000000000e03",
+      "login_cell": null
+    },
+    {
+      "label": "the first name is missing",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_exists_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e6d697373696e6720737472696e6720706172616d6574657220757365725f66697273746e616d653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Emissing string parameter user_firstname\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 0
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "missing string parameter user_firstname"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UserExists: new request",
+        "[RADMIN]: Method admin_exists_user failed.  Exception missing string parameter user_firstname"
+      ],
+      "account_service": "StubAccountService",
+      "service_calls": [],
+      "principal": null,
+      "login_cell": null
+    },
+    {
+      "label": "the last name is missing",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_exists_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e6d697373696e6720737472696e6720706172616d6574657220757365725f6c6173746e616d653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Emissing string parameter user_lastname\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 0
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "missing string parameter user_lastname"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UserExists: new request",
+        "[RADMIN]: Method admin_exists_user failed.  Exception missing string parameter user_lastname"
+      ],
+      "account_service": "StubAccountService",
+      "service_calls": [],
+      "principal": null,
+      "login_cell": null
+    },
+    {
+      "label": "the first name is empty",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_exists_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e706172616d6574657220757365725f66697273746e616d6520697320656d7074793c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Eparameter user_firstname is empty\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 0
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "parameter user_firstname is empty"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UserExists: new request",
+        "[RADMIN]: Method admin_exists_user failed.  Exception parameter user_firstname is empty"
+      ],
+      "account_service": "StubAccountService",
+      "service_calls": [],
+      "principal": null,
+      "login_cell": null
+    },
+    {
+      "label": "the last name is nil",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_exists_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cnil/\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e706172616d6574657220757365725f6c6173746e616d6520697320656d7074793c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Eparameter user_lastname is empty\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 0
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "parameter user_lastname is empty"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UserExists: new request",
+        "[RADMIN]: Method admin_exists_user failed.  Exception parameter user_lastname is empty"
+      ],
+      "account_service": "StubAccountService",
+      "service_calls": [],
+      "principal": null,
+      "login_cell": null
+    },
+    {
+      "label": "the password is wrong",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_exists_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Enot-the-password\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": false,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e77726f6e672070617373776f72643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Ewrong password\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 0
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "wrong password"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Wrong password, blocked access from IP 127.0.0.1",
+        "[RADMIN]: Method admin_exists_user failed.  Exception wrong password"
+      ],
+      "account_service": "StubAccountService",
+      "service_calls": [],
+      "principal": null,
+      "login_cell": null
+    },
+    {
+      "label": "the password is missing",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_exists_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": false,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e6d697373696e6720737472696e6720706172616d657465722070617373776f72643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Emissing string parameter password\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 0
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "missing string parameter password"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: Method admin_exists_user failed.  Exception missing string parameter password"
+      ],
+      "account_service": "StubAccountService",
+      "service_calls": [],
+      "principal": null,
+      "login_cell": null
+    }
+  ],
+  "login": {
+    "spellings": [
+      {
+        "unix": 0,
+        "en_us": "1/1/1970 12:00:00\u202FAM",
+        "invariant": "01/01/1970 00:00:00",
+        "en_us_reads_back": true,
+        "invariant_reads_back": true
+      },
+      {
+        "unix": 1,
+        "en_us": "1/1/1970 12:00:01\u202FAM",
+        "invariant": "01/01/1970 00:00:01",
+        "en_us_reads_back": true,
+        "invariant_reads_back": true
+      },
+      {
+        "unix": -1,
+        "en_us": "12/31/1969 11:59:59\u202FPM",
+        "invariant": "12/31/1969 23:59:59",
+        "en_us_reads_back": true,
+        "invariant_reads_back": true
+      },
+      {
+        "unix": 1700000000,
+        "en_us": "11/14/2023 10:13:20\u202FPM",
+        "invariant": "11/14/2023 22:13:20",
+        "en_us_reads_back": true,
+        "invariant_reads_back": true
+      },
+      {
+        "unix": 2147483647,
+        "en_us": "1/19/2038 3:14:07\u202FAM",
+        "invariant": "01/19/2038 03:14:07",
+        "en_us_reads_back": true,
+        "invariant_reads_back": true
+      }
+    ],
+    "epoch_unix": 0
+  }
+}

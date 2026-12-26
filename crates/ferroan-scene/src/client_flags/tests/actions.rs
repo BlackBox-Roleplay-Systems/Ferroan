@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::*;
+use crate::object_owner::{DeedContext, can_deed_object};
 use crate::object_permissions::{ActionPermissions, ObjectAction::*, PresenceState};
 use crate::parcels::Parcel;
 
@@ -19,6 +20,23 @@ pub(super) struct Probe {
     missing_presence: bool,
     pub(super) deleted_object: bool,
     deleted_presence: bool,
+}
+
+/// The deed gate's own inputs, recorded per case by the oracle's `deed` probe.
+/// `nil_target` is the packet's `GroupID` zero, which a connected viewer can
+/// send; `other_group` is a group the object does not name, which only the
+/// module's 1206–1208 compares and which a bypass therefore skips;
+/// `null_presence_client` is the third clause of `Scene.Permissions.cs` 1022, a
+/// client whose `SceneAgent` is null while the client itself is not. The pin's
+/// fourth clause, `sog is null`, has no Ferroan counterpart: `can_deed_object`
+/// takes the root by reference and the frame answers the lookup before it
+/// reaches the gate, so a case that asks for one is not replayed.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct DeedProbe {
+    nil_target: bool,
+    other_group: bool,
+    null_presence_client: bool,
 }
 
 #[derive(Deserialize)]
@@ -130,4 +148,77 @@ fn twelve_object_decisions_match_pin8_case_by_case() {
             );
         }
     });
+}
+
+/// The gate `Q757`'s FIX reordered, compared against the pin's own recorded
+/// answer for every case that asks it. The three bypass refusals are the point:
+/// `PermissionsModule.cs` 1201 returns `m_bypassPermissionsValue` before the
+/// facade's `Scene.Permissions.cs` 1022–1023 refusals run, so a port that asks
+/// the module first answers true where the pin answers false, and `plan_deed`
+/// then writes nil over the owner. `deed-bypass-nil-target-no-handler` fixes the
+/// other end: with no handler subscribed the facade never reaches 1022 and
+/// answers true at 1032, which is `PermissionMode::NoModule`.
+/// `deed-bypass-foreign-group` is the case the FIX must *not* change — the group
+/// compare is inside the module, after 1201, so bypass admits a group the object
+/// does not name on both sides.
+#[test]
+fn the_deed_gate_matches_the_pin_case_by_case() {
+    let mut compared = 0usize;
+    replay_cases(|case, target, viewer, _administrator| {
+        let input = &case.input;
+        let Some(deed) = input.deed.as_ref() else {
+            return;
+        };
+        let probe = &input.actions;
+        // `sog is null` (Scene.Permissions.cs 1022) is unrepresentable here: the
+        // frame answers the lookup before it calls the gate, and the existing
+        // frame case for a missing root is
+        // `two_prims_of_one_linkset_count_once_and_an_id_the_region_lacks_is_skipped`.
+        if probe.missing_object {
+            return;
+        }
+        let expected = case
+            .expected
+            .deed_can_deed
+            .unwrap_or_else(|| panic!("{}: the pin recorded no deed answer", input.name));
+        let mut mode = viewer.mode;
+        if probe.no_handler {
+            mode = PermissionMode::NoModule;
+        }
+        let target_group = if deed.nil_target {
+            Uuid::nil()
+        } else if deed.other_group {
+            // The oracle's `OtherGroup`, `00000000-0000-4000-8000-000000000005`.
+            Uuid::from_u128(5)
+        } else {
+            target.root.group_id
+        };
+        let ctx = DeedContext {
+            agent: viewer.agent,
+            mode,
+            bypass_value: !probe.force_deny,
+            is_god: viewer.is_god,
+            // The facade folds `client is null`, `client.SceneAgent is null` and
+            // the frame's own missing presence into the one reading.
+            present: !probe.missing_presence
+                && !probe.deleted_presence
+                && !deed.null_presence_client,
+            memberships: &|group| {
+                (group == input.membership_group(target.root.group_id)
+                    && probe.service_member.unwrap_or(input.member))
+                .then_some(input.powers)
+            },
+        };
+        assert_eq!(
+            can_deed_object(&ctx, target.root, &target.masks, target_group),
+            expected,
+            "{}: canDeedObject",
+            input.name
+        );
+        compared += 1;
+    });
+    // Nine cases ask the gate and one of them asks for the pin's `sog is null`,
+    // which has no counterpart here. Without this a fixture that stopped
+    // carrying the probe would leave the test comparing nothing.
+    assert_eq!(compared, 8, "the deed cases were not replayed");
 }

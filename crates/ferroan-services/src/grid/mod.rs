@@ -44,29 +44,48 @@
 //!
 //! The name lookups parse their `NAME` with [`RegionUri`], which is the pin's
 //! `RegionURI.cs` over `Uri.CheckHostName` and the three address helpers
-//! ([`host_name`]). Hypergrid stays off before P1.14: a host-bearing URI
-//! answers as C# answers a non-local host, and `AllowHypergridMapSearch = true`
-//! is read at open and warned about rather than acted on (docs/DECISIONS.md).
+//! ([`host_name`]). A host-bearing URI is resolved, asked of [`HypergridLinker`]
+//! whether its host is this grid's, and linked across when
+//! `[GridService] AllowHypergridMapSearch` is on; with the linker off, or the
+//! search off, it answers as C# answers a non-local host (docs/DECISIONS.md).
 //! The region lists, the flags and the extra features (Q29e) follow
 //! `GridService.cs` 726–900, `SetExtraServiceURLs` 144–233 and
 //! `GetExtraFeatures` 1149; the console commands (902–1148) live in
 //! [`console`], which `ferroan-robust` registers on its remote console.
 
 mod console;
+mod gatekeeper;
+mod gatekeeper_connector;
 mod host_name;
 mod http;
+mod hypergrid_linker;
 mod open;
 mod region_uri;
 mod service;
 mod wire;
 
 pub use console::{COMMANDS, Command, ConsoleCommand, run as run_console_command};
+pub use gatekeeper::{
+    Gatekeeper, GatekeeperError, LocalLink, gatekeeper_root_table, get_region_reply,
+    link_region_reply,
+};
+pub use gatekeeper_connector::{
+    CONTACT_FAILED_GET, CONTACT_FAILED_LINK, ConnectorError, ConnectorFuture, GET_REGION_METHOD,
+    GatekeeperSender, HG_MAP_IMAGE, HYPERGRID_CALL_TIMEOUT, HYPERGRID_REDIRECTS,
+    HYPERGRID_REPLY_CAP, HyperlinkRegion, LINK_REGION_METHOD, LinkReport, NO_DESTINATION,
+    PARSE_FAILED_GET, PARSE_FAILED_LINK, RemoteLink, SendFailure, connector_http,
+    get_hyperlink_region, get_region_params, link_region, link_region_params, map_image, send,
+};
 pub use host_name::{HostNameType, check_host_name};
 pub use http::{GridHttp, dispatch};
+pub use hypergrid_linker::{
+    DEFAULT_MAP_TILE_DIRECTORY, HYPERLINK_FLAGS, HypergridLinker, LinkError, LinkerSettings,
+};
 pub use open::{DEFAULT_REALM, GridError, extra_features};
 pub use region_uri::{
-    FLAG_HAS_COORDS, FLAG_HAS_HOST, FLAG_HAS_REGION_NAME, FLAG_HAS_RESOLVED_HOST,
-    FLAG_HAS_USER_NAME, FLAG_HAS_USER_PASS, FLAG_IS_LOCAL_GRID, RegionUri, RegionUriFault,
+    DNS_TIMEOUT, DnsFuture, DnsResolver, FLAG_HAS_COORDS, FLAG_HAS_HOST, FLAG_HAS_REGION_NAME,
+    FLAG_HAS_RESOLVED_HOST, FLAG_HAS_USER_NAME, FLAG_HAS_USER_PASS, FLAG_IS_LOCAL_GRID, RegionUri,
+    RegionUriFault, SystemDns, build_hg_region_uri,
 };
 pub use service::{
     GridClock, GridService, GridSettings, MAXIMUM_NAME_BYTES, MAXIMUM_RANGE_AREA,

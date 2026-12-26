@@ -10,6 +10,12 @@
 //! reference for everything but the Jolt oracles. `OpenSim-Tranquillity-jolt`
 //! is the older revision the five `cargo xtask jolt` tasks build; it is read
 //! from the same shared checkout into its own clone, [`JOLT_CLONE`].
+//!
+//! A third row, [`NGC12_CLONE`], names the newer revision the hypergrid
+//! baselines' cross leg (Q37a1c) builds. It is a revision of the *same*
+//! repository rather than a fork, so it has no clone of its own: the live
+//! harness checks it out into `.scratch/live/src-ngc12` and only this module
+//! supplies the revision.
 
 use std::{
     fs,
@@ -21,10 +27,27 @@ use std::{
 /// that the Jolt oracles use. The shared checkout is still `OpenSim-Tranquillity`.
 pub const JOLT_CLONE: &str = "OpenSim-Tranquillity-jolt";
 
+/// The REFERENCES.md row naming the newer Tranquillity revision the
+/// hypergrid baselines' cross leg builds (Q37a1c). It is a revision of the
+/// main row's own repository, so unlike [`JOLT_CLONE`] it has no task clone
+/// under `.scratch/oracle-sources`; the live harness owns that tree.
+///
+/// The cross leg is Linux-only, so this is gated with it: off Linux nothing
+/// reads the constant and `-D warnings` fails the Windows leg. `test` keeps
+/// the REFERENCES.md checks in this file alive on every host.
+#[cfg(any(target_os = "linux", test))]
+pub const NGC12_CLONE: &str = "OpenSim-Tranquillity-ngc12";
+
 pub struct Pins {
     pub tranquillity: String,
     /// The Tranquillity revision the Jolt oracles build (D157).
     pub tranquillity_jolt: String,
+    /// The newer Tranquillity revision the hypergrid cross leg builds
+    /// (Q37a1c). Only that leg reads the field, and the leg is Linux-only,
+    /// so it is gated with it; `test` keeps the REFERENCES.md checks in this
+    /// file alive on every host.
+    #[cfg(any(target_os = "linux", test))]
+    pub tranquillity_ngc12: String,
     pub libopenmetaverse: String,
 }
 
@@ -84,6 +107,8 @@ pub fn pins_from(markdown: &str) -> Result<Pins, String> {
     Ok(Pins {
         tranquillity: row_revision(markdown, "OpenSim-Tranquillity")?,
         tranquillity_jolt: row_revision(markdown, JOLT_CLONE)?,
+        #[cfg(any(target_os = "linux", test))]
+        tranquillity_ngc12: row_revision(markdown, NGC12_CLONE)?,
         libopenmetaverse: row_revision(markdown, "libopenmetaverse")?,
     })
 }
@@ -498,6 +523,7 @@ mod tests {
         let pins = Pins {
             tranquillity: tranq_pin.clone(),
             tranquillity_jolt: tranq_head.clone(),
+            tranquillity_ngc12: NGC12_FAKE.to_owned(),
             libopenmetaverse: omv_pin.clone(),
         };
         prepare_into(&reference, &destination, &pins).unwrap();
@@ -530,6 +556,56 @@ mod tests {
 
     const PIN9: &str = "41f18f983bb2bfc82e033fed410d361ba57d5aa4";
     const PIN10: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+    /// The revision the `OpenSim-Tranquillity-ngc12` row names (Q37a1c).
+    const NGC12: &str = "f45866755942cffe44697a1dd90bc3a9db854c72";
+    /// A revision for the synthetic trees the clone tests build. Nothing
+    /// checks it out: [`prepare_into`] walks the two rows it is given and
+    /// leaves the cross leg's tree to the live harness.
+    const NGC12_FAKE: &str = "0123456789abcdef0123456789abcdef01234567";
+    /// A revision for the synthetic `libopenmetaverse` row, which [`pins_from`]
+    /// requires beside the three Tranquillity ones. Nothing checks it out.
+    const OMV_FAKE: &str = "fedcba9876543210fedcba9876543210fedcba98";
+
+    /// The three Tranquillity rows are each read by their own marker, and the
+    /// order the table lists them in cannot change that: every reader
+    /// terminates the checkout name with a backtick, so the longer
+    /// `OpenSim-Tranquillity-ngc12` and `OpenSim-Tranquillity-jolt` rows are
+    /// never picked up as `OpenSim-Tranquillity`. A reader that matched a bare
+    /// prefix would answer whichever row it met first, which is what the three
+    /// orderings below separate.
+    #[test]
+    fn the_ngc12_row_cannot_be_read_as_the_main_row_whatever_the_order() {
+        let rows = [
+            format!("| `OpenSim-Tranquillity` | repo | `{PIN10}` | lic | use |"),
+            format!("| `{JOLT_CLONE}` | repo | `{PIN9}` | lic | use |"),
+            format!("| `{NGC12_CLONE}` | repo | `{NGC12}` | lic | use |"),
+            format!("| `libopenmetaverse` | repo | `{OMV_FAKE}` | lic | use |"),
+        ];
+        for order in [[0, 1, 2, 3], [3, 2, 1, 0], [1, 3, 2, 0], [2, 0, 3, 1]] {
+            let text: Vec<String> = order.iter().map(|index| rows[*index].clone()).collect();
+            let text = text.join("\n");
+            assert_eq!(row_revision(&text, "OpenSim-Tranquillity").unwrap(), PIN10);
+            assert_eq!(row_revision(&text, JOLT_CLONE).unwrap(), PIN9);
+            assert_eq!(row_revision(&text, NGC12_CLONE).unwrap(), NGC12);
+            let pins = pins_from(&text).unwrap();
+            assert_eq!(pins.tranquillity, PIN10);
+            assert_eq!(pins.tranquillity_jolt, PIN9);
+            assert_eq!(pins.tranquillity_ngc12, NGC12);
+            assert_eq!(pins.libopenmetaverse, OMV_FAKE);
+        }
+    }
+
+    /// The committed table carries the cross leg's revision, and the cross leg
+    /// is not the pin the rest of the repository reads.
+    #[test]
+    fn references_md_pins_the_ngc12_revision_beside_pin10() {
+        let text = include_str!("../../docs/REFERENCES.md");
+        let pins = pins_from(text).unwrap();
+        assert_eq!(pins.tranquillity_ngc12, NGC12);
+        assert_eq!(pins.tranquillity, PIN10);
+        assert_ne!(pins.tranquillity_ngc12, pins.tranquillity);
+        assert_ne!(pins.tranquillity_ngc12, pins.tranquillity_jolt);
+    }
 
     #[test]
     fn the_jolt_tasks_get_pin9_and_the_rest_get_pin10() {
@@ -537,9 +613,10 @@ mod tests {
         let pins = pins_from(text).unwrap();
         assert_eq!(pins.tranquillity, PIN10);
         assert_eq!(pins.tranquillity_jolt, PIN9);
+        assert_eq!(pins.tranquillity_ngc12, NGC12);
         assert_eq!(crate::jolt::tranquillity_pin(&pins), PIN9);
         // The other parsers look for the main row by its prefix and must not
-        // pick the Jolt row.
+        // pick the Jolt or the ngc12 row.
         assert_eq!(crate::http_oracle::pinned_revision(text).unwrap(), PIN10);
         assert_eq!(crate::schema::pinned_revision(text).unwrap(), PIN10);
         assert_eq!(crate::live::pinned_tranquillity(text).unwrap(), PIN10);
@@ -550,11 +627,19 @@ mod tests {
             crate::oracle::pinned_named(text, "OpenSim-Tranquillity").unwrap(),
             PIN10
         );
+        // The count is over the backtick-terminated marker, so the Jolt row
+        // and the ngc12 row (Q37a1c) are both excluded by the name itself
+        // rather than by their position in the table.
         let main_rows = text
             .lines()
             .filter(|line| line.trim().starts_with("| `OpenSim-Tranquillity`"))
             .count();
         assert_eq!(main_rows, 1);
+        let tranquillity_rows = text
+            .lines()
+            .filter(|line| line.trim().starts_with("| `OpenSim-Tranquillity"))
+            .count();
+        assert_eq!(tranquillity_rows, 3);
     }
 
     #[test]
@@ -567,6 +652,7 @@ mod tests {
         let pins = Pins {
             tranquillity: tranq_head.clone(),
             tranquillity_jolt: tranq_pin.clone(),
+            tranquillity_ngc12: NGC12_FAKE.to_owned(),
             libopenmetaverse: omv_pin,
         };
         prepare_into(&reference, &destination, &pins).unwrap();

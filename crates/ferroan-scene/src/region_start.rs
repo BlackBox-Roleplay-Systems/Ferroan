@@ -279,6 +279,21 @@ pub enum RegionScriptOutcome {
         /// and the scheduler's own loop drives it on.
         finished: bool,
     },
+    /// The item's saved script came back (Q802, P4.27c): the script thread
+    /// rebuilt the instance from the payload the stop's save wrote — the
+    /// registers as they were, a handler in flight resuming where it stopped,
+    /// a pending state change still pending, a script asleep inside a handler
+    /// parked on the sleep heap until its wake passes
+    /// (`StateManager.LoadState`'s own restore, `StateManager.cs` 518-530).
+    /// The instance stays held on the script thread by the item id, keeping
+    /// the part as its scene-call owner and the service bodies a fresh start
+    /// seats, as the pin's restored script keeps its host for its life.
+    /// Nothing ran at the restore itself: `sleep` is the seconds the engine
+    /// holds a script the payload left asleep, and `finished` says the
+    /// payload's script had run to its end. A restore the engine refuses is
+    /// [`Self::Refused`], and an item only YEngine can compile is started
+    /// fresh, which answers as a fresh start does.
+    Restored { sleep: f32, finished: bool },
     /// The parcel does not allow the script here. The script is paused,
     /// never stopped or reset, with those events queued: `queued_state_entry`,
     /// when the state has `changed()` and the start brings an arrival change,
@@ -319,6 +334,18 @@ pub enum RegionScriptOutcome {
 }
 
 impl RegionScriptOutcome {
+    /// Map one region-restore record (Q802). A restored session ran nothing at
+    /// the restore — the payload carries the executor state and the scheduler
+    /// drives the session from where it left it — so only the two facts the
+    /// engine's restore reports carry: the sleep a script the payload left
+    /// asleep is held for, and whether that script had run to its end.
+    pub(crate) fn from_restore(start: RegionStart) -> Self {
+        RegionScriptOutcome::Restored {
+            sleep: start.sleep,
+            finished: start.finished,
+        }
+    }
+
     /// Map one region-start record. A record run with the parcel's answer
     /// false is the paused form: the events were queued, nothing ran.
     fn from_start(start: RegionStart, parcel_allows: bool) -> Self {
@@ -451,7 +478,10 @@ pub(crate) fn gate_facts_from(
         part.rotation,
         part.offset,
         part.shape.scale,
-        part.parent_id,
+        // `IsRoot`, which stays true for a worn object; `parent_id` is the
+        // pin's `ParentID` word and carries the wearer's local id there
+        // (`obb::world_pose`, Q571c).
+        part.local_id == root.local_id,
         root.group_position,
         root.rotation,
     );
@@ -463,6 +493,11 @@ pub(crate) fn gate_facts_from(
             creator_id: crate::object_properties::creator_uuid(&item.creator_id),
             group_id: item.group_id,
             current_permissions: item.current_permissions,
+            // The experience the item is compiled into, which Q445's
+            // key-value bodies read at admission instead of the pin's
+            // per-call inventory read (`PhloxExperienceAdapter.cs`
+            // 230-237); the stored row never changes it mid-session.
+            experience_id: item.experience_id,
         }),
     }
 }
@@ -539,12 +574,18 @@ mod tests {
 
         let mut root = crate::xml::blank_part();
         root.parent_id = 0;
+        // Every part carries its own local id, which is what makes the rootness
+        // the pose selector reads a test and not a coincidence of two defaults:
+        // `gate_facts_from` answers `IsRoot` from the part and its root being
+        // the same part (`SceneObjectPart.cs` 144–148).
+        root.local_id = 1;
         root.owner_id = root_owner;
         root.group_position = [100.0, 200.0, 300.0];
         root.rotation = [0.0, 0.0, 0.0, 1.0];
 
         let mut child = crate::xml::blank_part();
         child.parent_id = 1;
+        child.local_id = 2;
         child.owner_id = child_owner;
         // A group position of its own, so a read that took the part's position
         // instead of the root's answers something else.

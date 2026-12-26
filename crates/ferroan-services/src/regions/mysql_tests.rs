@@ -1,8 +1,9 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! The MySQL regions cross-read, and the two checks that need no C#: the
-//! column list against the shipped schema, and the lookup bound.
+//! The MySQL regions cross-read, and the checks beside it: the column list
+//! against the shipped schema, the lookup bound, and the bulk list comparison,
+//! which seeds the realm here and compares the plugin's own reads of it.
 
 use std::collections::BTreeMap;
 use std::process::Command;
@@ -15,10 +16,30 @@ use uuid::Uuid;
 use super::RESERVED_FIELDS;
 use super::mysql::{COLUMNS, STRUCTURAL};
 use super::{
-    MAX_RESULTS, MAX_ROW_BYTES, MySqlRegionData, RegionData, RegionStore, RegionStoreError,
+    CEILING_LOCK, MAX_ROW_BYTES, MySqlRegionData, RegionData, RegionStore, RegionStoreError,
+    bulk_fills, bulk_lists, compare_bulk, drops, parse_bulk,
 };
 
 const HANDLE: &str = "4398046513152";
+
+/// The two grid sizes the bulk comparison seeds, 1,100 and 5,000 regions.
+const BULK_SMALL: usize = 1_100;
+const BULK_LARGE: usize = 5_000;
+
+/// Rows one seed statement carries. A statement binds at most 65,535 parameters
+/// and each regions row binds ten, so a seed of more than 6,553 rows goes in
+/// batches.
+const SEED_BATCH: usize = 2_000;
+
+/// The figure `docs/limits/regions.results.md` publishes for `regions.results`,
+/// written out so the lookup-bound test sizes its seed and its expected answer
+/// from the published number and not from `MAX_RESULTS`: a test that reads the
+/// constant it tests follows the constant wherever it moves, so nothing reddens
+/// when the ceiling drifts from the published figure. The test seeds one row
+/// past this figure and expects exactly this many rows back, so a raised
+/// constant answers one row over the figure and a lowered one answers below
+/// it, and either drift reddens the test (Q823).
+const PUBLISHED_RESULTS: usize = 16 * 1024;
 
 #[allow(clippy::too_many_arguments)]
 fn row(
@@ -714,12 +735,15 @@ fn the_column_list_is_the_pinned_schema() {
     assert_eq!(declared.len() - STRUCTURAL.len(), 33);
 }
 
-/// A lookup past the bound is refused, and the row that crossed it is not
-/// returned. This needs no C#: the bound is Ferroan's. It writes a private copy
-/// of the migrated schema, so it neither reads nor disturbs the cross-read's
-/// table and the two run in either order.
+/// A lookup past the ceiling answers the rows up to it and reports the cut
+/// rather than refusing (Q823). This needs no C#: the ceiling is Ferroan's. It
+/// writes a private copy of the migrated schema, so it neither reads nor
+/// disturbs the cross-read's table and the two run in either order. The seed
+/// and the expected answer are sized from the published figure written out in
+/// this file, not from `MAX_RESULTS`, so a ceiling that drifts from
+/// `docs/limits/regions.results.md` reddens this test.
 #[tokio::test]
-async fn mysql_regions_lookup_bound_refuses_the_extra_row() {
+async fn mysql_regions_lookup_bound_answers_what_it_read() {
     let Ok(url) = std::env::var("FERROAN_MYSQL_URL") else {
         eprintln!("FERROAN_MYSQL_URL is unset; the regions lookup bound was not tested");
         return;
@@ -731,6 +755,10 @@ async fn mysql_regions_lookup_bound_refuses_the_extra_row() {
         db.close().await;
         return;
     }
+    // `regions.results` is process-global and the other provider's ceiling test
+    // moves it in another thread of this process; see `CEILING_LOCK`.
+    let _serial = CEILING_LOCK.lock().await;
+
     // A per-run realm name, as `cross_realm` derives its own: a fixed name
     // would drop and recreate whatever `RegionsBound` a shared database
     // already holds, and two concurrent runs would collide on it. The
@@ -747,38 +775,98 @@ async fn mysql_regions_lookup_bound_refuses_the_extra_row() {
     let store = MySqlRegionData::new(pool.clone(), &realm).unwrap();
 
     let scope = Uuid::new_v4();
-    let mut insert = sqlx::QueryBuilder::new(format!(
-        "INSERT INTO `{realm}` \
-         (uuid, regionHandle, regionName, Token, flags, ScopeID, locX, locY, sizeX, sizeY) "
-    ));
-    insert.push_values(0..=MAX_RESULTS, |mut values, index| {
-        values
-            .push_bind(Uuid::new_v4().to_string())
-            .push_bind("1")
-            .push_bind(format!("bound-{index}"))
-            .push_bind("token")
-            .push_bind("1")
-            .push_bind(scope.to_string())
-            .push_bind(4200u32)
-            .push_bind(4200u32)
-            .push_bind(256i32)
-            .push_bind(256i32);
-    });
-    insert.build().execute(pool).await.unwrap();
-
-    let err = store.get_by_name("bound-%", scope).await.unwrap_err();
-    match err {
-        RegionStoreError::Limit(limit) => {
-            assert_eq!(limit.id, "regions.results");
-            assert_eq!(limit.maximum, 1024); // docs/LIMITS.md
-            assert_eq!(limit.observed, MAX_RESULTS + 1);
-        }
-        other => panic!("expected a limit refusal, got {other:?}"),
+    // One row past the ceiling, so the lookup below meets the cut. A statement
+    // carries at most 65,535 bind parameters and each row binds ten, so the
+    // seed goes in batches.
+    let rows = PUBLISHED_RESULTS + 1;
+    let mut start = 0usize;
+    while start < rows {
+        let end = (start + SEED_BATCH).min(rows);
+        let mut insert = sqlx::QueryBuilder::new(format!(
+            "INSERT INTO `{realm}` \
+             (uuid, regionHandle, regionName, Token, flags, ScopeID, locX, locY, sizeX, sizeY) "
+        ));
+        insert.push_values(start..end, |mut values, index| {
+            values
+                .push_bind(Uuid::new_v4().to_string())
+                .push_bind("1")
+                .push_bind(format!("bound-{index}"))
+                .push_bind("token")
+                .push_bind("1")
+                .push_bind(scope.to_string())
+                .push_bind(4200u32)
+                .push_bind(4200u32)
+                .push_bind(256i32)
+                .push_bind(256i32);
+        });
+        insert.build().execute(pool).await.unwrap();
+        start = end;
     }
-    // The bound is on the lookup, not on the rows: a pattern that matches one
-    // row still answers it.
+
+    // `None` is a family the readout has not emitted yet, and before this
+    // test's own cut there is nothing to count, so it reads as zero here; the
+    // assertion below requires the count to become exactly one more, which a
+    // readout whose line shape has drifted cannot answer.
+    let before = drops("regions.results").unwrap_or(0);
+    let found = store
+        .get_by_name("bound-%", scope)
+        .await
+        .unwrap()
+        .expect("a name search that matches answers a list");
+    assert_eq!(
+        found.len(),
+        PUBLISHED_RESULTS,
+        "the lookup answers every row up to the ceiling instead of refusing"
+    );
+    assert_eq!(
+        drops("regions.results"),
+        Some(before + 1),
+        "the row past the ceiling is reported as a cut, and reported once"
+    );
+
+    // The answer is the ceiling's worth of rows and not a set with a hole in
+    // it: every name is one the seed wrote, and no name is answered twice.
+    // Which row the cut leaves behind is the server's order's last, and this
+    // does not depend on what that order is.
+    let mut names: Vec<String> = found.iter().map(|row| row.region_name()).collect();
+    names.sort_unstable();
+    let distinct = names.len();
+    names.dedup();
+    assert_eq!(names.len(), distinct, "no row is answered twice");
+    assert!(
+        names
+            .iter()
+            .all(|name| name.strip_prefix("bound-").is_some_and(|rest| {
+                rest.parse::<usize>()
+                    .is_ok_and(|index| index <= PUBLISHED_RESULTS)
+            })),
+        "every answered row is one the seed wrote"
+    );
+
+    // The server holds one row more than the answer, so the cut is on the
+    // lookup and not on the rows.
+    let held: i64 = sqlx::query_scalar(&format!(
+        "SELECT COUNT(*) FROM `{realm}` WHERE ScopeID = ? AND regionName LIKE 'bound-%'"
+    ))
+    .bind(scope.to_string())
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        held as usize, rows,
+        "the table holds one row past the ceiling"
+    );
+
+    // The bound is on the lookup and not on the rows: the one seeded row the cut
+    // left behind is still readable on its own. Which index that is follows from
+    // the answer rather than being written down, and exactly one name is missing,
+    // the seed having written one row more than the answer holds.
+    let left_behind = (0..=PUBLISHED_RESULTS)
+        .map(|index| format!("bound-{index}"))
+        .find(|name| names.binary_search(name).is_err())
+        .expect("the seed wrote one row more than the answer holds");
     let one = store
-        .get_specific("bound-1024", scope)
+        .get_specific(&left_behind, scope)
         .await
         .unwrap()
         .unwrap();
@@ -789,7 +877,7 @@ async fn mysql_regions_lookup_bound_refuses_the_extra_row() {
         .execute(pool)
         .await
         .unwrap();
-    assert_eq!(delete.rows_affected() as usize, MAX_RESULTS + 1);
+    assert_eq!(delete.rows_affected() as usize, rows);
 
     // A name pattern is bounded on its own, before it reaches the server.
     match store
@@ -846,6 +934,106 @@ async fn mysql_regions_lookup_bound_refuses_the_extra_row() {
         .await
         .unwrap();
     db.close().await;
+}
+
+/// The eight list reads over a grid far past the size the old ceiling refused
+/// at, compared against the pinned plugin reading the same rows (Q823). The
+/// Rust side seeds the realm and the C# side only reads and prints, so the
+/// comparison is of what each side got from one table: the count, the first and
+/// last id, and the digest of the whole order of every list.
+#[tokio::test]
+async fn mysql_regions_bulk_lookup_matches_the_pin() {
+    if std::env::var_os("FERROAN_REGIONS_CROSS").is_none() {
+        eprintln!(
+            "FERROAN_REGIONS_CROSS is unset; run cargo xtask grid cross mysql for the Pin10 comparison"
+        );
+        return;
+    }
+    let dll = std::env::var_os("FERROAN_REGIONS_ORACLE").unwrap();
+    let connection = std::env::var("FERROAN_MYSQL_URL")
+        .expect("set FERROAN_MYSQL_URL for a disposable MySQL database");
+    std::env::var("FERROAN_REGIONS_ADO_MYSQL")
+        .expect("set FERROAN_REGIONS_ADO_MYSQL for the pinned plugin");
+    let db = Pool::connect_sqlx_url(&connection).await.unwrap();
+    let pool = db.mysql().unwrap();
+    if !table_exists(pool, "regions").await {
+        eprintln!("the database has no regions table; cargo xtask grid cross mysql builds one");
+        db.close().await;
+        return;
+    }
+    for rows in [BULK_SMALL, BULK_LARGE] {
+        // A realm per checkpoint, as `cross_realm` derives its own: the two
+        // sizes are different tables, so neither seed can be read as rows of
+        // the other, and a fixed name would collide with a run still going.
+        let base = Uuid::new_v4().as_u128() & !0xffff;
+        let prefix = Uuid::from_u128(base).to_string();
+        let realm = format!("RegionsBulk{}", prefix[..34].replace('-', ""));
+        sqlx::query(&format!("CREATE TABLE `{realm}` LIKE regions"))
+            .execute(pool)
+            .await
+            .unwrap();
+        seed_bulk(pool, &realm, base, rows).await;
+
+        let printed = Command::new("dotnet")
+            .arg(&dll)
+            .args(["mysql", "bulk", &prefix[..34], &realm])
+            .output()
+            .unwrap();
+        if !printed.status.success() {
+            let stderr = String::from_utf8_lossy(&printed.stderr);
+            panic!("Pin10 MySQL regions bulk phase failed at {rows} rows:\n{stderr}");
+        }
+        let printed = String::from_utf8_lossy(&printed.stdout).trim().to_owned();
+
+        let store = MySqlRegionData::new(pool.clone(), &realm).unwrap();
+        let lists = bulk_lists(&store, "bulk%").await;
+        bulk_fills(&lists, rows);
+        compare_bulk(rows, &parse_bulk(&printed), &lists);
+
+        sqlx::query(&format!("DROP TABLE `{realm}`"))
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    db.close().await;
+}
+
+/// Seed `rows` regions of one bulk realm. The ids are deterministic and the
+/// flags vary on purpose, so all five flag lists are non-empty and none is the
+/// whole table; the positions split the realm across the box `range` asks for,
+/// so that read is a subset and not the world-sized box a second time.
+async fn seed_bulk(pool: &MySqlPool, realm: &str, base: u128, rows: usize) {
+    let mut start = 0usize;
+    while start < rows {
+        let end = (start + SEED_BATCH).min(rows);
+        let mut insert = sqlx::QueryBuilder::new(format!(
+            "INSERT INTO `{realm}` \
+             (uuid, regionHandle, regionName, Token, flags, ScopeID, locX, locY, sizeX, sizeY) "
+        ));
+        insert.push_values(start..end, |mut values, index| {
+            // RegionOnline on every row, and one of the four list flags on a
+            // residue class, so each of the five lists the plugin reads has rows
+            // of its own and a different count.
+            let flags = 4
+                + i64::from(index % 2 == 0)
+                + 2 * i64::from(index % 3 == 0)
+                + 512 * i64::from(index % 5 == 0)
+                + 1024 * i64::from(index % 7 == 0);
+            values
+                .push_bind(Uuid::from_u128(base | index as u128).to_string())
+                .push_bind("1")
+                .push_bind(format!("bulk-{index}"))
+                .push_bind("token")
+                .push_bind(flags)
+                .push_bind(Uuid::nil().to_string())
+                .push_bind(4100u32 + 600 * u32::from(index % 2 == 1))
+                .push_bind(4100u32)
+                .push_bind(256i32)
+                .push_bind(256i32);
+        });
+        insert.build().execute(pool).await.unwrap();
+        start = end;
+    }
 }
 
 /// Whether one table is in the database the pool is connected to.

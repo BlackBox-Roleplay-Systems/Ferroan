@@ -36,6 +36,19 @@ sealed class RecordingBackend : IPhysicsBackend
     internal readonly List<float> Buoyancies = new();
     internal readonly List<bool> Contacts = new();
     internal readonly List<Vector3> Transforms = new();
+    // The wearer's attachment force (Q174). SetCharacterConstantForce carries the
+    // acceleration PushConstantForce divided by the mass, turned by the orientation
+    // when the force is local (JoltCharacter.cs 491-497). AddCharacterImpulse
+    // carries AddForce's force over the mass (466-471). AddAngularForce is inert
+    // (472), so it reaches neither list.
+    internal readonly List<Vector3> ConstantForces = new();
+    internal readonly List<Vector3> Impulses = new();
+    // The wearer's attachment hover (Q174). SetCharacterHover carries the delegate
+    // PushHover builds from HoverHeightAt, or null when hover is off, and the tau
+    // (JoltCharacter.cs 556-562). The character compile invokes a recorded delegate
+    // to answer where hover holds the capsule centre, so the port's hover_height_at
+    // and clamp_hover_height are compared to the pin bit for bit.
+    internal readonly List<HoverCall> Hovers = new();
     // Simulate's budget, step and capacity reads. Off unless the dilation
     // capture is proving that a successful Simulate returns 1.
     internal bool RecordHeartbeat;
@@ -134,6 +147,9 @@ sealed class RecordingBackend : IPhysicsBackend
     internal readonly record struct Movement(Vector3 Velocity, bool Jump, bool Flying);
     internal readonly record struct ShapeCall(float HalfHeight, float Radius);
     internal readonly record struct SensorHit(uint Handle, uint? UserData);
+    // One SetCharacterHover call: the height delegate the pin forwarded (null when
+    // hover is off) and the tau it carried with it.
+    internal readonly record struct HoverCall(Func<float, float, float>? HeightAt, float Tau);
 
     public string Name => "recording";
     public string Version => "0";
@@ -583,7 +599,7 @@ sealed class RecordingBackend : IPhysicsBackend
     }
     public void AddCharacterImpulse(CharacterId character, Vector3 velocityChange)
     {
-        Unexpected();
+        Impulses.Add(velocityChange);
     }
     public void SetCharacterCarry(CharacterId character, Vector3 velocity)
     {
@@ -591,11 +607,11 @@ sealed class RecordingBackend : IPhysicsBackend
     }
     public void SetCharacterHover(CharacterId character, Func<float, float, float> heightAt, float tau)
     {
-        Unexpected();
+        Hovers.Add(new HoverCall(heightAt, tau));
     }
     public void SetCharacterConstantForce(CharacterId character, Vector3 acceleration)
     {
-        Unexpected();
+        ConstantForces.Add(acceleration);
     }
     public bool TryGetCharacterState(CharacterId character, out CharacterState state)
     {

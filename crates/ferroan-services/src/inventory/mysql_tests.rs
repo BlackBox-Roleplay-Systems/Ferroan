@@ -425,10 +425,9 @@ async fn seed_perm_row(raw: &sqlx::mysql::MySqlPool, id: &str, asset_id: &str, p
 }
 
 /// One raw item row whose `inventoryNextPermissions` cell is NULL and every
-/// other cell a value the store writes, for the NULL-integer answer. The NULL-cell row
-/// cannot carry this comparison: its NULL text refuses the decode before any
-/// integer's answer is observed, so only a row whose text is valid holds the
-/// store's own NULL-integer conversion to an answer.
+/// other cell a value the store writes, for the NULL-integer answer. The
+/// NULL-cell row above now decodes and carries the same comparison; this row
+/// keeps it isolated, over text the store could itself have written.
 async fn seed_null_int_row(raw: &sqlx::mysql::MySqlPool, id: &str) {
     sqlx::query(
         "INSERT INTO inventoryitems (assetID, assetType, inventoryName, inventoryDescription, \
@@ -1617,10 +1616,11 @@ async fn inventory_mysql_plugins_cross_read() {
 
     // The NULL cells: MySQL's converter skips a NULL before the field keeps
     // its default, so every integer reads 0 on both sides, and the pin answers
-    // a JSON null for a NULL text cell — which this model's `String` cannot
-    // carry, so the store refuses the row instead. The divergence is the
-    // model's, not a read difference: no store operation can write a NULL text
-    // cell, and the pin's own `Store` refuses a null field before it binds.
+    // a JSON null for a NULL text cell. This store reads that cell as the empty
+    // string instead, on every backend, so the row decodes here where the pin's
+    // field stays null. `docs/found/Q826.md` records the difference; no store
+    // operation can write a NULL text cell, and the pin's own `Store` refuses a
+    // null field before it binds.
     sqlx::query(
         "INSERT INTO inventoryitems (assetID, assetType, inventoryName, inventoryDescription, \
          inventoryNextPermissions, inventoryCurrentPermissions, invType, creatorID, \
@@ -1654,21 +1654,29 @@ async fn inventory_mysql_plugins_cross_read() {
         json!(0)
     );
     let store = open_store().await;
-    assert!(
-        matches!(
-            store.get_items(&["avatarID"], &[NULL_AGENT]).await,
-            Err(StoreError::Row(_))
-        ),
-        "the store refuses the NULL text cell"
+    let read = one_item(&store, "inventoryID", NULL_ITEM).await;
+    assert_eq!(
+        read.inventory_name,
+        String::new(),
+        "Rust reads the NULL name cell as the empty string, where the pin's field stays null"
+    );
+    assert_eq!(
+        read.inventory_description,
+        String::new(),
+        "Rust reads the NULL description cell as the empty string"
+    );
+    assert_eq!(
+        read.inventory_next_permissions, 0,
+        "the same row's NULL permissions cell reads 0 on both sides"
     );
     store.close().await;
 
     // A NULL integer cell with valid text: the pin's converter skips the cell
     // and the field keeps its default 0, and this store's `cell_int_mysql`
-    // answers the same 0. The comparison is on the store's own read, which
-    // the NULL-cell row above cannot be: its NULL text refuses the decode
-    // before any integer's answer is observed, so a wrong NULL-integer answer
-    // there would go unseen.
+    // answers the same 0. The NULL-cell row above now decodes and carries this
+    // comparison too; this row keeps it on text cells the store could itself
+    // have written, so a change to the text reading cannot move the integer's
+    // answer.
     seed_null_int_row(&raw, NULL_INT_ITEM).await;
     let store = open_store().await;
     assert_eq!(

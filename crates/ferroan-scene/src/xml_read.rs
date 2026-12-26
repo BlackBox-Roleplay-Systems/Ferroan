@@ -131,7 +131,7 @@ pub(crate) fn unix_now() -> u32 {
     .unwrap_or(u32::MAX)
 }
 
-fn read_xml2(root: &Element, now: u32) -> Option<ObjectGroup> {
+pub(crate) fn read_xml2(root: &Element, now: u32) -> Option<ObjectGroup> {
     let mut part_els = Vec::new();
     gather(root, "SceneObjectPart", &mut part_els);
     if part_els.is_empty() {
@@ -197,6 +197,36 @@ pub(crate) fn read_original(root: &Element, now: u32) -> Option<ObjectGroup> {
         rez_parameter: rez,
         parts,
     })
+}
+
+/// The pin's `FromOriginalXmlFormat` opens with a forward scan
+/// (`SceneObjectSerializer.cs` 116–118): `ReadToFollowing("RootPart")` stops
+/// at the first `RootPart` element in document order, wherever it sits, so a
+/// coalesced document the single-object branch takes whole lands on the first
+/// member's own root. The innermost `SceneObjectGroup` enclosing that element
+/// is the member `read_original` reads — its `RootPart`, its `OtherParts` and
+/// its `StartStr`, which the serializer writes in that order for every member
+/// (232–249). `None` is a document that carries no `RootPart`, or one that
+/// carries a `RootPart` no `SceneObjectGroup` encloses.
+pub(crate) fn read_original_at_first_root_part(root: &Element, now: u32) -> Option<ObjectGroup> {
+    read_original(first_root_part_group(root, None)?, now)
+}
+
+fn first_root_part_group<'a>(
+    element: &'a Element,
+    innermost: Option<&'a Element>,
+) -> Option<&'a Element> {
+    if element.name == "RootPart" {
+        return innermost;
+    }
+    let group = if element.name == "SceneObjectGroup" {
+        Some(element)
+    } else {
+        innermost
+    };
+    element
+        .elements()
+        .find_map(|child| first_root_part_group(child, group))
 }
 
 fn gather<'a>(el: &'a Element, name: &str, out: &mut Vec<&'a Element>) {
@@ -1047,6 +1077,7 @@ pub fn blank_part() -> ObjectPart {
         sale_type: 0,
         material: 3,
         collision_sound: Uuid::nil(),
+        collision_sound_type: 0,
         collision_sound_volume: 0.0,
         volume_detect: false,
         media_url: String::new(),
@@ -1059,6 +1090,13 @@ pub fn blank_part() -> ObjectPart {
         pass_collisions: false,
         pass_touches: false,
         rotation_axis_locks: 0,
+        // The status words and the collision filter the pin keeps at runtime
+        // only (Q469): a blank part carries none of them.
+        block_grab: false,
+        return_at_edge: false,
+        status_sandbox: false,
+        collision_filter_type: 0,
+        collision_filter_name: String::new(),
         pseudo_crc: None,
         shape: blank_shape(),
         raw: combine_blank_raw(),
@@ -1075,6 +1113,9 @@ pub fn blank_part() -> ObjectPart {
         // `SitFlagsStored` is runtime-only: the pin keeps no column for it.
         sit_flags_stored: 0,
         from_user_inventory_item_id: Uuid::nil(),
+        // `m_damage` is runtime-only as the pin's is: -1.0 for "none", and no
+        // column or XML element carries one (Q474).
+        damage: -1.0,
     }
 }
 
@@ -1232,6 +1273,74 @@ mod tests {
                 assert_eq!(
                     again.parts[0].sound_queueing, expected,
                     "{label}: the round trip"
+                );
+            }
+        }
+    }
+
+    /// `AllowedDrop` is the element that persists and the `Flags` element never
+    /// carries the bit the pin's `Flags` setter strips
+    /// (`SceneObjectPart.cs` 1605-1615): `SceneObjectSerializer.cs` 1648 and
+    /// 1735 write the element beside `sop.Flags`, and its reader routes `Flags`
+    /// through the same stripping setter (1121-1123). An archive written by the
+    /// pin — or by this row before its review fix stopped putting the bit in
+    /// the stored word — reads back with the field set and the word clear, and
+    /// that is the state the wire word derives the bit from (`from_store`,
+    /// Q448's review fix). The round trip holds in both XML forms, and a
+    /// `Flags` element that does carry `AllowInventoryDrop` — the pre-fix
+    /// writer's shape — has the bit stripped exactly as the pin's setter strips
+    /// it on read.
+    #[test]
+    fn allowed_drop_survives_the_archive_and_the_word_stays_clear() {
+        for form in ["xml2", "original"] {
+            for (flags_element, want) in [
+                ("<Flags>Physics</Flags>", 0x0000_0001u32),
+                ("<Flags>AllowInventoryDrop, Physics</Flags>", 0x0000_0001u32),
+                ("<Flags>AllowInventoryDrop</Flags>", 0),
+            ] {
+                let xml = if form == "original" {
+                    format!(
+                        "<SceneObjectGroup><RootPart><SceneObjectPart>\
+                         <UUID>71234567-89ab-cdef-0123-456789abcdef</UUID>\
+                         {flags_element}<AllowedDrop>true</AllowedDrop>\
+                         </SceneObjectPart></RootPart><OtherParts /></SceneObjectGroup>"
+                    )
+                } else {
+                    format!(
+                        "<SceneObjectGroup><SceneObjectPart>\
+                         <UUID>71234567-89ab-cdef-0123-456789abcdef</UUID>\
+                         {flags_element}<AllowedDrop>true</AllowedDrop>\
+                         </SceneObjectPart></SceneObjectGroup>"
+                    )
+                };
+                let label = format!("{form} form, {flags_element}");
+                let group =
+                    read_form(form, &xml, None).unwrap_or_else(|| panic!("{label}: no group"));
+                let part = &group.parts[0];
+                assert!(
+                    part.allowed_drop,
+                    "{label}: the element must survive the read"
+                );
+                assert_eq!(
+                    part.flags, want,
+                    "{label}: the stored word must never carry the bit the pin's Flags setter strips, and the rest of the word must survive"
+                );
+
+                let written = write_form(form, &group);
+                assert!(
+                    written.contains("<AllowedDrop>true</AllowedDrop>"),
+                    "{label}: the writer must keep the element"
+                );
+                assert!(
+                    !written.contains("AllowInventoryDrop"),
+                    "{label}: the writer must not emit the bit the setter strips"
+                );
+                let again = read_form(form, &written, None)
+                    .unwrap_or_else(|| panic!("{label}: the written form parses"));
+                assert!(again.parts[0].allowed_drop, "{label}: the round trip");
+                assert_eq!(
+                    again.parts[0].flags, want,
+                    "{label}: the round trip keeps the word"
                 );
             }
         }

@@ -35,7 +35,29 @@ pub fn run_into_doc(
     doc: &str,
     writing: bool,
 ) -> ExitCode {
-    match run_inner_doc(name, project, fixtures, Some(doc), writing) {
+    match run_inner_doc(name, project, fixtures, Some(doc), None, writing) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("oracle: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// [`run_into`] for an oracle that serves HTTP while it records: the runner
+/// allocates a private port and appends `--port <n>` to the action, so two
+/// recording runs on one machine never collide. The map image oracle (Q30)
+/// needs this; its run has a second, grid-on server whose port it probes for
+/// itself, because that one is not part of the recorded document.
+pub fn run_http(name: &str, project: &str, fixtures: &str, writing: bool) -> ExitCode {
+    let port = match crate::ports::alloc(crate::ports::Slot::RobustPrivate) {
+        Ok(port) => port,
+        Err(error) => {
+            eprintln!("oracle: could not allocate a port: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match run_inner_doc(name, project, fixtures, None, Some(port), writing) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("oracle: {error}");
@@ -126,7 +148,7 @@ pub fn run_oar_save_verify() -> ExitCode {
 }
 
 fn run_inner(name: &str, project: &str, fixtures: &str, writing: bool) -> Result<(), String> {
-    run_inner_doc(name, project, fixtures, None, writing)
+    run_inner_doc(name, project, fixtures, None, None, writing)
 }
 
 fn run_inner_doc(
@@ -134,6 +156,7 @@ fn run_inner_doc(
     project: &str,
     fixtures: &str,
     doc: Option<&str>,
+    http_port: Option<u16>,
     writing: bool,
 ) -> Result<(), String> {
     let root = crate::repo_root();
@@ -159,10 +182,54 @@ fn run_inner_doc(
         args.push("--doc".into());
         args.push(doc.to_owned());
     }
+    if let Some(http_port) = http_port {
+        args.push("--port".into());
+        args.push(http_port.to_string());
+    }
     if !dotnet(&root, &reference, &artifacts, &project, "run", true, &args) {
         return Err(after_failure(&reference, "C# observations failed"));
     }
     restore_clone(&reference)?;
+    Ok(())
+}
+
+/// Build one oracle and stop: no recording run, no fixture written or checked.
+///
+/// Q810. Every recording set of the script oracle is a piece of one
+/// `internal static partial class Program`, so two sets that declare one member
+/// name stop the tool compiling and no merge conflict says so, because the two
+/// files never touched one line. [`run_into`] would notice, but it runs the
+/// whole recording afterwards — up to two hours for the script oracle — and
+/// ordinary CI does not run it. This is its build half alone, on the same
+/// reference, the same artifacts folder and the same properties, so a CI step
+/// that compiles the tool costs the build and nothing else.
+///
+/// The pin is checked even though nothing is recorded: a tool built against
+/// another checkout proves nothing about the pin's sets.
+pub fn build_only(name: &str, project: &str) -> ExitCode {
+    match build_only_inner(name, project) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("oracle: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn build_only_inner(name: &str, project: &str) -> Result<(), String> {
+    let root = crate::repo_root();
+    scrub_scratch_clone(&root);
+    let reference =
+        crate::http_oracle::reference_root().and_then(crate::oracle_reference::prepare)?;
+    let revision = crate::http_oracle::pinned_and_checked(&root, &reference)?;
+    let artifacts = root.join(format!(".scratch/{name}-oracle/artifacts"));
+    fs::create_dir_all(&artifacts).map_err(|error| error.to_string())?;
+    let project = root.join(format!("tools/{name}-oracle/{project}.csproj"));
+    if !dotnet(&root, &reference, &artifacts, &project, "build", false, &[]) {
+        return Err(after_failure(&reference, "C# build failed"));
+    }
+    restore_clone(&reference)?;
+    println!("oracle: {name} built against {revision} with no recording run");
     Ok(())
 }
 
@@ -282,6 +349,40 @@ fn configure_dotnet(command: &mut Command) {
     crate::dotnet_ci::shield(command);
 }
 
+/// The exit code the C# script-oracle tool answers with when it stopped on
+/// host contention (Q840): a fixed TCP port it binds or probes, or the
+/// whole-host lock the two sets that use them take turns with, is held by
+/// another program on this computer. The C# twin is `HostLock.ContentionExitCode`
+/// in `tools/script-oracle/HostLock.cs`; the two must agree.
+const ORACLE_HOST_CONTENTION_EXIT: i32 = 3;
+
+/// The note the runner prints when the oracle exited with the contention code.
+/// The run recorded nothing — it stopped before writing or comparing a single
+/// byte — so the stop is not a difference to the recording and the fixtures are
+/// not at fault. Every other code keeps the runner's existing reading.
+fn host_contention_note(code: Option<i32>) -> Option<&'static str> {
+    if code == Some(ORACLE_HOST_CONTENTION_EXIT) {
+        Some(
+            "oracle: exit code 3 is the oracle's host-contention code — a fixed port or the host lock is held by another program on this host; the run recorded nothing, so this is not a difference to the recording and the fixtures are not at fault",
+        )
+    } else {
+        None
+    }
+}
+
+/// The `ContentionExitCode` the C# tool declares, read out of its source: the
+/// declaration line itself, not the prose around it. The runner and the tool
+/// must name one code, so the test reads the tool's own file and compares.
+/// Test-only: the bin target never reads the tool's source.
+#[cfg(test)]
+fn contention_exit_code_in(text: &str) -> Option<i32> {
+    let needle = "public const int ContentionExitCode = ";
+    let start = text.find(needle)? + needle.len();
+    let rest = &text[start..];
+    let end = rest.find(';')?;
+    rest[..end].trim().parse().ok()
+}
+
 fn dotnet(
     root: &Path,
     reference: &Path,
@@ -334,6 +435,14 @@ fn dotnet(
         Ok(status) if status.success() => true,
         Ok(status) => {
             eprintln!("oracle: dotnet exited with {status}");
+            // Only the run action carries the C# tool's exit codes; a build
+            // failure is an MSBuild failure and keeps the runner's existing
+            // reading (Q840).
+            if action == "run"
+                && let Some(note) = host_contention_note(status.code())
+            {
+                eprintln!("{note}");
+            }
             false
         }
         Err(error) => {
@@ -469,5 +578,38 @@ mod tests {
         assert!(sit_version_agreement(pin, pin).is_ok());
         assert!(sit_version_agreement("<Project/>", oracle).is_err());
         assert!(sit_version_agreement(pin, "<Project/>").is_err());
+    }
+
+    #[test]
+    fn the_contention_exit_code_is_named_and_no_other_code_is() {
+        // The C# tool's twin of this code is HostLock.ContentionExitCode
+        // (tools/script-oracle/HostLock.cs); both name 3 (Q840).
+        assert!(host_contention_note(Some(ORACLE_HOST_CONTENTION_EXIT)).is_some());
+        assert!(host_contention_note(Some(3)).is_some());
+        assert!(host_contention_note(Some(0)).is_none());
+        assert!(host_contention_note(Some(1)).is_none());
+        assert!(host_contention_note(Some(2)).is_none());
+        assert!(host_contention_note(None).is_none());
+    }
+
+    #[test]
+    fn the_two_sides_name_one_contention_exit_code() {
+        // The runner reads the code off the tool's exit and names it as host
+        // contention; a drift between the two copies would make a contention
+        // stop read as a recording difference, so the tool's own declaration
+        // is read out of its source and compared here (Q840).
+        let text = fs::read_to_string(crate::repo_root().join("tools/script-oracle/HostLock.cs"))
+            .expect("the tool's host lock source ships with the repository");
+        let code = contention_exit_code_in(&text)
+            .expect("HostLock.cs declares `public const int ContentionExitCode = <n>;`");
+        assert_eq!(
+            code, ORACLE_HOST_CONTENTION_EXIT,
+            "the C# twin and the runner's copy must agree"
+        );
+        assert_eq!(
+            contention_exit_code_in("    public const int ContentionExitCode = 7;"),
+            Some(7)
+        );
+        assert_eq!(contention_exit_code_in("nothing here"), None);
     }
 }

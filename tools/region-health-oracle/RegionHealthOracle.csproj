@@ -1,0 +1,65 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <RootNamespace>Ferroan.RegionHealthOracle</RootNamespace>
+    <AssemblyName>RegionHealthOracle</AssemblyName>
+    <Description>Scene.GetHealth's readout from the pinned Scene, recorded over a grid of frame, packet and login ages.</Description>
+    <AnalysisLevel>none</AnalysisLevel>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+    <UseSharedCompilation>false</UseSharedCompilation>
+    <BaseOutputPath>$(MSBuildThisFileDirectory)../../.scratch/region-health-oracle/</BaseOutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- One root for the build and the readings, and the variables below are
+         exactly the ones Program.cs reads, in the order it reads them:
+         FERROAN_REF, then the home directory's Git/reference. There is no
+         tool-specific variable here on purpose. A first cut of this file added
+         FERROAN_REGION_HEALTH_REF ahead of FERROAN_REF, and the build then
+         resolved a root Program.cs never reads: a build with that variable and
+         a run without FERROAN_REF compiled one checkout while the pin and
+         dirty-tree checks ran against another, and the comment claiming the two
+         halves agreed was false. The residual the comment cannot close is the
+         one every other oracle in tools/ shares and Program.cs is what answers:
+         a build passed -p:FerroanRef with no FERROAN_REF at run time reads the
+         home default, and the program refuses that root unless its
+         OpenSim-Tranquillity is a clean checkout at the revision
+         tools/oracle-pins/ReferencePins.cs names. -->
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(FERROAN_REF)' != ''">$(FERROAN_REF)</FerroanRef>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(HOME)' != ''">$(HOME)/Git/reference</FerroanRef>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(USERPROFILE)' != ''">$(USERPROFILE)/Git/reference</FerroanRef>
+  </PropertyGroup>
+
+  <Target Name="RequireFerroanRef" BeforeTargets="Restore;Build">
+    <Error Condition="'$(FerroanRef)' != '' AND !$([System.IO.Path]::IsPathFullyQualified('$(FerroanRef)'))"
+           Text="The region-health reference root must be an absolute path; pass -p:FerroanRef=/abs/path or set FERROAN_REF. Got $(FerroanRef)." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.Framework/OpenSim.Region.Framework.csproj')"
+           Text="Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing OpenSim.Region.Framework." />
+  </Target>
+
+  <ItemGroup>
+    <!-- The pins come from docs/REFERENCES.md (D157); Program.cs refuses a root
+         whose HEAD is not the revision this file names. -->
+    <Compile Include="$(MSBuildThisFileDirectory)../oracle-pins/ReferencePins.cs" />
+    <!-- The project that owns `Scene`, and with it `GetHealth` (Scene.cs
+         6038-6115) and `CheckHeartbeat` (6134-6141). One edge, carrying only
+         `GeneratePackageOnBuild=false`, which the xtask also passes on the
+         command line, so every path to a project carries the same global
+         properties and MSBuild builds each project once (Q794). Do not add
+         TreatWarningsAsErrors here. -->
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.Framework/OpenSim.Region.Framework.csproj">
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
+    <!-- The assembly the region framework compiles against. -->
+    <Reference Include="xmlrpc">
+      <HintPath>$(FerroanRef)/OpenSim-Tranquillity/Library/xmlrpc.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

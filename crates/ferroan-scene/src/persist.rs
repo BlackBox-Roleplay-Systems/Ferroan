@@ -38,20 +38,32 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! SQLite backup of one region's prims and its default parcel.
+//! SQLite, MySQL and PostgreSQL backup of one region's prims and its default parcel.
 //!
 //! [`persists`] and [`periodic_due`] decide which groups a backup includes.
 //! The frame queues a [`BackupBatch`] and does not run SQL. [`save_groups`]
 //! replaces each part's prim, shape and task-inventory rows by UUID, and
 //! leaves a part that left the group. [`remove_group`] deletes one group.
 //! [`store_default_parcel_if_absent`] writes the whole-region parcel when the
-//! region has no land row, and no other land.
+//! region has no land row, and no other land. [`store_land_object`] refills one
+//! stored parcel's land row and rewrites its access rows the way
+//! `StoreLandObject` does (Q648); the frame queues it for a stored edit of the
+//! default parcel.
+//!
+//! The SQLite statements below are `SQLiteSimulationData.cs`'s. A MySQL pool
+//! runs the same batch through [`crate::persist_mysql`], which ports
+//! `MySQLSimulationData.cs`'s `REPLACE INTO` store paths, and a PostgreSQL pool
+//! through [`crate::persist_pgsql`], which ports `PGSQLSimulationData.cs`'s
+//! `UPDATE`-then-`INSERT` store paths (Q75b, the second half of P2.9b). The
+//! dispatcher below picks the backend from the pool, and the three entry points
+//! share the batch counts and the default parcel's fixture values.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use ferroan_db::Pool;
+use ferroan_db::{Backend, Pool};
 use ferroan_diag::{
-    Kind, OBJECT_TASK_ITEMS, REGION_BACKUP_FRAMES, REGION_LINKSET_PRIMS, REGION_OBJECTS, refuse,
+    Kind, OBJECT_TASK_ITEMS, REGION_BACKUP_FRAMES, REGION_LAND_REMOVALS, REGION_LAND_STORES,
+    REGION_LINKSET_PRIMS, REGION_OBJECTS, refuse,
 };
 use uuid::Uuid;
 
@@ -59,6 +71,7 @@ use crate::error::ObjectError;
 use crate::objects::{
     InventoryItem, MAX_LINKSET_PRIMS, MAX_REGION_OBJECTS, MAX_TASK_ITEMS, ObjectGroup, ObjectPart,
 };
+use crate::parcels::Parcel;
 
 /// `Scene.cs` `DEFAULT_MIN_TIME_FOR_PERSISTENCE`, in seconds.
 pub const DEFAULT_MIN_SECONDS: i64 = 60;
@@ -74,9 +87,16 @@ pub const DEFAULT_BACKUP_FRAMES: u64 = 200;
 /// Largest accepted `UpdateStorageEveryNFrames`. Zero is refused because the frame test divides by it.
 pub const MAX_BACKUP_FRAMES: u64 = 1_000_000;
 
-const DEFAULT_PARCEL_FLAGS: u32 = 1 | 2 | 8 | 64 | (1 << 13) | (1 << 27) | (1 << 29);
-const DEFAULT_PARCEL_AREA: i64 = 65_536;
-const DEFAULT_BITMAP_LEN: usize = 512;
+pub(crate) const DEFAULT_PARCEL_FLAGS: u32 = 1 | 2 | 8 | 64 | (1 << 13) | (1 << 27) | (1 << 29);
+pub(crate) const DEFAULT_PARCEL_AREA: i64 = 65_536;
+pub(crate) const DEFAULT_BITMAP_LEN: usize = 512;
+/// The fixture parcel's `LandData` constructor values, the set all three store
+/// paths spell. SQLite writes them as literals inside its own statement; MySQL
+/// and PostgreSQL bind them, so they live here once.
+pub(crate) const DEFAULT_PARCEL_NAME: &str = "Your Parcel";
+pub(crate) const DEFAULT_PARCEL_MEDIA_TYPE: &str = "none/none";
+/// `LandData.cs` 66's field initialiser, `(byte)OpenMetaverse.LandingType.Direct`.
+pub(crate) const DEFAULT_PARCEL_LANDING_TYPE: i64 = 2;
 
 /// `[Startup] UseSceneBackup`, `PeriodicBackup` and the persistence window.
 /// `PeriodicBackup` is the scene property, not an ini key. It starts true.
@@ -111,11 +131,168 @@ pub struct BackupBatch {
 
 /// One backup the region task writes, in queue order. `done` is the shutdown
 /// ack. A periodic backup leaves it empty. `finish` tells the writer to exit
-/// after this batch, while the circuit may still hold a sender.
+/// after this batch, while the circuit may still hold a sender. `land` is a
+/// parcel store write (Q648, opened to every parcel by Q224) riding the same
+/// channel: the writer runs it before the batch, and an edit queues it alone.
+/// It stays **one store per message** though [`LandQueue::pending`] became a
+/// list (Q224): the frame drains that list a store at a time, so a mutation that
+/// stores two parcels still leaves the pin's two events as two messages.
+/// `removals` are the `RemoveLandObject` calls (Q224) for parcels that left the
+/// region's map in the same pass, and the writer runs **them before the store**:
+/// that is `performFinalLandJoin`'s order (916 then 917), and a master's union
+/// bitmap committed over slave rows still standing is the state the next load
+/// reads back as the older slave. A removal list cannot coalesce the way a
+/// store upsert does, so it is a list and not one slot, and
+/// [`crate::parcels::ParcelMap`] — bounded by `region.parcels` — is what bounds
+/// its length.
 pub struct QueuedBackup {
     pub batch: BackupBatch,
+    pub land: Option<StoredLand>,
+    pub removals: Vec<Uuid>,
     pub done: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
     pub finish: bool,
+}
+
+/// One parcel's land-row store as `StoreLandObject` takes it (Q648): the stored
+/// parcel with its edited fields, and the `Bitmap` column bytes its land row
+/// arrived with. A generated default parcel has no row and no bytes; the writer
+/// then stores the same 256 m whole-region bitmap
+/// [`store_default_parcel_if_absent`] writes. The pin's `CreateDefaultParcel`
+/// (LandManagementModule.cs 312-318) encodes the region's own cell grid, which
+/// at 256 m — the only region size the config admits, the region refusing any
+/// other `SizeX`/`SizeY` — is exactly this bitmap: every cell claimed, 512
+/// bytes of `0xFF`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoredLand {
+    pub parcel: Parcel,
+    pub bitmap: Option<Vec<u8>>,
+}
+
+/// The `Backup(true)` answer (Q648): the batch the frame collected and the
+/// parcel store writes that were still pending when the shutdown flush found
+/// the writer's channel full. The region task puts each one on its own message
+/// ahead of the batch: its blocking sends put the writes on the channel before
+/// the finish message, and the writer exits on finish without ever seeing the
+/// frame's pending list. When the flush had room the writes are already on the
+/// channel ahead of the batch and `land` is empty. It is a list and not Q648's
+/// one slot because a divide leaves two stores pending at once (Q224), and an
+/// answer that carried one would drop the other on the one path whose whole
+/// purpose is to lose nothing.
+#[derive(Debug)]
+pub struct ForcedBackupAnswer {
+    pub batch: BackupBatch,
+    pub land: Vec<StoredLand>,
+    /// The removals still pending when the shutdown flush found the channel
+    /// full (Q224), carried on that same message ahead of the finish message.
+    pub removals: Vec<Uuid>,
+}
+
+/// The frame's pending land writes (Q648, extended by Q224). The frame holds a
+/// bounded list of stores and a bounded removal list. The store list is **not**
+/// a coalescing slot. Q648's single slot let the latest edit replace the pending
+/// store, which is right for two edits of **one** parcel — a row upsert is
+/// idempotent and the newer parcel already carries the older edit's fields — and
+/// wrong for the two parcels one mutation stores. A divide stores the parent and
+/// then the cut (`LandManagementModule.cs` 1313 then 1316), and under a full
+/// channel the slot kept the cut's and dropped the parent's, so the parent's
+/// whole-region row went on overlapping the cut's until the next load's
+/// `ParcelMap::insert` dropped one of the two. `queue_land_write` now appends,
+/// [`MAX_PENDING_LAND_STORES`] bounds the list and `land_stores_accepted`
+/// refuses the excess through `region.land-stores`, and `flush_pending_land`
+/// drains it a store at a time, front first, so the two leave as the pin's two
+/// events do and in their order. A closed channel drops them once, with the
+/// warning [`dropped_warned`] records, because no writer is left to take them.
+/// The removal list is not coalesced either: a removal the writer never runs
+/// leaves a `land` row the next load reads back as a parcel the region no longer
+/// holds, so `queue_land_removals` refuses past [`MAX_LAND_REMOVALS`] and
+/// reports it through `region.land-removals` instead of growing without bound.
+/// C#'s `StoreLandObject` and `RemoveLandObject` are synchronous calls on the
+/// edit's own thread; the frame runs no SQL (D39, Q74), so the writes trail the
+/// edit by however long the writer takes. At shutdown the flush either puts the
+/// writes on the channel ahead of the region's messages, or — channel full —
+/// hands them back in the [`ForcedBackupAnswer`] the region carries before the
+/// finish message.
+#[derive(Debug, Default)]
+pub struct LandQueue {
+    pub pending: Vec<StoredLand>,
+    pub removals: Vec<Uuid>,
+    pub dropped_warned: bool,
+}
+
+/// [`LandQueue::removals`]' depth, the same 65,536 `region.parcels` puts on a
+/// region's stored parcels: one pass removes no parcel the region does not hold.
+pub const MAX_LAND_REMOVALS: u64 = 65_536;
+
+/// How many of `count` removals a queue already holding `pending` accepts
+/// (Q224). The excess is refused through `region.land-removals` with the
+/// observed count, and the caller drops it: a removal the writer never runs
+/// leaves a `land` row the next load reads back as a parcel the region no longer
+/// holds. The pin places no bound here — `LandManagementModule.Clear`
+/// (`LandManagementModule.cs` 874-897) collects every parcel's `GlobalID` and
+/// fires `TriggerLandObjectRemoved` for each — so this is Ferroan's own, and the
+/// region's parcel count is what makes it reachable.
+pub fn land_removals_accepted(pending: usize, count: usize) -> usize {
+    let pending = u64::try_from(pending).unwrap_or(u64::MAX);
+    let incoming = u64::try_from(count).unwrap_or(u64::MAX);
+    let room = MAX_LAND_REMOVALS.saturating_sub(pending);
+    if incoming <= room {
+        return count;
+    }
+    // The readout names the depth the list would have reached, not the depth of
+    // the batch offered: the frame's two doors hand back what the channel
+    // refused, so a batch can be one entry against a list already holding the
+    // bound, and reporting the batch alone read `configured = 65536` beside
+    // `observed = 1` (Q224's review NIT).
+    let observed = pending.saturating_add(incoming);
+    refuse(
+        REGION_LAND_REMOVALS,
+        Kind::Hard,
+        MAX_LAND_REMOVALS,
+        observed,
+        "land removal",
+    );
+    usize::try_from(room).unwrap_or(0)
+}
+
+/// [`LandQueue::pending`]'s depth (Q224). One entry is one parcel's store write
+/// waiting for the region task to run the pin's `StoreLandObject`. The pin holds
+/// no such queue — its store is a synchronous call on the edit's own thread
+/// (`Scene.cs` 953 wiring `OnLandObjectAdded` to `simDataService.StoreLandObject`)
+/// — so the bound is Ferroan's, and it is small because the list only grows
+/// while the writer's channel is full: that channel is four deep
+/// (`backup_channel`), so 64 pending stores means 60 land edits queued behind a
+/// writer that has taken no message. A divide is the only mutation that stores
+/// two parcels at once, so the bound is 32 divides' worth, and each entry holds
+/// one `Parcel` plus at most the 512-byte whole-region `Bitmap`. The excess is
+/// refused through `region.land-stores` with the observed count and dropped, as
+/// a refused removal is: the parcel's `land` row keeps the bytes it arrived
+/// with, and a divide whose cut is refused leaves the region coming back
+/// undivided rather than overlapping.
+pub const MAX_PENDING_LAND_STORES: u64 = 64;
+
+/// How many of `count` stores a queue already holding `pending` accepts (Q224),
+/// the same shape as [`land_removals_accepted`] and for the same reason: the
+/// excess is refused through `region.land-stores` with the observed count and
+/// the caller drops it rather than growing the list without bound.
+pub fn land_stores_accepted(pending: usize, count: usize) -> usize {
+    let pending = u64::try_from(pending).unwrap_or(u64::MAX);
+    let incoming = u64::try_from(count).unwrap_or(u64::MAX);
+    let room = MAX_PENDING_LAND_STORES.saturating_sub(pending);
+    if incoming <= room {
+        return count;
+    }
+    // As [`land_removals_accepted`]: the depth the list would have reached. The
+    // frame's store door always offers one, so reporting the offer alone put
+    // `observed = 1` beside `configured = 64` (Q224's review NIT).
+    let observed = pending.saturating_add(incoming);
+    refuse(
+        REGION_LAND_STORES,
+        Kind::Hard,
+        MAX_PENDING_LAND_STORES,
+        observed,
+        "land store",
+    );
+    usize::try_from(room).unwrap_or(0)
 }
 
 /// What [`crate::stored_scene::StoredScene::collect_backup`] selected.
@@ -355,24 +532,54 @@ pub fn autoreturn_eligible(facts: &AutoreturnFacts) -> bool {
 /// root, and its uuid is the scene group id. Each part is deleted by UUID
 /// before it is inserted, which is how a linked part leaves its old
 /// `SceneGroupID`. A part that left the group stays until [`remove_group`].
+///
+/// On MySQL the same batch runs as [`crate::persist_mysql`]'s `REPLACE INTO`
+/// of `MySQLSimulationData.StoreObject` plus each part's
+/// `StorePrimInventory` replacement, in one transaction (D72's write rule). On
+/// PostgreSQL it runs as [`crate::persist_pgsql`]'s `UPDATE`-then-`INSERT`
+/// pair per part of `PGSQLSimulationData.StoreObject`, in one transaction.
 pub async fn save_groups(
     pool: &Pool,
     region: Uuid,
     groups: &[ObjectGroup],
 ) -> Result<(), ObjectError> {
     check_counts(groups)?;
+    if pool.mysql().is_some() {
+        return crate::persist_mysql::save_groups(pool, region, groups).await;
+    }
+    if pool.postgres().is_some() {
+        return crate::persist_pgsql::save_groups(pool, region, groups).await;
+    }
     let Some(sqlite) = pool.sqlite() else {
-        return Err(ObjectError::Store("connection is not SQLite".to_owned()));
+        return Err(ObjectError::Store(
+            "connection is not SQLite, MySQL or PostgreSQL".to_owned(),
+        ));
     };
-    let region_text = uuid_text(region);
     let mut tx = sqlite.begin().await.map_err(store)?;
+    save_groups_in(&mut tx, region, groups).await?;
+    tx.commit().await.map_err(store)?;
+    Ok(())
+}
+
+/// [`save_groups`]'s writes over a transaction the caller opens and commits.
+///
+/// The split exists for [`write_backup_batch`], which runs a batch's saves and
+/// removes in one transaction. The counts are not checked here: [`save_groups`]
+/// checks them for its own batch and [`write_backup_batch`] checks them for
+/// its, before either opens a transaction.
+async fn save_groups_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    region: Uuid,
+    groups: &[ObjectGroup],
+) -> Result<(), ObjectError> {
+    let region_text = uuid_text(region);
     for group in groups {
         let Some(root) = group.parts.first() else {
             continue;
         };
         let group_id = uuid_text(root.uuid);
         for part in &group.parts {
-            delete_part(&mut tx, &uuid_text(part.uuid)).await?;
+            delete_part(tx, &uuid_text(part.uuid)).await?;
         }
         for (index, part) in group.parts.iter().enumerate() {
             let start = if index == 0 {
@@ -380,21 +587,35 @@ pub async fn save_groups(
             } else {
                 None
             };
-            insert_prim(&mut tx, part, &group_id, &region_text, start).await?;
-            insert_shape(&mut tx, part).await?;
+            insert_prim(tx, part, &group_id, &region_text, start).await?;
+            insert_shape(tx, part).await?;
             for item in &part.items {
-                insert_item(&mut tx, part, item).await?;
+                insert_item(tx, part, item).await?;
             }
         }
     }
-    tx.commit().await.map_err(store)?;
     Ok(())
 }
 
 /// `RemoveObject`. The group's prims, shapes and task items are deleted. Land is left in place.
+///
+/// On MySQL the three deletes run as [`crate::persist_mysql`]'s subquery
+/// triple, which reaches the same rows as the pin's collect-then-`IN`
+/// sequence and needs no region predicate, as `MySQLSimulationData.RemoveObject`
+/// itself has none. On PostgreSQL the three deletes are
+/// [`crate::persist_pgsql`]'s, in `PGSQLSimulationData.RemoveObject`'s own
+/// order and with the same absence of a region predicate.
 pub async fn remove_group(pool: &Pool, region: Uuid, group: Uuid) -> Result<(), ObjectError> {
+    if pool.mysql().is_some() {
+        return crate::persist_mysql::remove_group(pool, group).await;
+    }
+    if pool.postgres().is_some() {
+        return crate::persist_pgsql::remove_group(pool, group).await;
+    }
     let Some(sqlite) = pool.sqlite() else {
-        return Err(ObjectError::Store("connection is not SQLite".to_owned()));
+        return Err(ObjectError::Store(
+            "connection is not SQLite, MySQL or PostgreSQL".to_owned(),
+        ));
     };
     let mut tx = sqlite.begin().await.map_err(store)?;
     delete_group(&mut tx, &uuid_text(group), &uuid_text(region)).await?;
@@ -402,16 +623,119 @@ pub async fn remove_group(pool: &Pool, region: Uuid, group: Uuid) -> Result<(), 
     Ok(())
 }
 
+/// One prim backup batch as one transaction: every group's rows replaced and
+/// every removed group's rows deleted, or none of them.
+///
+/// [`save_groups`] and [`remove_group`] each commit their own transaction, so a
+/// writer stopped between them leaves the saves committed and the deletes rolled
+/// back or never started — a batch half written, with the store holding edited
+/// rows for a group the region no longer has and holding the removed group's
+/// rows as though it still did. That is not a hypothetical stopping point: the
+/// region's backup writer is aborted whenever a runtime stop's `save-join` wait
+/// is cut short or its caller is abandoned inside it
+/// (`crates/ferroan-region/src/region_stop.rs`), because dropping a `JoinHandle`
+/// detaches the task behind it and the writer would go on holding the region's
+/// object store with nothing able to observe or stop it. The abort lands at the
+/// writer's next await point, which is inside whichever call is running.
+///
+/// So the batch is one transaction on all three backends, and an abort rolls the
+/// whole batch back instead of splitting it. D72's write rule is one transaction
+/// per store call; this is the one caller whose call *is* the batch. The counts
+/// are checked here as [`save_groups`] checks them, before any row is written,
+/// so a batch over a linkset or task-item bound refuses without opening a
+/// transaction.
+pub async fn write_backup_batch(
+    pool: &Pool,
+    region: Uuid,
+    batch: &BackupBatch,
+) -> Result<(), ObjectError> {
+    check_counts(&batch.save)?;
+    if batch.save.is_empty() && batch.delete.is_empty() {
+        return Ok(());
+    }
+    // The dispatch matches [`Backend`] with no wildcard arm, for the reason
+    // `writes_object_backup`'s match states beside it: a backend the region
+    // claims to write and that has no arm here drops that region's batches while
+    // every test that can run stays green. That is not hypothetical. This
+    // function's first cut had a MySQL arm and a SQLite arm, written before Q75b
+    // taught `save_groups` and `remove_group` a PostgreSQL one, and the merge
+    // that brought Q75b in left `writes_object_backup` answering true for
+    // `ObjectStoreKind::Postgres` while this function refused every batch —
+    // quietly, because the writer logs the refusal and a runtime stop seals
+    // itself `Stopped` either way. An exhaustive match would not have compiled
+    // until the third arm was written, so a fourth backend fails the build the
+    // same way until its policy is stated here.
+    //
+    // Each arm's `let Some` is unreachable: the arm is chosen by `pool.backend()`
+    // and the three accessors answer for the same `Inner` that field records.
+    // The fallback stays so the function answers an error rather than panicking
+    // if the two ever disagree.
+    match pool.backend() {
+        Backend::Sqlite => {
+            let Some(sqlite) = pool.sqlite() else {
+                return Err(ObjectError::Store("connection is not SQLite".to_owned()));
+            };
+            let mut tx = sqlite.begin().await.map_err(store)?;
+            save_groups_in(&mut tx, region, &batch.save).await?;
+            let region_text = uuid_text(region);
+            for group in &batch.delete {
+                delete_group(&mut tx, &uuid_text(*group), &region_text).await?;
+            }
+            tx.commit().await.map_err(store)?;
+        }
+        Backend::Mysql => {
+            let Some(mysql) = pool.mysql() else {
+                return Err(ObjectError::Store("connection is not MySQL".to_owned()));
+            };
+            let mut tx = mysql.begin().await.map_err(store)?;
+            crate::persist_mysql::save_groups_in(&mut tx, region, &batch.save).await?;
+            for group in &batch.delete {
+                crate::persist_mysql::remove_group_in(&mut tx, *group).await?;
+            }
+            tx.commit().await.map_err(store)?;
+        }
+        Backend::Postgres => {
+            let Some(postgres) = pool.postgres() else {
+                return Err(ObjectError::Store(
+                    "connection is not PostgreSQL".to_owned(),
+                ));
+            };
+            let mut tx = postgres.begin().await.map_err(store)?;
+            crate::persist_pgsql::save_groups_in(&mut tx, region, &batch.save).await?;
+            for group in &batch.delete {
+                crate::persist_pgsql::remove_group_in(&mut tx, *group).await?;
+            }
+            tx.commit().await.map_err(store)?;
+        }
+    }
+    Ok(())
+}
+
 /// `StoreLandObject` for the default whole-region parcel, and only when this
 /// region has no land row. A second call does not write another parcel, and
 /// this path writes no access row. The bitmap is the 256 m square.
+///
+/// On MySQL the row is [`crate::persist_mysql`]'s `REPLACE INTO land` of
+/// `MySQLSimulationData.StoreLandObject` with the same fixture values, and on
+/// PostgreSQL it is [`crate::persist_pgsql`]'s `RemoveLandObject`-then-`INSERT`
+/// of `PGSQLSimulationData.StoreLandObject` with the same values. The
+/// access-list half of `StoreLandObject` stays unwritten here on all three
+/// backends; non-default parcels and their access lists are P2.0e4.w1.
 pub async fn store_default_parcel_if_absent(
     pool: &Pool,
     region: Uuid,
     parcel: &DefaultParcel,
 ) -> Result<(), ObjectError> {
+    if pool.mysql().is_some() {
+        return crate::persist_mysql::store_default_parcel_if_absent(pool, region, parcel).await;
+    }
+    if pool.postgres().is_some() {
+        return crate::persist_pgsql::store_default_parcel_if_absent(pool, region, parcel).await;
+    }
     let Some(sqlite) = pool.sqlite() else {
-        return Err(ObjectError::Store("connection is not SQLite".to_owned()));
+        return Err(ObjectError::Store(
+            "connection is not SQLite, MySQL or PostgreSQL".to_owned(),
+        ));
     };
     let region_text = uuid_text(region);
     let mut tx = sqlite.begin().await.map_err(store)?;
@@ -428,7 +752,270 @@ pub async fn store_default_parcel_if_absent(
     Ok(())
 }
 
-fn check_counts(groups: &[ObjectGroup]) -> Result<(), ObjectError> {
+/// `StoreLandObject` for one stored parcel — the default whole-region parcel or
+/// any other (Q224) — and the write an edit reaches through the pin's event
+/// chain: `LandObject.UpdateLandProperties` ends at
+/// `m_scene.LandChannel.UpdateLandObject` (LandObject.cs 719),
+/// `LandManagementModule.UpdateLandObject` (252-275) fires
+/// `TriggerLandObjectUpdated`, which fires `TriggerLandObjectAdded`
+/// (EventManager.cs 2057-2060), and `Scene.cs` 953 wires that to
+/// `simDataService.StoreLandObject`.
+///
+/// The `land` row is one upsert on its `UUID` primary key — the pin's
+/// `Rows.Find(GlobalID)` answers the same row — refilled column for column as
+/// `fillLandRow` (2439-2508) fills it, and the parcel's access rows are deleted
+/// and re-added from the stored list in first-occurrence order, exact
+/// `(agent, flags)` duplicates dropped as the pin's `HashSet` drops them
+/// (1103-1119). One transaction, as the pin's single `Commit()` is. The UUID
+/// match is the primary key's, exact and case-sensitive as the pin's ordinal
+/// `ToString()` comparison is; both servers write lower-case hyphenated UUIDs.
+///
+/// `Dwell` follows the pin's float-into-Int32-column assignment (the schema
+/// column is `INTEGER`, LandData.cs 117 is a float): .NET converts with
+/// banker's rounding, so `round_ties_even` matches. A value that arrives from
+/// the store is always integral, and no parcel edit on this row's paths moves
+/// it (the UDP args carry none; `SetParcelOtherCleanTime` stores the clean
+/// time), so the rounding is only ever exact.
+///
+/// **The three backends do not do the same thing, and this port follows each.**
+/// MySQL runs `MySQLSimulationData.StoreLandObject` (779-837): a
+/// `REPLACE INTO land` of `FillLandCommand`'s 44 values, then the access delete,
+/// then one insert per entry of a **four**-column list that carries `Expires`,
+/// with **no** deduplication. PostgreSQL runs `PGSQLSimulationData.StoreLandObject`
+/// (819-863): `RemoveLandObject` first, then its `INSERT INTO land` with
+/// `CreateLandParameters`' 45 values on one connection, then one
+/// `INSERT INTO landaccesslist` per entry — also four columns, also no dedup —
+/// on a second. SQLite is the only one of the three whose `landaccesslist` has
+/// no `Expires` column at all (`RegionStore.migrations` 195-198: `LandUUID`,
+/// `AccessUUID`, `Flags string`), the only one that deduplicates, and the only
+/// one whose load reads the column back as zero (`buildLandAccessData` 2195-2202
+/// assigns `entry.Expires = 0`). [`crate::persist_mysql`] and
+/// [`crate::persist_pgsql`] carry those two arms.
+///
+/// **The list survives a round trip on all three, and what each one loses is a
+/// different thing** (Q224's review NIT, which found this paragraph claiming the
+/// opposite for SQLite). The SQLite arm below inserts the entries, so they come
+/// back; what does not is `Expires`, for which its schema has no column and whose
+/// load reads zero. On PostgreSQL the pin stores **no** list at all:
+/// `CreateLandAccessParameters` types the `AccessList` enum as `Varchar`, Npgsql
+/// refuses it, and the throw lands after the `land` insert has committed on its
+/// own connection —
+/// [TB98](../../../docs/tranquillity-bugs/tb98-a-postgres-parcel-access.md). This
+/// branch binds the flags as an integer and so stores what the pin cannot, which
+/// is the recorded departure rather than a reproduction of it, and the oracle
+/// compares the pin's empty list. MySQL is the one of the three that reproduces
+/// the pin exactly, list and `Expires` both.
+pub async fn store_land_object(
+    pool: &Pool,
+    region: Uuid,
+    land: &StoredLand,
+) -> Result<(), ObjectError> {
+    if pool.mysql().is_some() {
+        return crate::persist_mysql::store_land_object(pool, region, land).await;
+    }
+    if pool.postgres().is_some() {
+        return crate::persist_pgsql::store_land_object(pool, region, land).await;
+    }
+    let Some(sqlite) = pool.sqlite() else {
+        return Err(ObjectError::Store(
+            "connection is not SQLite, MySQL or PostgreSQL".to_owned(),
+        ));
+    };
+    let parcel = &land.parcel;
+    let region_text = uuid_text(region);
+    let bitmap = land
+        .bitmap
+        .clone()
+        .unwrap_or_else(|| vec![0xff_u8; DEFAULT_BITMAP_LEN]);
+    let mut tx = sqlite.begin().await.map_err(store)?;
+    sqlx::query(LAND_UPSERT)
+        .bind(uuid_text(parcel.id))
+        .bind(&region_text)
+        .bind(i64::from(parcel.local_id))
+        .bind(&bitmap)
+        .bind(&parcel.name)
+        .bind(&parcel.description)
+        .bind(uuid_text(parcel.owner))
+        .bind(if parcel.group_owned { "True" } else { "False" })
+        .bind(i64::from(parcel.area))
+        .bind(i64::from(parcel.auction))
+        .bind(i64::from(parcel.category))
+        .bind(i64::from(parcel.claim_date))
+        .bind(i64::from(parcel.claim_price))
+        .bind(uuid_text(parcel.group))
+        .bind(i64::from(parcel.sale_price))
+        .bind(i64::from(parcel.status))
+        .bind(i64::from(parcel.flags))
+        .bind(i64::from(parcel.landing_type))
+        .bind(i64::from(parcel.media_auto_scale))
+        .bind(uuid_text(parcel.media_id))
+        .bind(&parcel.media_url)
+        .bind(&*parcel.music_url)
+        .bind(f64::from(parcel.pass_hours))
+        .bind(i64::from(parcel.pass_price))
+        .bind(uuid_text(parcel.snapshot))
+        .bind(f64::from(parcel.location[0]))
+        .bind(f64::from(parcel.location[1]))
+        .bind(f64::from(parcel.location[2]))
+        .bind(f64::from(parcel.look_at[0]))
+        .bind(f64::from(parcel.look_at[1]))
+        .bind(f64::from(parcel.look_at[2]))
+        .bind(uuid_text(parcel.auth_buyer))
+        .bind(i64::from(parcel.other_clean_time))
+        // The rounded float always holds an integral value from the store's
+        // INTEGER column here, so the saturating cast cannot move it.
+        .bind(parcel.dwell.round_ties_even() as i64)
+        .bind(&parcel.media_type)
+        .bind(&parcel.media_description)
+        .bind(format!("{},{}", parcel.media_size[0], parcel.media_size[1]))
+        .bind(bit(parcel.media_loop))
+        .bind(bit(parcel.obscure_music))
+        .bind(bit(parcel.obscure_media))
+        .bind(bit(parcel.see_avs))
+        .bind(bit(parcel.any_av_sounds))
+        .bind(bit(parcel.group_av_sounds))
+        .bind(parcel.environment.as_deref().unwrap_or(""))
+        .execute(&mut *tx)
+        .await
+        .map_err(store)?;
+    sqlx::query("DELETE FROM landaccesslist WHERE LandUUID = ?1")
+        .bind(uuid_text(parcel.id))
+        .execute(&mut *tx)
+        .await
+        .map_err(store)?;
+    let mut stored = std::collections::HashSet::new();
+    for entry in &parcel.access {
+        if !stored.insert((entry.agent, entry.flags)) {
+            continue;
+        }
+        sqlx::query("INSERT INTO landaccesslist (LandUUID, AccessUUID, Flags) VALUES (?1, ?2, ?3)")
+            .bind(uuid_text(parcel.id))
+            .bind(uuid_text(entry.agent))
+            .bind(i64::from(entry.flags))
+            .execute(&mut *tx)
+            .await
+            .map_err(store)?;
+    }
+    tx.commit().await.map_err(store)?;
+    Ok(())
+}
+
+/// `RemoveLandObject` for one parcel (Q224), the call `Scene.cs` 954 wires to
+/// `EventManager.OnLandObjectRemoved` and `LandManagementModule` fires from
+/// `removeLandObject` (866) and from `Clear` (894) for every old parcel.
+///
+/// **The three backends differ, and this port follows each.** SQLite
+/// (`SQLiteSimulationData.cs` 1029-1067) deletes the `land` row by primary key
+/// and then every `landaccesslist` row whose `LandUUID` matches, in one
+/// `Commit()` whose adapter updates run `landDa` before `landAccessListDa`.
+/// PostgreSQL (`PGSQLSimulationData.cs` 869-887) deletes the same two, on two
+/// separate connections with no transaction. **MySQL
+/// (`MySQLSimulationData.cs` 759-777) deletes the `land` row only** — it has no
+/// access delete at all, so a removed parcel's access rows stay behind as
+/// orphans on that backend and on no other. [`crate::persist_mysql`] carries
+/// that arm and the difference is recorded there and in
+/// [docs/found/Q224.md](../../../docs/found/Q224.md).
+///
+/// The orphan state is loadable on all three: every backend's
+/// `LoadLandObjects` selects the region's `land` rows first and reads access
+/// rows only for a parcel that is there (`SQLiteSimulationData.cs` 1132-1156,
+/// `MySQLSimulationData.cs` 1008-1053, `PGSQLSimulationData.cs` 771-813), so a
+/// standing access row is never read and the next `StoreLandObject` for that
+/// parcel deletes it. Ferroan still wraps each backend's deletes in one
+/// transaction, where the pin's are atomic on none of the three; the divergence
+/// and the reason for it are
+/// [D-Q224-the-parcel-write-is-one-transaction](../../../docs/decisions/D-Q224-the-parcel-write-is-one-transaction.md).
+pub async fn remove_land_object(pool: &Pool, parcel: Uuid) -> Result<(), ObjectError> {
+    if pool.mysql().is_some() {
+        return crate::persist_mysql::remove_land_object(pool, parcel).await;
+    }
+    if pool.postgres().is_some() {
+        return crate::persist_pgsql::remove_land_object(pool, parcel).await;
+    }
+    let Some(sqlite) = pool.sqlite() else {
+        return Err(ObjectError::Store(
+            "connection is not SQLite, MySQL or PostgreSQL".to_owned(),
+        ));
+    };
+    let parcel_text = uuid_text(parcel);
+    let mut tx = sqlite.begin().await.map_err(store)?;
+    // `Commit()` updates `landDa` before `landAccessListDa` (1170-1173), so the
+    // land row goes first here too.
+    sqlx::query("DELETE FROM land WHERE UUID = ?1")
+        .bind(&parcel_text)
+        .execute(&mut *tx)
+        .await
+        .map_err(store)?;
+    sqlx::query("DELETE FROM landaccesslist WHERE LandUUID = ?1")
+        .bind(&parcel_text)
+        .execute(&mut *tx)
+        .await
+        .map_err(store)?;
+    tx.commit().await.map_err(store)?;
+    Ok(())
+}
+
+/// The `fillLandRow` column list (2439-2508) as one upsert: insert the row when
+/// the file holds none for the parcel's `UUID`, refill every column when it
+/// holds one. The column order is the port of `fillLandRow`'s assignment order.
+const LAND_UPSERT: &str = "INSERT INTO land (
+            UUID, RegionUUID, LocalLandID, Bitmap, Name, Desc, OwnerUUID, IsGroupOwned, Area,
+            AuctionID, Category, ClaimDate, ClaimPrice, GroupUUID, SalePrice, LandStatus, LandFlags,
+            LandingType, MediaAutoScale, MediaTextureUUID, MediaURL, MusicURL, PassHours, PassPrice,
+            SnapshotUUID, UserLocationX, UserLocationY, UserLocationZ, UserLookAtX, UserLookAtY,
+            UserLookAtZ, AuthbuyerID, OtherCleanTime, Dwell, MediaType, MediaDescription, MediaSize,
+            MediaLoop, ObscureMusic, ObscureMedia, SeeAVs, AnyAVSounds, GroupAVSounds, environment
+        ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+            ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34,
+            ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44
+        )
+        ON CONFLICT(UUID) DO UPDATE SET
+            RegionUUID = excluded.RegionUUID,
+            LocalLandID = excluded.LocalLandID,
+            Bitmap = excluded.Bitmap,
+            Name = excluded.Name,
+            Desc = excluded.Desc,
+            OwnerUUID = excluded.OwnerUUID,
+            IsGroupOwned = excluded.IsGroupOwned,
+            Area = excluded.Area,
+            AuctionID = excluded.AuctionID,
+            Category = excluded.Category,
+            ClaimDate = excluded.ClaimDate,
+            ClaimPrice = excluded.ClaimPrice,
+            GroupUUID = excluded.GroupUUID,
+            SalePrice = excluded.SalePrice,
+            LandStatus = excluded.LandStatus,
+            LandFlags = excluded.LandFlags,
+            LandingType = excluded.LandingType,
+            MediaAutoScale = excluded.MediaAutoScale,
+            MediaTextureUUID = excluded.MediaTextureUUID,
+            MediaURL = excluded.MediaURL,
+            MusicURL = excluded.MusicURL,
+            PassHours = excluded.PassHours,
+            PassPrice = excluded.PassPrice,
+            SnapshotUUID = excluded.SnapshotUUID,
+            UserLocationX = excluded.UserLocationX,
+            UserLocationY = excluded.UserLocationY,
+            UserLocationZ = excluded.UserLocationZ,
+            UserLookAtX = excluded.UserLookAtX,
+            UserLookAtY = excluded.UserLookAtY,
+            UserLookAtZ = excluded.UserLookAtZ,
+            AuthbuyerID = excluded.AuthbuyerID,
+            OtherCleanTime = excluded.OtherCleanTime,
+            Dwell = excluded.Dwell,
+            MediaType = excluded.MediaType,
+            MediaDescription = excluded.MediaDescription,
+            MediaSize = excluded.MediaSize,
+            MediaLoop = excluded.MediaLoop,
+            ObscureMusic = excluded.ObscureMusic,
+            ObscureMedia = excluded.ObscureMedia,
+            SeeAVs = excluded.SeeAVs,
+            AnyAVSounds = excluded.AnyAVSounds,
+            GroupAVSounds = excluded.GroupAVSounds,
+            environment = excluded.environment";
+
+pub(crate) fn check_counts(groups: &[ObjectGroup]) -> Result<(), ObjectError> {
     let mut prims = 0u64;
     for group in groups {
         let count = group.parts.len() as u64;
@@ -840,7 +1427,7 @@ async fn insert_default_parcel(
 
 /// NULL when the stored flag matches the offset and rotation. An active target
 /// at a zero offset is the state those columns do not give, so it is stored.
-fn explicit_sit(part: &ObjectPart) -> Option<i32> {
+pub(crate) fn explicit_sit(part: &ObjectPart) -> Option<i32> {
     let derived = part.sit_target_position.iter().any(|value| *value != 0.0)
         || part.sit_target_rotation[0] != 0.0
         || part.sit_target_rotation[1] != 0.0
@@ -854,16 +1441,30 @@ fn explicit_sit(part: &ObjectPart) -> Option<i32> {
     }
 }
 
-fn bit(value: bool) -> i64 {
+pub(crate) fn bit(value: bool) -> i64 {
     i64::from(u8::from(value))
 }
 
-fn channel(color: u32, shift: u32) -> i64 {
+pub(crate) fn channel(color: u32, shift: u32) -> i64 {
     i64::from(((color >> shift) & 0xff) as u8)
 }
 
-fn uuid_text(id: Uuid) -> String {
+pub(crate) fn uuid_text(id: Uuid) -> String {
     id.as_hyphenated().to_string()
+}
+
+/// `FillPrimCommand`'s `LoopedSound` pair, shared by the MySQL and PostgreSQL
+/// store paths: the stored sound and gain when `SoundFlags & 1` says looped,
+/// the zero UUID and `0.0f` otherwise, whatever the stored id is. The two
+/// backends spell the UUID differently — MySQL's column is `char(36)` and takes
+/// [`uuid_text`], PostgreSQL's is `uuid` and takes the value — so the rule lives
+/// here once and each side formats it.
+pub(crate) fn looped_sound(part: &ObjectPart) -> (Uuid, f64) {
+    if part.sound_flags & 1 != 0 {
+        (part.sound, part.sound_gain)
+    } else {
+        (Uuid::nil(), 0.0)
+    }
 }
 
 fn store(error: sqlx::Error) -> ObjectError {
@@ -1207,6 +1808,31 @@ mod tests {
         assert_eq!(DEFAULT_PARCEL_FLAGS, 671_096_907);
         assert_eq!(DEFAULT_PARCEL_AREA, 65_536);
         assert_eq!(DEFAULT_BITMAP_LEN, 512);
+        assert_eq!(DEFAULT_PARCEL_NAME, "Your Parcel");
+        assert_eq!(DEFAULT_PARCEL_MEDIA_TYPE, "none/none");
+        assert_eq!(DEFAULT_PARCEL_LANDING_TYPE, 2);
+    }
+
+    /// `FillPrimCommand` keys `LoopedSound` on `SoundFlags & 1`, not on the
+    /// stored id: a flagged part keeps its gain even at the zero sound, and an
+    /// unflagged part stores the zero UUID and `0.0` whatever its id is. Both
+    /// the MySQL and the PostgreSQL store path read this one rule.
+    #[test]
+    fn the_looping_sound_follows_the_flag_not_the_id() {
+        let mut part = crate::xml::blank_part();
+        let sound = Uuid::from_u128(0x75);
+        part.sound = sound;
+        part.sound_gain = 0.25;
+
+        part.sound_flags = 0;
+        assert_eq!(looped_sound(&part), (Uuid::nil(), 0.0));
+
+        part.sound_flags = 1;
+        assert_eq!(looped_sound(&part), (sound, 0.25));
+
+        part.sound = Uuid::nil();
+        part.sound_gain = 0.5;
+        assert_eq!(looped_sound(&part), (Uuid::nil(), 0.5));
     }
 
     const REGION: &str = "00000000-0000-0000-0000-000000000074";
@@ -1225,6 +1851,474 @@ mod tests {
                 .await
                 .unwrap();
         (dir, pool)
+    }
+
+    /// The persist fixture's environment text, in the notation the regionstore
+    /// fixture's parcel carries: the loader keeps it when it parses a version.
+    const ENVIRONMENT: &str = "<? llsd/notation ?>{\"env_version\":i7}";
+
+    /// The seeded row loaded the way the region loads it: the 256 m
+    /// whole-region default parcel at local id 1, with its stored bitmap.
+    async fn seeded_land(connection: &str, region: Uuid) -> crate::parcels::ParcelMap {
+        crate::parcels::open_stored_parcels_at(
+            Some(connection),
+            crate::objects::ObjectStoreKind::Sqlite,
+            region,
+            [256, 256],
+            uuid::uuid!("00000000-0000-0000-0000-000000000210"),
+            1_700_000_000,
+        )
+        .await
+        .expect("the seeded row loads")
+    }
+
+    /// Q648: `store_land_object` is the write a default-parcel edit queues and
+    /// `StoreLandObject` (SQLiteSimulationData.cs 1073-1127) answers: one
+    /// upsert on the `UUID` primary key (`createLandTable` sets it, and
+    /// `Rows.Find` answers the same row), the row refilled column for column,
+    /// and the access rows rewritten in first-occurrence order with exact
+    /// `(agent, flags)` duplicates dropped once — the pin's `HashSet`
+    /// behaviour, which its own comment says keeps the next save's delete
+    /// from missing a row.
+    #[tokio::test]
+    async fn the_store_write_refills_the_row_and_rewrites_the_access_list() {
+        let (dir, pool) = open_copy("land-refill").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let connection = format!("Data Source={}/store.db;Version=3", dir.path().display());
+        let agent_a = uuid::uuid!("00000000-0000-0000-0000-0000000000a1");
+        let agent_b = uuid::uuid!("00000000-0000-0000-0000-0000000000b2");
+        let parcel = {
+            let map = seeded_land(&connection, region).await;
+            let mut parcel = map.default_parcel().cloned().expect("the seeded row");
+            parcel.name = "Renamed by the edit".into();
+            parcel.category = 3;
+            parcel.group_owned = true;
+            parcel.media_size = [1024, 768];
+            parcel.other_clean_time = 99;
+            parcel.dwell = 3.5;
+            parcel.environment = Some(ENVIRONMENT.into());
+            parcel.access = vec![
+                crate::parcels::LandAccess {
+                    agent: agent_a,
+                    flags: 1,
+                    expires: 0,
+                },
+                crate::parcels::LandAccess {
+                    agent: agent_b,
+                    flags: 2,
+                    expires: 0,
+                },
+                crate::parcels::LandAccess {
+                    agent: agent_a,
+                    flags: 1,
+                    expires: 0,
+                },
+                crate::parcels::LandAccess {
+                    agent: agent_a,
+                    flags: 2,
+                    expires: 0,
+                },
+            ];
+            parcel
+        };
+        // Two bytes the row did not arrive with: the write returns the bytes
+        // it is given, not the writer's 512-byte fallback.
+        let bitmap = vec![0x82u8, 0x01];
+        store_land_object(
+            &pool,
+            region,
+            &StoredLand {
+                parcel,
+                bitmap: Some(bitmap.clone()),
+            },
+        )
+        .await
+        .unwrap();
+
+        let sqlite = pool.sqlite().unwrap();
+        let land_id = "00000000-0000-0000-0000-0000000000c1";
+        let name: String =
+            sqlx::query_scalar("SELECT Name FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(name, "Renamed by the edit");
+        let category: i64 =
+            sqlx::query_scalar("SELECT Category FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(category, 3);
+        let group_owned: String =
+            sqlx::query_scalar("SELECT IsGroupOwned FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(group_owned, "True", "the pin writes bool.ToString()");
+        let media_size: String =
+            sqlx::query_scalar("SELECT MediaSize FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(
+            media_size, "1024,768",
+            "the pin's comma-joined width,height"
+        );
+        let environment: String =
+            sqlx::query_scalar("SELECT environment FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(environment, ENVIRONMENT);
+        let clean: i64 =
+            sqlx::query_scalar("SELECT OtherCleanTime FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(clean, 99);
+        let dwell: i64 =
+            sqlx::query_scalar("SELECT Dwell FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(
+            dwell, 4,
+            "the float lands in an Int32 column (createLandTable, line 1518): \
+             banker's rounding as Convert.ToInt32 does, 3.5 to 4"
+        );
+        let stored_bitmap: Vec<u8> =
+            sqlx::query_scalar("SELECT Bitmap FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(land_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(stored_bitmap, bitmap);
+        let agents: Vec<String> = sqlx::query_scalar(
+            "SELECT AccessUUID FROM landaccesslist WHERE LandUUID = ?1 COLLATE NOCASE ORDER BY rowid",
+        )
+        .bind(land_id)
+        .fetch_all(sqlite)
+        .await
+        .unwrap();
+        assert_eq!(
+            agents,
+            vec![
+                agent_a.to_string(),
+                agent_b.to_string(),
+                agent_a.to_string()
+            ],
+            "first-occurrence order"
+        );
+        let flags: Vec<i64> = sqlx::query_scalar(
+            "SELECT Flags FROM landaccesslist WHERE LandUUID = ?1 COLLATE NOCASE ORDER BY rowid",
+        )
+        .bind(land_id)
+        .fetch_all(sqlite)
+        .await
+        .unwrap();
+        assert_eq!(flags, vec![1, 2, 2], "the exact duplicate is dropped once");
+        pool.close().await;
+    }
+
+    /// Q224: `RemoveLandObject` on SQLite (`SQLiteSimulationData.cs` 1029-1067)
+    /// takes the parcel's `land` row and every `landaccesslist` row whose
+    /// `LandUUID` matches, in one `Commit()` whose adapter updates run `landDa`
+    /// before `landAccessListDa` (1170-1173). The witness stores a parcel with a
+    /// duplicate access pair first, so the delete has rows of both kinds to take.
+    #[tokio::test]
+    async fn the_removal_takes_the_parcels_land_row_and_its_access_list() {
+        let (dir, pool) = open_copy("land-remove").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let connection = format!("Data Source={}/store.db;Version=3", dir.path().display());
+        let agent = uuid::uuid!("00000000-0000-0000-0000-0000000000a1");
+        let mut parcel = {
+            let map = seeded_land(&connection, region).await;
+            map.default_parcel().cloned().expect("the seeded row")
+        };
+        // Three entries, the first repeated exactly, so the dedup at 1114-1118
+        // leaves two rows: the delete has a pair of them to take, and the count
+        // before it proves the dedup ran rather than assuming it.
+        parcel.access = vec![
+            crate::parcels::LandAccess {
+                agent,
+                flags: 1,
+                expires: 0,
+            },
+            crate::parcels::LandAccess {
+                agent,
+                flags: 2,
+                expires: 0,
+            },
+            crate::parcels::LandAccess {
+                agent,
+                flags: 1,
+                expires: 0,
+            },
+        ];
+        let parcel_id = parcel.id;
+        store_land_object(
+            &pool,
+            region,
+            &StoredLand {
+                parcel,
+                bitmap: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let sqlite = pool.sqlite().unwrap();
+        let seeded: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM landaccesslist WHERE LandUUID = ?1 COLLATE NOCASE",
+        )
+        .bind(uuid_text(parcel_id))
+        .fetch_one(sqlite)
+        .await
+        .unwrap();
+        assert_eq!(
+            seeded, 2,
+            "three entries in, two rows: the exact duplicate is dropped once, \
+             as the pin's HashSet drops it"
+        );
+
+        remove_land_object(&pool, parcel_id).await.unwrap();
+
+        let rows: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM land WHERE UUID = ?1 COLLATE NOCASE), \
+             (SELECT COUNT(*) FROM landaccesslist WHERE LandUUID = ?1 COLLATE NOCASE)",
+        )
+        .bind(uuid_text(parcel_id))
+        .fetch_one(sqlite)
+        .await
+        .unwrap();
+        assert_eq!(
+            rows,
+            (0, 0),
+            "the land row and the access rows both go, as the pin's two deletes do"
+        );
+        pool.close().await;
+    }
+
+    /// A removal reaches only the parcel it names: the pin's two deletes match on
+    /// the `UUID`/`LandUUID` alone, with no region predicate, so a second
+    /// parcel's rows in the same file stand.
+    #[tokio::test]
+    async fn a_removal_leaves_another_parcels_rows_alone() {
+        let (dir, pool) = open_copy("land-remove-other").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let connection = format!("Data Source={}/store.db;Version=3", dir.path().display());
+        let seeded = {
+            let map = seeded_land(&connection, region).await;
+            map.default_parcel().cloned().expect("the seeded row")
+        };
+        let gone = seeded.id;
+        let mut kept = seeded.clone();
+        kept.id = uuid::uuid!("00000000-0000-0000-0000-0000000000c2");
+        for parcel in [&seeded, &kept] {
+            let mut parcel = parcel.clone();
+            parcel.access = vec![crate::parcels::LandAccess {
+                agent: uuid::uuid!("00000000-0000-0000-0000-0000000000a1"),
+                flags: 2,
+                expires: 0,
+            }];
+            store_land_object(
+                &pool,
+                region,
+                &StoredLand {
+                    parcel,
+                    bitmap: None,
+                },
+            )
+            .await
+            .unwrap();
+        }
+
+        remove_land_object(&pool, gone).await.unwrap();
+
+        let sqlite = pool.sqlite().unwrap();
+        let left: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind(uuid_text(kept.id))
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        let access: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM landaccesslist WHERE LandUUID = ?1 COLLATE NOCASE",
+        )
+        .bind(uuid_text(kept.id))
+        .fetch_one(sqlite)
+        .await
+        .unwrap();
+        assert_eq!((left, access), (1, 1), "the other parcel is untouched");
+        pool.close().await;
+    }
+
+    /// Q224's removal bound. The pin's list is unbounded
+    /// (`LandManagementModule.cs` 876-895); Ferroan refuses past
+    /// [`MAX_LAND_REMOVALS`] and keeps what fits, reporting the observed count
+    /// through `region.land-removals`.
+    #[test]
+    fn the_removal_queue_keeps_what_fits_and_refuses_the_rest() {
+        // The last case reports a refusal, so this test moves a process-global
+        // counter. Every test that reads one holds `crate::parcels::limits_lock`
+        // across its delta, and this one holds it too: without it a refusal here
+        // can land inside another test's read window and redden it.
+        let _limits = crate::parcels::limits_lock();
+        assert_eq!(
+            land_removals_accepted(0, crate::persist::MAX_LAND_REMOVALS as usize),
+            crate::persist::MAX_LAND_REMOVALS as usize
+        );
+        assert_eq!(land_removals_accepted(3, 2), 2);
+        assert_eq!(
+            land_removals_accepted(crate::persist::MAX_LAND_REMOVALS as usize, 1),
+            0,
+            "a full queue refuses everything it is offered"
+        );
+    }
+
+    /// Q224's store bound, the same shape and for the same reason. The pin holds
+    /// no queue here at all — its `StoreLandObject` is a synchronous call on the
+    /// edit's own thread (`Scene.cs` 953) — so [`MAX_PENDING_LAND_STORES`] is
+    /// Ferroan's, and the excess is refused through `region.land-stores` with the
+    /// observed count rather than growing the list without bound.
+    /// `the_store_list_refuses_past_its_bound_and_keeps_what_fits` drives the
+    /// door the frame uses. Both hold the readout's lock: this test reports a
+    /// refusal and that one asserts a delta on the one counter.
+    #[test]
+    fn the_store_queue_keeps_what_fits_and_refuses_the_rest() {
+        // As the removal test above: the last case reports a refusal, so the
+        // counter is moved under the lock every counter-reading test takes.
+        let _limits = crate::parcels::limits_lock();
+        assert_eq!(
+            land_stores_accepted(0, crate::persist::MAX_PENDING_LAND_STORES as usize),
+            crate::persist::MAX_PENDING_LAND_STORES as usize
+        );
+        assert_eq!(land_stores_accepted(3, 2), 2);
+        assert_eq!(
+            land_stores_accepted(crate::persist::MAX_PENDING_LAND_STORES as usize, 1),
+            0,
+            "a full list refuses everything it is offered"
+        );
+    }
+
+    /// A row the file never held: the pin's `Rows.Find` answers null and the
+    /// write takes the Add branch. With no stored bytes — what the generated
+    /// default parcel of a fresh region carries before Q74's first write —
+    /// the writer supplies the 256 m whole-region bitmap.
+    #[tokio::test]
+    async fn the_store_write_inserts_a_missing_row_with_the_whole_region_bitmap() {
+        let (dir, pool) = open_copy("land-insert").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let connection = format!("Data Source={}/store.db;Version=3", dir.path().display());
+        let parcel = {
+            let map = seeded_land(&connection, region).await;
+            let mut parcel = map.default_parcel().cloned().expect("the seeded row");
+            parcel.id = uuid::uuid!("00000000-0000-0000-0000-0000000000d2");
+            parcel.name = "Written into an empty file".into();
+            parcel
+        };
+        let sqlite = pool.sqlite().unwrap();
+        sqlx::query("DELETE FROM land WHERE UUID = ?1 COLLATE NOCASE")
+            .bind("00000000-0000-0000-0000-0000000000c1")
+            .execute(sqlite)
+            .await
+            .unwrap();
+        store_land_object(
+            &pool,
+            region,
+            &StoredLand {
+                parcel,
+                bitmap: None,
+            },
+        )
+        .await
+        .unwrap();
+        let bitmap: Vec<u8> =
+            sqlx::query_scalar("SELECT Bitmap FROM land WHERE UUID = ?1 COLLATE NOCASE")
+                .bind("00000000-0000-0000-0000-0000000000d2")
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(bitmap, vec![0xff_u8; DEFAULT_BITMAP_LEN]);
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM land WHERE RegionUUID = ?1 COLLATE NOCASE")
+                .bind(uuid_text(region))
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(count, 1, "the Add branch added one row, not two");
+        pool.close().await;
+    }
+
+    /// The write reads back through the loader the region itself uses: the
+    /// edited fields arrive as the writer stored them, the access list keeps
+    /// its order and deduplication, and the bitmap comes back as stored.
+    #[tokio::test]
+    async fn the_store_write_round_trips_through_the_loader() {
+        let (dir, pool) = open_copy("land-roundtrip").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let connection = format!("Data Source={}/store.db;Version=3", dir.path().display());
+        let agent_a = uuid::uuid!("00000000-0000-0000-0000-0000000000a1");
+        let agent_b = uuid::uuid!("00000000-0000-0000-0000-0000000000b2");
+        let parcel = {
+            let map = seeded_land(&connection, region).await;
+            let mut parcel = map.default_parcel().cloned().expect("the seeded row");
+            parcel.name = "Round tripped".into();
+            parcel.flags = 12_345_678;
+            parcel.category = 4;
+            parcel.pass_hours = 1.5;
+            parcel.other_clean_time = 321;
+            parcel.environment = Some(ENVIRONMENT.into());
+            parcel.access = vec![
+                crate::parcels::LandAccess {
+                    agent: agent_a,
+                    flags: 1,
+                    expires: 0,
+                },
+                crate::parcels::LandAccess {
+                    agent: agent_b,
+                    flags: 2,
+                    expires: 0,
+                },
+            ];
+            parcel
+        };
+        // Eight bytes, distinct from the 512-byte fallback: what the writer
+        // stores is what the loader reads back.
+        let bitmap = vec![0x42u8; 8];
+        store_land_object(
+            &pool,
+            region,
+            &StoredLand {
+                parcel,
+                bitmap: Some(bitmap.clone()),
+            },
+        )
+        .await
+        .unwrap();
+        pool.close().await;
+
+        let map = seeded_land(&connection, region).await;
+        let loaded = map.default_parcel().cloned().expect("the rewritten row");
+        assert_eq!(loaded.name, "Round tripped");
+        assert_eq!(loaded.flags, 12_345_678);
+        assert_eq!(loaded.category, 4);
+        assert_eq!(loaded.pass_hours, 1.5, "the REAL column holds 1.5 exactly");
+        assert_eq!(loaded.other_clean_time, 321);
+        assert_eq!(loaded.environment.as_deref(), Some(ENVIRONMENT));
+        assert_eq!(loaded.environment_version, 7);
+        let agents: Vec<Uuid> = loaded.access.iter().map(|entry| entry.agent).collect();
+        assert_eq!(agents, vec![agent_a, agent_b]);
+        let flags: Vec<u32> = loaded.access.iter().map(|entry| entry.flags).collect();
+        assert_eq!(flags, vec![1, 2]);
+        assert_eq!(map.stored_bitmap(1).map(<[u8]>::to_vec), Some(bitmap));
     }
 
     #[tokio::test]
@@ -1557,6 +2651,401 @@ mod tests {
                 (0x4770_00a3, "sit")
             ]
         );
+    }
+
+    /// The swap's root part: the uuid `tools/regionstore-oracle/Program.cs`
+    /// names `SwapRoot` and seeds, and the fixture's `# linksetdata` section
+    /// keys its row by.
+    const SWAP_ROOT_UUID: &str = "00000000-0000-0000-0000-00000000075a";
+
+    /// The `prims.linksetdata` cell the pin's own MySQL store path wrote for
+    /// the Q668 swap region, at Pin10 `7dbaf74dd6`: 237 bytes, read out of the
+    /// container `cargo xtask regionstore mysql-writes` starts and committed as
+    /// the root's `linksetdata` cell in
+    /// [fixtures/regionstore/object-writes-mysql.txt](../../../fixtures/regionstore/object-writes-mysql.txt).
+    /// Three keys the pin's culture-sensitive `SortedList` and Ferroan's
+    /// ordinal `BTreeMap` walk alike, one of them protected, one carrying a
+    /// value `JavaScriptEncoder.Default` escapes to `\uXXXX`, and the account
+    /// `GetCost` (`LinksetData.cs` 440–461) charged: 5+10, 4+15+32 and 5+30,
+    /// which is 101 used and 130971 free of the 131072 maximum.
+    const PIN_LINKSET_COLUMN: &str = concat!(
+        "{\"Data\":{\"alpha\":{\"Password\":\"\",\"Value\":\"swap value\"},",
+        "\"beta\":{\"Password\":\"swap pass\",\"Value\":\"protected value\"},",
+        "\"gamma\":{\"Password\":\"\",\"Value\":\"h\\u00E9llo w\\u00F6rld \\u2014 \\u65E5\\u672C\\u8A9E \\u0100\"}},",
+        "\"BytesFree\":130971,\"BytesUsed\":101}",
+    );
+
+    /// A second linkset cell, distinct from [`PIN_LINKSET_COLUMN`], for the
+    /// child part of the group the chain test drives. It is
+    /// `cases/0/log/5/document` in
+    /// [fixtures/linkset-data/cases.json](../../../fixtures/linkset-data/cases.json),
+    /// a column the linkset oracle recorded from the pin at Q667, and its
+    /// account is the pin's own: key `k` and value `v` are one UTF-8 byte each,
+    /// so `GetCost` charges 2 of the 131072 maximum.
+    ///
+    /// Provenance is not what the child's assertion claims. What it claims is
+    /// pass-through — a part that is not the root keeps the cell the load read —
+    /// and any distinct non-empty text witnesses that. The recorded document is
+    /// used so the cell is one `LinksetStore::from_column` could load, which
+    /// is the state the stamp must leave alone, and so a reader can check the
+    /// bytes rather than take them on trust.
+    const CHILD_COLUMN: &str = "{\"Data\":{\"k\":{\"Password\":\"\",\"Value\":\"v\"}},\"BytesFree\":131070,\"BytesUsed\":2}";
+
+    /// Q668: the column bridge in both directions, on the cell the C# store
+    /// wrote, through the production backup enumeration, the real writer and
+    /// the real loader (Q440's requirement: a script's write reaches the column
+    /// and a restart shows it).
+    ///
+    /// The seed is the pin's own bytes, so the first half is the read: admitting
+    /// the group reads the cell into the overlay where `BuildPrim` reads it
+    /// (`MySQLSimulationData.cs` 1286–1290), and the five `llLinksetData*`
+    /// figures answer the pin's store rather than a null one. The second half is
+    /// the write: `collect_backup` stamps the cell from the overlay the way
+    /// `FillPrimCommand` 1765–1771 binds `SerializeLinksetData`, and a write a
+    /// script made and then undid leaves the cell byte-identical to the seed —
+    /// which is the whole round trip `from_column` into `to_column` measured on
+    /// a column neither side recomputed — while a write that stands reaches the
+    /// cell and survives the reopen.
+    ///
+    /// The sibling tests plant their part and their group by hand. This one
+    /// drives the real path over the group the store loaded, through the real
+    /// writer and the real loader, as
+    /// `the_backup_chain_carries_a_stored_write_past_the_seed_blob` does for the
+    /// animation list.
+    #[tokio::test]
+    async fn the_linkset_column_carries_a_script_write_past_the_stored_cell() {
+        // The seed is tied to the capture in code and not by reading alone. The
+        // fixture's `# linksetdata` section records the swap root's cell as a
+        // length and a digest over the bytes the MySQL server stored, and a
+        // literal regenerated from Ferroan's own `to_column` would pass every
+        // other assertion in this test and fail here. `sha2` is already a
+        // dependency of this crate.
+        let dump = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/regionstore/object-writes-mysql.txt"),
+        )
+        .unwrap();
+        let section = dump
+            .split("# linksetdata rows: ")
+            .nth(1)
+            .expect("the MySQL fixture carries no linksetdata section");
+        let row = section
+            .lines()
+            .map(|line| line.split('|').collect::<Vec<&str>>())
+            .find(|fields| fields.first().is_some_and(|uuid| *uuid == SWAP_ROOT_UUID));
+        let fields = row
+            .unwrap_or_else(|| panic!("the linksetdata section holds no row for {SWAP_ROOT_UUID}"));
+        assert_eq!(
+            fields.len(),
+            3,
+            "the section's row is not uuid, bytes and sha256"
+        );
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(PIN_LINKSET_COLUMN.as_bytes());
+        let seed_digest: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(
+            fields[1],
+            PIN_LINKSET_COLUMN.len().to_string(),
+            "the seed literal is not the length the server stored"
+        );
+        assert_eq!(
+            fields[2], seed_digest,
+            "the seed literal is not the cell the MySQL server stored"
+        );
+
+        let (dir, pool) = open_copy("linkset-column").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let groups = crate::objects::load_objects(&pool, region).await.unwrap();
+        pool.close().await;
+        let mut group = groups[0].clone();
+        let child_cell = group
+            .parts
+            .get(1)
+            .and_then(|part| part.raw.linkset_data.clone());
+        group.parts[0].raw.linkset_data = Some(PIN_LINKSET_COLUMN.to_owned());
+        // Measured, not assumed: the persist fixture's child carries no cell —
+        // `fixtures/persist/seeded.db` holds two prims and neither has a
+        // `linksetdata` — so an assertion against the loaded child would compare
+        // `None` with `None`. Giving the child a cell of its own is what makes
+        // the preserved case testable at all.
+        assert!(
+            child_cell.is_none(),
+            "the fixture's child grew a cell of its own, so this test no longer \
+             distinguishes a preserved cell from an absent one"
+        );
+        group.parts[1].raw.linkset_data = Some(CHILD_COLUMN.to_owned());
+        let scene = admit_loaded(vec![group]);
+        let root = scene.groups[0].parts[0].local_id;
+
+        // The read: the overlay holds the pin's store, not a null one.
+        assert_eq!(
+            scene.linkset_account_for_test(root),
+            Some((3, 101, 130_971)),
+            "the admitted root's cell did not load as the pin's store"
+        );
+        assert_eq!(scene.linkset_read(Some(root), "alpha"), "swap value");
+        assert_eq!(
+            scene.linkset_read(Some(root), "gamma"),
+            "h\u{e9}llo w\u{f6}rld \u{2014} \u{65e5}\u{672c}\u{8a9e} \u{0100}",
+            "the escaped value did not load as the characters it escapes to"
+        );
+        // A protected key reads empty against the empty pass the unprotected
+        // call supplies (Q440), and the password is still in the store.
+        assert_eq!(scene.linkset_read(Some(root), "beta"), "");
+
+        // The write, through the body the frame's binding calls.
+        let written = scene.linkset_write(Some(root), "delta", "written by a script");
+        assert!(
+            written.posted.is_some(),
+            "the write was refused with code {}",
+            written.code
+        );
+        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
+        assert_eq!(prepared.batch.save.len(), 1);
+        let saved = prepared.batch.save[0].parts[0].raw.linkset_data.clone();
+        let saved = saved.expect("the backup carries the root's cell");
+        assert!(
+            saved.contains("\"delta\":{\"Password\":\"\",\"Value\":\"written by a script\"}"),
+            "the script's write is not in the cell: {saved}"
+        );
+        // The pin's encoder escapes a non-ASCII character as `\uXXXX` with
+        // upper-case hex (`JavaScriptEncoder.Default`), and Ferroan's
+        // `push_json_string` spells it the same way, so the value survives the
+        // re-serialisation as the same six characters rather than as the
+        // characters themselves.
+        assert!(
+            saved.contains("\\u65E5"),
+            "the escaped value did not survive the re-serialisation: {saved}"
+        );
+        // The child's cell is the load's own, byte for byte: the overlay is
+        // keyed by the root, as the pin's `SceneObjectGroup.LinksetData`
+        // re-reads off the root, so the stamp touches the root's cell and
+        // nothing else. Comparing against the bytes planted above rather than
+        // against the loaded cell is what tells a preserved cell apart from an
+        // absent one, and what reddens a stamp that wrote every part.
+        assert_eq!(
+            prepared.batch.save[0]
+                .parts
+                .get(1)
+                .and_then(|p| p.raw.linkset_data.as_deref()),
+            Some(CHILD_COLUMN),
+            "the backup did not carry the child's own cell through unchanged"
+        );
+
+        // Undo the write through the production delete, and the cell must come
+        // back byte-identical to the pin's: the account is refunded, the three
+        // original entries are re-serialised in the order both sides walk, and
+        // the escaped value is escaped the same way.
+        let deleted = scene.linkset_write(Some(root), "delta", "");
+        assert!(
+            deleted.posted.is_some(),
+            "the delete was refused with code {}",
+            deleted.code
+        );
+        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
+        let restored = prepared.batch.save[0].parts[0]
+            .raw
+            .linkset_data
+            .clone()
+            .expect("the backup carries the root's cell");
+        assert_eq!(
+            restored, PIN_LINKSET_COLUMN,
+            "the round trip is not byte-exact"
+        );
+
+        // The write that stands, the real writer over the enumeration's output
+        // and the real loader over what the writer stored: a restart shows it.
+        let written = scene.linkset_write(Some(root), "delta", "written by a script");
+        assert!(written.posted.is_some());
+        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
+        let stored = reopen_batch(dir.path(), &prepared.batch).await;
+        assert_eq!(stored.len(), 1);
+        let reloaded = &stored[0].parts[0].raw.linkset_data;
+        assert!(
+            reloaded
+                .as_deref()
+                .is_some_and(|text| text.contains("delta")),
+            "the written cell did not reach the store: {reloaded:?}"
+        );
+        let reopened = admit_loaded(vec![stored[0].clone()]);
+        let root = reopened.groups[0].parts[0].local_id;
+        // `GetCost` charges the key and the value: 5 + 19 onto the 101 the
+        // pin's cell carried, leaving 131072 - 125 free.
+        assert_eq!(
+            reopened.linkset_account_for_test(root),
+            Some((4, 125, 131_072 - 125)),
+            "the restarted store is not the written one"
+        );
+        assert_eq!(
+            reopened.linkset_read(Some(root), "delta"),
+            "written by a script"
+        );
+        assert_eq!(reopened.linkset_read(Some(root), "alpha"), "swap value");
+    }
+
+    /// Q668: a store that holds no keys is the pin's null as far as the column
+    /// is concerned, and the bridge has to write it that way or it writes the
+    /// document back. `SerializeLinksetData` 60–67 answers null for
+    /// `Data.Count <= 0` exactly as it does for a null `Data`, so a root whose
+    /// store emptied binds a null parameter on MySQL and an empty string on
+    /// PostgreSQL (`PGSQLManager.cs` 269), like a root that never held a store.
+    /// Two routes reach that state and this takes both: a cell that loads as an
+    /// empty store — `{"Data":{}}`, which `DeserializeLinksetData` 69–115
+    /// answers a store for and `payloads::linkset_record` 816–820 answers an
+    /// empty entry list for, a shape no writer of the pin produces and a cell
+    /// another server wrote can carry — and a store the production write and
+    /// the production delete empty. A rule that echoed the loaded text instead
+    /// of re-serialising the overlay is green on the test above and red here.
+    #[tokio::test]
+    async fn an_empty_linkset_store_writes_no_cell() {
+        let (dir, pool) = open_copy("linkset-empty").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let groups = crate::objects::load_objects(&pool, region).await.unwrap();
+        pool.close().await;
+        let mut group = groups[0].clone();
+        group.parts[0].raw.linkset_data =
+            Some("{\"Data\":{},\"BytesFree\":131072,\"BytesUsed\":0}".to_owned());
+        let scene = admit_loaded(vec![group]);
+        let root = scene.groups[0].parts[0].local_id;
+
+        // The cell loads as a store that holds nothing, and the account is the
+        // document's own rather than a recomputed one.
+        assert_eq!(scene.linkset_count_keys(Some(root)), 0);
+        assert_eq!(scene.linkset_account_for_test(root), Some((0, 0, 131_072)));
+
+        // A group no script touched is not in a backup at all — `collect_backup`
+        // enumerates `runtime.dirty` — so the empty store reaches the cell
+        // through the write and the delete, which is the route the pin's own
+        // emptying takes. The document the write binds is the shape
+        // `PIN_LINKSET_COLUMN` shows the pin's writer binding: the two members
+        // in `LinksetDataEntry`'s order and the account in `LinksetData`'s,
+        // `GetCost` charging the key's 4 and the value's 8 onto the 0 the
+        // document carried.
+        let written = scene.linkset_write(Some(root), "solo", "only key");
+        assert!(
+            written.posted.is_some(),
+            "the write was refused with code {}",
+            written.code
+        );
+        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
+        assert_eq!(
+            prepared.batch.save[0].parts[0].raw.linkset_data.as_deref(),
+            Some(
+                "{\"Data\":{\"solo\":{\"Password\":\"\",\"Value\":\"only key\"}},\
+                 \"BytesFree\":131060,\"BytesUsed\":12}"
+            ),
+            "the written cell is not the document the pin's writer binds"
+        );
+        let deleted = scene.linkset_write(Some(root), "solo", "");
+        assert!(
+            deleted.posted.is_some(),
+            "the delete was refused with code {}",
+            deleted.code
+        );
+        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
+        assert_eq!(
+            prepared.batch.save[0].parts[0].raw.linkset_data, None,
+            "an emptied store wrote a cell the pin answers null for"
+        );
+
+        // And the store itself survives the writer: the cell is absent after
+        // the round trip, which is the figure a restart shows.
+        let stored = reopen_batch(dir.path(), &prepared.batch).await;
+        assert!(stored[0].parts[0].raw.linkset_data.is_none());
+    }
+
+    /// Q668: what the backup writes for a cell the overlay did not load. The
+    /// pin answers no store for four figures: a `NULL` cell, a whitespace cell,
+    /// a document `DeserializeLinksetData` 69–115 catches, and — alone of the
+    /// four — a cell past `region.linkset-column-bytes`, which the pin bounds
+    /// nothing on and would have read and re-serialised. Three are exercised
+    /// here. The whitespace and unparseable cells the pin writes as nothing and
+    /// so the backup writes as nothing. The cell past the bound is one of the
+    /// figures where the two cannot be equal — the other is a document the pin
+    /// parses where `from_column` refuses, recorded in
+    /// [docs/found/Q668.md](../../../docs/found/Q668.md) and not closed here,
+    /// because closing it would keep a cell the pin answers null for: Ferroan
+    /// refuses it and reports,
+    /// and a refusal bounds a read and not a keep, so the text the load read
+    /// stays rather than being deleted by a bound the pin does not have. The
+    /// `NULL` cell is not a case here: it arrives as `None`, has nothing to
+    /// keep, and takes the same branch as the two refusals.
+    ///
+    /// Each case is dirtied by a plain text edit rather than by a linkset write,
+    /// because a write creates the store and takes the other branch: the state
+    /// this holds is a group whose cell Ferroan cannot read and whose scripts
+    /// never touched, backed up because something else edited it.
+    #[tokio::test]
+    async fn a_cell_ferroan_cannot_load_is_not_deleted_by_the_backup() {
+        let (_dir, pool) = open_copy("linkset-unloadable").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let groups = crate::objects::load_objects(&pool, region).await.unwrap();
+        pool.close().await;
+
+        // 8 MiB plus one byte, the bound `from_column` measures on the text
+        // before it parses.
+        let over_bound = "x".repeat(8 * 1024 * 1024 + 1);
+        assert!(
+            crate::linkset_store::LinksetStore::column_past_bound(&over_bound),
+            "the test's cell is not past the bound"
+        );
+
+        for (cell, keeps_the_text) in [
+            (over_bound.clone(), true),
+            ("   ".to_owned(), false),
+            ("not a document".to_owned(), false),
+        ] {
+            let mut group = groups[0].clone();
+            group.parts[0].raw.linkset_data = Some(cell.clone());
+            let scene = admit_loaded(vec![group]);
+            let root = scene.groups[0].parts[0].local_id;
+            assert_eq!(
+                scene.linkset_account_for_test(root),
+                None,
+                "the cell loaded as a store, so the case tests nothing"
+            );
+            assert!(
+                scene.set_text(root, Some("renamed".to_owned()), None),
+                "the edit did not take, so the group is not in the backup"
+            );
+            let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
+            assert_eq!(prepared.batch.save.len(), 1);
+            let saved = prepared.batch.save[0].parts[0].raw.linkset_data.clone();
+            if keeps_the_text {
+                // The kept cell is the 8 MiB-plus-one string above, so an
+                // equality failure would print the whole thing; compare the
+                // length and the digest instead.
+                assert_eq!(
+                    cell_fingerprint(saved.as_deref()),
+                    cell_fingerprint(Some(&cell)),
+                    "a cell past the bound was deleted by the backup"
+                );
+            } else {
+                assert_eq!(saved, None, "a cell the pin answers null for wrote a cell");
+            }
+        }
+    }
+
+    /// A cell's byte length and SHA-256, so a comparison on a cell at the size
+    /// bound reports two short figures rather than the cell.
+    fn cell_fingerprint(text: Option<&str>) -> Option<(usize, String)> {
+        let text = text?;
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(text.as_bytes());
+        Some((
+            text.len(),
+            hasher
+                .finalize()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+        ))
     }
 
     fn forced_policy() -> BackupPolicy {
@@ -2154,6 +3643,343 @@ mod tests {
                 assert_eq!(recorded.location, "32, 40, 22", "case {name}: the position");
                 assert_eq!(recorded.reason, "parcel autoreturn", "case {name}");
             }
+        }
+    }
+}
+
+/// The live-server witness for [`write_backup_batch`]'s MySQL and PostgreSQL
+/// arms, and the reason it exists is the gap the SQLite arm's own witness
+/// leaves: a batch that is one transaction per backend is three bodies, and
+/// only one of them is proved here.
+///
+/// Each test skips with a printed reason when its URL variable is unset, as the
+/// repository's other server-backed tests do. CI's `checks-linux` job sets both
+/// (`.github/workflows/ci.yml` 119–120) after loading
+/// `fixtures/db/mysql/schema.sql` and `fixtures/db/postgres/schema.sql` into its
+/// service containers (166, 175–176) and before the `cargo xtask check` that
+/// runs this crate's tests (193), so they run there and not only on a host that
+/// provisioned a server by hand. **The citation is by line because the diff that
+/// adds these tests names no workflow**, and a reader of this file alone cannot
+/// check the claim: without it the two arms look like guards that skip forever,
+/// which is the opposite of what they are.
+///
+/// The groups are the committed object fixture's own, read through the SQLite
+/// arm and written to the live server, so no test hand-builds an `ObjectGroup`
+/// whose fields could drift from the writer's. What refuses the delete differs
+/// per server, and each test's own doc says why: PostgreSQL gets a `BEFORE
+/// DELETE` trigger on `prims` scoped by `SceneGroupID`, MySQL a foreign key from
+/// a guard table, because creating a trigger there needs a privilege the CI
+/// service user does not hold. Either way the refusal lands on the third
+/// statement of `remove_group_in`, after the saves are written and inside the
+/// batch's one transaction. Each witness reads the store back, removes what it
+/// created, and only then asserts, so a failed assertion does not leave the
+/// server altered for the next test.
+#[cfg(test)]
+mod backup_batch_live {
+    use super::{BackupBatch, ObjectGroup, Pool, Uuid, uuid_text, write_backup_batch};
+
+    /// The region the committed object fixture stores its groups under.
+    fn region() -> Uuid {
+        Uuid::parse_str("11111111-1111-1111-1111-111111111111").expect("a valid uuid")
+    }
+
+    /// The name the witness writes over a seeded group's root, distinct from
+    /// every name the fixture holds so the assertion cannot pass by accident.
+    const EDITED: &str = "edited by the batch witness";
+
+    fn live_url(variable: &str) -> Option<String> {
+        let url = std::env::var(variable).ok()?;
+        if url.is_empty() {
+            return None;
+        }
+        Some(url)
+    }
+
+    /// A pool for one of the two live servers. The URL variable holds a sqlx
+    /// URL, which `Pool::open`'s ADO-style key parser does not take.
+    async fn live_pool(variable: &str) -> Pool {
+        let url = std::env::var(variable).unwrap_or_else(|_| panic!("{variable} is unset"));
+        let pool = Pool::connect_sqlx_url(&url)
+            .await
+            .unwrap_or_else(|error| panic!("{variable} connect: {error}"));
+        pool.require_stores(&["RegionStore"])
+            .await
+            .unwrap_or_else(|error| panic!("{variable} RegionStore schema: {error}"));
+        pool
+    }
+
+    /// The fixture's groups, in the order it stores them. The two tests below
+    /// take the first two: one each removes, and one to save or to edit.
+    async fn fixture_groups() -> Vec<ObjectGroup> {
+        let dir = ferroan_testkit::TempDir::new("ferroan-scene-backup-batch-live");
+        let path = dir.path().join("OpenSim.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/regionstore/objects.db");
+        std::fs::copy(&fixture, &path)
+            .unwrap_or_else(|error| panic!("copy {}: {error}", fixture.display()));
+        let connection = format!("Data Source={};Version=3", path.display());
+        let groups = crate::objects::open_objects(
+            &connection,
+            region(),
+            crate::objects::ObjectStoreKind::Sqlite,
+        )
+        .await
+        .unwrap_or_else(|error| panic!("read the object fixture: {error}"));
+        assert!(
+            groups.len() >= 2,
+            "the fixture needs two groups, to save one and refuse the other"
+        );
+        groups
+    }
+
+    /// A batch whose delete the server refuses must leave the saves of the same
+    /// batch unwritten. This is the MySQL arm.
+    ///
+    /// Red with the arm's transaction split in two — `save_groups_in` committed
+    /// before `remove_group_in` ran — because then the saved group's rows are in
+    /// the store afterwards and the store holds a half-written batch.
+    ///
+    /// The refusal is a foreign key from a guard table this test owns, and not
+    /// the `BEFORE DELETE` trigger the other two witnesses use. The reason is
+    /// privileges, not taste, and it is measured rather than assumed. MySQL
+    /// refuses `CREATE TRIGGER` through the prepared-statement protocol
+    /// (`ERROR 1295 (HY000): This command is not supported in the prepared
+    /// statement protocol yet`), which is what `sqlx::query` sends, so the DDL
+    /// has to go through `raw_sql`; and with binary logging on — which the
+    /// `mysql:8.4` image ships on, CI's service container included — creating a
+    /// trigger needs the SUPER privilege, which the `ferroan` user that a CI job
+    /// grants database-level rights only does not have (`ERROR 1419 (HY000)`). A
+    /// trigger would therefore redden or silently skip the one job that could
+    /// run it. A foreign key needs no such privilege: `CREATE`, `REFERENCES`,
+    /// `INSERT` and `DELETE` on the database are enough, so this runs where CI
+    /// runs, and `ON DELETE RESTRICT` refuses exactly the row the guard names.
+    ///
+    /// The batch saves a group the store does not hold, so the save half writes
+    /// with `REPLACE INTO prims` as an insert rather than a replace. The control
+    /// below proves that the guard cannot be what fails the saves: it saves the
+    /// same group with the guard in place and requires success. The PostgreSQL
+    /// arm has no privilege constraint and witnesses the stronger shape, an
+    /// existing row's edit rolled back.
+    #[tokio::test]
+    async fn a_mysql_batch_whose_delete_is_refused_writes_no_saves_either() {
+        if live_url("FERROAN_MYSQL_URL").is_none() {
+            eprintln!("FERROAN_MYSQL_URL is unset; the MySQL backup-batch witness was not run");
+            return;
+        }
+        let pool = live_pool("FERROAN_MYSQL_URL").await;
+        let mysql = pool.mysql().cloned().expect("a MySQL pool");
+        let region = region();
+        let groups = fixture_groups().await;
+        let removed = groups[0].clone();
+        let saved = groups[1].clone();
+        let removed_id = uuid_text(removed.parts[0].uuid);
+        let saved_id = uuid_text(saved.parts[0].uuid);
+
+        // Only the group the batch removes is in the store, so the group it
+        // saves is a fresh insert and not a replace.
+        super::save_groups(&pool, region, std::slice::from_ref(&removed))
+            .await
+            .unwrap_or_else(|error| panic!("seed the removed group: {error}"));
+
+        // DDL goes through `raw_sql` for the reason the doc above states, and
+        // `raw_sql` takes several statements at once, so a leftover guard table
+        // from an earlier run that panicked before its cleanup cannot stop this
+        // one. The column's charset and collation are `prims.UUID`'s exactly: an
+        // FK whose sides differ answers `ERROR 3780` and the guard is not built.
+        sqlx::raw_sql(
+            "DROP TABLE IF EXISTS q805_batch_guard; \
+             CREATE TABLE q805_batch_guard ( \
+               prim CHAR(36) CHARACTER SET latin1 COLLATE latin1_swedish_ci NOT NULL, \
+               CONSTRAINT q805_batch_guard_fk FOREIGN KEY (prim) REFERENCES prims(UUID) \
+                 ON DELETE RESTRICT) ENGINE=InnoDB",
+        )
+        .execute(&mysql)
+        .await
+        .unwrap_or_else(|error| panic!("create the guard table: {error}"));
+        sqlx::query(&format!(
+            "INSERT INTO q805_batch_guard (prim) VALUES ('{removed_id}')"
+        ))
+        .execute(&mysql)
+        .await
+        .unwrap_or_else(|error| panic!("insert the guard row: {error}"));
+
+        let batch = BackupBatch {
+            save: vec![saved.clone()],
+            delete: vec![removed.parts[0].uuid],
+        };
+        let error = write_backup_batch(&pool, region, &batch)
+            .await
+            .expect_err("the guarded delete must fail the batch");
+        assert!(
+            error.to_string().contains("foreign key"),
+            "the batch failed for a reason other than the guarded delete: {error}"
+        );
+
+        let saved_rows: i64 = sqlx::query_scalar(&format!(
+            "SELECT COUNT(*) FROM prims WHERE SceneGroupID = '{saved_id}'"
+        ))
+        .fetch_one(&mysql)
+        .await
+        .unwrap_or_else(|error| panic!("count the saved group's rows: {error}"));
+        let survivors: i64 = sqlx::query_scalar(&format!(
+            "SELECT COUNT(*) FROM prims WHERE SceneGroupID = '{removed_id}'"
+        ))
+        .fetch_one(&mysql)
+        .await
+        .unwrap_or_else(|error| panic!("count the removed group's rows: {error}"));
+
+        // The control against vacuity: this save has the same shape as the
+        // batch's and succeeds with the guard in place, so the failure above
+        // came from the delete and not from the saves.
+        super::save_groups(&pool, region, std::slice::from_ref(&saved))
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "the save half failed while the guard was in place, so the \
+                 guard refuses a save and this witness proves nothing: {error}"
+                )
+            });
+
+        leave_nothing_behind_mysql(&mysql, &removed_id, &saved_id).await;
+
+        assert_eq!(
+            saved_rows, 0,
+            "the batch's save half committed before the refused delete, so the \
+             store holds a half-written batch"
+        );
+        assert!(survivors > 0, "the refused delete removed the group anyway");
+    }
+
+    /// The same witness against the PostgreSQL arm.
+    #[tokio::test]
+    async fn a_postgres_batch_whose_delete_is_refused_writes_no_saves_either() {
+        if live_url("FERROAN_POSTGRES_URL").is_none() {
+            eprintln!(
+                "FERROAN_POSTGRES_URL is unset; the PostgreSQL backup-batch witness was not run"
+            );
+            return;
+        }
+        let pool = live_pool("FERROAN_POSTGRES_URL").await;
+        let postgres = pool.postgres().cloned().expect("a PostgreSQL pool");
+        let region = region();
+        let groups = fixture_groups().await;
+        let (removed, edited) = (groups[0].clone(), groups[1].clone());
+        let removed_id = uuid_text(removed.parts[0].uuid);
+        let edited_root = uuid_text(edited.parts[0].uuid);
+        let seeded_name = edited.parts[0].name.clone();
+        let mut edited_later = edited.clone();
+        edited_later.parts[0].name = EDITED.to_owned();
+
+        super::save_groups(&pool, region, &[removed, edited])
+            .await
+            .unwrap_or_else(|error| panic!("seed the two groups: {error}"));
+
+        sqlx::query(
+            "CREATE FUNCTION q805_refuse_group_delete() RETURNS trigger \
+             LANGUAGE plpgsql AS $fn$ BEGIN \
+             RAISE EXCEPTION 'refused by the witness'; END $fn$",
+        )
+        .execute(&postgres)
+        .await
+        .unwrap_or_else(|error| panic!("create the refusal function: {error}"));
+        sqlx::query(&format!(
+            "CREATE TRIGGER q805_refuse_group_delete BEFORE DELETE ON prims \
+             FOR EACH ROW WHEN (OLD.\"SceneGroupID\" = '{removed_id}'::uuid) \
+             EXECUTE FUNCTION q805_refuse_group_delete()"
+        ))
+        .execute(&postgres)
+        .await
+        .unwrap_or_else(|error| panic!("create the refusal trigger: {error}"));
+
+        let batch = BackupBatch {
+            save: vec![edited_later],
+            delete: vec![Uuid::parse_str(&removed_id).expect("a valid uuid")],
+        };
+        let error = write_backup_batch(&pool, region, &batch)
+            .await
+            .expect_err("the refused delete must fail the batch");
+        assert!(
+            error.to_string().contains("refused"),
+            "the batch failed for a reason other than the refused delete: {error}"
+        );
+
+        let name: Option<String> = sqlx::query_scalar(&format!(
+            "SELECT \"Name\" FROM prims WHERE \"UUID\" = '{edited_root}'::uuid"
+        ))
+        .fetch_optional(&postgres)
+        .await
+        .unwrap_or_else(|error| panic!("read the edited root back: {error}"));
+        let survivors: i64 = sqlx::query_scalar(&format!(
+            "SELECT COUNT(*) FROM prims WHERE \"SceneGroupID\" = '{removed_id}'::uuid"
+        ))
+        .fetch_one(&postgres)
+        .await
+        .unwrap_or_else(|error| panic!("count the removed group's roots: {error}"));
+
+        leave_nothing_behind_postgres(&postgres, &removed_id, &edited_root).await;
+
+        assert_eq!(
+            name.as_deref(),
+            Some(seeded_name.as_str()),
+            "the batch's save half committed before the refused delete, so the \
+             store holds a half-written batch"
+        );
+        assert!(survivors > 0, "the refused delete removed the group anyway");
+    }
+
+    /// The MySQL arm's cleanup: the trigger and the two seeded groups' rows, in
+    /// the order `persist_mysql::remove_group_in` deletes them so no subquery
+    /// outlives the table it reads. The server is left as found.
+    async fn leave_nothing_behind_mysql(mysql: &sqlx::MySqlPool, removed: &str, edited: &str) {
+        // The guard table is DDL, so it goes raw for the reason the witness
+        // above states. It is dropped first: until it is, the rows below cannot
+        // be deleted, because the guard is what refuses them.
+        sqlx::raw_sql("DROP TABLE IF EXISTS q805_batch_guard")
+            .execute(mysql)
+            .await
+            .unwrap_or_else(|error| panic!("drop the guard table: {error}"));
+        let statements = [
+            format!(
+                "DELETE FROM primitems WHERE primID IN \
+                 (SELECT UUID FROM prims WHERE SceneGroupID IN ('{removed}', '{edited}'))"
+            ),
+            format!(
+                "DELETE FROM primshapes WHERE UUID IN \
+                 (SELECT UUID FROM prims WHERE SceneGroupID IN ('{removed}', '{edited}'))"
+            ),
+            format!("DELETE FROM prims WHERE SceneGroupID IN ('{removed}', '{edited}')"),
+        ];
+        for statement in &statements {
+            sqlx::query(statement)
+                .execute(mysql)
+                .await
+                .unwrap_or_else(|error| panic!("clean up after the MySQL witness: {error}"));
+        }
+    }
+
+    /// The PostgreSQL arm's cleanup, in the order
+    /// `persist_pgsql::remove_group_in` deletes them.
+    async fn leave_nothing_behind_postgres(postgres: &sqlx::PgPool, removed: &str, edited: &str) {
+        let statements = [
+            "DROP TRIGGER IF EXISTS q805_refuse_group_delete ON prims".to_owned(),
+            "DROP FUNCTION IF EXISTS q805_refuse_group_delete()".to_owned(),
+            format!(
+                "DELETE FROM PRIMITEMS WHERE \"primID\" in \
+                 (SELECT \"UUID\" FROM PRIMS WHERE \"SceneGroupID\" in ('{removed}'::uuid, '{edited}'::uuid))"
+            ),
+            format!(
+                "DELETE FROM PRIMSHAPES WHERE \"UUID\" in \
+                 (SELECT \"UUID\" FROM PRIMS WHERE \"SceneGroupID\" in ('{removed}'::uuid, '{edited}'::uuid))"
+            ),
+            format!(
+                "DELETE FROM PRIMS WHERE \"SceneGroupID\" in ('{removed}'::uuid, '{edited}'::uuid)"
+            ),
+        ];
+        for statement in &statements {
+            sqlx::query(statement)
+                .execute(postgres)
+                .await
+                .unwrap_or_else(|error| panic!("clean up after the PostgreSQL witness: {error}"));
         }
     }
 }

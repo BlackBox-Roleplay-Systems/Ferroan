@@ -53,15 +53,15 @@
 //! What does apply is the build's own HTTP-only rule: `https_main` refuses,
 //! as it does for the estate connector.
 //!
-//! The native login service — `LLLoginService` itself — is the next part of
-//! the row (P1.13b, Q36b). [`LoginSetup::open`] validates every read and
-//! hands the process what the section names; the refusal of a module this
-//! build cannot serve yet is the process's, so the validation here stays
-//! unchanged when the service lands.
+//! The native login service — `LLLoginService` itself — landed with Q36g1.
+//! [`LoginSetup::open`] validates every read and hands the process what the
+//! section names; the refusal of a module this build cannot serve is the
+//! process's, and the validation here stayed unchanged when the service
+//! landed.
 
 use ferroan_config::Config;
 
-use crate::connector;
+use crate::connector::{self, Selection};
 use ferroan_http::{Int32Error, parse_int32};
 
 /// The connector's fixed section (LLLoginServiceInConnector.cs 85).
@@ -116,8 +116,9 @@ pub struct LoginSetup {
 }
 
 impl LoginSetup {
-    /// Whether this process serves the connector (see [`crate::connector`]).
-    pub fn selected(config: &Config, listen_port: u16) -> Result<bool, LoginError> {
+    /// The listener this process serves the connector on, and the section it
+    /// reads (see [`crate::connector::selected`]).
+    pub fn selected(config: &Config, listen_port: u16) -> Result<Selection, LoginError> {
         connector::selected(config, SECTION, CONNECTOR, listen_port).map_err(LoginError::Config)
     }
 
@@ -155,8 +156,9 @@ impl LoginSetup {
     }
 
     /// The refusal the process answers when the section names a module this
-    /// build does not serve yet: the native login service is the next part
-    /// of the row (P1.13b, Q36b). The pin's Robust survives a connector
+    /// build does not serve: the native login service landed with Q36g1 and
+    /// this build serves [`PIN_MODULE`], so the refusal is for any other
+    /// module the section could name. The pin's Robust survives a connector
     /// whose module will not load, but not by the surface going missing:
     /// `ServerUtils.LoadPlugin` logs and returns null (ServerUtils.cs 270,
     /// 278, 284 and 289), the connector's constructor still calls
@@ -167,11 +169,13 @@ impl LoginSetup {
     /// answers as usual. The connector is never built only when the section
     /// or `LocalServiceModule` is absent, where
     /// `ReadLocalServiceFromConfig` throws (84 and 88). This build refuses
-    /// the startup instead, so a grid that enables the login connector
-    /// cannot half-start. `docs/found/Q36a.md` records the difference.
+    /// the startup instead, so a grid that enables a login connector this
+    /// build cannot serve cannot half-start. `docs/found/Q36a.md` records
+    /// the difference the refusal carried before the service landed, and
+    /// `docs/found/Q36g1.md` records the landing.
     pub fn refusal(&self) -> String {
         format!(
-            "the login section names {}; this build does not serve a login service yet",
+            "the login section names {}; this build serves only {PIN_MODULE}",
             self.module
         )
     }
@@ -273,13 +277,26 @@ pub(crate) fn config_var(config: &Config, key: &str, sections: &[&str]) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connector::Selection;
+
+    /// `Selection::Serve` for login's own section on `port`, written out here
+    /// rather than read back from the code under test.
+    fn served_on(port: u16) -> Selection {
+        Selection::Serve {
+            port,
+            section: "LoginService".to_owned(),
+        }
+    }
 
     #[test]
     fn a_section_alone_selects_and_opens() {
         let mut config = Config::default();
-        assert!(!LoginSetup::selected(&config, 8002).unwrap());
+        assert_eq!(LoginSetup::selected(&config, 8002).unwrap(), Selection::Off);
         config.set(SECTION, "LocalServiceModule", PIN_MODULE);
-        assert!(LoginSetup::selected(&config, 8002).unwrap());
+        assert_eq!(
+            LoginSetup::selected(&config, 8002).unwrap(),
+            served_on(8002)
+        );
         let setup = LoginSetup::open(&config).unwrap();
         assert_eq!(setup.module, PIN_MODULE);
         assert!(!setup.proxy);
@@ -298,21 +315,37 @@ mod tests {
             "LLLoginServiceInConnector",
             &format!("8002/{CONNECTOR}"),
         );
-        assert!(LoginSetup::selected(&config, 8002).unwrap());
+        assert_eq!(
+            LoginSetup::selected(&config, 8002).unwrap(),
+            served_on(8002)
+        );
+        // A list that names another connector serves nothing.
         config.set(
             "ServiceList",
             "LLLoginServiceInConnector",
             "8004/OpenSim.Server.Handlers.dll:Other",
         );
-        assert!(!LoginSetup::selected(&config, 8002).unwrap());
-        // A connector on its own port is a second listener this build does
-        // not open for it.
+        assert_eq!(LoginSetup::selected(&config, 8002).unwrap(), Selection::Off);
+        // No route is mounted, and the section still opens for what this process
+        // reads from it directly: the pin's login seam loads the services it
+        // requires from their own sections and not through their connectors, so
+        // an unlisted section is not a missing one.
+        assert!(
+            LoginSetup::open(&config).is_ok(),
+            "an unlisted section stopped opening for the process"
+        );
+        // The shipped ini puts login on `${Const|PublicPort}` while
+        // `[Network] port` is the private one, so the listener this entry names
+        // is the one that opens and the one the route is served on.
         config.set(
             "ServiceList",
             "LLLoginServiceInConnector",
             &format!("8004/{CONNECTOR}"),
         );
-        assert!(LoginSetup::selected(&config, 8002).is_err());
+        assert_eq!(
+            LoginSetup::selected(&config, 8004).unwrap(),
+            served_on(8004)
+        );
     }
 
     #[test]
@@ -381,11 +414,11 @@ mod tests {
     #[test]
     fn the_refusal_names_the_module() {
         let mut config = Config::default();
-        config.set(SECTION, "LocalServiceModule", PIN_MODULE);
+        config.set(SECTION, "LocalServiceModule", "Some.Other.dll:OtherService");
         let setup = LoginSetup::open(&config).unwrap();
         assert_eq!(
             setup.refusal(),
-            "the login section names OpenSim.Services.LLLoginService.dll:LLLoginService; this build does not serve a login service yet"
+            "the login section names Some.Other.dll:OtherService; this build serves only OpenSim.Services.LLLoginService.dll:LLLoginService"
         );
     }
 

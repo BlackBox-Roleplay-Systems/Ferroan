@@ -41,23 +41,36 @@
 //! gates recorded, the default day asset 151-170, the stored-row load and the
 //! WindLight-array migration 172-203, and the clock reset at 205),
 //! `StoreOnRegion` 222-248, the store half of `ResetEnvironmentSettings`
-//! 250-257, the three lookup overloads 987-994, 997-1004 and 1007-1010, and
-//! the getters 1013-1133.
+//! 250-257, the three lookup overloads 987-994, 997-1004 and 1007-1010, the
+//! getters 1013-1132 and the light-share members Q569d lands —
+//! `FromLightShare` 318-328, `ToLightShare` 330-348, `GetDefaultAssetData`
+//! 809-844, `GetDefaultAsset` 846-855 and `MakeLightShareData` 857-906, the
+//! block writer in [`crate::light_share`].
 //!
 //! Not ported, and why: `Close` 94-96 is empty; `ReplaceableInterface`
 //! 103-106 answers null and is a C# reflection concept with no Rust
 //! counterpart; `RemoveRegion` 212-218 does one thing — the `OnRegisterCaps`
-//! removal at 217 — which is Q5.80f's with the attachment at 207;
-//! `WindlightRefresh` 259-288, `WindlightRefreshForced` 290-316,
-//! `FromLightShare` 318-328 and `ToLightShare` 330-340 and the light-share
-//! block 809-915 are Q5.80d's; `UpdateEnvTime` 931-939,
+//! removal at 217 — which is Q569f's with the attachment at 207;
+//! `WindlightRefresh` 259-288 and `WindlightRefreshForced` 290-316 are
+//! Q569d's and run in the frame's walk
+//! (`frame/scene_capability_light_share.rs`), not here; `SendLightShare`
+//! 908-914 rides that walk's packet; `UpdateEnvTime` 931-939,
 //! `UpdateClientsSunTime` 941-984 and the parcel-entry handler
-//! `OnAvatarEnteringNewParcel` 916-929 are Q5.80e's, with the `OnFrame` and
-//! `OnAvatarEnteringNewParcel` attachments at 208-209; `OnRegisterCaps` 352
-//! and the cap handlers 358-807 are Q5.80f's. The `RegionLoaded` tail's calls
-//! at 206 and 207 are likewise not wired: an attachment whose handler a later
-//! or parallel part supplies can only compile against a stub reply the pin
-//! does not have.
+//! `OnAvatarEnteringNewParcel` 916-929 are Q569e's and run on the frame
+//! thread (`frame/scene_viewer_time.rs`), the gate half of `UpdateEnvTime`
+//! living here on the field it reads; `OnRegisterCaps` 352 and the cap
+//! handlers 358-807 are Q569f's. Of the `RegionLoaded` tail's four, Q569e
+//! wires 208 and 209: 208 as the frame tick's own call to
+//! `Scene::update_env_time` — 206's inline `UpdateEnvTime()` needs no second
+//! caller for the walk, because at region load `GetNumberOfClients()` is 0 and
+//! the walk returns at 943-944, and the 205 reset above is what makes the first
+//! tick's gate fire; what 206 does besides the walk is leave the clock at the
+//! load instant rather than 0, and `docs/found/Q569e.md` records what that
+//! costs in both directions — and 209 from the parcel crossing
+//! `note_parcel_crossings` detects.
+//! 207 is Q569f's with the registration it binds, and an attachment whose
+//! handler a later or parallel part supplies can only compile here against a
+//! stub reply the pin does not have.
 //!
 //! `AddRegion` 108-116 registers the module interface and attaches the scene
 //! and the region id; Ferroan has no module registry to register into and the
@@ -87,8 +100,13 @@
 //! `LandData.Environment` null and falls through here exactly as the parse's
 //! `None` does. The cost is the parse per lookup instead of per land load;
 //! the cell is bounded by `region.parcel-bytes` before it is stored, and the
-//! 2.5 s delivery (Q5.80e) and the stage-2 sun rows (Q461) are the callers
-//! that may want a retained parse. `docs/found/Q569c.md` records this.
+//! 2.5 s delivery (Q569e) and the stage-2 sun rows (Q461) are the callers
+//! that may want a retained parse. The delivery is one of them now: it parses
+//! the cell of every root presence it reaches, once per 2.5 s, so the walk's
+//! cost is the viewer count — bounded by the region's agent capacity, the same
+//! number the `RegionInfo` packet answers as `HardMaxAgents` — times one parse
+//! of a cell `region.parcel-bytes` already bounds. `docs/found/Q569c.md`
+//! records this.
 //!
 //! The log lines keep the pin's text except where the pin interpolates a
 //! .NET exception message (194, 246): the port's failures carry no message,
@@ -105,8 +123,11 @@ use crate::environment::{
     EnvironmentError, Osd, deserialize_asset, deserialize_document, load_region_environment,
     osd_to_llsd,
 };
+use crate::light_share::{RegionLightShareData, light_share_block};
 use crate::parcels::ParcelMap;
-use crate::viewer_environment::ViewerEnvironment;
+use crate::sky::SkyData;
+use crate::viewer_environment::{DayCycle, TrackEntry, ViewerEnvironment};
+use crate::water::WaterData;
 
 /// `m_defaultDayAssetID` and `m_defaultDayAssetUUID` (64-65): the default
 /// day cycle, "More Daylight", the 3/1 day-to-night ratio. The commented-out
@@ -117,7 +138,7 @@ pub const DEFAULT_DAY_ASSET: Uuid = Uuid::from_bytes([
 
 /// `m_defaultSkyAssetUUID` (67). Read at 850 by `GetDefaultAsset` (846-855),
 /// whose caller is `InventoryAccessModule.cs` 232; the light-share block
-/// 809-915 that owns both is Q5.80d's. Ported here because the field
+/// 809-915 that owns both is Q569d's. Ported here because the field
 /// inventory (64-69) is this part's and the constant belongs beside the day
 /// asset it stands with; the oracle's head carries the pin's value read
 /// through reflection, and the replay compares this transcription against it.
@@ -159,9 +180,9 @@ pub struct EnvironmentModule {
     region_env: Option<ViewerEnvironment>,
     /// `m_regionEnvVersion` (71).
     region_env_version: i32,
-    /// `m_framets` (73): the clock the 2.5 s gate reads at 934. Reset by
-    /// `RegionLoaded` 205 and by a `StoreOnRegion` that completed (241);
-    /// the gate itself is Q5.80e's.
+    /// `m_framets` (73): the clock the 2.5 s gate reads at 934 and writes at
+    /// 937, through [`EnvironmentModule::advance_framets`]. Reset by
+    /// `RegionLoaded` 205 and by a `StoreOnRegion` that completed (241).
     framets: f64,
 }
 
@@ -230,16 +251,43 @@ impl EnvironmentModule {
         self.default_env.as_ref()
     }
 
-    /// `m_framets` (73). The 2.5 s gate that reads it (934) is Q5.80e's.
+    /// `m_framets` (73): the gate's clock, as [`Self::advance_framets`] leaves
+    /// it and as the two resets (205, 241) write 0 to.
     pub fn framets(&self) -> f64 {
         self.framets
     }
 
-    /// A test-only seam for the clock reset: every completed operation
-    /// writes `m_framets` to 0 (205, 241), so no production path can
-    /// observe a non-zero clock yet — the 2.5 s gate that reads it (934) is
-    /// Q5.80e's, and it replaces this seam with the real reader when it
-    /// lands.
+    /// `UpdateEnvTime`'s gate (931-939), the half that lives on the field: the
+    /// comparison at 934 and the write at 937, answered as whether the
+    /// delivery runs.
+    ///
+    /// `now` is the caller's reading of `Util.GetTimeStamp()`
+    /// ([`crate::viewer_time::gate_clock`]), taken before the call: the pin
+    /// reads it at 933 and both 934 and 937 use the one value, and a reader
+    /// taken inside would let the write land on a different instant than the
+    /// comparison did. `false` answers 935's `return` and leaves the clock
+    /// where it was, so the next call compares against the same value and the
+    /// delivery runs at the first call past 2.5 s — the pin's behaviour, and
+    /// why a reset to 0 (205, 241) fires on the very next call whatever the
+    /// clock reads.
+    ///
+    /// The caller is the frame thread's `update_env_time`, which holds the
+    /// guard; this method takes `&mut self` because 937 writes.
+    pub fn advance_framets(&mut self, now: f64) -> bool {
+        if now - self.framets < crate::viewer_time::GATE_SECONDS {
+            // 934-935.
+            return false;
+        }
+        self.framets = now;
+        true
+    }
+
+    /// A test-only seam for the clock: the preset the recording writes before a
+    /// phase (`preset_framets`, 1e12) and the reading its
+    /// `framets_end_equals_start` compares against. Every completed operation
+    /// writes `m_framets` to 0 (205, 241), so a preset is the only way to
+    /// record `false` there; [`Self::advance_framets`] is the production
+    /// reader and writer of the same field (Q569e).
     #[cfg(test)]
     pub(crate) fn set_framets(&mut self, framets: f64) {
         self.framets = framets;
@@ -300,9 +348,9 @@ impl EnvironmentModule {
         // estates module and leaves the environment one enabled — a
         // configuration neither server runs. The estate-row case —
         // `EstateSettings.AllowEnvironmentOverride` gating a parcel
-        // environment — is Q5.80e's, the pin's `OnAvatarEnteringNewParcel`
-        // test at 921. This part closes the gates without exercising them;
-        // `docs/found/Q569c.md` records it.
+        // environment — is Q569e's, whose frame half reads the same column
+        // off `RegionInfo.EstateSettings` at the pin's 921. This part closes
+        // the gates without exercising them; `docs/found/Q569c.md` records it.
 
         // 151-170: the default day asset. The `if` at 151 is the static's
         // null test — the first load asks the asset service, every later one
@@ -383,11 +431,15 @@ impl EnvironmentModule {
             }
         }
 
-        // 205: the clock reset. 206's UpdateEnvTime() call and the
-        // attachments at 207-209 are Q5.80e's and Q5.80f's; this part wires
-        // none of them, because an attachment whose handler a later or
-        // parallel part supplies can only compile against a stub reply the
-        // pin does not have.
+        // 205: the clock reset. 206's UpdateEnvTime() call is not wired here
+        // either: Q569e's delivery runs from the frame tick and this reset is
+        // what makes the next tick's gate fire. The pin's 206 leaves the clock
+        // at the load instant instead of 0, and that is the divergence
+        // `docs/found/Q569e.md` records; repairing it would change the rule
+        // `the_pin_recorded_observations_replay` asserts. The attachments at
+        // 207-209 are Q569e's and Q569f's; this part wires none of them,
+        // because an attachment whose handler a later or parallel part supplies
+        // can only compile against a stub reply the pin does not have.
         self.framets = 0.0;
         Ok(())
     }
@@ -433,16 +485,63 @@ impl EnvironmentModule {
         // 239, 229: the stored environment becomes the region's; the null
         // environment removes it.
         self.region_env = environment.map(|environment| environment.clone());
-        // 241: the clock reset. 242's UpdateEnvTime() call is Q5.80e's.
+        // 241: the clock reset. 242's UpdateEnvTime() call is not wired here:
+        // Q569e's delivery runs from the frame tick and this reset is what
+        // makes the next tick's gate fire.
         self.framets = 0.0;
+    }
+
+    /// The store Q462's two script setters ask for: `StoreOnRegion(env)` where
+    /// `env` is the object [`Self::get_region_environment`] answers
+    /// (`LSLSystemAPI.cs` 20951 and 20988, the `env` each took at 20910 and
+    /// 20970).
+    ///
+    /// It is a method of the module and not a [`Self::store_on_region`] call a
+    /// caller makes, because the two borrows collide: `store_on_region` takes
+    /// `&mut self` and the object it must be handed is a field of that same
+    /// `self`. The region's environment worker is the only caller, and
+    /// [`Self::get_region_environment_mut`] is what the frame's setters reach
+    /// for their writes.
+    ///
+    /// The object is cloned and the clone is what the store borrows, so
+    /// neither slot is empty for the length of the write: 222-248 removes
+    /// nothing, and a throw at 238 lands in the catch at 244-247 with both
+    /// of the pin's fields still naming what they named. 234-235 ran
+    /// before the write, so the version the store reached goes back into
+    /// the slot that named the object even when 238 threw. The giving-back
+    /// on the success path is 239's aliasing written out: after a store of
+    /// the default both of the pin's fields answer the new row, and a
+    /// `default_env` left on its pre-store value would answer the old one
+    /// once `ResetEnvironmentSettings` nulled the row at 229-230.
+    pub async fn store_region_environment(&mut self, pool: &Pool) {
+        // Neither slot is the `-1` state both setters answered on (20911,
+        // 20971) before admitting anything, so this never arrives with
+        // `None`; the pin's null branch (226-231) would *remove* the
+        // region's row and neither setter asks for a removal.
+        let Some(mut stored) = self.get_region_environment().cloned() else {
+            return;
+        };
+        let from_default = self.region_env.is_none();
+        self.store_on_region(pool, Some(&mut stored)).await;
+        if from_default {
+            if let Some(slot) = self.default_env.as_mut() {
+                slot.version = stored.version;
+            }
+            if self.region_env.is_some() {
+                // 239: the region's stored object, and the default names it.
+                self.default_env = self.region_env.clone();
+            }
+        } else if let Some(slot) = self.region_env.as_mut() {
+            slot.version = stored.version;
+        }
     }
 
     /// The store half of `ResetEnvironmentSettings` (250-257): the `Enabled`
     /// check, then `StoreOnRegion(null)`. The parameter is the pin's unused
     /// one — 228 removes the row of `regionID`, the module's own region, not
-    /// the argument's. `WindlightRefresh(0)` at 256 is Q5.80d's and is not
-    /// called here; the refresh it would run has no delivery to reach in this
-    /// part either way.
+    /// the argument's. The `WindlightRefresh(0)` at 256 is Q569d's: the region's
+    /// light-share push runs it after this answers, so the reset is completed
+    /// there and not here.
     pub async fn reset_environment_settings(&mut self, pool: &Pool, region_uuid: Uuid) {
         let _ = region_uuid;
         // 252-253.
@@ -450,6 +549,116 @@ impl EnvironmentModule {
             return;
         }
         self.store_on_region(pool, None).await;
+    }
+
+    /// `FromLightShare` (318-328): the legacy word into a fresh environment,
+    /// stored. A disabled module does nothing (320-321). The
+    /// `WindlightRefresh(0)` at 327 is the region's light-share push, which
+    /// runs the refresh after this answers, as it does for
+    /// [`reset_environment_settings`](Self::reset_environment_settings)'s 256.
+    pub async fn from_light_share(&mut self, pool: &Pool, light_share: &RegionLightShareData) {
+        if !self.enabled {
+            return;
+        }
+        let mut environment = ViewerEnvironment::new();
+        environment.from_light_share(light_share);
+        self.store_on_region(pool, Some(&mut environment)).await;
+    }
+
+    /// `ToLightShare` (330-348): the stored environment back to the legacy
+    /// word. A disabled module answers the fresh word (332-333); with no
+    /// stored row the conversion is skipped and the fresh word answers
+    /// anyway (338-341 and 347's `??`) — `m_scene.RegionEnvironment` null
+    /// leaves `ls` null. The pin's `try`/`catch` (336-346) logs a conversion
+    /// that threw and answers the fresh word; the port's conversion is total,
+    /// so nothing catches and the log line has no reader.
+    pub fn to_light_share(&self) -> RegionLightShareData {
+        if !self.enabled {
+            return RegionLightShareData::default();
+        }
+        match self.region_env.as_ref() {
+            Some(environment) => environment.to_light_share(),
+            None => RegionLightShareData::default(),
+        }
+    }
+
+    /// `GetDefaultAssetData` (809-844): the three default asset bodies in LLSD
+    /// notation with the header — 843's
+    /// `SerializeLLSDNotationToBytes(osddata, true)`, measured against
+    /// `OpenMetaverse.StructuredData` 1.2.9: `true` writes the
+    /// `<? llsd/notation ?>` header and `false` the body alone. The type
+    /// selects: 0 the `DefaultSky`, 1 the `DefaultWater`, 2 the `New
+    /// Daycycle` with its two frames and the two track entries at 0 — the
+    /// pin reassigns one `TrackEntry` between the two adds, and the struct's
+    /// value copy makes them separate; any other type is the pin's null
+    /// (841). The bytes are produced here and bounded where they are served:
+    /// the asset client's `asset.remote-body` (16 MiB), the bound under which
+    /// P5.80b and P5.80c fetch the default day asset, and the serving path is
+    /// P5.80f's with the inventory caps.
+    pub fn get_default_asset_data(&self, kind: i32) -> Option<Vec<u8>> {
+        let osd = match kind {
+            0 => SkyData {
+                name: "DefaultSky".to_owned(),
+                ..Default::default()
+            }
+            .to_osd(),
+            1 => WaterData {
+                name: Some("DefaultWater".to_owned()),
+                ..Default::default()
+            }
+            .to_osd(),
+            2 => {
+                let mut day = DayCycle::new();
+                day.name = Some("New Daycycle".to_owned());
+                let water = WaterData {
+                    name: Some("DefaultWater".to_owned()),
+                    ..Default::default()
+                };
+                day.water_frames.push(("DefaultWater".to_owned(), water));
+                day.water_track.push(TrackEntry {
+                    time: 0.0,
+                    frame_name: "DefaultWater".to_owned(),
+                });
+                let sky = SkyData {
+                    name: "DefaultSky".to_owned(),
+                    ..Default::default()
+                };
+                day.sky_frames.push(("DefaultSky".to_owned(), sky));
+                day.sky_track0.push(TrackEntry {
+                    time: 0.0,
+                    frame_name: "DefaultSky".to_owned(),
+                });
+                day.to_osd()
+            }
+            _ => return None,
+        };
+        Some(ferroan_llsd::to_notation_full(&osd).into_bytes())
+    }
+
+    /// `GetDefaultAsset` (846-855): the three default asset UUIDs, or the
+    /// zero UUID for any other type. The constants were ported with the field
+    /// inventory (P5.80c) and pinned against the oracle's head; the caller is
+    /// `InventoryAccessModule.cs` 232, whose serving path is P5.80f's.
+    pub fn get_default_asset(&self, kind: i32) -> Uuid {
+        match kind {
+            0 => DEFAULT_SKY_ASSET,
+            1 => DEFAULT_WATER_ASSET,
+            2 => DEFAULT_DAY_ASSET,
+            _ => Uuid::nil(),
+        }
+    }
+
+    /// `MakeLightShareData` (857-906): the light-share parameter list — one
+    /// 249-byte block — or `None`, the pin's null (859-860), when the region
+    /// environment is null; [`SendLightShare`]'s null arm answers that with
+    /// `WindlightReset` (908-914), which the frame's walk sends. The word the
+    /// block writes is [`to_light_share`](Self::to_light_share)'s, so a
+    /// disabled module's block carries the fresh defaults even with a stored
+    /// row, as 862's `ToLightShare()` does.
+    pub fn make_light_share_data(&self) -> Option<Vec<Vec<u8>>> {
+        self.region_environment()?;
+        let ls = self.to_light_share();
+        Some(vec![light_share_block(&ls).to_vec()])
     }
 
     /// `GetEnvironment` (987-994, 997-1004): the two overloads are one here —
@@ -483,6 +692,32 @@ impl EnvironmentModule {
     /// `m_scene`.
     pub fn get_region_environment(&self) -> Option<&ViewerEnvironment> {
         self.region_env.as_ref().or(self.default_env.as_ref())
+    }
+
+    /// [`Self::get_region_environment`] mutably, and on the same two slots in
+    /// the same order: the stored row when the region has one and `m_DefaultEnv`
+    /// when it does not.
+    ///
+    /// The pin's two setters do not copy the environment, assign it back and
+    /// store the copy. `llSetEnvironment` takes `var env =
+    /// envModule.GetRegionEnvironment()` (`LSLSystemAPI.cs` 20910), assigns
+    /// `env.DayLength` and `env.DayOffset` on it in place (20928, 20938) and
+    /// hands the same object to `StoreOnRegion(env)` (20951);
+    /// `llReplaceEnvironment` does the same at 20970, 20977, 20982 and 20988.
+    /// Two consequences follow and this accessor carries both, the first only
+    /// until a store has run: a write reaches the stored row and the default
+    /// together while they are the one object the getter answers, so a region
+    /// with no stored row mutates `m_DefaultEnv` — Q569c's process static — and
+    /// a region with one does not. And nothing between the two writes and the
+    /// store observes the old value, so the store sees the assignment and not a
+    /// copy of the row before it. After a store from the default they are equal
+    /// copies, not one object — `docs/found/Q462.md`'s sixteenth bullet.
+    ///
+    /// `None` is the state [`Self::get_region_environment`] answers `None` for,
+    /// and the pin's body answers -1 on it (20911, 20971) before any write, so
+    /// a caller that has taken that refusal never reaches here with `None`.
+    pub fn get_region_environment_mut(&mut self) -> Option<&mut ViewerEnvironment> {
+        self.region_env.as_mut().or(self.default_env.as_mut())
     }
 
     /// `GetDayFractionTime` (1013-1018): `((now + DayOffset) % DayLength) /
@@ -708,10 +943,13 @@ fn stored_environment(text: &str) -> Result<(ViewerEnvironment, bool), ()> {
 #[cfg(test)]
 mod tests {
     use super::pin_replay::capture_async;
-    use super::{EnvironmentModule, NAME};
+    use super::{
+        DEFAULT_DAY_ASSET, DEFAULT_SKY_ASSET, DEFAULT_WATER_ASSET, EnvironmentModule, NAME,
+    };
     use crate::environment::{
         deserialize_asset, load_region_environment, store_region_environment,
     };
+    use crate::light_share::{RegionLightShareData, light_share_block};
     use crate::objects::ObjectStoreKind;
     use crate::parcels::{ParcelMap, open_stored_parcels_at};
     use crate::test_store::CopiedStore;
@@ -741,22 +979,22 @@ mod tests {
     /// A scoped subscriber that discards everything, installed first by every
     /// test that calls port code carrying a logging callsite.
     ///
-    /// `tracing` caches each callsite's first `Interest` answer for the life
-    /// of the process. A first fire on a thread with no scoped default caches
-    /// `Interest::never()`: the `JustOne` rebuilder resolves through
-    /// `get_default`, which answers `Dispatch::none()` on such a thread, and
-    /// `NoSubscriber` answers `never()`. A `never()` callsite then skips
-    /// `Event::dispatch` entirely until some later `Dispatch::new` rebuilds
-    /// it, so the pin replay — which captures the same callsites under scoped
-    /// subscribers and asserts their lines — can lose an event to a parallel
-    /// unit test's unguarded fire; that race dropped the WindLight migration
-    /// line intermittently under load. A real subscriber here makes the
-    /// test's own fires register as `always()` instead.
+    /// The race this used to guard against is fixed once, in
+    /// `ferroan_testkit::log_capture` (Q817): `tracing` cached a callsite's
+    /// first `Interest` answer from whichever thread registered it, so a first
+    /// fire on a thread holding no scoped default cached `Interest::never()`
+    /// and the pin replay — which captures the same callsites under scoped
+    /// subscribers and asserts their lines — lost an event to a parallel unit
+    /// test's unguarded fire. That dropped the WindLight migration line
+    /// intermittently under load. This guard is the scoped discard that stood
+    /// in front of the race; what it costs now is the formatting of these
+    /// tests' own lines, which no assertion reads.
     fn sink_guard() -> tracing::dispatcher::DefaultGuard {
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(std::io::sink)
-            .finish();
-        tracing::dispatcher::set_default(&tracing::Dispatch::new(subscriber))
+        ferroan_testkit::log_capture::set_default(
+            tracing_subscriber::fmt()
+                .with_writer(std::io::sink)
+                .finish(),
+        )
     }
 
     /// The cap gate (76-92): an absent section, a value other than
@@ -1242,6 +1480,260 @@ mod tests {
         pool.close().await;
     }
 
+    /// The store's aliasing step and the only observable it has, witnessed over
+    /// **one** store. After a store of the **default** the pin's two fields name
+    /// the same object (239), so a later reset — which nulls the region row at
+    /// 229-230 — still answers it, where a port that restored only the region
+    /// slot answers none. This reddens when the assignment at
+    /// `store_region_environment`'s tail is deleted and every other test in
+    /// either crate stays green without it, because `store_on_region` fills the
+    /// region slot at 442 and `get_region_environment` answers
+    /// `region_env.or(default_env)`. `docs/found/Q462.md`'s ninth bullet records
+    /// that; the sixteenth the residual: 239 assigns a reference and this port
+    /// clones a value, so a second set after a store reaches the region copy
+    /// alone, and no test asserts that answer because it is the wrong one.
+    #[tokio::test]
+    async fn a_store_of_the_default_leaves_both_slots_answering_it_after_a_reset() {
+        let _sink = sink_guard();
+        let store = CopiedStore::new("regionstore/objects.db");
+        let pool = Pool::open(Backend::Sqlite, &store.connection(), &["RegionStore"])
+            .await
+            .unwrap();
+        // The state a region with no stored row is in when a script calls
+        // `llSetEnvironment`: the default resolved through the null-asset branch
+        // (170) and the region slot empty, so the store below takes the default
+        // half and `from_default` at 477 is true.
+        let mut module = module();
+        module.region_loaded(None, no_asset).await.unwrap();
+        assert!(module.region_environment().is_none());
+        assert!(module.default_environment().is_some());
+
+        // The setter's own write, through the mutable slot the frame's two
+        // handlers reach (20910, 20970), and off the fresh initialisers at
+        // `ViewerEnvironment.cs` 79-80 so the words below cannot pass by accident.
+        let written = (33_000, -1_500);
+        {
+            let environment = module
+                .get_region_environment_mut()
+                .expect("the default answered the mutable slot");
+            environment.day_length = written.0;
+            environment.day_offset = written.1;
+        }
+
+        module.store_region_environment(&pool).await;
+        assert!(module.region_environment().is_some(), "239 stored the row");
+
+        // 250-257's store half: the null environment removes the region row at
+        // 229 and the counter goes to -1 at 230.
+        module.reset_environment_settings(&pool, REGION).await;
+        assert!(
+            module.region_environment().is_none(),
+            "the reset removed the row"
+        );
+        assert_eq!(module.region_environment_version(), -1);
+
+        // The pin answers the stored row here, because m_DefaultEnv still names
+        // it (1007-1010). A port that restored only the region slot answers none.
+        // This is the assertion the assignment below exists for, and it is placed
+        // ahead of the slot's own so that deleting the assignment reddens here and
+        // not on a state a reader would have to trace back to a divergence.
+        let after = module
+            .get_region_environment()
+            .expect("the pin answers the stored environment after the reset");
+        assert_eq!(
+            (after.day_length, after.day_offset),
+            written,
+            "the environment the reset left does not answer the words the store wrote"
+        );
+
+        // The slot behind that answer, asserted last: 442 filled the region slot
+        // on its own, so this is the one that says 239 also gave the default the
+        // object it stored back.
+        assert!(
+            module.default_environment().is_some(),
+            "239 left m_DefaultEnv naming the object it stored"
+        );
+        pool.close().await;
+    }
+
+    /// The write itself fails, the way
+    /// [`a_failed_store_keeps_the_counter_the_clock_and_the_old_row`] makes it
+    /// fail: a SQLite trigger aborts the INSERT, the `?` at
+    /// `crates/ferroan-scene/src/environment.rs` 631 returns before the
+    /// commit, and the dropped transaction rolls the DELETE back with it. The
+    /// pool stays live, so the row can still be read afterwards, and no bound
+    /// reports, so no counter this binary reads as a delta moves.
+    async fn fail_the_write(pool: &Pool) {
+        sqlx::query(
+            "CREATE TRIGGER fail_store BEFORE INSERT ON regionenvironment \
+             BEGIN SELECT RAISE(ABORT, 'fixture store failure'); END",
+        )
+        .execute(pool.sqlite().unwrap())
+        .await
+        .unwrap();
+    }
+
+    /// The failed store on the half `from_default` takes, and the one a
+    /// take-then-give-back cannot answer: 238 throws, the catch at 244-247
+    /// logs and moves past, so 229-230 never runs and the pin answers
+    /// `m_scene.RegionEnvironment ?? m_DefaultEnv` (1007-1010) out of the
+    /// default it still names. A slot the store emptied and nothing filled
+    /// answers none, which makes the frame's `llGetEnvironment` throw and
+    /// `llSetEnvironment` answer -1 on the next call.
+    ///
+    /// [`a_failed_store_keeps_the_counter_the_clock_and_the_old_row`] witnesses
+    /// the same failure on `store_on_region` itself and was green through the
+    /// shape this replaces, because the script setters never call that method:
+    /// they reach `store_region_environment`, which chooses the object, and the
+    /// emptying was in the choice and not in the store.
+    #[tokio::test]
+    async fn a_failed_store_of_the_default_leaves_the_default_answering_it() {
+        let _sink = sink_guard();
+        let store = CopiedStore::new("regionstore/objects.db");
+        let pool = Pool::open(Backend::Sqlite, &store.connection(), &["RegionStore"])
+            .await
+            .unwrap();
+        // The state a region with no stored row is in when a script calls
+        // `llSetEnvironment`: the default resolved through the null-asset
+        // branch (170) and the region slot empty, so `from_default` at 477 is
+        // true.
+        let mut module = module();
+        module.region_loaded(None, no_asset).await.unwrap();
+        assert!(module.region_environment().is_none());
+        assert!(module.default_environment().is_some());
+
+        // The setter's own write, through the mutable slot the frame's two
+        // handlers reach (20910, 20970), and off the fresh initialisers at
+        // `ViewerEnvironment.cs` 79-80 so the words below cannot pass by
+        // accident: the default answers 14400/57600.
+        let written = (33_000, -1_500);
+        {
+            let environment = module
+                .get_region_environment_mut()
+                .expect("the default answered the mutable slot");
+            environment.day_length = written.0;
+            environment.day_offset = written.1;
+        }
+        let before = module.region_environment_version();
+        module.set_framets(999.0);
+        fail_the_write(&pool).await;
+
+        let ((), logs) = capture_async(module.store_region_environment(&pool)).await;
+        // 245: the catch logged the failure, so the store ran and failed rather
+        // than being skipped, and 241 sits inside the try at 224 so a throw at
+        // 238 never reaches it.
+        assert!(
+            logs.contains("failed to store Environment"),
+            "the catch logged the failure, got {logs:?}"
+        );
+        assert_eq!(module.framets(), 999.0, "241 was reached");
+
+        // 239 was never reached, so the region slot is still the empty one it
+        // was and the answer is still the default the setter wrote into.
+        assert!(
+            module.region_environment().is_none(),
+            "a failed store must not fill the region slot"
+        );
+        let after = module
+            .get_region_environment()
+            .expect("a failed store leaves the default answering");
+        assert_eq!(
+            (after.day_length, after.day_offset),
+            written,
+            "the failed store emptied the slot the setter wrote into"
+        );
+        assert!(
+            module.default_environment().is_some(),
+            "m_DefaultEnv still names the object it named before the store"
+        );
+
+        // 234-235 ran before 238 threw, and at the pin 235 wrote the version
+        // into the very object the slot names, so the slot carries the counter
+        // the module reached rather than the one it started on.
+        assert_eq!(module.region_environment_version(), before + 1);
+        assert_eq!(
+            module
+                .default_environment()
+                .expect("the default still answers")
+                .version,
+            before + 1
+        );
+        pool.close().await;
+    }
+
+    /// The same failure on the half that is not the default. A region with a
+    /// stored row has `region_env` filled, and a failed store must leave it
+    /// answering its own words: emptying the slot makes
+    /// `get_region_environment`'s `region_env.or(default_env)` answer the
+    /// **default**, a different object with different words, where the pin's
+    /// `m_scene.RegionEnvironment` still names the one 235 wrote the version
+    /// into.
+    #[tokio::test]
+    async fn a_failed_store_of_the_region_leaves_the_region_answering_it() {
+        let _sink = sink_guard();
+        let store = CopiedStore::new("regionstore/objects.db");
+        let pool = Pool::open(Backend::Sqlite, &store.connection(), &["RegionStore"])
+            .await
+            .unwrap();
+        // A stored map cell, so `region_loaded` fills the region slot at 377
+        // and `from_default` at 477 is false.
+        let cell = r#"{"day_length":333,"day_offset":444,"env_version":9}"#;
+        store_region_environment(&pool, REGION, cell).await.unwrap();
+        let mut module = module();
+        module.region_loaded(Some(&pool), no_asset).await.unwrap();
+        assert!(module.region_environment().is_some());
+
+        // The setter's write over the cell's own words, so the three answers a
+        // reader might expect - the words just written, the cell's, and the
+        // default's - are three different pairs and none passes for another.
+        let written = (77_000, -88_000);
+        {
+            let environment = module
+                .get_region_environment_mut()
+                .expect("the region slot answered the mutable slot");
+            environment.day_length = written.0;
+            environment.day_offset = written.1;
+        }
+        let before = module.region_environment_version();
+        assert_eq!(before, 9, "189-190 installed the cell's version");
+        module.set_framets(999.0);
+        fail_the_write(&pool).await;
+
+        let ((), logs) = capture_async(module.store_region_environment(&pool)).await;
+        assert!(
+            logs.contains("failed to store Environment"),
+            "the catch logged the failure, got {logs:?}"
+        );
+        assert_eq!(module.framets(), 999.0, "241 was reached");
+
+        // The region slot still answers the words the setter wrote, not the
+        // cell's and not the default's. This is the assertion the clone exists
+        // for, so it is ahead of the version's: a slot emptied here falls
+        // through to the default and reddens on the words, not on a counter.
+        let after = module
+            .get_region_environment()
+            .expect("the region slot still answers after a failed store");
+        assert_eq!(
+            (after.day_length, after.day_offset),
+            written,
+            "a failed store emptied the region slot and answered the default"
+        );
+        assert_eq!(module.region_environment_version(), before + 1);
+        assert_eq!(
+            module
+                .region_environment()
+                .expect("the region slot still answers")
+                .version,
+            before + 1,
+            "235 wrote the version before 238 threw"
+        );
+        // The rollback: the DELETE ran before the INSERT aborted, and the
+        // dropped transaction took it back, so the cell the store could not
+        // replace is still the region's.
+        assert_eq!(load_region_environment(&pool, REGION).await.unwrap(), cell);
+        pool.close().await;
+    }
+
     /// The lookup (987-1010): parcel land data first, then the region
     /// environment, then the default. West carries the 111/222 cell, East
     /// none, and the stored row is 333/444.
@@ -1506,6 +1998,121 @@ mod tests {
         assert_eq!(module.get_moon_dir_at(&map, [5.0, 0.0, 500.0], 0.0), None);
         assert_eq!(module.get_moon_rot_at(&map, [5.0, 0.0, 500.0], 0.0), None);
     }
+
+    /// The light-share word the module answers (330-348, 857-906): the fresh
+    /// default with no stored row — and `MakeLightShareData`'s null beside
+    /// it, which `SendLightShare`'s null arm answers with `WindlightReset` —
+    /// and the stored row's conversion with one, the block the row's own word
+    /// writes. The stored environment is a `from_light_share` build, so the
+    /// word it answers is the round trip's `ls2` with the module's own
+    /// structure in front.
+    #[tokio::test]
+    async fn to_light_share_answers_the_stored_row_and_the_null_without_one() {
+        let _sink = sink_guard();
+        let store = CopiedStore::new("regionstore/objects.db");
+        let pool = Pool::open(Backend::Sqlite, &store.connection(), &["RegionStore"])
+            .await
+            .unwrap();
+        let mut module = module();
+        // 338-341 and 347: no row, the fresh word; 859-860: its null block.
+        assert_eq!(module.to_light_share(), RegionLightShareData::default());
+        assert!(module.make_light_share_data().is_none());
+
+        // A stored row: the conversion reads it and the block writes it.
+        let original = RegionLightShareData {
+            sun_moon_position: 0.25,
+            ..RegionLightShareData::default()
+        };
+        let mut environment = ViewerEnvironment::new();
+        environment.from_light_share(&original);
+        module.store_on_region(&pool, Some(&mut environment)).await;
+        assert!(module.region_environment().is_some());
+        let back = module.to_light_share();
+        let mut expected = original;
+        expected.ambient[3] = 1.0;
+        expected.horizon[3] = 1.0;
+        expected.blue_density[3] = 1.0;
+        expected.cloud_color[3] = 1.0;
+        expected.sun_glow_size = -0.15;
+        assert_eq!(back, expected);
+        let data = module.make_light_share_data().expect("the block");
+        assert_eq!(data.len(), 1);
+        assert_eq!(data[0].len(), 249);
+        assert_eq!(data[0], light_share_block(&back));
+        pool.close().await;
+    }
+
+    /// `FromLightShare` (318-328): the conversion stored, the cell carrying
+    /// it, and the disabled module's nothing (320-321). The
+    /// `WindlightRefresh(0)` at 327 is the region's light-share push, which
+    /// runs it after this answers; the seam's test reads that half.
+    #[tokio::test]
+    async fn from_light_share_stores_the_conversion_and_a_disabled_module_stores_nothing() {
+        let _sink = sink_guard();
+        let store = CopiedStore::new("regionstore/objects.db");
+        let pool = Pool::open(Backend::Sqlite, &store.connection(), &["RegionStore"])
+            .await
+            .unwrap();
+        let word = RegionLightShareData::default();
+        let mut module = module();
+        module.from_light_share(&pool, &word).await;
+        let environment = module.region_environment().expect("the row stored");
+        assert_eq!(environment.cycle.name.as_deref(), Some("Lightshare"));
+        let cell = load_region_environment(&pool, REGION).await.unwrap();
+        assert!(cell.contains("Lightshare"), "the cell carries the name");
+        let mut disabled = EnvironmentModule::new(REGION, NAME);
+        disabled.initialise(None);
+        disabled.from_light_share(&pool, &word).await;
+        assert!(disabled.region_environment().is_none());
+        pool.close().await;
+    }
+
+    /// `GetDefaultAssetData` (809-844) and `GetDefaultAsset` (846-855): the
+    /// three bodies in the notation with the header — 843's
+    /// `SerializeLLSDNotationToBytes(…, true)`, measured against
+    /// `OpenMetaverse.StructuredData` 1.2.9 — and the pin's null for any
+    /// other type; the three default UUIDs and the zero UUID beside them.
+    /// The replay against the pin's own bytes is the fixture's, and the
+    /// water body's missing `name` key is the ported `ToOSD`'s (`ViewerWater.cs` 124-143)
+    /// answer, which the fixture compares against the pin's.
+    #[test]
+    fn the_default_asset_branches_build_the_pins_bodies() {
+        let module = module();
+        // 0: the DefaultSky, named.
+        let sky = module.get_default_asset_data(0).expect("type 0");
+        let text = String::from_utf8(sky.clone()).expect("utf8");
+        assert!(
+            text.starts_with("<? llsd/notation ?>"),
+            "the header the measured `true` writes"
+        );
+        let parsed = ferroan_llsd::from_notation(&sky).expect("the sky body");
+        // The ported `ToOSD` (ViewerSky.cs) writes no `name` key — the
+        // initializer's `Name` the record does not carry, as the fixture
+        // replay compares against the pin's own bytes — and the `type` key
+        // is its marker.
+        assert_eq!(parsed.get("type").as_str(), "sky");
+        assert!(parsed.get("name").is_undef());
+        // 1: the DefaultWater. The ported `ToOSD` writes no `name` key; the
+        // `type` key is its marker.
+        let water = module.get_default_asset_data(1).expect("type 1");
+        let parsed = ferroan_llsd::from_notation(&water).expect("the water body");
+        assert_eq!(parsed.get("type").as_str(), "water");
+        // 2: the New Daycycle with its two frames and the two track entries.
+        let day = module.get_default_asset_data(2).expect("type 2");
+        let parsed = ferroan_llsd::from_notation(&day).expect("the day body");
+        assert_eq!(parsed.get("name").as_str(), "New Daycycle");
+        assert_eq!(parsed.get("type").as_str(), "daycycle");
+        let frames = parsed.get("frames").as_map().expect("the frames");
+        assert_eq!(frames.len(), 2, "DefaultWater and DefaultSky");
+        // 3 and the types below zero: the pin's null (841).
+        assert!(module.get_default_asset_data(3).is_none());
+        assert!(module.get_default_asset_data(-1).is_none());
+        // 846-855: the three UUIDs and the zero.
+        assert_eq!(module.get_default_asset(0), DEFAULT_SKY_ASSET);
+        assert_eq!(module.get_default_asset(1), DEFAULT_WATER_ASSET);
+        assert_eq!(module.get_default_asset(2), DEFAULT_DAY_ASSET);
+        assert_eq!(module.get_default_asset(7), Uuid::nil());
+    }
 }
 
 /// The pin's recorded observations replayed: `fixtures/environment-module/
@@ -1532,6 +2139,7 @@ mod tests {
 #[cfg(test)]
 mod pin_replay {
     use crate::environment::{load_region_environment, store_region_environment};
+    use crate::light_share::{RegionLightShareData, light_share_block};
     use crate::objects::ObjectStoreKind;
     use crate::parcels::open_stored_parcels_at;
     use crate::test_store::CopiedStore;
@@ -1588,7 +2196,7 @@ mod pin_replay {
         let subscriber = tracing_subscriber::fmt()
             .with_writer(CapturedLines(Arc::clone(&lines)))
             .finish();
-        tracing::subscriber::with_default(subscriber, body);
+        ferroan_testkit::log_capture::with_default(subscriber, body);
         collected(&lines)
     }
 
@@ -1601,8 +2209,7 @@ mod pin_replay {
         let subscriber = tracing_subscriber::fmt()
             .with_writer(CapturedLines(Arc::clone(&lines)))
             .finish();
-        let dispatch = tracing::Dispatch::new(subscriber);
-        let guard = tracing::dispatcher::set_default(&dispatch);
+        let guard = ferroan_testkit::log_capture::set_default(subscriber);
         let output = body.await;
         drop(guard);
         (output, collected(&lines))
@@ -2100,7 +2707,7 @@ mod pin_replay {
                 assert_eq!(
                     module.framets(),
                     0.0,
-                    "{name}: 205 reset the clock; 206 is Q5.80e's"
+                    "{name}: 205 reset the clock; 206 is not wired here"
                 );
             }
             assert_logs(&load_logs, &load["logs"], &format!("{name}: region_loaded"));
@@ -2659,8 +3266,340 @@ mod pin_replay {
                     }
                 }
             }
+
+            // The light-share surface (Q569d): the block, the two sends,
+            // the round trip and the default-asset bodies, each against the
+            // port's own answer and not against a restatement of the pin's.
+            for (index, probe_spec) in spec["light_share"].as_array().unwrap().iter().enumerate() {
+                let probe = &observed["light_share"][index];
+                let probe_name = format!("{name}: light-share probe {index}");
+                let kind = probe_spec["kind"].as_str().unwrap();
+                match kind {
+                    "store-fresh" => {
+                        let mut environment = ViewerEnvironment::new();
+                        capture_async(module.store_on_region(&pool, Some(&mut environment))).await;
+                    }
+                    "block" => {
+                        let ported = module.make_light_share_data();
+                        match probe["block"].as_array() {
+                            None => assert!(
+                                ported.is_none(),
+                                "{probe_name}: the port answered a block where the pin's null was"
+                            ),
+                            Some(blocks) => {
+                                let ported = ported.unwrap_or_else(|| {
+                                    panic!("{probe_name}: the port answered no block")
+                                });
+                                assert_eq!(
+                                    blocks.len(),
+                                    ported.len(),
+                                    "{probe_name}: the parameter list"
+                                );
+                                for (recorded, ported) in blocks.iter().zip(&ported) {
+                                    assert_eq!(
+                                        recorded.as_str().unwrap(),
+                                        hex_upper(ported),
+                                        "{probe_name}: the block is not the pin's bytes"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    "send" => {
+                        // 908-914's choice and the bytes it carries: the
+                        // port's block answers `Windlight` and its null
+                        // answers `WindlightReset` with the empty list. The
+                        // invoice is the pin's `UUID.Random()` per send, so
+                        // the recording carries the non-zero flag and the
+                        // port's own invoice is a v4 by construction.
+                        let ported = module.make_light_share_data();
+                        let expected = match &ported {
+                            Some(blocks) => format!(
+                                "Windlight invoice_nonzero=True params=[{}]",
+                                blocks
+                                    .iter()
+                                    .map(|block| hex_upper(block))
+                                    .collect::<Vec<_>>()
+                                    .join(",")
+                            ),
+                            None => "WindlightReset invoice_nonzero=True params=[]".to_owned(),
+                        };
+                        assert_eq!(probe["sent"].as_str().unwrap(), expected, "{probe_name}");
+                    }
+                    "send-null" | "send-empty" => {
+                        // The null and the empty list are the same arm: the
+                        // reset send with no parameter, whatever the row
+                        // holds.
+                        assert_eq!(
+                            probe["sent"].as_str().unwrap(),
+                            "WindlightReset invoice_nonzero=True params=[]",
+                            "{probe_name}"
+                        );
+                    }
+                    "roundtrip" => {
+                        // 318-328 then 330-348 on the pin's own default
+                        // word: the word in is the field initialisers, the
+                        // word out is the stored row read back through
+                        // `ToLightShare`, and the block is the one the store
+                        // left for 256's refresh to carry.
+                        let default_word = RegionLightShareData::default();
+                        assert_word(
+                            &probe["word_in"],
+                            &default_word,
+                            &format!("{probe_name}: word_in"),
+                        );
+                        capture_async(module.from_light_share(&pool, &default_word)).await;
+                        let ported = module.to_light_share();
+                        assert_word(
+                            &probe["word_out"],
+                            &ported,
+                            &format!("{probe_name}: word_out"),
+                        );
+                        let blocks = probe["block"].as_array().unwrap_or_else(|| {
+                            panic!("{probe_name}: the block after the round trip")
+                        });
+                        assert_eq!(blocks.len(), 1, "{probe_name}: one block");
+                        assert_eq!(
+                            blocks[0].as_str().unwrap(),
+                            hex_upper(&light_share_block(&ported)),
+                            "{probe_name}: the block is not the stored word's"
+                        );
+                    }
+                    "water-fog-density" => {
+                        // TB406's pair, recorded off the coincidence: the
+                        // word in is the default's with the recorded
+                        // exponent 10, which raises the water fog density to
+                        // 1024 — neither of the two densities sqrt and log2
+                        // agree on (4 and 16) — and the pin's `MathF.Sqrt`
+                        // at 281 answers it back as 32, where a `Log2` port
+                        // answers 10. The recorded density is the pin's own
+                        // `Pow` (217) answer read out of the stored water
+                        // frame, so both halves of the pair are checked on
+                        // the port's own path: the density through its
+                        // `from_light_share`, the exponent, the word and the
+                        // 249-byte block through its `to_light_share` and
+                        // block writer.
+                        let word = RegionLightShareData {
+                            water_fog_density_exponent:
+                                probe["word_in"]["water_fog_density_exponent"]
+                                    .as_f64()
+                                    .expect("the recorded word in carries the exponent")
+                                    as f32,
+                            ..RegionLightShareData::default()
+                        };
+                        assert_word(&probe["word_in"], &word, &format!("{probe_name}: word_in"));
+                        capture_async(module.from_light_share(&pool, &word)).await;
+                        let recorded_density =
+                            probe["density"].as_f64().expect("the recorded density") as f32;
+                        let environment = module.get_region_environment().unwrap_or_else(|| {
+                            panic!("{probe_name}: the port stored no environment")
+                        });
+                        let frame = environment
+                            .cycle
+                            .water_track
+                            .first()
+                            .unwrap_or_else(|| panic!("{probe_name}: the water track is empty"))
+                            .frame_name
+                            .clone();
+                        let (_, water) = environment
+                            .cycle
+                            .water_frames
+                            .iter()
+                            .find(|(name, _)| *name == frame)
+                            .unwrap_or_else(|| panic!("{probe_name}: no {frame} frame"));
+                        assert_eq!(
+                            water.water_fog_density, recorded_density,
+                            "{probe_name}: the port's density is not the pin's"
+                        );
+                        let ported = module.to_light_share();
+                        assert_word(
+                            &probe["word_out"],
+                            &ported,
+                            &format!("{probe_name}: word_out"),
+                        );
+                        let blocks = probe["block"].as_array().unwrap_or_else(|| {
+                            panic!("{probe_name}: the block after the round trip")
+                        });
+                        assert_eq!(blocks.len(), 1, "{probe_name}: one block");
+                        assert_eq!(
+                            blocks[0].as_str().unwrap(),
+                            hex_upper(&light_share_block(&ported)),
+                            "{probe_name}: the block is not the stored word's"
+                        );
+                    }
+                    "max-altitude-cast" => {
+                        // ViewerEnvironment.cs 313's `(ushort)sky.max_y` over
+                        // the sixteen recorded shapes, driven through the
+                        // port's own `to_light_share` and not through the
+                        // helper alone: each shape goes into the sky frame the
+                        // pin's lookup at 296-299 reads, where the oracle put
+                        // it, and the recorded `ushort` is the port's answer's
+                        // counterpart. The `int32` step beside it is compared
+                        // in `light_share`'s own test, which is where the
+                        // helper lives.
+                        let rows = probe["rows"]
+                            .as_array()
+                            .unwrap_or_else(|| panic!("{probe_name}: the cast probe's rows"));
+                        assert!(!rows.is_empty(), "{probe_name}: the pin recorded no shapes");
+                        for (index, row) in rows.iter().enumerate() {
+                            let row_name = format!("{probe_name} row {index}");
+                            let bits = u32::from_str_radix(
+                                row["input_bits"].as_str().expect("the row's bits are hex"),
+                                16,
+                            )
+                            .expect("the bits are hexadecimal");
+                            let mut environment = ViewerEnvironment::new();
+                            environment.from_light_share(&RegionLightShareData::default());
+                            let frame = environment
+                                .cycle
+                                .sky_track0
+                                .first()
+                                .unwrap_or_else(|| panic!("{row_name}: the sky track is empty"))
+                                .frame_name
+                                .clone();
+                            let (_, sky) = environment
+                                .cycle
+                                .sky_frames
+                                .iter_mut()
+                                .find(|(name, _)| *name == frame)
+                                .unwrap_or_else(|| panic!("{row_name}: no {frame} frame"));
+                            sky.max_y = f32::from_bits(bits);
+                            assert_eq!(
+                                environment.to_light_share().max_altitude as i64,
+                                row["max_altitude"].as_i64().expect("the row's altitude"),
+                                "{row_name}: the port's max_altitude is not the pin's"
+                            );
+                        }
+                    }
+                    "asset-data" => {
+                        let kind = probe_spec["asset_type"].as_i64().unwrap() as i32;
+                        let ported = module.get_default_asset_data(kind);
+                        match probe["body"].as_str() {
+                            None => assert!(
+                                ported.is_none(),
+                                "{probe_name}: the port answered a body where the pin's null was"
+                            ),
+                            Some(body) => {
+                                let ported = ported.unwrap_or_else(|| {
+                                    panic!("{probe_name}: the port answered no body")
+                                });
+                                assert_eq!(
+                                    String::from_utf8(ported).expect("the notation body is text"),
+                                    body,
+                                    "{probe_name}: the body is not the pin's"
+                                );
+                            }
+                        }
+                    }
+                    "asset-id" => {
+                        let kind = probe_spec["asset_type"].as_i64().unwrap() as i32;
+                        assert_eq!(
+                            probe["asset"].as_str().unwrap(),
+                            module.get_default_asset(kind).as_hyphenated().to_string(),
+                            "{probe_name}: the asset id"
+                        );
+                    }
+                    other => panic!("{probe_name}: unknown light-share probe {other}"),
+                }
+            }
             pool.close().await;
         }
+    }
+
+    /// The pin's `Convert.ToHexString`: uppercase, no separator.
+    fn hex_upper(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02X}")).collect()
+    }
+
+    /// One recorded word against the port's, field by field. Every numeric
+    /// field of the pin's `RegionLightShareData` is a `float`, so a recording
+    /// carries the f64 widening of an f32, and the comparison happens at f32
+    /// width. That is not a tolerance: serde_json's decimal parser is not
+    /// always correctly rounded, and measured against this very fixture it
+    /// parses `0.029999999329447746` — the exact widening of `0.03f` — to
+    /// `0x3F9EB851DFFFFFFF`, one f64 ulp below, where `str::parse` and
+    /// `f64::from(0.03f32)` both give `0x3F9EB851E0000000`. Rounding the
+    /// recorded number back to f32 is lossless for every value the pin can
+    /// produce, so the check stays exact at the width the wire carries, and
+    /// the 249-byte block is still compared byte for byte on its own.
+    fn assert_word(recorded: &Value, word: &RegionLightShareData, name: &str) {
+        let number = |key: &str| -> f32 {
+            let value = recorded[key]
+                .as_f64()
+                .unwrap_or_else(|| panic!("{name}: {key} is not a number"));
+            value as f32
+        };
+        let vector = |key: &str| -> Vec<f32> {
+            recorded[key]
+                .as_array()
+                .unwrap_or_else(|| panic!("{name}: {key} is not an array"))
+                .iter()
+                .map(|value| value.as_f64().unwrap() as f32)
+                .collect()
+        };
+        let scalar = |key: &str, value: f32| {
+            assert_eq!(number(key), value, "{name}: {key}");
+        };
+        let triple = |key: &str, value: [f32; 3]| {
+            assert_eq!(vector(key), value.to_vec(), "{name}: {key}");
+        };
+        let pair = |key: &str, value: [f32; 2]| {
+            assert_eq!(vector(key), value.to_vec(), "{name}: {key}");
+        };
+        let quad = |key: &str, value: [f32; 4]| {
+            assert_eq!(vector(key), value.to_vec(), "{name}: {key}");
+        };
+        let flag = |key: &str, value: bool| {
+            assert_eq!(recorded[key].as_bool(), Some(value), "{name}: {key}");
+        };
+        triple("water_color", word.water_color);
+        scalar(
+            "water_fog_density_exponent",
+            word.water_fog_density_exponent,
+        );
+        scalar("underwater_fog_modifier", word.underwater_fog_modifier);
+        triple("reflection_wavelet_scale", word.reflection_wavelet_scale);
+        scalar("fresnel_scale", word.fresnel_scale);
+        scalar("fresnel_offset", word.fresnel_offset);
+        scalar("refract_scale_above", word.refract_scale_above);
+        scalar("refract_scale_below", word.refract_scale_below);
+        scalar("blur_multiplier", word.blur_multiplier);
+        pair("big_wave_direction", word.big_wave_direction);
+        pair("little_wave_direction", word.little_wave_direction);
+        assert_eq!(
+            recorded["normal_map_texture"].as_str().unwrap(),
+            word.normal_map_texture.as_hyphenated().to_string(),
+            "{name}: normal_map_texture"
+        );
+        quad("horizon", word.horizon);
+        scalar("haze_horizon", word.haze_horizon);
+        quad("blue_density", word.blue_density);
+        scalar("haze_density", word.haze_density);
+        scalar("density_multiplier", word.density_multiplier);
+        scalar("distance_multiplier", word.distance_multiplier);
+        assert_eq!(
+            number("max_altitude") as u16,
+            word.max_altitude,
+            "{name}: max_altitude"
+        );
+        quad("sun_moon_color", word.sun_moon_color);
+        scalar("sun_moon_position", word.sun_moon_position);
+        quad("ambient", word.ambient);
+        scalar("east_angle", word.east_angle);
+        scalar("sun_glow_focus", word.sun_glow_focus);
+        scalar("sun_glow_size", word.sun_glow_size);
+        scalar("scene_gamma", word.scene_gamma);
+        scalar("star_brightness", word.star_brightness);
+        quad("cloud_color", word.cloud_color);
+        triple("cloud_xy_density", word.cloud_xy_density);
+        scalar("cloud_coverage", word.cloud_coverage);
+        scalar("cloud_scale", word.cloud_scale);
+        triple("cloud_detail_xy_density", word.cloud_detail_xy_density);
+        scalar("cloud_scroll_x", word.cloud_scroll_x);
+        flag("cloud_scroll_x_lock", word.cloud_scroll_x_lock);
+        scalar("cloud_scroll_y", word.cloud_scroll_y);
+        flag("cloud_scroll_y_lock", word.cloud_scroll_y_lock);
+        flag("draw_classic_clouds", word.draw_classic_clouds);
     }
 
     /// The recorded geometry against the port's: the pin's writer casts each

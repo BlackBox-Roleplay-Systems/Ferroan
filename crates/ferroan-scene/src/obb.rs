@@ -210,16 +210,23 @@ pub(crate) fn intersect_obb(
 }
 
 /// World pose of a part. A root uses its group position and rotation.
+///
+/// `is_root` is `SceneObjectPart.IsRoot` (`SceneObjectPart.cs` 144–148), which
+/// stays true for a worn object. It is not `parent_id == 0`: the pin's
+/// `ParentID` word carries the wearer's local id on a worn root
+/// (`AttachmentsModule.cs` 1144, `SceneObjectPart.cs` 1488–1500), so a reader
+/// that took the word for rootness would pose a worn root as a member of its
+/// own linkset and square its rotation (Q571c).
 pub(crate) fn world_pose(
     group_position: [f32; 3],
     rotation: [f32; 4],
     offset: [f32; 3],
     scale: [f32; 3],
-    parent_id: u32,
+    is_root: bool,
     root_position: [f32; 3],
     root_rotation: [f32; 4],
 ) -> TracePart {
-    if parent_id == 0 {
+    if is_root {
         TracePart {
             position: group_position,
             rotation,

@@ -1,0 +1,118 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "kind": "success",
+  "cases": [
+    {
+      "id": "full",
+      "rule": "the friends fetch, the gestures read, the library sections and the endpoint's region fields",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nDSTZone = none\nWelcomeMessage = Welcome <USERNAME>!\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLLoginResponse",
+      "reply_xml": "success-full.xml",
+      "reply_llsd": "success-full.llsd",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-4000-8000-0000000000c1", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [{"region_id": "00000000-0000-4000-8000-0000000000c1", "region_name": "Home Region", "server_uri": "", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}], "by_name": [], "defaults": [{"region_id": "00000000-0000-4000-8000-0000000000c2", "region_name": "Default Region", "server_uri": "http://192.0.2.20:9000/", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0, "external_endpoint": "192.0.2.20:9001", "external_host_name": "192.0.2.20"}], "fallback": null, "online": null},
+        "presence": {"sessions": 0, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "populated", "folders": [{"id": "00000000-0000-4000-8000-000000000010", "name": "My Inventory", "owner": "00000000-0000-4000-8000-0000000000aa", "parent": "00000000-0000-0000-0000-000000000000", "kind": 0, "version": 0}], "gestures": "populated", "gesture_rows": [{"id": "00000000-0000-4000-8000-000000000020", "asset_id": "00000000-0000-4000-8000-000000000021"}, {"id": "00000000-0000-4000-8000-000000000022", "asset_id": "00000000-0000-4000-8000-000000000023"}]},
+        "sim": {"installed": true, "query_access": true, "create_agent": true},
+        "friends": {"rows": [{"principal": "00000000-0000-4000-8000-0000000000a5", "friend": "00000000-0000-4000-8000-000000000031", "my_flags": 5, "their_flags": 3}, {"principal": "00000000-0000-4000-8000-0000000000a5", "friend": "00000000-0000-4000-8000-000000000032", "my_flags": 4, "their_flags": 2}, {"principal": "00000000-0000-4000-8000-0000000000a5", "friend": "00000000-0000-4000-8000-000000000033", "my_flags": 0, "their_flags": -1}, {"principal": "00000000-0000-4000-8000-0000000000a5", "friend": "not an identifier", "my_flags": 0, "their_flags": 0}]},
+        "library": {"installed": true, "root": "TestLibrary"}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IInventoryService.GetInventorySkeleton(00000000-0000-4000-8000-0000000000aa)",
+        "IPresenceService.LoginAgent(\"00000000-0000-4000-8000-0000000000aa\", session=<uuid-v4>, 00000000-0000-4000-8000-0000000000dd)",
+        "IGridService.GetRegionByUUID(00000000-0000-4000-8000-0000000000bb, 00000000-0000-4000-8000-0000000000c1)",
+        "IGridService.GetRegionByUUID(00000000-0000-4000-8000-0000000000bb, 00000000-0000-4000-8000-0000000000cc)",
+        "IGridService.GetDefaultRegions(00000000-0000-4000-8000-0000000000bb)",
+        "ISimulationService.QueryAccess(GridRegion{regionId=00000000-0000-4000-8000-0000000000c2, name=\"Default Region\", serverUri=\"http://192.0.2.20:9000/\"}, 00000000-0000-4000-8000-0000000000aa, null, true, (128, 128, 0), features=[], out reason=)",
+        "ISimulationService.CreateAgent(null, GridRegion{regionId=00000000-0000-4000-8000-0000000000c2, name=\"Default Region\", serverUri=\"http://192.0.2.20:9000/\"}, flags=4224, agent=00000000-0000-4000-8000-0000000000aa, startpos=(128, 128, 0), out reason=)",
+        "IGridUserService.LoggedIn(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IFriendsService.GetFriends(00000000-0000-4000-8000-0000000000aa)",
+        "IInventoryService.GetActiveGestures(00000000-0000-4000-8000-0000000000aa)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
+      "id": "no-services",
+      "rule": "no friends service, no configured gestures and no library: the empty buddy list, the empty gesture section and the LLSD form's library-root throw",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nDSTZone = none\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLLoginResponse",
+      "reply_xml": "success-no-services.xml",
+      "reply_llsd": "success-no-services.llsd",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": false, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0", "home_region": "00000000-0000-0000-0000-000000000000", "home_position": "127.5, 129.25, 31", "home_look_at": "0.5, 0.25, 0"},
+        "avatar": {"installed": false, "rows": []},
+        "region": {"by_uuid": [], "by_name": [], "defaults": [{"region_id": "00000000-0000-4000-8000-0000000000c2", "region_name": "Default Region", "server_uri": "", "size_x": 256, "size_y": 256, "loc_x": 0, "loc_y": 0}], "fallback": null, "online": null},
+        "presence": {"sessions": 0, "login_agent": true},
+        "inventory": {"installed": true, "skeleton": "populated", "folders": [{"id": "00000000-0000-4000-8000-000000000010", "name": "My Inventory", "owner": "00000000-0000-4000-8000-0000000000aa", "parent": "00000000-0000-0000-0000-000000000000", "kind": 0, "version": 0}]},
+        "sim": {"installed": true, "query_access": true, "create_agent": true}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IInventoryService.GetInventorySkeleton(00000000-0000-4000-8000-0000000000aa)",
+        "IPresenceService.LoginAgent(\"00000000-0000-4000-8000-0000000000aa\", session=<uuid-v4>, 00000000-0000-4000-8000-0000000000dd)",
+        "IGridService.GetRegionByUUID(00000000-0000-4000-8000-0000000000bb, 00000000-0000-4000-8000-0000000000cc)",
+        "IGridService.GetDefaultRegions(00000000-0000-4000-8000-0000000000bb)",
+        "ISimulationService.QueryAccess(GridRegion{regionId=00000000-0000-4000-8000-0000000000c2, name=\"Default Region\", serverUri=\"\"}, 00000000-0000-4000-8000-0000000000aa, null, true, (128, 128, 0), features=[], out reason=)",
+        "ISimulationService.CreateAgent(null, GridRegion{regionId=00000000-0000-4000-8000-0000000000c2, name=\"Default Region\", serverUri=\"\"}, flags=4224, agent=00000000-0000-4000-8000-0000000000aa, startpos=(128, 128, 0), out reason=)",
+        "IGridUserService.LoggedIn(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IInventoryService.GetActiveGestures(00000000-0000-4000-8000-0000000000aa)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    }
+  ]
+}

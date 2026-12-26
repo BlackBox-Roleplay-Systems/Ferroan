@@ -276,6 +276,7 @@ async fn copy_bundle(
         sale_price: bundle.root.sale_price,
         sale_type: i32::from(bundle.root.sale_type),
         creation_date: created,
+        experience_id: Uuid::nil(),
     };
     add_inventory_item(inventory, &mut item).await;
     // `CopyBundleToInventory` 623–640: the reply describes the added item —
@@ -479,6 +480,8 @@ async fn queue_store_deletes(
             save: Vec::new(),
             delete: uuids,
         },
+        land: None,
+        removals: Vec::new(),
         done: None,
         finish: false,
     };
@@ -1845,6 +1848,8 @@ mod tests {
                     save: groups.clone(),
                     delete: Vec::new(),
                 },
+                land: None,
+                removals: Vec::new(),
                 done: Some(tx),
                 finish: false,
             })
@@ -2167,12 +2172,17 @@ mod tests {
         // described above, so the three the derez removed are dirty and hidden
         // and stay out, and the survivor is the only save: a frame that left a
         // removed group in the batch would put its row back.
-        let batch = frame
+        let answer = frame
             .force_backup()
             .expect("the frame takes the backup request")
             .wait()
             .await
             .expect("the frame answers the backup");
+        assert!(
+            answer.land.is_empty(),
+            "object edits queue no parcel store write"
+        );
+        let batch = answer.batch;
         assert_eq!(
             batch.save.len(),
             1,
@@ -2188,6 +2198,8 @@ mod tests {
             .backup_sender()
             .send(QueuedBackup {
                 batch,
+                land: None,
+                removals: Vec::new(),
                 done: Some(tx),
                 finish: false,
             })

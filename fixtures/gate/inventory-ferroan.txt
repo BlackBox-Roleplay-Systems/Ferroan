@@ -1,0 +1,52 @@
+# Gate evidence, inventory row, Ferroan side. Measured 22 December 2026 at
+# e38b5dd576bcdb222fee7912cf3b338b872017f6 by the commands in
+# fixtures/gate/README.md and recorded in docs/found/Q28g.md.
+# The four fixture members' literals are counts split out of the fixtures
+# below and are not lines either run printed; the gate compares the two
+# files' literals for equality, so they agree by construction. Each one's
+# measurement is the replay's own compare, named in the note above it.
+scenario: inventory
+side: ferroan
+member: window
+outcome: pass
+literal: inventory: pass
+---
+# A replay prints a `cargo test` line, `test ... ok`, not a count. The 16
+# take-family cases of fixtures/take/cases.json; what
+# `the_take_oracle_records_match_ferroan_s_plan_and_xml` measures is the
+# same 20 recorded cases replayed through Ferroan's take plan, comparing
+# folder, item, asset, permissions, reply and re-serialized XML.
+scenario: inventory
+side: ferroan
+member: take
+outcome: pass
+literal: take: 16 cases pass
+---
+# Not printed by any run: the 4 delete-* cases of the same fixture,
+# measured by the same replay, which compares each delete's destination
+# folder, the owner it answers and the trash-lookup tail.
+scenario: inventory
+side: ferroan
+member: delete
+outcome: pass
+literal: delete: 4 cases pass
+---
+# A replay prints a `cargo test` line, not a count. The 4 took-* cases of
+# fixtures/rez/cases.json; what `the_rez_oracle_records_match_ferroan_s_plan`
+# measures is the same 26 recorded cases replayed through `plan_rez`,
+# comparing groups, checks, alerts, bulk update, consumption and deletion.
+scenario: inventory
+side: ferroan
+member: rez-csharp
+outcome: pass
+literal: rez-csharp: 4 cases pass
+---
+# Not printed by any run: the 10 readable of the 12 recorded assets of
+# fixtures/rez/cases.json, which
+# `ferroan_writes_the_assets_the_csharp_rez_read` writes back unchanged
+# and asserts the two refusal assets are the only ones that fail to read.
+scenario: inventory
+side: ferroan
+member: rez-ferroan
+outcome: pass
+literal: rez-ferroan: 10 assets pass

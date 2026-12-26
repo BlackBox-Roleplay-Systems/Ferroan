@@ -67,6 +67,10 @@ pub(crate) const VOLUME_DETECT: u32 = 0x4000;
 /// `PrimFlags.TemporaryOnRez`. `oar::save_bodies` reads the root part's bit
 /// the same way `SceneObjectGroup.IsTemporary` does.
 pub(crate) const TEMPORARY_ON_REZ: u32 = 0x2000_0000;
+/// `PrimFlags.CastShadows`, the bit `llSetStatus`'s `STATUS_CAST_SHADOWS` adds
+/// and removes on the host part (`LSLSystemAPI.cs` 2471-2475) and the bit the
+/// object XML spells `CastShadows` (`xml.rs` `PRIM_FLAG_NAMES`, 1126).
+pub(crate) const CAST_SHADOWS: u32 = 0x0080_0000;
 /// `PhysShapeType.prim`, `.none` and `.convex`.
 const PHYS_PRIM: u8 = 0;
 /// `PhysShapeType.none`, which `OpenMetaverse.PhysicsShapeType` mirrors as
@@ -138,6 +142,32 @@ pub enum PrimFlagEdit {
         /// `detect != 0` (`LSLSystemAPI.cs` 12696-12701).
         set_volume: bool,
     },
+    /// `SceneObjectGroup.ScriptSetPhysicsStatus` and
+    /// `ScriptSetPhantomStatus` (`SceneObjectGroup.cs` 3601-3618 at the pin),
+    /// the two group writes `llSetStatus`'s `STATUS_PHYSICS` and
+    /// `STATUS_PHANTOM` bits run (Q469): `UpdateFlags(usePhysics,
+    /// IsTemporary, IsPhantom, IsVolumeDetect)` with the group's own current
+    /// temporary and volume-detect state, so every part takes the same four
+    /// flags (`UpdatePartFlags` 5389) and neither call disturbs the other two.
+    /// This is the `Flags` edit's shape with the volume-detect bit stated
+    /// rather than derived: `Flags` derives it from phantom, because the
+    /// viewer's flag packet carries no volume-detect bit, while the pin's two
+    /// status writes pass the group's current bit — which is what keeps volume
+    /// detect standing under a phantom write and phantom standing under a
+    /// volume-detect group (`UpdatePrimFlags` 4943-4949 forces one with the
+    /// other, and clears it when volume detect goes off). The addressed part
+    /// selects the group only, the group call being the object's; the keyframe
+    /// stop and clear `ScriptSetPhysicsStatus` runs when it turns physics on
+    /// (`SceneObjectGroup.cs` 3603-3607) is not carried here, and
+    /// [D-Q469-a-physics-on-does-not-stop-the-keyframe-motion](../../../docs/decisions/D-Q469-a-physics-on-does-not-stop-the-keyframe-motion.md)
+    /// records the divergence and what landing it would cost. Not a viewer
+    /// packet: the viewer's flag packet carries no physics or phantom bit of
+    /// its own here.
+    ScriptStatusFlags {
+        local_id: u32,
+        use_physics: bool,
+        phantom: bool,
+    },
 }
 
 impl PrimFlagEdit {
@@ -147,7 +177,8 @@ impl PrimFlagEdit {
             | Self::Permissions { local_id, .. }
             | Self::Transfer { local_id }
             | Self::Adjust { local_id }
-            | Self::ScriptVolumeDetect { local_id, .. } => local_id,
+            | Self::ScriptVolumeDetect { local_id, .. }
+            | Self::ScriptStatusFlags { local_id, .. } => local_id,
         }
     }
 }
@@ -248,6 +279,25 @@ pub(crate) fn apply_group(parts: &mut [ObjectPart], edit: &PrimFlagEdit) -> Flag
             }
             (false, false, false)
         }
+        PrimFlagEdit::ScriptStatusFlags {
+            use_physics,
+            phantom,
+            ..
+        } => {
+            // `UpdateFlags` under the group's own temporary and volume-detect
+            // state: the group's four properties read the root part's flags
+            // (`SceneObjectGroup.cs` 498-527), and `UpdatePartFlags` gives
+            // every part the same four (5389). `UpdatePrimFlags` then forces
+            // phantom on with volume detect and off when volume detect goes
+            // off (`SceneObjectPart.cs` 4943-4949), which is the pair the two
+            // status writes and `llVolumeDetect` read back through each other.
+            let temporary = parts[0].flags & TEMPORARY_ON_REZ != 0;
+            let volume = volume_on(&parts[0]);
+            for part in parts.iter_mut() {
+                update_prim_flags(part, use_physics, temporary, phantom, volume);
+            }
+            (false, false, false)
+        }
         PrimFlagEdit::Permissions {
             field,
             set,
@@ -338,7 +388,7 @@ fn crc_steps(parts: &[ObjectPart], before: &[ObjectPart], edit: &PrimFlagEdit) -
         // part whose four flags all stand early-returns before either
         // (4937-4941): every part whose flags changed schedules one and
         // advances the wire CRC once, as the flag packet's do.
-        PrimFlagEdit::ScriptVolumeDetect { .. } => parts
+        PrimFlagEdit::ScriptVolumeDetect { .. } | PrimFlagEdit::ScriptStatusFlags { .. } => parts
             .iter()
             .enumerate()
             .map(|(index, part)| (part.local_id, u32::from(part != &before[index])))
@@ -489,25 +539,25 @@ fn set_physics_shape(part: &mut ObjectPart, value: u8, is_root: bool) {
     }
 }
 
-fn set_density(part: &mut ObjectPart, value: f32) {
+pub(crate) fn set_density(part: &mut ObjectPart, value: f32) {
     if (1.0..=22587.0).contains(&value) && value != part.density {
         part.density = value;
     }
 }
 
-fn set_gravity(part: &mut ObjectPart, value: f32) {
+pub(crate) fn set_gravity(part: &mut ObjectPart, value: f32) {
     if (-1.0..=28.0).contains(&value) && value != part.gravity_modifier {
         part.gravity_modifier = value;
     }
 }
 
-fn set_friction(part: &mut ObjectPart, value: f32) {
+pub(crate) fn set_friction(part: &mut ObjectPart, value: f32) {
     if (0.0..=255.0).contains(&value) && value != part.friction {
         part.friction = value;
     }
 }
 
-fn set_restitution(part: &mut ObjectPart, value: f32) {
+pub(crate) fn set_restitution(part: &mut ObjectPart, value: f32) {
     if (0.0..=1.0).contains(&value) && value != part.restitution {
         part.restitution = value;
     }
@@ -654,8 +704,18 @@ pub(crate) fn visible_flags(root: &ObjectPart, children: &[ObjectPart], agent: u
     )
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-fn effective_object_flags(part: &ObjectPart) -> u32 {
+/// `SceneObjectPart.GetEffectiveObjectFlags` (`SceneObjectPart.cs` 2645-2651):
+/// the part's stored word beside the empty-inventory bit, which is what
+/// `llGetStatus`'s three flag arms read - the word at `LSLSystemAPI.cs` 2521 and
+/// the three arms at 2525, 2527 and 2529, Q469. The pin ORs `m_localFlags` in
+/// beside `m_flags` at 2647; the field is declared at 561 and filled by
+/// `aggregateScriptEvents` at 5483 with exactly three bits - `Touch` at 5470,
+/// `Money` at 5475 and `AllowInventoryDrop` at 5480 - and none of the three is
+/// one of the bits the getter's arms read, so no recorded answer moves. The
+/// stored word stands alone here and
+/// [D-Q469-the-effective-flags-word-omits-m-local-flags](../../../docs/decisions/D-Q469-the-effective-flags-word-omits-m-local-flags.md)
+/// records the omission and the readers of the word that would feel it.
+pub(crate) fn effective_object_flags(part: &ObjectPart) -> u32 {
     let mut flags = part.flags;
     if part.items.is_empty() {
         // PrimFlags.InventoryEmpty

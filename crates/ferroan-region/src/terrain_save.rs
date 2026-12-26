@@ -207,8 +207,9 @@ mod tests {
     /// thread and its events reach this subscriber. A global install would
     /// be process-wide state shared with every other test in this binary,
     /// and one subscriber per process is all there is — `ferroan_log::`
-    /// `install`'s `try_init`, which the region's serve path takes, answers
-    /// `AlreadyInstalled` once a slot is filled.
+    /// `install` ends in `try_init`, which installs the registry once and
+    /// leaves a later call re-pointing the hub behind it rather than adding a
+    /// second subscriber (Q819).
     async fn wait_for_refusal(lines: &Arc<Mutex<Vec<u8>>>, region: Uuid) -> String {
         let needle = format!("terrain save for region {region}");
         let start = tokio::time::Instant::now();
@@ -364,7 +365,7 @@ mod tests {
             .finish();
         // This thread's default, set before the worker spawns; the
         // current-thread runtime polls the worker on this thread.
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let _guard = ferroan_testkit::log_capture::set_default(subscriber);
         let worker = spawn(rx, store.clone(), region);
         // The file does not exist yet: Ferroan never creates a store (the
         // pool opens with `create_if_missing(false)`), so job1's open fails

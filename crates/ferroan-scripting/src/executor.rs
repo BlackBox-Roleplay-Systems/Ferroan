@@ -40,17 +40,18 @@ use crate::ossl_gate::{GateFacts, NoWorld, OsslGate, ThreatLevel};
 
 use crate::scene::{
     EncodedElement, ListValue, RawElement, SceneAnswer, SceneArgs, SceneBridge, SceneCall,
-    SceneExpect, SceneOwner, SceneValue, SessionId,
+    SceneExpect, SceneOwner, SceneValue, SessionId, drive_session_runtime,
 };
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_ASSET_BYTES, SCRIPT_CHAT_BYTES, SCRIPT_CHUNK_BYTES,
-    SCRIPT_CLOCK_FINITE, SCRIPT_FORMAT_BYTES, SCRIPT_JSON_BYTES, SCRIPT_LANE_ANSWER_BYTES,
-    SCRIPT_LANE_EVENT_BYTES, SCRIPT_LANE_EVENTS, SCRIPT_LISTEN_PER_SCRIPT, SCRIPT_MEMORY_GROW,
-    SCRIPT_PERLIN_OCTAVES, SCRIPT_PERMS_EVENTS, SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS,
-    SCRIPT_PERMS_SLICES, SCRIPT_QUANTA_RESUMES, SCRIPT_REGEX_KILL_BYTES, SCRIPT_RESTORED_MEMORY,
-    SCRIPT_SAY_LIST, SCRIPT_SCENE_KEY_BYTES, SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH,
-    SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS, SCRIPT_STAT_DIGITS, SCRIPT_STATE_BYTES,
-    SCRIPT_URL_ANSWER, SCRIPT_URL_EVENTS, drop_bound, hit, refuse,
+    SCRIPT_CLOCK_FINITE, SCRIPT_CODEC_PARKED_SHOUT_BYTES, SCRIPT_FORMAT_BYTES, SCRIPT_JSON_BYTES,
+    SCRIPT_LANE_ANSWER_BYTES, SCRIPT_LANE_EVENT_BYTES, SCRIPT_LANE_EVENTS,
+    SCRIPT_LISTEN_PER_SCRIPT, SCRIPT_MEMORY_GROW, SCRIPT_PERLIN_OCTAVES, SCRIPT_PERMS_EVENTS,
+    SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS, SCRIPT_PERMS_SLICES, SCRIPT_QUANTA_RESUMES,
+    SCRIPT_REGEX_KILL_BYTES, SCRIPT_RESTORED_MEMORY, SCRIPT_SAY_LIST, SCRIPT_SCENE_KEY_BYTES,
+    SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS,
+    SCRIPT_STAT_DIGITS, SCRIPT_STATE_BYTES, SCRIPT_URL_ANSWER, SCRIPT_URL_EVENTS, drop_bound, hit,
+    refuse,
 };
 #[cfg(feature = "conformance")]
 use ferroan_diag::{
@@ -70,6 +71,22 @@ pub const CHUNK_BYTES: u64 = 1_048_576;
 /// `crate::routing::REFUSAL_REASON_BYTES` ties to this number, so the
 /// refusal bound and the buffer it restates cannot drift.
 pub(crate) const ERR_BYTES: usize = 512;
+
+/// The capacity of the one shim buffer that is not `ERR_BYTES`: the parked
+/// codec shout's, in `executor.cpp`'s kill path. It carries the pin's own cap on
+/// the text `ShoutError` speaks — `MaxChatBytes`, 1,024 UTF-8 bytes cut back to
+/// the start of the split character (`LSLSystemAPI.cs` 662, 1563, 1570-1582 at
+/// Pin10) — plus the trailing NUL, so the shout the kill path speaks is the
+/// pin's at every length rather than cut 511 bytes short of it.
+/// `kParkedShoutBytes` in `src/executor.cpp` is the same number.
+///
+/// Test-gated rather than a lib constant because the library never picks the
+/// figure: the shim passes its own buffer's size as `cap` and every bound and
+/// report here reads that. The constant exists so the test drives the buffer the
+/// shim really declares and so the two sides have one named number to be read
+/// against; nothing in the build outside `cfg(test)` can use it.
+#[cfg(test)]
+pub(crate) const PARKED_SHOUT_BYTES: usize = 1025;
 
 /// Bytes one snapshot parse may charge its element and entry counts against.
 ///
@@ -103,6 +120,49 @@ pub fn admit_source_len(len: usize) -> Result<(), ExecError> {
         return Err(ExecError::Chunk);
     }
     Ok(())
+}
+
+/// The rotation arithmetic the port runs, as the pin's OpenMetaverse types
+/// answer it from the CPU (`Sse41.IsSupported`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RotationArithmetic {
+    /// The `Sse41.IsSupported` branch: both normalizes divide by the square
+    /// root, and `Quaternion.Normalize` sums the four squares pairwise.
+    Sse41,
+    /// The scalar branch: both normalizes multiply by `1/sqrt`, and the
+    /// quaternion square sum runs left to right. Every non-x86 host answers
+    /// this, as `Sse41.IsSupported` answers there.
+    Scalar,
+}
+
+/// The rotation arithmetic the port runs on this host. The host's CPU
+/// answers once per process, as it does in C#.
+pub fn rotation_arithmetic() -> RotationArithmetic {
+    // SAFETY: the call is the process-wide query of `ferroan_executor.h`:
+    // no pointer, no buffer and no thread affinity, and it answers 0 or 1.
+    let path = unsafe { ferroan_executor_rotation_arithmetic() };
+    if path == 1 {
+        RotationArithmetic::Sse41
+    } else {
+        RotationArithmetic::Scalar
+    }
+}
+
+/// Forces the rotation arithmetic every later normalize runs: `None`
+/// restores the host's answer. The force is process-wide and takes effect
+/// on the next normalize, on whichever thread reads it; a test drives one
+/// host against both of the pin's recordings with it, and production callers
+/// leave the host's answer in place.
+pub fn force_rotation_arithmetic(arithmetic: Option<RotationArithmetic>) {
+    let path = match arithmetic {
+        Some(RotationArithmetic::Sse41) => 1,
+        Some(RotationArithmetic::Scalar) => 0,
+        None => -1,
+    };
+    // SAFETY: the call stores the selector in the shim's own atomic and
+    // answers nothing: no pointer, no buffer and no thread affinity. The
+    // shim reads it as one of its two valid selections or the host's answer.
+    unsafe { ferroan_executor_rotation_arithmetic_force(path) };
 }
 
 /// Bytes one saved thread payload may carry, saved out and restored in.
@@ -360,6 +420,45 @@ pub enum RanEvent {
     /// events, and the engine reports its completion with the ran code this
     /// row's shim writes for it (`executor.cpp` 9753-9755).
     HttpResponse,
+    /// A posted `object_rez` event ran to completion (Q450c): a script of the
+    /// prim a rez named took the rezzed root's key the region posted to it
+    /// (`PostObjectRez`, `LSLSystemAPI.cs` 6418-6423 at Pin10). A dropped post
+    /// — the state has no `object_rez` handler — leaves no ran entry, as the
+    /// pin's trace never runs a dropped event.
+    ObjectRez,
+    /// A posted `linkset_data` event ran to completion (Q440): one of the
+    /// linkset's scripts took the store change the frame posted to it.
+    LinksetData,
+    /// A posted `on_damage` event ran to completion (Q474): one of the worn
+    /// attachment's scripts took the batch the region's damage delivery
+    /// posted to it, and may have adjusted it through `llAdjustDamage`.
+    OnDamage,
+    /// A posted `final_damage` event ran to completion (Q474): one of the
+    /// worn attachment's scripts took what landed.
+    FinalDamage,
+    /// A posted `run_time_permissions` event ran to completion (Q809): the
+    /// script whose `llRequestPermissions` the granter's viewer answered took
+    /// the mask the frame posted with it.
+    RunTimePermissions,
+    /// A posted `attach` event ran to completion (Q478): a script of the
+    /// attached prim took the wearer's key the region posted to it
+    /// (`AttachmentsModule.cs` 743 into `PhloxEngine.OnAttach`,
+    /// `PhloxEngine.cs` 1315-1323 at Pin10). A dropped post — the state has no
+    /// `attach` handler — leaves no ran entry, as the pin's trace never runs a
+    /// dropped event.
+    Attach,
+    /// A posted `at_target` event ran to completion (Q466): one reached
+    /// position target, posted per target by the frame's check.
+    AtTarget,
+    /// A posted `not_at_target` event ran to completion (Q466): a script that
+    /// missed at least one position target, posted once per script per check.
+    NotAtTarget,
+    /// A posted `at_rot_target` event ran to completion (Q466): one reached
+    /// rotation target, posted per target.
+    AtRotTarget,
+    /// A posted `not_at_rot_target` event ran to completion (Q466): a script
+    /// that missed at least one rotation target, posted once per script.
+    NotAtRotTarget,
 }
 
 /// The ran-event codes of the two stimuli the region posts (P4.10), equal to
@@ -397,13 +496,39 @@ impl RanEvent {
             | Self::Email
             | Self::OnRez
             | Self::LinkMessage
-            | Self::HttpResponse => return None,
+            | Self::HttpResponse
+            | Self::ObjectRez
+            | Self::LinksetData
+            | Self::OnDamage
+            | Self::FinalDamage
+            | Self::RunTimePermissions
+            | Self::Attach
+            | Self::AtTarget
+            | Self::NotAtTarget
+            | Self::AtRotTarget
+            | Self::NotAtRotTarget => return None,
         })
     }
 
+    /// The damage event this ran event is, when it is one of the two the
+    /// damage posts carry (Q474): the script thread matches a delivered
+    /// damage head against the drive's ran list with it, the way the object
+    /// event's matcher does, to signal the door's completion when the
+    /// handler finished.
+    pub fn damage_event(self) -> Option<crate::events::DamageEventKind> {
+        match self {
+            Self::OnDamage => Some(crate::events::DamageEventKind::OnDamage),
+            Self::FinalDamage => Some(crate::events::DamageEventKind::FinalDamage),
+            _ => None,
+        }
+    }
+
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these twenty-one). The
-    /// codes are `ferroan_executor.h`'s ran-event codes.
+    /// (the drive's own completion list only carries these thirty-one: the
+    /// twenty of Q245, Q372's `http_response`, Q450c's `object_rez`, Q440's
+    /// `linkset_data`, the two damage events Q474 adds, Q809's
+    /// `run_time_permissions`, the four target events Q466 adds and Q478's
+    /// `attach`). The codes are `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
             1 => Some(Self::StateEntry),
@@ -427,6 +552,16 @@ impl RanEvent {
             19 => Some(Self::LinkMessage),
             20 => Some(Self::Control),
             21 => Some(Self::HttpResponse),
+            22 => Some(Self::ObjectRez),
+            23 => Some(Self::LinksetData),
+            24 => Some(Self::OnDamage),
+            25 => Some(Self::FinalDamage),
+            26 => Some(Self::RunTimePermissions),
+            27 => Some(Self::AtTarget),
+            28 => Some(Self::NotAtTarget),
+            29 => Some(Self::AtRotTarget),
+            30 => Some(Self::NotAtRotTarget),
+            31 => Some(Self::Attach),
             _ => None,
         }
     }
@@ -469,6 +604,16 @@ impl fmt::Display for RanEvent {
             Self::OnRez => "ON_REZ",
             Self::LinkMessage => "LINK_MESSAGE",
             Self::HttpResponse => "HTTP_RESPONSE",
+            Self::ObjectRez => "OBJECT_REZ",
+            Self::LinksetData => "LINKSET_DATA",
+            Self::OnDamage => "ON_DAMAGE",
+            Self::FinalDamage => "FINAL_DAMAGE",
+            Self::RunTimePermissions => "RUN_TIME_PERMISSIONS",
+            Self::Attach => "ATTACH",
+            Self::AtTarget => "AT_TARGET",
+            Self::NotAtTarget => "NOT_AT_TARGET",
+            Self::AtRotTarget => "AT_ROT_TARGET",
+            Self::NotAtRotTarget => "NOT_AT_ROT_TARGET",
         })
     }
 }
@@ -1043,6 +1188,22 @@ struct FerroanUrlBridge {
     release: Option<UrlReleaseEntry>,
 }
 
+/// The C struct of `ferroan_executor.h`, mirrored: the values one posted
+/// target event carries (Q466). The script thread fills one per kind-15 head
+/// and passes its address for the call; the shim copies it and validates the
+/// engine's event index before anything runs. Every field is four bytes, so
+/// the layout carries no padding and the two declarations cannot drift in
+/// size; the field order is the header's.
+#[repr(C)]
+struct FerroanTargetHead {
+    event: i32,
+    handle: i32,
+    target: [f32; 3],
+    pos: [f32; 3],
+    target_rot: [f32; 4],
+    rot: [f32; 4],
+}
+
 /// The boxed host the bridge's `user` points at. The box lives from the
 /// open until the session's handle closes; only the script thread calls
 /// through it.
@@ -1330,6 +1491,57 @@ pub(crate) fn session_handler_active(session: &RegionSession) -> bool {
 pub(crate) fn session_handles_touch(session: &RegionSession) -> bool {
     const TOUCH_BIT: u64 = 1 << (crate::events::ObjectEvent::Touch.index() as u64 - 1);
     session_event_handlers(session) & TOUCH_BIT != 0
+}
+
+/// The subscription mask one item's script advertises to the region (Q837):
+/// the declared handler bits of [`session_event_handlers`] plus the pin's
+/// one implication — a script that declares `touch()` also subscribes
+/// `touch_start` and `touch_end` (`LSLSystemAPI.MapEventFlag` 19607-19612
+/// at Pin10 `7dbaf74dd6`, applied per state by `SetScriptEventFlags`
+/// 559-570 and aggregated per part by `SceneObjectPart.aggregateScriptEvents`
+/// 5451-5465). The implication is one way and only for the touch trio:
+/// `TOUCH_START` maps to `touch_start` alone and `TOUCH_END` to `touch_end`
+/// alone, so a state with `touch()` and no `touch_start()` still takes the
+/// grab path's first post (`PhloxEngine.cs` 1132-1133's comment). Applying
+/// the implication to a mask that already carries it is idempotent — the
+/// bits are the same bits.
+pub(crate) fn session_subscription_mask(session: &RegionSession) -> u64 {
+    const TOUCH_BIT: u64 = 1 << (crate::events::ObjectEvent::Touch.index() as u64 - 1);
+    const TOUCH_START_BIT: u64 = 1 << (crate::events::ObjectEvent::TouchStart.index() as u64 - 1);
+    const TOUCH_END_BIT: u64 = 1 << (crate::events::ObjectEvent::TouchEnd.index() as u64 - 1);
+    let declared = session_event_handlers(session);
+    declared
+        | if declared & TOUCH_BIT != 0 {
+            TOUCH_START_BIT | TOUCH_END_BIT
+        } else {
+            0
+        }
+}
+
+/// Whether the session's script declares the handler one of the four target
+/// events raises (Q466): the pin's `m_scriptListens_atTarget` and its three
+/// siblings (`SceneObjectGroup.cs` 578-581 at Pin10), which
+/// `aggregateScriptEvents` (3076-3129) builds from the object's scripts' own
+/// handler masks and `CheckAtTargets` gates each kind's whole block on (6392,
+/// 6434). The four events are indices 20-23 in the engine's registry, so their
+/// bits are `1 << 19` through `1 << 22`, the same `1 << (index - 1)`
+/// [`session_handles_touch`] takes for `Touch`.
+///
+/// Ferroan has no per-group aggregated event mask this turn, so the gate is the
+/// session's own and not the group's. That is observationally the same — a post
+/// to a script with no handler for it drops at its delivery either way, as the
+/// pin's `FindEventHandler` does — and it costs what the aggregate would have
+/// saved, the frame's walk running its arithmetic for every root whether or not
+/// anyone listens. What it buys is the queue: an automatic walk at the frame's
+/// rate would otherwise fill a handler-less script's posted queue with the
+/// events it cannot take and refuse the real ones behind them, which the
+/// group's aggregate never lets happen.
+/// [docs/found/Q466.md](../../../docs/found/Q466.md) §4 records the gap.
+pub(crate) fn session_handles_target(
+    session: &RegionSession,
+    event: crate::events::TargetEvent,
+) -> bool {
+    session_event_handlers(session) & (1 << (event.index() as u64 - 1)) != 0
 }
 
 /// The script text the pin's asset boundary produces.
@@ -1697,7 +1909,7 @@ pub(crate) fn set_drive_facts(facts: Option<GateFacts>) {
 /// the script stop. The world is [`NoWorld`]: the estate, parcel and god
 /// tokens need Phase 5 data, and a call allowed only for one of them is
 /// refused with the pin's text, as the gate's own row records.
-fn ossl_check(level: ThreatLevel, function: &str) -> Result<(), String> {
+pub(crate) fn ossl_check(level: ThreatLevel, function: &str) -> Result<(), String> {
     let gate = OSSL_GATE.with(|slot| slot.borrow().clone());
     let Some(gate) = gate else {
         return Ok(());
@@ -2454,6 +2666,7 @@ fn region_continue_inner(
         head_lm_text,
         head_lm_text_len,
         head_lm_key,
+        head_lm_key_len,
         head_change,
         head_ctrl_agent,
         head_ctrl_held,
@@ -2463,6 +2676,7 @@ fn region_continue_inner(
         head_hr_status,
         head_hr_body,
         head_hr_body_len,
+        head_rtp_mask,
     );
     match head {
         Some(crate::events::PostRef::Listen(listen)) => {
@@ -2494,6 +2708,7 @@ fn region_continue_inner(
             head_lm_text = core::ptr::null();
             head_lm_text_len = 0;
             head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
             head_change = 0;
             head_ctrl_agent = core::ptr::null();
             head_ctrl_held = 0;
@@ -2503,6 +2718,7 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
         Some(crate::events::PostRef::Timer) => {
             head_kind = 1;
@@ -2533,6 +2749,7 @@ fn region_continue_inner(
             head_lm_text = core::ptr::null();
             head_lm_text_len = 0;
             head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
             head_change = 0;
             head_ctrl_agent = core::ptr::null();
             head_ctrl_held = 0;
@@ -2542,6 +2759,7 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
         Some(crate::events::PostRef::RemoteData(remote)) => {
             head_kind = 3;
@@ -2572,6 +2790,7 @@ fn region_continue_inner(
             head_lm_text = core::ptr::null();
             head_lm_text_len = 0;
             head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
             head_change = 0;
             head_ctrl_agent = core::ptr::null();
             head_ctrl_held = 0;
@@ -2581,6 +2800,7 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
         // The touch and collision events carry the engine event index, the
         // integer argument (`num_detected`, the detect record count) and the
@@ -2614,6 +2834,7 @@ fn region_continue_inner(
             head_lm_text = core::ptr::null();
             head_lm_text_len = 0;
             head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
             head_change = 0;
             head_ctrl_agent = core::ptr::null();
             head_ctrl_held = 0;
@@ -2623,6 +2844,7 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
         Some(crate::events::PostRef::Dataserver(ds)) => {
             head_kind = 5;
@@ -2657,11 +2879,13 @@ fn region_continue_inner(
             head_lm_text = core::ptr::null();
             head_lm_text_len = 0;
             head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
             head_hr_key = core::ptr::null();
             head_hr_key_len = 0;
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
         // A link-message head (Q243) carries the sender's link number, the
         // message number, the text and the key. Its kind is 7: the rows were
@@ -2694,7 +2918,18 @@ fn region_continue_inner(
             head_lm_num = link.num;
             head_lm_text = link.text.as_ptr();
             head_lm_text_len = link.text.len();
+            // The key crosses as its text (Q371's fix): the pin builds the
+            // event from `id ?? UUID.Zero.ToString()` (LSLSystemAPI.cs 3082),
+            // only a null becoming the zero key, and the text the scene
+            // boundary carried — canonical spelling for a compressed key, the
+            // script's own text for an LSL-mode key — crosses whole. The
+            // engine's string-to-key cast at the push compresses the canonical
+            // spelling and keeps every other text, as the pin's own delivery
+            // makes. The length is the post's own, bounded where the post was
+            // taken (POST_KEY_BYTES, `script.scene-key-bytes`) and bounded
+            // again at the boundary.
             head_lm_key = link.key.as_ptr();
+            head_lm_key_len = link.key.len();
             head_ds_key = core::ptr::null();
             head_ds_data = core::ptr::null();
             head_ds_data_len = 0;
@@ -2707,6 +2942,7 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
         Some(crate::events::PostRef::Changed(change)) => {
             // The part's changed mask (Q507): one integer, no payload. Code
@@ -2750,6 +2986,8 @@ fn region_continue_inner(
             head_lm_text = core::ptr::null();
             head_lm_text_len = 0;
             head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
+            head_rtp_mask = 0;
         }
         Some(crate::events::PostRef::Control(control)) => {
             // The agent's key and the two flag words (Q475): the key rides
@@ -2787,11 +3025,13 @@ fn region_continue_inner(
             head_lm_text = core::ptr::null();
             head_lm_text_len = 0;
             head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
             head_hr_key = core::ptr::null();
             head_hr_key_len = 0;
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
         // The http_response event (Q372): the request id's text, the status
         // and the body the module's pump posted to the prim's scripts. The
@@ -2836,11 +3076,13 @@ fn region_continue_inner(
             head_lm_text = core::ptr::null();
             head_lm_text_len = 0;
             head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
             head_hr_key = http.request_id.as_ptr();
             head_hr_key_len = http.request_id.len();
             head_hr_status = http.status;
             head_hr_body = http.body.as_ptr();
             head_hr_body_len = http.body.len();
+            head_rtp_mask = 0;
         }
         // An email head (Q273a) carries none of the listen, remote_data,
         // object or dataserver payload: its five values ride the packed
@@ -2885,11 +3127,329 @@ fn region_continue_inner(
             head_lm_text = core::ptr::null();
             head_lm_text_len = 0;
             head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
             head_hr_key = core::ptr::null();
             head_hr_key_len = 0;
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
+        }
+        // An object_rez head (Q450c) carries the tuple's defaults and nothing
+        // else of them: its one value, the rezzed root's key, is the 16 bytes
+        // the queue's payload holds and crosses as the binding below borrows,
+        // the way the email head's packed mail does. The boundary refuses a
+        // null key for this kind and ignores it for every other.
+        Some(crate::events::PostRef::ObjectRez(_)) => {
+            head_kind = 11;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
+            head_change = 0;
+            head_ctrl_agent = core::ptr::null();
+            head_ctrl_held = 0;
+            head_ctrl_change = 0;
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
+            head_rtp_mask = 0;
+        }
+        // A damage head (Q474) carries the engine's event index (`on_damage`
+        // 42, `final_damage` 43) and the batch's entry count, the one integer
+        // argument the handler reads (`PhloxEngine.cs` 1882 and 1905's
+        // `new object[] { batch.Count }`). The detect records stay on the
+        // scene side until the `llDetectedDamage` row lands them, so the
+        // head carries no array; code 13 — `FERROAN_HEAD_DAMAGE`, one past
+        // the linkset_data kind's, which origin/main's Q440 published at 12
+        // on this merge and main's is the published one each time.
+        Some(crate::events::PostRef::Damage(damage)) => {
+            head_kind = 13;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_event = damage.kind.index();
+            head_count = damage.count;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
+            // head_lm_key_len is Q371's link-message key length, added on
+            // origin/main after this arm was written; a damage head carries no
+            // link-message key, so it takes the default the `None` arm gives
+            // it, like the http_response fields below.
+            head_lm_key_len = 0;
+            head_change = 0;
+            head_ctrl_agent = core::ptr::null();
+            head_ctrl_held = 0;
+            head_ctrl_change = 0;
+            // Q372's http_response fields (added on origin/main after this
+            // arm was written): a damage head carries none of them, and the
+            // call below reads all five whatever the kind, so they take the
+            // defaults the `None` arm gives them.
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
+            // head_rtp_mask is Q809's run-time-permissions mask, newer than
+            // this arm, which origin/main wrote for Q474; a damage head carries
+            // no permission mask, so it takes the default the `None` arm gives
+            // it, like the http_response fields above.
+            head_rtp_mask = 0;
+        }
+        // A linkset_data head (Q440) carries none of the listen,
+        // remote_data, object, dataserver, link-message, packed-mail,
+        // http-response or object-rez payloads: its three figures — the
+        // action, the name and the value — ride the `ld_*` bindings below,
+        // which the post-match block reads off the queue's payload (kind 12,
+        // FERROAN_HEAD_LINKSET_DATA in `ferroan_executor.h` — the
+        // object_rez kind published 11 on the merge onto origin/main's
+        // Q450c — and the whitelist beside it).
+        Some(crate::events::PostRef::LinksetData(_)) => {
+            head_kind = 12;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+            head_change = 0;
+            head_ctrl_agent = core::ptr::null();
+            head_ctrl_held = 0;
+            head_ctrl_change = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
+            head_rtp_mask = 0;
+        }
+        // The run_time_permissions head (Q809): one integer, the granted
+        // mask, and nothing else. The pin builds it with
+        // `(int)item.PermsMask` re-read after `PermsChange` wrote the grant
+        // (`LSLSystemAPI.cs` 3283 and 3319 at Pin10), so the frame hands the
+        // mask over with the post and the shim pushes it as the handler's one
+        // LSL argument (`event run_time_permissions( integer perm )`,
+        // `builtins.txt` 1636). Code 14 — `FERROAN_HEAD_RUN_TIME_PERMISSIONS`
+        // in `ferroan_executor.h`, one past the damage kind's 13, which
+        // origin/main's Q474 published on the merge this round lands on.
+        Some(crate::events::PostRef::RunTimePermissions(mask)) => {
+            head_kind = 14;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+            head_change = 0;
+            head_ctrl_agent = core::ptr::null();
+            head_ctrl_held = 0;
+            head_ctrl_change = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
+            head_rtp_mask = *mask;
+        }
+        // An attach head (Q478) carries the tuple's defaults and nothing
+        // else of them: its one value, the wearer's key, is the 16 bytes the
+        // queue's payload holds and crosses as the binding below borrows, the
+        // way the object_rez head's root does. The pin's post builds the key
+        // from `avatarID.ToString()` in `PhloxEngine.OnAttach`'s
+        // `EventParams("attach", …)` (`PhloxEngine.cs` 1315-1323 at Pin10),
+        // reached from `AttachmentsModule.AttachObjectInternal`'s
+        // `TriggerOnAttach` (743), and the shim pushes it as the handler's
+        // one LSL argument (`event attach( key avatar )`, `builtins.txt`
+        // 1638). The boundary refuses a null key for this kind and ignores it
+        // for every other. Code 16 — `FERROAN_HEAD_ATTACH` in
+        // `ferroan_executor.h`, one past the target kind's 15, which
+        // origin/main's Q466 published on the merge behind this row; the
+        // chase left this kind the next free one.
+        Some(crate::events::PostRef::Attach(_)) => {
+            head_kind = 16;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
+            head_change = 0;
+            head_ctrl_agent = core::ptr::null();
+            head_ctrl_held = 0;
+            head_ctrl_change = 0;
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
+            head_rtp_mask = 0;
+        }
+        // A target head (Q466) carries none of the listen, remote_data,
+        // object, dataserver, link-message, packed-mail, http-response,
+        // object-rez or linkset-data payloads: its engine event index, its
+        // handle and its four value pairs ride the `FerroanTargetHead` the
+        // post-match block below builds (kind 15,
+        // FERROAN_HEAD_TARGET_EVENT in `ferroan_executor.h` — the damage kind
+        // published 13 and main's Q809 published 14 on the merge behind this
+        // row, and the chase left this kind the next free one, with the
+        // whitelist beside it). The flat head variables stay at their empty
+        // values.
+        Some(crate::events::PostRef::Target(_)) => {
+            head_kind = 15;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+            head_change = 0;
+            head_ctrl_agent = core::ptr::null();
+            head_ctrl_held = 0;
+            head_ctrl_change = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
+            // head_rtp_mask is Q809's run-time-permissions mask, newer than
+            // this arm, which origin/main wrote; a target head carries no
+            // permission mask, so it takes the default the `None` arm gives
+            // it, like the http_response fields above.
+            head_rtp_mask = 0;
         }
         None => {
             head_kind = 0;
@@ -2920,6 +3480,7 @@ fn region_continue_inner(
             head_lm_text = core::ptr::null();
             head_lm_text_len = 0;
             head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
             head_change = 0;
             head_ctrl_agent = core::ptr::null();
             head_ctrl_held = 0;
@@ -2929,8 +3490,53 @@ fn region_continue_inner(
             head_hr_status = 0;
             head_hr_body = core::ptr::null();
             head_hr_body_len = 0;
+            head_rtp_mask = 0;
         }
     }
+    // The posted `object_rez`'s key (Q450c): the rezzed root's 16 bytes,
+    // borrowed out of the queue's payload for the call's duration, the way the
+    // control head's agent is and for the same reason — the engine interns
+    // them as a key and reads them whole while it sets up the handler's
+    // argument. Every other kind passes null, and the boundary refuses a null
+    // for this kind alone (`FERROAN_HEAD_OBJECT_REZ` in
+    // `ferroan_executor.h`), so the null below is the kind's own statement and
+    // not a default a later kind could inherit by accident.
+    let head_oz_key: *const u8 = match head {
+        Some(crate::events::PostRef::ObjectRez(root)) => root.as_ptr(),
+        _ => core::ptr::null(),
+    };
+    // The posted `attach`'s key (Q478): the wearer's 16 bytes, borrowed out
+    // of the queue's payload for the call's duration, the way the object_rez
+    // head's root is and for the same reason — the engine interns them as a
+    // key and reads them whole while it sets up the handler's argument. Every
+    // other kind passes null, and the boundary refuses a null for this kind
+    // alone (`FERROAN_HEAD_ATTACH` in `ferroan_executor.h`), so the null
+    // below is the kind's own statement and not a default a later kind could
+    // inherit by accident.
+    let head_attach_key: *const u8 = match head {
+        Some(crate::events::PostRef::Attach(key)) => key.as_ptr(),
+        _ => core::ptr::null(),
+    };
+    // The target head's values (Q466): the C struct the boundary reads for a
+    // kind-15 head, built from the posted payload, which stays in the session's
+    // queue for the call's duration as the other payloads do. The value is owned
+    // by this frame and lives to the call below; every other kind passes null,
+    // and the boundary refuses a kind-15 head without one.
+    let target_head;
+    let head_target = match head {
+        Some(crate::events::PostRef::Target(target)) => {
+            target_head = FerroanTargetHead {
+                event: target.event.index(),
+                handle: target.handle,
+                target: target.target,
+                pos: target.pos,
+                target_rot: target.target_rot,
+                rot: target.rot,
+            };
+            core::ptr::addr_of!(target_head)
+        }
+        _ => core::ptr::null(),
+    };
     // The `email` head's packed mail (Q273a). The four texts are not one
     // contiguous run in the queue's payload, so this is the one head whose
     // payload is packed rather than borrowed: four
@@ -2961,6 +3567,28 @@ fn region_continue_inner(
         head_email = core::ptr::null();
         head_email_len = 0;
     }
+    // The `linkset_data` head's three values (Q440): the action code and the
+    // two texts the queue's payload holds, borrowed for the call as every
+    // head's payload is. The texts are each bounded at `POST_LINKSET_BYTES`
+    // when the event was posted (`ScriptThread::post_linkset_data` refuses a
+    // longer one on `script.linkset-data-bytes`), and the boundary checks the
+    // same cap for the kind (FERROAN_EXECUTOR_POST_LINKSET_BYTES in
+    // `ferroan_executor.h`). A non-linkset-data head passes the action's zero
+    // and two null pointers, as the boundary refuses them for its kind.
+    let (head_ld_action, head_ld_name, head_ld_name_len, head_ld_value, head_ld_value_len);
+    if let Some(crate::events::PostRef::LinksetData(post)) = head {
+        head_ld_action = post.action;
+        head_ld_name = post.name.as_ptr();
+        head_ld_name_len = post.name.len();
+        head_ld_value = post.value.as_ptr();
+        head_ld_value_len = post.value.len();
+    } else {
+        head_ld_action = 0;
+        head_ld_name = core::ptr::null();
+        head_ld_name_len = 0;
+        head_ld_value = core::ptr::null();
+        head_ld_value_len = 0;
+    }
     // SAFETY:
     // Ownership: `raw` is the handle `region_open` returned and this value
     // still owns; the call does not free it. `says` and `err` are ours, and
@@ -2980,18 +3608,45 @@ fn region_continue_inner(
     // event at (`POST_NAME_BYTES`, `POST_MESSAGE_BYTES` for a listen,
     // `POST_KEY_BYTES` and `POST_DATA_BYTES` for a remote_data, Q443,
     // `POST_DATASERVER_BYTES` for a dataserver, Q375, `POST_LINK_TEXT_BYTES`
-    // for a link message's text, Q243, `POST_KEY_BYTES` and
-    // `POST_HTTP_BODY_BYTES` for an http_response, Q372), checked when the
-    // event was posted, and at `EMAIL_POST_BYTES` plus its twenty bytes of
-    // headers for an email, Q273a, checked when the event was posted and
-    // again at the boundary. An object head's `head_count` is the detect
+    // for a link message's text, Q243, `POST_KEY_BYTES` for its key text,
+    // Q371's fix, and `POST_HTTP_BODY_BYTES` for an http_response, Q372, and
+    // `POST_LINKSET_BYTES` for a linkset-data event's name and value, Q440),
+    // checked when the event was posted, and at `EMAIL_POST_BYTES` plus its
+    // twenty bytes of headers for an email, Q273a, checked when the event was
+    // posted and again at the boundary. An object head's `head_count` is the detect
     // record count (bounded by `POST_DETECT_RECORDS` when posted, Q272) and
     // `head_event` is one the shim checks against the engine's
-    // touch-to-land-collision range; the three `head_pos_*` floats are the
+    // touch-to-land-collision range; a damage head's `head_event` is one of
+    // the two indices the shim checks against (`on_damage` 42,
+    // `final_damage` 43) and its `head_count` is the batch's entry count,
+    // bounded upstream where the frame built the batch at the region's
+    // damage bound (Q474); the three `head_pos_*` floats are the
     // post's vector argument and hold finite values the post checked. A
     // control head's agent is the queue's fixed 16 bytes
     // (`ControlPost::agent`), non-null by shape, and a changed head's mask
-    // is one integer; neither crosses as a length the shim must bound.
+    // is one integer; neither crosses as a length the shim must bound. An
+    // `object_rez` head's `head_oz_key` (Q450c) is the queue's fixed 16 bytes
+    // too — `SessionPost::ObjectRez`'s payload, borrowed by `root.as_ptr()`
+    // from the `PostRef` the session's queue handed this drive, so it is
+    // non-null exactly for that kind and null for every other, which the
+    // boundary refuses for its own. Like the control agent it crosses as
+    // neither a length nor an owned buffer: the payload is owned by the
+    // session and outlives the call, and the shim reads it only while the
+    // engine sets up the handler's argument, inside this call. An `attach`
+    // head's `head_attach_key` (Q478) is the queue's fixed 16 bytes in the
+    // same way — `SessionPost::Attach`'s payload, borrowed by `key.as_ptr()`
+    // from the `PostRef` the session's queue handed this drive, non-null
+    // exactly for that kind and null for every other, which the boundary
+    // refuses for its own, and crossing as neither a length nor an owned
+    // buffer for the reasons the object_rez key's does. A target head's
+    // `head_target` (Q466) points at the `target_head` above, owned by this
+    // frame and valid for the call; its `event` is one of the four indices the
+    // shim checks against (`at_target` 20 through `not_at_rot_target` 23) and
+    // it refuses the call for any other, its `handle` is the registration's own
+    // integer, and its sixteen floats hold finite values `post_target` checked
+    // when the post was submitted. The struct is fixed size with no length
+    // field and no pointer inside, so there is no outside size for the shim to
+    // bound and no borrow it can outlive.
     // `ran_codes` is the ran-event array, and its length crosses the
     // boundary as the fill capacity (`ran_count`), the way `says_cap` and
     // `err_cap` do. The two event arrays are `REGION_START_SLICES` entries
@@ -3038,11 +3693,21 @@ fn region_continue_inner(
             head_lm_text,
             head_lm_text_len,
             head_lm_key,
+            head_lm_key_len,
+            head_ld_action,
+            head_ld_name,
+            head_ld_name_len,
+            head_ld_value,
+            head_ld_value_len,
             head_hr_key,
             head_hr_key_len,
             head_hr_status,
             head_hr_body,
             head_hr_body_len,
+            head_oz_key,
+            head_attach_key,
+            head_rtp_mask,
+            head_target,
             says.as_mut_ptr(),
             says.len(),
             &mut says_len,
@@ -3960,8 +4625,9 @@ impl Drop for SavedThread {
 /// the lane to take once after the drive that parked the session (P4.21).
 ///
 /// The wire the shim packs is `[u32 fn_len][fn bytes][u32 count][args...]`,
-/// each argument either `[u8 kind][u32 len][bytes]` or `[u8 kind][i64
-/// value]`, little endian; the lane parses it (see `crate::lane`). The take
+/// each argument either `[u8 kind][u32 len][bytes]`, `[u8 kind][i64 value]`
+/// or `[u8 kind][u32 float bits]`, little endian; the lane parses it (see
+/// `crate::lane`). The take
 /// is two-phase because the request's size is not known ahead: the first call
 /// with a null buffer reports the size, the second copies the request into a
 /// buffer of exactly that size and clears it. The copy is the script's own
@@ -5541,11 +6207,21 @@ unsafe extern "C" {
         head_lm_text: *const u8,
         head_lm_text_len: usize,
         head_lm_key: *const u8,
+        head_lm_key_len: usize,
+        head_ld_action: i32,
+        head_ld_name: *const u8,
+        head_ld_name_len: usize,
+        head_ld_value: *const u8,
+        head_ld_value_len: usize,
         head_hr_key: *const u8,
         head_hr_key_len: usize,
         head_hr_status: i32,
         head_hr_body: *const u8,
         head_hr_body_len: usize,
+        head_oz_key: *const u8,
+        head_attach_key: *const u8,
+        head_rtp_mask: i32,
+        head_target: *const FerroanTargetHead,
         says: *mut u8,
         says_cap: usize,
         says_len: *mut usize,
@@ -5811,6 +6487,8 @@ unsafe extern "C" {
         err_cap: usize,
     ) -> c_int;
     fn ferroan_executor_quanta_close(script: *mut FerroanQuanta);
+    fn ferroan_executor_rotation_arithmetic() -> c_int;
+    fn ferroan_executor_rotation_arithmetic_force(path: c_int);
     fn ferroan_executor_perms_open(
         source: *const u8,
         len: usize,
@@ -6040,6 +6718,156 @@ pub unsafe extern "C" fn ferroan_codec_sleep_clear() {
     crate::halcyon::codec_sleep_clear();
 }
 
+/// The two statuses [`ferroan_adjust_damage`] answers with: the adjustment
+/// took (or the index was out of range and the pin stays silent), or the
+/// call is not inside an `on_damage` handler and the pin shouts.
+pub(crate) const ADJUST_DAMAGE_OK: c_int = 0;
+pub(crate) const ADJUST_DAMAGE_SHOUT: c_int = 1;
+
+/// The `llAdjustDamage` the shim runs inside a damage handler (Q474), as the
+/// pin's body reads its own two things off the running script state
+/// (`LSLSystemAPI.cs` 20143-20155 at Pin10 `7dbaf74dd6`): `m_thisScript
+/// ?.ScriptState?.RunningEvent` null or not `ON_DAMAGE` is the shout, the
+/// detect array's length is the bound a negative or past-the-end number
+/// stays silent against, and the entry's `AdjustDamage` hook is the write —
+/// `vars[number].AdjustDamage?.Invoke(newDamage)`, the null-conditional
+/// writing nothing when the record carries no hook.
+///
+/// The handoff the entry reads through is the one the drive published for
+/// the session's running damage event (`crate::scene::drive_session_runtime`
+/// names the two thread-locals it reads): the pin's detect record has no
+/// Ferroan counterpart yet — the damage posts' detect array stays empty
+/// until the `llDetectedDamage` row lands it (`docs/found/Q493.md`) — so the
+/// hook is the whole of the write here, and the record's own `Damage` field
+/// the pin also writes has nothing to write to.
+///
+/// # Safety
+///
+/// The shim calls this on the script thread inside a run, and both thread
+/// locals it reads are the script thread's own: the drive installs the
+/// context around every drive and the thread installed its runtime once at
+/// its start. `number` and `new_damage` are plain scalars: no pointer
+/// crosses the boundary and nothing is kept past the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_adjust_damage(number: c_int, new_damage: f32) -> c_int {
+    let Some((session, runtime)) = drive_session_runtime() else {
+        // No drive runs: the pin's `RunningEvent` is null and its body
+        // shouts (20146-20148).
+        return ADJUST_DAMAGE_SHOUT;
+    };
+    let Some(handoff) = runtime.damage(session) else {
+        // The session's running event is not a damage one: the pin's
+        // `EventType != ON_DAMAGE` test answers the same shout.
+        return ADJUST_DAMAGE_SHOUT;
+    };
+    if handoff.kind != crate::events::DamageEventKind::OnDamage {
+        // A `final_damage` handler, or a state the delivery did not publish
+        // a handoff for: the pin shouts anywhere but inside `on_damage`.
+        return ADJUST_DAMAGE_SHOUT;
+    }
+    if number < 0 {
+        // The pin's `number < 0` is the silent return (20150).
+        return ADJUST_DAMAGE_OK;
+    }
+    let Some(index) = usize::try_from(number).ok() else {
+        // Unreachable past the test above on every platform the engine
+        // runs; the silent answer is the same one a past-the-end index
+        // takes, so nothing is lost by taking it here.
+        return ADJUST_DAMAGE_OK;
+    };
+    if let Some(hook) = &handoff.hook {
+        // The pin's bound is the detect array's length, which is the batch's
+        // entry count (one record per entry, `PhloxEngine.cs` 1917-1919); a
+        // past-the-end index is the silent half of the same test, and the
+        // hook's own adjust writes nothing past the end.
+        if index < hook.len() {
+            hook.adjust(index, new_damage);
+        }
+    }
+    ADJUST_DAMAGE_OK
+}
+
+/// The shout text a killed `iwStringCodec` call parked (Q350), written
+/// NUL-terminated into `buf` cut at a character boundary the way [`write_err`]
+/// cuts, and the channel cleared for the next call; it answers the bytes
+/// written, the NUL not counted, or 0 when nothing was parked. The pin's hash
+/// arm shouts through `LSLError` and then answers the null the VM refuses to
+/// push (`HalcyonStringCodec.cs` 219-224, `Interpreter.Actions.cs` 28-31), so
+/// the engine's kill path speaks this shout on DEBUG_CHANNEL before it stops
+/// the script and the chat carries the shout line before the stop's, as the
+/// pin's chat does. Only the codec's null answer parks one, so every other
+/// kill finds the channel empty and is unchanged.
+///
+/// The shout is script-supplied text — the hash arm echoes its `output codec`
+/// value verbatim (`HalcyonStringCodec.cs` 219-222) — and `buf` is the shim's
+/// fixed 1,025 bytes (`PARKED_SHOUT_BYTES` in the test build, `kParkedShoutBytes`
+/// in `executor.cpp`), so a long value is cut. The cut lands where the
+/// pin's own cut does: `ShoutError` speaks its text through `CapChatBytes`,
+/// which caps it at `MaxChatBytes`, 1,024 UTF-8 bytes backed off to the start of
+/// the split character (`LSLSystemAPI.cs` 662, 1563, 1570-1582 at Pin10), and
+/// `err_cut` walks back over the same continuation bytes. Past that cap the two
+/// cut at the same figure and differ only in that the pin's cut is silent, so
+/// this one reports as a truncate with the text's whole length instead of
+/// vanishing into the truncation (`script.codec-parked-shout-bytes`,
+/// `docs/limits/script.codec-parked-shout-bytes.md`, `docs/found/Q350.md`).
+///
+/// # Safety
+///
+/// The shim calls this on the script thread inside a run's kill path, and the
+/// script thread is the only writer and the only reader of the thread local
+/// behind it. `buf` is writable for `cap` bytes and the caller keeps it for the
+/// say that follows this return. The text is a plain string: no pointer crosses
+/// the boundary and nothing is kept past the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_codec_shout_take(buf: *mut c_char, cap: usize) -> usize {
+    let Some(text) = crate::halcyon::codec_shout_take() else {
+        return 0;
+    };
+    if buf.is_null() || cap == 0 {
+        return 0;
+    }
+    // A parked shout past the buffer is cut, and the cut reports: the text is
+    // the script's own `output codec` value echoed into the arm's shout, the
+    // buffer is the shim's fixed figure, and the pin cuts the same text at the
+    // same 1,024 UTF-8 bytes but says nothing when it does (`LSLSystemAPI.cs`
+    // 662, 1563, 1570-1582). `>=` and not `>` is the figure that matters — a
+    // text of exactly `cap` bytes loses its last byte to the NUL, so that one
+    // shape is a cut too (`docs/found/Q350.md`).
+    if text.len() >= cap {
+        hit(&Hit {
+            id: SCRIPT_CODEC_PARKED_SHOUT_BYTES,
+            kind: Kind::Hard,
+            configured: u64::try_from(cap).unwrap_or(u64::MAX),
+            observed: u64::try_from(text.len()).unwrap_or(u64::MAX),
+            action: Action::Truncate,
+            route: crate::halcyon::ROUTE,
+            agent_id: None,
+        });
+    }
+    let n = err_cut(&text, cap);
+    // SAFETY: the caller passes a writable `buf` of `cap` bytes, as the contract
+    // states; `err_cut` keeps the copy inside the buffer and on a character
+    // boundary, and the NUL lands at or below `cap - 1`.
+    unsafe {
+        std::ptr::copy_nonoverlapping(text.as_ptr() as *const c_char, buf, n);
+        *buf.add(n) = 0;
+    }
+    n
+}
+
+/// Clear the shout channel, so a call the generated arm refuses on its argument
+/// count — one that never reaches the Rust body — cannot leave the previous
+/// call's parked shout for the next one's kill path to speak (Q350).
+///
+/// # Safety
+///
+/// As [`ferroan_codec_shout_take`]: the script thread only, no pointer crosses
+/// the boundary, nothing is kept.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_codec_shout_clear() {
+    crate::halcyon::codec_shout_clear();
+}
+
 /// Reports a Ferroan bound the shim refused from inside a running script, so
 /// the crossing leaves a readout the way every other bound does (Q345). The
 /// shim hands the id as text because the catalog is Rust's; an id this build
@@ -6074,9 +6902,12 @@ pub unsafe extern "C" fn ferroan_limit_refuse(
     // under another row's name.
     let catalog_id: &'static str = match id.to_str() {
         Ok("script.perlin-octaves") => SCRIPT_PERLIN_OCTAVES,
-        // The llListen counting seam's refusal past the per-script cap
-        // (executor.cpp's LISTEN_PER_SCRIPT_CAP), under the same id the
-        // ListenManager's own refusals report (listens.rs).
+        // The per-script listen cap. P4.6's counting seam raised its own
+        // refusal through this crossing until Q366 retired it, and the cap is
+        // the ListenManager's now, its refusals raised in Rust (listens.rs), so
+        // no C++ caller hands this id any more. The row stays because the
+        // crossing matches against the catalog rather than against its callers:
+        // dropping it would turn an id the catalog knows into a silent drop.
         Ok("script.listen-per-script") => SCRIPT_LISTEN_PER_SCRIPT,
         _ => return,
     };
@@ -7023,10 +7854,12 @@ pub unsafe extern "C" fn ferroan_regex_list_free(list: *mut FerroanRegexList) {
 
 /// The argument block, mirroring `FerroanSceneArgs` in `executor.cpp`. The
 /// caps are the marker grammar's: at most four text slots (`s` and `k`
-/// between them, a key crossing as its text), five integers, three floats,
-/// two vectors, two rotations and two lists, in call order within each kind. A
-/// list argument is the flat preorder the engine's own type numbers mark;
-/// the pointers it carries are the shim's for the duration of the call.
+/// between them, a key crossing as its text), five integers, four floats,
+/// three vectors, two rotations and two lists, in call order within each kind.
+/// The third vector slot is Q511a's, for the three vectors
+/// `osLocalTeleportAgent` declares. A list argument is the flat preorder the
+/// engine's own type numbers mark; the pointers it carries are the shim's for
+/// the duration of the call.
 #[repr(C)]
 pub(crate) struct FerroanSceneArgs {
     pub text_ptr: [*const u8; 4],
@@ -7034,9 +7867,9 @@ pub(crate) struct FerroanSceneArgs {
     pub text_count: c_int,
     pub ints: [c_int; 5],
     pub int_count: c_int,
-    pub floats: [f32; 3],
+    pub floats: [f32; 4],
     pub float_count: c_int,
-    pub vectors: [[f32; 3]; 2],
+    pub vectors: [[f32; 3]; 3],
     pub vector_count: c_int,
     pub rotations: [[f32; 4]; 2],
     pub rotation_count: c_int,
@@ -7047,6 +7880,32 @@ pub(crate) struct FerroanSceneArgs {
     pub list_tops: [usize; 2],
     pub list_count: c_int,
 }
+
+// The shim fills this block and `scene_arm` decodes it through this
+// definition, so the two mirrors' layouts are one contract held in two
+// languages: a field that moves on one side only would leave the other
+// reading a neighbour's bytes and the script a wrong argument, not a
+// failed build. `executor.cpp` asserts the same size and the same fifteen
+// offsets below its struct; these are the numbers this crate computes, and
+// a widening that reaches one mirror and not the other fails that side's
+// build, which is what stops the two disagreeing. Q511a moved the seven
+// fields from `vector_count` on and grew the block from 232 to 248 bytes.
+const _: () = assert!(std::mem::size_of::<FerroanSceneArgs>() == 248);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, text_ptr) == 0);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, text_len) == 32);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, text_count) == 64);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, ints) == 68);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, int_count) == 88);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, floats) == 92);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, float_count) == 108);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, vectors) == 112);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, vector_count) == 148);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, rotations) == 152);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, rotation_count) == 184);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, lists) == 192);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, list_slots) == 208);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, list_tops) == 224);
+const _: () = assert!(std::mem::offset_of!(FerroanSceneArgs, list_count) == 240);
 
 /// One element of a scene list, mirroring `FerroanSceneElement` in
 /// `executor.cpp`. `kind` is the engine's own `LSLIType` number
@@ -7240,8 +8099,9 @@ pub unsafe extern "C" fn ferroan_scene_call(
     SCENE_PAUSE.with(|slot| *slot.borrow_mut() = None);
     // The thread's host context: the bridge the region frame installed and
     // the part the driven session belongs to. A script the region did not
-    // start on a part — an eval, a quanta session, a restored script until
-    // P4.27c wires its routing — runs without one, and its scene calls are
+    // start on a part — an eval, a quanta session, or a restore outside a
+    // region (Q802 wires a region restart's routing) — runs without one, and
+    // its scene calls are
     // refused here with the text below rather than answered from nowhere.
     let answer = crate::scene::with_scene_context(|owner, session, item, bridge| {
         // The live VM memory sample rides ahead of the answer (Q772): the
@@ -7260,6 +8120,20 @@ pub unsafe extern "C" fn ferroan_scene_call(
         answer
     });
     let Some(answer) = answer else {
+        // The pin's bodies open with the gate test, before any host fact, so
+        // a thread with no scene context still dies with the master switch's
+        // text under `AllowOSFunctions = false`. The dispatch's arm runs the
+        // same test, but the arm runs only under a context, and this entry
+        // is where a frameless call is refused — the routing recording's
+        // `disabled` section, whose function Q545 bound, drives one. The
+        // generated `scene_ids::ossl_gate_check` names the ids from the one
+        // marker scan the arms come from, so the two paths test the same
+        // set, and `gate=none` and `gate=handler` markers are in neither,
+        // as the pin's own bodies decide.
+        if let Err(text) = crate::scene_ids::ossl_gate_check(func) {
+            write_err(err, err_cap, &text);
+            return SCENE_KILL;
+        }
         write_err(
             err,
             err_cap,
@@ -7879,8 +8753,10 @@ pub unsafe extern "C" fn ferroan_scene_key_refuse(observed: u64) {
 
 /// Whether the calling thread's session has the host: 1 when the region
 /// frame installed its scene context on this thread, 0 when it did not — an
-/// eval, a quanta session, a restored script until P4.27c wires its routing.
-/// The region start's two reconciled slots read it before answering
+/// eval, a quanta session, or a restore outside a region (Q802 wires a
+/// region restart's routing).
+/// The region start's reconciled slots read it before answering — three
+/// since Q809, the third being `llGetPermissions`
 /// (docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md,
 /// the one addition the call contract carries beyond the hand-written
 /// entries): a session with the host answers from the frame, one without
@@ -7894,6 +8770,77 @@ pub unsafe extern "C" fn ferroan_scene_key_refuse(observed: u64) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ferroan_scene_has_host() -> c_int {
     i32::from(crate::scene::scene_context_present())
+}
+
+/// Releases one script item's listen registrations at a script end the pin
+/// releases on (Q366's review FIX). The pin's four ends all reach
+/// `PhloxListenManager` from `LSLSystemAPI`: `OnScriptReset` (691–697),
+/// `OnFreshStart` (703) and `OnStateChange` (704) through
+/// `ReleaseScriptResources` (807–811), which calls `Remove(UUID)` (415–423),
+/// and `OnScriptUnloaded` (705–712) through the same arm with `Forget`
+/// (429–439), which also frees the item's listen-rate record. A stop is not
+/// one of them (`OnScriptStopped` 720–725) and neither is a kill or a fault.
+///
+/// The shim runs it from the drive's own two release sites — the reset and the
+/// state change — and not from the host after the drive: the drive's later
+/// slices run the fresh state's `state_entry`, whose own `llListen` would be
+/// dropped with the old registrations if the release landed after it.
+///
+/// The item is the drive's own, read from this thread's scene context, so no
+/// pointer crosses the boundary. The answer is 1 when the thread runs no drive
+/// — a script the region did not start, which holds no registration in any
+/// manager — and 0 otherwise, the bridge's no-op for a store with nothing in
+/// it included. The shim discards it: the pin's release cannot fail, and the
+/// script carries on either way.
+///
+/// # Safety
+///
+/// The shim calls this on the script thread inside the drive it is running. It
+/// reads this thread's context slot and keeps nothing across the call, and the
+/// bridge it reaches is the one the thread was given.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_scene_release_listens(forget: c_int) -> c_int {
+    crate::scene::with_scene_context(|_owner, _session, item, bridge| {
+        bridge.release_listens(item, forget != 0);
+        0
+    })
+    .unwrap_or(1)
+}
+
+/// Ends one script item's permissions at a script reset (Q809's review FIX):
+/// the open question the item left against its granter's viewer, the grant the
+/// answer wrote and any controls taken under it. The pin's `OnScriptReset`
+/// (`LSLSystemAPI.cs` 691-697 at Pin10 `7dbaf74dd6`) runs
+/// `ReleaseScriptResources(ScriptEnd.Reset)` — whose `CancelPermissionRequests`
+/// at 837 ends the question under `end != ScriptEnd.StateChange` — and then
+/// `EndPermissions(ALL_PERMISSIONS, releaseControls: true, forgetControls: true)`
+/// (3472-3502). [`ferroan_scene_release_listens`] is that release's listen half;
+/// this is the other two, and it posts no event because neither half of the pin's
+/// raises one.
+///
+/// The shim runs it from the drive's reset arm only. A state change reaches
+/// `ReleaseScriptResources(ScriptEnd.StateChange)` (704), whose guard at 829
+/// excludes the cancel and whose caller ends nothing, so the pin leaves the
+/// question, the grant and the controls standing there and so does this; a fresh
+/// start (`OnFreshStart` 703) removes the listens and nothing else. The item and
+/// the part are the drive's own, read from this thread's scene context, so no
+/// pointer crosses the boundary. The answer is 1 when the thread runs no drive —
+/// a script the region did not start, which holds no question in any registry —
+/// and 0 otherwise. The shim discards it: the pin's end cannot fail and the
+/// script carries on either way.
+///
+/// # Safety
+///
+/// The shim calls this on the script thread inside the drive it is running. It
+/// reads this thread's context slot and keeps nothing across the call, and the
+/// bridge it reaches is the one the thread was given.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_scene_end_permissions() -> c_int {
+    crate::scene::with_scene_context(|owner, _session, item, bridge| {
+        bridge.end_permissions(owner, item);
+        0
+    })
+    .unwrap_or(1)
 }
 
 #[repr(C)]
@@ -9437,9 +10384,11 @@ fn format_gate_check() -> Result<(), String> {
 /// where the pin answers. `Err` carries the pin's thrown text, `(OWNER)`
 /// included; a denial dies as the pin's throw the tick catch stops the
 /// script with, the [`SCENE_KILL`] status the shim raises the text from as a
-/// kill. A thread that never received a gate runs with the switch on, as the
-/// pin's `OsslGate(null)` does.
-fn ossl_scene_gate_check() -> Result<(), String> {
+/// kill. The generated `scene_ids::ossl_gate_check` keys this by function id
+/// for the scene entry's frameless path, which runs it where the dispatch
+/// never runs (Q545). A thread that never received a gate runs with the
+/// switch on, as the pin's `OsslGate(null)` does.
+pub(crate) fn ossl_scene_gate_check() -> Result<(), String> {
     let gate = OSSL_GATE.with(|slot| slot.borrow().clone());
     let Some(gate) = gate else {
         return Ok(());
@@ -10755,6 +11704,127 @@ seen = 1
             truncate_hits(id),
             before + 2,
             "a kill text that fits reports no cut"
+        );
+    }
+
+    /// One `iwStringCodec` hash call whose `output codec` the pin does not know,
+    /// driven through the entry that produces the parked shout and the boundary
+    /// function the shim's kill path reads it with, answering the bytes the
+    /// buffer kept. The shout under test is the arm's own, the recording's case
+    /// 60 shape (`fixtures/script-oracle/stringcodec.txt`), and not a literal
+    /// built for the test: the value is the script-supplied text the arm echoes
+    /// verbatim, so what is measured is what the kill path speaks.
+    fn drive_parked_shout(output_codec: &[u8], cap: usize) -> Vec<u8> {
+        crate::halcyon::codec_shout_clear();
+        let params = [
+            crate::scene::ListValue::Text(b"output codec".to_vec()),
+            crate::scene::ListValue::Text(output_codec.to_vec()),
+        ];
+        let outcome = crate::halcyon::string_codec_entry(b"Hello, World!", b"md5", 1, &params);
+        assert!(
+            matches!(outcome, crate::executor::Outcome::Kill(_)),
+            "a bad output codec on a hash name answers the null the VM refuses, not another outcome"
+        );
+        let mut buf = vec![0i8; cap];
+        // SAFETY: the buffer is this test's own, on this test's thread, and
+        // writable for `cap` bytes; `ferroan_codec_shout_take` copies at most
+        // `cap - 1` text bytes and puts the NUL at or below `cap - 1`, and
+        // nothing Rust-owned outlives the call.
+        let n = unsafe { ferroan_codec_shout_take(buf.as_mut_ptr(), cap) };
+        assert!(
+            n < cap,
+            "the take wrote {} bytes into a {}-byte buffer",
+            n,
+            cap
+        );
+        buf[..n].iter().map(|&byte| byte as u8).collect()
+    }
+
+    /// The shout a killed `iwStringCodec` call parks is script-supplied text and
+    /// its buffer is the shim's fixed [`PARKED_SHOUT_BYTES`], so a long
+    /// `output codec` value is cut; the pin cuts the same text at the same
+    /// 1,024 UTF-8 bytes (`MaxChatBytes`, `LSLSystemAPI.cs` 1563) but says
+    /// nothing when it does, so the cut reports here as
+    /// `script.codec-parked-shout-bytes` with the observed length
+    /// (docs/LIMITS.md, docs/found/Q350.md).
+    ///
+    /// Four shapes, each killing a different wrong implementation. The control
+    /// is the recording's own case and measures the shout's fixed parts, so the
+    /// two boundary shapes are derived from the text and not from a counted
+    /// literal: one byte under the cap is not a cut and reports nothing, a `>`
+    /// where `>=` belongs would miss the exact-cap shape and leave it silent,
+    /// and the far shape is multibyte so a cut that ignored [`err_cut`]'s
+    /// boundary walk would leave a split sequence where the pin's
+    /// `CapUtf8Bytes` backs off over continuation bytes. Only this test drives a
+    /// parked shout through this boundary, so the before-and-after counts are
+    /// race-free against the shared counter.
+    #[test]
+    fn the_parked_shout_reports_its_cut() {
+        let id = ferroan_diag::SCRIPT_CODEC_PARKED_SHOUT_BYTES;
+        let cap = PARKED_SHOUT_BYTES;
+        let before = truncate_hits(id);
+
+        // The control: the recording's case 60, a shout inside the cap. Its
+        // length over the value's is the arm's fixed parts — the two prefixes
+        // `ShoutError` and `LSLError` add and the codec name the arm echoes —
+        // and every shape below is built from that measure.
+        let control = drive_parked_shout(b"rot13", cap);
+        assert_eq!(
+            control,
+            b"Script error: LSL Runtime Error: Error: invalid codec for md5 hash: rot13".to_vec(),
+            "the parked shout is not the arm's own"
+        );
+        assert!(control.len() < cap, "the control fits the buffer");
+        let fixed = control.len() - b"rot13".len();
+        assert_eq!(
+            truncate_hits(id),
+            before,
+            "a shout the pin speaks whole reports no cut"
+        );
+
+        // One byte under the cap: 1,024 text bytes, the pin's own `MaxChatBytes`
+        // figure, so nothing is cut and nothing reports.
+        let under = vec![b'x'; cap - 1 - fixed];
+        let text = drive_parked_shout(&under, cap);
+        assert_eq!(text.len(), cap - 1, "the whole shout is kept under the cap");
+        assert_eq!(
+            text,
+            [control[..fixed].to_vec(), under].concat(),
+            "the shout under the cap is the arm's text and the value"
+        );
+        assert_eq!(
+            truncate_hits(id),
+            before,
+            "a shout at the pin's own cap is not cut and reports nothing"
+        );
+
+        // The boundary shape: exactly `cap` bytes, the one the NUL costs. It
+        // loses its last byte, so it is a cut and it reports — the shape a `>`
+        // condition misses.
+        let edge = vec![b'x'; cap - fixed];
+        let text = drive_parked_shout(&edge, cap);
+        assert_eq!(text.len(), cap - 1, "the exact-cap shout is cut to 1,024");
+        assert_eq!(
+            truncate_hits(id),
+            before + 1,
+            "the cut at the buffer's own size reports"
+        );
+
+        // Far past the cap, in two-byte characters: the cut backs off to a code
+        // point, the way `CapUtf8Bytes` backs off over continuation bytes
+        // (`LSLSystemAPI.cs` 1580), and reports.
+        let wide: Vec<u8> = "\u{e9}".repeat(2_000).into_bytes();
+        assert!(wide.len() > cap, "the multibyte value is past the cap");
+        let text = drive_parked_shout(&wide, cap);
+        assert_eq!(text.len(), cap - 1, "the wide shout is cut to 1,024");
+        assert!(
+            std::str::from_utf8(&text).is_ok(),
+            "the cut ends on a whole code point, not inside a two-byte one"
+        );
+        assert_eq!(
+            truncate_hits(id),
+            before + 2,
+            "the cut past the cap reports"
         );
     }
 
@@ -12989,9 +14059,9 @@ seen = 1
             text_count: 0,
             ints: [0; 5],
             int_count: 0,
-            floats: [0.0; 3],
+            floats: [0.0; 4],
             float_count: 0,
-            vectors: [[0.0; 3]; 2],
+            vectors: [[0.0; 3]; 3],
             vector_count: 0,
             rotations: [[0.0; 4]; 2],
             rotation_count: 0,
@@ -13086,9 +14156,186 @@ seen = 1
         assert!(error.contains("kind the engine does not have"), "{error}");
     }
 
+    /// Q511a's evidence: the block's three vector slots read back out of the
+    /// decode the bridge is handed, with text, integers and a rotation beside
+    /// them in the same call. The call runs through [`scene_arm`], the body
+    /// every generated scene arm calls with its marker's counts tuple, so
+    /// this is the runtime path a three-vector marker's arm takes; the
+    /// marker grammar's half — three `v` accepted, a fourth refused at the
+    /// scan, the tuple carrying three — is
+    /// `tests/bindings_generated.rs`'s `the_scene_vector_cap_refuses_a_fourth`.
+    /// No shipped binding declares three vectors yet: `osLocalTeleportAgent`
+    /// is Q511b and Q511c's, and its trampoline is what would fill the third
+    /// slot, so this is the executor-level entry the widened half of the
+    /// marshalling can have until then, as
+    /// `a_list_argument_decodes_the_way_the_shim_fills_it` is for the list
+    /// slots, and the gap is recorded in docs/found/Q511a.md.
+    ///
+    /// The three vectors are distinct component by component, so a slot that
+    /// lands in its neighbour, a count that stops at the two the block held
+    /// before Q511a, or an order the decode reverses each reddens an
+    /// assertion here. The mutations that prove it are measured:
+    /// `decode_scene_args` reading `.get(..vector_count.min(2))` reddens the
+    /// three-vector assertion holding two vectors, dropping
+    /// `args.vector_count != counts.3` from [`scene_arm`]'s count check
+    /// reddens the refusal half with `Ok(Void)` where the internal status
+    /// stands, and of the comparison's four one-sided forms `<` answers the
+    /// pre-Q511a tuple's call Ok, `>` answers the short block's Ok, and `>=`
+    /// and `<=` alike redden the positive call at the top. What no mutation in
+    /// this file can reach is `scene_vector`'s slot guard in the shim: no
+    /// trampoline fills slot 2 yet, so the guard's three is witnessed by the
+    /// two mirrors' layout asserts and by nothing at run time until the
+    /// binding lands (docs/found/Q511a.md).
+    #[test]
+    fn three_vectors_cross_the_argument_block_intact_and_in_order() {
+        /// The bridge that records every call the decode handed it.
+        struct RecordingBridge {
+            calls: Arc<std::sync::Mutex<Vec<SceneCall>>>,
+        }
+
+        impl SceneBridge for RecordingBridge {
+            fn call(&self, call: SceneCall) -> SceneAnswer {
+                self.calls
+                    .lock()
+                    .expect("the test's mutex is not poisoned")
+                    .push(call);
+                SceneAnswer::Value(SceneValue::Void)
+            }
+        }
+
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let bridge: Arc<dyn SceneBridge> = Arc::new(RecordingBridge {
+            calls: Arc::clone(&calls),
+        });
+        let text = b"agent".to_vec();
+        let mut args = args_block();
+        args.text_ptr[0] = text.as_ptr();
+        args.text_len[0] = text.len();
+        args.text_count = 1;
+        args.ints[0] = 7;
+        args.ints[1] = -3;
+        args.int_count = 2;
+        args.vectors[0] = [1.0, 2.0, 3.0];
+        args.vectors[1] = [4.0, 5.0, 6.0];
+        args.vectors[2] = [7.0, 8.0, 9.0];
+        args.vector_count = 3;
+        args.rotations[0] = [0.0, 0.5, 0.0, 0.866];
+        args.rotation_count = 1;
+        let mut err = [0 as c_char; 512];
+        // The counts tuple a marker reading `siivvvr` generates: a text, two
+        // integers, no float, three vectors, a rotation and no list — the six
+        // positions `scene_arm` checks the block in.
+        let answer = scene_arm(
+            &args,
+            SceneOwner::Part(Uuid::nil()),
+            SessionId::Item(Uuid::nil()),
+            None,
+            &bridge,
+            43200,
+            (1, 2, 0, 3, 1, 0),
+            SceneExpect::Void,
+            err.as_mut_ptr(),
+            err.len(),
+        );
+        assert!(
+            answer.is_ok(),
+            "the arm refused the three-vector block: {answer:?}"
+        );
+        {
+            let calls = calls.lock().expect("the test's mutex is not poisoned");
+            assert_eq!(calls.len(), 1, "the arm made no call");
+            let call = &calls[0];
+            assert_eq!(call.args.texts, vec![text.clone()]);
+            assert_eq!(call.args.ints, vec![7, -3]);
+            assert!(
+                call.args.floats.is_empty(),
+                "the call carried a float the marker does not name"
+            );
+            assert_eq!(
+                call.args.vectors,
+                vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]],
+                "the three vectors did not cross intact and in order"
+            );
+            assert_eq!(call.args.rotations, vec![[0.0, 0.5, 0.0, 0.866]]);
+            assert!(call.args.lists.is_empty());
+        }
+
+        // The arity check keeps its behaviour over the widened position, and
+        // both of its directions are run, because a check written one-sided
+        // answers only one of them. The first is the block short of the
+        // marker: a three-vector tuple against a block that filled two slots.
+        args.vector_count = 2;
+        let short_block = scene_arm(
+            &args,
+            SceneOwner::Part(Uuid::nil()),
+            SessionId::Item(Uuid::nil()),
+            None,
+            &bridge,
+            43200,
+            (1, 2, 0, 3, 1, 0),
+            SceneExpect::Void,
+            err.as_mut_ptr(),
+            err.len(),
+        );
+        assert_eq!(
+            short_block,
+            Err(SCENE_INTERNAL),
+            "the block short of the marker's vectors was not refused as a count mismatch"
+        );
+        // SAFETY: `write_err` NUL-terminated the refusal's text within the
+        // buffer's capacity, this test thread owns the buffer, and nothing
+        // else reaches it for the whole read.
+        let refusal = unsafe {
+            std::ffi::CStr::from_ptr(err.as_ptr())
+                .to_str()
+                .expect("the error slot is valid UTF-8")
+        };
+        assert_eq!(refusal, "scene call argument count");
+
+        // The second is the shape every marker shipped before Q511a reads — a
+        // two-vector tuple — against the block this widening filled to three.
+        // The two refusal calls are what tie the comparison to `!=` rather
+        // than to a direction: measured, `<` answers this call Ok and reddens
+        // its assertion, `>` answers the one above Ok and reddens its, and
+        // `>=` and `<=` alike redden the positive call at the top of the test.
+        args.vector_count = 3;
+        let old_marker = scene_arm(
+            &args,
+            SceneOwner::Part(Uuid::nil()),
+            SessionId::Item(Uuid::nil()),
+            None,
+            &bridge,
+            43200,
+            (1, 2, 0, 2, 1, 0),
+            SceneExpect::Void,
+            err.as_mut_ptr(),
+            err.len(),
+        );
+        assert_eq!(
+            old_marker,
+            Err(SCENE_INTERNAL),
+            "a pre-Q511a two-vector tuple did not refuse the widened block"
+        );
+        // SAFETY: as above — the second refusal wrote this buffer's text
+        // within its capacity, and this thread holds it for the whole read.
+        let refusal = unsafe {
+            std::ffi::CStr::from_ptr(err.as_ptr())
+                .to_str()
+                .expect("the error slot is valid UTF-8")
+        };
+        assert_eq!(refusal, "scene call argument count");
+        let calls = calls.lock().expect("the test's mutex is not poisoned");
+        assert_eq!(
+            calls.len(),
+            1,
+            "the refused call reached the bridge after all"
+        );
+    }
+
     /// The no-host refusal (D181): a script the region did not start on a
-    /// part — an eval, a quanta session, a restored script until P4.27c
-    /// wires its routing — runs with no scene context installed, and the
+    /// part — an eval, a quanta session, or a restore outside a region
+    /// (Q802 wires a region restart's routing) — runs with no scene context
+    /// installed, and the
     /// entry refuses its scene call with its own text and the internal
     /// status rather than answering from nowhere. The refusal is
     /// script-visible, so it carries this test's own check: the text exact,

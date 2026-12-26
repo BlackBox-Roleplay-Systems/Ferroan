@@ -43,6 +43,16 @@ pub fn estate_verify() -> ExitCode {
     run("estate-verify", "estate-handler", None)
 }
 
+/// What the pin's real `MapImageServicesConnector.AddMapTile` posts to
+/// `<uri>/map` and what it makes of each reply shape (Q675, P5.59).
+pub fn map_generate() -> ExitCode {
+    run("map-generate", "map-upload", None)
+}
+
+pub fn map_verify() -> ExitCode {
+    run("map-verify", "map-upload", None)
+}
+
 fn run(action: &str, suite: &str, fixture_dir: Option<PathBuf>) -> ExitCode {
     let root = crate::repo_root();
     let reference = match reference_root().and_then(crate::oracle_reference::prepare) {

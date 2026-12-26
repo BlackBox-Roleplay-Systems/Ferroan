@@ -12,13 +12,13 @@ namespace Ferroan.PersistOracle;
 
 static class Program
 {
-    static readonly UUID Region = new UUID("00000000-0000-0000-0000-000000000074");
-    static readonly UUID Owner = new UUID("00000000-0000-0000-0000-000000000210");
+    internal static readonly UUID Region = new UUID("00000000-0000-0000-0000-000000000074");
+    internal static readonly UUID Owner = new UUID("00000000-0000-0000-0000-000000000210");
     static readonly UUID RootId = new UUID("00000000-0000-0000-0000-0000000000a1");
     static readonly UUID ChildId = new UUID("00000000-0000-0000-0000-0000000000a2");
     static readonly UUID ItemId = new UUID("00000000-0000-0000-0000-0000000000b1");
     static readonly UUID AssetId = new UUID("00000000-0000-0000-0000-0000000000b2");
-    static readonly UUID ParcelId = new UUID("00000000-0000-0000-0000-0000000000c1");
+    internal static readonly UUID ParcelId = new UUID("00000000-0000-0000-0000-0000000000c1");
     static readonly UUID RootTexture = new UUID("00000000-0000-0000-0000-0000000000d2");
     static readonly UUID ChildTexture = new UUID("00000000-0000-0000-0000-0000000000d3");
     static readonly UUID SoundId = new UUID("00000000-0000-0000-0000-0000000000d1");
@@ -50,6 +50,9 @@ static class Program
                 case "edit" when args.Length == 3 && long.TryParse(args[2], out long ticks):
                     Edit(args[1], ticks);
                     return 0;
+                case "land-edit" when args.Length == 3:
+                    Console.WriteLine(LandEditRunner.Run(args[1], args[2]));
+                    return 0;
                 default:
                     Usage();
                     return 2;
@@ -64,7 +67,7 @@ static class Program
 
     static string Connection(string path) => "Data Source=" + Path.GetFullPath(path) + ";Version=3;";
 
-    static SQLiteSimulationData Open(string path, bool create)
+    internal static SQLiteSimulationData Open(string path, bool create)
     {
         string full = Path.GetFullPath(path);
         bool exists = File.Exists(full);
@@ -108,6 +111,7 @@ static class Program
     {
         Console.Error.WriteLine("usage: PersistOracle schema|write|read|remove <database>");
         Console.Error.WriteLine("usage: PersistOracle edit <database> <ticks>");
+        Console.Error.WriteLine("usage: PersistOracle land-edit <database> <edit-json>");
     }
 
     static void Edit(string path, long ticks)
@@ -252,24 +256,139 @@ static class Program
         foreach (LandData parcel in land.OrderBy(item => item.GlobalID.ToString(), StringComparer.Ordinal))
         {
             access += parcel.ParcelAccessList == null ? 0 : parcel.ParcelAccessList.Count;
-            parcels.Add(new
-            {
-                uuid = parcel.GlobalID.ToString(),
-                local_id = parcel.LocalID,
-                name = parcel.Name,
-                area = parcel.Area,
-                owner = parcel.OwnerID.ToString(),
-                flags = parcel.Flags,
-                claim = parcel.ClaimDate,
-                bitmap_sha256 = Sha(parcel.Bitmap),
-                group_owned = parcel.IsGroupOwned,
-                landing = parcel.LandingType,
-                status = (int)parcel.Status,
-                category = (int)parcel.Category,
-            });
+            // Q648: every stored field and each access row, so the snapshot
+            // tells the parcel-store legs apart field for field instead of
+            // by a count. The top-level access count stays.
+            parcels.Add(LandEntry(parcel));
         }
         return new { region = Region.ToString(), objects, land = parcels, access };
     }
+
+    /// <summary>
+    /// One stored parcel, every column the pin's <c>fillLandRow</c> writes
+    /// (SQLiteSimulationData.cs 2439-2508) plus the bitmap digest and the
+    /// access rows in stored order.
+    /// </summary>
+    internal static object LandEntry(LandData parcel) => new
+    {
+        uuid = parcel.GlobalID.ToString(),
+        local_id = parcel.LocalID,
+        name = parcel.Name,
+        description = parcel.Description,
+        owner = parcel.OwnerID.ToString(),
+        group = parcel.GroupID.ToString(),
+        group_owned = parcel.IsGroupOwned,
+        area = parcel.Area,
+        auction_id = parcel.AuctionID,
+        // ParcelCategory's backing is sbyte (OpenMetaverse 1.2.9), so the
+        // (sbyte) cast is the stored value and (int) sign-extends it.
+        category = (int)(sbyte)parcel.Category,
+        claim_date = parcel.ClaimDate,
+        claim_price = parcel.ClaimPrice,
+        sale_price = parcel.SalePrice,
+        status = (int)parcel.Status,
+        flags = parcel.Flags,
+        landing_type = parcel.LandingType,
+        media_auto_scale = parcel.MediaAutoScale,
+        media_id = parcel.MediaID.ToString(),
+        media_url = parcel.MediaURL,
+        music_url = parcel.MusicURL,
+        pass_hours = parcel.PassHours,
+        pass_price = parcel.PassPrice,
+        snapshot_id = parcel.SnapshotID.ToString(),
+        location = new[] { parcel.UserLocation.X, parcel.UserLocation.Y, parcel.UserLocation.Z },
+        look_at = new[] { parcel.UserLookAt.X, parcel.UserLookAt.Y, parcel.UserLookAt.Z },
+        auth_buyer = parcel.AuthBuyerID.ToString(),
+        other_clean_time = parcel.OtherCleanTime,
+        dwell = parcel.Dwell,
+        media_type = parcel.MediaType,
+        media_description = parcel.MediaDescription,
+        media_width = parcel.MediaWidth,
+        media_height = parcel.MediaHeight,
+        media_loop = parcel.MediaLoop,
+        obscure_media = parcel.ObscureMedia,
+        obscure_music = parcel.ObscureMusic,
+        see_avs = parcel.SeeAVs,
+        any_av_sounds = parcel.AnyAVSounds,
+        group_av_sounds = parcel.GroupAVSounds,
+        bitmap_sha256 = Sha(parcel.Bitmap),
+        access_rows = AccessRows(parcel),
+    };
+
+    static object[] AccessRows(LandData parcel)
+    {
+        if (parcel.ParcelAccessList == null)
+            return Array.Empty<object>();
+        var rows = new List<object>();
+        foreach (LandAccessEntry entry in parcel.ParcelAccessList)
+        {
+            rows.Add(new
+            {
+                agent = entry.AgentID.ToString(),
+                flags = (uint)entry.Flags,
+                expires = entry.Expires,
+            });
+        }
+        return rows.ToArray();
+    }
+
+    /// <summary>
+    /// The record the <c>land-edit</c> leg prints: one stored <c>LandData</c>
+    /// as the parcel-props oracle records it, plus the columns
+    /// <c>fillLandRow</c> writes that the parcel-props record does not carry.
+    /// </summary>
+    internal static object Record(LandData land) => new
+    {
+        localId = land.LocalID,
+        globalId = land.GlobalID.ToString(),
+        name = land.Name,
+        description = land.Description,
+        ownerId = land.OwnerID.ToString(),
+        groupId = land.GroupID.ToString(),
+        isGroupOwned = land.IsGroupOwned,
+        flags = land.Flags,
+        category = (int)(sbyte)land.Category,
+        area = land.Area,
+        auctionId = land.AuctionID,
+        claimDate = land.ClaimDate,
+        claimPrice = land.ClaimPrice,
+        salePrice = land.SalePrice,
+        status = (int)land.Status,
+        landingType = land.LandingType,
+        mediaAutoScale = land.MediaAutoScale,
+        mediaId = land.MediaID.ToString(),
+        mediaUrl = land.MediaURL,
+        musicUrl = land.MusicURL,
+        passPrice = land.PassPrice,
+        passHours = land.PassHours,
+        snapshotId = land.SnapshotID.ToString(),
+        userLocation = new[] { land.UserLocation.X, land.UserLocation.Y, land.UserLocation.Z },
+        userLookAt = new[] { land.UserLookAt.X, land.UserLookAt.Y, land.UserLookAt.Z },
+        authBuyerId = land.AuthBuyerID.ToString(),
+        otherCleanTime = land.OtherCleanTime,
+        dwell = land.Dwell,
+        mediaType = land.MediaType,
+        mediaDescription = land.MediaDescription,
+        mediaWidth = land.MediaWidth,
+        mediaHeight = land.MediaHeight,
+        mediaLoop = land.MediaLoop,
+        obscureMedia = land.ObscureMedia,
+        obscureMusic = land.ObscureMusic,
+        seeAvs = land.SeeAVs,
+        anyAvSounds = land.AnyAVSounds,
+        groupAvSounds = land.GroupAVSounds,
+        bitmapSha256 = Sha(land.Bitmap),
+        access = land.ParcelAccessList == null
+            ? Array.Empty<object>()
+            : land.ParcelAccessList
+                  .Select(entry => (object)new
+                  {
+                      agentId = entry.AgentID.ToString(),
+                      flags = (uint)entry.Flags,
+                      expires = entry.Expires,
+                  })
+                  .ToArray(),
+    };
 
     static object Part(SceneObjectPart prim)
     {

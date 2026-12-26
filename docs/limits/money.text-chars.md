@@ -1,0 +1,5 @@
+# `money.text-chars`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `money.text-chars` | 255 characters | `crates/ferroan-money/src/limits.rs` (`check_width`), `crates/ferroan-money/src/transactions.rs` (`add_transaction`, `update_transaction_status`), `crates/ferroan-money/src/userinfo.rs` (`add_user_info`, `update_user_info`) | hard | no | No matching cap. It covers the three `varchar(255)` cells the money store writes: `transactions.objectName` (`MySQLMoneyManager.cs` 751-755, `UpdateTransactionsTable7`), `transactions.description` (312-405) and `userinfo.serverurl` (595-609, `UpdateUserInfoTable2`). `addTransaction`, `updateTransactionStatus`, `addUserInfo` and `updateUserInfo` each bind the string as given and leave the width to `sql_mode`; Ferroan refuses first under this id and names the column. Characters, not bytes: every one of the four tables is `DEFAULT CHARSET=utf8`. The same id covers `setTransExpired`'s and `setTotalSale`'s literal descriptions, which are fixed short strings and cannot break the width. |

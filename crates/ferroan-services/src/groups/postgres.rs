@@ -123,6 +123,7 @@
 //! what the caller gives them, uncapped, as the plugin's `Store` does.
 
 use std::collections::BTreeMap;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use ferroan_db::{Backend, Pool};
 use futures_util::TryStreamExt;
@@ -134,8 +135,8 @@ use uuid::Uuid;
 use super::model::TABLES;
 use super::model::{
     BANS, BATCH_SIZE, BanData, DEFAULT_REALM, GROUPS, GroupData, INVITES, InvitationData,
-    MEMBERSHIP, MembershipData, NOTICES, NoticeData, PRINCIPALS, PrincipalData, ROLEMEMBERSHIP,
-    ROLES, RoleData, RoleMembershipData, Table, omv_uuid, search_pattern,
+    MEMBERSHIP, MembershipData, NOTICES, NoticeData, OLD_ROWS_SECONDS, PRINCIPALS, PrincipalData,
+    ROLEMEMBERSHIP, ROLES, RoleData, RoleMembershipData, Table, omv_uuid, search_pattern,
 };
 use super::store::{MAX_STORE_ROW_BYTES, MAX_STORE_ROWS, StoreError, TEXT_BYTES};
 
@@ -210,10 +211,17 @@ fn pk_columns(spec: &Table) -> &'static [&'static str] {
 
 /// One bound value, typed the way `PGSQLManager.CreateParameter`
 /// (`PGSQLManager.cs` 305-319) types it from the column's declared type.
+/// [`Bind::Long`] is the one that is not: it carries a cutoff the store
+/// computes rather than a value read from a column, and `integer` is too narrow
+/// for a Unix second past 2038.
 #[derive(Debug, Clone, Copy)]
 enum Bind<'a> {
     Uuid(Uuid),
     Int(i32),
+    /// A Unix-second cutoff, as `i64` and not `Int`: the notices column is the
+    /// schema's `integer`, and PostgreSQL widens it to compare, while a cutoff
+    /// bound as `i32` would wrap in 2038 the way the pin's `int` cast does.
+    Long(i64),
     Text(&'a str),
 }
 
@@ -741,17 +749,24 @@ impl PgGroupsStore {
     }
 
     /// `DeleteOldInvites` (`PGSqlGroupsInvitesHandler.DeleteOld`
-    /// 456-466): the plugin's own statement, `"TMStamp"::abstime::timestamp`
-    /// included. PostgreSQL 16 removed `abstime`, the statement fails, and
-    /// `PGSQLFramework.ExecuteNonQuery` (55-75) swallows the failure and
-    /// answers 0, so the call answers success having removed nothing (TB row
-    /// in `docs/TRANQUILLITY_BUGS.md`). The port reproduces that split: a
-    /// statement error is swallowed and answered as success, a connection
-    /// error propagates, because the framework opens its connection outside
-    /// its `try`.
+    /// 456-466): the pin's statement without its cast. The plugin writes
+    /// `"TMStamp"::abstime::timestamp`, PostgreSQL 16 removed `abstime`, the
+    /// statement fails, `PGSQLFramework.ExecuteNonQuery` (55-75) swallows the
+    /// failure and answers 0, and the call removes nothing (TB266). The column
+    /// is the version 6 schema's `timestamp without time zone`, so the
+    /// comparison the cast was reaching for stands on its own:
+    /// `"TMStamp" < now() - INTERVAL '2 week'`, which is what the SQLite and
+    /// MySQL stores already issue and the same shape the Tranquillity PostgreSQL
+    /// offline-IM store writes against its own `TMStamp` column
+    /// (`PGSQLOfflineIMData.cs` 43, `CURRENT_DATE` rather than `now()`).
+    /// Ferroan removes the aged rows where the pin removes none, recorded as
+    /// `D-Q824`; the framework's split around the statement is kept — a
+    /// statement error is swallowed and answered as success, a connection error
+    /// propagates, because the framework opens its connection outside its
+    /// `try`.
     pub async fn delete_old_invites(&self) -> Result<(), StoreError> {
         let sql = format!(
-            "delete from {} where \"TMStamp\"::abstime::timestamp < now() - INTERVAL '2 week'",
+            "delete from {} where \"TMStamp\" < now() - INTERVAL '2 week'",
             self.table(&INVITES)
         );
         self.run_ignoring_statement_error(&sql, &[]).await
@@ -797,14 +812,27 @@ impl PgGroupsStore {
     }
 
     /// `DeleteOldNotices` (`PGSqlGroupsNoticesHandler.DeleteOld`
-    /// 482-492): the same swallowed statement as `delete_old_invites`, over
-    /// the `integer` `TMStamp` column.
+    /// 482-492): the pin's statement is the invites' cast over a column that is
+    /// not a timestamp at all. The version 6 schema gives the notices `TMStamp`
+    /// an `integer` of Unix seconds — `store_notice` writes one — so the cast
+    /// fails twice over and the swallowed failure left every notice in the
+    /// table (TB266). This binds the cutoff the SQLite and MySQL stores bind,
+    /// now minus [`OLD_ROWS_SECONDS`], against that column; the `i64` is
+    /// [`Bind::Long`] and not [`Bind::Int`] because a Unix second outgrows an
+    /// `i32` in 2038. Ferroan removes the aged rows where the pin removes none,
+    /// recorded as `D-Q824`; the framework's split around the statement is the
+    /// invites' and is not repeated here.
     pub async fn delete_old_notices(&self) -> Result<(), StoreError> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| {
+            StoreError::Row("the system clock is before the Unix epoch".to_string())
+        })?;
+        let cutoff = now.as_secs() as i64 - OLD_ROWS_SECONDS;
         let sql = format!(
-            "delete from {} where \"TMStamp\"::abstime::timestamp < now() - INTERVAL '2 week'",
+            "delete from {} where \"TMStamp\" < $1",
             self.table(&NOTICES)
         );
-        self.run_ignoring_statement_error(&sql, &[]).await
+        self.run_ignoring_statement_error(&sql, &[Bind::Long(cutoff)])
+            .await
     }
 
     // ----------------------------------------------------------- combinations
@@ -1338,6 +1366,7 @@ fn bind_all<'a>(
         query = match bind {
             Bind::Uuid(value) => query.bind(*value),
             Bind::Int(value) => query.bind(*value),
+            Bind::Long(value) => query.bind(*value),
             Bind::Text(value) => query.bind(*value),
         };
     }

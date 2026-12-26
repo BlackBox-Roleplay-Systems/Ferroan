@@ -79,6 +79,7 @@ use crate::state_doc::ParamValue;
 use ferroan_diag::{
     Kind, SCRIPT_EVENT_QUEUE, SCRIPT_EVENT_RETAIN, SCRIPT_OTHER_ANSWER, drop_bound,
 };
+use uuid::Uuid;
 
 /// Events one script will still queue. Phlox `MAX_EVENT_QUEUE_DEPTH`.
 pub const EVENT_QUEUE_DEPTH: usize = 64;
@@ -471,7 +472,7 @@ impl ObjectEvent {
 
     /// True for the three touch kinds: the state machine the pin's scheduler
     /// keeps beside the queue (`CheckAndResetTouchWait`,
-    /// `PhloxExecutionScheduler.cs` 1634-1668) acts on them.
+    /// `PhloxExecutionScheduler.cs` 1634-1664) acts on them.
     pub fn is_touch(self) -> bool {
         matches!(self, Self::TouchStart | Self::Touch | Self::TouchEnd)
     }
@@ -520,6 +521,47 @@ impl ObjectPost {
             i32::try_from(self.detect.len()).unwrap_or(i32::MAX)
         }
     }
+}
+
+/// The linkset parts one viewer touch routes through (Q837): the touched
+/// part, and — when the pin's pass rule carries the touch to it — the root.
+/// The pin's `ProcessObjectGrab` walks the same two parts
+/// (`Scene.PacketHandlers.cs` 315-429 at Pin10 `7dbaf74dd6`): the touched
+/// part takes the post when its scripts subscribe the event, and the root
+/// takes it when the touched part did not handle the event or the part
+/// carries `llPassTouches` (`LSLSystemAPI.cs` 11351 writes the flag the
+/// handler reads). Each part's item list is its LSL items in inventory
+/// order, the order the pin's `DrainPrimLane` walks
+/// (`PhloxEngine.cs` 2036-2044), so the posts go out in the pin's order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectTouchRoute {
+    /// The touched part's local id, for the readouts that name the part.
+    /// The gate never reads it: the pin's gate reads the parts'
+    /// subscription masks, and the local id only says which parts they are.
+    pub touched: u32,
+    /// Whether the touched part carries `llPassTouches`. True carries the
+    /// touch to the root as well as the touched part; false stops the walk
+    /// when the touched part handled the event, as the pin's
+    /// `if (!part.PassTouches) return;` does.
+    pub pass_touches: bool,
+    /// The touched part's LSL items in inventory order.
+    pub items: Vec<Uuid>,
+    /// The root part when the touched part is not the root, and `None` when
+    /// they are the same part: the pin's root branch then stands down
+    /// (`partLocalId != rootLocalId`, `Scene.PacketHandlers.cs`), and the
+    /// touched part's own post is the root's.
+    pub root: Option<ObjectTouchPart>,
+}
+
+/// One part of a touch route: the pin's `obj.RootPart` beside the touched
+/// part in `ProcessObjectGrab` (`Scene.PacketHandlers.cs` 315-429 at Pin10
+/// `7dbaf74dd6`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectTouchPart {
+    /// The part's local id, for the readouts that name it.
+    pub local_id: u32,
+    /// The part's LSL items in inventory order.
+    pub items: Vec<Uuid>,
 }
 
 /// The detect records one touch or collision post may carry (Q272).
@@ -608,8 +650,22 @@ pub struct LinkMessagePost {
     /// is a reference count, so the walk's cost stays in the items and the
     /// bound fixes what one fan-out can hold.
     pub text: Arc<[u8]>,
-    /// The call's `id`, the zero key when the pin's caller passed none.
-    pub key: [u8; 16],
+    /// The call's `id` as its text: the key argument's own text, the form the
+    /// scene boundary crossed it in (`executor.cpp`'s `scene_key` reader — a
+    /// compressed key's canonical 36-character spelling, an LSL-mode key's raw
+    /// text) and bounded by [`POST_KEY_BYTES`] under `script.scene-key-bytes`.
+    /// The pin coalesces only a null (`id ?? UUID.Zero.ToString()`,
+    /// `LSLSystemAPI.cs` 3082), and a script's key argument never reaches the
+    /// post as null: `NULL_KEY` crosses as its canonical zero text and the
+    /// delivery's push compresses it back to the zero key, while a text the
+    /// engine does not compress — `"token"`, the empty text, a spelling whose
+    /// dash slots hold another character — crosses whole, as the pin delivers
+    /// it. The push at delivery is the engine's string-to-key cast
+    /// (`luaSL_pushuuidlstring`, in `push_link_message_args`), which compresses
+    /// the canonical spelling and keeps every other text as the LSL-mode key
+    /// the pin's own delivery makes. Shared, not owned, as the `str` is: the
+    /// fan-out offers one post to every LSL item of a targeted prim.
+    pub key: Arc<[u8]>,
 }
 
 /// The cap on a posted `link_message` event's `str` bytes. Ferroan's own
@@ -621,8 +677,63 @@ pub struct LinkMessagePost {
 /// (`script.json-bytes`, `script.scene-list-bytes`), and it is the bound a
 /// string built at runtime already answers to on every other boundary. A post
 /// past it is refused before the command queues and reported under
-/// `script.link-message-bytes`. The key is fixed at 16 bytes and needs no cap.
+/// `script.link-message-bytes`. The `id`'s key text is a different bound and
+/// a different id: at most [`POST_KEY_BYTES`] bytes under
+/// `script.scene-key-bytes`, refused on the same post and reported there.
 pub const POST_LINK_TEXT_BYTES: usize = 1_048_576;
+
+/// The three values one posted `linkset_data` event carries: the store's
+/// action code, the entry's name and the entry's value, in the order the
+/// pin's `PostLinksetData` builds them (`LSLSystemAPI.cs` 17147-17154 at
+/// Pin10 `7dbaf74dd6` — `action`, `name ?? string.Empty`,
+/// `value ?? string.Empty`) and the order the handler's own parameters are
+/// in (`SupportedEventList.cs` 329-334's `{Integer, String, String}`, the
+/// engine's declaration the same, `builtins.txt` 1651 at SLua `a02d459a`).
+/// The action codes are the pin's `ScriptBaseClass.LINKSETDATA_*`
+/// (`LSL_Constants.cs` 1147-1150): RESET 0, UPDATE 1, DELETE 2 and
+/// MULTIDELETE 3, the last one Q442's multi-delete's and no body here
+/// posting it. The event's detect array is the empty one the post path
+/// carries: `PostObjectLinksetDataEvent` passes a null `DetectParams`
+/// (`PhloxEngine.cs` 2070-2076 at Pin10) and `ConvertDetectParams` turns
+/// even that into `Array.Empty` (2477-2479), so the payload carries no
+/// array of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinksetDataPost {
+    /// The store action: 0 a reset, 1 an update, 2 a delete.
+    pub action: i32,
+    /// The entry's name, empty for a reset. Shared, not owned: the frame's
+    /// fan-out offers one event to every LSL item of the linkset, and a
+    /// `Vec` here would copy the whole text once per item. The cap is
+    /// enforced in front of that fan-out — the frame's handler refuses an
+    /// oversized text before it walks the linkset's items — and again
+    /// inside `ScriptThread::post_linkset_data`, on every post that reaches
+    /// the thread from elsewhere. Cloning this field is a reference count,
+    /// so the walk's cost stays in the items and the bound fixes what one
+    /// fan-out can hold.
+    pub name: Arc<[u8]>,
+    /// The entry's value, empty for a delete and for a reset. Shared, as
+    /// `name` is: a write past the byte quota carries its whole value to
+    /// every script of the linkset, the pin bounding no text it posts.
+    pub value: Arc<[u8]>,
+}
+
+/// The cap on a posted `linkset_data` event's name and value bytes, each.
+/// Ferroan's own bound, not the pin's: `PostLinksetData` builds its
+/// `EventParams` from the write call's own strings and bounds no text
+/// (`LSLSystemAPI.cs` 17147-17154 at Pin10), so the only ceiling the pin
+/// has is the engine's script memory limit — 131072 bytes on both engines
+/// (`MemoryInfo.MAX_MEMORY`, `MemoryInfo.cs` 26 at Pin10; the SLua engine's
+/// `kDefaultMemoryLimit`, `Executor.h` 24), which the pin's own quota write
+/// already answers to. 1,048,576 is the script-chunk buffer bound
+/// (`script.chunk-bytes`, `executor.rs`'s `CHUNK_BYTES`), the number the
+/// other script-supplied-text bounds reuse (`script.json-bytes`,
+/// `script.scene-list-bytes`, `script.link-message-bytes`), and it is above
+/// every text the scene-call bridge can hand a handler: the two text
+/// arguments of `llLinksetDataWrite` crossed it under that bound already
+/// (`pure_string`'s cap, `executor.cpp`), so no post this row's fan-out
+/// makes can be longer. A post past it is refused before the command queues
+/// and reported under `script.linkset-data-bytes`.
+pub const POST_LINKSET_BYTES: usize = 1_048_576;
 
 /// The values one posted `http_response` event carries beside the script
 /// item it belongs to (Q372, P4.F3.8): the request id, the status and the
@@ -665,14 +776,270 @@ pub struct HttpResponsePost {
 /// configured value named in it.
 pub const POST_HTTP_BODY_BYTES: usize = 16_384;
 
+/// The two damage events one posted damage post carries (Q474): the pin's
+/// `PhloxEngine` raises `on_damage` before the amounts land and
+/// `final_damage` after them, to every script on every worn attachment
+/// (`PhloxEngine.cs` 1871-1897 and 1899-1911 at Pin10 `7dbaf74dd6`), each
+/// with the batch's entry count as its one integer argument
+/// (`new object[] { batch.Count }`, 1882 and 1905).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DamageEventKind {
+    /// `on_damage`: the handler may adjust the batch through
+    /// [`DamagePost::hook`] (`PhloxEngine.cs` 1932's adjustable detect
+    /// records), and the region's wait bounds it.
+    OnDamage,
+    /// `final_damage`: what landed, not waited on, and its detect records
+    /// carry no adjust hook (1932's `adjustable: false`).
+    FinalDamage,
+}
+
+impl DamageEventKind {
+    /// The engine's event index: the `LSLEvent` number the head carries
+    /// (`LSLBuiltins.h`'s `LUAU_LSL_EVENTS` in file order from 1 —
+    /// `OnDamage` 42, `FinalDamage` 43). The C boundary refuses an index
+    /// outside the two.
+    pub const fn index(self) -> i32 {
+        match self {
+            Self::OnDamage => 42,
+            Self::FinalDamage => 43,
+        }
+    }
+
+    /// The event's name as the settled queue phrase and the trace spell it:
+    /// the pin's `SupportedEventList.Events` members
+    /// (`SupportedEventList.cs` 67-68, `ON_DAMAGE` and `FINAL_DAMAGE`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::OnDamage => "ON_DAMAGE",
+            Self::FinalDamage => "FINAL_DAMAGE",
+        }
+    }
+
+    /// Whether the pin's post of this kind carries the adjust hook
+    /// (`PhloxEngine.cs` 1882's `adjustable: true` and 1905's `false`).
+    pub const fn adjustable(self) -> bool {
+        matches!(self, Self::OnDamage)
+    }
+}
+
+/// The write an `llAdjustDamage` inside an `on_damage` handler performs on
+/// the batch (Q474): the pin's `AdjustDamage` hook, `v => entry.Amount = v`
+/// (`PhloxEngine.cs` 1932), which `LSLSystemAPI.llAdjustDamage` invokes
+/// through the running event's detect record (`LSLSystemAPI.cs`
+/// 20143-20155). The scene side implements it over its own damage batch;
+/// the scripting side holds it as the handoff the handler's `llAdjustDamage`
+/// reads, so the adjustment lands before the amounts do.
+///
+/// `Send + Sync`: the post crosses from the frame thread to the script
+/// thread's queue and the handler calls back through it while the frame
+/// thread waits.
+// No `is_empty` beside the `len`: the trait is the two-method seam the pin's
+// own pair is — `DetectVars.Length` for the bound (20149) and the record's
+// `AdjustDamage` callback for the write — and nothing on the scripting side
+// asks whether a batch is empty. The one implementor, the scene's
+// `DamageBatch`, carries an `is_empty` of its own for the door's.
+#[allow(clippy::len_without_is_empty)]
+pub trait DamageAdjust: Send + Sync {
+    /// How many entries the batch holds: the bound `llAdjustDamage`'s
+    /// number is checked against, as the pin's detect array length is
+    /// (20149's `number >= vars.Length`).
+    fn len(&self) -> usize;
+
+    /// Rewrite entry `index`'s amount. An index past the end writes nothing,
+    /// as the pin's null-conditional does.
+    fn adjust(&self, index: usize, amount: f32);
+}
+
+/// One posted damage event (Q474): the kind, the batch's entry count the
+/// handler reads, the adjust hook the `on_damage` kind carries and the
+/// completion the region's bounded wait counts.
+///
+/// The pin posts `on_damage` per worn script item with one detect record per
+/// batch entry and a `Completed` callback that signals the door's
+/// `CountdownEvent` (`PhloxEngine.cs` 1880-1888); `final_damage` goes to the
+/// same items with no callback and no hook (1899-1911). The detect records
+/// themselves stay on the scene side until the `llDetectedDamage` row lands
+/// them (`docs/found/Q493.md` names the getters); what crosses here is the
+/// count the handler reads, the hook the adjust writes through and the
+/// completion the wait bounds.
+///
+/// The manual impls keep the queue's derives: the hook and the completion
+/// are trait objects with no value equality, so `PartialEq` compares the
+/// kind and the count and the presence of the two, and `Debug` names them
+/// without their contents.
+pub struct DamagePost {
+    /// Which of the two events this is.
+    pub kind: DamageEventKind,
+    /// The batch's entry count: the one integer argument the handler reads
+    /// (`new object[] { batch.Count }`, `PhloxEngine.cs` 1882 and 1905).
+    /// The batch is capped upstream at the region's damage bound, so the
+    /// count is a scalar the boundary checks, not a length to bound.
+    pub count: i32,
+    /// The adjust hook, `Some` for `on_damage` and `None` for
+    /// `final_damage` (`PhloxEngine.cs` 1932's adjustable flag).
+    pub hook: Option<Arc<dyn DamageAdjust>>,
+    /// The completion the door's wait counts: the frame's delivery signals
+    /// it once per post that finished or was dropped, as the pin's
+    /// `Completed` callback and its drop signals do (1885-1886 and
+    /// `PhloxExecutionScheduler.cs` 1751-1864). `final_damage` carries none
+    /// (the pin passes no callback, 1906).
+    pub done: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl Clone for DamagePost {
+    fn clone(&self) -> Self {
+        Self {
+            kind: self.kind,
+            count: self.count,
+            hook: self.hook.clone(),
+            done: self.done.clone(),
+        }
+    }
+}
+
+impl core::fmt::Debug for DamagePost {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("DamagePost")
+            .field("kind", &self.kind)
+            .field("count", &self.count)
+            .field("hook", &self.hook.as_ref().map(|_| ".."))
+            .field("done", &self.done.as_ref().map(|_| ".."))
+            .finish()
+    }
+}
+
+impl PartialEq for DamagePost {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.count == other.count
+            && self.hook.is_some() == other.hook.is_some()
+            && self.done.is_some() == other.done.is_some()
+    }
+}
+
+impl DamagePost {
+    /// Takes the completion out, leaving the post without one: the queue's
+    /// admission drop and the session's teardown paths signal it there, as
+    /// the pin signals a post that was not made (`PhloxEngine.cs` 1886).
+    pub(crate) fn take_done(&mut self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        self.done.take()
+    }
+}
+
+/// One posted target event (Q466, P4.G8.3): the four event types the target
+/// check raises, in the engine's own numbering. The pin's scene check posts
+/// the two `at` kinds once per reached target and the two `not_at` kinds once
+/// per script that missed at least one (`SceneObjectGroup.CheckAtTargets`,
+/// `SceneObjectGroup.cs` 6389-6479 at Pin10 `7dbaf74dd6`: the position arm's
+/// `TriggerAtTargetEvent` at 6420 and `TriggerNotAtTargetEvent` at 6428, the
+/// rotation arm's at 6467 and 6475), each through
+/// `EventManager.Trigger*TargetEvent` (`EventManager.cs` 2360, 2381, 2402 and
+/// 2423) into the engine's subscription (`PhloxEngine.cs` 1560-1586):
+/// `at_target` with the handle, the target position and the group's current
+/// position, `at_rot_target` with the handle, the target rotation and the
+/// group's current rotation, and the two `not_at` kinds with no arguments at
+/// all (`PhloxEngine.cs` 1570 and 1584 post `new object[0]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetEvent {
+    /// `at_target`: one reached position target, posted per target.
+    AtTarget,
+    /// `not_at_target`: a script that missed at least one position target,
+    /// posted once per script per check.
+    NotAtTarget,
+    /// `at_rot_target`: one reached rotation target, posted per target.
+    AtRotTarget,
+    /// `not_at_rot_target`: a script that missed at least one rotation
+    /// target, posted once per script per check.
+    NotAtRotTarget,
+}
+
+impl TargetEvent {
+    /// The engine's event index: the `LSLEvent` number the head carries
+    /// (20 `at_target` through 23 `not_at_rot_target`,
+    /// `LSLBuiltins.h`'s `LUAU_LSL_EVENTS` in file order from 1, which is the
+    /// order `builtins.txt` 1632-1635 declares the four in). Constant so the
+    /// handler mask's bit can name the same index, as [`ObjectEvent::index`]
+    /// does for the nine object events. The pin names the same four
+    /// `SupportedEventList.Events` members at 24-25 and 45-46 of
+    /// `SupportedEventList.cs`, in that file's own alphabetical numbering,
+    /// which is not these.
+    pub const fn index(self) -> i32 {
+        match self {
+            Self::AtTarget => 20,
+            Self::NotAtTarget => 21,
+            Self::AtRotTarget => 22,
+            Self::NotAtRotTarget => 23,
+        }
+    }
+
+    /// The event's name as the recording's trace and the harness's
+    /// `QueueText` spell it: the `SupportedEventList.Events` member the tap's
+    /// `Done.Type` prints, the same vocabulary [`ObjectEvent::name`] keeps for
+    /// the object events.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::AtTarget => "AT_TARGET",
+            Self::NotAtTarget => "NOT_AT_TARGET",
+            Self::AtRotTarget => "AT_ROT_TARGET",
+            Self::NotAtRotTarget => "NOT_AT_ROT_TARGET",
+        }
+    }
+
+    /// True for the two kinds that post no arguments at all: the pin raises
+    /// them with an empty `object[]` (`PhloxEngine.cs` 1570 and 1584), and the
+    /// drive hands the handler none (`builtins.txt` 1633 and 1635 declare both
+    /// with empty parameter lists).
+    pub const fn carries_no_args(self) -> bool {
+        matches!(self, Self::NotAtTarget | Self::NotAtRotTarget)
+    }
+}
+
+/// One posted target event and the values it carries (Q466): the event, the
+/// target's handle, the target position and the group position `at_target`
+/// posts, and the target rotation and the group rotation `at_rot_target`
+/// posts. The two `not_at` kinds carry no arguments, and the position pair
+/// and the rotation pair ride zero for the kinds that do not read them —
+/// [`ScriptThread::post_target`] refuses a non-finite value in the pair the
+/// posted kind does carry, the shape [`ScriptThread::post_object`] gives the
+/// ground position.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TargetPost {
+    /// The event the pin's subscription raises.
+    pub event: TargetEvent,
+    /// The target's handle, as `RegisterTargetWaypoint` and
+    /// `RegisterRotTargetWaypoint` answered it (`SceneObjectGroup.cs` 6264 and
+    /// 6316, each taking `m_scene.AllocateIntId()` at 6266 and 6318): the
+    /// first argument the two `at` kinds post, cast to `uint` at 6420 and
+    /// 6467. Zero for the two `not_at` kinds, which post none.
+    pub handle: i32,
+    /// The registered target position (`scriptPosTarget.targetPos`, stored raw
+    /// at 6321).
+    pub target: [f32; 3],
+    /// The group's position at the check (`m_rootPart.GroupPosition`, read
+    /// once at 6396 and posted as `pos` at 6420): the third argument
+    /// `at_target` posts.
+    pub pos: [f32; 3],
+    /// The registered target rotation (`scriptRotTarget.targetRot`, stored raw
+    /// at 6269 with no normalization).
+    pub target_rot: [f32; 4],
+    /// The group's rotation at the check (`m_rootPart.RotationOffset`, read
+    /// once at 6438 and posted as `rot` at 6467): the third argument
+    /// `at_rot_target` posts.
+    pub rot: [f32; 4],
+}
+
 /// One event posted to a held session's queue: a fired timer's `TIMER`, a
 /// listen event with its four arguments, a `remote_data` event with the
 /// module's five (Q443), a touch or collision event with its detect records
 /// (Q272), a `dataserver` event with the query key and the answer's text
 /// (Q375), a `changed` event with a part's mask, a `control` event with the
 /// agent's key and flags (Q432d), a `link_message` event with the pin's four
-/// (Q243), an `email` event with the mail's five (Q273a) or an `http_response`
-/// event with the request id, status and body (Q372).
+/// (Q243), an `email` event with the mail's five (Q273a), an `http_response`
+/// event with the request id, status and body (Q372), a `linkset_data`
+/// event with the store's three (Q440), an `object_rez` event with the
+/// rezzed root's key (Q450c), a damage event with the batch's count and
+/// the adjust handoff (Q474) or a target event with the values it posts
+/// (Q466).
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionPost {
     /// The `timer` a fired timer wake posts (`PhloxExecutionScheduler.cs`
@@ -719,24 +1086,90 @@ pub enum SessionPost {
     /// detect array is the empty one the pin passes
     /// (`new DetectParams[0]`, 15470), which [`PostedEvent::new`] carries.
     Email(crate::service::ServiceMail),
+    /// A `linkset_data` event, with the three values its `linkset_data()`
+    /// handler reads and the empty detect array the post path carries (Q440):
+    /// the frame posts one to every script of the linkset when a
+    /// `llLinksetData*` body changes the store, as the pin's
+    /// `PostObjectLinksetDataEvent` fans out to every prim of the group and
+    /// `DrainPrimLane` posts to every `LSLText` item in it
+    /// (`PhloxEngine.cs` 2070-2088 at Pin10). A script whose state has no
+    /// `linkset_data()` drops it at delivery, as the pin's `FindEventHandler`
+    /// does.
+    LinksetData(LinksetDataPost),
     /// An `http_response` event, with the values its `http_response()`
     /// handler reads (Q372): the module's pump posts every completed request
     /// to the prim it belongs to, the request id, the status and the body,
     /// and the metadata list the pin always leaves empty
     /// (`HttpRequest.cs` 76-110 at Pin10).
     HttpResponse(HttpResponsePost),
+    /// An `object_rez` event, with the rezzed object's root key its
+    /// `object_rez(key id)` handler reads (Q450c): the pin's `PostObjectRez`
+    /// posts one per rezzed group to the calling prim
+    /// (`LSLSystemAPI.cs` 6418-6423 at Pin10 `7dbaf74dd6`, the post at 6420),
+    /// and the engine's lane walks that prim's task inventory so every script
+    /// of it takes the same event (`PhloxEngine.DrainPrimLane`, 2036-2044). The
+    /// key is the 16 bytes the engine interns as a key, in the order
+    /// [`ControlPost`] states for the agent's key and a frame-side producer
+    /// takes from `Uuid::as_bytes()`; the detect array is the empty one the call builds
+    /// (`new DetectParams[0]`, 6420), which [`PostedEvent::new`] carries.
+    ObjectRez([u8; 16]),
+    /// An `attach` event, with the wearer's key its `attach(key avatar)`
+    /// handler reads (Q478): the pin's `AttachmentsModule.AttachObjectInternal`
+    /// ends the attach with `EventManager.TriggerOnAttach(group.LocalId,
+    /// group.FromItemID, sp.UUID)` (`AttachmentsModule.cs` 743 at Pin10
+    /// `7dbaf74dd6`, the `else` arm of the resumeScripts branch, 730-743), and
+    /// `PhloxEngine.OnAttach` posts the avatar's key through
+    /// `PostObjectEvent(localID, new EventParams("attach", new object[] {
+    /// avatarID.ToString() }, s_emptyDetectParams))` (`PhloxEngine.cs`
+    /// 1315-1323), the item id the pin carries unused. The key is the wearer's
+    /// 16 bytes, in the order [`ControlPost`] states for the agent's key and a
+    /// frame-side producer takes from `Uuid::as_bytes()`; the detect array is
+    /// the empty one the post builds, which [`PostedEvent::new`] carries, and
+    /// the engine's lane hands the one `EventParams` to every `LSLText` item of
+    /// the prim it walked (`PhloxEngine.DrainPrimLane`, 2036-2044).
+    Attach([u8; 16]),
+    /// A damage event, with the batch's count and the adjust handoff (Q474):
+    /// the region's damage delivery posts one to every script on every worn
+    /// attachment, as `PhloxEngine.OnAvatarDamage` and
+    /// `OnAvatarDamageApplied` post them (`PhloxEngine.cs` 1871-1911). The
+    /// detect array is the empty one the delivery carries until the
+    /// `llDetectedDamage` row lands the records.
+    Damage(DamagePost),
+    /// A `run_time_permissions` event, with the granted mask (Q809's channel):
+    /// the frame posts it to the one script whose `llRequestPermissions` the
+    /// granter's viewer answered, and to the script of a request the pin's own
+    /// lifecycle branches end (`LSLSystemAPI.cs` 3281-3283 for the implicit
+    /// grant, 3318-3320 for the answer, 3345-3352 for the zero agent and zero
+    /// mask and 3362-3369 for the absent granter, each
+    /// `PostScriptEvent(m_itemID, new EventParams("run_time_permissions", new
+    /// object[] { … }, new DetectParams[0]))`). The mask is the integer the
+    /// post builds — `(int)item.PermsMask` on the three grant paths and the
+    /// literal `0` on the two lifecycle ones — and the detect array is the
+    /// empty one the pin's call builds. A script whose state has no
+    /// `run_time_permissions()` handler drops the event at delivery, as the
+    /// pin's `FindEventHandler` does.
+    RunTimePermissions(i32),
+    /// A target event, with the values its handler reads (Q466): the region's
+    /// frame posts the check's results to every target's script — one
+    /// `at_target` or `at_rot_target` per reached target and one `not_at` per
+    /// script that missed, as the pin's `CheckAtTargets` posts them
+    /// (`SceneObjectGroup.cs` 6415-6430 and 6462-6477).
+    Target(TargetPost),
 }
 
 impl SessionPost {
     /// The admission kind Phlox queues this event under: `timer` is an
     /// overflow kind, a listen event, a `remote_data` event, an object event,
     /// the asker's own `dataserver` copy, a `changed` event, a `control` event,
-    /// a `link_message` and an `email` event ordinary ones — the pin keeps past
-    /// the depth limit only `ON_REZ`, `STATE_ENTRY`, `STATE_EXIT` and `TIMER`
-    /// (`OverflowsQueueLimit`, `PhloxExecutionScheduler.cs` 1996-1997) — and a
+    /// a `link_message`, an `email`, an `object_rez`, an `attach`, a
+    /// `linkset_data` and a target event ordinary ones — the pin keeps past
+    /// the depth limit only
+    /// `ON_REZ`, `STATE_ENTRY`, `STATE_EXIT` and `TIMER`
+    /// (`OverflowsQueueLimit`, `PhloxExecutionScheduler.cs` 1995-1997, whose
+    /// four names carry no `OBJECT_REZ`, `LINKSET_DATA` or target kind) — and a
     /// `dataserver` copy marked as another script's answer the other-answer
-    /// kind the half-depth pre-check drops (`PhloxExecutionScheduler.cs` 1787,
-    /// 1822).
+    /// kind the half-depth pre-check drops (`PhloxExecutionScheduler.cs`
+    /// 1787, 1822).
     fn posted(&self) -> Posted {
         match self {
             Self::Timer => Posted::Timer,
@@ -747,7 +1180,13 @@ impl SessionPost {
             | Self::Control(_)
             | Self::LinkMessage(_)
             | Self::Email(_)
-            | Self::HttpResponse(_) => Posted::Ordinary,
+            | Self::HttpResponse(_)
+            | Self::LinksetData(_)
+            | Self::ObjectRez(_)
+            | Self::Attach(_)
+            | Self::Damage(_)
+            | Self::RunTimePermissions(_)
+            | Self::Target(_) => Posted::Ordinary,
             Self::Dataserver(post) => {
                 if post.other_script {
                     Posted::OtherAnswer
@@ -779,9 +1218,21 @@ enum PostPayload {
     Control(ControlPost),
     /// An `email` event's five values (Q273a).
     Email(crate::service::ServiceMail),
+    /// A `linkset_data` event's three values (Q440).
+    LinksetData(LinksetDataPost),
     /// An `http_response` event's three values (Q372); the metadata list is
     /// the empty table the push writes, and the payload carries no slot.
     Http(HttpResponsePost),
+    /// An `object_rez` event's rezzed root key (Q450c).
+    ObjectRez([u8; 16]),
+    /// An `attach` event's wearer key (Q478).
+    Attach([u8; 16]),
+    /// A damage event's kind, count and handoff (Q474).
+    Damage(DamagePost),
+    /// A `run_time_permissions` event's granted mask (Q809).
+    RunTimePermissions(i32),
+    /// A target event's values (Q466).
+    Target(TargetPost),
 }
 
 /// The front of a [`PostedQueue`], by reference: what one drive is handed to
@@ -806,8 +1257,20 @@ pub enum PostRef<'a> {
     Control(&'a ControlPost),
     /// An `email` event, with its five values (Q273a).
     Email(&'a crate::service::ServiceMail),
+    /// A `linkset_data` event, with its three values (Q440).
+    LinksetData(&'a LinksetDataPost),
     /// An `http_response` event, with its three values (Q372).
     HttpResponse(&'a HttpResponsePost),
+    /// An `object_rez` event, with the rezzed root's key (Q450c).
+    ObjectRez(&'a [u8; 16]),
+    /// An `attach` event, with the wearer's key (Q478).
+    Attach(&'a [u8; 16]),
+    /// A damage event, with its kind, count and handoff (Q474).
+    Damage(&'a DamagePost),
+    /// A `run_time_permissions` event, with its granted mask (Q809).
+    RunTimePermissions(&'a i32),
+    /// A target event, with its values (Q466).
+    Target(&'a TargetPost),
 }
 
 /// One held session's posted-event queue: the kinds ride [`EventQueue`], the
@@ -820,8 +1283,12 @@ pub enum PostRef<'a> {
 /// `Object` kind's holds the event's detect records (Q272), a `Dataserver`
 /// kind's holds the query key and the answer's text (Q375), a `Changed`
 /// kind's its mask, a `Control` kind's its key and flags (Q432d), an `Email`
-/// kind's the mail's five (Q273a) and an `HttpResponse` kind's holds the
-/// request id, status and body (Q372).
+/// kind's the mail's five (Q273a), an `HttpResponse` kind's holds the request
+/// id, status and body (Q372), a `LinksetData` kind's the store's three
+/// (Q440), an `ObjectRez` kind's the rezzed root's key (Q450c), an `Attach`
+/// kind's the wearer's key (Q478), a `Damage` kind's the batch's count and
+/// handoff (Q474) and a `Target` kind's the values the target check posts
+/// (Q466).
 ///
 /// This is the queue a fired timer's `TIMER` waits in while its script sleeps
 /// and a listen event waits in while its script is busy (P4.6), the queue a
@@ -829,8 +1296,8 @@ pub enum PostRef<'a> {
 /// collision event waits in while its script sleeps or runs (Q272), the queue
 /// a `dataserver` answer waits in while its script sleeps on the reader's own
 /// pause (Q375), the queue a `changed` or `control` event waits in (Q432d),
-/// and the queue an `email` event waits in (Q273a). Delivery takes the front,
-/// as that queue runs.
+/// the queue an `email` event waits in (Q273a) and the queue a `linkset_data`
+/// event waits in (Q440). Delivery takes the front, as that queue runs.
 #[derive(Debug, Default)]
 pub struct PostedQueue {
     kinds: EventQueue,
@@ -868,7 +1335,15 @@ impl PostedQueue {
             Some(Some(PostPayload::Changed(change))) => Some(PostRef::Changed(change)),
             Some(Some(PostPayload::Control(control))) => Some(PostRef::Control(control)),
             Some(Some(PostPayload::Email(mail))) => Some(PostRef::Email(mail)),
+            Some(Some(PostPayload::LinksetData(post))) => Some(PostRef::LinksetData(post)),
             Some(Some(PostPayload::Http(http))) => Some(PostRef::HttpResponse(http)),
+            Some(Some(PostPayload::ObjectRez(root))) => Some(PostRef::ObjectRez(root)),
+            Some(Some(PostPayload::Attach(key))) => Some(PostRef::Attach(key)),
+            Some(Some(PostPayload::Damage(damage))) => Some(PostRef::Damage(damage)),
+            Some(Some(PostPayload::RunTimePermissions(mask))) => {
+                Some(PostRef::RunTimePermissions(mask))
+            }
+            Some(Some(PostPayload::Target(target))) => Some(PostRef::Target(target)),
             None => None,
         }
     }
@@ -905,7 +1380,13 @@ impl PostedQueue {
             SessionPost::Changed(change) => Some(PostPayload::Changed(change)),
             SessionPost::Control(control) => Some(PostPayload::Control(control)),
             SessionPost::Email(mail) => Some(PostPayload::Email(mail)),
+            SessionPost::LinksetData(post) => Some(PostPayload::LinksetData(post)),
             SessionPost::HttpResponse(http) => Some(PostPayload::Http(http)),
+            SessionPost::ObjectRez(root) => Some(PostPayload::ObjectRez(root)),
+            SessionPost::Attach(key) => Some(PostPayload::Attach(key)),
+            SessionPost::Damage(damage) => Some(PostPayload::Damage(damage)),
+            SessionPost::RunTimePermissions(mask) => Some(PostPayload::RunTimePermissions(mask)),
+            SessionPost::Target(target) => Some(PostPayload::Target(target)),
         };
         self.payloads.push_back(payload);
         true
@@ -925,7 +1406,47 @@ impl PostedQueue {
             Some(PostPayload::Changed(change)) => Some(SessionPost::Changed(change)),
             Some(PostPayload::Control(control)) => Some(SessionPost::Control(control)),
             Some(PostPayload::Email(mail)) => Some(SessionPost::Email(mail)),
+            Some(PostPayload::LinksetData(post)) => Some(SessionPost::LinksetData(post)),
             Some(PostPayload::Http(http)) => Some(SessionPost::HttpResponse(http)),
+            Some(PostPayload::ObjectRez(root)) => Some(SessionPost::ObjectRez(root)),
+            Some(PostPayload::Attach(key)) => Some(SessionPost::Attach(key)),
+            Some(PostPayload::Damage(damage)) => Some(SessionPost::Damage(damage)),
+            Some(PostPayload::RunTimePermissions(mask)) => {
+                Some(SessionPost::RunTimePermissions(mask))
+            }
+            Some(PostPayload::Target(target)) => Some(SessionPost::Target(target)),
+        }
+    }
+
+    /// Queue a damage post, answering the post back when the admission rules
+    /// drop it (Q474): the pin's damage delivery signals the door's
+    /// completion for every post that was not made
+    /// (`PhloxEngine.cs` 1884-1886, `AddCount` then `Signal` on a false
+    /// answer), so the drop must reach the caller's callback instead of
+    /// dying inside the push. The kind queues ordinary, as
+    /// [`SessionPost::posted`] rules it.
+    pub fn push_damage(&mut self, post: DamagePost) -> Result<(), DamagePost> {
+        if !self.kinds.push(PostedEvent::new(Posted::Ordinary)) {
+            return Err(post);
+        }
+        self.payloads.push_back(Some(PostPayload::Damage(post)));
+        Ok(())
+    }
+
+    /// Signal every queued damage post's completion and leave the posts
+    /// queued (Q474): the session teardown paths run this where the pin's
+    /// delivery sweep signals every event of a script that is not here
+    /// (`PhloxExecutionScheduler.cs` 1751-1752, "A waiter must not wait for
+    /// a script that is not here"), so the door's waiter is never left
+    /// counting a handler that cannot finish. A post whose handler already
+    /// ran or dropped is no longer queued, so each completion signals once.
+    pub fn take_damage_dones(&mut self) {
+        for payload in self.payloads.iter_mut() {
+            if let Some(PostPayload::Damage(post)) = payload
+                && let Some(done) = post.take_done()
+            {
+                done();
+            }
         }
     }
 
@@ -970,9 +1491,17 @@ impl PostedQueue {
     /// touch or collision event (Q272), `DATASERVER` for a dataserver event
     /// (Q375, the pin's enum member at 32 in `SupportedEventList.cs`'s
     /// `DATASERVER`), `CHANGED` for a changed event, `CONTROL` for a control
-    /// event (Q432d), `LINK_MESSAGE` for a link message (Q243) and `EMAIL` for
-    /// an email event (Q273a), as the harness's `QueueText` spells the event
-    /// types.
+    /// event (Q432d), `LINK_MESSAGE` for a link message (Q243), `EMAIL` for
+    /// an email event (Q273a), `LINKSET_DATA` for a linkset-data event (Q440,
+    /// the pin's enum member at 60 in `SupportedEventList.cs`'s
+    /// `LINKSET_DATA`), `OBJECT_REZ` for an `object_rez` event
+    /// (Q450c, the pin's own enum member `SupportedEventList.Events.OBJECT_REZ`
+    /// at 47, whose value is 24), `ATTACH` for an `attach` event (Q478, the
+    /// pin's own enum member `SupportedEventList.Events.ATTACH` at 26, whose
+    /// value is 3) and the event's own name for a target event (Q466, the pin's
+    /// own enum members `AT_ROT_TARGET` and `AT_TARGET` at 24 and 25 of
+    /// `SupportedEventList.cs`, `NOT_AT_ROT_TARGET` and `NOT_AT_TARGET` at 45
+    /// and 46), as the harness's `QueueText` spells the event types.
     pub fn kind_names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.payloads.iter().map(|payload| match payload {
             None => "TIMER",
@@ -984,7 +1513,13 @@ impl PostedQueue {
             Some(PostPayload::Changed(_)) => "CHANGED",
             Some(PostPayload::Control(_)) => "CONTROL",
             Some(PostPayload::Email(_)) => "EMAIL",
+            Some(PostPayload::LinksetData(_)) => "LINKSET_DATA",
             Some(PostPayload::Http(_)) => "HTTP_RESPONSE",
+            Some(PostPayload::ObjectRez(_)) => "OBJECT_REZ",
+            Some(PostPayload::Attach(_)) => "ATTACH",
+            Some(PostPayload::Damage(damage)) => damage.kind.name(),
+            Some(PostPayload::RunTimePermissions(_)) => "RUN_TIME_PERMISSIONS",
+            Some(PostPayload::Target(target)) => target.event.name(),
         })
     }
 }
@@ -1367,11 +1902,14 @@ mod tests {
     /// iwGetAgentData`. The pin's parked call is `iwGetAgentData`, which the engine
     /// cannot compile — `builtins.txt` does not declare it, so the compiler refuses the
     /// source (the S1.2 compiler patch that would declare it is future work). The
-    /// stand-in is `llReadKeyValue`, which the pin defers on the same service lane
-    /// (`SyscallShim.cs`) and which `builtins.txt` does declare; the stand-in scripts
-    /// are the recorded ones with that one call swapped, and the async scripts run
-    /// verbatim. The line records the pin's function name, which the stand-in does not
-    /// reproduce, so it is classified pending with that reason rather than claimed.
+    /// stand-in is `llRequestSimulatorData`, which the pin defers on the same
+    /// service lane (`SyscallShim.cs`, Q460's own call) and which `builtins.txt`
+    /// does declare; it is not one of the six key-value names Q445's admission
+    /// seats per session, where a thread-level stand-in would be shadowed by the
+    /// session's own body. The stand-in scripts are the recorded ones with that one
+    /// call swapped, and the async scripts run verbatim. The line records the pin's
+    /// function name, which the stand-in does not reproduce, so it is classified
+    /// pending with that reason rather than claimed.
     ///
     /// The coverage check fails when a recorded line is neither matched by the Rust
     /// path nor pending, or when a pending line is no longer recorded, so nothing
@@ -1472,7 +2010,7 @@ mod tests {
         // observations against the recorded lines. The async scripts are the recorded
         // ones, byte for byte. The two sections whose recorded call the engine cannot
         // compile take the recorded body and substitute the stand-in's call —
-        // `iwGetAgentData` for `llReadKeyValue`, the reason the one pending line stays
+        // `iwGetAgentData` for `llRequestSimulatorData`, the reason the one pending line stays
         // pending — so what they replay is tied to `service.lsl` the way the async
         // section's is, by the hash check above rather than by a literal written
         // beside it.
@@ -1495,28 +2033,39 @@ mod tests {
             recorded_body("deadline-first"),
             &mut matched,
         );
-        let async_scripts: Vec<&str> = parts
-            .iter()
-            .filter(|(name, _)| name.starts_with("async-"))
-            .map(|(_, body)| body.as_str())
-            .collect();
+        // The `async-cap` section is not replayed here any more. Q484b
+        // (P4.G9.10b) moved `llRequestUsername` off the lane's placeholder and
+        // onto the scene route, whose body the frame thread answers and whose
+        // prim-wide delivery a lane worker cannot reach (D-Q370), so the eight
+        // recorded scripts — the pin's own bytes, hashed above — need a real
+        // frame. The section is replayed against one in
+        // `crates/ferroan-scene/src/frame/tests/name_requests_async_cap_replay.rs`,
+        // which compares these same lines unchanged. This test keeps the three
+        // sections that need no frame and classifies the moved ones, so the
+        // coverage check below still proves nothing unclassified is left.
         assert_eq!(
-            async_scripts.len(),
+            parts
+                .iter()
+                .filter(|(name, _)| name.starts_with("async-"))
+                .count(),
             8,
-            "the recording's eight async scripts"
+            "the recording's eight async scripts, which the frame replay owns"
         );
-        replay_async_cap(&section_lines("async-cap"), &async_scripts, &mut matched);
+        let moved: &[String] = &service_call_lane_moved_to_the_frame();
 
         // What stays pending Q273, by its recorded line: the pin's parked call names
         // `iwGetAgentData`, which the engine cannot compile, so the stand-in's call is
-        // `llReadKeyValue` and this line is not reproduced. Every other line is matched.
+        // `llRequestSimulatorData` and this line is not reproduced. Every other line is matched.
         let pending: &[&str] = SERVICE_CALL_LANE_PENDING;
 
-        // Coverage: every recorded observation is matched by the Rust lane or pending
-        // Q273, once each, and nothing else is claimed.
+        // Coverage: every recorded observation is matched by the Rust lane, pending
+        // Q273, or moved to the frame replay, once each, and nothing else is claimed.
         let mut want: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
         for line in pending {
             *want.entry(*line).or_default() += 1;
+        }
+        for line in moved {
+            *want.entry(line.as_str()).or_default() += 1;
         }
         for line in &matched {
             *want.entry(line.as_str()).or_default() += 1;
@@ -1532,13 +2081,42 @@ mod tests {
         );
         // The matched lines are exactly the recording's, once each: a replay that
         // matched a line twice or invented one fails here.
-        assert_eq!(matched.len(), recorded.len() - pending.len());
+        assert_eq!(
+            matched.len(),
+            recorded.len() - pending.len() - moved.len(),
+            "the three sections this test replays cover every recorded line but the \
+             pending one and the moved section"
+        );
+    }
+
+    /// The `async-cap` section's recorded lines, moved out of this test by Q484b
+    /// (P4.G9.10b) to the frame replay named above, which compares them
+    /// unchanged. They are listed rather than derived from the recording so that
+    /// a regenerated `service.txt` reddens here until both sides are read: the
+    /// section's whole subject is six places in flight and two behind them, and
+    /// a recording that stopped carrying those numbers would have to say so.
+    fn service_call_lane_moved_to_the_frame() -> Vec<String> {
+        let mut moved = vec![
+            "async-cap|workers 6".to_owned(),
+            "async-cap|queued 2".to_owned(),
+            "async-cap|parked 8".to_owned(),
+            "async-cap|entered 6".to_owned(),
+        ];
+        for index in 0..8 {
+            moved.push(format!("async-cap|ask {index} key"));
+        }
+        for index in 0..8 {
+            moved.push(format!("async-cap|ds {index} Lane User{index}"));
+        }
+        moved.push("async-cap|workers after 0".to_owned());
+        moved.push("async-cap|queued after 0".to_owned());
+        moved
     }
 
     /// The recorded line that stays pending Q273: the pin's parked call names
     /// `iwGetAgentData`, which the engine cannot compile (`builtins.txt` does not
     /// declare it, so the compiler refuses the source), so the stand-in's call is
-    /// `llReadKeyValue`. The line records the pin's function name, which the
+    /// `llRequestSimulatorData`. The line records the pin's function name, which the
     /// stand-in does not reproduce, so it is classified pending with that reason
     /// rather than claimed. Every other recorded line is matched by the Rust lane.
     const SERVICE_CALL_LANE_PENDING: &[&str] = &["parked|call iwGetAgentData"];
@@ -1697,6 +2275,21 @@ mod tests {
     /// sink recording only the says — what the async section's own sink did
     /// before it was folded into [`note_sink`] — would let a section pass it
     /// with a session faulted, so the guard is only as good as this pairing.
+    ///
+    /// The call is `llRequestSimulatorData` and not either of the two names
+    /// this test reached for before. Q484b (P4.G9.10b) moved
+    /// `llRequestUsername` to the scene route, where the frame thread answers
+    /// it, so a lane body registered under that name is dead and the session
+    /// faults with the bridge's no-host refusal instead of the body's own
+    /// text. `llReadKeyValue`, taken as the replacement then, is shadowed by
+    /// Q445: admission seats the six key-value names per session whether or
+    /// not the start carries facts, and the session's own seat wins over a
+    /// thread-level registration under the same name — so the body above never
+    /// runs and the wait below times out. `llRequestSimulatorData` sits outside
+    /// the six, is still a lane call, and is the stand-in [`stand_in`] already
+    /// substitutes for `iwGetAgentData`; it is registered at `executor.cpp`
+    /// 12482 on the service lane the pin's `Defer` shim routes it on, and its
+    /// wire carries a key and the integer this call passes.
     #[test]
     fn a_faulting_session_reaches_the_match_guard() {
         use crate::executor::CHANGED_REGION_START;
@@ -1704,10 +2297,10 @@ mod tests {
         let mut thread = ScriptThread::start().expect("the script thread starts");
         thread
             .lane_register(
-                "llRequestUsername",
+                "llRequestSimulatorData",
                 LaneRegistration {
-                    kind: LaneKind::Async,
-                    failure: LaneAnswer::Void,
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::String(Vec::new()),
                     body: Arc::new(|_args| {
                         Err(LaneFault {
                             message: "the body is broken".to_owned(),
@@ -1723,7 +2316,7 @@ mod tests {
                 asset(500),
                 b"default {\
                    state_entry() {\
-                       llRequestUsername(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                       llRequestSimulatorData(\"5a5a5a5a-0000-4000-8000-00000000a270\", 1);\
                    }\
                }",
                 CHANGED_REGION_START,
@@ -1757,34 +2350,22 @@ mod tests {
             .map(|arg| match arg {
                 LaneArg::String(bytes) | LaneArg::Key(bytes) => bytes.clone(),
                 LaneArg::Int(value) => value.to_le_bytes().to_vec(),
+                LaneArg::Float(value) => value.to_le_bytes().to_vec(),
             })
             .unwrap_or_default()
     }
 
-    /// The async lane's name for an agent key, as the recording's `ds i Lane Useri`
-    /// lines name them. The eight keys are the last four bytes of `service.lsl`.
-    fn async_name(key: &[u8]) -> Option<&'static str> {
-        let suffix = key.len().checked_sub(4)?;
-        Some(match &key[suffix..] {
-            b"c270" => "Lane User0",
-            b"d270" => "Lane User1",
-            b"e270" => "Lane User2",
-            b"f270" => "Lane User3",
-            b"a271" => "Lane User4",
-            b"b271" => "Lane User5",
-            b"c271" => "Lane User6",
-            b"d271" => "Lane User7",
-            _ => return None,
-        })
-    }
-
     /// The stand-in for a recorded body. The recording's parked call is
     /// `iwGetAgentData`, which the engine cannot compile — `builtins.txt` does not
-    /// declare it — so the replayed script calls `llReadKeyValue`, which the pin
-    /// defers on the same service lane and `builtins.txt` does declare, and which
-    /// is why the one pending line stays pending. The stand-in takes the key alone
-    /// where the recording's call takes a key and a data name, so the substitution
-    /// drops the second argument.
+    /// declare it — so the replayed script calls `llRequestSimulatorData`, which
+    /// the pin defers on the same service lane (Q460's own call) and which
+    /// `builtins.txt` does declare, and which is why the one pending line stays
+    /// pending. Q445's admission seats the six key-value names per session whether
+    /// or not the start carries facts, so a stand-in under those names would be
+    /// shadowed by the session's own body; this name sits outside the six. The
+    /// stand-in takes the key alone where the recording's call takes a key and a
+    /// data name, so the substitution drops the second argument and appends the
+    /// integer the stand-in's wire declares.
     ///
     /// Derived from the recorded body rather than written out beside it, so the two
     /// cannot drift apart: the body comes from `service.lsl` under the hash check
@@ -1792,7 +2373,7 @@ mod tests {
     /// the substitution nothing to do and the assertion below fails.
     fn stand_in(recorded: &str) -> String {
         const CALL: &str = "iwGetAgentData(";
-        const STAND_IN: &str = "llReadKeyValue(";
+        const STAND_IN: &str = "llRequestSimulatorData(";
         let mut out = String::with_capacity(recorded.len());
         let mut rest = recorded;
         let mut swapped = 0usize;
@@ -1802,12 +2383,13 @@ mod tests {
             let args = &rest[at + CALL.len()..];
             match args.find(')') {
                 Some(close) => {
-                    // The key is the first argument; the stand-in takes none after
-                    // it, so everything from the comma on is dropped.
+                    // The key is the first argument; the stand-in's wire carries
+                    // one more integer after it, so everything from the comma on
+                    // is dropped and the fixed second argument appended.
                     let head = &args[..close];
                     let key = head.split_once(',').map_or(head, |(key, _)| key);
                     out.push_str(key);
-                    out.push(')');
+                    out.push_str(", 1)");
                     rest = &args[close + 1..];
                     swapped += 1;
                 }
@@ -1855,7 +2437,7 @@ mod tests {
         let body_gate = Arc::clone(&gate);
         thread
             .lane_register(
-                "llReadKeyValue",
+                "llRequestSimulatorData",
                 LaneRegistration {
                     kind: LaneKind::Service,
                     failure: LaneAnswer::String(Vec::new()),
@@ -2025,7 +2607,7 @@ mod tests {
         let body_second = Arc::clone(&second_gate);
         thread
             .lane_register(
-                "llReadKeyValue",
+                "llRequestSimulatorData",
                 LaneRegistration {
                     kind: LaneKind::Service,
                     failure: LaneAnswer::String(Vec::new()),
@@ -2195,156 +2777,6 @@ mod tests {
         thread.stop().expect("the thread stops");
     }
 
-    /// The async-cap section: eight `llRequestUsername` calls, each a long syscall
-    /// the lane runs on its drain workers, cap 6. The lane saturates at 6 workers
-    /// with 2 queued and 8 scripts parked; the gate then opens, every call answers
-    /// with its own user's name and a 100 ms delay, and the workers drain.
-    fn replay_async_cap(lines: &[String], async_scripts: &[&str], matched: &mut Vec<String>) {
-        use crate::executor::CHANGED_REGION_START;
-        use crate::lane::{
-            LaneAnswer, LaneEvent, LaneFault, LaneKind, LaneOutcome, LaneRegistration,
-        };
-
-        let mut thread = ScriptThread::start().expect("the script thread starts");
-        let gate = LaneGate::new();
-        let _gate_guard = GateGuard(vec![Arc::clone(&gate)]);
-        let body_gate = Arc::clone(&gate);
-        thread
-            .lane_register(
-                "llRequestUsername",
-                LaneRegistration {
-                    kind: LaneKind::Async,
-                    failure: LaneAnswer::Void,
-                    body: Arc::new(move |args| {
-                        body_gate.run();
-                        let key = arg_text(args);
-                        let name = async_name(&key).ok_or_else(|| LaneFault {
-                            message: "unexpected agent key".to_owned(),
-                        })?;
-                        Ok(LaneOutcome {
-                            value: LaneAnswer::Key(key.clone()),
-                            delay_ms: 100,
-                            event: Some(LaneEvent {
-                                key,
-                                data: name.as_bytes().to_vec(),
-                            }),
-                            email: None,
-                        })
-                    }),
-                },
-            )
-            .expect("the body registers");
-        let notes = Arc::new(Mutex::new(Vec::new()));
-        for (index, script) in async_scripts.iter().enumerate() {
-            // Every session of this section shares one notes vector, and the
-            // sink is the one `lane_note_sink` uses, so a fault here reaches
-            // `assert_no_faults` at the end instead of being discarded.
-            let sink = note_sink(Arc::clone(&notes));
-            let item = uuid::Uuid::from_u128(400 + index as u128);
-            thread
-                .region_start(
-                    item,
-                    asset(item.as_u128()),
-                    script.as_bytes(),
-                    CHANGED_REGION_START,
-                    true,
-                    sink,
-                    test_routing(),
-                    None,
-                )
-                .expect("an async start opens");
-        }
-
-        // The lane saturates: 6 workers, each holding one call at the gate, 2 calls
-        // queued, all 8 scripts parked.
-        lane_poll("the async lane to saturate", || {
-            let stats = thread.lane_stats().expect("the stats read");
-            stats.async_workers == 6
-                && stats.async_queued == 2
-                && stats.parked == 8
-                && gate.enter_count() == 6
-        });
-        let saturated = thread.lane_stats().expect("the stats read");
-        let saturated_entered = gate.enter_count();
-
-        // The gate opens: every queued call runs, every script answers with its own
-        // user's name and the 100 ms sleep the answer carries, and the workers drain.
-        gate.open();
-        lane_poll("the async calls to all answer", || {
-            let notes = notes.lock().expect("lane notes");
-            (0..8).all(|index| {
-                let ask = format!("ask {index} key");
-                let ds = format!("ds {index} Lane User{index}");
-                notes.contains(&ask) && notes.contains(&ds)
-            })
-        });
-        lane_poll("the async workers to drain", || {
-            let stats = thread.lane_stats().expect("the stats read");
-            stats.async_workers == 0 && stats.async_queued == 0
-        });
-        let drained = thread.lane_stats().expect("the stats read");
-        let final_notes = notes.lock().expect("lane notes").clone();
-
-        for line in lines {
-            let (key, value) = split_key_value(line);
-            let observed = value.rsplit(' ').next().unwrap_or(value);
-            match key {
-                "workers" if value == "6" => {
-                    assert_eq!(
-                        value,
-                        saturated.async_workers.to_string(),
-                        "async-cap workers"
-                    );
-                    matched.push(format!("async-cap|{line}"));
-                }
-                "queued" if value == "2" => {
-                    assert_eq!(
-                        value,
-                        saturated.async_queued.to_string(),
-                        "async-cap queued"
-                    );
-                    matched.push(format!("async-cap|{line}"));
-                }
-                "parked" => {
-                    assert_eq!(value, saturated.parked.to_string(), "async-cap parked");
-                    matched.push(format!("async-cap|{line}"));
-                }
-                "entered" => {
-                    assert_eq!(value, saturated_entered.to_string(), "async-cap entered");
-                    matched.push(format!("async-cap|{line}"));
-                }
-                // The recorded line is the say's whole text: `ask i key` and
-                // `ds i Lane Useri` are what the scripts say.
-                "ask" | "ds" => {
-                    assert!(
-                        final_notes.iter().any(|s| *s == line.as_str()),
-                        "async-cap {line}"
-                    );
-                    matched.push(format!("async-cap|{line}"));
-                }
-                "workers" => {
-                    assert_eq!(
-                        observed,
-                        drained.async_workers.to_string(),
-                        "async-cap {line}"
-                    );
-                    matched.push(format!("async-cap|{line}"));
-                }
-                "queued" => {
-                    assert_eq!(
-                        observed,
-                        drained.async_queued.to_string(),
-                        "async-cap {line}"
-                    );
-                    matched.push(format!("async-cap|{line}"));
-                }
-                other => panic!("unhandled async-cap line: {other}"),
-            }
-        }
-        assert_no_faults(&notes);
-        thread.stop().expect("the thread stops");
-    }
-
     struct Fixture {
         depth: usize,
         other: usize,
@@ -2502,14 +2934,15 @@ mod tests {
 
     /// The pin's `llMessageLinked` post (Q243): the sender's link number,
     /// `num`, `str` and the key, as `LSLSystemAPI.cs` 3081-3082 builds them at
-    /// Pin10. The key is the recording's own — every byte of
-    /// `42424242-4242-4242-4242-424242424242` is `0x42`.
+    /// Pin10. The key is the recording's own — the Q243 recording's id text,
+    /// `42424242-4242-4242-4242-424242424242`, which crosses whole and whose
+    /// delivery cast compresses back to the sixteen `0x42` bytes.
     fn link_message(sender_link: i32, num: i32, text: &[u8]) -> SessionPost {
         SessionPost::LinkMessage(LinkMessagePost {
             sender_link,
             num,
             text: Arc::from(text.to_vec()),
-            key: [0x42; 16],
+            key: Arc::from(b"42424242-4242-4242-4242-424242424242".to_vec()),
         })
     }
 
@@ -2568,7 +3001,7 @@ mod tests {
                 sender_link: 1,
                 num: 42,
                 text: Arc::from(b"hello".to_vec()),
-                key: [0x42; 16],
+                key: Arc::from(b"42424242-4242-4242-4242-424242424242".to_vec()),
             })),
             "the front is not the queued link message with its arguments"
         );
@@ -2649,6 +3082,91 @@ mod tests {
         );
         assert_eq!(queue.pop(), None);
         assert!(queue.is_empty());
+    }
+
+    /// The `object_rez` event (Q450c) joins the posted queue with its payload:
+    /// the rezzed root's 16 bytes ride the payload deque in lockstep with the
+    /// kind, the recorded phrase names the waiting kinds in order, and the
+    /// front ref names the bytes the drive's pusher reads. Two posts of
+    /// different keys are the point — a payload deque that lost lockstep with
+    /// its kinds would hand the second post's front the first post's key, and
+    /// the handler would print a key the region never posted.
+    #[test]
+    fn the_posted_queue_keeps_object_rez_events() {
+        let first = [0x45; 16];
+        let second = [0x46; 16];
+        let mut queue = PostedQueue::new();
+        assert!(queue.push(SessionPost::Timer));
+        assert!(queue.push(SessionPost::ObjectRez(first)));
+        assert!(queue.push(SessionPost::Changed(8)));
+        assert!(queue.push(SessionPost::ObjectRez(second)));
+        assert_eq!(queue.len(), 4);
+        assert_eq!(
+            queue.kind_names().collect::<Vec<_>>(),
+            ["TIMER", "OBJECT_REZ", "CHANGED", "OBJECT_REZ"],
+            "the recorded phrase is not the waiting kinds in order"
+        );
+        assert_eq!(queue.pop(), Some(SessionPost::Timer));
+        assert_eq!(
+            queue.front(),
+            Some(PostRef::ObjectRez(&first)),
+            "the front does not name the rezzed root's key the drive reads"
+        );
+        assert_eq!(
+            queue.pop(),
+            Some(SessionPost::ObjectRez(first)),
+            "the first post lost its key"
+        );
+        assert_eq!(
+            queue.pop(),
+            Some(SessionPost::Changed(8)),
+            "the queue lost the event between the two posts"
+        );
+        assert_eq!(
+            queue.front(),
+            Some(PostRef::ObjectRez(&second)),
+            "the second post's front is not its own key"
+        );
+        assert_eq!(
+            queue.pop(),
+            Some(SessionPost::ObjectRez(second)),
+            "the second post lost its key or took the first's"
+        );
+        assert_eq!(queue.pop(), None);
+        assert!(queue.is_empty());
+    }
+
+    /// The event is ordinary on admission: the pin's four overflow names carry
+    /// no `OBJECT_REZ` (`OverflowsQueueLimit`,
+    /// `PhloxExecutionScheduler.cs` 1995-1997 at Pin10 `7dbaf74dd6`), so a
+    /// post past the depth is refused where a timer's passes, and the refusal
+    /// takes nothing out of the queue behind it.
+    #[test]
+    fn an_object_rez_past_the_depth_is_refused_as_an_ordinary_event_is() {
+        let mut queue = PostedQueue::new();
+        for at in 0..EVENT_QUEUE_DEPTH {
+            assert!(queue.push(listen(at as u8)), "listen {at} was refused");
+        }
+        assert_eq!(queue.len(), EVENT_QUEUE_DEPTH);
+        assert!(
+            !queue.push(SessionPost::ObjectRez([0x47; 16])),
+            "an object_rez past the depth was admitted"
+        );
+        assert_eq!(
+            queue.len(),
+            EVENT_QUEUE_DEPTH,
+            "the refused post took a slot"
+        );
+        assert!(
+            queue
+                .kind_names()
+                .eq((0..EVENT_QUEUE_DEPTH).map(|_| "LISTEN")),
+            "the refusal disturbed the queue behind it"
+        );
+        assert!(
+            queue.push(SessionPost::Timer),
+            "a timer past the depth was dropped, so the refusal was not the depth's"
+        );
     }
 
     /// `has_control` spots a queued control and nothing else — the read the

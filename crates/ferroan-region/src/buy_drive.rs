@@ -228,6 +228,7 @@ async fn copy_job(
         sale_price: 0,
         sale_type: 0,
         creation_date: wall_clock(),
+        experience_id: Uuid::nil(),
     };
     // `AddInventoryItem(item)`'s checked result (230–239): the reply rides
     // the success, the inventory-unavailable alert the refusal.
@@ -419,6 +420,7 @@ fn moved_item(built: &ferroan_scene::AgentTaskItem, folder: Uuid, owner: Uuid) -
         sale_price: 0,
         sale_type: 0,
         creation_date: wall_clock(),
+        experience_id: built.experience_id,
     }
 }
 
@@ -740,6 +742,7 @@ mod tests {
             sale_price: 0,
             sale_type: 0,
             creation_date: 1_700_000_001,
+            experience_id: Uuid::nil(),
         };
         add_inventory_item(inventory, &mut link_item).await;
         let mut normal_item = InvItem {
@@ -1142,29 +1145,157 @@ mod tests {
         feed
     }
 
-    /// Wait until the buyer's feed carries a drain for which `complete`
-    /// answers, or the deadline passes, then hand every packet over. The
-    /// frame processes the worker's posts on its own thread, so the await of
-    /// the job is not the delivery, and one post can reach the feed a packet
-    /// at a time — the predicate waits for the whole delivery, not its first
+    /// How long a delivery gets to reach the feed, and how often the wait
+    /// looks. The bound is the crate's other delivery waits (`take_drive`'s
+    /// reply and store waits, `rez_drive::wait_built`), which stand at 20 s;
+    /// this one stood at 5 s, the same figure the mock HTTP clients time out
+    /// at, so a service read that spent its whole timeout left the wait no
+    /// budget at all.
+    const DELIVERY_BOUND: Duration = Duration::from_secs(20);
+    const DELIVERY_POLL: Duration = Duration::from_millis(5);
+
+    /// Wait until the buyer's feed carries a delivery for which `complete`
+    /// answers, or the bound passes, then hand every packet over. The frame
+    /// processes the worker's posts on its own thread, so the await of the
+    /// job is not the delivery, and one post can reach the feed a packet at a
+    /// time — the predicate waits for the whole delivery, not its first
     /// packet.
-    fn wait_until_drain(
+    ///
+    /// Two things this must not do (Q811), both of which answer the locked-item
+    /// test's failure "the delivery never completed: 0 packets arrived" with a
+    /// delivery that had in fact come:
+    ///
+    /// It does not judge one poll at a time. `take_avatar_packets` removes
+    /// what it hands over, so a poll that lands between the frame's alert and
+    /// its read-backs took the alert and lost it: the predicate, which asks
+    /// for the alert and the two read-backs together, could then never answer,
+    /// and the report counted only the last poll — "0 packets arrived" after
+    /// the delivery had come. The packets of every poll are kept, the predicate
+    /// reads their union, and the report names what did arrive.
+    ///
+    /// Nor does it block its thread. `#[tokio::test]` runs on a current-thread
+    /// runtime, so a `thread::sleep` here freezes every task on it for the
+    /// whole wait. The locked-item test's own delivery comes from the frame's
+    /// thread and so outlives the freeze, but nothing else on the runtime does:
+    /// the mock inventory service the worker's reads are answered by, and any
+    /// task a later edit posts. `the_delivery_wait_leaves_its_runtime_to_deliver`
+    /// pins the property by posting its alert from a task, which is the shape
+    /// that then never arrives at all.
+    async fn wait_until_drain(
         feed: &ViewerFeed,
         complete: impl Fn(&[AvatarPacket]) -> bool,
     ) -> Vec<AvatarPacket> {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let started = Instant::now();
+        let deadline = tokio::time::Instant::now() + DELIVERY_BOUND;
+        let mut arrived: Vec<AvatarPacket> = Vec::new();
         loop {
-            let packets = feed.take_avatar_packets(usize::MAX);
-            if complete(&packets) {
-                return packets;
+            arrived.extend(feed.take_avatar_packets(usize::MAX));
+            if complete(&arrived) {
+                return arrived;
             }
             assert!(
-                Instant::now() < deadline,
-                "the delivery never completed: {} packets arrived",
-                packets.len()
+                tokio::time::Instant::now() < deadline,
+                "the delivery never completed: {} packet(s) arrived over {:.1} s: {}",
+                arrived.len(),
+                started.elapsed().as_secs_f64(),
+                delivery_kinds(&arrived),
             );
-            std::thread::sleep(Duration::from_millis(5));
+            tokio::time::sleep(DELIVERY_POLL).await;
         }
+    }
+
+    /// What a delivery was made of, for the bound's report: the kind of every
+    /// packet, so a report says which half of the delivery never came instead
+    /// of one length.
+    fn delivery_kinds(packets: &[AvatarPacket]) -> String {
+        let mut alert = 0;
+        let mut read_back = 0;
+        let mut create_update = 0;
+        let mut other = 0;
+        for packet in packets {
+            match packet {
+                AvatarPacket::AgentAlert(_)
+                | AvatarPacket::AgentAlertModal(..)
+                | AvatarPacket::Alert(_) => alert += 1,
+                AvatarPacket::Descendents(_) => read_back += 1,
+                AvatarPacket::CreateUpdate(_) => create_update += 1,
+                _ => other += 1,
+            }
+        }
+        format!(
+            "{alert} alert(s), {read_back} read-back(s), {create_update} create-update(s), \
+             {other} other"
+        )
+    }
+
+    /// The wait leaves its runtime free to deliver (Q811). The alert below is
+    /// posted by a task on this test's own current-thread runtime, which runs
+    /// only while the wait yields to it. With a `thread::sleep` inside the
+    /// loop the task never ran, the feed stayed empty for the whole bound and
+    /// the answer was "the delivery never completed: 0 packets arrived" — the
+    /// message the locked-item test carried under load.
+    #[tokio::test]
+    async fn the_delivery_wait_leaves_its_runtime_to_deliver() {
+        let frame = test_frame();
+        let feed = frame.new_feed();
+        let posting = Arc::clone(&feed);
+        tokio::spawn(async move {
+            // Past several polls, so a wait that sleeps without yielding is
+            // still asleep when the alert lands.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            posting.send_avatar_packet(AvatarPacket::AgentAlert("the posted alert".to_owned()));
+        });
+        let packets = wait_until_drain(&feed, |drained| {
+            drained
+                .iter()
+                .any(|packet| matches!(packet, AvatarPacket::AgentAlert(_)))
+        })
+        .await;
+        assert_eq!(packets.len(), 1, "the task's one alert");
+    }
+
+    /// A delivery the frame splits across polls still answers (Q811). The two
+    /// threads stand in for the frame's own thread, which is where the real
+    /// delivery comes from and which the runtime does not carry: the alert
+    /// lands alone in one poll and the two read-backs in a later one.
+    /// `take_avatar_packets` removes what it hands over, so judging one poll
+    /// at a time lost the alert and left the predicate — which asks for the
+    /// alert and both read-backs together — unable ever to answer, while the
+    /// bound reported the last poll's empty drain as "0 packets arrived". The
+    /// kinds stand in for the real delivery's alert and `SendInventoryUpdate`
+    /// read-backs: what this pins is that the wait keeps what an earlier poll
+    /// took.
+    #[tokio::test]
+    async fn a_delivery_split_across_two_polls_still_answers() {
+        let frame = test_frame();
+        let feed = frame.new_feed();
+        let alerting = Arc::clone(&feed);
+        let alert_thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            alerting.send_avatar_packet(AvatarPacket::AgentAlert("the alert".to_owned()));
+        });
+        let reading = Arc::clone(&feed);
+        let read_back_thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(90));
+            reading.send_avatar_packet(AvatarPacket::Alert("the first read-back".to_owned()));
+            reading.send_avatar_packet(AvatarPacket::Alert("the second read-back".to_owned()));
+        });
+        let packets = wait_until_drain(&feed, |drained| {
+            drained
+                .iter()
+                .any(|packet| matches!(packet, AvatarPacket::AgentAlert(_)))
+                && drained
+                    .iter()
+                    .filter(|packet| matches!(packet, AvatarPacket::Alert(_)))
+                    .count()
+                    >= 2
+        })
+        .await;
+        // Both threads have finished by the time the wait answers, so neither
+        // is left running past the test.
+        alert_thread.join().expect("the alert thread");
+        read_back_thread.join().expect("the read-back thread");
+        assert_eq!(packets.len(), 3, "the alert and both read-backs");
     }
 
     /// The contents move over the recording's world: the root folder lookup,
@@ -1384,6 +1515,70 @@ mod tests {
         assert_eq!(folders.len(), 2);
         assert_eq!(form_field(&folders[0], "ID"), root_folder_id.to_string());
         assert_eq!(form_field(&folders[1], "ID"), new_folder.to_string());
+    }
+
+    /// The pin's `AddItem` writes the item's own `ExperienceID` onto the wire
+    /// (`XInventoryServicesConnector.cs` 442 at Pin10 `7dbaf74dd6`), and the
+    /// contents move carries the task item's link: `moved_item` is the one
+    /// construction site where a Ferroan value exists instead of the nil the
+    /// pin's `InventoryItemBase` initializer leaves. Every recorded row holds
+    /// that nil, so no other test can see the difference — this one supplies
+    /// a real link, moves it, and reads the recorded `ADDITEM` form back: a
+    /// client that hardcoded the nil, which is what the line was before this
+    /// family threaded the field, or a move that dropped the link, both
+    /// redden it. The sibling add keeps its own nil, so what the assertion
+    /// witnesses is the moved link and not a blanket non-nil.
+    #[tokio::test]
+    async fn the_contents_move_posts_the_experience_id_on_the_add_form() {
+        let case = case_named("contents-buy-stranger-moves");
+        let world = &case["world"];
+        let buyer = fx_uuid(&world["agents"]["stranger"]);
+        let root_folder_id = fx_uuid(&world["root_folder_stranger"]);
+        let category = fx_uuid(&world["category_folder"]);
+        let recorded_root = &case["before"]["groups"][0]["members"][0];
+        let mut items: Vec<ferroan_scene::InventoryItem> = recorded_root["items"]
+            .as_array()
+            .expect("the task items")
+            .iter()
+            .map(task_item)
+            .collect();
+        let experience = Uuid::from_u128(0x5710_0001);
+        items[0].experience_id = experience;
+        let item_count = items.len();
+
+        let job = BuyJob {
+            buyer,
+            sale_type: SALE_TYPE_CONTENTS,
+            category,
+            group: None,
+            contents: Some(ferroan_scene::ContentsSnapshot {
+                root: recorded_root["local"].as_u64().expect("a local") as u32,
+                name: recorded_root["name"].as_str().expect("a name").to_owned(),
+                owner: fx_uuid(&recorded_root["owner"]),
+                items,
+            }),
+        };
+
+        let (base, services) = mock_services(root_folder_id, 1, false, false).await;
+        let (inventory, _assets) = mock_clients(&base);
+        let frame = test_frame();
+        contents_job(&job, &inventory, &frame, true, false).await;
+
+        // The adds ride in stored order, so the first is the moved link's.
+        let adds = services.of_method("ADDITEM");
+        assert_eq!(adds.len(), item_count, "one add per task item");
+        let first = fields_of(&adds[0]);
+        assert_eq!(
+            first.get("ExperienceID").map(String::as_str),
+            Some(experience.to_string().as_str()),
+            "the AddItem form carries the moved item's ExperienceID (XInventoryServicesConnector.cs 442)"
+        );
+        let second = fields_of(&adds[1]);
+        assert_eq!(
+            second.get("ExperienceID").map(String::as_str),
+            Some(Uuid::nil().to_string().as_str()),
+            "the sibling add keeps its task item's own nil link"
+        );
     }
 
     /// The root-plus-child contents recording: the snapshot carries the
@@ -1718,6 +1913,7 @@ mod tests {
                 sale_price: recorded["sale_price"].as_i64().expect("a price") as i32,
                 sale_type: recorded["sale_type"].as_i64().expect("a type") as i32,
                 creation_date: dates[index],
+                experience_id: Uuid::nil(),
             };
             add_inventory_item(&inventory, &mut item).await;
         }
@@ -2043,6 +2239,7 @@ mod tests {
             sale_price: 0,
             sale_type: 0,
             creation_date: 1_700_000_003,
+            experience_id: Uuid::nil(),
         };
         add_inventory_item(&inventory, &mut second).await;
         services
@@ -2144,6 +2341,7 @@ mod tests {
                 sale_price: 0,
                 sale_type: 0,
                 creation_date: 1_700_000_001,
+                experience_id: Uuid::nil(),
             },
         )
         .await;
@@ -2184,6 +2382,7 @@ mod tests {
                 sale_price: 0,
                 sale_type: 0,
                 creation_date: 1_700_000_002,
+                experience_id: Uuid::nil(),
             },
         )
         .await;
@@ -2590,7 +2789,8 @@ mod tests {
             drained
                 .iter()
                 .any(|packet| matches!(packet, AvatarPacket::CreateUpdate(_)))
-        });
+        })
+        .await;
         assert!(
             !packets
                 .iter()
@@ -3081,7 +3281,8 @@ mod tests {
             drained
                 .iter()
                 .any(|packet| matches!(packet, AvatarPacket::AgentAlert(_)))
-        });
+        })
+        .await;
         let alerts: Vec<&str> = packets
             .iter()
             .filter_map(|packet| match packet {
@@ -3216,7 +3417,8 @@ mod tests {
                 matches!(packet, AvatarPacket::CreateUpdate(_))
                     || matches!(packet, AvatarPacket::AgentAlert(_))
             })
-        });
+        })
+        .await;
         let alerts: Vec<&str> = packets
             .iter()
             .filter_map(|packet| match packet {
@@ -3313,7 +3515,8 @@ mod tests {
                     .filter(|packet| matches!(packet, AvatarPacket::Descendents(_)))
                     .count()
                     >= 2
-        });
+        })
+        .await;
         let alerts: Vec<&str> = packets
             .iter()
             .filter_map(|packet| match packet {

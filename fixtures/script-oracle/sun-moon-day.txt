@@ -1,0 +1,53 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+section rig
+module-name EnvironmentModule
+region-day-length 7200
+region-day-offset 1800
+parcel-day-length 86400
+parcel-day-offset 43200
+zero-day-length 0
+zero-day-offset 0
+altitudes 500 1500 3500
+pin-altitudes 1000 2000 3000
+region-environment-is-the-scene-object true
+position-forms-without-a-land-channel null-land-channel
+section region-day-cycle
+region-day-length-interface 7200
+region-day-offset-interface 1800
+region-day-length-field 7200
+region-day-offset-field 1800
+section parcel-day-cycle
+parcel-day-length-field 86400
+parcel-day-offset-field 43200
+section directions-region
+region-sun-dir 500 0 0 0
+region-sun-rot 500 0 0 0 1
+region-moon-dir 500 0 0 0
+region-moon-rot 500 0 0 0 1
+region-sun-dir 1500 0 0 0
+region-sun-rot 1500 0 0 0 1
+region-moon-dir 1500 0 0 0
+region-moon-rot 1500 0 0 0 1
+region-sun-dir 3500 0 0 0
+region-sun-rot 3500 0 0 0 1
+region-moon-dir 3500 0 0 0
+region-moon-rot 3500 0 0 0 1
+section directions-parcel
+parcel-sun-dir 500 0 0 0
+parcel-sun-rot 500 0 0 0 1
+parcel-moon-dir 500 0 0 0
+parcel-moon-rot 500 0 0 0 1
+parcel-sun-dir 1500 0 0 0
+parcel-sun-rot 1500 0 0 0 1
+parcel-moon-dir 1500 0 0 0
+parcel-moon-rot 1500 0 0 0 1
+parcel-sun-dir 3500 0 0 0
+parcel-sun-rot 3500 0 0 0 1
+parcel-moon-dir 3500 0 0 0
+parcel-moon-rot 3500 0 0 0 1
+section zero-day-length
+zero-day-length-fraction 1
+section day-fraction-region
+clock t 1798043046.9989195 1798043046.998972 answer 0.45097208
+section day-fraction-parcel
+clock t 1798043046.999032 1798043046.9990702 answer 0.18341434

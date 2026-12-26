@@ -43,6 +43,7 @@ use super::model::{MAPTILE, parse_id};
 use super::store::AssetStore;
 use super::xml;
 use super::xservice::XAssetService;
+use crate::storelog::{NO_PRINCIPAL, log_store_error};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeleteMode {
@@ -532,15 +533,33 @@ impl AssetBackend {
 
     async fn exists(&self, ids: &[uuid::Uuid]) -> Result<Vec<bool>, ()> {
         match self {
-            Self::Stock(store) => store.exists(ids).await.map_err(|_| ()),
-            Self::XAsset(service) => service.exists(ids).await.map_err(|_| ()),
+            Self::Stock(store) => store
+                .exists(ids)
+                .await
+                .inspect_err(|error| {
+                    log_store_error(error, "asset", "get_assets_exist", NO_PRINCIPAL)
+                })
+                .map_err(|_| ()),
+            Self::XAsset(service) => service
+                .exists(ids)
+                .await
+                .inspect_err(|error| {
+                    log_store_error(error, "asset", "get_assets_exist", NO_PRINCIPAL)
+                })
+                .map_err(|_| ()),
             Self::FsAsset(_) => Err(()),
         }
     }
 
     async fn exists_fs(&self, ids: &[String]) -> Result<Vec<bool>, ()> {
         match self {
-            Self::FsAsset(service) => service.assets_exist(ids).await.map_err(|_| ()),
+            Self::FsAsset(service) => service
+                .assets_exist(ids)
+                .await
+                .inspect_err(|error| {
+                    log_store_error(error, "asset", "get_assets_exist", NO_PRINCIPAL)
+                })
+                .map_err(|_| ()),
             _ => Err(()),
         }
     }

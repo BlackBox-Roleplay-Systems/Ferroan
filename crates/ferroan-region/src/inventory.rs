@@ -92,6 +92,16 @@ pub struct InvItem {
     pub sale_price: i32,
     pub sale_type: i32,
     pub creation_date: i32,
+    /// `ExperienceID`, the experience this item is linked to. Both verbs the
+    /// pin's connector sends carry it — `AddItem` and `UpdateItem`
+    /// (`XInventoryServicesConnector.cs` 442 and 475) — and the service reads
+    /// it back as an optional parse that leaves the zero UUID absent or
+    /// unparseable (`crates/ferroan-services/src/inventory/http.rs` 718–721),
+    /// then stores the request's own value (`inventory/service.rs` 1304). An
+    /// item built here rather than decoded from a reply therefore carries the
+    /// zero UUID, which is what the pin's own constructor leaves
+    /// (`docs/found/Q28f.md` 58).
+    pub experience_id: Uuid,
 }
 
 #[derive(Clone, Debug)]
@@ -332,7 +342,59 @@ impl InventoryClient {
         put("SaleType", item.sale_type.to_string());
         put("Flags", item.flags.to_string());
         put("CreationDate", item.creation_date.to_string());
-        put("ExperienceID", Uuid::nil().to_string());
+        put("ExperienceID", item.experience_id.to_string());
+        let body = build_query_string(&fields).map_err(|_| InventoryError::Transport)?;
+        let reply = self.post_raw(&body).await?;
+        Ok(check_return(&reply))
+    }
+
+    /// `UpdateItem` (`XInventoryServicesConnector.cs` 448–485): the same
+    /// twenty-two fields as `AddItem` under `METHOD=UPDATEITEM`, in the pin's
+    /// own order, and the same answer — `CheckReturn` of the service's
+    /// `RESULT`. Two differences are the pin's, not this port's. The connector
+    /// sets `item.CreatorData ??= string.Empty` before building (450), which
+    /// here is already the field's type: `InvItem::creator_data` is a
+    /// `String`, and its doc at 86–88 records the pin's default as the empty
+    /// string. And the connector caches the item on success (481); this client
+    /// holds no item cache, so the region's next read goes to the service.
+    ///
+    /// Q571h (P2.13f1) adds it for the worn attachment's save:
+    /// `AttachmentsModule.UpdateKnownItem` (1028) repoints the item at a new
+    /// asset and calls `InventoryAccessModule.UpdateInventoryItemAsset`
+    /// (`Source/OpenSim.Region.CoreModules/Framework/InventoryAccess/InventoryAccessModule.cs`
+    /// 422–440), whose two service calls the pin discards. The service side of
+    /// the verb has been served since Q73; this is the client half.
+    pub async fn update_item(&self, item: &InvItem) -> Result<bool, InventoryError> {
+        let mut fields = FieldMap::new();
+        let mut put = |key: &str, value: String| {
+            fields.insert(key.to_owned(), Field::Str(value));
+        };
+        put("METHOD", "UPDATEITEM".to_owned());
+        put("AssetID", item.asset_id.to_string());
+        put("AssetType", item.asset_type.to_string());
+        put("Name", item.name.clone());
+        put("Owner", item.owner.to_string());
+        put("ID", item.id.to_string());
+        put("InvType", item.inv_type.to_string());
+        put("Folder", item.folder.to_string());
+        put("CreatorId", item.creator_id.clone());
+        put("CreatorData", item.creator_data.clone());
+        put("Description", item.description.clone());
+        put("NextPermissions", item.next_permissions.to_string());
+        put("CurrentPermissions", item.current_permissions.to_string());
+        put("BasePermissions", item.base_permissions.to_string());
+        put("EveryOnePermissions", item.everyone_permissions.to_string());
+        put("GroupPermissions", item.group_permissions.to_string());
+        put("GroupID", item.group_id.to_string());
+        put(
+            "GroupOwned",
+            if item.group_owned { "True" } else { "False" }.to_owned(),
+        );
+        put("SalePrice", item.sale_price.to_string());
+        put("SaleType", item.sale_type.to_string());
+        put("Flags", item.flags.to_string());
+        put("CreationDate", item.creation_date.to_string());
+        put("ExperienceID", item.experience_id.to_string());
         let body = build_query_string(&fields).map_err(|_| InventoryError::Transport)?;
         let reply = self.post_raw(&body).await?;
         Ok(check_return(&reply))
@@ -354,6 +416,54 @@ impl InventoryClient {
             "ITEMS".to_owned(),
             Field::List(ids.iter().map(Uuid::to_string).collect()),
         );
+        let body = build_query_string(&fields).map_err(|_| InventoryError::Transport)?;
+        let reply = self.post_raw(&body).await?;
+        Ok(check_return(&reply))
+    }
+
+    /// `MoveItems` (`XInventoryServicesConnector.cs` 487–514): the principal
+    /// and two parallel lists, `IDLIST` and `DESTLIST`, which
+    /// `ServerUtils.BuildQueryString` encodes as repeated `KEY[]=` pairs the
+    /// way `DeleteItems` encodes `ITEMS`. The pin pairs them by slot inside
+    /// its own loop and the service re-pairs them the same way
+    /// (`inventory/http.rs` `move_items`); one item per call is what the
+    /// module's arms make (370, 324), so the lists hold one pair each here.
+    /// The answer is the service's `RESULT`, which the pin discards.
+    pub async fn move_items(
+        &self,
+        principal: Uuid,
+        moves: &[(Uuid, Uuid)],
+    ) -> Result<bool, InventoryError> {
+        let mut fields = FieldMap::new();
+        fields.insert("METHOD".to_owned(), Field::Str("MOVEITEMS".to_owned()));
+        fields.insert("PRINCIPAL".to_owned(), Field::Str(principal.to_string()));
+        fields.insert(
+            "IDLIST".to_owned(),
+            Field::List(moves.iter().map(|(id, _)| id.to_string()).collect()),
+        );
+        fields.insert(
+            "DESTLIST".to_owned(),
+            Field::List(moves.iter().map(|(_, folder)| folder.to_string()).collect()),
+        );
+        let body = build_query_string(&fields).map_err(|_| InventoryError::Transport)?;
+        let reply = self.post_raw(&body).await?;
+        Ok(check_return(&reply))
+    }
+
+    /// `MoveFolder` (`XInventoryServicesConnector.cs` 368–375): the parent the
+    /// folder moves under, the folder's id, and the principal as its owner.
+    /// The pin writes this one by string interpolation rather than the
+    /// dictionary form, which for a uuid's hex and hyphens encodes to the same
+    /// bytes; the answer is the service's `RESULT`, which the pin discards.
+    pub async fn move_folder(&self, folder: &InvFolder) -> Result<bool, InventoryError> {
+        let mut fields = FieldMap::new();
+        let mut put = |key: &str, value: String| {
+            fields.insert(key.to_owned(), Field::Str(value));
+        };
+        put("METHOD", "MOVEFOLDER".to_owned());
+        put("ParentID", folder.parent_id.to_string());
+        put("ID", folder.id.to_string());
+        put("PRINCIPAL", folder.owner.to_string());
         let body = build_query_string(&fields).map_err(|_| InventoryError::Transport)?;
         let reply = self.post_raw(&body).await?;
         Ok(check_return(&reply))
@@ -535,6 +645,7 @@ fn build_item(data: &FieldMap) -> InvItem {
         sale_type: int_field(data, "SaleType").unwrap_or(0),
         flags: uint_field(data, "Flags"),
         creation_date: int_field(data, "CreationDate").unwrap_or(0),
+        experience_id: uuid_field(data, "ExperienceID").unwrap_or(Uuid::nil()),
         description: text_field(data, "Description")
             .unwrap_or_default()
             .to_owned(),

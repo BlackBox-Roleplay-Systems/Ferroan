@@ -12,10 +12,14 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY tools ./tools
 COPY xtask ./xtask
-# The production JPEG terrain save embeds this one fixture byte for byte
-# (crates/ferroan-scene/src/terrain_image.rs, D263 and TB391); .dockerignore
-# lets it through and keeps every other fixture out of the context.
+# The production JPEG terrain save embeds this fixture byte for byte
+# (crates/ferroan-scene/src/terrain_image.rs, D263 and TB391), and the map
+# tile service serves the recording's water reply bytes from another
+# (crates/ferroan-services/src/mapimage/service.rs, D-Q30); .dockerignore
+# admits these two through staged exceptions and keeps every other fixture
+# out of the context.
 COPY fixtures/terrain-image/defaultstripe.png ./fixtures/terrain-image/defaultstripe.png
+COPY fixtures/mapimage/water.jpg ./fixtures/mapimage/water.jpg
 RUN cargo build --locked --release -p ferroan-region -p ferroan-robust
 
 FROM debian:bookworm-slim

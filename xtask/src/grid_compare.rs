@@ -381,10 +381,11 @@ fn dump(database: &str, realm: &str) -> Result<String, String> {
 /// matches. Without any list, `connector::selected`
 /// (`crates/ferroan-services/src/connector.rs` 60–64) falls back to section
 /// presence, and the `[LoginService]` section the extra-features reads need
-/// would then select the login connector — which `ferroan-robust` refuses to
-/// serve at all (`crates/ferroan-robust/src/main.rs` 178–185). A list keeps
+/// would then select the login connector, which refuses the start for an ini
+/// naming no account or authentication service
+/// (`crates/ferroan-services/src/login/startup.rs` 314–319). A list keeps
 /// every connector selection false while the grid service, chosen by section
-/// presence (`main.rs` 127), still runs.
+/// presence (`crates/ferroan-robust/src/main.rs` 160), still runs.
 #[cfg(any(target_os = "linux", test))]
 fn side_ini(port: u16, connection: &str, realm: &str, csharp: bool) -> String {
     let service_list = if csharp {

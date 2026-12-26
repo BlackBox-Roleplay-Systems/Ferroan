@@ -34,7 +34,8 @@ async fn xbakes_replies_commands_and_files_match_pin8() {
     let dir = ferroan_testkit::TempDir::new("bakes");
     let cache = Bakes::configured(&config(dir.path()), 8003)
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .cache;
     let router = cache.clone().into_router();
     let fixture: Value =
         serde_json::from_str(include_str!("../../../../fixtures/avatar/bakes.json")).unwrap();
@@ -101,7 +102,8 @@ async fn nonportable_bake_ids_are_refused_before_file_access() {
     let dir = ferroan_testkit::TempDir::new("bakes");
     let cache = Bakes::configured(&config(dir.path()), 8003)
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .cache;
     let router = cache.clone().into_router();
     let fixture: Value =
         serde_json::from_str(include_str!("../../../../fixtures/avatar/bakes.json")).unwrap();
@@ -150,12 +152,33 @@ fn full_ini_keeps_xbakes_opt_in_and_honours_transport_settings() {
         "8003/OpenSim.Server.Handlers.dll:XBakesConnector",
     );
     assert!(Bakes::configured(&c, 8003).unwrap().is_some());
-    assert!(Bakes::configured(&c, 8003).unwrap().unwrap().reject_shard);
-    assert!(Bakes::configured(&c, 8002).is_err());
+    let served = Bakes::configured(&c, 8003).unwrap().unwrap();
+    assert_eq!(served.port, 8003);
+    assert!(served.cache.reject_shard);
+    // An entry naming another port is served there and not refused: the pin's
+    // loader asks `MainServer.GetHttpServer` for one and that opens it.
+    c.set(
+        "ServiceList",
+        SECTION,
+        "8002/OpenSim.Server.Handlers.dll:XBakesConnector",
+    );
+    assert_eq!(Bakes::configured(&c, 8003).unwrap().unwrap().port, 8002);
     c.set("Network", "AllowllHTTPRequestIn", "true");
-    assert!(!Bakes::configured(&c, 8003).unwrap().unwrap().reject_shard);
+    assert!(
+        !Bakes::configured(&c, 8003)
+            .unwrap()
+            .unwrap()
+            .cache
+            .reject_shard
+    );
     c.set(SECTION, "AllowllHTTPRequestIn", "false");
-    assert!(Bakes::configured(&c, 8003).unwrap().unwrap().reject_shard);
+    assert!(
+        Bakes::configured(&c, 8003)
+            .unwrap()
+            .unwrap()
+            .cache
+            .reject_shard
+    );
     c.set(SECTION, "AuthType", "BasicHttpAuthentication");
     assert!(Bakes::configured(&c, 8003).is_err());
     c.set(SECTION, "AuthType", "None");
@@ -169,7 +192,8 @@ async fn an_oversized_stream_preserves_the_previous_file() {
     let dir = ferroan_testkit::TempDir::new("bakes");
     let cache = Bakes::configured(&config(dir.path()), 8003)
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .cache;
     let id = "abcdef0123456789";
     let path = cache.path(id).unwrap();
     replace_file(&path, b"previous").unwrap();

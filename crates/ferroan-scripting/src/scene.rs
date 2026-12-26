@@ -387,6 +387,65 @@ pub trait SceneBridge: Send + Sync {
     /// the call was made in; the implementation may block as long as the
     /// thread it answers from does.
     fn call(&self, call: SceneCall) -> SceneAnswer;
+
+    /// Releases one script item's listen registrations at an end the pin
+    /// releases on, and answers when they have gone.
+    ///
+    /// The pin's four ends all reach the engine's listen manager from
+    /// `LSLSystemAPI`: `OnScriptReset` (691–697), `OnFreshStart` (703) and
+    /// `OnStateChange` (704) through `ReleaseScriptResources` (807–811), which
+    /// calls `PhloxListenManager.Remove(UUID)` (415–423), and `OnScriptUnloaded`
+    /// (705–712) through the same arm with `Forget` (429–439), which also frees
+    /// the item's listen-rate record. `forget` is that second end. A stop is not
+    /// one of them (`OnScriptStopped` 720–725 releases nothing), and neither is
+    /// a kill or a fault.
+    ///
+    /// It is a method of its own and not a scene call because no LSL function
+    /// reaches it: the drive makes it at the point the session's own listen
+    /// count goes back, before the drive's next slice arms the fresh state's
+    /// registrations, and a release that landed after the drive would drop
+    /// those with the old ones.
+    ///
+    /// The region frame answers this on the thread that owns the registrations
+    /// (D39) and the script thread waits for it, as it waits for [`Self::call`],
+    /// so a test that drives an end and then reads the store reads the released
+    /// one. The default is the no-op: a bridge with no listen store has nothing
+    /// there to release, which is the honest answer for one. `None` is the pin's
+    /// null item and releases nothing, as `Remove(UUID)`'s empty-map guard is.
+    fn release_listens(&self, _item: Option<Uuid>, _forget: bool) {}
+
+    /// Ends one script item's permissions at a script reset (Q809's review
+    /// FIX), and answers when they have gone.
+    ///
+    /// The pin's `OnScriptReset` (`LSLSystemAPI.cs` 691-697 at Pin10
+    /// `7dbaf74dd6`) runs `ReleaseScriptResources(ScriptEnd.Reset)`, then
+    /// `ClearGrantClaim`, then `EndPermissions(ALL_PERMISSIONS, releaseControls:
+    /// true, forgetControls: true)`. The release's first half is the listen
+    /// removal [`Self::release_listens`] carries; `CancelPermissionRequests`
+    /// (3186-3194), reached from `ReleaseScriptResources` at 837 under
+    /// `end != ScriptEnd.StateChange`, ends the item's open question, and
+    /// `EndPermissions` (3472-3502) releases the controls taken under the grant
+    /// and zeroes the grant's two words. This is those two, in that order, and
+    /// it posts no event: neither half of the pin's raises one.
+    ///
+    /// It is a method of its own and not a scene call for the reason
+    /// [`Self::release_listens`] states — no LSL function reaches it — and it
+    /// takes the same shape for the same reason: the frame answers it on the
+    /// thread that owns the grant and the controls (D39) while the script thread
+    /// waits, so the reset's own ordering is a fact and not an argument about
+    /// the channel. A state change does not reach it (`OnStateChange` 704 runs
+    /// `ReleaseScriptResources(ScriptEnd.StateChange)`, whose guard at 829
+    /// excludes the cancel), and neither does a fresh start (`OnFreshStart` 703
+    /// removes the listens only).
+    ///
+    /// The default is the no-op: a bridge with no frame behind it holds no
+    /// question, no grant and no registration to end, which is the honest answer
+    /// for one. `None` is the pin's null item, which `CancelPermissionRequests`
+    /// still reaches — it sits outside `ReleaseScriptResources`' `WhileHeld`
+    /// (830-838) and so runs with no inventory — but Ferroan's registry is keyed
+    /// by the item, so an end naming no script names no entry and the end itself
+    /// has no item to end.
+    fn end_permissions(&self, _owner: SceneOwner, _item: Option<Uuid>) {}
 }
 
 /// Decodes one list argument's flat array into the value tree. `tops` is the
@@ -577,8 +636,9 @@ thread_local! {
 /// and the item its script is stored in (Q443: the remote-data bodies key
 /// their channels and events by it, the pin's `m_item.ItemID`). `None` when
 /// either of the first two is absent — a
-/// thread with no bridge installed, or a session with no owner (a restored
-/// script until P4.27c wires its routing) — and no context is installed: a
+/// thread with no bridge installed, or a session with no owner (a restore
+/// outside a region; Q802 wires a region restart's routing) — and no
+/// context is installed: a
 /// scene call there is refused by the entry with its own text, as a call from
 /// a script the region did not start on a part is. The item rides the context
 /// as the thread knows it: a region-start drive carries its item, a rezzed
@@ -637,8 +697,9 @@ pub(crate) fn with_scene_context<T>(
 /// Whether the calling thread runs under a region drive's context — the
 /// presence [`with_scene_context`] reports `None` without. Q475's
 /// reconciliation reads it through the host-presence export in `executor.rs`:
-/// the region start's two reconciled slots answer from the frame when the
-/// thread has the host and from the session's own record when it does not
+/// the region start's reconciled slots — three since Q809 — answer from the
+/// frame when the thread has the host and from the session's own record when it
+/// does not
 /// (docs/decisions/D-Q475-host-less-controls-answer-from-the-session-record.md).
 pub(crate) fn scene_context_present() -> bool {
     CONTEXT.with(|cell| cell.borrow().is_some())
@@ -681,6 +742,19 @@ pub(crate) fn note_call_memory(session: SessionId, used_memory: i32) {
     if let Some(runtime) = runtime {
         runtime.note_memory(session, used_memory);
     }
+}
+
+/// The drive's session and the thread's runtime (Q474): what the
+/// hand-written `llAdjustDamage` entry reads to reach the running damage
+/// event's handoff, the pin's body reading the same two off
+/// `m_thisScript?.ScriptState` and its `RunningEvent`
+/// (`LSLSystemAPI.cs` 20143-20155). `None` when the thread runs no drive or
+/// installed no runtime — a call outside any handler, where the pin's
+/// `RunningEvent` is null and `llAdjustDamage` shouts.
+pub(crate) fn drive_session_runtime() -> Option<(SessionId, Arc<SharedRuntime>)> {
+    let session = CONTEXT.with(|cell| cell.borrow().as_ref().map(|context| context.session))?;
+    let runtime = ACCOUNTING.with(|cell| cell.borrow().clone())?;
+    Some((session, runtime))
 }
 
 #[cfg(test)]

@@ -44,7 +44,7 @@ use ferroan_db::{Backend, Pool};
 use super::http::EstateHttp;
 use super::service::EstateDataService;
 use super::store::EstateStore;
-use crate::connector;
+use crate::connector::{self, Selection};
 
 pub const SECTION: &str = "EstateService";
 pub const CONNECTOR: &str = "OpenSim.Server.Handlers.dll:EstateDataRobustConnector";
@@ -58,8 +58,9 @@ pub enum EstateError {
 }
 
 impl EstateHttp {
-    /// Whether this process serves the connector (see [`crate::connector`]).
-    pub fn selected(config: &Config, listen_port: u16) -> Result<bool, EstateError> {
+    /// The listener this process serves the connector on, and the section it
+    /// reads (see [`crate::connector::selected`]).
+    pub fn selected(config: &Config, listen_port: u16) -> Result<Selection, EstateError> {
         connector::selected(config, SECTION, CONNECTOR, listen_port).map_err(EstateError::Config)
     }
 

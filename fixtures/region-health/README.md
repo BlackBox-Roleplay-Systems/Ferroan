@@ -1,0 +1,7 @@
+# Region health fixture
+
+`health.json` is written by [tools/region-health-oracle](../../tools/region-health-oracle/README.md) from the pinned `Scene.GetHealth` (`Source/OpenSim.Region.Framework/Scenes/Scene.cs` 6038–6115 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and replayed by [crates/ferroan-scene/tests/region_health_fixture.rs](../../crates/ferroan-scene/tests/region_health_fixture.rs) against `ferroan_scene::frame_health::FrameHealth::read_at`. Regenerate it with the commands in that tool's README; it is not written by `cargo xtask` and not checked by `cargo xtask check`.
+
+The top level carries the revision, the source file and line range, the two `Util.cs` clock helpers the ages are relative to, the runtime the recording was made on, how the object was allocated, the frame-age ceiling the grid stops at, and a note saying what an age is relative to. Each case carries the five stamps' ages in milliseconds from the instant recorded as `tick_ms`, which of the three packet and login stamps were left unwritten (0, as `Scene.cs` 877–878 leaves them), that instant, and the three values the method answered: `health`, `flags` and `message`.
+
+An age may be negative — a stamp in the future — and one case is. An unwritten stamp's age is not recorded as a number: the case says so in its `*_unwritten` flag and the age beside it is the one a written stamp would have had, which the replay ignores.

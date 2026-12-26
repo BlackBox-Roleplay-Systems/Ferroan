@@ -31,6 +31,7 @@
 //! `crates/ferroan-scene/src/frame/tests/instant_message_replay.rs`.
 
 use std::fmt;
+use std::sync::Arc;
 
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_INSTANT_MESSAGE_BUCKET, SCRIPT_INSTANT_MESSAGE_BYTES, hit,
@@ -209,6 +210,92 @@ pub trait InstantMessageDoor: Send + Sync {
     /// signals `OnUndeliveredMessage`, 186-188); the body passes no `ToRootOnly`,
     /// so the default false stands.
     fn send(&self, message: &OutboundMessage) -> Result<(), DoorError>;
+}
+
+/// The seat the pin's callback answers through (Q666). The give's off-region arm
+/// hands the stored copy's message to the same region transfer module
+/// [`InstantMessageDoor`] reaches, and the only thing the frame does with the
+/// answer is decide whether the giver is alerted at
+/// `InventoryTransferModule.cs` 265-269.
+///
+/// The pin's send is `void SendInstantMessage(GridInstantMessage im,
+/// MessageResultNotification result, bool ToRootOnly = false)`
+/// (`IMessageTransferModule.cs` 49 at Pin10) over
+/// `delegate void MessageResultNotification(bool success)` (32): it returns
+/// nothing and the answer arrives through `result`, later, and for the grid send
+/// on another thread — `MessageTransferModule.cs` 183 hands the message to
+/// `IMXMLRPCSendWorkers` (455-464) and the callback then runs inside
+/// `HandleUndeliverableMessage` on that worker (540, 547, 595, 600). So a door
+/// answers through this seat and not through its own return: the frame's request
+/// channel is unbounded, so the seat posts the answer and never blocks the door,
+/// and the frame raises the alert on its own thread instead of being stalled by
+/// the wire.
+///
+/// `success` is the pin's own `bool`, and the remarks at `IMessageTransferModule.cs`
+/// 43-45 are what makes `false` the normal undeliverable answer for an inventory
+/// offer: the callback is called with `false` whenever delivery fails, unless the
+/// dialog is `MessageFromAgent` (0), and `InventoryOffered` is dialog 4
+/// (`fixtures/give/cases.json` `enums.dialog`). An `OnUndeliveredMessage` handler
+/// does not replace that call — `HandleUndeliverableMessage` raises the event and
+/// *then* calls the callback (`MessageTransferModule.cs` 193-199), `result(true)`
+/// only for `MessageFromAgent` and `result(false)` for every other dialog — so
+/// whether a region has offline messages installed cannot change the answer an
+/// inventory offer gets, and the giver is alerted at 268 either way
+/// (`OfflineMessageModule.cs` 114 subscribes the handler and 227-232 stores the
+/// offer and returns). The one path that skips the callback is a zero
+/// `toAgentID`, which returns before it calls back (143-144); a door that takes
+/// it never calls this seat, and the giver hears nothing.
+#[derive(Clone)]
+pub struct OffRegionResult {
+    answer: Arc<dyn Fn(bool) + Send + Sync>,
+}
+
+impl OffRegionResult {
+    /// The frame builds one per hand-off, over its own request channel.
+    pub(crate) fn new(answer: impl Fn(bool) + Send + Sync + 'static) -> Self {
+        Self {
+            answer: Arc::new(answer),
+        }
+    }
+
+    /// `result(success)`, as the module calls it. The frame answers every call on
+    /// its own, so a door that called twice would raise the alert twice — which
+    /// is what the pin's callback does for a module that called it twice.
+    pub fn call(&self, success: bool) {
+        (self.answer)(success);
+    }
+}
+
+/// The hand-off the give's off-region arm makes
+/// (`InventoryTransferModule.cs` 260-271 at Pin10, Q666).
+///
+/// It reaches the same region transfer module [`InstantMessageDoor`] does. It
+/// is a second door and not a second method on that one because the two call
+/// sites read different things out of the pin's single callback: Q369's
+/// `llInstantMessage` body passes an empty callback (`LSLSystemAPI.cs` 1710)
+/// and so has no answer to carry, while this arm's callback is the giver's
+/// alert. [`OutboundMessage`] is shared and is field for field the region's
+/// `GridInstantMessage`, so the region implements both over one
+/// `MessageTransfer` and adds no second sender.
+///
+/// Like [`InstantMessageDoor::send`], the implementation runs on the frame
+/// thread and must not block, and the answer does not come back from it. The
+/// pin's `SendInstantMessage` is fire-and-forget and its callback arrives later
+/// from the XML-RPC worker (`MessageTransferModule.cs` 183, 455-464, 540, 547,
+/// 595, 600), so a door that waited for the wire would stall the frame for
+/// something the pin does not wait for, and a door that answered synchronously
+/// could not report the pin's failure at all. The answer goes through
+/// [`OffRegionResult`], from whatever thread the pin's own callback would run on.
+pub trait OffRegionSendDoor: Send + Sync {
+    /// `IMessageTransferModule.SendInstantMessage(im, result => ...)`
+    /// (`IMessageTransferModule.cs` 49 at Pin10) with the callback at 265-269.
+    /// The `Result` is the send itself running or not, and nothing about the
+    /// delivery: `Err` is [`DoorError::Bound`], a Ferroan cap the module refused,
+    /// which the pin's module has no path for and which runs no callback.
+    /// `Ok(())` means the module took the message, and the answer to it arrives
+    /// later through `result` — or never arrives, which is the pin's zero
+    /// `toAgentID` return at `MessageTransferModule.cs` 143-144.
+    fn send(&self, message: &OutboundMessage, result: OffRegionResult) -> Result<(), DoorError>;
 }
 
 #[cfg(test)]

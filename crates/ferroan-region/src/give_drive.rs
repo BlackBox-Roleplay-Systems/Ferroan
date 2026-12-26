@@ -597,7 +597,7 @@ async fn give_folder_service(
     // queue and only the frame thread holds the seats, so the pin's single read
     // at 167 becomes one query here. A stopped frame answers as an absent
     // recipient: the give itself is done (the folder is stored), the walk's
-    // packets are dropped, and the off-region send is P5.35. The walk carries
+    // packets are dropped, and the frame sends it off-region (Q666). The walk carries
     // its own ceilings, and one that cannot complete stops the job the way the
     // pin's throw would — the folder is stored, the alerts the give raised are
     // carried out, and no packet or message is posted.
@@ -881,8 +881,10 @@ async fn add_inventory_item(copy: &mut GiveCopy, inventory: &InventoryClient) ->
 }
 
 /// The stored row `AddItem` posts (616): every field the connector writes,
-/// with the copy's cleared group and sale values and the nil experience id the
-/// client's own `add_item` fixes (`InventoryClient::add_item`).
+/// with the copy's cleared group and sale values. The experience id is the nil
+/// uuid because [`GiveCopy`] carries none — the give path snapshots no link —
+/// which is what the pin's own `InventoryItemBase` initializer leaves when the
+/// copy has none (`docs/found/Q28f.md` 58).
 fn to_inv_item(copy: &GiveCopy) -> InvItem {
     InvItem {
         id: copy.id,
@@ -906,6 +908,7 @@ fn to_inv_item(copy: &GiveCopy) -> InvItem {
         sale_price: copy.sale_price,
         sale_type: i32::from(copy.sale_type),
         creation_date: copy.creation_date,
+        experience_id: Uuid::nil(),
     }
 }
 

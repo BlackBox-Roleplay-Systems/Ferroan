@@ -33,7 +33,8 @@ pub enum Flags {
     ChildMirror,
     /// `grid --physics basicphysics`, with or without `--region ferroan`.
     /// The neighbour stays C#. `object-cross` uses this: the Pin8 capture, or
-    /// a Ferroan home that sends the linkset to the C# neighbour.
+    /// a Ferroan home that sends the linkset to the C# neighbour and takes it
+    /// back when the neighbour sends it home (Q78).
     CrossOut,
 }
 
@@ -536,7 +537,7 @@ const HELP_SET_APPEARANCE: &str = concat!(
     "       cargo xtask live run set-appearance grid --physics basicphysics\n",
 );
 
-const HELP_ALL: &str = "       cargo xtask live run <scenario>|all [grid] [--region ferroan] [--physics basicphysics] [--rust <service>,…] [--db sqlite|mysql|pgsql]\n";
+const HELP_ALL: &str = "       cargo xtask live run <scenario>|all [grid] [--region ferroan] [--physics basicphysics|jolt] [--rust <service>,…] [--db sqlite|mysql|pgsql]\n";
 
 const HELP_LOGIN: &str = "       cargo xtask live run login grid --region ferroan\n";
 
@@ -555,7 +556,7 @@ const HELP_ASSETS: &str = concat!(
     "       cargo xtask live caps-fixtures <capture-dir>\n",
     "       cargo xtask live login-fixtures <capture-dir>\n",
     "       cargo xtask live region-parity-fixtures <capture-dir>\n",
-    "       cargo xtask live root-arrival-fixtures <capture-dir>\n",
+    "       cargo xtask live root-arrival-fixtures <jolt-run-dir> <basic-run-dir>\n",
     "       cargo xtask live circuit-fixtures <udp-capture>\n",
     "       cargo xtask live arrival-fixtures <udp-capture>\n",
     "       cargo xtask live trailing-fixtures <udp-capture>\n",

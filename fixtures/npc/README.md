@@ -4,7 +4,8 @@ The output of [tools/npc-oracle](../../tools/npc-oracle/README.md) on Pin10
 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`: the configuration verdicts Q627
 compares against, the create, appearance and delete verdicts Q628 compares
 against, the move, sit and stand verdicts Q629 compares against, the
-bot-session verdicts Q631 compares against, and the bot navigation and follow
+bot-session verdicts Q631 compares against, the say, shout and whisper
+verdicts Q630 compares against, and the bot navigation and follow
 verdicts Q634 compares against. The stack is .NET 10 (no patch
 recorded, see below), Nini
 0.9.2.16 and OpenMetaverse 1.2.9; the first lines of every file here record the
@@ -56,8 +57,9 @@ from a `>=`.
 `digest.txt` is the lowercase hex SHA-256 of `config.txt`'s text plus a
 newline, `create-digest.txt` the same of `create.txt`,
 `move-sit-stand-digest.txt` the same of `move-sit-stand.txt`,
-`session-digest.txt` the same of `session.txt`, `navigation-digest.txt` the same
-of `navigation.txt` and `movement-digest.txt` the same of `movement.txt`. The
+`session-digest.txt` the same of `session.txt`, `say-digest.txt` the same of
+`say.txt`, `navigation-digest.txt` the same of `navigation.txt` and
+`movement-digest.txt` the same of `movement.txt`. The
 fixtures record
 no runtime line on purpose: neither a Nini read nor the module's field
 assignment nor a create verdict consults a runtime table, so a .NET 10 patch
@@ -248,6 +250,29 @@ Three further keys are not looked up and are not among the nine:
 `npc_door_deleted`, which the test asserts directly from Ferroan's own delete,
 and `service_asks` and `service_asked_for_the_owner`, which sit in
 `create-child-owner-service`, the scenario that is not reproduced.
+`say.txt` is Q630's: eighteen scenarios that run the pinned `Say` (294–312),
+`Shout` (314–327) and `Whisper` (348–362) over the same doubles, and record the
+module's answer and the call it handed the avatar — `callN_channel`,
+`callN_kind`, `callN_text` and `callN_text_bytes`, where `N` counts the calls one
+avatar received and `say-two-npcs` prefixes each of its two avatars' blocks with
+`first` and `second`. The text is the module's pass-through and is untrimmed, and
+the byte length beside it is what proves `say-text-verbatim`'s padding reached
+the avatar: ten bytes for `"  padded  "`. The kind is the double's, mirroring the
+one line each `NPCAvatar` method forwards to `SendOnChatFromClient` with
+(`NPCAvatar.cs` 143–156); what the pin decided is which of the three ran, and
+`shout-whisper-say-distinct` puts all three on one record and one channel in one
+order. `NPCAvatar.cs` is not compiled here, so the trim (260), the empty
+channel-0 drop (261–262) and the null-handler return (257–258) are cited lines
+and not recordings: `say-empty-text` records the module's side only, the call it
+made with an empty text on channel 0, which Ferroan drops at the avatar's step
+and asserts as `NpcChatRaised::EmptyChannelZero`. `broadcast-no-module-route`
+records by reflection over the two compiled pin types that neither declares a
+`Broadcast`, so the row's broadcast is `NPCAvatar.Broadcast` (158–161) and not a
+module route. Every key of the eighteen is compared by
+`say_verdicts_match_the_say_oracle`, including the two where Ferroan raises no
+line: `say-empty-text` reads the recorded channel, type and empty text, and
+`say-record-without-presence` reads the channel, type, text and byte length the
+module handed an avatar whose presence is gone.
 `navigation_verdicts_match_the_navigation_oracle` in `crates/ferroan-scene/src/frame.rs`
 does the same for `navigation.txt`, its skip list on the test naming the counts,
 the raw flight arguments, the impulses, the deadlines, the dictionaries and the
@@ -263,6 +288,6 @@ dedicated tests beside it cover the two guards the fixture cannot reach. The
 findings
 these rows recorded are [docs/found/Q627.md](../../docs/found/Q627.md),
 [docs/found/Q628.md](../../docs/found/Q628.md), [docs/found/Q629.md](../../docs/found/Q629.md),
-[docs/found/Q631.md](../../docs/found/Q631.md),
+[docs/found/Q631.md](../../docs/found/Q631.md), [docs/found/Q630.md](../../docs/found/Q630.md),
 [docs/found/Q634.md](../../docs/found/Q634.md) and
 [docs/found/Q635.md](../../docs/found/Q635.md).

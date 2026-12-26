@@ -1,0 +1,5 @@
+runtime 10.0.15
+bare: interval=50ms handler=200ms fired=11 concurrent=10
+bare: interval=200ms handler=800ms fired=11 concurrent=10
+guarded: interval=50ms handler=200ms fired=12 skipped=3 concurrent=8
+guarded: interval=200ms handler=800ms fired=12 skipped=2 concurrent=9

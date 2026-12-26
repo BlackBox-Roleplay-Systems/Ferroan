@@ -406,6 +406,11 @@ pub(crate) struct Body {
     animator: Animator,
     /// `Scene.m_useFlySlow`.
     fly_slow: bool,
+    /// `ScenePresence.AllowMovement` (`ScenePresence.cs` 733, the auto-property
+    /// behind the gate at 2863), true from the constructor's write at 1184. Q658a
+    /// writes it through `set_allow_movement`; the parcel freeze is its only
+    /// writer at this pin.
+    allow_movement: bool,
 }
 
 impl Body {
@@ -471,7 +476,28 @@ impl Body {
             camera_at_axis: [0.0, 0.0, 0.0],
             animator: Animator::new(Uuid::nil()),
             fly_slow: false,
+            // 1184: the constructor sets it true, and an avatar is movable until
+            // a freeze says otherwise.
+            allow_movement: true,
         }
+    }
+
+    /// `ScenePresence.AllowMovement`'s setter (733), which the parcel freeze
+    /// writes at 2569, 2578 and 2591 and the god module at 251 and 259
+    /// (`GodsModule.cs`). The gate it feeds is in `handle_movement` below.
+    pub(crate) fn set_allow_movement(&mut self, allow: bool) {
+        self.allow_movement = allow;
+    }
+
+    /// `ScenePresence.AllowMovement`'s getter (733). The pin reads it at the
+    /// movement gate (2863), in `ChatModule.cs` 178 and in
+    /// `EntityTransferModule.cs` 656; this port reads it at the gate alone, so
+    /// the other two readers have no counterpart here and nothing in a region
+    /// reads the flag back. It exists for the test only, the way
+    /// `Body::sit_animation` does.
+    #[cfg(test)]
+    pub(crate) fn allow_movement(&self) -> bool {
+        self.allow_movement
     }
 
     /// `[Startup] enableflyslow`: flying with a direction plays `FLYSLOW`.
@@ -530,14 +556,15 @@ impl Body {
     }
 
     /// What the animator reads now. The actor is the physics actor: none
-    /// while sitting on the ground, away, or before the arrival.
+    /// while sitting on the ground, away, or before the arrival. The predicate
+    /// is [`Body::steps`], the same one the tick guards on and Q153c's pose
+    /// owner reads.
     fn animator_inputs(&self, now_ms: u64) -> Inputs {
-        let actor =
-            (!self.seated && !self.object_seat && !self.child && self.actor).then_some(Actor {
-                flying: self.motion.flying,
-                colliding: self.colliding,
-                velocity_z: self.physics_velocity[2],
-            });
+        let actor = self.steps().then_some(Actor {
+            flying: self.motion.flying,
+            colliding: self.colliding,
+            velocity_z: self.physics_velocity[2],
+        });
         Inputs {
             sit_ground: self.motion.sit_ground,
             sitting_on_object: self.sit.is_some(),
@@ -649,8 +676,18 @@ impl Body {
     /// not. Ferroan's stand-in box is `walk::AVATAR_SIZE_Z` tall and the pin's
     /// Jolt avatar default is the same 2.1 (`JoltCharacter.cs` 129).
     pub(crate) fn sample_sit_avatar_height(&mut self) {
+        self.sample_sit_avatar_height_from(crate::walk::AVATAR_SIZE_Z * 0.5);
+    }
+
+    /// The same read with the box height a caller already has. The NPC route's
+    /// box is the stand-in's fixed `walk::AVATAR_SIZE_Z`; the viewer's is
+    /// `sit::sit_seat_height` over the look the viewer arrived with, which is the
+    /// appearance `AddToPhysicalScene` (5550–5553) gives the actor's box. One
+    /// guard, one field, two sources — Q199b, so that both sit routes keep
+    /// `m_sitAvatarHeight` for `StandUp`'s lift (3386).
+    pub(crate) fn sample_sit_avatar_height_from(&mut self, box_height: f32) {
         if self.actor {
-            self.sit_avatar_height = crate::walk::AVATAR_SIZE_Z * 0.5;
+            self.sit_avatar_height = box_height;
         }
     }
 
@@ -685,6 +722,23 @@ impl Body {
     /// and `SetMovementAnimations("SIT")` plays it, which owes a pack.
     pub(crate) fn sit_on_object(&mut self) {
         self.animator.sit_on_object();
+    }
+
+    /// `PhysicsSitResponse`'s animation pair (`ScenePresence.cs` 3785–3790 at
+    /// Pin10, Q199a): the sit animation the sit ray's status picks, then
+    /// `SetMovementAnimations("SIT")`. A wide top plays `"SIT_GROUND"`, every
+    /// other seated status plays [`Body::sit_on_object`]'s `"SIT"`.
+    pub(crate) fn sit_on_object_named(&mut self, animation: &'static str) {
+        self.animator.sit_object_with(animation);
+    }
+
+    /// The animator's sit animation name (Q199a): what `PhysicsSitResponse`
+    /// (`ScenePresence.cs` 3785–3788 at Pin10) writes and the pin's own test
+    /// reads back off the presence. Nothing in a region reads it, so it exists
+    /// for the test only.
+    #[cfg(test)]
+    pub(crate) fn sit_animation(&self) -> &'static str {
+        self.animator.sit_animation()
     }
 
     /// `HandleMoveToTargetUpdate` (`ScenePresence.cs` 3077–3210), the call
@@ -857,14 +911,18 @@ impl Body {
         self.motion.always_run
     }
 
-    /// `ScenePresence.IsColliding` (`ScenePresence.cs` 338–341): the actor's
-    /// contact. Ferroan's stand-in keeps the last kinematic step's contact and
-    /// a fresh presence has none, so a bot that never stepped and one that
-    /// stepped off the ground both answer false; a seated presence keeps its
-    /// last contact here where the pin's null actor answers false
-    /// (docs/found/Q629.md), which the follow path's jump gate is the only
-    /// reader of and the jump impulse is a no-op on the stand-in
-    /// (docs/found/Q634.md).
+    /// `ScenePresence.IsColliding` (`ScenePresence.cs` 338–343): the actor's
+    /// contact — the pin's property is `PhysicsActor != null &&
+    /// PhysicsActor.IsColliding`. Ferroan's stand-in keeps the last kinematic
+    /// step's contact and a fresh presence has none, so a bot that never
+    /// stepped and one that stepped off the ground both answer false; a
+    /// seated presence keeps its last contact here where the pin's null actor
+    /// answers false (docs/found/Q629.md). Its readers are the follow path's
+    /// jump gate (docs/found/Q634.md, the jump impulse a no-op on the
+    /// stand-in) and Q483's in-air arm, which tests [`Self::has_actor`] —
+    /// the pin's null-actor half — beside this one; the ground snap in
+    /// `walk::integrate` sets the contact every step a grounded presence
+    /// takes.
     pub(crate) fn is_colliding(&self) -> bool {
         self.colliding
     }
@@ -1088,6 +1146,19 @@ impl Body {
             return;
         }
 
+        // `ScenePresence.cs` 2863: `if (AllowMovement)` wraps the rotation write
+        // at 2871, the move-to-target writes at 2879-2884 and the whole movement
+        // block below, while STAND_UP (2841), SIT_ON_GROUND (2844-2845),
+        // `m_AgentControlFlags = flags` (2848), `checkCameraCollision` (2852) and
+        // the no-actor leg (2855-2860) all run before it. So a frozen avatar
+        // still takes its control flags, still stands up and still sits on the
+        // ground, and takes no rotation and no movement — the return below sits
+        // where the pin's gate opens, above the rotation write and not above the
+        // flags write. Q658a's parcel freeze is the writer.
+        if !self.allow_movement {
+            return;
+        }
+
         // The `Rotation` setter keeps the previous value for one that is not usable.
         if usable_rotation(update.body_rotation) {
             self.motion.body_rotation = update.body_rotation;
@@ -1296,6 +1367,69 @@ impl Body {
         self.animate(now_ms);
     }
 
+    /// Whether the stand-in steps this body: the one predicate the tick guards
+    /// on, the animator's `Actor` reads, and Q153c's pose owner reads to decide
+    /// who writes an avatar's position. Three readers and one answer, so the
+    /// two writers cannot disagree about which presence is a walker (Q153c).
+    pub(crate) fn steps(&self) -> bool {
+        !self.seated && !self.object_seat && !self.child && self.actor
+    }
+
+    /// The movement request `ScenePresence` wrote: the target velocity before
+    /// any `[Jolt]` speed factor, which is the `target` `DesiredVelocity`
+    /// scales (`JoltCharacter.cs` 254-265). Q153c's character owner feeds this
+    /// to `SetCharacterMovement`, through the same factor table and the same
+    /// arithmetic the Q574 replay in this file's tests checks against the
+    /// recorded `intent_desired`; the tick integrates it instead.
+    pub(crate) fn request_velocity(&self) -> [f32; 3] {
+        self.motion.target_velocity
+    }
+
+    /// The last step's result, which the animator reads `velocity_z` from and
+    /// a later command copies over (field doc above). The stand-in writes it
+    /// from `walk::integrate`; Q153c's character owner writes it from the
+    /// drained `SceneCharacterState`, so the animator's vertical velocity comes
+    /// from the same source as the pose (Q153c).
+    pub(crate) fn set_step_velocity(&mut self, velocity: [f32; 3]) {
+        self.physics_velocity = velocity;
+    }
+
+    /// The step velocity read whole, for a test outside this file. Both
+    /// production readers take part of it — the animator's `velocity_z` and
+    /// [`Self::step_physics`]' integrator — so nothing else sees all three
+    /// components, and [`Self::finish_step`] zeroes all three. `#[cfg(test)]`
+    /// and `pub(crate)` as `avatars.rs`'s `is_empty` is, so no production build
+    /// carries it.
+    #[cfg(test)]
+    pub(crate) fn step_velocity(&self) -> [f32; 3] {
+        self.physics_velocity
+    }
+
+    /// The ground contact of the last step. The stand-in writes it from
+    /// `walk::integrate`; Q153c's character owner writes it from the drained
+    /// `SceneCharacterState`, which is the same source the pose comes from, so
+    /// "on ground" for the animator and the position are one fact (Q153c).
+    pub(crate) fn set_colliding(&mut self, colliding: bool) {
+        self.colliding = colliding;
+    }
+
+    /// The delayed stop, applied after the move, so the deadline's frame still
+    /// travels and the next one rests. Split out of [`Self::step_physics`] by
+    /// Q153c so the character leg runs the same stop after it writes a pose the
+    /// drain answered; a caller runs it only for a presence that stepped, which
+    /// is what [`Body::steps`] answers, as the tick's own guard does.
+    pub(crate) fn finish_step(&mut self, pose: &mut Presence, now_ms: u64) {
+        let deadline = self.motion.delayed_stop_ms;
+        if deadline > 0 && now_ms as i64 > deadline {
+            self.motion.delayed_stop_ms = -1;
+            self.motion.target_velocity = [0.0, 0.0, 0.0];
+            self.physics_velocity = [0.0, 0.0, 0.0];
+            pose.velocity = [0.0, 0.0, 0.0];
+            // `AddNewMovement(Vector3.Zero, 0)` ends in the animator.
+            self.animate(now_ms);
+        }
+    }
+
     /// One tick. A seated avatar, a child, and a pose that the arrival packet
     /// has not sampled yet are skipped. The delayed stop is applied after the
     /// move, so the deadline's frame still travels and the next one rests.
@@ -1308,7 +1442,7 @@ impl Body {
         dt: f32,
         now_ms: u64,
     ) {
-        if self.seated || self.object_seat || self.child || !self.actor {
+        if !self.steps() {
             return;
         }
         let step = crate::walk::integrate(
@@ -1331,15 +1465,7 @@ impl Body {
         self.physics_velocity = velocity;
         self.colliding = step.colliding;
         self.last_finite = position;
-        let deadline = self.motion.delayed_stop_ms;
-        if deadline > 0 && now_ms as i64 > deadline {
-            self.motion.delayed_stop_ms = -1;
-            self.motion.target_velocity = [0.0, 0.0, 0.0];
-            self.physics_velocity = [0.0, 0.0, 0.0];
-            pose.velocity = [0.0, 0.0, 0.0];
-            // `AddNewMovement(Vector3.Zero, 0)` ends in the animator.
-            self.animate(now_ms);
-        }
+        self.finish_step(pose, now_ms);
     }
 }
 

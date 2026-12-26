@@ -6,6 +6,7 @@
 //! SceneObjectGroup.ProcessBackup and SQLiteSimulationData.StoreObject.
 
 use super::{Proc, RegionStart, RegionStore, login_capture, prim_capture};
+use crate::live_args::Physics;
 use ferroan_bot::scenario::{HANDOFF_TASK_BPS, PRIM_CAPTURE_COUNT, PRIM_LOAD_COUNT};
 use ferroan_capture::{Kind, Record};
 use ferroan_protocol::{Msg, msgs::AgentThrottle, parse_packet};
@@ -359,17 +360,33 @@ pub(super) fn run(
     let parents = roots(&db, count)?;
     let login = format!("http://{}:{robust_public}/", super::ROBUST_BIND);
     let private = format!("http://{}:{}", super::ADVERTISED, spec.private_proxy);
-    let basic_physics = spec.basic_physics;
+    // The selection is read once here, before the Ferroan leg below forces
+    // `Physics::Shipped` into the spec, so both observations carry the
+    // operator's `--physics` and not the leg's own.
+    let physics = spec.physics;
     let observe = |proc: &Proc, ferroan| {
+        // Q808: this task discards the bot report, so each observation gets
+        // a fresh ledger. A recovery the observation's settles record — the
+        // cleared row and the count — is dropped with the report on purpose,
+        // like every line run_bot returns; the clear itself still happens,
+        // leaving the services settled for the next observation.
         super::run_bot(
             scenario,
-            basic_physics,
             &login,
             estate,
             chat,
             &proc.log,
             true,
-            (&private, &private, root, ferroan),
+            // One login per process here, so the leg is always the first.
+            (
+                &private,
+                &private,
+                root,
+                ferroan,
+                super::login_probe::LoginLeg::First,
+                physics,
+            ),
+            std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
             None,
             None,
             None,
@@ -386,7 +403,7 @@ pub(super) fn run(
     shutdown(csharp)?;
     check_store()?;
     spec.ferroan = true;
-    spec.basic_physics = false;
+    spec.physics = Physics::Shipped;
     spec.login_only = true;
     spec.capture = Some(root.join("capture-ferroan.cap"));
     spec.metrics_port = metrics;

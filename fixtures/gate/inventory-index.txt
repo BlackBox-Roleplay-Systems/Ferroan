@@ -1,0 +1,6 @@
+# Observation index for the inventory row. The green manifest line (Q81,
+# P2.12) names this file as the observation:
+# inventory required pass xtask/src/gate_baselines/inventory.txt fixtures/gate/inventory-index.txt
+scenario: inventory
+csharp: fixtures/gate/inventory-csharp.txt
+ferroan: fixtures/gate/inventory-ferroan.txt

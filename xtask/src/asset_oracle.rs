@@ -26,6 +26,25 @@ pub(crate) struct PluginCross {
     ado_prefix: &'static str,
 }
 
+impl PluginCross {
+    /// The label this target prints its lines under, and the one
+    /// [`crate::groups_mysql::start`] names its container with.
+    ///
+    /// The fields are private to this module, so a runner that lives outside it —
+    /// `xtask/src/money.rs` runs `MONEY_STORE_CROSS` — reaches the two it needs
+    /// through these rather than repeating the strings, which would let a
+    /// renamed target print one label and start a container under another.
+    pub(crate) const fn label(&self) -> &'static str {
+        self.label
+    }
+
+    /// The environment variable this target hands the child its ADO connection
+    /// string in. Never an argument, and never printed.
+    pub(crate) const fn ado_env(&self) -> &'static str {
+        self.ado_prefix
+    }
+}
+
 const ASSET_CROSS: PluginCross = PluginCross {
     label: "asset",
     artifacts: ".scratch/asset-oracle/artifacts",
@@ -119,52 +138,38 @@ const EXPERIENCE_SERVICE: PluginCross = PluginCross {
 /// `cargo xtask schema servers` uses. A value already in the environment wins,
 /// so a machine whose canonical MySQL port belongs to another run can point
 /// this one at its own container.
+///
+/// After the cross-read the same task runs the two database-bound tests that
+/// need the database but nothing the plugin wrote, the way `inventory cross
+/// postgres` runs its three further tests. They read a realm copied from the
+/// `regions` table the plugin's constructor migrates, so they run after it and
+/// not beside it.
 pub fn grid_mysql_cross() -> ExitCode {
     let root = crate::repo_root();
     let (dll, _) = match build_plugin_oracle(&GRID_CROSS) {
         Ok(result) => result,
         Err(code) => return code,
     };
-    let mut command = Command::new("cargo");
-    command
-        .current_dir(&root)
-        .env("FERROAN_REGIONS_CROSS", "1")
-        .env(GRID_CROSS.oracle_env, &dll);
-    for (name, default) in [
-        (
-            "FERROAN_MYSQL_URL",
-            "mysql://ferroan:ferroan@127.0.0.1:13306/ferroan?ssl-mode=disabled",
-        ),
-        (
-            &format!("{}_MYSQL", GRID_CROSS.ado_prefix),
-            "Server=127.0.0.1;Port=13306;Database=ferroan;User ID=ferroan;Password=ferroan;SslMode=None;Pooling=false",
-        ),
-    ] {
-        if env::var_os(name).is_none() {
-            command.env(name, default);
-        }
+    if !run_regions(
+        &root,
+        &dll,
+        RegionsDb::Mysql,
+        &["mysql_regions_plugins_cross_read"],
+    ) {
+        return ExitCode::FAILURE;
     }
-    command.args([
-        "test",
-        "-p",
-        "ferroan-services",
-        "--lib",
-        "mysql_regions_plugins_cross_read",
-        "--",
-        "--nocapture",
-    ]);
-    println!("$ cargo test -p ferroan-services --lib mysql_regions_plugins_cross_read");
-    match command.status() {
-        Ok(status) if status.success() => ExitCode::SUCCESS,
-        Ok(status) => {
-            eprintln!("grid: cross-read exited with {status}");
-            ExitCode::FAILURE
-        }
-        Err(error) => {
-            eprintln!("grid: could not run cargo: {error}");
-            ExitCode::FAILURE
-        }
+    if !run_regions(
+        &root,
+        &dll,
+        RegionsDb::Mysql,
+        &[
+            "mysql_regions_lookup_bound_answers_what_it_read",
+            "mysql_regions_bulk_lookup_matches_the_pin",
+        ],
+    ) {
+        return ExitCode::FAILURE;
     }
+    ExitCode::SUCCESS
 }
 
 /// Record or verify the `POST /grid` replies of the pinned `GridService` and
@@ -260,24 +265,32 @@ pub fn grid_service(writing: bool) -> ExitCode {
 /// so a machine whose canonical PostgreSQL port belongs to another run can
 /// point this one at its own container.
 ///
-/// After the cross-read the same task runs the two database-bound tests that
+/// After the cross-read the same task runs the three database-bound tests that
 /// need the database but nothing the plugin wrote, the way `inventory cross
-/// postgres` runs its three further tests. They read the `regions` table the
-/// plugin's constructor migrates, so they run after it and not beside it.
+/// postgres` runs its three further tests. They read a realm copied from the
+/// `regions` table the plugin's constructor migrates, so they run after it and
+/// not beside it.
 pub fn grid_postgres_cross() -> ExitCode {
     let root = crate::repo_root();
     let (dll, _) = match build_plugin_oracle(&GRID_CROSS) {
         Ok(result) => result,
         Err(code) => return code,
     };
-    if !run_regions(&root, &dll, &["postgres_regions_plugins_cross_read"]) {
+    if !run_regions(
+        &root,
+        &dll,
+        RegionsDb::Postgres,
+        &["postgres_regions_plugins_cross_read"],
+    ) {
         return ExitCode::FAILURE;
     }
     if !run_regions(
         &root,
         &dll,
+        RegionsDb::Postgres,
         &[
-            "postgres_regions_lookup_bound_refuses_the_extra_row",
+            "postgres_regions_lookup_bound_answers_what_it_read",
+            "postgres_regions_bulk_lookup_matches_the_pin",
             "postgres_regions_store_of_an_empty_field_list_writes_nothing",
         ],
     ) {
@@ -286,26 +299,66 @@ pub fn grid_postgres_cross() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// One selection of the PostgreSQL regions tests: a fresh `cargo test` carrying
-/// the task's environment, so the cross-read finishes and migrates the table
-/// before the two tests that read it start.
-fn run_regions(root: &Path, dll: &Path, filters: &[&str]) -> bool {
+/// Which regions database one leg runs against. The gate the tests read and the
+/// two connection strings differ between the two servers; the shape of the run
+/// does not, so one driver serves both.
+#[derive(Copy, Clone)]
+enum RegionsDb {
+    Mysql,
+    Postgres,
+}
+
+impl RegionsDb {
+    /// The variable the regions tests read to decide whether to run at all.
+    fn gate(self) -> &'static str {
+        match self {
+            Self::Mysql => "FERROAN_REGIONS_CROSS",
+            Self::Postgres => "FERROAN_REGIONS_PG_CROSS",
+        }
+    }
+
+    /// The URL the Rust provider reads and the ADO string the pinned plugin
+    /// reads, with the containers `cargo xtask schema servers` starts as the
+    /// defaults. A value already in the environment wins over both. The ADO
+    /// name is built from the descriptor's own prefix, so renaming that prefix
+    /// renames the variable the tests read too.
+    fn connections(self, ado_prefix: &str) -> [(String, &'static str); 2] {
+        match self {
+            Self::Mysql => [
+                (
+                    "FERROAN_MYSQL_URL".to_owned(),
+                    "mysql://ferroan:ferroan@127.0.0.1:13306/ferroan?ssl-mode=disabled",
+                ),
+                (
+                    format!("{ado_prefix}_MYSQL"),
+                    "Server=127.0.0.1;Port=13306;Database=ferroan;User ID=ferroan;Password=ferroan;SslMode=None;Pooling=false",
+                ),
+            ],
+            Self::Postgres => [
+                (
+                    "FERROAN_POSTGRES_URL".to_owned(),
+                    "postgres://ferroan:ferroan@127.0.0.1:15432/ferroan?sslmode=disable",
+                ),
+                (
+                    format!("{ado_prefix}_POSTGRES"),
+                    "Server=127.0.0.1;Port=15432;Database=ferroan;User Id=ferroan;Password=ferroan;SSL Mode=Disable;Pooling=false",
+                ),
+            ],
+        }
+    }
+}
+
+/// One selection of the regions tests: a fresh `cargo test` carrying the task's
+/// environment, so the cross-read finishes and migrates the table before the
+/// tests that read a realm copied from it start.
+fn run_regions(root: &Path, dll: &Path, db: RegionsDb, filters: &[&str]) -> bool {
     let mut command = Command::new("cargo");
     command
         .current_dir(root)
-        .env("FERROAN_REGIONS_PG_CROSS", "1")
+        .env(db.gate(), "1")
         .env(GRID_CROSS.oracle_env, dll);
-    for (name, default) in [
-        (
-            "FERROAN_POSTGRES_URL",
-            "postgres://ferroan:ferroan@127.0.0.1:15432/ferroan?sslmode=disable",
-        ),
-        (
-            &format!("{}_POSTGRES", GRID_CROSS.ado_prefix),
-            "Server=127.0.0.1;Port=15432;Database=ferroan;User Id=ferroan;Password=ferroan;SSL Mode=Disable;Pooling=false",
-        ),
-    ] {
-        if env::var_os(name).is_none() {
+    for (name, default) in db.connections(GRID_CROSS.ado_prefix) {
+        if env::var_os(&name).is_none() {
             command.env(name, default);
         }
     }
@@ -338,6 +391,20 @@ const GROUPS_CROSS: PluginCross = PluginCross {
     dll: "bin/GroupsOracle/release/GroupsOracle.dll",
     oracle_env: "FERROAN_GROUPS_ORACLE",
     ado_prefix: "FERROAN_GROUPS_ADO",
+};
+
+/// Q38a's money store oracle: the pin's own `MySQLMoneyManager` over a real
+/// MySQL, reading the family the Rust store wrote and writing a family of its
+/// own. The chain that drives it is `xtask/src/money.rs`, and the two variables
+/// below are the ones it sets on the child; `PluginCross`'s own two are what
+/// [`build_plugin_oracle`] reads.
+pub(crate) const MONEY_STORE_CROSS: PluginCross = PluginCross {
+    label: "money-store",
+    artifacts: ".scratch/money-store-oracle/artifacts",
+    project: "tools/money-store-oracle/MoneyStoreOracle.csproj",
+    dll: "bin/MoneyStoreOracle/release/MoneyStoreOracle.dll",
+    oracle_env: "FERROAN_MONEY_ORACLE",
+    ado_prefix: "FERROAN_MONEY_ADO",
 };
 
 /// Q28f's library oracle: no database and no HTTP, only the pinned
@@ -1139,7 +1206,9 @@ fn groups_postgres_replay(url: &str) -> ExitCode {
 /// Record or check the Pin10 `POST /groups` replies the pinned
 /// `GroupsServiceRobustConnector` answers over SQLite (Q33d), the change
 /// notices the pinned `GroupsChangeNotice` classes exchange over the same
-/// loopback server (Q33f), and the three `GETMEMBERSHIP` bodies
+/// loopback server (Q33f), the hypergrid steps and connector forms the pinned
+/// `HGGroupsServicePostHandler` and `GroupsServiceHGConnector` exchange over
+/// `POST /hg-groups` (Q37f1), and the three `GETMEMBERSHIP` bodies
 /// `fixtures/group-memberships` holds, which the same handler answers over
 /// that directory's `seed.sql` after the pin's own `os_groups_Store`
 /// migration has run. The oracle makes its own temporary copy of the two
@@ -1159,6 +1228,11 @@ pub fn groups_service(writing: bool) -> ExitCode {
             (
                 "notices",
                 fixtures.join("groups").join("change-notices.json"),
+                None,
+            ),
+            (
+                "hg-groups",
+                fixtures.join("groups").join("hg-groups.json"),
                 None,
             ),
             ("memberships", fixtures.join("group-memberships"), None),
@@ -1297,11 +1371,17 @@ pub fn inventory_cross_sqlite() -> ExitCode {
 /// cross-read's before-and-after counts. No PostgreSQL, no HTTP and no live
 /// harness; PostgreSQL is P1.5c.
 pub fn inventory_cross_mysql() -> ExitCode {
-    run_plugin_cross(
+    // Two, not the one `run_plugin_cross` asks for: the filter names the
+    // cross-read and the row bound's refusal test, both gated on
+    // `FERROAN_INVENTORY_MYSQL_CROSS`, so the verdict's count has to be the pair
+    // or a command whose both tests passed reads as a failure. The profiles
+    // MySQL leg, whose filter runs the same pair, already counts two.
+    run_plugin_cross_counted(
         &INVENTORY_CROSS,
         "inventory_mysql",
         "FERROAN_INVENTORY_MYSQL_CROSS",
         true,
+        2,
     )
 }
 
@@ -2092,7 +2172,7 @@ fn cross_read_verdict_reason(succeeded: bool, text: &str, expected: u64) -> Opti
 /// the output carries a copy of the harness's line, and the two cannot be told
 /// apart, so both are refused rather than guessed between. A line has to start
 /// at column 0, where the harness prints it.
-fn reported_counts(text: &str) -> Option<(u64, u64)> {
+pub(crate) fn reported_counts(text: &str) -> Option<(u64, u64)> {
     let mut counts: Option<(u64, u64)> = None;
     for line in text
         .lines()

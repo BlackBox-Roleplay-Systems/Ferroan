@@ -1,0 +1,21 @@
+format 1
+revision 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+source the real Tranquillity MapImageServicesConnector and the pin's own reply helpers; controlled loopback HTTP reply injection
+
+scope-success
+noscope-success
+sweep-escape
+unpadded
+negative-loc
+int-extremes
+failure-message
+failure-empty-message
+failure-uppercase
+result-uppercase
+result-padded
+result-empty
+result-unknown
+result-absent
+reply-no-envelope
+reply-empty
+status-500

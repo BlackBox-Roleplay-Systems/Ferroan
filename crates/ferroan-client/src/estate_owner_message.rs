@@ -135,6 +135,14 @@
 //! is the decoding rather than a conversion; the region side holds the gate,
 //! the shared cooldown and the regeneration.
 //!
+//! The `telehub` case (LLClientView.cs 11273–11288, Q743) gates on the same
+//! `CanIssueEstateCommand(agentId, false)` as `estatechangeinfo` and then
+//! reads parameter 0 as the command word and parameter 1 as a `UInt32`,
+//! except for `info ui`, which reads no second block at all. [`telehub`] is
+//! that pair of conversions; the five commands, the `TelehubManager`, the
+//! `TelehubInfo` reply and the region-settings write are the region's and the
+//! frame's, and the gate is the region's as every other case's is.
+//!
 //! The pin raises the handler on the per-client packet job queue
 //! (LLClientView.cs 8641 registers 260 with `doAsync`). A parameter block
 //! count below what the case reads throws `IndexOutOfRangeException`, and a
@@ -512,10 +520,11 @@ pub fn commit_estate_terrain_texture(message: &msgs::EstateOwnerMessage) -> bool
 /// `TerrainModule.cs` 1553) — so this carries nothing beyond the match.
 ///
 /// The case's other two parameters are other rows': `download filename`
-/// (11247-11250, Q737) and `upload filename` (11252-11255, Q738), each of
-/// which reads a second block and fires its own event. Until those land —
-/// and for any other first parameter, whose `default` (11257-11258) breaks
-/// out — the case answers nothing and `false` here posts nothing.
+/// (11247-11250, Q737), which [`request_terrain`] reads, and `upload filename`
+/// (11252-11255, Q738), which has not landed. Each reads a second block and
+/// fires its own event, and for either — and for any other first parameter,
+/// whose `default` (11257-11258) breaks out — the case answers nothing here
+/// and `false` posts nothing.
 ///
 /// The gate is not here, as every gated case's is: the region runs it before
 /// the bake, and the handler's own owner gate (`TerrainModule.cs` 1551)
@@ -534,6 +543,46 @@ pub fn bake_terrain(message: &msgs::EstateOwnerMessage) -> bool {
         return false;
     };
     bytes_to_string(&first.parameter) == "bake"
+}
+
+/// `LLClientView.cs` 11247-11250, the `terrain` case's `download filename`
+/// arm (Q737, P5.18e): the viewer's terrain tool asked to download this
+/// region's terrain under a name of its own choosing. The case shares the
+/// method name and the packet's gate with [`bake_terrain`] —
+/// `CanIssueEstateCommand(c.m_agentId, false)` at 11236, which the region
+/// runs where the staff state lives, ahead of either arm — and reads the
+/// case's first block (11240) as it switches. Where `bake` fires
+/// `OnBakeTerrain` with the client alone, this arm fires `OnRequestTerrain`
+/// with the client and the viewer's own file name: the second parameter
+/// block, read through `Utils.BytesToString` and only when the list is
+/// longer than one (11248). `EstateManagementModule` subscribes that event
+/// at 2352 and runs `HandleTerrainRequest` (1858-1891), which saves the
+/// region's terrain to an in-memory `terrain.raw`, registers it with the
+/// Xfer manager and sends the viewer an `InitiateDownload`; that work is
+/// the region's, not this recognizer's.
+///
+/// The answer is the file name the viewer asked for, so the region can echo
+/// it back as the download's viewer-side name. `None` is every message this
+/// case does not fire on: another method, a first block that is not
+/// `download filename` (`bake`, Q738's `upload filename`, or the
+/// `default`'s anything else), a list too short to carry the second block
+/// (11238's length check or 11248's), all of which post nothing and answer
+/// nothing, exactly as the pin fires no event. A name that differs by case,
+/// by a second trailing NUL or by any other byte is another parameter: the
+/// pin's `switch` falls to its `default` (11257-11258).
+pub fn request_terrain(message: &msgs::EstateOwnerMessage) -> Option<String> {
+    if bytes_to_string(&message.method_data.method) != "terrain" {
+        return None;
+    }
+    let params = message.param_list.as_slice();
+    let first = params.first()?;
+    if bytes_to_string(&first.parameter) != "download filename" {
+        return None;
+    }
+    // 11248 reads the second block only when `ParamList.Length > 1`; a lone
+    // `download filename` falls to the case's end (11262) and fires nothing.
+    let second = params.get(1)?;
+    Some(bytes_to_string(&second.parameter))
 }
 
 /// `LLClientView.cs` 11024–11029, the `getinfo` case: the viewer opened the
@@ -1295,6 +1344,59 @@ pub fn estate_change_info(message: &msgs::EstateOwnerMessage) -> Option<EstateCh
     })
 }
 
+/// One `telehub` message converted (LLClientView.cs 11273–11288): the command
+/// word of parameter 0 and the `param1` the case's own `try`/`catch` guards.
+///
+/// `param1` starts at `0u` (11276) and is assigned only when the command is
+/// not `info ui` (11278), which is why `info ui` reads no second block: the
+/// case never touches `ParamList[1]` for it, so a one-block `info ui` packet
+/// is a complete message and not a short one. The assignment sits inside
+/// `try { } catch { }` (11280–11284), so a missing second block and a word
+/// that will not convert both leave `param1` at zero and still raise the
+/// event. That is not [`estate_change_info`]'s refusal: there the conversion
+/// throws out of the case and nothing is written, here the throw is swallowed
+/// and the command runs with zero.
+///
+/// Parameter 0 is read **outside** the `try` (11277), so a packet with no
+/// block at all throws `IndexOutOfRangeException` into the job queue, which
+/// logs and continues (`JobEngine.cs` 218–252) and raises nothing. This
+/// answers `None` for that one and for another method name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TelehubMessage {
+    /// Parameter 0, `Utils.BytesToString`: the command word the handler's
+    /// `switch` (`EstateManagementModule.cs` 1577–1612) matches exactly.
+    pub command: String,
+    /// `param1` (11276–11285): `Convert.ToUInt32` of parameter 1 where the
+    /// command is not `info ui`, and zero for `info ui`, for a missing second
+    /// block and for a word that will not convert.
+    pub param1: u32,
+}
+
+/// One `telehub` message converted, or `None` when the pin raises nothing:
+/// another method name, or no parameter block at all for `ParamList[0]` to
+/// read (see [`TelehubMessage`]). The gate at 11274 is the region's, as every
+/// other gated case's is, and a gate failure is silent.
+pub fn telehub(message: &msgs::EstateOwnerMessage) -> Option<TelehubMessage> {
+    if bytes_to_string(&message.method_data.method) != "telehub" {
+        return None;
+    }
+    let params = message.param_list.as_slice();
+    let command_block = params.first()?;
+    let command = bytes_to_string(&command_block.parameter);
+    // `info ui` reads no second block (11278); every other command reads it
+    // inside the `catch` (11280–11284), so a missing block is a zero and not
+    // a refusal.
+    let param1 = if command == "info ui" {
+        0
+    } else {
+        params
+            .get(1)
+            .map(|block| to_u32_plain(&block.parameter).unwrap_or(0))
+            .unwrap_or(0)
+    };
+    Some(TelehubMessage { command, param1 })
+}
+
 /// `Convert.ToUInt32(string)` (LLClientView.cs 11267–11268), the single
 /// argument overload, which parses under the thread's current `NumberFormatInfo`
 /// with `NumberStyles.Integer`: the .NET white set the parsers skip, one
@@ -1355,11 +1457,12 @@ mod tests {
     use super::{
         ConversionError, Decimal, EstateAccessDeltaMessage, EstateBlueBoxMessage,
         RegionDebugMessage, RegionTerrainMessage, SetRegionInfoMessage, SimulatorBlueBoxMessage,
-        TerrainHeightsMessage, TerrainTextureMessage, bake_terrain, bytes_to_string,
-        commit_estate_terrain_texture, convert_param_string_to_bool, decimal_en_us,
-        estate_access_delta, estate_blue_box, estate_covenant_change, estate_info_invoice,
-        int16_from_text, omv_uuid_ctor, parse_uuid_ctor, refresh_map_visibility, set_region_debug,
-        set_region_info, set_region_terrain, simulator_blue_box, single_en_us, split_fields,
+        TelehubMessage, TerrainHeightsMessage, TerrainTextureMessage, bake_terrain,
+        bytes_to_string, commit_estate_terrain_texture, convert_param_string_to_bool,
+        decimal_en_us, estate_access_delta, estate_blue_box, estate_covenant_change,
+        estate_info_invoice, int16_from_text, omv_uuid_ctor, parse_uuid_ctor,
+        refresh_map_visibility, request_terrain, set_region_debug, set_region_info,
+        set_region_terrain, simulator_blue_box, single_en_us, split_fields, telehub,
         terrain_heights, terrain_textures, to_int16_plain, to_u32_plain,
     };
     use ferroan_protocol::msgs;
@@ -1380,6 +1483,78 @@ mod tests {
             })
             .collect();
         message
+    }
+
+    /// `LLClientView.cs` 11273–11288's two conversions, and the shapes the
+    /// `case` makes of them. The grammar of the `Convert.ToUInt32` at 11282 is
+    /// the fixture's and [`to_u32_plain`] witnesses it against the
+    /// `estatechange convert` rows; what is witnessed here is **which block the
+    /// case reads and when the `try`/`catch` at 11280–11284 swallows a throw**,
+    /// because both decide what `EstateManagementModule.HandleOnEstateManageTelehub`
+    /// (1573–1616) receives and neither is visible in the converted number
+    /// alone. The command word is matched exactly at 11278 and again by the
+    /// handler's `switch` at 1577, so the trailing-NUL row is the viewer's own
+    /// spelling of `info ui` and not a second word.
+    #[test]
+    fn telehub_reads_the_word_and_the_param1_the_case_guards() {
+        let method = b"telehub";
+        let word = |text: &'static str| TelehubMessage {
+            command: text.to_owned(),
+            param1: 0,
+        };
+
+        // 11278–11279: `info ui` reads no second block, so a one-block packet is
+        // a complete message and not a short one, and a second block it happens
+        // to carry is ignored rather than converted.
+        assert_eq!(
+            telehub(&message(method, &[b"info ui"])).unwrap(),
+            word("info ui")
+        );
+        assert_eq!(
+            telehub(&message(method, &[b"info ui\0"])).unwrap(),
+            word("info ui"),
+            "the trailing NUL `Utils.BytesToString` drops, so the 11278 comparison still sees the word"
+        );
+        assert_eq!(
+            telehub(&message(method, &[b"info ui", b"7"])).unwrap(),
+            word("info ui"),
+            "the case never assigns param1 for `info ui`, so the 7 at 11282 is not read"
+        );
+
+        // 11280–11284: every other word converts `ParamList[1]` inside a `try`
+        // whose `catch` is empty, so a missing block and a word that will not
+        // convert both leave the 11276 zero and still raise the event at 11286.
+        assert_eq!(
+            telehub(&message(method, &[b"connect"])).unwrap(),
+            word("connect")
+        );
+        assert_eq!(
+            telehub(&message(method, &[b"connect", b"not a number"])).unwrap(),
+            word("connect"),
+            "the catch at 11284 swallows the throw and the command runs with zero"
+        );
+
+        // 11282: `Convert.ToUInt32` of the block's text, so the local id a
+        // viewer clicked rides as itself. The fixture records `4294967295`
+        // arriving at the handler as `-1` (`spawn-remove-negative`), which is the
+        // `(int)param1` cast at 1607 and not this conversion.
+        assert_eq!(
+            telehub(&message(method, &[b"connect", b"4294967295"]))
+                .unwrap()
+                .param1,
+            u32::MAX
+        );
+        assert_eq!(
+            telehub(&message(method, &[b"spawnpoint remove", b"0"])).unwrap(),
+            word("spawnpoint remove")
+        );
+
+        // 11277: parameter 0 is read outside the `try`, so a packet with no block
+        // at all throws `IndexOutOfRangeException` into the job queue, which logs
+        // and continues (`JobEngine.cs` 218–252) and raises nothing. This answers
+        // `None` for that one and for another method name.
+        assert_eq!(telehub(&message(method, &[])), None);
+        assert_eq!(telehub(&message(b"estatechangeinfo", &[b"x"])), None);
     }
 
     /// `Utils.BytesToString` (UtilsConversions.cs 1894–1902), the fixture's
@@ -2048,6 +2223,113 @@ mod tests {
         assert!(bake_terrain(&message(b"terrain\0", &[b"bake"])));
         assert!(!bake_terrain(&message(b"setregionterrain", &[b"bake"])));
         assert!(!bake_terrain(&message(b"", &[b"bake"])));
+    }
+
+    /// Q737's recognizer: the `download filename` arm of the `terrain` case
+    /// (LLClientView.cs 11247-11250). The expectations are the pin's — the
+    /// event fires with `Utils.BytesToString(ParamList[1])` only when
+    /// `ParamList.Length > 1`, and the switch compares the first block
+    /// exactly — so each row is the message the pin's own `switch` would or
+    /// would not raise `OnRequestTerrain` on.
+    #[test]
+    fn request_terrain_matches_the_download_filename_parameter() {
+        // The download: the case's two parameters this row ports, the viewer's
+        // own file name in the second block.
+        assert_eq!(
+            request_terrain(&message(
+                b"terrain",
+                &[b"download filename", b"terrain.raw"]
+            ))
+            .as_deref(),
+            Some("terrain.raw")
+        );
+        // The first block's one trailing NUL drops (Utils.BytesToString); the
+        // second block's own drops too, and only the second is the name.
+        assert_eq!(
+            request_terrain(&message(
+                b"terrain",
+                &[b"download filename\0", b"my map.raw\0"]
+            ))
+            .as_deref(),
+            Some("my map.raw")
+        );
+        // Blocks after the second ride along unseen: only ParamList[1] is read.
+        assert_eq!(
+            request_terrain(&message(
+                b"terrain",
+                &[b"download filename", b"terrain.raw", b"anything"]
+            ))
+            .as_deref(),
+            Some("terrain.raw")
+        );
+        // 11248 reads the second block only when the list is longer than one:
+        // a lone `download filename` falls to the case's end and fires nothing.
+        assert_eq!(
+            request_terrain(&message(b"terrain", &[b"download filename"])),
+            None
+        );
+        // No parameter block: 11238's length check fails first.
+        assert_eq!(request_terrain(&message(b"terrain", &[])), None);
+        // The case's other two parameters are not this arm: `bake` is Q739's
+        // and `upload filename` Q738's, each with its own recognizer.
+        assert_eq!(request_terrain(&message(b"terrain", &[b"bake"])), None);
+        assert_eq!(
+            request_terrain(&message(b"terrain", &[b"upload filename", b"terrain.raw"])),
+            None
+        );
+        // The switch compares the decoded first block exactly: case, padding,
+        // a prefix or suffix and an empty block are the `default`'s nothing.
+        for other in [
+            "Download filename",
+            "DOWNLOAD FILENAME",
+            "download  filename",
+            " download filename",
+            "download filename ",
+            "download",
+            "download filenameX",
+            "",
+        ] {
+            assert_eq!(
+                request_terrain(&message(b"terrain", &[other.as_bytes(), b"terrain.raw"])),
+                None,
+                "{other:?} is another parameter"
+            );
+        }
+        // Only the `terrain` method reaches the switch: another method with a
+        // `download filename`-shaped first block is not this case.
+        assert_eq!(
+            request_terrain(&message(
+                b"Terrain",
+                &[b"download filename", b"terrain.raw"]
+            )),
+            None
+        );
+        assert_eq!(
+            request_terrain(&message(
+                b"terrain\0",
+                &[b"download filename", b"terrain.raw"]
+            ))
+            .as_deref(),
+            Some("terrain.raw")
+        );
+        assert_eq!(
+            request_terrain(&message(
+                b"terrain\0\0",
+                &[b"download filename", b"terrain.raw"]
+            )),
+            None
+        );
+        assert_eq!(
+            request_terrain(&message(
+                b"setregionterrain",
+                &[b"download filename", b"terrain.raw"]
+            )),
+            None
+        );
+        assert_eq!(
+            request_terrain(&message(b"", &[b"download filename", b"terrain.raw"])),
+            None
+        );
     }
 
     /// The fixture's name rows, measured row by row against

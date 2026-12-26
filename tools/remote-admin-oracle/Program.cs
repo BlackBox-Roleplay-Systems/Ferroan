@@ -8,6 +8,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -23,8 +24,11 @@ using OpenSim.Framework.Servers;
 using OpenSim.Framework.Servers.HttpServer;
 using OpenSim.Region.CoreModules.Avatar.Dialog;
 using OpenSim.Region.CoreModules.World.Land;
+using OpenSim.Region.CoreModules.World.Serialiser;
+using OpenSim.Region.CoreModules.World.Terrain;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
+using OpenSim.Region.Framework.Scenes.Serialization;
 using OpenSim.Services.Interfaces;
 using OpenSim.Tests.Common;
 // System.Globalization also carries a RegionInfo; the fixture means the pin's.
@@ -43,7 +47,7 @@ using SceneSeed = Program.SceneSeed;
 /// the reset-land method body fixture for Q696, recorded from the pinned C#
 /// and not from any Ferroan code.
 ///
-/// Seven recordings, all from the pin's checkout: the compiled assemblies from
+/// Eight recordings, all from the pin's checkout: the compiled assemblies from
 /// the root the <c>FerroanRef</c> property names, the source readings from the
 /// root the environment names, which <c>Main</c> verifies is a clean checkout
 /// at the revision the fixtures record before any reading is lifted:
@@ -56,6 +60,14 @@ using SceneSeed = Program.SceneSeed;
 /// methods reads one. Each case gets an uninitialised instance, the two private
 /// fields the checks read, and the pinned reply serialized exactly as
 /// <c>BaseHttpServer.HandleXmlRpcRequests</c> serializes it (1272-1283).
+///
+/// <c>auth-service.json</c> (Q694b) is the region's own client rather than the
+/// plugin's: it runs the compiled <c>AuthenticationServicesConnector</c> at the
+/// pin, so the section and key a region reads, the form it posts to the private
+/// service and the answer each reply shape gives all come from the connector
+/// and not from a reading of it. The wire cases stand the pinned
+/// <c>BaseHttpServer</c> on a loopback port with a recorder at
+/// <c>/auth/plain</c>, as <c>http.json</c> does for the listener side.
 ///
 /// <c>http.json</c> starts the pinned <c>BaseHttpServer</c> on a loopback port,
 /// registers a handler through <c>AddXmlRPCHandler</c> and posts real requests
@@ -121,6 +133,19 @@ static class Program
 
     static int Main(string[] args)
     {
+        // The Q734 direction-A readings: the pin's own remote-admin bodies
+        // against a file the Rust side wrote. They answer one JSON object on
+        // stdout and never touch the fixtures, so they dispatch before the
+        // generate/verify grammar below — the shape tools/oar-save-oracle's
+        // `load-terrain` has.
+        if (args.Length == 4 && args[0] == "load-heightmap"
+            && args[2] == "--revision" && args[3].Length == 40 && args[3].All(Uri.IsHexDigit))
+            return LoadHeightmapMode(args[1], args[3]);
+        if (args.Length == 5 && args[0] == "load-xml"
+            && (args[2] == "1" || args[2] == "2")
+            && args[3] == "--revision" && args[4].Length == 40 && args[4].All(Uri.IsHexDigit))
+            return LoadXmlMode(args[1], args[2], args[4]);
+
         var writing = false;
         var revision = "";
         var fixtures = "";
@@ -138,6 +163,8 @@ static class Program
         if (fixtures.Length == 0 || revision.Length == 0)
         {
             Console.Error.WriteLine("usage: RemoteAdminOracle generate|verify <dir> --revision <sha>");
+            Console.Error.WriteLine("       RemoteAdminOracle load-heightmap <file> --revision <sha>");
+            Console.Error.WriteLine("       RemoteAdminOracle load-xml <file> <1|2> --revision <sha>");
             return 2;
         }
         if (!Directory.Exists(fixtures))
@@ -183,6 +210,11 @@ static class Program
 
         var outputs = new SortedDictionary<string, byte[]>(StringComparer.Ordinal)
         {
+            ["agents.json"] = Json(AgentCases(revision)),
+            // Beside `auth.json` and ahead of it in ordinal key order: this is
+            // the region's client of the authentication service, that is the
+            // plugin's own password check, and the two must not be read as one.
+            ["auth-service.json"] = Json(AuthServiceCases(revision)),
             ["auth.json"] = Json(AuthCases(revision)),
             ["http.json"] = Json(HttpCases(revision)),
             ["methods.json"] = Json(MethodCases(root, revision)),
@@ -190,6 +222,11 @@ static class Program
             ["create-region.json"] = Json(CreateRegionCases(revision)),
             ["messages.json"] = Json(MessageCases(revision)),
             ["reset-land.json"] = Json(ResetLandCases(revision)),
+            ["regions.json"] = Json(RegionCases(revision)),
+            ["user-exists.json"] = Json(UserExistsCases(revision)),
+            // Last on purpose: it pins the culture and restores it in a finally,
+            // and every section above it records what the ambient culture writes.
+            ["xml-heightmap.json"] = Json(XmlHeightmapCases(revision)),
         };
         var failed = false;
         foreach (var (name, bytes) in outputs)
@@ -203,10 +240,75 @@ static class Program
             else if (!File.Exists(path) || !File.ReadAllBytes(path).AsSpan().SequenceEqual(bytes))
             {
                 Console.Error.WriteLine($"remote-admin: {name} does not match the pinned C#");
+                if (File.Exists(path))
+                    FirstDifference(path, bytes);
                 failed = true;
             }
         }
         return failed ? 1 : 0;
+    }
+
+    /// <summary>
+    /// On a mismatch, the first line the recorded file and this run's bytes
+    /// differ on, both printed with their line numbers. The byte comparison
+    /// can only name the file; the run that differs by one log line or one
+    /// reply member is chased from that line. Splitting both sides the same
+    /// way keeps the two readings comparable down to a trailing newline.
+    /// </summary>
+    static void FirstDifference(string path, byte[] found)
+    {
+        List<string> expected = SplitLines(File.ReadAllBytes(path), out bool expectedEnds);
+        List<string> actual = SplitLines(found, out bool actualEnds);
+        var name = Path.GetFileName(path);
+        var shared = Math.Min(expected.Count, actual.Count);
+        for (var i = 0; i < shared; i++)
+        {
+            if (string.Equals(expected[i], actual[i], StringComparison.Ordinal))
+                continue;
+            Console.Error.WriteLine($"remote-admin: {name} first differs at line {i + 1}");
+            Console.Error.WriteLine($"  expected {path}, line {i + 1}: {expected[i]}");
+            Console.Error.WriteLine($"  found this run, line {i + 1}: {actual[i]}");
+            return;
+        }
+        if (expected.Count != shared || actual.Count != shared)
+        {
+            var longer = expected.Count > actual.Count ? expected : actual;
+            var side = expected.Count > actual.Count ? "expected" : "found";
+            Console.Error.WriteLine(
+                $"remote-admin: {name} first differs at line {shared + 1}: the {side} has {longer.Count} lines, the other has {shared}");
+            Console.Error.WriteLine($"  {side} line {shared + 1}: {longer[shared]}");
+            return;
+        }
+        if (expectedEnds != actualEnds)
+            Console.Error.WriteLine(
+                $"remote-admin: {name} differs only in its trailing newline (expected ends with one: {expectedEnds})");
+    }
+
+    /// <summary>
+    /// One entry per line of <paramref name="bytes"/> as UTF-8 text, split on
+    /// <c>\n</c> with any <c>\r</c> before it dropped, so a file written on one
+    /// platform reads the same as one written on another. <paramref name="endsWithNewline"/>
+    /// reports whether the text ended with a line break.
+    /// </summary>
+    static List<string> SplitLines(byte[] bytes, out bool endsWithNewline)
+    {
+        var text = Encoding.UTF8.GetString(bytes);
+        var lines = new List<string>();
+        var start = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] != '\n')
+                continue;
+            var line = text.Substring(start, i - start);
+            if (line.Length != 0 && line[line.Length - 1] == '\r')
+                line = line[..(line.Length - 1)];
+            lines.Add(line);
+            start = i + 1;
+        }
+        if (start < text.Length)
+            lines.Add(text[start..]);
+        endsWithNewline = text.Length != 0 && text[text.Length - 1] == '\n';
+        return lines;
     }
 
     /// <summary>
@@ -2712,7 +2814,7 @@ static class Program
             // The real method writes through `m_application.SceneManager.ForEachScene`
             // (2291), and the uninitialised plugin carries null there: the stub
             // below answers that one read with a scene holding the fixture's world.
-            InstallResetApplication(plugin, world.Scene);
+            InstallSceneApplication(plugin, world.Scene);
             var body = secondParam ? ResetCallWithSecond(members) : ResetCall(members);
             var request = Parse(body);
             var caller = new IPEndPoint(IPAddress.Loopback, 50000);
@@ -2737,7 +2839,7 @@ static class Program
                 ["reply"] = Encoding.UTF8.GetString(bytes),
                 ["reply_members"] = Members(reply),
                 ["logs"] = new JsonArray(s_resetLogs.Lines.Select(line => (JsonNode)line.Text).ToArray()),
-                ["parcels"] = ParcelStates(world, before),
+                ["parcels"] = ParcelStates(world.Land, before),
             });
         }
         root["cases"] = cases;
@@ -2846,22 +2948,38 @@ static class Program
     /// as the body, so the reply is what the server answers and a throw inside
     /// the method lands in the pin's catch (232-239) rather than in the fixture.
     /// </summary>
-    static XmlRpcResponse InvokeReset(object plugin, XmlRpcRequest request, IPEndPoint caller, bool[] ran)
+    static XmlRpcResponse InvokeReset(object plugin, XmlRpcRequest request, IPEndPoint caller, bool[] ran) =>
+        InvokeTrackedBody(plugin, request, caller, ran, "XmlRpcResetLand");
+
+    /// <summary>
+    /// <c>InvokeXmlRpcMethod</c> (215-242) with a named body of the plugin as
+    /// the method, so the reply is what the server answers and a throw inside
+    /// the body lands in the pin's catch (232-239) rather than in the fixture.
+    /// <paramref name="ran"/> says whether the body was reached at all, which is
+    /// how a reply that stopped at the checks is told from one that ran to its
+    /// last line. The four-argument <c>InvokeBody</c> above is the P5.75b rows'
+    /// own copy of the same door without that flag, and looks its body up as
+    /// public or private because <c>XmlRpcDialogMethod</c> 458 is public; this
+    /// one is named apart from it rather than folded into it, because folding
+    /// would change how two other rows' fixtures are recorded.
+    /// </summary>
+    static XmlRpcResponse InvokeTrackedBody(
+        object plugin, XmlRpcRequest request, IPEndPoint caller, bool[] ran, string bodyName)
     {
         var invoke = typeof(RemoteAdminPlugin).GetMethod(
             "InvokeXmlRpcMethod", BindingFlags.Instance | BindingFlags.NonPublic);
         if (invoke is null)
             throw new InvalidOperationException("InvokeXmlRpcMethod is not on RemoteAdminPlugin");
-        var reset = typeof(RemoteAdminPlugin).GetMethod(
-            "XmlRpcResetLand", BindingFlags.Instance | BindingFlags.NonPublic);
-        if (reset is null)
-            throw new InvalidOperationException("XmlRpcResetLand is not on RemoteAdminPlugin");
-        Action<XmlRpcRequest, XmlRpcResponse, IPEndPoint> body = (req, resp, ep) =>
+        var body = typeof(RemoteAdminPlugin).GetMethod(
+            bodyName, BindingFlags.Instance | BindingFlags.NonPublic);
+        if (body is null)
+            throw new InvalidOperationException($"{bodyName} is not on RemoteAdminPlugin");
+        Action<XmlRpcRequest, XmlRpcResponse, IPEndPoint> bodyCall = (req, resp, ep) =>
         {
             ran[0] = true;
             try
             {
-                reset.Invoke(plugin, [req, resp, ep]);
+                body.Invoke(plugin, [req, resp, ep]);
             }
             catch (TargetInvocationException error) when (error.InnerException is not null)
             {
@@ -2870,7 +2988,7 @@ static class Program
         };
         try
         {
-            return (XmlRpcResponse)invoke.Invoke(plugin, [request, caller, body]);
+            return (XmlRpcResponse)invoke.Invoke(plugin, [request, caller, bodyCall]);
         }
         catch (TargetInvocationException error) when (error.InnerException is not null)
         {
@@ -2879,10 +2997,10 @@ static class Program
     }
 
     /// <summary>Every parcel's state after the call, in local-id order.</summary>
-    static JsonArray ParcelStates(FixtureWorld world, Dictionary<ILandObject, LandData> before)
+    static JsonArray ParcelStates(LandManagementModule world, Dictionary<ILandObject, LandData> before)
     {
         var array = new JsonArray();
-        foreach (var land in world.Land.AllParcels().OrderBy(p => p.LandData.LocalID))
+        foreach (var land in world.AllParcels().OrderBy(p => p.LandData.LocalID))
         {
             array.Add(new JsonObject
             {
@@ -2998,15 +3116,18 @@ static class Program
     ];
 
     /// <summary>
-    /// Installs the stub <c>m_application</c> the reset cases need: the field is
-    /// null on an uninitialised plugin, and <c>XmlRpcResetLand</c> writes
-    /// through <c>m_application.SceneManager.ForEachScene</c> (2291). A real
-    /// <c>SceneManager</c> holding the fixture's scene answers that walk — the
-    /// same class the region's own host installs — and a proxy for the interface
-    /// answers the one property the method reads; any other member throws, so an
+    /// Installs the stub <c>m_application</c> the cases whose body reaches the
+    /// scene need: the field is null on an uninitialised plugin, and
+    /// <c>XmlRpcResetLand</c> writes through
+    /// <c>m_application.SceneManager.ForEachScene</c> (2291) while
+    /// <c>XmlRpcUserExistsMethod</c> reads
+    /// <c>CurrentOrFirstScene</c> three times (1280, 1282, 1291). A real
+    /// <c>SceneManager</c> holding the fixture's scene answers both — the same
+    /// class the region's own host installs — and a proxy for the interface
+    /// answers the one property they read; any other member throws, so an
     /// unnoticed dependency cannot pass silently.
     /// </summary>
-    static void InstallResetApplication(object plugin, Scene scene)
+    static void InstallSceneApplication(object plugin, Scene scene)
     {
         var manager = new SceneManager();
         manager.Add(scene);
@@ -3125,10 +3246,379 @@ static class Program
         return array;
     }
 
+    // ---------------------------------------------------------------- user exists
+
+    // Public, not private: `UserExistsSeed` below is a namespace-level type and
+    // reads the password default through `Program.`.
+
+    /// <summary>The password every user-exists case carries, as the checks require.</summary>
+    public const string UserExistsPassword = "s3cret-pass";
+
+    /// <summary>The password the one failing-auth case carries.</summary>
+    public const string UserExistsWrongPassword = "not-the-password";
+
+    /// <summary>
+    /// The scope id the fixture scene carries. <c>XmlRpcUserExistsMethod</c>
+    /// reads it at 1280 and hands it to the account lookup at 1282, so a
+    /// recording that names it says which scope the answer came from.
+    /// </summary>
+    public const string UserExistsScope = "00000000-0000-4000-8000-000000000d01";
+
+    /// <summary>The log lines the user-exists cases capture.</summary>
+    static readonly CapturingLoggerFactory s_userExistsLogs = new();
+
+    /// <summary>
+    /// <c>user-exists.json</c>: <c>XmlRpcUserExistsMethod</c>
+    /// (<c>RemoteAdminPlugin.cs</c> 1264-1301, registered as
+    /// <c>admin_exists_user</c> at 146) run through the plugin's own
+    /// <c>InvokeXmlRpcMethod</c> (215-242), so every reply here is what the
+    /// server answers and a throw inside the body lands in the pin's catch
+    /// (232-239) rather than in the fixture. Each case builds a fresh scene
+    /// carrying the case's own two services, posts one request struct and
+    /// records the reply's bytes and members, the <c>[RADMIN]:</c> lines the
+    /// method and its two guards wrote, and the calls its services took.
+    ///
+    /// <c>Login</c> is a <c>DateTime</c> on the service boundary (1291-1293)
+    /// and a <c>ToString()</c> cell on the wire between the grid-user service
+    /// and the region (IGridUserService.cs 72-73, 95), so every case that
+    /// reaches a row also records the cell that row carries: the text Ferroan
+    /// parses to answer <c>lastlogin</c>, and not an integer the fixture chose.
+    ///
+    /// The culture is fixed to en-US for the run and the previous one restored
+    /// after it, because the cell is a <c>DateTime.ToString()</c>. A section
+    /// that pins a culture and leaves it pinned changes what the next section
+    /// in <c>Main</c>'s initializer records.
+    /// </summary>
+    static JsonNode UserExistsCases(string revision)
+    {
+        var culture = CultureInfo.CurrentCulture;
+        var uiCulture = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentCulture = new CultureInfo("en-US");
+            CultureInfo.CurrentUICulture = new CultureInfo("en-US");
+            LoggerProvider.LoggerFactory = s_userExistsLogs;
+
+            var root = new JsonObject
+            {
+                ["revision"] = revision,
+                ["culture"] = "en-US",
+                ["scope_id"] = UserExistsScope,
+            };
+            var cases = new JsonArray();
+            foreach (var spec in UserExistsSeeds())
+                cases.Add(UserExistsCase(spec));
+            root["cases"] = cases;
+            root["login"] = LoginProbes();
+            return root;
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = culture;
+            CultureInfo.CurrentUICulture = uiCulture;
+        }
+    }
+
+    /// <summary>One case: a fresh scene, one request, and what came back.</summary>
+    static JsonObject UserExistsCase(UserExistsSeed spec)
+    {
+        var region = new RegionInfo();
+        region.RegionName = "UserExistsFixture";
+        region.ScopeID = new UUID(UserExistsScope);
+        var scene = new Scene(region);
+
+        var accounts = new StubAccountService();
+        if (spec.Account is { } account)
+            accounts.ByName[(account.First, account.Last)] = account.Principal;
+
+        var gridUsers = new StubGridUserService();
+        if (spec.Row is { } row)
+            gridUsers.ById[row.UserID] = row;
+
+        // The case that names a service which does not answer swaps the stub for
+        // the pin's own connector, whose failure path is the one a region meets
+        // in production: an empty server URI leaves the POST's target relative,
+        // the connector's catch takes whatever comes of it
+        // (UserAccountServicesConnector.cs 382-385), and SendAndGetReply hands
+        // the method a null account at 398 — the answer a service that does not
+        // answer gives, and byte-identical to a name the service holds no row
+        // for. Nothing here reaches the network.
+        object accountService = spec.SilentAccounts
+            ? new OpenSim.Services.Connectors.UserAccountServicesConnector(string.Empty)
+            : accounts;
+
+        SetField(scene, "m_UserAccountService", accountService);
+        SetField(scene, "m_GridUserService", gridUsers);
+
+        // The plugin is configured with the good password in every case,
+        // including the two the request fails on: the guard at 253 compares the
+        // member against `m_requiredPassword`, so configuring the plugin with
+        // the case's own password would make the wrong-password case pass.
+        var plugin = Plugin(UserExistsPassword, []);
+        InstallSceneApplication(plugin, scene);
+
+        var body = UserExistsCall(spec.Password, spec.Members);
+        var request = Parse(body);
+        var caller = new IPEndPoint(IPAddress.Loopback, 50000);
+        // BaseHttpServer.HandleXmlRpcRequests 1220-1233 hands the handler the
+        // caller, the URL and the forwarded-for header as Params 1 to 3.
+        request.Params.Add(caller);
+        request.Params.Add(new Uri("http://192.0.2.1:9000/"));
+        request.Params.Add(null);
+
+        s_userExistsLogs.Lines.Clear();
+        var ran = new[] { false };
+        var reply = InvokeTrackedBody(plugin, request, caller, ran, "XmlRpcUserExistsMethod");
+        var bytes = Serialize(reply);
+        // The catch at 232-239 writes `e.Message` into the reply's `error`
+        // member and into the log line beside the stack trace, so the reply is
+        // what proves the cut below took the message and not part of the trace
+        // or none of it.
+        var error = (reply.Value as Hashtable)?["error"] as string;
+
+        var calls = new JsonArray();
+        foreach (var line in accounts.Calls)
+            calls.Add(line);
+        foreach (var line in gridUsers.Calls)
+            calls.Add(line);
+
+        return new JsonObject
+        {
+            ["label"] = spec.Label,
+            ["request"] = Encoding.UTF8.GetString(body),
+            ["body_ran"] = ran[0],
+            ["reply_hex"] = Convert.ToHexStringLower(bytes),
+            ["reply"] = Encoding.UTF8.GetString(bytes),
+            ["reply_members"] = Members(reply),
+            ["logs"] = RadminLines(s_userExistsLogs, "admin_exists_user", error),
+            ["account_service"] = spec.SilentAccounts
+                ? "UserAccountServicesConnector with an empty server URI"
+                : "StubAccountService",
+            ["service_calls"] = calls,
+            // The two cells the method reads off the wire on its way to the
+            // answer: the account's PrincipalID (1282, read by
+            // `UUID.TryParse` at IUserAccountService.cs 133-134) and the grid
+            // user's Login (1291-1293, a `ToString()` cell at
+            // IGridUserService.cs 95). A replay serves both and compares the
+            // reply, so the recording names the input rather than the answer.
+            ["principal"] = spec.Account is { } seeded ? seeded.Principal.ToString() : null,
+            ["login_cell"] = spec.Row is { } loginRow ? StubGridUserService.LoginCell(loginRow) : null,
+        };
+    }
+
+    /// <summary>
+    /// The captured lines that belong to the method under test. A service the
+    /// case reaches through the pin's own connector writes debug lines of its
+    /// own, and one of them carries the host's URI or socket text rather than
+    /// the pin's, so the fixture keeps the <c>[RADMIN]:</c> lines the body and
+    /// its two guards write (1266, 1300, 234-235, 248, 255) and nothing else.
+    ///
+    /// A failure line's trace half is cut by <see cref="RadminLine"/>, as Q688
+    /// recorded it, and Q839 extended the cut to every recording that holds a
+    /// failure line, which is why none of them records a frame now.
+    /// </summary>
+    static JsonArray RadminLines(
+        CapturingLoggerFactory logs, string method, string? error)
+    {
+        const string prefix = "[RADMIN]: ";
+        var array = new JsonArray();
+        foreach (var (level, text) in logs.Lines)
+        {
+            if (!text.StartsWith(prefix, StringComparison.Ordinal))
+                continue;
+            array.Add(RadminLine(text, method, error));
+        }
+        return array;
+    }
+
+    /// <summary>
+    /// One captured line for a recording that also holds the reply: the
+    /// method's failure line with its trace half cut, every other line exactly
+    /// as captured.
+    ///
+    /// A line from the pin's catch at 234-235 carries the exception's stack
+    /// trace after its message, and the trace names this file's own line
+    /// numbers and the compiler's closure numbering: it moves when code
+    /// anywhere above it moves, it is not reproducible between builds, and it
+    /// is not in a reply. Ferroan logs the message alone, as Q688 recorded it,
+    /// so the trace half is cut here. Q839 measured the trace moving between
+    /// runs as well: under load the runtime dropped this tool's own frame out
+    /// of the exception's materialized trace, so two recordings of the same
+    /// answer differed by those frames alone (docs/found/Q839.md).
+    ///
+    /// The cut is checked against the reply's own <c>error</c> member rather
+    /// than trusted, so a message carrying the trace's own leading spaces — or
+    /// a cut that took too much of one — throws in the recording instead of
+    /// reddening a replay that would read it as an agreement.
+    /// </summary>
+    static string RadminLine(string text, string method, string? error)
+    {
+        var failed = $"[RADMIN]: Method {method} failed.  Exception ";
+        if (!text.StartsWith(failed, StringComparison.Ordinal))
+            return text;
+        var message = text[failed.Length..];
+        // .NET frames each stack line with three spaces and the word `at`.
+        var trace = message.IndexOf("   at ", StringComparison.Ordinal);
+        if (trace >= 0)
+            message = message[..trace];
+        if (!string.Equals(message, error, StringComparison.Ordinal))
+            throw new InvalidOperationException(
+                $"the catch line's message half is {message.Length} characters "
+                + $"and the reply's error member is {error?.Length.ToString() ?? "absent"}");
+        return failed + message;
+    }
+
+    /// <summary>One request struct for the method, with or without the password.</summary>
+    static byte[] UserExistsCall(string password, string members)
+    {
+        var lead = password is null ? "" : Str("password", password);
+        return Encoding.UTF8.GetBytes(
+            "<methodCall><methodName>admin_exists_user</methodName><params>"
+            + "<param><value><struct>" + lead + members + "</struct></value></param>"
+            + "<param><value><string>ignored</string></value></param>"
+            + "</params></methodCall>");
+    }
+
+    /// <summary>
+    /// The cases, in the order the fixture records them: the answers the body
+    /// gives for each thing the account lookup can return, the service that does
+    /// not answer, and the ways the request fails the checks before the body
+    /// reads a name.
+    /// </summary>
+    static UserExistsSeed[] UserExistsSeeds()
+    {
+        var taken = new UUID("00000000-0000-4000-8000-000000000e01");
+        var ghost = new UUID("00000000-0000-4000-8000-000000000e02");
+        var silent = new UUID("00000000-0000-4000-8000-000000000e03");
+        return
+        [
+            new()
+            {
+                Label = "a name the account service holds and the grid user has a login for",
+                Members = Str("user_firstname", "Alpha") + Str("user_lastname", "Avatar"),
+                Account = ("Alpha", "Avatar", taken),
+                Row = new GridUserInfo
+                {
+                    UserID = taken.ToString(),
+                    Login = Util.ToDateTime(1_700_000_000),
+                },
+            },
+            new()
+            {
+                Label = "a user who has never logged in",
+                Members = Str("user_firstname", "Gamma") + Str("user_lastname", "Ghost"),
+                Account = ("Gamma", "Ghost", ghost),
+                // The epoch is what the grid user's own rule answers for a row
+                // whose stored Login is not an integer: GridUserService.ToInfo
+                // leaves it at Util.UnixEpoch (GridUserService.cs 200-203).
+                Row = new GridUserInfo { UserID = ghost.ToString(), Login = Util.UnixEpoch },
+            },
+            new()
+            {
+                Label = "a name no account holds",
+                Members = Str("user_firstname", "Nobody") + Str("user_lastname", "Here"),
+            },
+            new()
+            {
+                Label = "an account whose grid-user row is missing",
+                Members = Str("user_firstname", "Beta") + Str("user_lastname", "User"),
+                Account = ("Beta", "User", taken),
+            },
+            new()
+            {
+                Label = "an account service that does not answer",
+                Members = Str("user_firstname", "Zeta") + Str("user_lastname", "Silent"),
+                Account = ("Zeta", "Silent", silent),
+                SilentAccounts = true,
+            },
+            new()
+            {
+                Label = "the first name is missing",
+                Members = Str("user_lastname", "Avatar"),
+            },
+            new()
+            {
+                Label = "the last name is missing",
+                Members = Str("user_firstname", "Alpha"),
+            },
+            new()
+            {
+                Label = "the first name is empty",
+                Members = Raw("user_firstname", "<string></string>") + Str("user_lastname", "Avatar"),
+            },
+            new()
+            {
+                Label = "the last name is nil",
+                Members = Str("user_firstname", "Alpha") + Raw("user_lastname", "<nil/>"),
+            },
+            new()
+            {
+                Label = "the password is wrong",
+                Password = UserExistsWrongPassword,
+                Members = Str("user_firstname", "Alpha") + Str("user_lastname", "Avatar"),
+            },
+            new()
+            {
+                Label = "the password is missing",
+                Password = null,
+                Members = Str("user_firstname", "Alpha") + Str("user_lastname", "Avatar"),
+            },
+        ];
+    }
+
+    /// <summary>
+    /// D37's two spellings, measured from the pinned runtime rather than written
+    /// down: the instant, the text <c>DateTime.ToString()</c> writes under en-US
+    /// and under the invariant culture, and whether <c>DateTime.TryParse</c>
+    /// reads each back to the same ticks. A region parses either
+    /// (IGridUserService.cs 72-73), so these are the texts Ferroan's parser has
+    /// to accept, and the read-back is the proof that both spellings name the
+    /// instant the cell came from.
+    ///
+    /// The read-back is compared in ticks and not through <c>Util.ToUnixTime</c>:
+    /// the text carries no zone, so <c>TryParse</c> gives
+    /// <c>DateTimeKind.Unspecified</c> and <c>ToUniversalTime</c> would shift it
+    /// by the host's own offset.
+    /// </summary>
+    static JsonNode LoginProbes()
+    {
+        var spellings = new JsonArray();
+        foreach (var seconds in new long[] { 0, 1, -1, 1_700_000_000, int.MaxValue })
+        {
+            var stamp = Util.ToDateTime((int)seconds);
+            var enUs = stamp.ToString(CultureInfo.GetCultureInfo("en-US"));
+            var invariant = stamp.ToString(CultureInfo.InvariantCulture);
+            spellings.Add(new JsonObject
+            {
+                ["unix"] = seconds,
+                ["en_us"] = enUs,
+                ["invariant"] = invariant,
+                ["en_us_reads_back"] = ReadsBackAs(enUs, stamp.Ticks),
+                ["invariant_reads_back"] = ReadsBackAs(invariant, stamp.Ticks),
+            });
+        }
+        return new JsonObject
+        {
+            ["spellings"] = spellings,
+            ["epoch_unix"] = Util.ToUnixTime(Util.UnixEpoch),
+        };
+    }
+
+    /// <summary>Whether <c>DateTime.TryParse</c> reads <paramref name="text"/> back to the given ticks.</summary>
+    static bool ReadsBackAs(string text, long ticks) =>
+        DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)
+        && parsed.Ticks == ticks;
+
     // ---------------------------------------------------------------- create region
 
     /// <summary>The password every create case carries, as the checks require.</summary>
     const string CreatePassword = "s3cret-pass";
+
+    /// <summary>
+    /// The one XML-RPC method the create cases call. <c>CreateCall</c> names it
+    /// in every request body and the pin logs its failures under it.
+    /// </summary>
+    const string CreateMethod = "admin_create_region";
 
     /// <summary>
     /// The region id the cases that pin one carry. Its shape is a version-4
@@ -3220,6 +3710,1230 @@ static class Program
         {
             CultureInfo.CurrentCulture = ambientCulture;
             CultureInfo.CurrentUICulture = ambientUICulture;
+        }
+    }
+
+    // --------------------------------------------------------- xml heightmap
+
+    /// <summary>The password every xml-heightmap case carries, the one <see cref="MsgCall"/> embeds.</summary>
+    const string HeightmapPassword = "s3cret-pass";
+
+    /// <summary>The log lines the xml-heightmap cases capture, installed before the first host builds.</summary>
+    static readonly CapturingLoggerFactory s_heightmapLogs = new();
+
+    /// <summary>
+    /// The x coordinate the next scene is set up at. Every scene registers with
+    /// the grid service its <c>SceneHelpers</c> carries and two regions at one
+    /// loc overlap, so each scene gets its own x, as
+    /// <c>tools/terrain-formats-oracle</c> gives each of its scenes one; the
+    /// counter resets at the start of the section, and the region handle a
+    /// saved document carries comes from it. <c>SetupScene</c> takes the pair
+    /// as <c>uint</c>, so the counter is one too.
+    /// </summary>
+    static uint s_heightmapSceneX = 1000;
+
+    /// <summary>The kitted host's region name; the request's region member names it.</summary>
+    const string KittedRegion = "Q734 Terrain";
+
+    /// <summary>The bare host's region name: a scene no module was installed on.</summary>
+    const string BareRegion = "Q734 Bare";
+
+    /// <summary>The served host's region name, from which the two served documents are written.</summary>
+    const string ServedRegion = "Q734 Server";
+
+    /// <summary>The owner every seeded group belongs to.</summary>
+    const string SeedOwner = "00000000-0000-0000-0000-0000000000aa";
+
+    /// <summary>
+    /// The CreationDate every seeded part carries. The constructor
+    /// <c>SceneHelpers</c> builds its parts with stamps it from the wall clock
+    /// (SceneObjectPart.cs 485) and both serializers write it
+    /// (SceneObjectSerializer.cs 1712), so without the pin every saved
+    /// document carries the minute the fixture ran and no two runs agree.
+    /// 1735689600 is 2025-01-01T00:00:00Z.
+    /// </summary>
+    const int SeedCreationDate = 1735689600;
+
+    /// <summary>
+    /// The group and part uuids the seeds carry, exactly: the tails
+    /// <c>SceneHelpers.CreateSceneObject</c> builds them from (718-735). A
+    /// recorded group whose root is one of these is a seed or a v2 load of a
+    /// served or a Ferroan-written document; any other root is a regenerated
+    /// id, and the recording tokenizes it the way the create recording
+    /// tokenizes a generated region id.
+    /// </summary>
+    static readonly string[] SeededGroupIds =
+    [
+        "00000000-0000-0000-0000-000000000010",
+        "00000000-0000-0000-0000-000000000011",
+        "00000000-0000-0000-0000-000000000020",
+        "00000000-0000-0000-0000-000000000021",
+        "00000000-0000-0000-0000-000000000030",
+    ];
+
+    /// <summary>The region id the two "unknown region" cases name: a valid form, no scene behind it.</summary>
+    const string AbsentRegionId = "00000691-0000-4000-8000-0000000000ee";
+
+    /// <summary>One case's world: the scene, the plugin the call runs against, and the terrain module the kitted host installed.</summary>
+    sealed class HeightmapHost
+    {
+        public Scene Scene;
+        public object Plugin;
+        public TerrainModule Terrain;
+    }
+
+    /// <summary>
+    /// One case: its label, the registered method it posts and the plugin body
+    /// that body reaches, the host kind it runs on, the input files written
+    /// under the case's directory before the call, the channel prefilled onto
+    /// the scene, the save the call is measured against, and the request
+    /// members built from the case's directory and its scene.
+    /// </summary>
+    sealed class HeightmapCase
+    {
+        public string Label = "";
+        public string Method = "";
+        public string Body = "";
+        public string Host = "kitted";
+        public string[] Inputs = [];
+        public string Prefill = "";
+        public string PreStep = "";
+        public Func<string, Scene, string> Members = (_, _) => "";
+    }
+
+    /// <summary>
+    /// <c>xml-heightmap.json</c>: the four P5.77a bodies —
+    /// <c>XmlRpcLoadHeightmapMethod</c> (<c>RemoteAdminPlugin.cs</c> 483-519),
+    /// <c>XmlRpcSaveHeightmapMethod</c> (521-556), <c>XmlRpcLoadXMLMethod</c>
+    /// (1829-1881) and <c>XmlRpcSaveXMLMethod</c> (1883-1932) — run through the
+    /// plugin's own <c>InvokeXmlRpcMethod</c> (215-242) against real pinned
+    /// scenes, so the heightmap load and save the terrain module answers
+    /// (TerrainModule.cs 355-428 and 434-478, through its loaders and
+    /// <c>WebUtil.OpenHttpStream</c> 402-423 for a URL) and the two document
+    /// loads and saves the serialiser reaches (SceneXmlLoader.cs 44-240) all
+    /// come from the pin. Each case builds a fresh world, posts one request
+    /// struct and records the reply's bytes and members, the log lines the pin
+    /// wrote, the channel or the groups the scene holds afterwards, and every
+    /// file the call wrote under the case's directory.
+    ///
+    /// <para>
+    /// The URL cases fetch from a loopback file server this section runs, so
+    /// the fetch and its failure texts — the 404, the empty body, the query
+    /// string kept in the file type — are the pin's own <c>WebUtil</c>'s and
+    /// not a reading of it, and every target it saw is recorded at the root.
+    /// The bounds Ferroan's fetch copies are the pin's: the 250 MiB response
+    /// buffer and the 100 s timeout <c>WebUtil</c> sets on its client.
+    /// </para>
+    ///
+    /// <para>
+    /// The run is under the fixed en-US culture the file carries and restores
+    /// in a finally, and every seeded part's CreationDate is pinned, so a
+    /// saved document is the same bytes on every run. A group's root uuid is a
+    /// seeded tail exactly when it is one of the seeded set and
+    /// <c>&lt;uuid&gt;</c> with its version nibble only otherwise, because a
+    /// v1 load regenerates every id (<c>ResetIDs</c>) and a v2 load keeps the
+    /// ids its document carries; the variant nibble of a regenerated uuid is
+    /// random over 8, 9, a and b, so recording it would make two runs of the
+    /// same pin disagree.
+    /// </para>
+    /// </summary>
+    static JsonNode XmlHeightmapCases(string revision)
+    {
+        var ambientCulture = CultureInfo.CurrentCulture;
+        var ambientUICulture = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentCulture = new CultureInfo("en-US");
+            CultureInfo.CurrentUICulture = new CultureInfo("en-US");
+            LoggerProvider.LoggerFactory = s_heightmapLogs;
+
+            // ServerUtils.LoadPlugin resolves the bare assembly names against
+            // the process directory — the same call
+            // tools/terrain-formats-oracle carries before it builds a
+            // SceneHelpers — and the fixtures path Main was given is absolute,
+            // so this is safe before the first host builds.
+            Directory.SetCurrentDirectory(AppContext.BaseDirectory);
+            s_heightmapSceneX = 1000;
+
+            var root = new JsonObject
+            {
+                ["revision"] = revision,
+                ["culture"] = "en-US",
+            };
+            var runDir = Path.Combine(Path.GetTempPath(), "ferroan-q734-" + Path.GetRandomFileName());
+            Directory.CreateDirectory(runDir);
+
+            // The served documents, from the pin's own writers over one seeded
+            // scene: v1 the way SavePrimsToXml writes it, and v2 the group text
+            // SaveGroupToXml2 answers per group — the same serializer call
+            // SavePrimListToXml2 makes at 210 — inside the shell
+            // SavePrimsToXml2 writes around them; case 22 measures the pin's
+            // own save writing that complete document.
+            var served = BuildHost("served");
+            SeedGroups(served.Scene, "Q734C", 0x30);
+            byte[] servedV1 = SaveV1Document(served.Scene, runDir);
+            byte[] servedV2 = SaveV2Document(served.Scene);
+
+            var inputs = new (string Name, byte[] Bytes)[]
+            {
+                ("pattern.r32", PatternBody(256)),
+                ("big.r32", PatternBody(512)),
+                ("pattern.xyz", PatternBody(256)),
+                ("scene-v1.xml", servedV1),
+                ("scene-v2.xml", servedV2),
+                ("v2-as-v1.xml", servedV2),
+                ("v1-as-v2.xml", servedV1),
+                ("broken.xml", Encoding.UTF8.GetBytes("<scene>\n<SceneObjectGroup>\n")),
+                ("zero.xml", []),
+            };
+            var inputNodes = new JsonObject();
+            foreach (var (name, bytes) in inputs)
+            {
+                var node = new JsonObject
+                {
+                    ["bytes"] = bytes.Length,
+                    ["sha256"] = Convert.ToHexStringLower(SHA256.HashData(bytes)),
+                };
+                if (name.EndsWith(".xml", StringComparison.Ordinal))
+                    node["text"] = Encoding.UTF8.GetString(bytes);
+                inputNodes[name] = node;
+            }
+            root["inputs"] = inputNodes;
+
+            using var server = new Q734FileServer(FreePort(), new Dictionary<string, byte[]>
+            {
+                ["/body.r32"] = PatternBody(256),
+                ["/big.r32"] = PatternBody(512),
+                ["/empty.r32"] = [],
+                ["/scene-v1.xml"] = servedV1,
+                ["/scene-v2.xml"] = servedV2,
+            });
+            server.Start();
+
+            var caseNodes = new JsonArray();
+            var index = 0;
+            foreach (var spec in HeightmapCaseList(server.BaseUrl))
+            {
+                index++;
+                caseNodes.Add(RunHeightmapCase(runDir, index, inputs, spec));
+            }
+            root["cases"] = caseNodes;
+
+            var targets = new JsonArray();
+            foreach (string target in server.Targets)
+                targets.Add(target);
+            root["http_targets"] = targets;
+            return root;
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = ambientCulture;
+            CultureInfo.CurrentUICulture = ambientUICulture;
+        }
+    }
+
+    /// <summary>One case: the registered name, the body it reaches, and its host, inputs and members.</summary>
+    static HeightmapCase Case(string method, string label, string host, Func<string, Scene, string> members,
+        string[] inputs = null, string prefill = "", string preStep = "") => new()
+    {
+        Method = method,
+        Body = method switch
+        {
+            "admin_load_heightmap" => "XmlRpcLoadHeightmapMethod",
+            "admin_save_heightmap" => "XmlRpcSaveHeightmapMethod",
+            "admin_load_xml" => "XmlRpcLoadXMLMethod",
+            "admin_save_xml" => "XmlRpcSaveXMLMethod",
+            _ => throw new InvalidOperationException($"{method} is not one of the four P5.77a bodies"),
+        },
+        Label = label,
+        Host = host,
+        Members = members,
+        Inputs = inputs ?? [],
+        Prefill = prefill,
+        PreStep = preStep,
+    };
+
+    /// <summary>
+    /// The 48 cases, in the order they run: the 16 heightmap loads (a file
+    /// against every face the load body and the terrain module answer, a URL
+    /// against the pin's own fetch, the bare scene, and the checks), the five
+    /// heightmap saves, the six document saves and the 21 document loads (the
+    /// pin's own saved documents, the served documents over http and file, the
+    /// cross-format pairs, the malformed and the empty documents, the bare
+    /// scene, and the checks). The cases that stop at a check carry no inputs:
+    /// the file is never read.
+    /// </summary>
+    static IEnumerable<HeightmapCase> HeightmapCaseList(string baseUrl)
+    {
+        // The heightmap load: a file path replaces the channel and a URL loads
+        // through the same module — LoadHeightmap (2665-2698) decides which by
+        // the shape of the caller's string — but the pin's URL stream cannot be
+        // sized: WebUtil's HttpResponseStream.Length throws NotSupportedException
+        // (WebUtil.cs 457), RAW32.LoadStream reads s.Length before any cell
+        // (RAW32.cs 122-152), and the loader dispatch catches only
+        // NotImplementedException (TerrainModule.cs 461-465). So the two RAW32
+        // URL cases answer that fault rather than a merge, whatever the body's
+        // length, and the query-string case answers the no-loader text of the
+        // same dispatch.
+        yield return Case("admin_load_heightmap", "a matching file replaces the channel", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "pattern.r32")) + Str("region_name", KittedRegion),
+            ["pattern.r32"]);
+        yield return Case("admin_load_heightmap", "a wrong-size file is refused by the size gate", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "big.r32")) + Str("region_name", KittedRegion),
+            ["big.r32"]);
+        yield return Case("admin_load_heightmap", "a missing file is refused", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "no-such.r32")) + Str("region_name", KittedRegion));
+        yield return Case("admin_load_heightmap", "an extension no loader holds is refused", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "pattern.xyz")) + Str("region_name", KittedRegion),
+            ["pattern.xyz"]);
+        yield return Case("admin_load_heightmap", "a url raw32 load answers the stream's own fault", "kitted",
+            (_, _) => Str("filename", baseUrl + "/body.r32") + Str("region_name", KittedRegion));
+        yield return Case("admin_load_heightmap", "a url that answers 404 is refused", "kitted",
+            (_, _) => Str("filename", baseUrl + "/missing.r32") + Str("region_name", KittedRegion));
+        yield return Case("admin_load_heightmap", "a url that answers an empty body is refused", "kitted",
+            (_, _) => Str("filename", baseUrl + "/empty.r32") + Str("region_name", KittedRegion));
+        yield return Case("admin_load_heightmap", "a url query string is part of the file type", "kitted",
+            (_, _) => Str("filename", baseUrl + "/body.r32?x=1") + Str("region_name", KittedRegion));
+        yield return Case("admin_load_heightmap", "a url bigger than the region answers the same fault", "kitted",
+            (_, _) => Str("filename", baseUrl + "/big.r32") + Str("region_name", KittedRegion));
+        yield return Case("admin_load_heightmap", "a scene without a terrain module refuses the load", "bare",
+            (dir, _) => Str("filename", Path.Combine(dir, "pattern.r32")) + Str("region_name", BareRegion),
+            ["pattern.r32"]);
+        yield return Case("admin_load_heightmap", "a missing filename is refused", "kitted",
+            (_, _) => Str("region_name", KittedRegion));
+        yield return Case("admin_load_heightmap", "an empty filename is refused", "kitted",
+            (_, _) => Str("filename", "") + Str("region_name", KittedRegion));
+        yield return Case("admin_load_heightmap", "no region member is refused", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "pattern.r32")));
+        yield return Case("admin_load_heightmap", "an unknown region id is refused", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "pattern.r32")) + Str("region_id", AbsentRegionId));
+        yield return Case("admin_load_heightmap", "an unknown region name is refused", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "pattern.r32")) + Str("region_name", "No Such Region"));
+        yield return Case("admin_load_heightmap", "the region id arm resolves the same scene", "kitted",
+            (dir, scene) => Str("filename", Path.Combine(dir, "pattern.r32"))
+                + Str("region_id", scene.RegionInfo.RegionID.ToString()),
+            ["pattern.r32"]);
+
+        // The heightmap save: the channel as it stands goes out under the
+        // caller's file name, and the extension no saver holds and the
+        // directory that does not exist both answer success with the pin's own
+        // error lines — TerrainModule.SaveToFile (406-428) swallows the
+        // IOException and falls through to the extension list.
+        yield return Case("admin_save_heightmap", "a prefilled channel saves as raw32", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "out.r32")) + Str("region_name", KittedRegion),
+            prefill: "pattern");
+        yield return Case("admin_save_heightmap", "an extension no saver holds answers success and logs the list", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "out.xyz")) + Str("region_name", KittedRegion));
+        yield return Case("admin_save_heightmap", "a directory that does not exist is logged and answered success", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "no-dir", "out.r32")) + Str("region_name", KittedRegion));
+        yield return Case("admin_save_heightmap", "a scene without a terrain module refuses the save", "bare",
+            (dir, _) => Str("filename", Path.Combine(dir, "out.r32")) + Str("region_name", BareRegion));
+        yield return Case("admin_save_heightmap", "a missing filename is refused", "kitted",
+            (_, _) => Str("region_name", KittedRegion));
+
+        // The document save: version 1 is the default and writes the full
+        // document; version 2 writes the full document too — the
+        // XmlTextWriter over the stream (190) is never disposed, but it writes
+        // through, so the groups reach the file and run together inside the
+        // shell; an unknown version, an integer version and a nil version each
+        // answer their own fault.
+        yield return Case("admin_save_xml", "version one is the default and writes the full document", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "out-v1.xml")) + Str("region_name", KittedRegion));
+        yield return Case("admin_save_xml", "version two writes the full document with its groups run together", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "out-v2.xml"))
+                + Str("xml_version", "2") + Str("region_name", KittedRegion));
+        yield return Case("admin_save_xml", "an unknown version is refused", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "out.xml"))
+                + Str("xml_version", "3") + Str("region_name", KittedRegion));
+        yield return Case("admin_save_xml", "an integer version is a cast fault", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "out.xml"))
+                + Raw("xml_version", "<i4>2</i4>") + Str("region_name", KittedRegion));
+        yield return Case("admin_save_xml", "a nil version is the unknown format", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "out.xml"))
+                + Raw("xml_version", "<nil/>") + Str("region_name", KittedRegion));
+        yield return Case("admin_save_xml", "a missing filename is refused", "kitted",
+            (_, _) => Str("xml_version", "1") + Str("region_name", KittedRegion));
+
+        // The document load: the pin's own saved documents reload — v1
+        // regenerating every id, v2 keeping the ones the document carries, so
+        // v2's reload meets the ids the scene already holds and refuses both
+        // groups as duplicates while still answering loaded; a missing file
+        // answers its own text per version; the served documents load over
+        // http, v1 through the gate at SceneXmlLoader.cs 47 that an "https:"
+        // name does not match and v2 through XmlTextReader's own uri handling;
+        // a file:// url loads under v2; the cross-format pairs answer their
+        // readers' own shapes — v1 demands the RootPart wrapper a v2 document
+        // lacks and the load dies on the null its reader answers, v2 gathers
+        // SceneObjectPart nodes at any depth (SceneObjectSerializer.cs 287) and
+        // loads a v1 document whole; the malformed and the empty documents each
+        // answer what the pin's own parsers answer.
+        yield return Case("admin_load_xml", "version one reloads the saved document with fresh ids", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "out-v1.xml"))
+                + Str("xml_version", "1") + Str("region_name", KittedRegion),
+            preStep: "save-v1");
+        yield return Case("admin_load_xml", "version two reloads its own document and the scene refuses the duplicates", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "out-v2.xml"))
+                + Str("xml_version", "2") + Str("region_name", KittedRegion),
+            preStep: "save-v2");
+        yield return Case("admin_load_xml", "a missing file is refused for version one", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "no-such-v1.xml"))
+                + Str("xml_version", "1") + Str("region_name", KittedRegion));
+        yield return Case("admin_load_xml", "a missing file is refused for version two", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "no-such-v2.xml"))
+                + Str("xml_version", "2") + Str("region_name", KittedRegion));
+        yield return Case("admin_load_xml", "version one fetches an http url", "kitted",
+            (_, _) => Str("filename", baseUrl + "/scene-v1.xml")
+                + Str("xml_version", "1") + Str("region_name", KittedRegion));
+        yield return Case("admin_load_xml", "version one refuses an https url", "kitted",
+            (_, _) => Str("filename", baseUrl.Replace("http://", "https://") + "/scene-v1.xml")
+                + Str("xml_version", "1") + Str("region_name", KittedRegion));
+        yield return Case("admin_load_xml", "version two fetches an http url", "kitted",
+            (_, _) => Str("filename", baseUrl + "/scene-v2.xml")
+                + Str("xml_version", "2") + Str("region_name", KittedRegion));
+        yield return Case("admin_load_xml", "version two loads a file url scheme", "kitted",
+            (dir, _) => Str("filename", "file://" + Path.Combine(dir, "scene-v2.xml"))
+                + Str("xml_version", "2") + Str("region_name", KittedRegion),
+            ["scene-v2.xml"]);
+        yield return Case("admin_load_xml", "version one of a version two document is refused", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "v2-as-v1.xml"))
+                + Str("xml_version", "1") + Str("region_name", KittedRegion),
+            ["v2-as-v1.xml"]);
+        yield return Case("admin_load_xml", "version two of a version one document is loaded and placed", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "v1-as-v2.xml"))
+                + Str("xml_version", "2") + Str("region_name", KittedRegion),
+            ["v1-as-v2.xml"]);
+        yield return Case("admin_load_xml", "a malformed document is refused for version one", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "broken.xml"))
+                + Str("xml_version", "1") + Str("region_name", KittedRegion),
+            ["broken.xml"]);
+        yield return Case("admin_load_xml", "a malformed document is refused for version two", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "broken.xml"))
+                + Str("xml_version", "2") + Str("region_name", KittedRegion),
+            ["broken.xml"]);
+        yield return Case("admin_load_xml", "a zero-byte document is refused for version one", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "zero.xml"))
+                + Str("xml_version", "1") + Str("region_name", KittedRegion),
+            ["zero.xml"]);
+        yield return Case("admin_load_xml", "a zero-byte document is refused for version two", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "zero.xml"))
+                + Str("xml_version", "2") + Str("region_name", KittedRegion),
+            ["zero.xml"]);
+        yield return Case("admin_load_xml", "a scene without a serialiser loads nothing and answers true", "bare",
+            (dir, _) => Str("filename", Path.Combine(dir, "scene-v1.xml"))
+                + Str("xml_version", "1") + Str("region_name", BareRegion),
+            ["scene-v1.xml"]);
+        yield return Case("admin_save_xml", "a scene without a serialiser saves nothing and answers true", "bare",
+            (dir, _) => Str("filename", Path.Combine(dir, "out-v1.xml"))
+                + Str("xml_version", "1") + Str("region_name", BareRegion));
+        yield return Case("admin_load_xml", "a missing filename is refused", "kitted",
+            (_, _) => Str("region_name", KittedRegion));
+        yield return Case("admin_load_xml", "no region member is refused", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "scene-v1.xml")));
+        yield return Case("admin_load_xml", "an unknown region id is refused", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "scene-v1.xml")) + Str("region_id", AbsentRegionId));
+        yield return Case("admin_load_xml", "an unknown region name is refused", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "scene-v1.xml")) + Str("region_name", "No Such Region"));
+        yield return Case("admin_load_xml", "a non-uuid region id is a cast fault", "kitted",
+            (dir, _) => Str("filename", Path.Combine(dir, "scene-v1.xml")) + Str("region_id", "not-a-uuid"));
+    }
+
+    /// <summary>
+    /// One case: the world, the inputs, the prefill and the pre-step, one
+    /// request through the plugin's own dispatch, and the reply, the logs, the
+    /// channel or the groups, and the files the call wrote.
+    /// </summary>
+    static JsonObject RunHeightmapCase(
+        string runDir, int index,
+        (string Name, byte[] Bytes)[] inputs, HeightmapCase spec)
+    {
+        var dir = Path.Combine(runDir, index.ToString("00") + "-" + Slug(spec.Label));
+        Directory.CreateDirectory(dir);
+        var host = BuildHost(spec.Host);
+        var scene = host.Scene;
+
+        var inputMap = inputs.ToDictionary(input => input.Name, input => input.Bytes);
+        foreach (string name in spec.Inputs)
+            File.WriteAllBytes(Path.Combine(dir, name), inputMap[name]);
+        if (spec.Prefill == "pattern")
+        {
+            ITerrainChannel channel = scene.Heightmap;
+            for (var x = 0; x < channel.Width; x++)
+                for (var y = 0; y < channel.Height; y++)
+                    channel[x, y] = (y * channel.Width + x) / 65536f;
+        }
+
+        string preStepName = spec.PreStep switch
+        {
+            "save-v1" => "out-v1.xml",
+            "save-v2" => "out-v2.xml",
+            _ => null,
+        };
+        JsonNode preSaved = null;
+        if (preStepName is not null)
+        {
+            string path = Path.Combine(dir, preStepName);
+            if (spec.PreStep == "save-v1")
+                SceneXmlLoader.SavePrimsToXml(scene, path);
+            else
+                SceneXmlLoader.SavePrimsToXml2(scene, path);
+            byte[] preBytes = File.ReadAllBytes(path);
+            preSaved = new JsonObject
+            {
+                ["name"] = preStepName,
+                ["bytes"] = preBytes.Length,
+                ["sha256"] = Convert.ToHexStringLower(SHA256.HashData(preBytes)),
+                ["text"] = Encoding.UTF8.GetString(preBytes),
+            };
+        }
+
+        byte[] body = MsgCall(spec.Method, spec.Members(dir, scene));
+        var request = Parse(body);
+        var caller = new IPEndPoint(IPAddress.Loopback, 50000);
+        // BaseHttpServer.HandleXmlRpcRequests 1220-1233 hands the handler the
+        // caller, the URL and the forwarded-for header as Params 1 to 3.
+        request.Params.Add(caller);
+        request.Params.Add(new Uri("http://192.0.2.1:9000/"));
+        request.Params.Add(null);
+        s_heightmapLogs.Lines.Clear();
+        var reply = InvokeBody(host.Plugin, request, caller, spec.Body);
+        // The catch at 232-239 writes `e.Message` into the reply's `error`
+        // member beside the log line's trace, so the reply is what proves
+        // the cut in NormalizedLogNode took the message and not part of the
+        // trace or none of it.
+        var replyError = (reply.Value as Hashtable)?["error"] as string;
+        var bytes = Serialize(reply);
+        string sceneId = scene.RegionInfo.RegionID.ToString();
+        string normText = NormalizeCaseText(Encoding.UTF8.GetString(bytes), dir, sceneId);
+
+        var node = new JsonObject
+        {
+            ["label"] = spec.Label,
+            ["method"] = spec.Method,
+            ["host"] = spec.Host,
+            ["request"] = NormalizeCaseText(Encoding.UTF8.GetString(body), dir, sceneId),
+            ["reply_hex"] = Convert.ToHexStringLower(Encoding.UTF8.GetBytes(normText)),
+            ["reply"] = normText,
+            ["reply_members"] = NormalizeCaseNode(Members(reply), dir, sceneId),
+            ["logs"] = NormalizedLogNode(s_heightmapLogs, dir, sceneId, spec.Method, replyError),
+        };
+        if (spec.Method.Contains("heightmap", StringComparison.Ordinal))
+            node["channel"] = ChannelNode(scene);
+        if (spec.Method.EndsWith("_xml", StringComparison.Ordinal))
+            node["groups"] = GroupNodes(scene);
+        if (spec.Method == "admin_save_heightmap" || spec.Method == "admin_save_xml")
+            node["files"] = SavedFiles(spec, dir, preStepName);
+        if (preSaved is not null)
+            node["pre_saved"] = preSaved;
+        return node;
+    }
+
+    /// <summary>
+    /// One case's world. The kitted host is the tools/terrain-formats-oracle
+    /// construction: a SceneHelpers scene carrying the pinned TerrainModule and
+    /// SerialiserModule through SetupSceneModules, so the plugin's bodies reach
+    /// the same module interfaces the region host registers, and the scene's
+    /// channel is the pinhead island `Scene.LoadWorldMap` builds from the
+    /// `[Terrain]` default before any module is installed — deterministic, a
+    /// pure formula (TerrainChannel.cs 553-570) — which `AddRegion` adopts.
+    /// The bare host is the same scene with no module at all — the face the
+    /// pin's "terrain module not available" and its serialiser-less no-ops
+    /// answer on. The served host carries only the scene the two served
+    /// documents are written from.
+    ///
+    /// <para>
+    /// Every host builds its own <c>SceneHelpers</c>: the grid registry the
+    /// setup registers the region with belongs to the helper, and a second
+    /// scene of one name under one helper is the "Duplicate region name"
+    /// <c>RegisterRegionWithGrid</c> throws — the messages section's two
+    /// "Ferroan Neighbour" scenes coexist only because each carries its own
+    /// helper. The x the scene takes comes from the counter above for the same
+    /// reason the messages section varies it: the region handle a saved
+    /// document carries.
+    /// </para>
+    /// </summary>
+    static HeightmapHost BuildHost(string kind)
+    {
+        var helpers = new SceneHelpers();
+        var name = kind switch
+        {
+            "kitted" => KittedRegion,
+            "bare" => BareRegion,
+            _ => ServedRegion,
+        };
+        var scene = helpers.SetupScene(name, UUID.Random(), s_heightmapSceneX++, 1000);
+        var host = new HeightmapHost { Scene = scene };
+        if (kind == "served")
+            return host;
+        // The two groups every case host carries, at the tails
+        // SeededGroupIds lists: the XML cases round-trip content rather than an
+        // empty skeleton, and the heightmap cases carry groups they never look
+        // at. The served host takes its own group at the call site instead.
+        SeedGroups(scene, "Q734A", 0x10);
+        SeedGroups(scene, "Q734B", 0x20);
+        var manager = new SceneManager();
+        manager.Add(scene);
+        var plugin = Plugin(HeightmapPassword, []);
+        typeof(RemoteAdminPlugin)
+            .GetField("m_application", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(plugin, new FixtureApplication(manager));
+        host.Plugin = plugin;
+        if (kind == "kitted")
+        {
+            host.Terrain = new TerrainModule();
+            SceneHelpers.SetupSceneModules(scene, host.Terrain, new SerialiserModule());
+        }
+        return host;
+    }
+
+    /// <summary>
+    /// One seeded group of two parts, and the two pins every part needs for
+    /// the saved documents to agree between runs: the CreationDate the
+    /// constructor stamps from the wall clock (SceneObjectPart.cs 485), and
+    /// the local ids — the scene's allocator is seeded from Random.Shared at
+    /// construction (Scene.cs 870), so AttachToScene (2385-2404) hands the
+    /// parts different ids every run, and both serializers write LocalId and
+    /// the children's ParentID off them. Each part takes the scene's uuid
+    /// tail plus its link number, which the pin counts from 1, and each child
+    /// takes the root's id as its parent while the root's own parent stands
+    /// at 0, as an unattached root's does.
+    /// </summary>
+    static void SeedGroups(Scene scene, string prefix, int uuidTail)
+    {
+        var group = SceneHelpers.AddSceneObject(scene, 2, new UUID(SeedOwner), prefix, uuidTail);
+        SceneObjectPart root = group.RootPart;
+        foreach (SceneObjectPart part in group.Parts)
+        {
+            part.CreationDate = SeedCreationDate;
+            part.LocalId = (uint)(uuidTail + part.LinkNum);
+        }
+        foreach (SceneObjectPart part in group.Parts)
+            if (!ReferenceEquals(part, root))
+                part.ParentID = root.LocalId;
+    }
+
+    /// <summary>The pin's own v1 writer over the scene, as its bytes.</summary>
+    static byte[] SaveV1Document(Scene scene, string runDir)
+    {
+        string path = Path.Combine(runDir, "scene-v1.xml");
+        SceneXmlLoader.SavePrimsToXml(scene, path);
+        return File.ReadAllBytes(path);
+    }
+
+    /// <summary>
+    /// The full-fidelity v2 text: SaveGroupToXml2 flushes its writer and
+    /// answers the group's XML (SceneXmlLoader.cs 108-125) — the same
+    /// serializer call SavePrimListToXml2 makes per group (210) — concatenated
+    /// inside the document shell SavePrimsToXml2 writes around them. Case 22
+    /// measures the pin's own save writing this complete document: its
+    /// XmlTextWriter (190) is never disposed, but it writes through to the
+    /// stream.
+    /// </summary>
+    static byte[] SaveV2Document(Scene scene)
+    {
+        var text = new StringBuilder();
+        text.Append("<scene>\n");
+        foreach (SceneObjectGroup group in scene.GetSceneObjectGroups())
+            text.Append(SceneXmlLoader.SaveGroupToXml2(group, new Dictionary<string, object>()));
+        text.Append("</scene>\n");
+        return Encoding.UTF8.GetBytes(text.ToString());
+    }
+
+    /// <summary>
+    /// A RAW32 body of `side * side` cells whose cell at file order i is
+    /// `i / 65536f` — every value exact in binary, so the bytes the pin writes,
+    /// the bytes the prefill fills and the bytes the Rust side rebuilds from
+    /// the same rule are one array under three names, and the recorded digest
+    /// ties them together without the fixture carrying a megabyte of base64.
+    /// </summary>
+    static byte[] PatternBody(int side)
+    {
+        int cells = side * side;
+        var bytes = new byte[cells * 4];
+        for (var i = 0; i < cells; i++)
+            BitConverter.GetBytes(i / 65536f).CopyTo(bytes, i * 4);
+        return bytes;
+    }
+
+    /// <summary>
+    /// The twelve probe cells every recorded channel answers, across the
+    /// island and the pattern alike and at the corners, so a load that wrote
+    /// one cell too few or a merge that clipped at the wrong edge moves a
+    /// recorded cell.
+    /// </summary>
+    static readonly (int X, int Y)[] ProbeCells =
+    [
+        (0, 0), (255, 0), (0, 255), (255, 255), (128, 64), (1, 1),
+        (64, 128), (127, 127), (200, 55), (55, 200), (3, 250), (250, 3),
+    ];
+
+    /// <summary>
+    /// The scene's channel after the call, or null when the scene has none:
+    /// its dimensions, the digest of every cell in y-major order as its float
+    /// bits — the order ferroan_scene::Heightmap keeps — and the probe cells'
+    /// bits, which are machine- and culture-independent where a float's text
+    /// is not.
+    /// </summary>
+    static JsonNode ChannelNode(Scene scene)
+    {
+        ITerrainChannel channel = scene.Heightmap;
+        if (channel is null)
+            return null;
+        using var buffer = new MemoryStream();
+        for (var y = 0; y < channel.Height; y++)
+            for (var x = 0; x < channel.Width; x++)
+                buffer.Write(BitConverter.GetBytes(channel[x, y]));
+        var node = new JsonObject
+        {
+            ["width"] = channel.Width,
+            ["height"] = channel.Height,
+            ["digest"] = Convert.ToHexStringLower(SHA256.HashData(buffer.ToArray())),
+        };
+        var cells = new JsonArray();
+        foreach ((int x, int y) in ProbeCells)
+        {
+            if (x >= channel.Width || y >= channel.Height)
+                continue;
+            cells.Add(new JsonObject
+            {
+                ["x"] = x,
+                ["y"] = y,
+                ["bits"] = BitConverter.SingleToUInt32Bits(channel[x, y]),
+            });
+        }
+        node["cells"] = cells;
+        return node;
+    }
+
+    /// <summary>
+    /// The 16 m patches the scene's channel carries as tainted, read the way
+    /// the pin's own terrain check reads them: every bit of
+    /// <c>Heightmap.GetTerrainData().GetTaints()</c>
+    /// (TerrainData.cs 213-215, whose array is
+    /// <c>m_taintSizeX * m_taintSizeY</c> long at 478), plus the
+    /// <c>TaitedCount()</c> the check's <c>IsTainted()</c> and the tick's flag
+    /// are guarded by (TerrainTaintsArray.cs 74-77). Every file loader writes
+    /// its samples through <c>TerrainChannel</c>'s indexer
+    /// (TerrainChannel.cs 143-155), which drops a non-finite value and
+    /// otherwise reaches <c>TerrainData</c>'s indexer (105-109) — that taints
+    /// the patch only when the stored cell differs, over a
+    /// <c>ClearLand(0f)</c> base (238-242) written straight to the heightfield
+    /// with the bits left clear, so "differs" is exactly "is not zero". The
+    /// patch index is <c>x / 16 + (y / 16) * m_taintSizeX</c> (TerrainData.cs
+    /// 108-109). What the bits are for: the next check sends each tainted patch
+    /// to the connected viewers and raises the save flag (TerrainModule.cs
+    /// 907-942), and the next tick stores the live terrain row (949-971).
+    /// Null when the scene has no channel.
+    ///
+    /// A direction-A reading only, and not part of <c>ChannelNode</c>: the
+    /// recording's channel node is read off the live frame map, whose taints
+    /// the frame's terrain check has spent by the time a replay reads them.
+    /// This one is read the moment the call returns, with no frame loop behind
+    /// it, so it is what the loaders left. <c>count</c> and the length of
+    /// <c>patches</c> are both recorded because they are read separately on
+    /// the pin's side, and a drift between them is its own finding.
+    /// </summary>
+    static JsonNode TaintedPatches(Scene scene)
+    {
+        ITerrainChannel channel = scene.Heightmap;
+        if (channel is null)
+            return null;
+        TerrainTaintsArray taints = channel.GetTerrainData().GetTaints();
+        var patches = new JsonArray();
+        for (var bit = 0; bit < taints.Length; bit++)
+        {
+            if (taints.Get(bit))
+                patches.Add(bit);
+        }
+        return new JsonObject
+        {
+            ["length"] = taints.Length,
+            ["count"] = taints.TaitedCount(),
+            ["patches"] = patches,
+        };
+    }
+
+    /// <summary>The scene's groups in recording order: name, then root uuid, both ordinal.</summary>
+    static IEnumerable<SceneObjectGroup> SortedGroups(Scene scene) => scene
+        .GetSceneObjectGroups()
+        .OrderBy(group => group.Name, StringComparer.Ordinal)
+        .ThenBy(group => group.RootPart.UUID.ToString(), StringComparer.Ordinal);
+
+    /// <summary>
+    /// The scene's groups after the call: name, part count, and the root —
+    /// the seeded tails exactly, a regenerated one as <c>&lt;uuid&gt;</c> with
+    /// its version nibble only. The variant nibble stays out: both
+    /// <c>UUID.Random</c> (the package the pin's UUID comes from) and the Rust
+    /// side's <c>Uuid::new_v4</c> answer a version-4 uuid, whose version nibble
+    /// is the constant 4 but whose variant nibble is random over 8, 9, a and b,
+    /// so recording it would make the fixture differ between two runs of the
+    /// same pin.
+    /// </summary>
+    static JsonNode GroupNodes(Scene scene)
+    {
+        var node = new JsonArray();
+        foreach (var group in SortedGroups(scene))
+        {
+            string root = group.RootPart.UUID.ToString();
+            var entry = new JsonObject { ["name"] = group.Name, ["parts"] = group.Parts.Length };
+            if (SeededGroupIds.Contains(root))
+                entry["root"] = root;
+            else
+            {
+                entry["root"] = "<uuid>";
+                entry["version"] = root[14].ToString();
+            }
+            node.Add(entry);
+        }
+        return node;
+    }
+
+    /// <summary>
+    /// The scene's groups with every root exact, for the two direction-A
+    /// readings, where the groups come from a file the Rust side wrote and its
+    /// own test knows every uuid in it.
+    /// </summary>
+    static JsonNode ExactGroups(Scene scene) => new JsonArray(SortedGroups(scene)
+        .Select(group => (JsonNode)new JsonObject
+        {
+            ["name"] = group.Name,
+            ["parts"] = group.Parts.Length,
+            ["root"] = group.RootPart.UUID.ToString(),
+        }).ToArray());
+
+    /// <summary>
+    /// Every file the case's directory holds that the call itself wrote: the
+    /// inputs are excluded, and so is the pre-step's document, which the case's
+    /// own pre_saved node carries.
+    /// </summary>
+    static JsonNode SavedFiles(HeightmapCase spec, string dir, string preStepName)
+    {
+        var files = new JsonArray();
+        foreach (string name in Directory.GetFiles(dir)
+                     .Select(Path.GetFileName)
+                     .Where(name => !spec.Inputs.Contains(name) && name != preStepName)
+                     .OrderBy(name => name, StringComparer.Ordinal))
+            files.Add(FileNode(name, Path.Combine(dir, name)));
+        return files;
+    }
+
+    /// <summary>
+    /// One recorded file: its name, the case-relative path, whether it exists,
+    /// and — when it does — its length, its digest and, for a document and
+    /// never a heightmap body, its text.
+    /// </summary>
+    static JsonObject FileNode(string name, string path)
+    {
+        var node = new JsonObject { ["name"] = name, ["path"] = "<case>/" + name };
+        if (File.Exists(path))
+        {
+            byte[] bytes = File.ReadAllBytes(path);
+            node["exists"] = true;
+            node["bytes"] = bytes.Length;
+            node["sha256"] = Convert.ToHexStringLower(SHA256.HashData(bytes));
+            if (name.EndsWith(".xml", StringComparison.Ordinal))
+                node["text"] = Encoding.UTF8.GetString(bytes);
+        }
+        else
+        {
+            node["exists"] = false;
+        }
+        return node;
+    }
+
+    /// <summary>
+    /// One case's recorded text through the case's normalizations: the case's
+    /// own directory becomes <c>&lt;case&gt;</c>, the file server's port
+    /// becomes <c>&lt;port&gt;</c>, the case scene's random id becomes
+    /// <c>&lt;scene-id&gt;</c>, and the build's own source paths become
+    /// <c>&lt;scratch&gt;</c> and <c>&lt;nuget&gt;</c>, the last two the same
+    /// rewrites the create recording uses.
+    /// </summary>
+    static string NormalizeCaseText(string text, string caseDir, string sceneId)
+    {
+        if (caseDir.Length > 0)
+            text = text.Replace(caseDir, "<case>");
+        // The bare host:port, so a message that carries the server's address
+        // without a scheme — a socket exception's "Connection refused
+        // (127.0.0.1:<port>)", say — normalizes like a URL's does.
+        text = Regex.Replace(text, @"(127\.0\.0\.1:)\d+", "$1<port>");
+        if (sceneId.Length > 0)
+            text = text.Replace(sceneId, "<scene-id>");
+        text = Regex.Replace(text, @"[^\s()]*\.scratch/oracle-sources", "<scratch>");
+        text = Regex.Replace(text, @"[^\s()]*\.nuget/packages", "<nuget>");
+        return text;
+    }
+
+    /// <summary>The same normalization over every string a recorded node carries.</summary>
+    static JsonNode NormalizeCaseNode(JsonNode node, string caseDir, string sceneId)
+    {
+        switch (node)
+        {
+            case null:
+                return null;
+            case JsonArray array:
+                var items = new JsonArray();
+                foreach (JsonNode value in array)
+                    items.Add(NormalizeCaseNode(value, caseDir, sceneId));
+                return items;
+            case JsonObject obj:
+                var result = new JsonObject();
+                foreach ((string key, JsonNode value) in obj)
+                    result[key] = NormalizeCaseNode(value, caseDir, sceneId);
+                return result;
+            case JsonValue value when value.TryGetValue<string>(out var text):
+                return JsonValue.Create(NormalizeCaseText(text, caseDir, sceneId));
+            default:
+                // A detached copy: the original is still parented and the
+                // caller assigns the result into a fresh object. JsonNode has
+                // no Clone, so a non-string value round-trips through its text.
+                return JsonNode.Parse(node.ToJsonString());
+        }
+    }
+
+    /// <summary>The captured log lines as level and text pairs.</summary>
+    static JsonNode LogNode(CapturingLoggerFactory logs)
+    {
+        var node = new JsonArray();
+        foreach ((string level, string text) in logs.Lines)
+            node.Add(new JsonObject { ["level"] = level, ["text"] = text });
+        return node;
+    }
+
+    /// <summary>
+    /// The captured log lines through the case's normalization. A failure
+    /// line carries its message half alone, as Q688 recorded it and Q839
+    /// extended to every recording: the cut is <see cref="RadminLine"/>'s,
+    /// checked against the reply's own error member.
+    /// </summary>
+    static JsonNode NormalizedLogNode(
+        CapturingLoggerFactory logs, string caseDir, string sceneId,
+        string method, string? error)
+    {
+        var node = new JsonArray();
+        foreach ((string level, string text) in logs.Lines)
+            node.Add(new JsonObject
+            {
+                ["level"] = level,
+                ["text"] = NormalizeCaseText(RadminLine(text, method, error), caseDir, sceneId),
+            });
+        return node;
+    }
+
+    /// <summary>
+    /// The case's directory name: its label lower-cased with every run of
+    /// non-alphanumerics one dash, so the directory says which case it is.
+    /// </summary>
+    static string Slug(string label)
+    {
+        var text = new StringBuilder();
+        var dash = false;
+        foreach (char c in label)
+        {
+            if (char.IsLetterOrDigit(c))
+            {
+                text.Append(char.ToLowerInvariant(c));
+                dash = false;
+            }
+            else if (!dash && text.Length > 0)
+            {
+                text.Append('-');
+                dash = true;
+            }
+        }
+        return text.ToString();
+    }
+
+    /// <summary>
+    /// The loopback file server the URL cases fetch from: one route per path,
+    /// every other path a 404, an explicit zero-length body for the empty
+    /// route, and every request's target recorded. It is the Rust replay's mock
+    /// server's twin — the same routes and the same <c>&lt;port&gt;</c>
+    /// normalization — so a recorded URL fetch is a fetch the pin's own
+    /// <c>WebUtil.OpenHttpStream</c> (402-423) made.
+    /// </summary>
+    sealed class Q734FileServer : IDisposable
+    {
+        readonly HttpListener m_listener;
+        readonly Thread m_thread;
+        readonly Dictionary<string, byte[]> m_routes;
+        readonly List<string> m_targets = [];
+
+        public int Port { get; }
+
+        public string BaseUrl => $"http://127.0.0.1:{Port}";
+
+        public IReadOnlyList<string> Targets
+        {
+            get { lock (m_targets) return m_targets.ToArray(); }
+        }
+
+        public Q734FileServer(int port, Dictionary<string, byte[]> routes)
+        {
+            Port = port;
+            m_routes = routes;
+            m_listener = new HttpListener();
+            m_listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+            m_thread = new Thread(Loop) { IsBackground = true };
+        }
+
+        /// <summary>
+        /// Starts the listener, then the serving thread. The listener first:
+        /// <c>GetContext</c> on a listener that has not been started throws, and
+        /// the loop's catch would end the thread with nothing bound to the port,
+        /// so every fetch the cases make would answer connection refused.
+        /// </summary>
+        public void Start()
+        {
+            m_listener.Start();
+            m_thread.Start();
+        }
+
+        void Loop()
+        {
+            while (m_listener.IsListening)
+            {
+                HttpListenerContext context;
+                try
+                {
+                    context = m_listener.GetContext();
+                }
+                catch (Exception)
+                {
+                    return; // Dispose stopped the listener
+                }
+                try
+                {
+                    Serve(context);
+                }
+                catch (Exception)
+                {
+                    // A client that hung up mid-reply: the case's own fetch
+                    // answers whatever the server managed to send.
+                }
+            }
+        }
+
+        void Serve(HttpListenerContext context)
+        {
+            lock (m_targets)
+                m_targets.Add(context.Request.RawUrl);
+            string path = context.Request.Url.AbsolutePath;
+            if (m_routes.TryGetValue(path, out byte[] body))
+            {
+                context.Response.StatusCode = 200;
+                context.Response.ContentType = path.EndsWith(".xml", StringComparison.Ordinal)
+                    ? "text/xml"
+                    : "application/octet-stream";
+                context.Response.ContentLength64 = body.Length;
+                context.Response.OutputStream.Write(body, 0, body.Length);
+            }
+            else
+            {
+                context.Response.StatusCode = 404;
+                context.Response.ContentLength64 = 0;
+            }
+            context.Response.Close();
+        }
+
+        public void Dispose()
+        {
+            m_listener.Stop();
+            m_listener.Close();
+            if (!m_thread.Join(TimeSpan.FromSeconds(10)))
+                throw new InvalidOperationException("the xml-heightmap file server thread did not stop");
+        }
+    }
+
+    /// <summary>
+    /// Why the revision the caller named is not the one these observations were
+    /// built from, or <see langword="null"/> when it is. The root is the one
+    /// baked into this assembly at build time — the csproj carries it as
+    /// metadata because the xtask passes its prepared scratch clone as the
+    /// build's root — and it, the pin <c>docs/REFERENCES.md</c> records for
+    /// OpenSim-Tranquillity, and that checkout's own <c>HEAD</c> must agree,
+    /// the guard tools/oar-save-oracle's readings carry.
+    /// </summary>
+    static string ReferenceMismatch(string revision)
+    {
+        string root = typeof(Program).Assembly
+            .GetCustomAttributes<AssemblyMetadataAttribute>()
+            .FirstOrDefault(attribute => attribute.Key == "FerroanRef")?.Value;
+        if (string.IsNullOrEmpty(root))
+            return "the assembly carries no FerroanRef metadata; build it from the project, not a copied output";
+        if (!Path.IsPathFullyQualified(root))
+            return $"the reference root {root} is not an absolute path";
+        string pin;
+        try
+        {
+            pin = ReferencePins.Revision("OpenSim-Tranquillity");
+        }
+        catch (Exception error)
+        {
+            return error.Message;
+        }
+        if (revision != pin)
+            return $"--revision {revision} is not the pin docs/REFERENCES.md records for OpenSim-Tranquillity, {pin}";
+        string checkout = Path.Combine(root, "OpenSim-Tranquillity");
+        if (!Directory.Exists(checkout))
+            return $"the reference root names no OpenSim-Tranquillity checkout at {checkout}";
+        string head = Git(checkout, "rev-parse", "HEAD");
+        if (head is null)
+            return $"could not read the revision of {checkout}";
+        return head == pin
+            ? null
+            : $"{checkout} is at {head}, so the sources compiled are not the pin {pin} this reading would be labelled with";
+    }
+
+    /// <summary>
+    /// The Q734 direction-A reading for a heightmap: the pin's own
+    /// <c>XmlRpcLoadHeightmapMethod</c> (483-519) through
+    /// <c>InvokeXmlRpcMethod</c> against a kitted host — a SceneHelpers scene
+    /// carrying the pinned TerrainModule — loading the file the Rust side
+    /// wrote. One JSON object on stdout: the reply's bytes and members, the
+    /// channel the scene holds afterwards, the 16 m patches its taints mark,
+    /// and the log lines the pin wrote.
+    /// </summary>
+    static int LoadHeightmapMode(string file, string revision)
+    {
+        string mismatch = ReferenceMismatch(revision);
+        if (mismatch is not null)
+        {
+            Console.Error.WriteLine("remote-admin: " + mismatch);
+            return 2;
+        }
+        if (!File.Exists(file))
+        {
+            Console.Error.WriteLine($"remote-admin: missing heightmap {file}");
+            return 2;
+        }
+        var culture = CultureInfo.CurrentCulture;
+        var uiCulture = CultureInfo.CurrentUICulture;
+        var realOut = Console.Out;
+        // The pinned test stack writes its setup lines to stdout, and the
+        // reading's contract is one JSON object on stdout alone, so the scene
+        // build and the body call run with stdout discarded and the reading is
+        // written once it is restored.
+        Console.SetOut(TextWriter.Null);
+        try
+        {
+            CultureInfo.CurrentCulture = new CultureInfo("en-US");
+            CultureInfo.CurrentUICulture = new CultureInfo("en-US");
+            var logs = new CapturingLoggerFactory();
+            LoggerProvider.LoggerFactory = logs;
+            Directory.SetCurrentDirectory(AppContext.BaseDirectory);
+            var scene = new SceneHelpers().SetupScene(KittedRegion, UUID.Random(), 1000, 1000);
+            SceneHelpers.SetupSceneModules(scene, new TerrainModule());
+            var manager = new SceneManager();
+            manager.Add(scene);
+            var plugin = Plugin(HeightmapPassword, []);
+            typeof(RemoteAdminPlugin)
+                .GetField("m_application", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(plugin, new FixtureApplication(manager));
+            var request = Parse(MsgCall(
+                "admin_load_heightmap",
+                Str("filename", file),
+                Str("region_name", KittedRegion)));
+            var caller = new IPEndPoint(IPAddress.Loopback, 50000);
+            request.Params.Add(caller);
+            request.Params.Add(new Uri("http://192.0.2.1:9000/"));
+            request.Params.Add(null);
+            var reply = InvokeBody(plugin, request, caller, "XmlRpcLoadHeightmapMethod");
+            var bytes = Serialize(reply);
+            var result = new JsonObject
+            {
+                ["file"] = Path.GetFullPath(file),
+                ["reply_hex"] = Convert.ToHexStringLower(bytes),
+                ["reply_members"] = Members(reply),
+                ["channel"] = ChannelNode(scene),
+                ["tainted_patches"] = TaintedPatches(scene),
+                ["logs"] = LogNode(logs),
+            };
+            Console.SetOut(realOut);
+            Console.WriteLine(result.ToJsonString());
+            return 0;
+        }
+        finally
+        {
+            Console.SetOut(realOut);
+            CultureInfo.CurrentCulture = culture;
+            CultureInfo.CurrentUICulture = uiCulture;
+        }
+    }
+
+    /// <summary>
+    /// The Q734 direction-A reading for a scene document: the pin's own
+    /// <c>XmlRpcLoadXMLMethod</c> (1829-1881) through <c>InvokeXmlRpcMethod</c>
+    /// against a kitted host carrying the pinned SerialiserModule, loading the
+    /// file the Rust side wrote under <c>xml_version</c>. One JSON object on
+    /// stdout: the reply's bytes and members, the groups the scene holds
+    /// afterwards — every root exact, because the document is the Rust side's
+    /// own and its test knows every uuid in it — and the log lines.
+    /// </summary>
+    static int LoadXmlMode(string file, string version, string revision)
+    {
+        string mismatch = ReferenceMismatch(revision);
+        if (mismatch is not null)
+        {
+            Console.Error.WriteLine("remote-admin: " + mismatch);
+            return 2;
+        }
+        if (!File.Exists(file))
+        {
+            Console.Error.WriteLine($"remote-admin: missing document {file}");
+            return 2;
+        }
+        var culture = CultureInfo.CurrentCulture;
+        var uiCulture = CultureInfo.CurrentUICulture;
+        var realOut = Console.Out;
+        // The pinned test stack writes its setup lines to stdout, and the
+        // reading's contract is one JSON object on stdout alone, so the scene
+        // build and the body call run with stdout discarded and the reading is
+        // written once it is restored.
+        Console.SetOut(TextWriter.Null);
+        try
+        {
+            CultureInfo.CurrentCulture = new CultureInfo("en-US");
+            CultureInfo.CurrentUICulture = new CultureInfo("en-US");
+            var logs = new CapturingLoggerFactory();
+            LoggerProvider.LoggerFactory = logs;
+            Directory.SetCurrentDirectory(AppContext.BaseDirectory);
+            var scene = new SceneHelpers().SetupScene(KittedRegion, UUID.Random(), 1000, 1000);
+            SceneHelpers.SetupSceneModules(scene, new SerialiserModule());
+            var manager = new SceneManager();
+            manager.Add(scene);
+            var plugin = Plugin(HeightmapPassword, []);
+            typeof(RemoteAdminPlugin)
+                .GetField("m_application", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(plugin, new FixtureApplication(manager));
+            var request = Parse(MsgCall(
+                "admin_load_xml",
+                Str("filename", file),
+                Str("xml_version", version),
+                Str("region_name", KittedRegion)));
+            var caller = new IPEndPoint(IPAddress.Loopback, 50000);
+            request.Params.Add(caller);
+            request.Params.Add(new Uri("http://192.0.2.1:9000/"));
+            request.Params.Add(null);
+            var reply = InvokeBody(plugin, request, caller, "XmlRpcLoadXMLMethod");
+            var bytes = Serialize(reply);
+            var result = new JsonObject
+            {
+                ["file"] = Path.GetFullPath(file),
+                ["version"] = version,
+                ["reply_hex"] = Convert.ToHexStringLower(bytes),
+                ["reply_members"] = Members(reply),
+                ["groups"] = ExactGroups(scene),
+                ["logs"] = LogNode(logs),
+            };
+            Console.SetOut(realOut);
+            Console.WriteLine(result.ToJsonString());
+            return 0;
+        }
+        finally
+        {
+            Console.SetOut(realOut);
+            CultureInfo.CurrentCulture = culture;
+            CultureInfo.CurrentUICulture = uiCulture;
         }
     }
 
@@ -3741,6 +5455,11 @@ static class Program
             s_createLogs.Lines.Clear();
             var ran = new[] { false };
             var reply = InvokeCreate(plugin, request, caller, ran);
+            // The catch at 232-239 writes `e.Message` into the reply's `error`
+            // member beside the log line's trace, so the reply is what proves
+            // the cut in LogNodes took the message and not part of the trace
+            // or none of it.
+            var replyError = (reply.Value as Hashtable)?["error"] as string;
             // Only the random branch's id is normalized: a fixed id the
             // request named is deterministic and stays as written, so the
             // recording compares byte for byte against a port that echoes
@@ -3777,7 +5496,7 @@ static class Program
             recorded["reply_hex"] = Convert.ToHexStringLower(Encoding.UTF8.GetBytes(replyText));
             recorded["reply"] = replyText;
             recorded["reply_members"] = NormalizeMembers(Members(reply), generatedText, regionsDir);
-            recorded["logs"] = LogNodes(generatedText, regionsDir);
+            recorded["logs"] = LogNodes(generatedText, regionsDir, replyError);
             recorded["estate_calls"] = CallNodes(estates.Calls, generatedText, regionsDir);
             recorded["account_calls"] = CallNodes(accounts.Calls, generatedText, regionsDir);
             recorded["created"] = CreatedNode(application, generatedText, regionsDir);
@@ -3923,8 +5642,13 @@ static class Program
         return array;
     }
 
-    /// <summary>The captured log lines, normalized, with their levels.</summary>
-    static JsonArray LogNodes(string? generated, string regionsDir)
+    /// <summary>
+    /// The captured log lines, normalized, with their levels. A failure line
+    /// carries its message half alone, as Q688 recorded it and Q839 extended
+    /// to every recording: the cut is <see cref="RadminLine"/>'s, checked
+    /// against the reply's own error member.
+    /// </summary>
+    static JsonArray LogNodes(string? generated, string regionsDir, string? error)
     {
         var array = new JsonArray();
         foreach (var (level, text) in s_createLogs.Lines)
@@ -3932,7 +5656,7 @@ static class Program
             array.Add(new JsonObject
             {
                 ["level"] = level,
-                ["text"] = Normalize(text, generated, regionsDir),
+                ["text"] = Normalize(RadminLine(text, CreateMethod, error), generated, regionsDir),
             });
         }
         return array;
@@ -4170,7 +5894,7 @@ static class Program
     /// One create request: the password first, then the case's members.
     /// </summary>
     static byte[] CreateCall(string members) => Encoding.UTF8.GetBytes(
-        "<methodCall><methodName>admin_create_region</methodName><params><param><value><struct>"
+        "<methodCall><methodName>" + CreateMethod + "</methodName><params><param><value><struct>"
         + Str("password", CreatePassword) + members
         + "</struct></value></param></params></methodCall>");
 
@@ -4223,6 +5947,1909 @@ static class Program
             throw error.InnerException;
         }
     }
+
+
+    // ------------------------------------------------------------- agents
+
+    /// <summary>
+    /// The culture <c>agents.json</c> is recorded under, fixed here so the
+    /// recording is the same on every host.
+    ///
+    /// <para>
+    /// It is the invariant culture and not en-US, which is what the two other
+    /// pinned sections in this file choose, and the difference is the row's own
+    /// evidence. <c>ParseFloat</c> 2420 is the one-argument <c>float.TryParse</c>,
+    /// which reads the culture's symbol words, and the two candidates answer
+    /// opposite ways on them: measured on this host's .NET 10.0.15 over
+    /// <c>NumberStyles.Float | NumberStyles.AllowThousands</c>, the invariant
+    /// culture's <c>PositiveInfinitySymbol</c> is the ASCII word
+    /// <c>Infinity</c>, so it takes <c>Infinity</c>, <c>infinity</c>,
+    /// <c>INFInity</c>, <c>+Infinity</c> and <c>-Infinity</c> and refuses
+    /// U+221E and <c>-U+221E</c>, while en-US's is U+221E and its
+    /// <c>NegativeInfinitySymbol</c> <c>-U+221E</c>, so it refuses every ASCII
+    /// word and takes both symbols. Ferroan's
+    /// <c>region_info_write::parse_double_en_us</c> is on the en-US side of that
+    /// pair, so under the invariant culture the recording and the port diverge on
+    /// exactly those four texts and under en-US they would agree — the fixture
+    /// would stop witnessing the divergence
+    /// <c>docs/decisions/D-Q693-the-teleport-floats-keep-the-en-us-symbol-words.md</c>
+    /// records, the crate entry's sentence about the symbol words, and
+    /// <c>the_two_symbol_faces_diverge_and_this_pins_what_ships</c> in
+    /// <c>remote_admin.rs</c>. The group and the decimal separator are the same
+    /// under both, so the recorded <c>1,024</c> case does not turn on the choice.
+    /// </para>
+    /// </summary>
+    static readonly CultureInfo s_agentCulture = CultureInfo.InvariantCulture;
+
+    /// <summary>
+    /// The P5.76 recording (Q693): `XmlRpcGetAgentsMethod` 2145-2208 and
+    /// `XmlRpcTeleportAgentMethod` 2210-2263, run through the plugin's own
+    /// `InvokeXmlRpcMethod` against a real pinned `Scene` that holds presences,
+    /// and serialized exactly as `BaseHttpServer.HandleXmlRpcRequests`
+    /// serializes it.
+    ///
+    /// <para>
+    /// Two regions. The first holds one root presence, the shape the row names,
+    /// and carries the recording transfer module so the teleport's resolved
+    /// handle, position, look and flags are observable rather than answered by
+    /// the scene's null-module return at 5385-5389. The second holds a root and
+    /// a child, because the `IsChildAgent` filter at 2172-2173 is one of the
+    /// behaviors the row names and an all-root region cannot tell a filter that
+    /// works from one that does not.
+    /// </para>
+    ///
+    /// <para>
+    /// Every id, name and circuit value is fixed, so the reply bytes are
+    /// reproducible between the generate and the verify runs. The position, the
+    /// look and the velocity are what the pinned scene gives the presence: they
+    /// are recorded as the pin answers them, not as a Ferroan reading of them.
+    /// </para>
+    /// </summary>
+    static JsonNode AgentCases(string revision)
+    {
+        // The pinned scene loads its services by bare assembly name, and that
+        // name resolves against the process's current directory, not against the
+        // directory the executable is in. `SceneHelpers.StartPresenceService`
+        // (SceneHelpers.cs 311-329) hands
+        // `OpenSim.Services.PresenceService.dll:PresenceService` to
+        // `LocalPresenceServicesConnector.Initialise`, which reaches
+        // `ServerUtils.LoadPlugin` and so `Assembly.LoadFrom(dllName)`
+        // (ServerUtils.cs 240); a bare name the current directory does not hold
+        // answers null there and the connector throws its
+        // "Unable to proceed. Please make sure your ini files in config-include
+        // are updated according to .example's" (LocalPresenceServiceConnector.cs
+        // 78-83), which reads like a configuration fault and is not one. The
+        // xtask runs the oracle with the repository root as its current directory
+        // (xtask/src/http_oracle.rs 219), and the DLLs are beside the executable
+        // under `.scratch/remote-admin-oracle/artifacts/bin/RemoteAdminOracle/
+        // release`, so the directory is set here for the rest of the process.
+        // Every path this program writes is absolute — the fixture directory
+        // arrives as an argument and the checkout root comes from the
+        // environment — so nothing else reads the current directory, and it is
+        // left set rather than restored because a connector initialised later in
+        // a scene's life would load the same bare names again.
+        Directory.SetCurrentDirectory(AppContext.BaseDirectory);
+        // The culture is pinned for the length of this recording and the ambient
+        // one goes back before the method returns. `MessageCases` runs after this
+        // one in the same outputs initializer and captures `CurrentCulture` as the
+        // culture the version text formatted under — the ambient one, not this
+        // section's — so leaving the pinned culture set here would rewrite
+        // messages.json's `culture` member as a side effect of this row, the way
+        // `CreateRegionCases` restores its own for the same reason. Measured: with
+        // the pin in place and the locale forced to en-US, messages.json comes out
+        // byte-identical to the committed file (docs/found/Q693.md).
+        var ambientCulture = CultureInfo.CurrentCulture;
+        var ambientUICulture = CultureInfo.CurrentUICulture;
+        CultureInfo.CurrentCulture = s_agentCulture;
+        CultureInfo.CurrentUICulture = s_agentCulture;
+        TestHelpers.DisableLogging();
+        FireAndForgetMethod previous = Util.FireAndForgetMethod;
+        Util.FireAndForgetMethod = FireAndForgetMethod.RegressionTest;
+        try
+        {
+            var root = new JsonObject
+            {
+                ["revision"] = revision,
+                // The culture the grouped-number cases below were recorded under,
+                // read off the pinned culture and not off the ambient one, so the
+                // three members cannot drift from what the cases ran under.
+                // `ParseFloat` 2420 is the one-argument `float.TryParse`, which
+                // carries `NumberStyles.Float | NumberStyles.AllowThousands` and
+                // reads the group and the decimal separator off the *current*
+                // culture, so `1,024` is 1024 under an invariant or an en-US
+                // culture and 1.024 under a German one. The reply's own position
+                // spellings and the teleport's recorded coordinates depend on the
+                // same culture, and `cargo xtask remote-admin verify` compares the
+                // whole file byte for byte, so a run on a machine whose culture
+                // parts company would fail the verify leg on bytes this row never
+                // chose. Why the pinned culture is the invariant one and not en-US
+                // is on `s_agentCulture`.
+                ["culture"] = s_agentCulture.Name,
+                ["group_separator"] = s_agentCulture.NumberFormat
+                    .NumberGroupSeparator,
+                ["decimal_separator"] = s_agentCulture.NumberFormat
+                    .NumberDecimalSeparator,
+            };
+            var region = FixtureRegion(
+                "Ferroan Agents", AgentRegion, "Admin", "Viewer", child: false);
+            var second = FixtureRegion(
+                "Ferroan Neighbour", ChildRegion, "Second", "Root", child: true);
+            root["regions"] = new JsonArray
+            {
+                FixtureRegionNode(region),
+                FixtureRegionNode(second),
+            };
+            var cases = new JsonArray();
+            foreach (var test in AgentCaseList(region, second))
+                cases.Add(AgentCaseNode(test));
+            root["cases"] = cases;
+            return root;
+        }
+        finally
+        {
+            Util.FireAndForgetMethod = previous;
+            CultureInfo.CurrentCulture = ambientCulture;
+            CultureInfo.CurrentUICulture = ambientUICulture;
+        }
+    }
+
+    /// <summary>One recorded call: a method name, a request, and the reply.</summary>
+    sealed class AgentCall
+    {
+        public string Label = "";
+        public string Method = "";
+        public byte[] Body = [];
+        /// <summary>The pinned region the call runs against.</summary>
+        public AgentHost Region = null!;
+    }
+
+    /// <summary>One pinned region and the presences seated on it.</summary>
+    sealed class AgentHost
+    {
+        public Scene Scene = null!;
+        public UUID Agent = UUID.Zero;
+        public string First = "";
+        public string Last = "";
+        public UUID Child = UUID.Zero;
+    }
+
+    static readonly UUID AgentRegion = UUID.Parse("00000693-0000-4000-8000-000000000001");
+    static readonly UUID ChildRegion = UUID.Parse("00000693-0000-4000-8000-000000000002");
+    static readonly UUID AgentOne = UUID.Parse("00000693-0000-4000-8000-0000000000a1");
+    static readonly UUID AgentTwo = UUID.Parse("00000693-0000-4000-8000-0000000000a2");
+    static readonly UUID AgentChild = UUID.Parse("00000693-0000-4000-8000-0000000000c1");
+    static readonly UUID AgentAbsent = UUID.Parse("00000693-0000-4000-8000-0000000000ff");
+
+    /// <summary>
+    /// The parcel this recording fixes for its roots, in place of the one the
+    /// pin randomises. The root parcel's <c>LandData.GlobalID</c> is
+    /// <c>UUID.Random()</c> (`LandManagementModule.cs` 1275) and a presence
+    /// reads its parcel off the land object it overlaps
+    /// (`ScenePresence.cs` 2431), so <c>current_parcel_id</c> — one of the
+    /// sixteen members 2179 adds — would differ between two runs of this
+    /// program and <c>agents.json</c> could never verify. Fixing it was the
+    /// parent row's business and not a test of it: Q693 recorded that the row
+    /// shows the member carries the presence's current parcel as a uuid text.
+    /// Q693a's replay is not what guards that value: its frame's parcel map
+    /// comes out of the recorded block's own <c>parcel</c>, so both operands
+    /// are one fixture and a drifted constant reddens nothing here. The
+    /// replay guards Ferroan's stamping wiring; <c>verify</c> guards the
+    /// value, and <c>SeatRoot</c>'s two legs throw rather than record a parcel
+    /// no land object holds. A child reports nil, per <c>SeatChild</c>.
+    /// </summary>
+    static readonly UUID ParcelFixed = UUID.Parse("00000693-0000-4000-8000-000000000b00");
+
+    /// <summary>
+    /// One pinned region with its presences seated, the way
+    /// `tools/pin3-oracle` builds one: `SceneHelpers.SetupScene` for the scene,
+    /// `SceneHelpers.AddScenePresence` for a root, which runs the login sequence
+    /// and `CompleteMovement`, so the presence is a root by the time the method
+    /// body reads it, and `SceneHelpers.AddChildScenePresence` for a child,
+    /// which runs stages 1-2 alone and never promotes it. The two doors are
+    /// `SeatRoot` and `SeatChild`; the child's own carries why it is not the
+    /// root login with the flag put back.
+    /// </summary>
+    static AgentHost FixtureRegion(string name, UUID id, string first, string last, bool child)
+    {
+        var scene = new SceneHelpers().SetupScene(name, id, 1000, 1000);
+        var transfers = DispatchProxy.Create<IEntityTransferModule, RecordingTransfer>();
+        scene.RegisterModuleInterface(transfers);
+        // No double for the grid service. `Scene.GridService` is read once while
+        // the scene is built, exactly as `EntityTransferModule` is at Scene.cs
+        // 1704, so registering one here does not reach the property: the fixture
+        // records what the scene actually holds, `RegionGridServicesConnector`
+        // (`RegionGridServiceConnector.cs` 296-304), and that is the service the
+        // teleport's name resolution runs through. A stub would have replaced a
+        // measurement of the pin with a measurement of the stub, and the three
+        // cases that turn on it — a foreign name resolving, an absent and an
+        // empty name throwing — would then have proved nothing about the pin.
+        // Scene.cs 1704 reads the interface once while the scene is built, so
+        // the property still holds null by the time a test registers one; the
+        // property has a private setter and the body under test reads the
+        // property, so it is set here and nowhere else.
+        typeof(Scene).GetProperty(nameof(Scene.EntityTransferModule))!.SetValue(scene, transfers);
+        var held = new AgentHost { Scene = scene, First = first, Last = last };
+        held.Agent = SeatRoot(scene, id == AgentRegion ? AgentOne : AgentTwo, first, last);
+        if (child)
+            held.Child = SeatChild(scene, AgentChild, "Second", "Child");
+        return held;
+    }
+
+    /// <summary>
+    /// Seats one root presence through the four-stage login, whose stage 3
+    /// promotes it, and then fixes the parcel it landed on.
+    /// </summary>
+    static UUID SeatRoot(Scene scene, UUID agent, string first, string last)
+    {
+        var circuit = SceneHelpers.GenerateAgentData(agent);
+        circuit.firstname = first;
+        circuit.lastname = last;
+        var presence = SceneHelpers.AddScenePresence(scene, circuit);
+        // The parcel, fixed rather than randomised. The land object the presence
+        // overlaps takes the constant through the property the pin's own
+        // assignment uses (`LandManagementModule.cs` 1275 assigns
+        // `GlobalID`), and the presence's stored copy is set to the same
+        // constant the way 2431 sets it from that land object, so the two agree
+        // and the presence genuinely reports a parcel that exists in its scene.
+        // The field is set by reflection rather than through
+        // `currentParcelUUID`'s public setter because the setter moves the old
+        // value into `m_previusParcelUUID` and 226 then runs `ParcelCrossCheck`,
+        // which is a login-sequence leg this recording does not ask for.
+        // `docs/found/Q693.md` names this as the one value the recording fixes
+        // and why.
+        // Both legs below throw rather than fall through, because
+        // `AgentPresenceNodes` records the root's `parcel` as this constant and
+        // nothing else: a leg that misses would put in the fixture a parcel
+        // the seated presence never reported and no land object holds, and
+        // `verify` could not catch it, regenerating the same bytes from the same
+        // code. A throw makes the assumption a witness instead — `generate` and
+        // `verify` both staying green is the proof that neither leg misses at
+        // this revision, and a pin move that renames the field or leaves the
+        // seated position outside the land fails the run loudly.
+        var land = scene.LandChannel.GetLandObject(
+            presence.AbsolutePosition.X, presence.AbsolutePosition.Y);
+        if (land?.LandData is null)
+            throw new InvalidOperationException(
+                $"the presence seated at {presence.AbsolutePosition} overlaps no land object "
+                + $"with land data, so the parcel {ParcelFixed} the fixture records is not one "
+                + "the scene holds");
+        land.LandData.GlobalID = ParcelFixed;
+        var parcel = typeof(ScenePresence).GetField(
+                         "m_currentParcelUUID", BindingFlags.NonPublic | BindingFlags.Instance)
+                     ?? throw new InvalidOperationException(
+                         "ScenePresence has no non-public m_currentParcelUUID field at this "
+                         + "revision, so the parcel the fixture records is not the one the "
+                         + "presence reports");
+        parcel.SetValue(presence, ParcelFixed);
+        return agent;
+    }
+
+    /// <summary>
+    /// Seats one child presence through the pin's own child door,
+    /// `SceneHelpers.AddChildScenePresence` (591-598), which sets `acd.child`
+    /// and runs stages 1-2 alone — `NewUserConnection` and `AddNewAgent`, never
+    /// stage 3's `CompleteMovement`. The presence is therefore flagged a child
+    /// by the seat itself and not by a reflection putting a flag back, and it
+    /// holds the parcel a child really holds.
+    ///
+    /// **Why not the root login with the flag put back.** This recording seated
+    /// its child that way until Q693a, and the state it recorded was not one the
+    /// pin's child code produces. `AddScenePresence` runs `CompleteMovement`,
+    /// which stamps `m_currentParcelUUID` from the land object the presence
+    /// overlaps (2431); `MakeChildAgent` then zeroes that field (1800), and a
+    /// child never runs `CompleteMovement` again, so the parcel a real child
+    /// holds is the field initial's nil uuid (197). Putting the flag back after
+    /// a root login recorded a child that keeps a parcel, and the reflective
+    /// write of `m_currentParcelUUID` had to put the constant there as well for
+    /// the two legs to agree.
+    ///
+    /// That matters beyond fidelity, because it is the one member of the
+    /// sixteen a Ferroan child cannot answer. Ferroan's child door
+    /// (`TerrainFrame::seat_view_child`) inserts a fresh avatar with no parcel
+    /// stamp, and its demotion (`Request::MakeChild`) sets `avatar.parcel =
+    /// None` on the pin's own authority — `MakeChildAgent`'s "we dont have land
+    /// information for child" at 1796, the four zeroing assignments at
+    /// 1797-1800 — so a byte-exact replay of the
+    /// child's row needs the child to report nil, which is what the pin's child
+    /// door records and what the root login did not.
+    ///
+    /// `MessageRegion` in this same file has seated its children this way since
+    /// Q691, and its comment names the reason: "the counter and the filters read
+    /// the seat's own flag". `FixtureRegion`'s own summary already claimed it
+    /// here — "seated with `AddNewAgent` alone, which leaves `IsChildAgent` at
+    /// the constructor's true … and never promotes it" — and the code did not
+    /// do it; this makes the three agree. docs/found/Q693a.md carries the
+    /// measurement and the bytes the change moves.
+    /// </summary>
+    static UUID SeatChild(Scene scene, UUID agent, string first, string last)
+    {
+        var circuit = SceneHelpers.GenerateAgentData(agent);
+        circuit.firstname = first;
+        circuit.lastname = last;
+        SceneHelpers.AddChildScenePresence(scene, circuit);
+        return agent;
+    }
+
+    static JsonNode FixtureRegionNode(AgentHost region) => new JsonObject
+    {
+        ["name"] = region.Scene.Name,
+        ["id"] = region.Scene.RegionInfo.RegionID.ToString(),
+        ["handle"] = region.Scene.RegionInfo.RegionHandle.ToString(),
+        ["scope_id"] = region.Scene.RegionInfo.ScopeID.ToString(),
+        ["root_agent"] = region.Agent.ToString(),
+        ["root_name"] = $"{region.First} {region.Last}",
+        ["child_agent"] = region.Child.ToString(),
+        // The seated presences and everything the agent list echoes off them.
+        // `messages.json`'s block of the same name carries `agent`, `name` and
+        // `is_child_agent` and no more, because Q691's five bodies never echo a
+        // pose; this one has to carry the rest. The nine float members 2176-2198
+        // adds, the three flags and the type are readable nowhere else but the
+        // replies and the transfer lines a replay is compared against, so
+        // seating a mirror off those would make every one of them
+        // self-confirming. `parcel` moved here from the region for the same
+        // reason and no other: with the child seated through the pin's own
+        // child door the two presences no longer report one parcel, so a region
+        // level constant would have been a claim about the child that the
+        // child's own row contradicts. See `SeatChild` and `AgentPresenceNodes`.
+        ["presences"] = new JsonArray(AgentPresenceNodes(region).ToArray()),
+        // What the scene actually holds for the two services the teleport's
+        // destination leg reads, and for the client the presence controls. The
+        // reply cannot show these: `Scene.RequestTeleportLocation` answers a
+        // null transfer module at 5385-5389 without a trace, and a foreign
+        // region name reaching `Teleport` and answering `SendTeleportFailed`
+        // both leave the same `success` true at 2262. Naming the three here is
+        // what tells the two apart, and it says what the recording stands on —
+        // one double and one of the pin's own — rather than leaving a reader to
+        // assume both are doubles.
+        ["grid_service"] = region.Scene.GridService?.GetType().FullName ?? "<null>",
+        ["entity_transfer"] =
+            region.Scene.EntityTransferModule?.GetType().FullName ?? "<null>",
+        ["controlling_client"] = region.Scene.GetScenePresence(region.Agent)?.ControllingClient
+                ?.GetType().FullName ?? "<null>",
+    };
+
+    /// <summary>
+    /// One recorded presence per seated agent, the root first, each read off the
+    /// `ScenePresence` the scene holds and not off anything the oracle set: the
+    /// block is the measurement a replay seats from, so a value the seat did not
+    /// produce cannot enter it. Every member here is a field of that presence:
+    /// the sixteen the body reads at 2176-2198, and `IsChildAgent`, the filter's
+    /// own flag at 2172 — save the two name parts, which no body reads: `Name` is
+    /// their format (1200-1202), and a replay seats the parts and lets Ferroan
+    /// make the text, so the parts are what the block has to carry.
+    ///
+    /// This runs while the scene still holds its seated state: `AgentCases`
+    /// builds `regions` before it drives a single case, so the block records the
+    /// positions the teleports move *from* and the replay seats those.
+    /// </summary>
+    static IEnumerable<JsonNode> AgentPresenceNodes(AgentHost region)
+    {
+        foreach (var agent in new[] { region.Agent, region.Child })
+        {
+            if (agent == UUID.Zero)
+            {
+                // `AgentHost.Child` starts at the nil uuid and a region with no
+                // child never assigns it, so this is that region and not a seat
+                // that failed.
+                continue;
+            }
+            var presence = region.Scene.GetScenePresence(agent)
+                ?? throw new InvalidOperationException(
+                    $"the scene {region.Scene.Name} holds no presence for {agent}, so the "
+                    + "presences block would record an agent the region does not seat");
+            yield return new JsonObject
+            {
+                // The three `messages.json` carries, under its own names and in
+                // its own order, so the two blocks of the same name read alike.
+                ["agent"] = presence.UUID.ToString(),
+                ["name"] = presence.Name,
+                // The two parts `Name` formats, beside it. `ScenePresence.cs`
+                // 1200-1202 reads them off the controlling client and formats
+                // the third, so the two are the fields the presence holds and
+                // the third is derived from them. A replay seats a presence
+                // through its viewer's look and Ferroan re-formats the two into
+                // the row's name, so the parts are what a seat reads; taking
+                // them back out of `Name` would compare the format against
+                // itself and prove nothing about either part.
+                ["first_name"] = presence.Firstname,
+                ["last_name"] = presence.Lastname,
+                ["is_child_agent"] = presence.IsChildAgent,
+                // The eight that carry the other fourteen members of the
+                // sixteen: the three vectors are three each, and `agent` and
+                // `name` above carry the id and the name themselves.
+                // `presence_type` is the row's `type` and `parcel` its
+                // `current_parcel_id`.
+                ["presence_type"] = presence.PresenceType.ToString(),
+                ["parcel"] = presence.currentParcelUUID.ToString(),
+                ["position"] = Vector3Node(presence.AbsolutePosition),
+                ["look_at"] = Vector3Node(presence.Lookat),
+                ["velocity"] = Vector3Node(presence.Velocity),
+                ["flying"] = presence.Flying,
+                ["sit_on_ground"] = presence.SitGround,
+                ["sit_on_object"] = presence.IsSatOnObject,
+            };
+        }
+    }
+
+    /// <summary>
+    /// One `Vector3` as the three JSON numbers of the pin's own floats.
+    /// </summary>
+    static JsonNode Vector3Node(Vector3 vector) =>
+        new JsonArray(Num(vector.X), Num(vector.Y), Num(vector.Z));
+
+    /// <summary>
+    /// One float as a JSON number, written as the shortest round-trip text of
+    /// the `double` the `Single` is exactly equal to.
+    ///
+    /// The widening is what keeps the text exact in both directions. `25.960001f`
+    /// is `25.96000099182129` as a `double`, and that text reads back as the
+    /// same `Single` and no other; the `Single`'s own shortest spelling
+    /// `25.960001` is a different `double` and would have to be rounded twice to
+    /// reach a `Single`, which is the rounding this recording does not need and
+    /// cannot afford, since the reply's `pos_z` is compared byte for byte.
+    /// `fixtures/arrival/manifest.json` carries a recorded arrival position the
+    /// same way, at `25.96000099182129`.
+    /// </summary>
+    static JsonNode Num(float value) =>
+        JsonNode.Parse(((double)value).ToString("R", CultureInfo.InvariantCulture))!;
+
+    static JsonNode AgentCaseNode(AgentCall test)
+    {
+        var plugin = AgentPlugin(test.Region);
+        var request = Parse(test.Body);
+        var caller = new IPEndPoint(IPAddress.Loopback, 50000);
+        request.Params.Add(caller);
+        request.Params.Add(new Uri("http://192.0.2.1:9000/"));
+        request.Params.Add(null);
+        RecordingTransfer.Calls.Clear();
+        var reply = InvokeBody(plugin, request, caller, test.Method);
+        var bytes = Serialize(reply);
+        return new JsonObject
+        {
+            ["label"] = test.Label,
+            ["method"] = test.Method,
+            // Which pinned region the call ran against, by name. A Ferroan region
+            // process hosts one scene, so a case that names the other region
+            // answers this row's not-found text and not the recording's list;
+            // the field is what lets a comparison tell the two apart instead of
+            // reading a name out of the request text.
+            ["region"] = test.Region.Scene.Name,
+            ["request"] = Encoding.UTF8.GetString(test.Body),
+            ["transfers"] = new JsonArray(
+                RecordingTransfer.Calls.Select(line => (JsonNode)line).ToArray()),
+            ["reply_hex"] = Convert.ToHexStringLower(bytes),
+            ["reply"] = Encoding.UTF8.GetString(bytes),
+            ["reply_members"] = Members(reply),
+        };
+    }
+
+    static IEnumerable<AgentCall> AgentCaseList(AgentHost region, AgentHost second)
+    {
+        const string password = "s3cret-pass";
+        byte[] Own(string name) => Call("admin_get_agents",
+            ("password", password), ("region_name", name));
+
+        // --- admin_get_agents: the region parameter (2156, 2475-2505) --------
+        yield return new AgentCall
+        {
+            Label = "no region parameter at all",
+            Method = "XmlRpcGetAgentsMethod",
+            Region = region,
+            Body = Call("admin_get_agents", ("password", password)),
+        };
+        yield return new AgentCall
+        {
+            Label = "the region id names this region",
+            Method = "XmlRpcGetAgentsMethod",
+            Region = region,
+            Body = Call("admin_get_agents",
+                ("password", password), ("region_id", region.Scene.RegionInfo.RegionID.ToString())),
+        };
+        yield return new AgentCall
+        {
+            Label = "the region name names this region",
+            Method = "XmlRpcGetAgentsMethod",
+            Region = region,
+            Body = Own(region.Scene.Name),
+        };
+        yield return new AgentCall
+        {
+            Label = "the region name differs only in case",
+            Method = "XmlRpcGetAgentsMethod",
+            Region = region,
+            // TryGetScene(string) is a dictionary hit (SceneManager.cs 363-366),
+            // so the comparison is ordinal and a case that differs misses.
+            Body = Own(region.Scene.Name.ToLowerInvariant()),
+        };
+        yield return new AgentCall
+        {
+            Label = "the region id names no region",
+            Method = "XmlRpcGetAgentsMethod",
+            Region = region,
+            Body = Call("admin_get_agents",
+                ("password", password), ("region_id", AgentAbsent.ToString())),
+        };
+        yield return new AgentCall
+        {
+            Label = "the region id is not a uuid at all",
+            Method = "XmlRpcGetAgentsMethod",
+            Region = region,
+            // 2482's (UUID)(string) is OpenMetaverse's explicit operator, which
+            // answers the nil uuid on text it refuses rather than throwing, so
+            // the lookup is of the nil uuid and not a cast fault.
+            Body = Call("admin_get_agents", ("password", password), ("region_id", "not-a-uuid")),
+        };
+        yield return new AgentCall
+        {
+            Label = "the region id is empty and the name names this region",
+            Method = "XmlRpcGetAgentsMethod",
+            Region = region,
+            // 2479-2480's IsNullOrEmpty test fails on an empty value, so the branch
+            // falls through to the name rather than answering a not-found.
+            Body = Call("admin_get_agents",
+                ("password", password),
+                ("region_id", ""),
+                ("region_name", region.Scene.Name)),
+        };
+
+        // --- admin_get_agents: the agent list (2158-2206) -------------------
+        yield return new AgentCall
+        {
+            Label = "the one root presence is listed",
+            Method = "XmlRpcGetAgentsMethod",
+            Region = region,
+            Body = Own(region.Scene.Name),
+        };
+
+        // --- admin_get_agents: include_children (2150-2153, 2172-2173) ------
+        foreach (var (label, value) in new[]
+                 {
+                     ("include_children is true", "true"),
+                     ("include_children is TRUE", "TRUE"),
+                     ("include_children is surrounded by white space", " true "),
+                     ("include_children is a text that does not parse", "yes"),
+                     ("include_children is empty", ""),
+                 })
+        {
+            yield return new AgentCall
+            {
+                Label = $"the region with a child and {label}",
+                Method = "XmlRpcGetAgentsMethod",
+                Region = second,
+                Body = Call("admin_get_agents",
+                    ("password", password),
+                    ("region_name", second.Scene.Name),
+                    ("include_children", value)),
+            };
+        }
+        yield return new AgentCall
+        {
+            Label = "the region with a child and no include_children key",
+            Method = "XmlRpcGetAgentsMethod",
+            Region = second,
+            Body = Own(second.Scene.Name),
+        };
+
+        // --- admin_teleport_agent: the agent parameter (2220-2245) ----------
+        yield return new AgentCall
+        {
+            Label = "no agent parameter at all",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = region,
+            Body = Call("admin_teleport_agent", ("password", password)),
+        };
+        yield return new AgentCall
+        {
+            Label = "the agent id is not a uuid",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = region,
+            Body = Call("admin_teleport_agent",
+                ("password", password), ("agent_id", "not-a-uuid")),
+        };
+        yield return new AgentCall
+        {
+            Label = "the agent id names no presence in this simulator",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = region,
+            Body = Call("admin_teleport_agent",
+                ("password", password), ("agent_id", AgentAbsent.ToString())),
+        };
+        yield return new AgentCall
+        {
+            Label = "the agent id names the root presence",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = region,
+            Body = Call("admin_teleport_agent",
+                ("password", password),
+                ("agent_id", region.Agent.ToString()),
+                ("region_name", region.Scene.Name)),
+        };
+        yield return new AgentCall
+        {
+            Label = "the agent name matches",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = region,
+            Body = Call("admin_teleport_agent",
+                ("password", password),
+                ("agent_first_name", region.First),
+                ("agent_last_name", region.Last),
+                ("region_name", region.Scene.Name)),
+        };
+        yield return new AgentCall
+        {
+            Label = "the agent name differs in case",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = region,
+            // SceneGraph.GetScenePresence(firstName, lastName) 1027-1037
+            // compares with CurrentCultureIgnoreCase, so the case does not
+            // matter here even though the region name's does.
+            Body = Call("admin_teleport_agent",
+                ("password", password),
+                ("agent_first_name", region.First.ToUpperInvariant()),
+                ("agent_last_name", region.Last.ToUpperInvariant()),
+                ("region_name", region.Scene.Name)),
+        };
+        yield return new AgentCall
+        {
+            Label = "the agent name matches no presence",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = region,
+            Body = Call("admin_teleport_agent",
+                ("password", password),
+                ("agent_first_name", "Nobody"),
+                ("agent_last_name", "Here"),
+                ("region_name", region.Scene.Name)),
+        };
+        yield return new AgentCall
+        {
+            Label = "only the first name is given",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = region,
+            // 2220 needs both keys; one alone falls to the id branch at 2231 and
+            // then to the throw at 2245.
+            Body = Call("admin_teleport_agent",
+                ("password", password), ("agent_first_name", region.First)),
+        };
+        yield return new AgentCall
+        {
+            Label = "the child presence is not a root the teleport can take",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = second,
+            // TryGetRootScenePresenceByName 505-517 requires !IsChildAgent, so a
+            // child that matches the name is not the answer even where a root
+            // would be.
+            Body = Call("admin_teleport_agent",
+                ("password", password),
+                ("agent_first_name", "Second"),
+                ("agent_last_name", "Child"),
+                ("region_name", second.Scene.Name)),
+        };
+
+        // --- admin_teleport_agent: ParseFloat (2248-2256, 2413-2429) -------
+        yield return new AgentCall
+        {
+            Label = "pos_x is not a float",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = region,
+            Body = Call("admin_teleport_agent",
+                ("password", password),
+                ("agent_id", region.Agent.ToString()),
+                ("region_name", region.Scene.Name),
+                ("pos_x", "abc")),
+        };
+        yield return new AgentCall
+        {
+            Label = "lookat_y is a grouped double",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = region,
+            // 2420 is the one-argument `float.TryParse`, which carries
+            // `NumberStyles.Float | NumberStyles.AllowThousands` and reads the
+            // group and the decimal separator off the current culture the top
+            // level records, so `1,024` reaches `EntityTransferModule.Teleport`
+            // as 1024 and this case records the grouped reading and not a throw.
+            // The group size of three the invariant `NumberFormatInfo` carries is
+            // not in the recording, and docs/found/Q693.md names it as a reading
+            // of the styles rather than a measurement.
+            Body = Call("admin_teleport_agent",
+                ("password", password),
+                ("agent_id", region.Agent.ToString()),
+                ("region_name", region.Scene.Name),
+                ("lookat_y", "1,024")),
+        };
+        yield return new AgentCall
+        {
+            Label = "the position is given and the look is not",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = region,
+            // 2251-2256 defaults each component the request does not name to the
+            // presence's own value, so the recorded call carries the given x and
+            // the presence's y and z.
+            Body = Call("admin_teleport_agent",
+                ("password", password),
+                ("agent_id", region.Agent.ToString()),
+                ("region_name", region.Scene.Name),
+                ("pos_x", "10.5"),
+                ("pos_y", "20.25"),
+                ("pos_z", "30.125")),
+        };
+
+        // --- admin_teleport_agent: the destination (2258-2259, 5403-5416) ---
+        yield return new AgentCall
+        {
+            Label = "no region name at all",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = region,
+            // The recording does not agree with the reading this case was written
+            // from, and docs/found/Q693.md records both halves. The reply is the
+            // plugin's catch at 232-239 writing `Object reference not set to an
+            // instance of an object.` with `success` false and no transfer, so the
+            // throw is inside the name resolution at 5406-5410 and not in the
+            // `TeleportFailed` leg at 5412-5416 a null text was read to reach:
+            // `RegionURI(null)` is invalid (RegionURI.cs 109-110), but the null
+            // reference leaves the body before 5412. Which line inside the
+            // resolution throws the recording does not say, and this case does not
+            // claim it.
+            Body = Call("admin_teleport_agent",
+                ("password", password), ("agent_id", region.Agent.ToString())),
+        };
+        yield return new AgentCall
+        {
+            Label = "the region name is another region's",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = region,
+            Body = Call("admin_teleport_agent",
+                ("password", password),
+                ("agent_id", region.Agent.ToString()),
+                ("region_name", second.Scene.Name)),
+        };
+        yield return new AgentCall
+        {
+            Label = "the region name is empty",
+            Method = "XmlRpcTeleportAgentMethod",
+            Region = region,
+            Body = Call("admin_teleport_agent",
+                ("password", password),
+                ("agent_id", region.Agent.ToString()),
+                ("region_name", "")),
+        };
+    }
+
+    /// <summary>
+    /// The plugin with the region attached: allocated without a constructor, as
+    /// `Plugin` does, with `m_application` set beside the two fields the checks
+    /// read. `m_application` is what 2156, 2224 and 2238 reach through, and only
+    /// its `SceneManager` is read by either body.
+    /// </summary>
+    static object AgentPlugin(AgentHost region)
+    {
+        var plugin = Plugin("s3cret-pass", []);
+        var manager = new SceneManager();
+        manager.Add(region.Scene);
+        typeof(RemoteAdminPlugin)
+            .GetField("m_application", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(plugin, new FixtureApplication(manager));
+        return plugin;
+    }
+    // ------------------------------------------------------ auth-service cases
+
+    /// <summary>The ini section the region's authentication client reads.</summary>
+    public const string AuthServiceSection = "AuthenticationService";
+
+    /// <summary>The one key in that section the client reads.</summary>
+    public const string AuthServiceKey = "AuthenticationServerURI";
+
+    /// <summary>
+    /// The principal, the lifetime and the password the posted-form cases carry.
+    /// All three are fixture literals, the kind <c>auth.json</c> already carries
+    /// for the plugin's own check. The Rust replay of P5.76a2 posts them out of
+    /// this file rather than out of its own copy, so a field the client renames,
+    /// reorders or drops reddens the recording instead of agreeing with itself.
+    /// </summary>
+    public const string AuthServicePrincipal = "00000694-0000-4000-8000-0000000000b1";
+
+    /// <summary>The lifetime the posted-form cases send, in seconds.</summary>
+    public const int AuthServiceLifetime = 30;
+
+    /// <summary>
+    /// The password the posted-form cases send. It is a fixture literal and
+    /// nothing else: the replay asserts that no log line the pin wrote during
+    /// these cases carries it, and <c>WebUtil.DebugLevel</c> is left at its
+    /// default 0 here, so the outgoing-form dump at <c>WebUtil.cs</c> 1269-1270
+    /// — which would put this string in a log line at level 5 — does not run.
+    /// </summary>
+    public const string AuthServicePassword = "s3cret-pass-not-in-any-log";
+
+    static readonly CapturingLoggerFactory s_authServiceLogs = new();
+
+    /// <summary>
+    /// The region's own authentication client (P5.76a2, Q694b): the section and
+    /// key a region reads, the form its client posts to the private
+    /// authentication service, and the answer each reply shape gives.
+    ///
+    /// Every case runs the compiled <c>AuthenticationServicesConnector</c> at
+    /// the pin, never a reading of it. The config cases build one from an
+    /// <c>IniConfigSource</c> and read <c>m_ServerURI</c> back by reflection,
+    /// because the two constructors disagree about a trailing slash and the
+    /// region's path is the one that does not trim. The wire cases stand the
+    /// pinned <c>BaseHttpServer</c> on a loopback port with a recorder at
+    /// <c>/auth/plain</c>, so the path, the content type and the body bytes are
+    /// what the connector put on the wire; the recorder answers each case with
+    /// the reply the case names, and the answer beside it is the connector's.
+    ///
+    /// No port number reaches the file. The recorder's port is a run input, and
+    /// a fixture that carried it would fail <c>verify</c> on the next run.
+    /// </summary>
+    static JsonNode AuthServiceCases(string revision)
+    {
+        LoggerProvider.LoggerFactory = s_authServiceLogs;
+        var root = new JsonObject
+        {
+            ["revision"] = revision,
+            ["section"] = AuthServiceSection,
+            ["key"] = AuthServiceKey,
+            ["principal"] = AuthServicePrincipal,
+            ["lifetime"] = AuthServiceLifetime,
+            ["password"] = AuthServicePassword,
+            ["config"] = AuthServiceConfig(),
+            ["config_from_file"] = AuthServiceConfigFromFile(),
+            ["string_constructor"] = AuthServiceStringConstructor(),
+        };
+        root["wire"] = AuthServiceWire();
+        return root;
+    }
+
+    /// <summary>One ini the config cases read: a section, or none, and the
+    /// cells to put in it.</summary>
+    sealed class AuthServiceIni
+    {
+        public string Label;
+        public string Section;
+        public (string Key, string Value)[] Cells = [];
+    }
+
+    /// <summary>
+    /// The section and key the pin reads, and the three ways it refuses. The
+    /// refusal is the pin's own: <c>Initialise</c> 61-81 logs one line and
+    /// throws <c>Exception("Authentication connector init error")</c>, so a
+    /// region whose ini has no <c>[AuthenticationService]</c> section does not
+    /// start with a client — which is why the Ferroan client is built only when
+    /// the shipped ini names a URI, and why a stock ini that omits the section
+    /// is not a refusal of startup.
+    /// </summary>
+    static JsonNode AuthServiceConfig()
+    {
+        var cases = new JsonArray();
+        foreach (var seed in AuthServiceInis())
+        {
+            s_authServiceLogs.Lines.Clear();
+            var built = true;
+            string serverUri = null;
+            string error = null;
+            try
+            {
+                var source = new IniConfigSource();
+                if (seed.Section is not null)
+                {
+                    var section = source.AddConfig(seed.Section);
+                    foreach (var (key, value) in seed.Cells)
+                        section.Set(key, value);
+                }
+                serverUri = ConnectorUri(
+                    new OpenSim.Services.Connectors.AuthenticationServicesConnector(source));
+            }
+            catch (Exception exception)
+            {
+                built = false;
+                error = exception.GetType().FullName + ": " + exception.Message;
+            }
+
+            var cells = new JsonArray();
+            foreach (var (key, value) in seed.Cells)
+                cells.Add(new JsonArray { key, value });
+
+            cases.Add(new JsonObject
+            {
+                ["label"] = seed.Label,
+                ["section"] = seed.Section,
+                ["cells"] = cells,
+                ["built"] = built,
+                ["server_uri"] = serverUri,
+                ["error"] = error,
+                ["logs"] = AuthLogs(),
+            });
+        }
+        return cases;
+    }
+
+    /// <summary>
+    /// The same cell read the way a grid owner's file is read: written to a real
+    /// ini and loaded through <c>new IniConfigSource(path)</c>, the route
+    /// <c>ConfigurationLoader.cs</c> 307 takes, rather than through <c>Set</c>.
+    /// <c>AuthServiceConfig</c>'s whitespace seed bypasses the parser, so it
+    /// cannot tell whether a value in a file keeps its surrounding spaces; this
+    /// can, and it is the answer Ferroan's <c>optional_uri</c> trim has to agree
+    /// with; the trailing-slash value rides the same route, because that is the
+    /// one place the pin's own URI constructor would have trimmed and
+    /// <c>Initialise</c> does not. The file is written under <c>TMPDIR</c> and
+    /// deleted either way.
+    /// </summary>
+    static JsonNode AuthServiceConfigFromFile()
+    {
+        var cases = new JsonArray();
+        var values = new (string Label, string Value)[]
+        {
+            ("no surrounding whitespace", "http://127.0.0.1:9000"),
+            ("surrounding whitespace", "  http://127.0.0.1:9000  "),
+            ("a trailing slash", "http://127.0.0.1:9000/"),
+        };
+        for (var index = 0; index < values.Length; index++)
+        {
+            var (label, value) = values[index];
+            s_authServiceLogs.Lines.Clear();
+            var text = $"[{AuthServiceSection}]\n    {AuthServiceKey} = {value}\n";
+            var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"ferroan-q694b-auth-{index}.ini");
+            System.IO.File.WriteAllText(path, text);
+            var built = true;
+            string serverUri = null;
+            string error = null;
+            try
+            {
+                serverUri = ConnectorUri(
+                    new OpenSim.Services.Connectors.AuthenticationServicesConnector(new IniConfigSource(path)));
+            }
+            catch (Exception exception)
+            {
+                built = false;
+                error = exception.GetType().FullName + ": " + exception.Message;
+            }
+            finally
+            {
+                System.IO.File.Delete(path);
+            }
+
+            cases.Add(new JsonObject
+            {
+                ["label"] = label,
+                ["file"] = text,
+                ["built"] = built,
+                ["server_uri"] = serverUri,
+                ["error"] = error,
+                ["logs"] = AuthLogs(),
+            });
+        }
+        return cases;
+    }
+
+    static IEnumerable<AuthServiceIni> AuthServiceInis()
+    {
+        yield return new AuthServiceIni
+        {
+            Label = "the section and the key a region reads",
+            Section = AuthServiceSection,
+            Cells = [(AuthServiceKey, "http://127.0.0.1:9000")],
+        };
+        yield return new AuthServiceIni
+        {
+            Label = "a trailing slash is kept, because Initialise assigns the cell verbatim",
+            Section = AuthServiceSection,
+            Cells = [(AuthServiceKey, "http://127.0.0.1:9000/")],
+        };
+        yield return new AuthServiceIni
+        {
+            Label = "the cell set through Nini's Set, which bypasses the ini parser, keeps its surrounding spaces; the route a grid owner uses is config_from_file",
+            Section = AuthServiceSection,
+            Cells = [(AuthServiceKey, "  http://127.0.0.1:9000  ")],
+        };
+        yield return new AuthServiceIni
+        {
+            Label = "the section is missing",
+            Section = null,
+        };
+        yield return new AuthServiceIni
+        {
+            Label = "the key is missing from the section",
+            Section = AuthServiceSection,
+        };
+        yield return new AuthServiceIni
+        {
+            Label = "the key is empty",
+            Section = AuthServiceSection,
+            Cells = [(AuthServiceKey, "")],
+        };
+    }
+
+    /// <summary>
+    /// The other constructor, recorded so the file says which one a region
+    /// takes: <c>AuthenticationServicesConnector(string)</c> 50-53 trims the
+    /// trailing slash and <c>Initialise</c> 78 assigns the cell verbatim, so
+    /// the two routes to the same field disagree and the region's route is the
+    /// one that keeps whatever the ini says.
+    /// </summary>
+    static JsonNode AuthServiceStringConstructor()
+    {
+        var connector = new OpenSim.Services.Connectors.AuthenticationServicesConnector(
+            "http://127.0.0.1:9000/");
+        return new JsonObject
+        {
+            ["uri"] = "http://127.0.0.1:9000/",
+            ["server_uri"] = ConnectorUri(connector),
+        };
+    }
+
+    /// <summary>The private <c>m_ServerURI</c> a connector ended up with.</summary>
+    static string ConnectorUri(object connector)
+    {
+        var field = connector.GetType()
+            .GetField("m_ServerURI", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("the connector has no m_ServerURI field");
+        return (string)field.GetValue(connector);
+    }
+
+    /// <summary>
+    /// The form the connector posts and the answer each reply shape gives, from
+    /// the compiled connector against the pinned server below.
+    /// </summary>
+    static JsonNode AuthServiceWire()
+    {
+        int port = FreePort();
+        var recorder = new AuthRecorder();
+        var server = new BaseHttpServer((uint)port) { ListenIPAddress = IPAddress.Loopback };
+        server.AddStreamHandler(recorder);
+        server.Start(false, false);
+        try
+        {
+            var source = new IniConfigSource();
+            source.AddConfig(AuthServiceSection).Set(AuthServiceKey, $"http://127.0.0.1:{port}");
+            var connector = new OpenSim.Services.Connectors.AuthenticationServicesConnector(source);
+            var principal = new UUID(AuthServicePrincipal);
+
+            // SetPassword first, while the recorder is empty. The pin's answer
+            // at 155-159 is a bare `false` with the comment "nope, we don't do
+            // this", and it opens no socket, so a post counted here would be one
+            // the client made for some other reason.
+            s_authServiceLogs.Lines.Clear();
+            var set = connector.SetPassword(principal, AuthServicePassword);
+            var setPassword = new JsonObject
+            {
+                ["answer"] = set,
+                ["posts"] = recorder.Count(),
+                ["logs"] = AuthLogs(),
+            };
+            if (set)
+                throw new InvalidOperationException("the pin's SetPassword answered true");
+            if (recorder.Count() != 0)
+                throw new InvalidOperationException(
+                    "SetPassword posted " + recorder.Count() + " forms, expected none");
+
+            var answers = new JsonArray();
+            string path = null;
+            string contentType = null;
+            string body = null;
+            foreach (var (label, xml) in AuthServiceReplies())
+            {
+                recorder.NextReply = Encoding.UTF8.GetBytes(xml);
+                int before = recorder.Count();
+                s_authServiceLogs.Lines.Clear();
+                string answer = null;
+                string thrown = null;
+                try
+                {
+                    answer = connector.Authenticate(
+                        principal, AuthServicePassword, AuthServiceLifetime);
+                }
+                catch (Exception exception)
+                {
+                    thrown = exception.GetType().FullName;
+                }
+                int posted = recorder.Count() - before;
+                if (posted != 1)
+                    throw new InvalidOperationException(
+                        label + ": the connector posted " + posted + " forms, expected one");
+                var (postedPath, postedType, postedBody) = recorder.Last();
+                if (path is null)
+                {
+                    path = postedPath;
+                    contentType = postedType;
+                    body = postedBody;
+                }
+                else if (postedPath != path || postedType != contentType || postedBody != body)
+                    throw new InvalidOperationException(
+                        label + ": the posted form differs from the first case's");
+
+                answers.Add(new JsonObject
+                {
+                    ["label"] = label,
+                    ["reply"] = xml,
+                    ["reply_hex"] = Convert.ToHexStringLower(Encoding.UTF8.GetBytes(xml)),
+                    ["posts"] = posted,
+                    ["answer"] = answer,
+                    ["throws"] = thrown,
+                    ["logs"] = AuthLogs(),
+                });
+            }
+
+            return new JsonObject
+            {
+                ["path"] = path,
+                ["content_type"] = contentType,
+                ["body"] = body,
+                ["set_password"] = setPassword,
+                ["answers"] = answers,
+            };
+        }
+        finally
+        {
+            server.Stop(true);
+        }
+    }
+
+    /// <summary>
+    /// The replies the recorder answers with. The first three are the shapes the
+    /// pinned server's own handler writes: <c>AuthenticationServerPostHandler.cs</c>
+    /// 285-309 for the <c>authenticate</c> success its case at 133 returns,
+    /// 263-282 for a refusal and the parameterless 193-213 for a success
+    /// carrying no token cell; the last two are what a service that is not the
+    /// service answers, and both reach the same place:
+    /// <c>ServerUtils.ParseXmlResponse</c> 509-526 returns an empty dictionary
+    /// for either, and the connector's <c>replyData["Result"]</c> at 106 then
+    /// throws rather than answering.
+    /// </summary>
+    static IEnumerable<(string Label, string Xml)> AuthServiceReplies()
+    {
+        const string success =
+            "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <Result>Success</Result>\n" +
+            "  <Token>00000694-0000-4000-8000-0000000000c2</Token>\n</ServerResponse>\n";
+        const string refusal =
+            "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <Result>Failure</Result>\n</ServerResponse>\n";
+        const string noToken =
+            "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <Result>Success</Result>\n</ServerResponse>\n";
+        yield return ("a success with a token", success);
+        yield return ("a refusal", refusal);
+        yield return ("a success with no token cell", noToken);
+        yield return ("a reply with no ServerResponse element", "<html><body>not a service</body></html>");
+        yield return ("a reply that is not well-formed XML", "<ServerResponse><Result>Success</Result>");
+    }
+
+    /// <summary>Every line the capturing factory took, with its level.</summary>
+    static JsonArray AuthLogs()
+    {
+        var logs = new JsonArray();
+        foreach (var (level, text) in s_authServiceLogs.Lines)
+            logs.Add(new JsonObject { ["level"] = level, ["text"] = text });
+        return logs;
+    }
+
+    /// <summary>
+    /// The recorder the wire cases stand behind: it takes the POST at
+    /// <c>/auth/plain</c>, keeps the path, the content type and the body it was
+    /// given, and answers with the reply the case named.
+    /// </summary>
+    sealed class AuthRecorder : BaseStreamHandler
+    {
+        public readonly List<(string Path, string ContentType, string Body)> Posts = new();
+
+        /// <summary>The bytes the next request is answered with.</summary>
+        public byte[] NextReply = [];
+
+        public AuthRecorder()
+            : base("POST", "/auth/plain")
+        {
+        }
+
+        protected override byte[] ProcessRequest(string path, Stream requestData,
+                IOSHttpRequest httpRequest, IOSHttpResponse httpResponse)
+        {
+            string body = new StreamReader(requestData, Encoding.UTF8).ReadToEnd();
+            lock (Posts)
+                Posts.Add((path, httpRequest.ContentType, body));
+            return NextReply;
+        }
+
+        public int Count()
+        {
+            lock (Posts)
+                return Posts.Count;
+        }
+
+        public (string Path, string ContentType, string Body) Last()
+        {
+            lock (Posts)
+                return Posts[^1];
+        }
+    }
+
+    // ------------------------------------------------------- region lifecycle (Q690)
+
+    /// <summary>The password the region cases carry, the text <see cref="MsgCall"/> embeds.</summary>
+    static readonly string RegionPassword = "s3cret-pass";
+
+    /// <summary>One recorded <c>admin_delete_region</c>, <c>admin_close_region</c>,
+    /// <c>admin_modify_region</c> or <c>admin_region_query</c> call.</summary>
+    sealed class RegionCall
+    {
+        public string Label = "";
+        public string Method = "";
+        /// <summary>The members beyond the password.</summary>
+        public string Members = "";
+        public string Name = LifecycleRegion;
+        public UUID Id = LifecycleId;
+        /// <summary>The password the request carries, which the wrong-password case changes.</summary>
+        public string Password = RegionPassword;
+        /// <summary>Seats seated on the scene, as <see cref="MessageRegion"/> takes them.</summary>
+        public (UUID Agent, string First, string Last, bool Root)[] Seats = [];
+        /// <summary><c>RegionInfo.Persistent</c>, which is what gates the estate write.</summary>
+        public bool Persistent = true;
+        /// <summary>The region file the delete's cleanup half reaches, or empty.</summary>
+        public RegionFileSpec? File = null;
+        /// <summary>Run the same call a second time, as a second admin asking to stop a
+        /// region the first call already stopped.</summary>
+        public bool Twice = false;
+
+        /// <summary>The plugin's private body the registered name dispatches to,
+        /// which <see cref="InvokeBody"/> reflects. The four registrations at
+        /// 127-130 each name one; <see cref="MessageCall"/> and <see cref="AgentCall"/>
+        /// carry the body's name as their <c>Method</c>, while a region case carries
+        /// the registered name in its request, so the pair is read off the name.</summary>
+        public string Handler => Method switch
+        {
+            "admin_delete_region" => "XmlRpcDeleteRegionMethod",
+            "admin_close_region" => "XmlRpcCloseRegionMethod",
+            "admin_modify_region" => "XmlRpcModifyRegionMethod",
+            "admin_region_query" => "XmlRpcRegionQueryMethod",
+            _ => throw new InvalidOperationException($"{Method} has no region body"),
+        };
+    }
+
+    /// <summary>One region file a delete case leaves on disk for the cleanup to reach.</summary>
+    sealed class RegionFileSpec
+    {
+        /// <summary>The file's name inside the scratch directory.</summary>
+        public string Name = "";
+        /// <summary>The file's whole text before the call.</summary>
+        public string Text = "";
+    }
+
+    /// <summary>One case's world: the scene, its land channel and the recordings.</summary>
+    sealed class RegionFixture
+    {
+        public Scene Scene { get; set; } = null!;
+        public LandManagementModule Land { get; set; } = null!;
+        public SceneManager Manager { get; } = new();
+        public StubEstateService Estates { get; } = new();
+        /// <summary>Every call the application stub made, in order.</summary>
+        public List<string> Application { get; } = [];
+        /// <summary>Each seated presence's client, in seat order, for the kick readings.</summary>
+        public List<KickingClient> Clients { get; } = [];
+        /// <summary>The parcels' <c>LandData</c> references before the call.</summary>
+        public Dictionary<ILandObject, LandData> Before { get; } = [];
+        /// <summary>The scene's object-group count before the call.</summary>
+        public int ObjectsBefore { get; set; }
+        /// <summary>Where the case's region file lives, or null.</summary>
+        public string? RegionFilePath { get; set; }
+    }
+
+    /// <summary>
+    /// A seated presence's client that records what <c>Scene.Close</c> 1559-1636 sends
+    /// it. The stock <c>TestClient.Kick</c> 590 is empty, so without this override the
+    /// pin's kick half is not observable at all and "a region with an avatar in it"
+    /// would record nothing about the avatar. <c>SendShutdownConnectionNotice</c> 1015
+    /// is not virtual and its stock body is empty, so it stays unrecorded; the kick is
+    /// the half the reply's reader can be held to.
+    /// </summary>
+    sealed class KickingClient : TestClient
+    {
+        public List<string> Kicks { get; } = [];
+
+        public KickingClient(AgentCircuitData agentData, Scene scene) : base(agentData, scene)
+        {
+        }
+
+        public override void Kick(string message) => Kicks.Add(message ?? "");
+    }
+
+    /// <summary>
+    /// The four cases, in the order the brief names them: each method by name and by
+    /// id, an unknown region, missing parameters, a wrong password, a region with an
+    /// avatar in it, and a call during the stop.
+    /// </summary>
+    static IEnumerable<RegionCall> RegionCallList()
+    {
+        foreach (var method in new[]
+        {
+            "admin_delete_region", "admin_close_region", "admin_modify_region",
+            "admin_region_query",
+        })
+        {
+            yield return new RegionCall
+            {
+                Label = $"{method} by name", Method = method,
+                Members = Str("region_name", LifecycleRegion),
+            };
+            yield return new RegionCall
+            {
+                Label = $"{method} by id", Method = method,
+                Members = Str("region_id", LifecycleId.ToString()),
+            };
+            yield return new RegionCall
+            {
+                Label = $"{method} by id and by name, the id winning", Method = method,
+                Members = Str("region_id", LifecycleId.ToString()) + Str("region_name", LifecycleRegion),
+            };
+            yield return new RegionCall
+            {
+                Label = $"{method} on a name the manager holds no scene for", Method = method,
+                Members = Str("region_name", "NoSuchRegion"),
+            };
+            yield return new RegionCall
+            {
+                Label = $"{method} on an id the manager holds no scene for", Method = method,
+                Members = Str("region_id", LifecycleAbsent.ToString()),
+            };
+            yield return new RegionCall
+            {
+                Label = $"{method} with no region member at all", Method = method,
+            };
+            yield return new RegionCall
+            {
+                Label = $"{method} with an empty region_name and no id", Method = method,
+                Members = Str("region_name", ""),
+            };
+            yield return new RegionCall
+            {
+                Label = $"{method} with a wrong password", Method = method,
+                Password = "not-the-password", Members = Str("region_name", LifecycleRegion),
+            };
+        }
+
+        // A region with an avatar in it. A root and a child, because `Scene.Close`
+        // 1583-1598 kicks only the root and sends every presence the shutdown notice.
+        foreach (var method in new[] { "admin_delete_region", "admin_close_region" })
+        {
+            yield return new RegionCall
+            {
+                Label = $"{method} on a region with a root and a child avatar", Method = method,
+                Members = Str("region_name", LifecycleRegion),
+                Seats =
+                [
+                    (LifecycleRoot, "Root", "Avatar", true),
+                    (LifecycleChild, "Child", "Avatar", false),
+                ],
+            };
+        }
+        foreach (var method in new[] { "admin_modify_region", "admin_region_query" })
+        {
+            yield return new RegionCall
+            {
+                Label = $"{method} on a region with a root avatar", Method = method,
+                Members = Str("region_name", LifecycleRegion),
+                Seats = [(LifecycleRoot, "Root", "Avatar", true)],
+            };
+        }
+
+        // A call during the stop: the second admin's call, after the first has
+        // answered and closed the scene.
+        foreach (var method in new[] { "admin_delete_region", "admin_close_region" })
+        {
+            yield return new RegionCall
+            {
+                Label = $"{method} called twice on the same region", Method = method,
+                Members = Str("region_name", LifecycleRegion), Twice = true,
+            };
+        }
+
+        // The modify body's two writes, each with the member the pin gates it on.
+        yield return new RegionCall
+        {
+            Label = "admin_modify_region with public true", Method = "admin_modify_region",
+            Members = Str("region_name", LifecycleRegion) + Str("public", "true"),
+        };
+        yield return new RegionCall
+        {
+            Label = "admin_modify_region with public false", Method = "admin_modify_region",
+            Members = Str("region_name", LifecycleRegion) + Str("public", "false"),
+        };
+        yield return new RegionCall
+        {
+            Label = "admin_modify_region with public absent, the estate keeping its value",
+            Method = "admin_modify_region", Members = Str("region_name", LifecycleRegion),
+        };
+        foreach (var text in new[] { "t", "1", "f", "0", "yes", "TRUE", "False", "" })
+        {
+            yield return new RegionCall
+            {
+                Label = $"admin_modify_region with public {(text.Length == 0 ? "<empty>" : text)}",
+                Method = "admin_modify_region",
+                Members = Str("region_name", LifecycleRegion) + Str("public", text),
+            };
+        }
+        foreach (var text in new[] { "true", "false", "1", "0" })
+        {
+            yield return new RegionCall
+            {
+                Label = $"admin_modify_region with enable_voice {text}", Method = "admin_modify_region",
+                Members = Str("region_name", LifecycleRegion) + Str("enable_voice", text),
+            };
+        }
+        yield return new RegionCall
+        {
+            Label = "admin_modify_region on a region that is not persistent",
+            Method = "admin_modify_region", Persistent = false,
+            Members = Str("region_name", LifecycleRegion) + Str("public", "true"),
+        };
+
+        // The delete's cleanup half, over the three region-file shapes the pin
+        // branches on at `OpenSimBase.cs` 712-741.
+        yield return new RegionCall
+        {
+            Label = "admin_delete_region with an .ini region file holding one section",
+            Method = "admin_delete_region", Members = Str("region_name", LifecycleRegion),
+            File = new RegionFileSpec
+            {
+                Name = "one-section.ini",
+                Text = "[LifecycleRegion]\nregion_start_x = 1000\nregion_start_y = 1000\n",
+            },
+        };
+        yield return new RegionCall
+        {
+            Label = "admin_delete_region with an .ini region file holding two sections",
+            Method = "admin_delete_region", Members = Str("region_name", LifecycleRegion),
+            File = new RegionFileSpec
+            {
+                Name = "two-sections.ini",
+                Text = "[LifecycleRegion]\nregion_start_x = 1000\n" +
+                       "[OtherRegion]\nregion_start_x = 2000\n",
+            },
+        };
+        yield return new RegionCall
+        {
+            Label = "admin_delete_region with an .xml region file",
+            Method = "admin_delete_region", Members = Str("region_name", LifecycleRegion),
+            File = new RegionFileSpec { Name = "region.xml", Text = "<RegionInfo/>\n" },
+        };
+    }
+
+    static readonly string LifecycleRegion = "LifecycleRegion";
+    static readonly UUID LifecycleId = UUID.Parse("00000690-0000-4000-8000-000000000001");
+    static readonly UUID LifecycleAbsent = UUID.Parse("00000690-0000-4000-8000-0000000000ff");
+    static readonly UUID LifecycleRoot = UUID.Parse("00000690-0000-4000-8000-0000000000a1");
+    static readonly UUID LifecycleChild = UUID.Parse("00000690-0000-4000-8000-0000000000c1");
+    static readonly uint LifecycleEstateId = 690;
+    static readonly UUID LifecycleEstateOwner = UUID.Parse("00000690-0000-4000-8000-0000000000e1");
+    // The pin's test helper draws a fresh session id for every circuit it generates
+    // (`SceneHelpers.GenerateCommonAgentData` 458-473, whose `acd.SessionID =
+    // UUID.Random()` at 463 carries the comment asking for uniqueness so one
+    // presence cannot overwrite another in the null presence data), and the close
+    // hands a seated presence's own id to `PresenceService.LogoutAgent`, which logs
+    // it at 102-108. The destructive cases seat avatars, so the draw lands in a
+    // recorded log line and the next run cannot reproduce the fixture. The oracle
+    // fixes the two ids instead, distinct from each other and from the agent ids,
+    // which is the uniqueness the pin's own comment asks for.
+    static readonly UUID LifecycleRootSession = UUID.Parse("00000690-0000-4000-8000-0000000000b1");
+    static readonly UUID LifecycleChildSession = UUID.Parse("00000690-0000-4000-8000-0000000000b2");
+
+    /// <summary>
+    /// The region lifecycle's recording: one world per case, because delete and close
+    /// are destructive and a case must not read what the case before it tore down.
+    /// </summary>
+    static JsonNode RegionCases(string revision)
+    {
+        CultureInfo.CurrentCulture = new CultureInfo("en-US");
+        CultureInfo.CurrentUICulture = new CultureInfo("en-US");
+        LoggerProvider.LoggerFactory = s_regionLogs;
+        var directory = Directory.CreateTempSubdirectory("ferroan-q690-region-");
+
+        var root = new JsonObject
+        {
+            ["revision"] = revision,
+            ["culture"] = "en-US",
+            ["region"] = new JsonObject
+            {
+                ["name"] = LifecycleRegion,
+                ["id"] = LifecycleId.ToString(),
+                ["estate_id"] = LifecycleEstateId,
+                ["estate_owner"] = LifecycleEstateOwner.ToString(),
+                ["public_access"] = false,
+                ["persistent"] = true,
+                // The three seeded parcels, by the flags each carries: nothing set,
+                // everything set, and an unrelated mask. The two voice bits are not
+                // named here on purpose — the recording carries the numbers the pinned
+                // body writes, so a port reads the bits off the fixture instead of
+                // guessing them.
+                ["parcels"] = new JsonArray(LifecycleSeeds().Select((spec, index) => (JsonNode)new JsonObject
+                {
+                    ["local_id"] = index + 1,
+                    ["name"] = spec.Name,
+                    ["owner"] = spec.Owner.ToString(),
+                    ["group"] = spec.Group.ToString(),
+                    ["flags"] = (long)spec.Flags,
+                }).ToArray()),
+            },
+        };
+        var cases = new JsonArray();
+        foreach (var call in RegionCallList())
+        {
+            // One world per case, and one world for a twice case: the second call
+            // has to meet what the first left, which is the whole reading of the
+            // pair. A second `BuildRegionFixture` would seat a fresh scene under
+            // the same name and the pair would record two first calls.
+            var fixture = BuildRegionFixture(call, directory);
+            cases.Add(RegionCaseNode(call, fixture, null));
+            if (call.Twice)
+                cases.Add(RegionCaseNode(call, fixture, "second call"));
+        }
+        root["cases"] = cases;
+        directory.Delete(recursive: true);
+        return root;
+    }
+
+    /// <summary>The three seeded parcels: nothing set, everything set, and an
+    /// unrelated mask. The two voice bits are not named, because the assembly that
+    /// declares <c>ParcelFlags</c> is not in the pin's tree; the flags the modify
+    /// cases leave behind are what names them.</summary>
+    static LifecycleSeed[] LifecycleSeeds() =>
+    [
+        new() { Name = "Nothing Set", Owner = LifecycleSeedOwner(1), Group = LifecycleSeedGroup(1), Flags = 0x0000_0000, FirstColumn = 0, LastColumnExclusive = 1 },
+        new() { Name = "Everything Set", Owner = LifecycleSeedOwner(2), Group = LifecycleSeedGroup(2), Flags = 0xFFFF_FFFF, FirstColumn = 1, LastColumnExclusive = 2 },
+        new() { Name = "Unrelated Mask", Owner = LifecycleSeedOwner(3), Group = LifecycleSeedGroup(3), Flags = 0x0000_0101, FirstColumn = 2, LastColumnExclusive = 4 },
+    ];
+
+    static UUID LifecycleSeedOwner(int index) =>
+        UUID.Parse($"00000690-0000-4000-8000-0000000000b{index}");
+
+    static UUID LifecycleSeedGroup(int index) =>
+        UUID.Parse($"00000690-0000-4000-8000-0000000000d{index}");
+
+    /// <summary>One seeded parcel of the region lifecycle's world.</summary>
+    sealed class LifecycleSeed
+    {
+        public string Name { get; init; } = "";
+        public UUID Owner { get; init; }
+        public UUID Group { get; init; }
+        public uint Flags { get; init; }
+        /// <summary>First four-metre cell column the parcel covers.</summary>
+        public int FirstColumn { get; init; }
+        /// <summary>One past the last cell column it covers.</summary>
+        public int LastColumnExclusive { get; init; }
+    }
+
+    static readonly CapturingLoggerFactory s_regionLogs = new();
+
+    /// <summary>One recorded case, labelled again when a second call follows the first.</summary>
+    static JsonNode RegionCaseNode(RegionCall call, RegionFixture fixture, string? again = null)
+    {
+        var plugin = Plugin(RegionPassword, []);
+        InstallRegionApplication(plugin, fixture);
+        var body = RegionBody(call);
+        var request = Parse(body);
+        var caller = new IPEndPoint(IPAddress.Loopback, 50000);
+        // BaseHttpServer.HandleXmlRpcRequests 1220-1233 hands the handler the
+        // caller, the URL and the forwarded-for header as Params 1 to 3.
+        request.Params.Add(caller);
+        request.Params.Add(new Uri("http://192.0.2.1:9000/"));
+        request.Params.Add(null);
+        s_regionLogs.Lines.Clear();
+        string? threw = null;
+        string? replyError = null;
+        JsonObject? reply = null;
+        try
+        {
+            var response = InvokeBody(plugin, request, caller, call.Handler);
+            // The catch at 232-239 writes `e.Message` into the reply's `error`
+            // member beside the log line's trace, so the reply is what proves
+            // the cut in the logs below took the message and not part of the
+            // trace or none of it.
+            replyError = (response.Value as Hashtable)?["error"] as string;
+            var bytes = Serialize(response);
+            reply = new JsonObject
+            {
+                ["reply_hex"] = Convert.ToHexStringLower(bytes),
+                ["reply"] = Encoding.UTF8.GetString(bytes),
+                ["reply_members"] = Members(response),
+            };
+        }
+        catch (Exception error)
+        {
+            // A body that throws past `InvokeXmlRpcMethod`'s catch at 232-239 lands
+            // here. The recording says so rather than stopping the run, because the
+            // fixture's own scene is what a real region's scene is not.
+            threw = $"{error.GetType().FullName}: {error.Message}";
+        }
+        var node = new JsonObject
+        {
+            ["label"] = again is null ? call.Label : $"{call.Label} ({again})",
+            ["method"] = call.Method,
+            ["request"] = Encoding.UTF8.GetString(body),
+            ["threw"] = threw is null ? null : (JsonNode)threw,
+            ["logs"] = new JsonArray(
+                s_regionLogs.Lines
+                    .Select(line => (JsonNode)RadminLine(line.Text, call.Method, replyError))
+                    .ToArray()),
+        };
+        if (reply is not null)
+        {
+            foreach (var (key, value) in reply.AsObject())
+                node[key] = value?.DeepClone();
+        }
+        node["state"] = RegionStateNode(fixture);
+        return node;
+    }
+
+    /// <summary>One request body: the password the case carries, then its own members.</summary>
+    static byte[] RegionBody(RegionCall call) => Encoding.UTF8.GetBytes(
+        "<methodCall><methodName>" + call.Method + "</methodName><params><param><value><struct>"
+        + "<member><name>password</name><value><string>" + call.Password + "</string></value></member>"
+        + call.Members
+        + "</struct></value></param></params></methodCall>");
+
+    /// <summary>
+    /// The world one case runs against: a pinned <c>Scene</c> from the test stack, its
+    /// land channel and three seeded parcels, the estate settings the modify body
+    /// writes, an optional region file, optional seats, and the manager the two
+    /// destructive bodies close the scene out of.
+    /// </summary>
+    static RegionFixture BuildRegionFixture(RegionCall call, DirectoryInfo directory)
+    {
+        var fixture = new RegionFixture();
+        var scene = new SceneHelpers().SetupScene(
+            call.Name, call.Id, 1000, 1000, 16, 16, new IniConfigSource());
+        fixture.Scene = scene;
+        scene.RegionInfo.Persistent = call.Persistent;
+        // `SetupScene` gives the scene a random estate owner, which would make the
+        // recorded `StoreEstateSettings` line differ between a generate and a verify,
+        // so every field the body reads or records is pinned here.
+        scene.RegionInfo.EstateSettings.EstateID = LifecycleEstateId;
+        scene.RegionInfo.EstateSettings.EstateName = "Lifecycle Estate";
+        scene.RegionInfo.EstateSettings.EstateOwner = LifecycleEstateOwner;
+        scene.RegionInfo.EstateSettings.PublicAccess = false;
+        if (call.File is { } file)
+        {
+            var path = Path.Combine(directory.FullName, file.Name);
+            File.WriteAllText(path, file.Text);
+            scene.RegionInfo.RegionFile = path;
+            fixture.RegionFilePath = path;
+        }
+        var land = new LandManagementModule();
+        // `AddRegion`'s last call registers the two land console commands through
+        // `MainConsole.Instance`, as in `BuildResetWorld`.
+        MainConsole.Instance = new StubConsole();
+        land.AddRegion(scene);
+        // `SceneBase.LandChannel` 156 is a public field and the modify body reads it
+        // through `((Scene)scene).LandChannel` (1108), so the module is installed the
+        // way the region's own host installs it.
+        scene.LandChannel = land;
+        fixture.Land = land;
+        foreach (var spec in LifecycleSeeds())
+        {
+            var parcel = new LandObject(spec.Owner, false, scene);
+            parcel.LandData.Name = spec.Name;
+            parcel.LandData.GroupID = spec.Group;
+            parcel.LandData.Flags = spec.Flags;
+            var bitmap = new bool[4, 4];
+            for (var x = spec.FirstColumn; x < spec.LastColumnExclusive; x++)
+                for (var y = 0; y < 4; y++)
+                    bitmap[x, y] = true;
+            parcel.SetLandBitmap(bitmap);
+            land.AddLandObject(parcel);
+        }
+        fixture.Manager.Add(scene);
+        foreach (var (agent, first, last, root) in call.Seats)
+        {
+            var circuit = SceneHelpers.GenerateAgentData(agent);
+            circuit.firstname = first;
+            circuit.lastname = last;
+            // The one input here the recording cannot reproduce: the helper drew a
+            // fresh session id, and the close logs the seated presence's own.
+            circuit.SessionID = root ? LifecycleRootSession : LifecycleChildSession;
+            if (root)
+            {
+                var client = new KickingClient(circuit, scene);
+                fixture.Clients.Add(client);
+                SceneHelpers.AddScenePresence(scene, client, circuit);
+            }
+            else
+            {
+                SceneHelpers.AddChildScenePresence(scene, circuit);
+            }
+        }
+        fixture.ObjectsBefore = ObjectGroups(scene);
+        foreach (var parcel in fixture.Land.AllParcels())
+            fixture.Before[parcel] = parcel.LandData;
+        return fixture;
+    }
+
+    /// <summary>
+    /// Installs the <c>m_application</c> the four bodies read. A real
+    /// <c>SceneManager</c> holding the case's scene answers the lookup and the close,
+    /// the recording <c>IEstateDataService</c> answers the estate write, and the two
+    /// destructive members run the wrapper the pin runs — see <see cref="RemoveRegion"/>.
+    /// Every other member throws, so an unnoticed dependency cannot pass silently.
+    /// </summary>
+    static void InstallRegionApplication(object plugin, RegionFixture fixture)
+    {
+        var application = SceneProxy.For<IOpenSimBase>((method, args) => method switch
+        {
+            "get_SceneManager" => fixture.Manager,
+            "get_EstateDataService" => fixture.Estates,
+            "RemoveRegion" => RemoveRegion(fixture, (Scene)args[0]!, (bool)args[1]!),
+            "CloseRegion" => CloseRegion(fixture, (Scene)args[0]!),
+            _ => throw new NotSupportedException(
+                $"IOpenSimBase.{method} is not part of the region fixture"),
+        });
+        typeof(RemoteAdminPlugin)
+            .GetField("m_application", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(plugin, application);
+    }
+
+    /// <summary>
+    /// <c>OpenSimBase.RemoveRegion</c> 695-743, in the pin's order and with its early
+    /// return. The region server is not on the oracle's build graph — adding it would
+    /// put the whole server, its database and its grid services into a fixture build —
+    /// so the wrapper's own lines run here and every call it makes runs pinned code:
+    /// <c>SceneManager.TrySetCurrentScene</c>, <c>Scene.DeleteAllSceneObjects</c>
+    /// 2877-2913 and <c>SceneManager.CloseScene</c> 482-488. The region-file cleanup
+    /// 712-741 is the pin's own text over <c>File</c> and Nini.
+    /// </summary>
+    static object? RemoveRegion(RegionFixture fixture, Scene scene, bool cleanup)
+    {
+        var manager = fixture.Manager;
+        if (CurrentSceneIs(manager, scene))
+        {
+            manager.TrySetCurrentScene("..");
+            fixture.Application.Add("TrySetCurrentScene ..");
+        }
+        fixture.Application.Add($"DeleteAllSceneObjects before={ObjectGroups(scene)}");
+        scene.DeleteAllSceneObjects();
+        fixture.Application.Add($"DeleteAllSceneObjects after={ObjectGroups(scene)}");
+        manager.CloseScene(scene);
+        fixture.Application.Add($"CloseScene {scene.RegionInfo.RegionName}");
+        if (!cleanup)
+            return null;
+        RemoveRegionFile(fixture, scene);
+        return null;
+    }
+
+    /// <summary><c>OpenSimBase.CloseRegion</c> 757-769: the current-scene guard and the close.</summary>
+    static object? CloseRegion(RegionFixture fixture, Scene scene)
+    {
+        var manager = fixture.Manager;
+        if (CurrentSceneIs(manager, scene))
+        {
+            manager.TrySetCurrentScene("..");
+            fixture.Application.Add("TrySetCurrentScene ..");
+        }
+        manager.CloseScene(scene);
+        fixture.Application.Add($"CloseScene {scene.RegionInfo.RegionName}");
+        return null;
+    }
+
+    /// <summary>Whether the manager's current scene is the one the call names.</summary>
+    static bool CurrentSceneIs(SceneManager manager, Scene scene) =>
+        manager.CurrentScene is { } current &&
+        current.RegionInfo.RegionID == scene.RegionInfo.RegionID;
+
+    /// <summary>
+    /// The cleanup half of <c>RemoveRegion</c> 712-741: an <c>.xml</c> is deleted whole
+    /// and logged, an <c>.ini</c> loses its region section and is deleted only when no
+    /// section is left, and the whole branch sits in the pin's swallowing catch.
+    /// </summary>
+    static void RemoveRegionFile(RegionFixture fixture, Scene scene)
+    {
+        var path = scene.RegionInfo.RegionFile;
+        if (string.IsNullOrEmpty(path))
+        {
+            fixture.Application.Add("region-file=<empty>");
+            return;
+        }
+        if (path.ToLowerInvariant().EndsWith(".xml"))
+        {
+            File.Delete(path);
+            fixture.Application.Add($"delete-region-file {Path.GetFileName(path)}");
+            return;
+        }
+        if (!path.ToLowerInvariant().EndsWith(".ini"))
+        {
+            fixture.Application.Add($"region-file=<unhandled suffix {Path.GetExtension(path)}>");
+            return;
+        }
+        try
+        {
+            var source = new IniConfigSource(path);
+            if (source.Configs[scene.RegionInfo.RegionName] is not null)
+            {
+                source.Configs.Remove(scene.RegionInfo.RegionName);
+                if (source.Configs.Count == 0)
+                {
+                    File.Delete(path);
+                    fixture.Application.Add("strip-region-file deleted");
+                }
+                else
+                {
+                    source.Save(path);
+                    fixture.Application.Add(
+                        $"strip-region-file saved remaining={source.Configs.Count}");
+                }
+            }
+            else
+            {
+                fixture.Application.Add("strip-region-file no section");
+            }
+        }
+        catch (Exception error)
+        {
+            // The pin's own catch is bare (`OpenSimBase.cs` 738-740), so its
+            // silence is not its reading. The exception's name and message are
+            // recorded; its trace is not, because a trace carries this build's
+            // line numbers and would move the recording on every edit above it.
+            fixture.Application.Add(
+                $"strip-region-file swallowed {error.GetType().Name}: {error.Message}");
+        }
+    }
+
+    /// <summary>The scene's object-group count, or null when the closed scene refuses to answer.</summary>
+    static int ObjectGroups(Scene scene)
+    {
+        try
+        {
+            return scene.GetSceneObjectGroups().Count;
+        }
+        catch (Exception)
+        {
+            return -1;
+        }
+    }
+
+    /// <summary>
+    /// What the world holds after the call: the scene's place in the manager, the flag
+    /// <c>Scene.Close</c> 1602 sets and never clears, the presences left on it and what
+    /// each seated client was sent, the parcels' flags, the estate the data service was
+    /// asked to store, the object count, the region file and the application's own
+    /// call trace.
+    /// </summary>
+    static JsonNode RegionStateNode(RegionFixture fixture)
+    {
+        var scene = fixture.Scene;
+        var manager = fixture.Manager;
+        manager.TryGetScene(scene.RegionInfo.RegionID, out var byId);
+        manager.TryGetScene(scene.RegionInfo.RegionName, out var byName);
+        var presences = new JsonArray();
+        foreach (var agent in new[] { LifecycleRoot, LifecycleChild })
+        {
+            var presence = scene.GetScenePresence(agent);
+            presences.Add(new JsonObject
+            {
+                ["agent"] = agent.ToString(),
+                ["on_scene"] = presence is not null,
+                ["is_child_agent"] = presence?.IsChildAgent ?? false,
+            });
+        }
+        var file = new JsonObject { ["name"] = null, ["exists"] = false, ["text"] = null };
+        if (fixture.RegionFilePath is { } path)
+        {
+            file["name"] = Path.GetFileName(path);
+            file["exists"] = File.Exists(path);
+            file["text"] = File.Exists(path) ? File.ReadAllText(path) : null;
+        }
+        return new JsonObject
+        {
+            ["in_manager_by_id"] = byId is not null,
+            ["in_manager_by_name"] = byName is not null,
+            ["shutting_down"] = scene.ShuttingDown,
+            ["persistent"] = scene.RegionInfo.Persistent,
+            ["objects_before"] = fixture.ObjectsBefore,
+            ["objects_after"] = ObjectGroups(scene),
+            ["presences"] = presences,
+            ["kicks"] = new JsonArray(
+                fixture.Clients.SelectMany(client => client.Kicks.Select(kick => (JsonNode)kick)).ToArray()),
+            ["parcels"] = ParcelStates(fixture.Land, fixture.Before),
+            ["public_access"] = scene.RegionInfo.EstateSettings.PublicAccess,
+            ["estate_calls"] = new JsonArray(
+                fixture.Estates.Calls.Select(call => (JsonNode)call).ToArray()),
+            ["region_file"] = file,
+            ["application"] = new JsonArray(
+                fixture.Application.Select(line => (JsonNode)line).ToArray()),
+        };
+    }
+
 }
 
 /// <summary>A Hashtable that enumerates its keys in ordinal order.</summary>
@@ -4296,6 +7923,35 @@ sealed class ResetSeed
     public int FirstColumn { get; init; }
     /// <summary>One past the last cell column it covers.</summary>
     public int LastColumnExclusive { get; init; }
+}
+
+/// <summary>
+/// One user-exists case: the request it posts and the two services the scene
+/// carries. <see cref="Program.UserExistsSeeds"/> builds them.
+/// </summary>
+sealed class UserExistsSeed
+{
+    public required string Label { get; init; }
+
+    /// <summary>
+    /// The password the member carries, or null to leave the member out. The
+    /// default is <c>Program</c>'s own constant, read through the type: this
+    /// seed type is namespace-level, and a file that declares its types after
+    /// the entry point cannot carry a namespace-level field of its own.
+    /// </summary>
+    public string Password { get; init; } = Program.UserExistsPassword;
+
+    /// <summary>The members beyond the password.</summary>
+    public required string Members { get; init; }
+
+    /// <summary>The name the account service answers and the principal it gives.</summary>
+    public (string First, string Last, UUID Principal)? Account { get; init; }
+
+    /// <summary>The grid-user row that principal finds, when the case seeds one.</summary>
+    public GridUserInfo Row { get; init; }
+
+    /// <summary>True to hand the scene the pin's own connector instead of the stub.</summary>
+    public bool SilentAccounts { get; init; }
 }
 
 /// <summary>
@@ -4646,6 +8302,57 @@ sealed class StubAccountService : IUserAccountService
 }
 
 /// <summary>
+/// The recording <c>IGridUserService</c>: the one lookup
+/// <c>XmlRpcUserExistsMethod</c> makes (1291) answers from the case's seeded
+/// rows, and every other member throws, so an unnoticed dependency cannot pass
+/// silently. <c>GetGridUserInfo(string)</c> hands back the row the case seeded
+/// and records the call; the wire cell that row would carry is
+/// <see cref="LoginCell"/>, which is what the fixture records beside each case.
+/// </summary>
+sealed class StubGridUserService : IGridUserService
+{
+    public List<string> Calls { get; } = new();
+
+    public Dictionary<string, GridUserInfo> ById { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The cell the pinned wire carries for a row:
+    /// <c>GridUserInfo.ToKeyValuePairs</c>'s <c>Login</c> (IGridUserService.cs
+    /// 95), a <c>DateTime.ToString()</c> under the running culture and not an
+    /// integer. <c>GridUserServicesConnector.Create</c> hands that dictionary to
+    /// <c>new GridUserInfo(kvp)</c>, which reads the cell back with
+    /// <c>DateTime.TryParse</c> (72-73) — D37's two spellings.
+    /// </summary>
+    public static string LoginCell(GridUserInfo info) => info.ToKeyValuePairs()["Login"].ToString();
+
+    public GridUserInfo LoggedIn(string userID) =>
+        throw new NotSupportedException("LoggedIn is not part of the user-exists fixture");
+
+    public bool LoggedOut(string userID, UUID sessionID, UUID regionID, Vector3 lastPosition, Vector3 lastLookAt) =>
+        throw new NotSupportedException("LoggedOut is not part of the user-exists fixture");
+
+    public bool LoggedOutRegion(UUID regionID) =>
+        throw new NotSupportedException("LoggedOutRegion is not part of the user-exists fixture");
+
+    public bool SetHome(string userID, UUID homeID, Vector3 homePosition, Vector3 homeLookAt) =>
+        throw new NotSupportedException("SetHome is not part of the user-exists fixture");
+
+    public bool SetLastPosition(string userID, UUID sessionID, UUID regionID, Vector3 lastPosition, Vector3 lastLookAt) =>
+        throw new NotSupportedException("SetLastPosition is not part of the user-exists fixture");
+
+    public GridUserInfo GetGridUserInfo(string userID)
+    {
+        var found = ById.TryGetValue(userID, out var info);
+        Calls.Add(
+            $"GetGridUserInfo id={userID} -> {(found ? "row, Login cell " + LoginCell(info) : "missing")}");
+        return found ? info : null;
+    }
+
+    public GridUserInfo[] GetGridUserInfo(string[] userID) =>
+        throw new NotSupportedException("the array lookup is not part of the user-exists fixture");
+}
+
+/// <summary>
 /// The minimal <c>ICommands</c> the console stub carries: the land module's
 /// <c>AddRegion</c> registers its two commands through the console and nothing
 /// the fixture reads reads them back, so every member is a no-op or a default.
@@ -4686,12 +8393,12 @@ sealed class StubConsole : ICommandConsole
     public void SetCntrCHandler(OnCntrCCelegate handler) { }
 }
 /// <summary>
-/// The <c>IOpenSimBase</c> the P5.75b bodies read (Q691). Only
-/// <c>SceneManager</c> is reached — the root lookup at
-/// <c>SceneManager.cs</c> 469-481, the scene walk at 519-524 behind the two
-/// broadcast bodies and <c>GetSceneFromRegionParams</c> 2475-2505 — so every
-/// other member throws, and a body that reached one is recorded as a failure
-/// rather than guessed at. The plugin's own constructor needs a whole
+/// The <c>IOpenSimBase</c> the P5.75b and P5.76 bodies read (Q691, Q693). Only
+/// <c>SceneManager</c> is reached — the root lookups at
+/// <c>SceneManager.cs</c> 469-480 and 505-517, the scene walk at 519-524 behind
+/// the two broadcast bodies and <c>GetSceneFromRegionParams</c> 2475-2505, which
+/// the agent list reads too — so every other member throws, and a body that
+/// reached one is recorded as a failure rather than guessed at. The plugin's own constructor needs a whole
 /// application and binds an HTTP server; none of the five bodies reaches that
 /// half, and the version body answers the <c>m_openSimVersion</c> field
 /// <c>Initialise</c> set from <c>openSim.GetVersionText()</c> (86) rather than
@@ -4721,4 +8428,53 @@ sealed class FixtureApplication(SceneManager manager) : IOpenSimBase
 
     public bool PopulateRegionEstateInfo(OpenSim.Framework.RegionInfo regInfo) =>
         throw new NotSupportedException();
+}
+
+/// <summary>
+/// The transfer module the recording scene holds, so
+/// <c>Scene.RequestTeleportLocation</c> 5418 reaches a module and the resolved
+/// handle, the position, the look and the flags are recorded. Without one the
+/// scene answers at 5385-5389 and none of the four is observable, which would
+/// leave <c>ParseFloat</c>'s defaults and the region-name resolution unproven.
+///
+/// <para>
+/// A dispatch proxy over the pinned interface, because the interface carries
+/// twenty members and this row reaches one: <c>Teleport</c>. The calls land in a
+/// static list because <c>DispatchProxy.Create</c> does not hand back the
+/// instance it wrapped, and the oracle records one case at a time on one thread,
+/// clearing the list before each.
+/// </para>
+///
+/// <para>
+/// Not sealed: <c>DispatchProxy.Create</c> derives from the proxy type it is
+/// given, and a sealed one is rejected before the scene is reached —
+/// "The base type 'RecordingTransfer' cannot be sealed".
+/// </para>
+/// </summary>
+class RecordingTransfer : DispatchProxy
+{
+    public static readonly List<string> Calls = [];
+
+    protected override object Invoke(MethodInfo targetMethod, object[] args)
+    {
+        if (targetMethod.Name != "Teleport")
+            throw new NotSupportedException(targetMethod.Name);
+        var agent = (ScenePresence)args[0]!;
+        var handle = (ulong)args[1]!;
+        var position = (Vector3)args[2]!;
+        var lookAt = (Vector3)args[3]!;
+        var flags = (uint)args[4]!;
+        Calls.Add(string.Create(
+            CultureInfo.InvariantCulture,
+            $"Teleport {agent.UUID} {handle} {Text(position.X)} {Text(position.Y)} {Text(position.Z)} " +
+            $"{Text(lookAt.X)} {Text(lookAt.Y)} {Text(lookAt.Z)} {flags}"));
+        return null;
+    }
+
+    /// <summary>
+    /// One coordinate as the pinned runtime's shortest round trip under the
+    /// invariant culture, which is the spelling the reply's own position members
+    /// carry, so a comparison between the two is exact rather than textual.
+    /// </summary>
+    static string Text(float value) => value.ToString(CultureInfo.InvariantCulture);
 }

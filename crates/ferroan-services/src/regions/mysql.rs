@@ -63,10 +63,10 @@ use uuid::Uuid;
 
 use super::{
     MAX_RESULTS, MAX_ROW_BYTES, MAXIMUM_REGION_SIZE, RegionData, RegionFlag, RegionFuture,
-    RegionStore, RegionStoreError, check, contains, overlaps,
+    RegionStore, RegionStoreError, check, contains, overlaps, report_results_cut,
 };
 use crate::agentprefs::model::parse_uuid;
-use ferroan_diag::{REGIONS_RESULTS, REGIONS_ROW_BYTES};
+use ferroan_diag::REGIONS_ROW_BYTES;
 
 /// The `regions` table of the `GridStore` version 11 migration, in schema
 /// order. The first five are read into the row; the rest fill its field map.
@@ -291,10 +291,13 @@ fn decode(row: &MySqlRow) -> Result<Arc<RegionData>, RegionStoreError> {
     Ok(region)
 }
 
-/// One `select` with the result bound the way `RunCommand` bounds it: every
-/// row is read, and the lookup is refused past [`MAX_RESULTS`]. The rows are
-/// decoded as they arrive, so a row past [`MAX_ROW_BYTES`] stops the read
-/// instead of joining a result set the driver has already buffered in full.
+/// One `select` bounded at [`MAX_RESULTS`] rows. The query asks for one row
+/// past the ceiling, so meeting it is proof another matching row was left: the
+/// read stops there, [`report_results_cut`] says so, and the rows read before
+/// it are the answer. `MySQLRegionData.cs` 403 caps nothing, so this is the
+/// only place the pin's read is narrower than the pin's. The rows are decoded
+/// as they arrive, so a row past [`MAX_ROW_BYTES`] stops the read instead of
+/// joining a result set the driver has already buffered in full.
 async fn rows(
     pool: &MySqlPool,
     sql: &str,
@@ -310,9 +313,16 @@ async fn rows(
     let mut conn = pool.acquire().await?;
     let mut stream = query.bind((MAX_RESULTS + 1) as u32).fetch(&mut *conn);
     let mut found = Vec::new();
+    let mut cut = false;
     while let Some(row) = stream.try_next().await? {
-        check(REGIONS_RESULTS, MAX_RESULTS, found.len() + 1)?;
+        if found.len() >= MAX_RESULTS {
+            cut = true;
+            break;
+        }
         found.push(decode(&row)?);
+    }
+    if cut {
+        report_results_cut();
     }
     Ok(found)
 }
