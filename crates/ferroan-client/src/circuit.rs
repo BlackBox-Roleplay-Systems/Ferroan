@@ -821,7 +821,7 @@ pub enum SceneCall {
     GroupNames(Vec<Uuid>),
     /// `GroupProfileRequest` (351): the group the packet asks about. The
     /// circuit reads the ten-second suppression before it posts, as the pin's
-    /// handler does (11888-11892).
+    /// handler does (11888-11889).
     GroupProfile(Uuid),
     /// `GroupTitlesRequest` (375): the group the packet asks about. The reply
     /// echoes the packet's own `GroupID` and `RequestID`, which the circuit

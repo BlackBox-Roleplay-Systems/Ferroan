@@ -205,11 +205,13 @@ pub(super) fn group_titles(groups: GroupsClient, agent: Uuid, group: Uuid) -> Sc
 /// `GroupsModule.GroupProfileRequest` (891-924) for one (351): the group record
 /// for the fourteen fields the group owns and the membership row for the two the
 /// member owns, `MemberTitle` and `PowersMask` left at their defaults when the
-/// agent holds no row (917-921), and `Money` always zero (911) because the pin
-/// assigns it nothing.
+/// agent holds no row (917-921), and `Money` zero either way: the pin writes
+/// `profile.Money = 0;` at 911 inside the row-exists block, and the struct
+/// `GroupProfileData` leaves its `Money` field (`GroupData.cs` 91) at zero when
+/// there is no row to read.
 ///
 /// Laid over that is the god override `LLClientView.HandleGroupProfileRequest`
-/// (11925-11935) puts on the reply: an administrator who is not a member of the
+/// (11923-11933) puts on the reply: an administrator who is not a member of the
 /// group, whose viewer carries god mode, reads `OpenEnrollment` true and
 /// `MembershipFee` zero. `Permissions.IsGod` (`Scene.Permissions.cs` 883-895)
 /// is the permissions module's handler, [`StaffGate::is_administrator`], and
@@ -221,7 +223,7 @@ pub(super) fn group_titles(groups: GroupsClient, agent: Uuid, group: Uuid) -> Sc
 /// that is the pin's `d.GroupID.IsZero()` test (11903-11904) reached from the
 /// other side, and it is also what the module-off case answers, so the circuit
 /// needs no third answer. The ten-second suppression is the circuit's, read and
-/// written before this bridge is posted (11888-11892).
+/// written before this bridge is posted (11888-11893).
 pub(super) fn group_profile(
     groups: GroupsClient,
     staff: StaffGate,
@@ -251,7 +253,7 @@ pub(super) fn group_profile(
             }
         };
         let god = staff.is_administrator(agent) && !is_member(&groups, agent, group).await?;
-        // `p.IsViewerUIGod` (11930), the override's second half: a grid god who
+        // `p.IsViewerUIGod` (11927), the override's second half: a grid god who
         // has not turned god mode on reads it false and gets the stored values.
         let override_god = god && staff.viewer_ui_god(agent, staff.god_level(agent).await);
         Ok(SceneReply::GroupProfile(SceneGroupProfile {
@@ -271,8 +273,9 @@ pub(super) fn group_profile(
                 record.membership_fee
             },
             open_enrollment: record.open_enrollment || override_god,
-            // `Money = 0` (911): the pin never assigns it, and the (352) block
-            // carries it.
+            // `profile.Money = 0;` (911): the pin writes it inside the
+            // row-exists block, and `GroupProfileData`'s `Money` field defaults
+            // to zero anyway, so the (352) block carries a zero either way.
             money: 0,
             membership_count: record.member_count,
             roles_count: record.role_count,

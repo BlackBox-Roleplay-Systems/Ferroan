@@ -10081,11 +10081,13 @@ mod tests {
     /// list: `UUID.Parse` (242, 256, 259, 267), `UInt64.Parse` (270),
     /// `Int32.Parse` (253, 284) and `bool.Parse` (231, 239, 245, 278, 281, 287,
     /// 290), each of which throws on a text it refuses, and 266's cast of an
-    /// entry that is not a dictionary. The opposite case is asserted with it: a
-    /// key the row omits keeps `GroupMembershipData`'s own initializer, so the
-    /// five flags that start true (793, 808, 811, 812 and the base's 53, 54, 59,
-    /// 60, 63) stay true and the two texts the parse assigns an `else` for
-    /// (247-250, 272-275) come back empty.
+    /// entry that is not a dictionary. The parse lines are
+    /// `GroupsExtendedData.cs` 230-290 and the cast is
+    /// `GroupsServiceRemoteConnector.cs` 266; the initializers are
+    /// `GroupData.cs` 48-70. The opposite case is asserted with it: a key the
+    /// row omits keeps `GroupMembershipData`'s own initializer, so the five
+    /// flags that start true stay true and the two texts the parse assigns an
+    /// `else` for (247-250, 272-275) come back empty.
     #[test]
     fn a_spoiled_membership_list_is_refused_not_defaulted() {
         let plain = MEMBER;
@@ -10149,7 +10151,8 @@ mod tests {
             Err(GridError::InvalidReply)
         ));
         // Four keys taken off the first row: the two texts the parse defaults
-        // and the two flags whose initializers are false.
+        // (`Charter`, `GroupTitle`) and the two flags whose initializers differ,
+        // `AcceptNotices` true and `Active` false.
         let mut rows = match parsed.get("RESULT") {
             Some(Field::Map(rows)) => rows.clone(),
             other => panic!("the captured reply carries no list: {other:?}"),

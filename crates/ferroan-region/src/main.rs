@@ -17348,9 +17348,10 @@ mod tests {
     }
 
     /// Q758's (351) for a member: the fourteen fields the group owns and the two
-    /// the member owns, `Money` always zero because the pin assigns it nothing
-    /// (`GroupsModule.GroupProfileRequest` 891-924, `LLClientView.cs`
-    /// 11906-11921).
+    /// the member owns, `Money` zero because the pin writes `profile.Money = 0;`
+    /// at 911 (`GroupsModule.GroupProfileRequest` 891-924, `LLClientView.cs`
+    /// 11906-11921) and `GroupProfileData` defaults it to zero when there is no
+    /// row.
     #[tokio::test]
     async fn the_bridge_answers_the_profile_with_the_members_own_fields() {
         let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge");
@@ -17370,7 +17371,7 @@ mod tests {
         assert_eq!(profile.insignia_id, Uuid::nil());
         assert_eq!(profile.member_title, "Member", "the member's own title");
         assert_eq!(profile.powers_mask, 33554440, "the member's own powers");
-        assert_eq!(profile.money, 0, "the pin assigns Money nothing (911)");
+        assert_eq!(profile.money, 0, "the pin writes Money = 0 at 911");
         assert_eq!(profile.membership_count, 2);
         assert_eq!(profile.roles_count, 3);
         groups.close().await;

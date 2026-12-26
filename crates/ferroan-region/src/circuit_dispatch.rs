@@ -157,7 +157,7 @@ pub(super) async fn dispatch_circuits(
             // Q758: the (368), (237), (351) and (375) join the same bridge and
             // the same module test, each answering from the connector and not
             // from the frame. The profile also reads the staff gate for the
-            // god's open-enrolment override (`LLClientView.cs` 11925-11935),
+            // god's open-enrolment override (`LLClientView.cs` 11923-11933),
             // which is the one group call that is not the module's alone.
             if let SceneCall::ActivateGroup(group) = call {
                 return group_activate(groups.clone(), Arc::clone(&grid_names), agent, group);
