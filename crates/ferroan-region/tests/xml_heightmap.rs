@@ -39,12 +39,14 @@
 //! own (cases 37 through 40). The other thirty-eight cases compare byte for
 //! byte after the normalization above.
 //!
-//! The other direction — the pin loading what Ferroan wrote — is the three
-//! gated tests at the bottom of this file. They run the built oracle's own
+//! The other direction — the pin loading what Ferroan wrote — is the gated
+//! tests at the bottom of this file. They run the built oracle's own
 //! `load-heightmap` and `load-xml` readings against the documents this crate's
-//! handlers wrote, and skip with a note when `FERROAN_REMOTE_ADMIN_ORACLE`
-//! does not name the built oracle's artifacts directory; `cargo xtask
-//! remote-admin verify` sets it.
+//! handlers wrote, and one more runs its `load-heightmap` reading over a
+//! sparse RAW32 file to compare the 16 m patches the load taints against
+//! Ferroan's decode of the same bytes. Each skips with a note when
+//! `FERROAN_REMOTE_ADMIN_ORACLE` does not name the built oracle's artifacts
+//! directory; `cargo xtask remote-admin verify` sets it.
 //!
 //! Every case runs under one [`ferroan_testkit::TempDir`] with a
 //! `{index:02}` subfolder, collected into one `problems` list so a first run
@@ -98,6 +100,11 @@ const SEED_LABEL: &str = "version two writes the full document with its groups r
 
 /// The case whose channel the replay prefills before the request runs.
 const PREFILL_LABEL: &str = "a prefilled channel saves as raw32";
+
+/// The case whose recorded request loads a heightmap file from disk. The
+/// direction-A taint reading drives it over a file of its own, so the replay's
+/// own `pattern.r32` — whose every patch is tainted — stays out of the way.
+const FILE_LOAD_LABEL: &str = "a matching file replaces the channel";
 
 /// The probe cells the recording's channel nodes carry, in the pin's order.
 const PROBES: [(i32, i32); 12] = [
@@ -191,6 +198,35 @@ fn pattern_body(size: usize) -> Vec<u8> {
         out.extend_from_slice(&cell.to_le_bytes());
     }
     out
+}
+
+/// The five samples [`sparse_body`] writes, at (x, y).
+const SPARSE_SAMPLES: [(usize, usize); 5] = [(0, 0), (255, 0), (16, 32), (0, 255), (255, 255)];
+
+/// The patches those samples land in, `x / 16 + (y / 16) * 16` over the 16 by
+/// 16 grid a 256 by 256 square folds to — the pin's own fold, at
+/// `TerrainData.cs` 108-109.
+const SPARSE_PATCHES: [u64; 5] = [0, 15, 33, 240, 255];
+
+/// A RAW32 body with one non-zero sample in each of [`SPARSE_SAMPLES`] and
+/// nothing else.
+///
+/// The fixture's own `pattern.r32` cannot carry a taint reading: its cell zero
+/// is the only zero in it, so all 256 patches are tainted and a fold that
+/// taints everything answers the same number. An all-zero body answers none.
+/// [`SPARSE_PATCHES`] is the list a correct fold gives, and the list rather
+/// than the count is what separates it from a fold with its axes the wrong way
+/// round: that one taints five patches too, and not these five.
+fn sparse_body() -> Vec<u8> {
+    let mut cells = vec![0.0f32; 256 * 256];
+    for (x, y) in SPARSE_SAMPLES {
+        cells[y * 256 + x] = 12.5;
+    }
+    let mut body = Vec::with_capacity(cells.len() * 4);
+    for cell in &cells {
+        body.extend_from_slice(&cell.to_le_bytes());
+    }
+    body
 }
 
 /// The seed document: case 22's recorded `out-v2.xml`, guarded by its own
@@ -1314,6 +1350,145 @@ async fn the_pin_loads_the_heightmap_ferroan_wrote() {
         );
         assert_eq!(reading["channel"]["width"].as_u64(), Some(256));
         assert_eq!(reading["channel"]["height"].as_u64(), Some(256));
+    })
+    .await;
+    dir.finish(outcome);
+}
+
+/// The pin's `load-heightmap` reading of a sparse RAW32 file against
+/// Ferroan's own decode of the same bytes: which 16 m patches a heightmap file
+/// load taints. The pin reads them off the channel the load installed, the
+/// moment the call returns; Ferroan's side is [`ferroan_scene::load_raw32`],
+/// the call the region's file-load path makes before it hands the decoded
+/// channel to the frame for the install.
+///
+/// The recorded request runs too, so the file is loaded by the region's own
+/// dispatch and the map it installed is read back — its cells, not its taints.
+/// The frame's terrain check runs every fourth frame and spends the taints into
+/// the patches it sends, so a taint count read off the live map is a race, and
+/// that is also why the recording's `channel` node does not carry one. The
+/// install, the check, the tick and the terrain row the tick hands the store
+/// are required always-on in
+/// `crates/ferroan-scene/src/frame/tests/scene_admin.rs`.
+#[tokio::test]
+async fn the_pin_taints_the_patches_the_sparse_file_touches() {
+    let Some(artifacts) = oracle_artifacts() else {
+        eprintln!(
+            "skipping the direction-A taint reading: set FERROAN_REMOTE_ADMIN_ORACLE to the built oracle's artifacts directory (cargo xtask remote-admin verify)"
+        );
+        return;
+    };
+    let dir = ferroan_testkit::TempDir::new("q734-direction-a-taints");
+    let base = dir.path().to_path_buf();
+    let outcome = ferroan_testkit::caught(async move {
+        let fixture = fixture();
+        let revision = fixture["revision"]
+            .as_str()
+            .expect("the recorded revision")
+            .to_owned();
+        let body = sparse_body();
+        let path = base.join("sparse.r32");
+        std::fs::write(&path, &body).expect("the sparse file writes");
+        let text = path.to_str().expect("the path is UTF-8").to_owned();
+
+        // The recorded file-load request, over this file rather than the
+        // fixture's own pattern.
+        let request = case_by_label(&fixture, FILE_LOAD_LABEL)["request"]
+            .as_str()
+            .expect("the recorded file-load request")
+            .replace("<case>", base.to_str().expect("the directory is UTF-8"))
+            .replace("/pattern.r32", "/sparse.r32");
+        assert!(
+            request.contains("/sparse.r32"),
+            "the recorded request no longer names the pattern file the rewrite starts from"
+        );
+
+        let island = InitialTerrain::PinheadIsland
+            .generate(256, 256)
+            .expect("the island generates");
+        let frame = Arc::new(TerrainFrame::start(island).expect("the frame starts"));
+        let region = AdminRegion {
+            id: Uuid::parse_str(KITTED_ID).expect("the region id"),
+            name: KITTED_REGION.to_owned(),
+            frame: Some(Arc::clone(&frame)),
+        };
+        let admin = RemoteAdmin::new(&settings())
+            .expect("the admin builds")
+            .with_region(region);
+        let caller: IpAddr = "127.0.0.1".parse().expect("the caller");
+        match admin.handle(request.as_bytes(), caller, false).await {
+            Reply::Xml { .. } => {}
+            _ => panic!("the file load did not answer XML"),
+        }
+        let installed = frame
+            .admin_heightmap_snapshot()
+            .expect("the snapshot answers")
+            .wait()
+            .await
+            .expect("the snapshot settles")
+            .expect("the load installed a map");
+        assert_eq!(installed.width(), 256, "the file's own dimensions");
+        let installed_cells = installed.cells();
+        for (x, y) in SPARSE_SAMPLES {
+            assert_eq!(
+                installed_cells[y * 256 + x],
+                12.5,
+                "the sample at ({x}, {y}) landed, so the dispatch read this file and not the island"
+            );
+        }
+        assert_eq!(
+            installed_cells[1], 0.0, "a cell that is not a sample stayed flat"
+        );
+
+        let reading = run_oracle(
+            &artifacts,
+            &["load-heightmap", &text, "--revision", &revision],
+        );
+        assert_eq!(
+            reading_member(&reading, "accepted"),
+            json!(1),
+            "the pin accepted the heightmap load"
+        );
+        assert_eq!(
+            reading_member(&reading, "success"),
+            json!(1),
+            "the pin loaded the sparse file"
+        );
+        let taints = reading["tainted_patches"]
+            .as_object()
+            .unwrap_or_else(|| panic!("the reading carries its taints: {reading}"));
+        assert_eq!(taints["length"].as_u64(), Some(256), "16 by 16 patches");
+        let patches: Vec<u64> = taints["patches"]
+            .as_array()
+            .expect("the patch list")
+            .iter()
+            .map(|patch| patch.as_u64().expect("a patch index"))
+            .collect();
+        assert_eq!(
+            patches,
+            SPARSE_PATCHES.to_vec(),
+            "the pin's patches are not the five the samples touched"
+        );
+        assert_eq!(
+            taints["count"].as_u64(),
+            Some(patches.len() as u64),
+            "the pin's count and its own patch list disagree"
+        );
+
+        let mut decoded = ferroan_scene::load_raw32(&body).expect("the body decodes");
+        assert_eq!(
+            decoded.tainted_patches(),
+            SPARSE_PATCHES.len(),
+            "Ferroan's decoder taints as many patches as the pin read"
+        );
+        assert_eq!(
+            decoded.check_terrain_updates(),
+            SPARSE_PATCHES
+                .iter()
+                .map(|patch| *patch as i32)
+                .collect::<Vec<i32>>(),
+            "Ferroan's check answers the same five patches, ascending"
+        );
     })
     .await;
     dir.finish(outcome);
