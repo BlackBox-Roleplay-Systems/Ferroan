@@ -152,6 +152,7 @@ mod slots;
 mod snapshot;
 mod state_doc;
 mod stats;
+mod teleport_throttle;
 mod thread;
 mod throttles;
 mod timers;
@@ -314,13 +315,23 @@ pub use stats::{
     VIEWER_SLOT_TOTAL_PRIM, VIEWER_SLOT_UNACKED_BYTES, VIEWER_STAT_IDS, reported_viewer_stats,
     script_sim_stats_packet, script_stat_blocks, script_stats, sim_stats_message,
 };
+/// The `ll` teleport throttle (Q482d, P4.G9.8d): the pin's per-script token
+/// bucket over its three `ll` teleport functions, with its burst, its refill
+/// and its lockout, on a clock the caller supplies so a test can freeze it and
+/// a replay can inject it. The three functions themselves are not bound on
+/// this branch; Q482b owns them.
+pub use teleport_throttle::{
+    SL_TELEPORT_BURST, SL_TELEPORT_LOCKOUT_MS, SL_TELEPORT_REFILL_MS, TeleportCall,
+    TeleportThrottle,
+};
 pub use thread::{
-    DEBUG_CHANNEL, DamageLaneFactory, DocumentStart, MIN_DELAY_EVENTS, MIN_TIMER_INTERVAL_SECONDS,
-    PERMS_SESSIONS, POSTED_EVENTS, PostedEvents, PostedObjectEvent, PostedOutcome, REGION_HELD,
-    REGION_PUMP_DRIVES, REGION_PUMP_PASSES, REZZED, RUN_QUEUE, RegionDelay, RegionEvent,
-    RegionNote, RegionPump, RegionSink, RezError, RunState, SLEEP_HEAP, SavedScript, Schedule,
-    ScheduleError, ScriptThread, SessionState, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY,
-    TOUCH_INTERVAL_MS, ThreadError, Wake,
+    BoundedSave, DEBUG_CHANNEL, DamageLaneFactory, DocumentStart, MIN_DELAY_EVENTS,
+    MIN_TIMER_INTERVAL_SECONDS, PERMS_SESSIONS, POSTED_EVENTS, PostedEvents, PostedObjectEvent,
+    PostedOutcome, REGION_HELD, REGION_PUMP_DRIVES, REGION_PUMP_PASSES, REZZED, RUN_QUEUE,
+    RegionDelay, RegionEvent, RegionNote, RegionPump, RegionSink, RestoreRouting, RezError,
+    RunState, SAVE_BOUND, SLEEP_HEAP, SavedScript, Schedule, ScheduleError, ScriptThread,
+    SessionState, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY, TOUCH_INTERVAL_MS,
+    ThreadError, Wake,
 };
 pub use throttles::{EngineThrottleError, EngineThrottles};
 pub use tokenize::{
