@@ -19,6 +19,44 @@ pub const HTTP_FIELDS: &str = "http.fields";
 pub const HTTP_LIST_ITEMS: &str = "http.list-items";
 pub const HTTP_BUILT_BYTES: &str = "http.built-bytes";
 pub const HTTP_RESPONSE_BODY: &str = "http.response-bytes";
+/// Silence on an accepted connection before its first request line arrives
+/// (`http.header-timeout`, Q822): the pin's `TimeoutFirstLine`
+/// (`HttpClientContext.cs` 42, Pin10 `7dbaf74dd6`), 10 s, measured from
+/// `LastActivityTimeMS` while `FirstRequestLineReceived` is false
+/// (`ContextTimeoutManager.cs` 267-275). The readout's configured value is the
+/// budget in milliseconds and the observed value is the elapsed milliseconds.
+pub const HTTP_HEADER_TIMEOUT: &str = "http.header-timeout";
+/// Silence on an accepted connection after its first request line and before
+/// its header block ends (`http.request-timeout`, Q822): the pin's
+/// `TimeoutRequestReceived` (`HttpClientContext.cs` 43), 30 s, measured from
+/// `LastActivityTimeMS` while `FullRequestReceived` is false
+/// (`ContextTimeoutManager.cs` 278-286).
+pub const HTTP_REQUEST_TIMEOUT: &str = "http.request-timeout";
+/// Silence on a connection whose header block has ended and whose response has
+/// not been written yet (`http.max-idle`, Q822): the pin's `TimeoutMaxIdle`
+/// (`HttpClientContext.cs` 45), 3 minutes, measured from `LastActivityTimeMS`
+/// (`ContextTimeoutManager.cs` 311-316). This is the bound a slow handler runs
+/// under, so it is the one a grid's own database waits have to fit inside.
+pub const HTTP_MAX_IDLE: &str = "http.max-idle";
+/// Silence on an idle keep-alive connection after its response was written
+/// (`http.idle-timeout`, Q822): the pin's `TimeoutKeepAlive`
+/// (`HttpClientContext.cs` 46, 58-65), which `HttpResponse.Send` overwrites
+/// with `m_keepAlive * 1000` on every keep-alive response
+/// (`HttpResponse.cs` 328-346) from the 60 s default at `HttpResponse.cs` 19,
+/// and clamps at `MAXKEEPALIVE`, 120 s (`HttpClientContext.cs` 21).
+pub const HTTP_IDLE_TIMEOUT: &str = "http.idle-timeout";
+/// Open connections one Ferroan process holds across all of its listeners
+/// (`http.connections`, Q822). The pin caps nothing: `OSHttpListener`'s accept
+/// loop has no connection counter and `HttpContextFactory.m_activeContexts` is
+/// written and removed from but its `Count` is never read
+/// (`HttpListener.cs` 123-209, `HttpContextFactory.cs` 15, 49, 63).
+pub const HTTP_CONNECTIONS: &str = "http.connections";
+/// Open connections one peer address holds on one Ferroan process
+/// (`http.connections-per-peer`, Q822). The pin's only per-client concurrency
+/// bound is `BasicDosProtectorOptions.MaxConcurrentSessions`
+/// (`BasicDOSProtector.cs` 266), which no site in the pin sets above its 0
+/// default, so no per-address bound is active there either.
+pub const HTTP_CONNECTIONS_PER_PEER: &str = "http.connections-per-peer";
 pub const INVENTORY_FETCH_FOLDERS: &str = "inventory.fetch-folders";
 pub const INVENTORY_FETCH_ITEMS: &str = "inventory.fetch-items";
 pub const INVENTORY_FETCH_LLSD: &str = "inventory.fetch-llsd";
@@ -868,6 +906,28 @@ pub const REGION_INBOUND_RETRY: &str = "region.inbound-retry";
 /// 974, 1027) — so this is a Ferroan bound and the wait is dropped rather than
 /// refused.
 pub const REGION_STOP_BOUND: &str = "region.stop-bound";
+
+/// The longest wait the remote admin's shutdown and restart may ask the process
+/// for, in milliseconds (`region.end-delay`, Q692). One hour, held by
+/// `ferroan_region::region_lifecycle::MAX_DELAY`.
+/// `XmlRpcShutdownMethod` (`RemoteAdminPlugin.cs` 575) hands whatever
+/// `Int32.Parse` returns to `new System.Timers.Timer(timeout)` at 614, so the
+/// pin arms a wait of up to `Int32.MaxValue` milliseconds, and
+/// `XmlRpcRestartMethod` 305–323 sums the `alerts` entries into a second count
+/// with no ceiling at all. Both are refused here, against the interval and not
+/// against the request's own unit.
+/// [docs/limits/region.end-delay.md](../../../docs/limits/region.end-delay.md).
+pub const REGION_END_DELAY: &str = "region.end-delay";
+
+/// The lifecycle actions the region's pending slot holds at once
+/// (`region.lifecycle-pending`, Q692). One.
+/// A second request while one stands is refused rather than stacked or
+/// replaced: the pin's `RestartModule.ScheduleRestart` 121–125 stops the
+/// countdown it holds and reschedules, and `XmlRpcShutdownMethod` 614–620
+/// builds a second timer without stopping the first, so the two methods differ
+/// and neither is a queue.
+/// [docs/limits/region.lifecycle-pending.md](../../../docs/limits/region.lifecycle-pending.md).
+pub const REGION_LIFECYCLE_PENDING: &str = "region.lifecycle-pending";
 pub const REGION_ENTITY_UPDATES: &str = "region.entity-updates";
 pub const REGION_AVATAR_PACKETS: &str = "region.avatar-packets";
 /// Text fields of the `RegionInfo` packet, cut to the one-byte length the
@@ -1019,6 +1079,36 @@ pub const REGION_ATTACHMENTS: &str = "region.attachments";
 /// refuses outside input owes a readout whether or not the reference leaves
 /// one, and the pin's `LogWarning` is neither a wire nor a log contract.
 pub const REGION_ATTACHMENT_POINT: &str = "region.attachment-point";
+/// Arrival walks one avatar may have in flight (`region.attachment-walks`,
+/// Q571e1). One walk is one `AttachmentsModule.RezAttachments` (399–544) over
+/// one arriving presence: the appearance read, one `GetMultipleItems` for every
+/// worn item (495) and the loop that rezzes what the answer holds (499–542).
+/// The pin's two cannot overlap, because `ScenePresence.CompleteMovement` runs
+/// on the scene's thread and calls `RezAttachments` synchronously (2531–2546),
+/// so a second firing for one presence waits for the first. Ferroan's walk
+/// fetches over the inventory service and cannot run on the frame thread (D39),
+/// so the wait has to be a bound: a relogin, or a Hypergrid arrival that
+/// completes twice, while one walk still holds the avatar's appearance rows is
+/// refused and reported, and the rows stay worn until the first walk lifts or
+/// rezzes them. A refused walk costs the avatar nothing the pin's own wait
+/// would not have cost it.
+pub const REGION_ATTACHMENT_WALKS: &str = "region.attachment-walks";
+/// Wear posts one region may have in flight (`region.attachment-wear-posts`,
+/// Q571e1). One post is one viewer's `RezSingleAttachmentFromInv` (395) or
+/// `RezMultipleAttachmentsFromInv` (396) across the thread boundary D39 draws:
+/// a task of its own, because the circuit's arm posts and drops the answer,
+/// asking the frame for the plan its gates leave and posting what the plan
+/// answers to the region's rez worker. The pin runs both handlers to completion
+/// on the packet's own thread (`LLClientView.cs` 9382–9387 and 9389–9400, over
+/// `AttachmentsModule.cs` 1429–1443 and 1445–1452) and caps nothing of its own;
+/// its only bound is the client stack's job queue, 5000 jobs shared by every
+/// packet kind, which drops one past that (`JobEngine.cs` `QueueJob` 182–216).
+/// Ferroan's frame request channel is unbounded, so nothing else bounds the
+/// task set a flood of either packet leaves: the cap counts the posts in flight
+/// per region, one per packet, and a post past it is refused before the frame's
+/// door is asked and reported here. The viewer's packet still answers applied,
+/// because 9385 and 9399 invoke and drop and there is no answer to withhold.
+pub const REGION_ATTACHMENT_WEAR_POSTS: &str = "region.attachment-wear-posts";
 /// Terrain save jobs the frame's tick has handed off and the region's store
 /// worker has not taken yet (`region.terrain-saves`, Q382). One job is one
 /// tainted heightmap on its way to the region's `terrain` row. The pin's tick
@@ -1350,6 +1440,18 @@ pub const ESTATE_MAX_ACCESS: &str = "estate.max-access";
 /// code-2 list even with the no-reply bit (1024) set, where the allow and ban
 /// branches gate the same write on it.
 pub const ESTATE_MAX_GROUPS: &str = "estate.max-groups";
+/// Estate fan-out jobs the frame has admitted and the region's estate fan-out
+/// worker has not taken yet (`estate.fanout-jobs`, Q719). A delta carrying bit
+/// 1 or 2 (`doOtherEstates`, `EstateManagementModule.cs` 920) asks the pin's
+/// worker to apply the same change to every other estate the owner holds — an
+/// inline walk of `GetEstatesByOwner` and `LoadEstateSettings` (936–956) over
+/// the store's rows, with no queue of its own and no bound on it. Ferroan runs
+/// the walk on a worker of its own, because the store's round trips would stall
+/// the frame loop — the split `region.environment-stores` records — and bounds
+/// the queue at 16, the depth `region.info-writes` gives the sibling estate
+/// writes: a full queue drops the fan-out job and reports here, and the delta's
+/// own estate is committed and answered either way.
+pub const ESTATE_FANOUT_JOBS: &str = "estate.fanout-jobs";
 /// The estate write queue's depth (Q723): how many whole `StoredEstate` rows
 /// the frame thread may have admitted into the region's estate writer and not
 /// yet had stored. The pin has no queue and no bound - `StoreEstateSettings`
@@ -1985,8 +2087,49 @@ pub const LOGIN_SECTION_BYTES: &str = "login.section-bytes";
 /// and answers `InternalError`. [D-Q36g1](../../../docs/decisions/D-Q36g1-the-login-list-reads-share-one-bound.md).
 pub const LOGIN_LIST_BYTES: &str = "login.list-bytes";
 
+/// The wait one host-name lookup may take — `Util.getEndPoint`'s
+/// `Dns.GetHostEntry` (`Util.cs` 1857 at Pin10), which has none and which the
+/// login blocks on. A name past the wait answers the pin's null and reports
+/// here, the way the region's neighbour resolution does.
+/// [D-Q825](../../../docs/decisions/D-Q825-one-question-per-host-name.md).
+pub const LOGIN_ENDPOINT_DNS: &str = "login.endpoint-dns";
+
+/// Entries the login's endpoint cache keeps, and the 300 seconds one of them
+/// lasts — `Util.getEndPoint`'s `dnscache` (`Util.cs` 1743, 1840, 1849 and
+/// 1880 at Pin10), an `ExpiringCacheOS` the pin gives no cap. A new name past
+/// the cap drops the soonest entry and reports the drop.
+/// [D-Q825](../../../docs/decisions/D-Q825-one-question-per-host-name.md).
+pub const LOGIN_ENDPOINT_CACHE_ENTRIES: &str = "login.endpoint-cache-entries";
+
+/// Bytes of a region's host name the login's endpoint cache keeps — the
+/// grid database's `serverIP` cell (`IGridService.cs` 473–476 at Pin10), which
+/// the pin remembers at any length. A longer name cannot name a host a
+/// resolver answers, so it answers the pin's null and reports here.
+/// [D-Q825](../../../docs/decisions/D-Q825-one-question-per-host-name.md).
+pub const LOGIN_ENDPOINT_HOST_BYTES: &str = "login.endpoint-host-bytes";
+
+/// Distinct host names the login's endpoint lookup has a question in flight
+/// for at once — `Util.getEndPoint`'s `Dns.GetHostEntry` (`Util.cs` 1857 at
+/// Pin10), which the pin blocks a login thread on and gives no share and no
+/// cap. A login that arrives past the cap answers the pin's null and reports
+/// here without asking the resolver.
+/// [D-Q825](../../../docs/decisions/D-Q825-one-question-per-host-name.md).
+pub const LOGIN_ENDPOINT_INFLIGHT: &str = "login.endpoint-inflight";
+
 /// Bytes in one remote-admin XML-RPC request body.
 pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
+
+/// The entries one `admin_restart` request's `alerts` member may hold
+/// (`remote-admin.alert-count`, Q692). Sixty-four.
+/// `XmlRpcRestartMethod` (`RemoteAdminPlugin.cs` 299) splits the member on
+/// commas and 305–313 sums every entry into the restart's second count, with no
+/// limit on either, so the request body's own bound is the only thing that caps
+/// the work; this caps the list. Sixty-four is above the longest ladder
+/// `RestartModule.ScheduleRestart` 143–152 builds for an hour of countdown —
+/// about forty entries, stepping down by 120, then 30, then 15 — and the sum is
+/// bounded separately by `region.end-delay`.
+/// [docs/limits/remote-admin.alert-count.md](../../../docs/limits/remote-admin.alert-count.md).
+pub const REMOTE_ADMIN_ALERT_COUNT: &str = "remote-admin.alert-count";
 
 /// Registered Xfer files one region may hold (`XferModule.NewFiles`,
 /// `XferModule.cs` 42). The pin's dictionary grows with whatever producers

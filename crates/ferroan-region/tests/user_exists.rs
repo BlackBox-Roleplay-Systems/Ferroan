@@ -368,6 +368,11 @@ async fn the_recorded_user_exists_cases_answer_what_the_pin_answers() {
                 accounts_uri: if silent { String::new() } else { base.clone() },
                 scope_id: scope,
                 grid_user: GridUserClient::new(&base),
+                // The authentication client P5.76a2 (Q694b) adds. `admin_exists_user`
+                // reads no authentication service — `XmlRpcUserExistsMethod` 1264-1301
+                // touches the scope, the account and the grid user and nothing else —
+                // so this body carries none and the recorded replies do not move.
+                auth: None,
             });
         // The pin's logger, captured: this thread's default, set before the
         // request runs. A guard dropped at the end of the case lets the next
