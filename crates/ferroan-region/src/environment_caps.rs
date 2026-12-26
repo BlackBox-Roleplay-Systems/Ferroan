@@ -2354,6 +2354,74 @@ mod tests {
         drop(hold);
     }
 
+    /// 764-792's `EscapeToXML` over 662's `String.Format`: the one response body
+    /// any test in this file compares that carries a character the pin
+    /// substitutes for, and the reason the five arms are witnessed and not only
+    /// cited. Every `message` and `fail_reason` the tests above compare is one of
+    /// the eight strings the two setters write, or 662's, 772's and 793's over
+    /// `TEST_REGION`, and neither the eight nor `Q569f seam` carries `<`, `>`,
+    /// `&`, `"`, `\` or `'`, so without this case `push_escaped` is an identity
+    /// function over every byte any other test asserts and a swap of any one
+    /// arm's entity reddens nothing else.
+    ///
+    /// The expected body is written out from the pin's own arms and not from
+    /// `push_escaped`, which is the function under test: `<` at 772-773, `>` at
+    /// 775-776, `&` at 778-779, `"` at 781-782 and `\` at 784-785, whose entity
+    /// is `&apos;` and not what that entity names, so a viewer reads a backslash
+    /// back as an apostrophe on both sides and the port writes the pin's bytes
+    /// and does not correct it. `'` has no case, so 787-788's `default` passes it
+    /// through and a bare apostrophe is legal XML character data.
+    ///
+    /// The case is 656's catch and not one of the extended setter's `goto
+    /// Error` refusals at 521, 531, 539, 545, 557, 568 and 574, each of which
+    /// writes one of the eight verbatim strings the two setters share: 589's
+    /// `env as OSDMap` is null for the integer value this body carries, 590
+    /// dereferences it, and the throw lands in 656 and falls to 665's `Error:`.
+    /// Three bodies in the module interpolate a region name into what they
+    /// write — 662 here and 772's and 793's in the other setter — and the
+    /// region name is the only part of any of them that is not the pin's own
+    /// text.
+    #[tokio::test]
+    async fn the_extended_setter_writes_the_five_substitutions_the_pin_makes() {
+        let frame = frame_with(None, true).await;
+        let hold = seated(&frame, VIEWER).await;
+        let name = "A<B>C&D\"E\\F'G";
+        let caps = Arc::new(EnvironmentCaps::new(
+            Some(Arc::clone(&frame)),
+            None,
+            name.to_string(),
+        ));
+        caps.bind(
+            registry(VIEWER),
+            Arc::new(tokio::sync::Mutex::new(module())),
+        );
+        caps.bind_gate(gate_for(VIEWER));
+        caps.bind_assets(None);
+        let answer = caps
+            .handle(request(
+                EXT_ENVIRONMENT_CAP,
+                "PUT",
+                "",
+                VIEWER,
+                b"<llsd><map><key>environment</key><integer>1</integer></map></llsd>".to_vec(),
+            ))
+            .await;
+        // 662's format over the name above, then 764-792 over that.
+        let escaped = "ExtEnvironment Set for region A&lt;B&gt;C&amp;D&quot;E&apos;F'G \
+                       has failed, settings not saved.";
+        assert_eq!(answer.status, StatusCode::OK, "673");
+        assert_eq!(
+            answer.body,
+            format!(
+                "<llsd><map><key>success</key><boolean>0</boolean>\
+                 <key>message</key><string>{escaped}</string></map></llsd>"
+            )
+            .into_bytes(),
+            "665-673 over 764-792"
+        );
+        drop(hold);
+    }
+
     /// 554 with a gate that refuses: the region arm's one refusal the frame
     /// cannot make on its own, and the reason `bind_gate` documents an unbound
     /// gate as a 501 rather than a right the cap cannot check.
