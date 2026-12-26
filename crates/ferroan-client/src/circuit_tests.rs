@@ -2748,6 +2748,7 @@ async fn local_teleport_stays_behind_the_frames_preteleport_terse() {
                 agent,
                 ferroan_scene::LocalTeleport {
                     position: request.position,
+                    velocity: [0.0; 3],
                     look_at: request.look_at,
                     flags: request.flags,
                     half_height: request.half_height,
