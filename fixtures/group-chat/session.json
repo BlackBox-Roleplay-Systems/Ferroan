@@ -1,0 +1,258 @@
+{
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "module_name": "Groups Messaging Module V2",
+  "rig": "in-process: the pin\u0027s GroupsMessagingModule over a bare FixtureScene; Initialise, AddRegion and RegionLoaded ran for real, so the pin itself set m_groupData from the scene; the private OnInstantMessage and ProcessMessageFromGroupSession were driven by reflection over one module, scene and EventQueueGetModule instance, in the order the cases are listed; the avatar\u0027s queue was primed through the event queue module\u0027s private TryGetQueue",
+  "gate": [
+    {
+      "label": "no section",
+      "section": false,
+      "enabled": null,
+      "messaging_module": false,
+      "messaging_enabled": null,
+      "debug_messaging_enabled": null,
+      "messaging_debug_enabled": null,
+      "module_enabled": false,
+      "debug_enabled": false,
+      "online_only": false
+    },
+    {
+      "label": "section, no keys",
+      "section": true,
+      "enabled": null,
+      "messaging_module": false,
+      "messaging_enabled": null,
+      "debug_messaging_enabled": null,
+      "messaging_debug_enabled": null,
+      "module_enabled": false,
+      "debug_enabled": false,
+      "online_only": false
+    },
+    {
+      "label": "enabled false",
+      "section": true,
+      "enabled": false,
+      "messaging_module": true,
+      "messaging_enabled": null,
+      "debug_messaging_enabled": null,
+      "messaging_debug_enabled": null,
+      "module_enabled": false,
+      "debug_enabled": false,
+      "online_only": false
+    },
+    {
+      "label": "other messaging module",
+      "section": true,
+      "enabled": true,
+      "messaging_module": false,
+      "messaging_enabled": null,
+      "debug_messaging_enabled": null,
+      "messaging_debug_enabled": null,
+      "module_enabled": false,
+      "debug_enabled": false,
+      "online_only": false
+    },
+    {
+      "label": "enabled, defaults",
+      "section": true,
+      "enabled": true,
+      "messaging_module": true,
+      "messaging_enabled": null,
+      "debug_messaging_enabled": null,
+      "messaging_debug_enabled": null,
+      "module_enabled": true,
+      "debug_enabled": false,
+      "online_only": true
+    },
+    {
+      "label": "messaging disabled",
+      "section": true,
+      "enabled": true,
+      "messaging_module": true,
+      "messaging_enabled": false,
+      "debug_messaging_enabled": null,
+      "messaging_debug_enabled": null,
+      "module_enabled": false,
+      "debug_enabled": false,
+      "online_only": false
+    },
+    {
+      "label": "debug via MessagingDebugEnabled",
+      "section": true,
+      "enabled": true,
+      "messaging_module": true,
+      "messaging_enabled": true,
+      "debug_messaging_enabled": null,
+      "messaging_debug_enabled": true,
+      "module_enabled": true,
+      "debug_enabled": true,
+      "online_only": true
+    },
+    {
+      "label": "debug via DebugMessagingEnabled",
+      "section": true,
+      "enabled": true,
+      "messaging_module": true,
+      "messaging_enabled": true,
+      "debug_messaging_enabled": true,
+      "messaging_debug_enabled": null,
+      "module_enabled": true,
+      "debug_enabled": true,
+      "online_only": true
+    },
+    {
+      "label": "MessagingDebugEnabled wins over DebugMessagingEnabled",
+      "section": true,
+      "enabled": true,
+      "messaging_module": true,
+      "messaging_enabled": true,
+      "debug_messaging_enabled": true,
+      "messaging_debug_enabled": false,
+      "module_enabled": true,
+      "debug_enabled": false,
+      "online_only": true
+    }
+  ],
+  "cases": [
+    {
+      "label": "start, member may chat",
+      "dialog": 15,
+      "from_agent": "75300001-0000-4000-8000-000000000001",
+      "to_agent": "75300001-0000-4000-8000-000000000001",
+      "group": "75300002-0000-4000-8000-000000000001",
+      "group_name": "Chatter Group One",
+      "join_chat": true,
+      "queued": [
+        {
+          "to_agent": "75300001-0000-4000-8000-000000000001",
+          "message": "ChatterBoxSessionStartReply",
+          "bytes_base64": "PG1hcD48a2V5Pm1lc3NhZ2U8L2tleT48c3RyaW5nPkNoYXR0ZXJCb3hTZXNzaW9uU3RhcnRSZXBseTwvc3RyaW5nPjxrZXk\u002BYm9keTwva2V5PjxtYXA\u002BPGtleT5zZXNzaW9uX2lkPC9rZXk\u002BPHV1aWQ\u002BNzUzMDAwMDItMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxPC91dWlkPjxrZXk\u002BdGVtcF9zZXNzaW9uX2lkPC9rZXk\u002BPHV1aWQ\u002BNzUzMDAwMDItMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxPC91dWlkPjxrZXk\u002Bc3VjY2Vzczwva2V5Pjxib29sZWFuPjE8L2Jvb2xlYW4\u002BPGtleT5zZXNzaW9uX2luZm88L2tleT48bWFwPjxrZXk\u002BbW9kZXJhdGVkX21vZGU8L2tleT48bWFwPjxrZXk\u002Bdm9pY2U8L2tleT48Ym9vbGVhbj4wPC9ib29sZWFuPjwvbWFwPjxrZXk\u002Bc2Vzc2lvbl9uYW1lPC9rZXk\u002BPHN0cmluZz5DaGF0dGVyIEdyb3VwIE9uZTwvc3RyaW5nPjxrZXk\u002BdHlwZTwva2V5PjxpbnRlZ2VyPjA8L2ludGVnZXI\u002BPGtleT52b2ljZV9lbmFibGVkPC9rZXk\u002BPGJvb2xlYW4\u002BMDwvYm9vbGVhbj48L21hcD48L21hcD48L21hcD4="
+        },
+        {
+          "to_agent": "75300001-0000-4000-8000-000000000001",
+          "message": "ChatterBoxSessionAgentListUpdates",
+          "bytes_base64": "PG1hcD48a2V5Pm1lc3NhZ2U8L2tleT48c3RyaW5nPkNoYXR0ZXJCb3hTZXNzaW9uQWdlbnRMaXN0VXBkYXRlczwvc3RyaW5nPjxrZXk\u002BYm9keTwva2V5PjxtYXA\u002BPGtleT5hZ2VudF91cGRhdGVzPC9rZXk\u002BPG1hcD48a2V5Pjc1MzAwMDAxLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMTwva2V5PjxtYXA\u002BPGtleT5pbmZvPC9rZXk\u002BPG1hcD48a2V5PmNhbl92b2ljZV9jaGF0PC9rZXk\u002BPGJvb2xlYW4\u002BMDwvYm9vbGVhbj48a2V5PmlzX21vZGVyYXRvcjwva2V5Pjxib29sZWFuPjA8L2Jvb2xlYW4\u002BPGtleT5tdXRlczwva2V5PjxtYXA\u002BPGtleT50ZXh0PC9rZXk\u002BPGJvb2xlYW4\u002BMDwvYm9vbGVhbj48L21hcD48L21hcD48a2V5PnRyYW5zaXRpb248L2tleT48c3RyaW5nPkVOVEVSPC9zdHJpbmc\u002BPC9tYXA\u002BPC9tYXA\u002BPGtleT51cGRhdGVzPC9rZXk\u002BPG1hcCAvPjxrZXk\u002Bc2Vzc2lvbl9pZDwva2V5Pjx1dWlkPjc1MzAwMDAyLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMTwvdXVpZD48L21hcD48L21hcD4="
+        }
+      ],
+      "tracked": {
+        "invited": {
+          "75300002-0000-4000-8000-000000000001": [
+            "75300001-0000-4000-8000-000000000001"
+          ]
+        },
+        "dropped": {
+          "75300002-0000-4000-8000-000000000001": []
+        }
+      },
+      "connector_calls": [
+        "GetGroupRecord",
+        "GetAgentGroupMembership"
+      ]
+    },
+    {
+      "label": "start, member may not chat",
+      "dialog": 15,
+      "from_agent": "75300001-0000-4000-8000-000000000001",
+      "to_agent": "75300001-0000-4000-8000-000000000001",
+      "group": "75300002-0000-4000-8000-000000000001",
+      "group_name": "Chatter Group One",
+      "join_chat": false,
+      "queued": [],
+      "tracked": {
+        "invited": {
+          "75300002-0000-4000-8000-000000000001": [
+            "75300001-0000-4000-8000-000000000001"
+          ]
+        },
+        "dropped": {
+          "75300002-0000-4000-8000-000000000001": []
+        }
+      },
+      "connector_calls": [
+        "GetGroupRecord",
+        "GetAgentGroupMembership"
+      ]
+    },
+    {
+      "label": "session add",
+      "dialog": 13,
+      "from_agent": "75300001-0000-4000-8000-000000000002",
+      "to_agent": "75300001-0000-4000-8000-000000000001",
+      "group": "75300002-0000-4000-8000-000000000001",
+      "group_name": "Chatter Group One",
+      "join_chat": false,
+      "queued": [],
+      "tracked": {
+        "invited": {
+          "75300002-0000-4000-8000-000000000001": [
+            "75300001-0000-4000-8000-000000000001",
+            "75300001-0000-4000-8000-000000000002"
+          ]
+        },
+        "dropped": {
+          "75300002-0000-4000-8000-000000000001": []
+        }
+      },
+      "connector_calls": []
+    },
+    {
+      "label": "session drop",
+      "dialog": 18,
+      "from_agent": "75300001-0000-4000-8000-000000000001",
+      "to_agent": "75300001-0000-4000-8000-000000000001",
+      "group": "75300002-0000-4000-8000-000000000001",
+      "group_name": "Chatter Group One",
+      "join_chat": false,
+      "queued": [],
+      "tracked": {
+        "invited": {
+          "75300002-0000-4000-8000-000000000001": [
+            "75300001-0000-4000-8000-000000000001",
+            "75300001-0000-4000-8000-000000000002"
+          ]
+        },
+        "dropped": {
+          "75300002-0000-4000-8000-000000000001": [
+            "75300001-0000-4000-8000-000000000001"
+          ]
+        }
+      },
+      "connector_calls": []
+    },
+    {
+      "label": "start again after drop",
+      "dialog": 15,
+      "from_agent": "75300001-0000-4000-8000-000000000001",
+      "to_agent": "75300001-0000-4000-8000-000000000001",
+      "group": "75300002-0000-4000-8000-000000000001",
+      "group_name": "Chatter Group One",
+      "join_chat": true,
+      "queued": [
+        {
+          "to_agent": "75300001-0000-4000-8000-000000000001",
+          "message": "ChatterBoxSessionStartReply",
+          "bytes_base64": "PG1hcD48a2V5Pm1lc3NhZ2U8L2tleT48c3RyaW5nPkNoYXR0ZXJCb3hTZXNzaW9uU3RhcnRSZXBseTwvc3RyaW5nPjxrZXk\u002BYm9keTwva2V5PjxtYXA\u002BPGtleT5zZXNzaW9uX2lkPC9rZXk\u002BPHV1aWQ\u002BNzUzMDAwMDItMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxPC91dWlkPjxrZXk\u002BdGVtcF9zZXNzaW9uX2lkPC9rZXk\u002BPHV1aWQ\u002BNzUzMDAwMDItMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxPC91dWlkPjxrZXk\u002Bc3VjY2Vzczwva2V5Pjxib29sZWFuPjE8L2Jvb2xlYW4\u002BPGtleT5zZXNzaW9uX2luZm88L2tleT48bWFwPjxrZXk\u002BbW9kZXJhdGVkX21vZGU8L2tleT48bWFwPjxrZXk\u002Bdm9pY2U8L2tleT48Ym9vbGVhbj4wPC9ib29sZWFuPjwvbWFwPjxrZXk\u002Bc2Vzc2lvbl9uYW1lPC9rZXk\u002BPHN0cmluZz5DaGF0dGVyIEdyb3VwIE9uZTwvc3RyaW5nPjxrZXk\u002BdHlwZTwva2V5PjxpbnRlZ2VyPjA8L2ludGVnZXI\u002BPGtleT52b2ljZV9lbmFibGVkPC9rZXk\u002BPGJvb2xlYW4\u002BMDwvYm9vbGVhbj48L21hcD48L21hcD48L21hcD4="
+        },
+        {
+          "to_agent": "75300001-0000-4000-8000-000000000001",
+          "message": "ChatterBoxSessionAgentListUpdates",
+          "bytes_base64": "PG1hcD48a2V5Pm1lc3NhZ2U8L2tleT48c3RyaW5nPkNoYXR0ZXJCb3hTZXNzaW9uQWdlbnRMaXN0VXBkYXRlczwvc3RyaW5nPjxrZXk\u002BYm9keTwva2V5PjxtYXA\u002BPGtleT5hZ2VudF91cGRhdGVzPC9rZXk\u002BPG1hcD48a2V5Pjc1MzAwMDAxLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMTwva2V5PjxtYXA\u002BPGtleT5pbmZvPC9rZXk\u002BPG1hcD48a2V5PmNhbl92b2ljZV9jaGF0PC9rZXk\u002BPGJvb2xlYW4\u002BMDwvYm9vbGVhbj48a2V5PmlzX21vZGVyYXRvcjwva2V5Pjxib29sZWFuPjA8L2Jvb2xlYW4\u002BPGtleT5tdXRlczwva2V5PjxtYXA\u002BPGtleT50ZXh0PC9rZXk\u002BPGJvb2xlYW4\u002BMDwvYm9vbGVhbj48L21hcD48L21hcD48a2V5PnRyYW5zaXRpb248L2tleT48c3RyaW5nPkVOVEVSPC9zdHJpbmc\u002BPC9tYXA\u002BPC9tYXA\u002BPGtleT51cGRhdGVzPC9rZXk\u002BPG1hcCAvPjxrZXk\u002Bc2Vzc2lvbl9pZDwva2V5Pjx1dWlkPjc1MzAwMDAyLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMTwvdXVpZD48L21hcD48L21hcD4="
+        }
+      ],
+      "tracked": {
+        "invited": {
+          "75300002-0000-4000-8000-000000000001": [
+            "75300001-0000-4000-8000-000000000001",
+            "75300001-0000-4000-8000-000000000002"
+          ]
+        },
+        "dropped": {
+          "75300002-0000-4000-8000-000000000001": []
+        }
+      },
+      "connector_calls": [
+        "GetGroupRecord",
+        "GetAgentGroupMembership"
+      ]
+    }
+  ]
+}

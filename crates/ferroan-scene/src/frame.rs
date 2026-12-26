@@ -121,6 +121,7 @@ use ferroan_scripting::{
     RemoteDataPost,
     RezError,
     RezRouting,
+    SavedScript,
     SceneAnswer,
     SceneBridge,
     SceneCall,
@@ -254,6 +255,7 @@ use crate::region_start::{
 use crate::remote_data::{DoorError, RemoteDataDoor, ReplyOutcome};
 use crate::rez::{self, RezRequest, clean_string};
 use crate::script_rez;
+use crate::script_store::ScriptStore;
 use crate::server_teleport::{ServerTeleport, ServerTeleportRefusal, ServerTeleportSender};
 use crate::set_appearance::{
     AppearanceSave, SetAppearanceInput, apply_size, apply_texture_entries, apply_visual_params,
@@ -595,6 +597,11 @@ mod scene_detected_pose;
 mod scene_engine_identity;
 mod scene_inventory_edits;
 mod scene_inventory_getters;
+// Q482e's landmark leg: `llTeleportAgent`'s landmark branch is the pin's one
+// scene-side body that reads an asset for a teleport, so the scan, the door
+// admission and the answer's decode live in their own module and this file
+// carries only the `mod` line, the two declarations and the dispatch arms.
+mod scene_landmark_teleport;
 mod scene_link_inventory;
 mod scene_object_animation;
 // Q757's own module, in the same run: the `ObjectOwner` post into the inbound
@@ -622,6 +629,15 @@ mod scene_camera_constants;
 // busy; the declarations and the dispatch arms below are the only edits it
 // carries, as the Q795c split asks and Q490's and Q495's rows did.
 mod scene_agent_information;
+// Q562's agent-queries row: the five of P4.G27.6's nine `iw*` calls whose
+// answer the frame already owns — `iwActiveGroup`, `iwAvatarOnLink`,
+// `iwGetAgentList`, `iwGetAppearanceParam` and `iwIsPlusUser`, ids
+// 56200-56204. New methods of this row land there and not in this file, which
+// is busy; the declaration and the one dispatch arm below are the whole of its
+// edit here, as Q483's and Q495's rows did. The four calls the row leaves reach
+// a service or an asset rather than the scene, and `docs/found/Q562.md` names
+// each and what it owes.
+mod scene_agent_queries;
 // Q153c's avatar pose owner: the one decision of who writes an avatar's
 // position, the character seat, and the reconcile, feed and answer legs. New
 // code of this row lands there and not in this file, which is busy; the
@@ -677,6 +693,26 @@ mod scene_push;
 // edit here, as Q466's and Q483's rows did. The types and the two spawn-point
 // conversions are `crate::telehub`.
 mod scene_telehub;
+// Q802's (P4.27c) own module, not a Q795 move: the stop's bounded save and the
+// restart's restore ride the frame, and this file is busy with the split, so
+// the exit hook, the four `TerrainFrame` doors and the restore arm's body live
+// in their own child. This file carries the `mod` line, the four `Request`
+// variants and their dispatch arms, and the two imports those variants' own
+// fields and replies name: `SavedScript` for the take variant's reply and
+// `ScriptStore` for the install variant's field.
+mod script_save;
+// Q837's touch row (P4.20a), not a Q795 move: the three viewer grab packets —
+// `ObjectGrab`, `ObjectGrabUpdate` and `ObjectDeGrab` — post through the frame
+// to the script thread's `touch_start`, `touch` and `touch_end`. The handlers,
+// the apply arms and the detect record live in their own `impl TerrainFrame`
+// and `impl Scene`, and this file carries only the declaration and the
+// `GrabSurface` re-export, the shape Q466's, Q483's and Q757's rows set. The
+// pin's gate and pass rule over the held sessions is the scripting crate's
+// `post_object_touch` (Q272's seam), and the drag movement the pin runs beside
+// them is another row's, owned by none — `docs/found/Q837.md` names what the
+// row leaves out.
+mod scene_grab;
+pub use scene_grab::GrabSurface;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -3254,11 +3290,24 @@ pub(crate) enum Request {
     },
     /// One landmark fetch's answer, posted by the region's landmark worker
     /// with the job it took (Q448). The frame parses the landmark's text and
-    /// answers the asker's prim through the dataserver fan-out; the worker does
-    /// not wait. A stopped frame refuses the post.
+    /// answers the asker's prim through the dataserver fan-out, or moves the
+    /// agent a teleport job asked for (Q482e); the worker does not wait. A
+    /// stopped frame refuses the post.
     LandmarkFetched {
         job: crate::inventory_edits::LandmarkJob,
         fetch: crate::inventory_edits::LandmarkFetch,
+    },
+    /// `llTeleportAgent`'s landmark leg (Q482e), the request-shaped form of the
+    /// scan the pin runs before its read: find the named item in the asking
+    /// script's prim, admit the asset read through the landmark door, and answer
+    /// on a later frame. The gates and the throttle that run around it are
+    /// Q482b's.
+    LandmarkTeleport {
+        asker: Uuid,
+        asker_part: u32,
+        agent: Uuid,
+        name: Box<str>,
+        look_at: [f32; 3],
     },
     Layers {
         reply: oneshot::Sender<Vec<TerrainLayer>>,
@@ -3743,6 +3792,18 @@ pub(crate) enum Request {
     PresenceRows {
         reply: oneshot::Sender<Vec<PresenceRow>>,
     },
+    /// The restart's walk prunes the saved-script store (Q802, P4.27c): every
+    /// entry whose item is not in `keep` is dropped, and the answer is how
+    /// many went. The region calls this after the walk — and on the
+    /// scripts-disabled early return — with the item ids of every LSL item the
+    /// stored groups hold, so an entry for an item the region no longer holds
+    /// does not outlive the restart that passed over it, as the pin's removal
+    /// deletes the row at the unload and a removed item's state never loads
+    /// again.
+    PruneSavedScripts {
+        keep: HashSet<Uuid>,
+        reply: oneshot::Sender<usize>,
+    },
     /// One body inserted before the next simulate. The answer is the view
     /// after that step.
     QueueBody {
@@ -3848,6 +3909,26 @@ pub(crate) enum Request {
     /// [`Self::GiveAlert`] does.
     ResponseForward {
         job: inventory_transfer::ResponseJob,
+    },
+    /// One loaded prim's LSL item restored from the stop's save (Q802,
+    /// P4.27c): the restart's walk hands the item, the source it fetched and
+    /// the payload the store holds for it, and the frame rebuilds the session
+    /// on the script thread where the payload left it. `sink` and `layout`
+    /// answer exactly as [`Request::StartRegionScript`]'s do, and
+    /// `parcel_allows` rides the fresh-start fallthrough only — an item the
+    /// restart resolves to YEngine is not restored but started as a fresh
+    /// start would start it. The reply is the outcome:
+    /// [`RegionScriptOutcome::Restored`] when the session came back, and the
+    /// item's ordinary outcomes when it did not — a stopped or gone item, an
+    /// empty source, or the engine's refusal.
+    RestoreRegionScript {
+        item: RegionScriptItem,
+        source: Vec<u8>,
+        state: Vec<u8>,
+        parcel_allows: bool,
+        sink: RegionSink,
+        layout: EngineLayout,
+        reply: oneshot::Sender<RegionScriptOutcome>,
     },
     /// `BotManager.ResumeBotMovement` (`BotManager.cs` 1280–1298, Q635): the
     /// gate, the pause flag, and either the re-sent move toward
@@ -4167,6 +4248,17 @@ pub(crate) enum Request {
         token: String,
         reply: oneshot::Sender<bool>,
     },
+    /// Install the region's saved-script store (Q802, P4.27c): the stop's save
+    /// writes the held sessions' payloads here at the run loop's exit, and the
+    /// restart's walk reads them back through [`Request::TakeSavedScript`] and
+    /// [`Request::RestoreRegionScript`]. The region installs it after the
+    /// terrain loads and before its scripts start, as
+    /// [`Request::SimulatorGeo`] does; a frame that installs none saves
+    /// nowhere and its walk takes nothing.
+    SetScriptStore {
+        store: Arc<ScriptStore>,
+        reply: oneshot::Sender<()>,
+    },
     /// The terrain half of `Scene.RegionInfo.RegionSettings` (Q621), installed
     /// from the loaded row before logins.
     SetTerrainSettings {
@@ -4338,6 +4430,16 @@ pub(crate) enum Request {
         y: i32,
         value: f32,
         reply: oneshot::Sender<()>,
+    },
+    /// The restart's walk takes one item's saved entry (Q802, P4.27c): the
+    /// payload the stop's save wrote for `item`, or `None` when the store
+    /// holds none — no save carried an entry for it, the frame having run no
+    /// scripts or installed no store, the save having been refused, or an
+    /// earlier walk having consumed it. Taking removes the entry, so an item
+    /// never restores twice.
+    TakeSavedScript {
+        item: Uuid,
+        reply: oneshot::Sender<Option<SavedScript>>,
     },
     /// Tests only: hold the region's target walk off, or raise it once by hand
     /// (Q466). `hold` writes the flag [`Scene::check_targets`] reads at the top
@@ -7352,6 +7454,32 @@ impl TerrainFrame {
         fetch: crate::inventory_edits::LandmarkFetch,
     ) -> Result<(), TerrainError> {
         self.request(Request::LandmarkFetched { job, fetch })
+    }
+
+    /// `llTeleportAgent`'s landmark leg (Q482e), the request-shaped form of the
+    /// frame's internal rule: the named item is found in the asking script's
+    /// prim, its asset is read through the landmark door without the frame
+    /// waiting, and the agent is moved where the landmark names on a later
+    /// frame. A miss shouts the pin's one sentence and spends no queue slot.
+    /// The gates and the throttle that run around the body are Q482b's binding;
+    /// this is the one narrow internal call, in the shape
+    /// [`TerrainFrame::server_teleport`] is, and no LSL function is bound here.
+    /// A stopped frame refuses the post.
+    pub fn landmark_teleport(
+        &self,
+        asker: Uuid,
+        asker_part: u32,
+        agent: Uuid,
+        name: Box<str>,
+        look_at: [f32; 3],
+    ) -> Result<(), TerrainError> {
+        self.request(Request::LandmarkTeleport {
+            asker,
+            asker_part,
+            agent,
+            name,
+            look_at,
+        })
     }
 
     /// Install the sink a given copy's bulk-update element is queued through.
@@ -11326,6 +11454,15 @@ fn answer(
         Request::LandmarkFetched { job, fetch } => {
             scene.landmark_fetched(job, fetch);
         }
+        Request::LandmarkTeleport {
+            asker,
+            asker_part,
+            agent,
+            name,
+            look_at,
+        } => {
+            scene.landmark_teleport(asker, asker_part, agent, &name, look_at);
+        }
         Request::Layers { reply } => {
             let _ = reply.send(layers.to_vec());
         }
@@ -11843,6 +11980,17 @@ fn answer(
         Request::PresenceRows { reply } => {
             let _ = reply.send(scene.presence_rows());
         }
+        Request::PruneSavedScripts { keep, reply } => {
+            // Q802: the restart's walk prunes the store with the item ids the
+            // stored groups hold; a frame that installed no store answers the
+            // walk nothing to prune.
+            let dropped = scene
+                .script_clock
+                .store
+                .as_ref()
+                .map_or(0, |store| store.prune(&keep));
+            let _ = reply.send(dropped);
+        }
         Request::QueueBody { placed, reply } => {
             if held_len(scene) >= REQUEST_QUEUE {
                 refuse_held(scene);
@@ -11990,6 +12138,29 @@ fn answer(
         }
         Request::ResponseForward { job } => {
             scene.deliver_response_forward(&job);
+        }
+        Request::RestoreRegionScript {
+            item,
+            source,
+            state,
+            parcel_allows,
+            sink,
+            layout,
+            reply,
+        } => {
+            // Q802: the restart's restore. The body lives in `script_save`
+            // under this file's busy-file rule; the re-read, the YEngine
+            // parity and the thread's completion-form restore are all there.
+            script_save::restore_at_restart(
+                scene,
+                item,
+                &source,
+                &state,
+                parcel_allows,
+                sink,
+                layout,
+                reply,
+            );
         }
         Request::ResumeBotMovement { bot, owner, reply } => {
             // `BotManager.ResumeBotMovement` (`BotManager.cs` 1280–1298)
@@ -12314,6 +12485,13 @@ fn answer(
             scene.physics_enabled = console_physics(scene.physics_enabled, &token);
             let _ = reply.send(scene.physics_enabled);
         }
+        Request::SetScriptStore { store, reply } => {
+            // Q802: the region installs the store after the terrain loads and
+            // before its scripts start, as the simulator geometry's install
+            // does; the run loop's exit hook reads it back from here.
+            scene.script_clock.store = Some(store);
+            let _ = reply.send(());
+        }
         Request::SetTerrainSettings { settings, reply } => {
             scene.terrain = settings;
             let _ = reply.send(());
@@ -12578,6 +12756,17 @@ fn answer(
             // match. A direct call holds the map by reference and has nothing
             // to write.
             let _ = reply.send(());
+        }
+        Request::TakeSavedScript { item, reply } => {
+            // Q802: the restart's walk takes one item's saved entry; taking
+            // removes it, so an item never restores twice. A frame that
+            // installed no store answers `None` for every item.
+            let saved = scene
+                .script_clock
+                .store
+                .as_ref()
+                .and_then(|store| store.take(item));
+            let _ = reply.send(saved);
         }
         #[cfg(test)]
         Request::TargetWalk { hold, run, reply } => {
@@ -22609,6 +22798,18 @@ impl Scene {
             SCENE_GET_AGENT_LIST => self.scene_get_agent_list(call),
             SCENE_IS_FRIEND => self.scene_is_friend(call),
             SCENE_GET_VISUAL_PARAMS => self.scene_get_visual_params(call),
+            // Q562's agent-queries row — the five `iw*` calls of P4.G27.6 the
+            // frame can answer at ids 56200-56204. One arm and one call, as the
+            // identity, names and agent-data rows above: the bodies are the
+            // `impl Scene` methods in `frame/scene_agent_queries.rs`, the four
+            // scope constants are Q483's rather than a second copy, and the five
+            // ids arrive through the glob at the top of this file (Q806), so
+            // this arm adds no name list to it.
+            SCENE_ACTIVE_GROUP
+            | SCENE_AVATAR_ON_LINK
+            | SCENE_GET_AGENT_LIST_IW
+            | SCENE_GET_APPEARANCE_PARAM
+            | SCENE_IS_PLUS_USER => self.scene_agent_queries(call),
             // The three creation stamps are gated and `osGetPSTWallclock` is
             // not: each stamp's body opens with `OsslCheck(TlLow, ...)`
             // (`LSLSystemAPI.cs` 11938, 11945 and 11952 at Pin10) and the wall
@@ -36831,6 +37032,7 @@ fn step_avatars(
 mod tests {
     mod agent_data_scene_replay;
     mod agent_info_replay;
+    mod agent_queries_replay;
     mod agent_rot_replay;
     mod animation_replay;
     mod apparent_time_replay;
@@ -36959,6 +37161,7 @@ mod tests {
     mod save_appearance_replay;
     mod scale_replay;
     mod scene_admin;
+    mod scene_grab_replay;
     mod script_accounting_replay;
     mod script_rez_queue;
     mod set_home;
