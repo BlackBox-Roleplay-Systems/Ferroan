@@ -582,6 +582,15 @@ mod scene_camera_constants;
 // busy; the declarations and the dispatch arms below are the only edits it
 // carries, as the Q795c split asks and Q490's and Q495's rows did.
 mod scene_agent_information;
+// Q562's agent-queries row: the five of P4.G27.6's nine `iw*` calls whose
+// answer the frame already owns — `iwActiveGroup`, `iwAvatarOnLink`,
+// `iwGetAgentList`, `iwGetAppearanceParam` and `iwIsPlusUser`, ids
+// 56200-56204. New methods of this row land there and not in this file, which
+// is busy; the declaration and the one dispatch arm below are the whole of its
+// edit here, as Q483's and Q495's rows did. The four calls the row leaves reach
+// a service or an asset rather than the scene, and `docs/found/Q562.md` names
+// each and what it owes.
+mod scene_agent_queries;
 // Q153c's avatar pose owner: the one decision of who writes an avatar's
 // position, the character seat, and the reconcile, feed and answer legs. New
 // code of this row lands there and not in this file, which is busy; the
@@ -21820,6 +21829,18 @@ impl Scene {
             SCENE_GET_AGENT_LIST => self.scene_get_agent_list(call),
             SCENE_IS_FRIEND => self.scene_is_friend(call),
             SCENE_GET_VISUAL_PARAMS => self.scene_get_visual_params(call),
+            // Q562's agent-queries row — the five `iw*` calls of P4.G27.6 the
+            // frame can answer at ids 56200-56204. One arm and one call, as the
+            // identity, names and agent-data rows above: the bodies are the
+            // `impl Scene` methods in `frame/scene_agent_queries.rs`, the four
+            // scope constants are Q483's rather than a second copy, and the five
+            // ids arrive through the glob at the top of this file (Q806), so
+            // this arm adds no name list to it.
+            SCENE_ACTIVE_GROUP
+            | SCENE_AVATAR_ON_LINK
+            | SCENE_GET_AGENT_LIST_IW
+            | SCENE_GET_APPEARANCE_PARAM
+            | SCENE_IS_PLUS_USER => self.scene_agent_queries(call),
             // The three creation stamps are gated and `osGetPSTWallclock` is
             // not: each stamp's body opens with `OsslCheck(TlLow, ...)`
             // (`LSLSystemAPI.cs` 11938, 11945 and 11952 at Pin10) and the wall
@@ -35994,6 +36015,7 @@ fn step_avatars(
 mod tests {
     mod agent_data_scene_replay;
     mod agent_info_replay;
+    mod agent_queries_replay;
     mod agent_rot_replay;
     mod animation_replay;
     mod attach;
