@@ -1584,6 +1584,10 @@ mod tests {
             let mut part = ferroan_scene::blank_part();
             part.uuid = part_id;
             part.owner_id = owner_id;
+            // The same pose in both regions, and the seated viewer five metres
+            // from it: the say's range cap is exclusive at the boundary, so the
+            // geometry the viewer test proves is the geometry this test seats.
+            part.group_position = [128.0, 128.0, 25.0];
             part.items.push(lsl_item(item_id, asset, true));
             Arc::new(vec![ferroan_scene::ObjectGroup {
                 from_item_id: Uuid::nil(),
@@ -1646,6 +1650,40 @@ mod tests {
             .await
             .unwrap();
         let mut chat2 = StartChat::new(&frame2);
+        // A viewer seated before the walk, so the restarted region's say is
+        // read with its body and not only counted: the restore resumes the
+        // session inside its sleep, and a restore that re-ran `state_entry`
+        // instead would say "first" and reach a count of one long before this
+        // say lands, so the count alone passes on the wrong implementation.
+        let seats: Arc<Mutex<Option<ChatListener>>> = Arc::new(Mutex::new(None));
+        {
+            let seats = Arc::clone(&seats);
+            chat2.set_audience(Arc::new(move || {
+                seats
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map_or_else(ChatAudience::empty, ChatListener::audience)
+            }));
+        }
+        let viewer = Uuid::from_u128(405);
+        *seats.lock().unwrap() = Some(ChatListener::seat(viewer, "Viewer"));
+        frame2
+            .post_login(
+                viewer,
+                ferroan_scene::Presence {
+                    position: [133.0, 128.0, 25.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                Uuid::nil(),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
         let records =
             start_loaded_scripts(&frame2, Some(&assets), false, &engines, &mut chat2).await;
         server.abort();
@@ -1662,8 +1700,19 @@ mod tests {
         // The count goes on: the restored session wakes inside its sleep and
         // says "second" into the second region's chat — and only that say, the
         // restore resuming the session where the payload left it rather than
-        // re-running state_entry.
+        // re-running state_entry. The body is what carries the "and only that
+        // say" half. The count is reached by the first line either
+        // implementation speaks, so a restore that re-ran `state_entry` hands
+        // this test "first" and still answers one packet, and the say the
+        // payload left behind would arrive seconds later behind it.
         wait_built(&chat2, 1).await;
+        let heard = seats.lock().unwrap().as_mut().unwrap().take();
+        assert_eq!(heard.len(), 1, "the viewer heard {heard:?}");
+        assert_eq!(
+            ferroan_protocol::field_str(&heard[0].chat_data.message),
+            "second",
+            "the restarted region's one say is not the one after the wake"
+        );
     }
 
     /// A viewer seated while a started item sleeps hears what the item says
