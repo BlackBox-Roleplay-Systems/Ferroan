@@ -386,8 +386,7 @@ mod tests {
         let mut materials = vec![1u8, 4];
         materials.extend(std::iter::repeat_n(0x5au8, 16));
 
-        let mut existing = Vec::new();
-        existing.push(0u8);
+        let mut existing = vec![0u8];
         for (kind, payload) in [
             (0x30u8, &sculpt[..]),
             (0x40, &projection[..]),

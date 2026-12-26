@@ -1264,11 +1264,68 @@ pub(crate) fn shape_update_entries(data: &[u8]) -> (bool, bool) {
 /// Sculpt type when `SculptEntry` is set. A mesh written as type `0x60` is
 /// still this entry. Absent means the geometric side count.
 pub(crate) fn extra_sculpt(data: &[u8]) -> Option<u8> {
+    extra_sculpt_entry(data).map(|(_, kind)| kind)
+}
+
+/// The sculpt entry's texture and type together, as the `PRIM_TYPE` getter's
+/// sculpt case reads them (`LSLSystemAPI.cs` 9344-9348 over
+/// `PrimitiveBaseShape.cs` 650-660). [`extra_sculpt`] is the type alone.
+pub(crate) fn extra_sculpt_entry(data: &[u8]) -> Option<(Uuid, u8)> {
     let mut extras = Extras::blank();
     if data.first().is_some_and(|count| *count != 0) {
         parse_extras(&mut extras, data);
     }
-    extras.sculpt.then_some(extras.sculpt_type)
+    extras
+        .sculpt
+        .then_some((extras.sculpt_texture, extras.sculpt_type))
+}
+
+/// `Shape.FlexiEntry` and `Shape.LightEntry` (`PrimitiveBaseShape.cs` 798-809):
+/// whether the blob carries the `0x10` and the `0x20` entry. Their values are
+/// not read here. The eight the blob quantises and the six the entry drops with
+/// itself both come from [`ShapeFloats`](crate::shape_floats::ShapeFloats)
+/// beside the blob, and [`decode_shape_floats`] is the one reader that fills
+/// them.
+pub(crate) fn extra_flexi_light(data: &[u8]) -> (bool, bool) {
+    let mut extras = Extras::blank();
+    if data.first().is_some_and(|count| *count != 0) {
+        parse_extras(&mut extras, data);
+    }
+    (extras.flexi, extras.light_on)
+}
+
+/// The projection entry as the `PRIM_PROJECTOR` getter reads it
+/// (`LSLSystemAPI.cs` 7737-7752): the texture key, then the held field of view,
+/// focus and ambiance. `None` when the entry is absent, which is the pin's
+/// `!shape.ProjectionEntry` and the branch that answers a zero key and three
+/// zeros.
+pub(crate) fn extra_projection(data: &[u8]) -> Option<(Uuid, f32, f32, f32)> {
+    let mut extras = Extras::blank();
+    if data.first().is_some_and(|count| *count != 0) {
+        parse_extras(&mut extras, data);
+    }
+    extras.projection.map(|projection| {
+        (
+            projection.texture,
+            projection.fov,
+            projection.focus,
+            projection.ambiance,
+        )
+    })
+}
+
+/// The reflection-probe entry as the `PRIM_REFLECTION_PROBE` getter reads it
+/// (`LSLSystemAPI.cs` 9216-9226): the ambiance, the clip distance and the flags.
+/// `None` when the entry is absent, which is the pin's `probe == null` and the
+/// zeros its `?.` answers.
+pub(crate) fn extra_probe(data: &[u8]) -> Option<(f32, f32, u8)> {
+    let mut extras = Extras::blank();
+    if data.first().is_some_and(|count| *count != 0) {
+        parse_extras(&mut extras, data);
+    }
+    extras
+        .probe
+        .map(|probe| (probe.ambiance, probe.clip, probe.flags))
 }
 
 /// The fifteen values the decoded entry holds. A script write does not go
@@ -3144,5 +3201,171 @@ mod tests {
             want.extend_from_slice(want_name);
             assert_eq!(super::animation_bytes(&[anim]), want, "the {label} name");
         }
+    }
+
+    /// One entry of the extra-parameters blob in the wire form the pin writes:
+    /// the kind byte, one zero byte, the payload length as a little-endian
+    /// `u32`, then the payload. `parse_extras` advances six bytes past the kind
+    /// before it reads (1462-1467) and `push_entry` 1694-1700 writes the same
+    /// six, so a hand-built blob and the encoder agree.
+    fn one_entry(kind: u8, payload: &[u8]) -> Vec<u8> {
+        let mut out = vec![kind, 0];
+        out.extend(
+            u32::try_from(payload.len())
+                .unwrap_or(u32::MAX)
+                .to_le_bytes(),
+        );
+        out.extend(payload);
+        out
+    }
+
+    /// The whole blob: the entry count, then the entries. A count of zero is the
+    /// encoder's empty blob (`encode_extras` 1685-1687).
+    fn some_entries(entries: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = vec![entries.len() as u8];
+        for entry in entries {
+            out.extend(entry);
+        }
+        out
+    }
+
+    /// The four readers the `PRIM_TYPE`, `PRIM_PROJECTOR` and
+    /// `PRIM_REFLECTION_PROBE` getters answer from, each against a blob built by
+    /// hand in the pin's own layout rather than by this file's encoder.
+    #[test]
+    fn the_entry_readers_answer_a_hand_built_blob() {
+        let texture = Uuid::from_u128(0xAAAA_0000_0000_0000_0000_0000_0000_0000);
+
+        // The `0x40` projection: a 16-byte key, then the field of view, the
+        // focus and the ambiance as little-endian floats (`read_projection`
+        // 1610-1621 over `PrimitiveBaseShape.cs` 1212-1216).
+        let mut payload = [0u8; 28];
+        payload[..16].copy_from_slice(texture.as_bytes());
+        payload[16..20].copy_from_slice(&1.5f32.to_le_bytes());
+        payload[20..24].copy_from_slice(&(-0.25f32).to_le_bytes());
+        payload[24..28].copy_from_slice(&0.75f32.to_le_bytes());
+        assert_eq!(
+            super::extra_projection(&some_entries(&[one_entry(0x40, &payload)])),
+            Some((texture, 1.5, -0.25, 0.75))
+        );
+
+        // The `0x90` probe: the ambiance, the clip distance and the flags
+        // (`read_probe` 1623-1632). The reader clamps to the bounds the setter
+        // applies, so an out-of-range payload answers the bound it would have
+        // been clamped to on the way in.
+        let mut payload = [0u8; 9];
+        payload[..4].copy_from_slice(&50.125f32.to_le_bytes());
+        payload[4..8].copy_from_slice(&100.5f32.to_le_bytes());
+        payload[8] = 3;
+        assert_eq!(
+            super::extra_probe(&some_entries(&[one_entry(0x90, &payload)])),
+            Some((50.125, 100.5, 3))
+        );
+        payload[..4].copy_from_slice(&999.0f32.to_le_bytes());
+        payload[4..8].copy_from_slice(&9999.0f32.to_le_bytes());
+        assert_eq!(
+            super::extra_probe(&some_entries(&[one_entry(0x90, &payload)])),
+            Some((100.0, 1024.0, 3))
+        );
+
+        // The sculpt entry, written as either `0x30` or the mesh `0x60`: the key
+        // and the type byte (`read_sculpt` 1598-1608, `PrimitiveBaseShape.cs`
+        // 1205-1210 and 1244-1258).
+        let mut payload = [0u8; 17];
+        payload[..16].copy_from_slice(texture.as_bytes());
+        payload[16] = 2;
+        for kind in [0x30u8, 0x60] {
+            let data = some_entries(&[one_entry(kind, &payload)]);
+            assert_eq!(
+                super::extra_sculpt_entry(&data),
+                Some((texture, 2)),
+                "kind {kind:#04x}"
+            );
+            assert_eq!(super::extra_sculpt(&data), Some(2), "kind {kind:#04x}");
+        }
+    }
+
+    /// An absent entry answers `None`, which is what makes the projector and the
+    /// probe getters answer their zero readout, and the two entry bools answer
+    /// false. `data.first().is_some_and(|count| *count != 0)` is the guard: a
+    /// blob that is empty or whose count is zero parses nothing.
+    #[test]
+    fn the_entry_readers_answer_nothing_for_an_absent_entry() {
+        for empty in [vec![], vec![0u8]] {
+            assert_eq!(super::extra_projection(&empty), None);
+            assert_eq!(super::extra_probe(&empty), None);
+            assert_eq!(super::extra_sculpt_entry(&empty), None);
+            assert_eq!(super::extra_sculpt(&empty), None);
+            assert_eq!(super::extra_flexi_light(&empty), (false, false));
+        }
+        // A blob that carries other kinds still answers `None` for the one it
+        // does not carry: the readers pick their entry out rather than reading
+        // the blob positionally.
+        let mut flexi = [0u8; 16];
+        flexi[0] = 0x40;
+        let data = some_entries(&[
+            one_entry(0x10, &flexi),
+            one_entry(0x90, &[0u8; 9]),
+            one_entry(0x40, &[0u8; 28]),
+        ]);
+        assert_eq!(super::extra_flexi_light(&data), (true, false));
+        assert_eq!(super::extra_probe(&data), Some((0.0, 0.0, 0)));
+        assert_eq!(
+            super::extra_projection(&data),
+            Some((Uuid::nil(), 0.0, 0.0, 0.0))
+        );
+        assert_eq!(super::extra_sculpt_entry(&data), None);
+    }
+
+    /// `extra_flexi_light` answers the two entry bools and nothing else. The
+    /// eight quantised floats and the six the entry drops with itself come from
+    /// [`crate::shape_floats::ShapeFloats`] beside the blob.
+    ///
+    /// A payload shorter than the entry is the pin's own short branch
+    /// (`PrimitiveBaseShape.cs` 1276-1288 for flexi), which turns the entry
+    /// *off* rather than leaving it on, so the bool follows the length.
+    #[test]
+    fn the_flexi_and_light_readers_answer_only_the_two_entry_bools() {
+        assert_eq!(
+            super::extra_flexi_light(&some_entries(&[one_entry(0x10, &[0u8; 16])])),
+            (true, false)
+        );
+        assert_eq!(
+            super::extra_flexi_light(&some_entries(&[one_entry(0x20, &[0u8; 16])])),
+            (false, true)
+        );
+        assert_eq!(
+            super::extra_flexi_light(&some_entries(&[
+                one_entry(0x10, &[0u8; 16]),
+                one_entry(0x20, &[0u8; 16]),
+            ])),
+            (true, true)
+        );
+        // The short branch, both kinds.
+        assert_eq!(
+            super::extra_flexi_light(&some_entries(&[one_entry(0x10, &[0u8; 4])])),
+            (false, false)
+        );
+        assert_eq!(
+            super::extra_flexi_light(&some_entries(&[one_entry(0x20, &[0u8; 4])])),
+            (false, false)
+        );
+        // The first entry parsed and the second truncated: the loop stops at the
+        // entry it cannot advance past (`advance` 1538) and keeps what it read.
+        assert_eq!(
+            super::extra_flexi_light(&some_entries(&[
+                one_entry(0x10, &[0u8; 16]),
+                one_entry(0x20, &[0u8; 4]),
+            ])),
+            (true, false)
+        );
+        // An unknown kind stops the walk, so an entry behind it is not read.
+        assert_eq!(
+            super::extra_flexi_light(&some_entries(&[
+                one_entry(0xEE, &[0u8; 16]),
+                one_entry(0x10, &[0u8; 16]),
+            ])),
+            (false, false)
+        );
     }
 }

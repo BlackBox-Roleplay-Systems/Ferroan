@@ -28203,6 +28203,69 @@ impl Scene {
                     }
                     idx += 1;
                 }
+                crate::prim_params::PRIM_SLICE => {
+                    // 9176-9178: `PrimSlice` (7675-7685) — the cut
+                    // `UpdateSlice` writes for this prim's own type test, and
+                    // `<0, 1, 0>` for a sculpt, which has no cut.
+                    if let Some(part) = &part {
+                        out.push(ListValue::Vector(crate::prim_shape::get_prim_slice(
+                            &part.shape,
+                        )));
+                    }
+                }
+                crate::prim_params::PRIM_PROJECTOR => {
+                    // 9180-9182: `PrimProjector` (7737-7752) — the entry's
+                    // texture as a script may see it and the three held floats,
+                    // or, with the entry absent, the pin's `UUID.Zero.ToString()`
+                    // and three zeros.
+                    if let Some(part) = &part {
+                        match crate::xml::extra_projection(&part.shape.extra_params) {
+                            Some((texture, fov, focus, ambiance)) => {
+                                out.push(ListValue::Text(
+                                    crate::gltf::conditional_texture_name_or_uuid(part, texture)
+                                        .into_bytes(),
+                                ));
+                                out.push(ListValue::Float(fov));
+                                out.push(ListValue::Float(focus));
+                                out.push(ListValue::Float(ambiance));
+                            }
+                            None => {
+                                out.push(ListValue::Text(Uuid::nil().to_string().into_bytes()));
+                                out.push(ListValue::Float(0.0));
+                                out.push(ListValue::Float(0.0));
+                                out.push(ListValue::Float(0.0));
+                            }
+                        }
+                    }
+                }
+                crate::prim_params::PRIM_REFLECTION_PROBE => {
+                    // 9216-9226: `[ probe != null ? 1 : 0, probe?.Ambiance ?? 0f,
+                    // probe?.ClipDistance ?? 0f, (int)(probe?.Flags ?? 0) ]`. The
+                    // probe is the `0x90` entry; ferroan keeps no separate field
+                    // for it, so an absent entry is the pin's null.
+                    if let Some(part) = &part {
+                        match crate::xml::extra_probe(&part.shape.extra_params) {
+                            Some((ambiance, clip, flags)) => {
+                                out.push(ListValue::Int(1));
+                                out.push(ListValue::Float(ambiance));
+                                out.push(ListValue::Float(clip));
+                                out.push(ListValue::Int(i32::from(flags)));
+                            }
+                            None => {
+                                out.push(ListValue::Int(0));
+                                out.push(ListValue::Float(0.0));
+                                out.push(ListValue::Float(0.0));
+                                out.push(ListValue::Int(0));
+                            }
+                        }
+                    }
+                }
+                crate::prim_params::PRIM_MATERIAL => {
+                    // 9228-9230: `(int)part.Material`.
+                    if let Some(part) = &part {
+                        out.push(ListValue::Int(i32::from(part.material)));
+                    }
+                }
                 crate::prim_params::PRIM_POSITION => {
                     // 9232-9234: `SlCompatiblePosition` (1973-1980), the read
                     // `llGetPos` runs — the pose's world position.
@@ -28236,6 +28299,54 @@ impl Scene {
                     // rotation, a child's relative to the root.
                     if let Some(pose) = pose {
                         out.push(ListValue::Rotation(pose.local_rotation));
+                    }
+                }
+                crate::prim_params::PRIM_FLEXIBLE => {
+                    // 9296-9307: `[ FlexiEntry?1:0, FlexiSoftness, FlexiGravity,
+                    // FlexiDrag, FlexiWind, FlexiTension, Vector3(ForceX, ForceY,
+                    // ForceZ) ]`. The entry's bool comes from the blob and the
+                    // seven values from the store beside it, in the pin's order,
+                    // which puts gravity before drag and the softness second.
+                    if let Some(part) = &part {
+                        let (flexi, _) = crate::xml::extra_flexi_light(&part.shape.extra_params);
+                        let held = part.shape.shape_floats;
+                        out.push(ListValue::Int(i32::from(flexi)));
+                        out.push(ListValue::Int(held.softness));
+                        out.push(ListValue::Float(held.gravity));
+                        out.push(ListValue::Float(held.drag));
+                        out.push(ListValue::Float(held.wind));
+                        out.push(ListValue::Float(held.tension));
+                        out.push(ListValue::Vector(held.force));
+                    }
+                }
+                crate::prim_params::PRIM_POINT_LIGHT => {
+                    // 9309-9318: `[ LightEntry?1:0, Vector3(R, G, B),
+                    // LightIntensity, LightRadius, LightFalloff ]`. The cutoff is
+                    // the one light field the getter does not answer.
+                    if let Some(part) = &part {
+                        let (_, light_on) = crate::xml::extra_flexi_light(&part.shape.extra_params);
+                        let held = part.shape.shape_floats;
+                        out.push(ListValue::Int(i32::from(light_on)));
+                        out.push(ListValue::Vector(held.light));
+                        out.push(ListValue::Float(held.intensity));
+                        out.push(ListValue::Float(held.radius));
+                        out.push(ListValue::Float(held.falloff));
+                    }
+                }
+                crate::prim_params::PRIM_TYPE => {
+                    // 9320-9366: the script prim type, then that type's own
+                    // argument elements. Every divisor is the pin's own, single
+                    // or double, and [`crate::prim_shape::get_prim_type_params`]
+                    // carries which is which. The sculpt case's texture is
+                    // resolved here over the `0x30` entry, the way `llGetTexture`
+                    // resolves its own.
+                    if let Some(part) = &part {
+                        let sculpt = crate::xml::extra_sculpt_entry(&part.shape.extra_params)
+                            .map_or(Uuid::nil(), |(texture, _)| texture);
+                        out.extend(crate::prim_shape::get_prim_type_params(
+                            &part.shape,
+                            &crate::gltf::conditional_texture_name_or_uuid(part, sculpt),
+                        ));
                     }
                 }
                 crate::prim_params::PRIM_NAME => {

@@ -77,6 +77,7 @@
 //! `ScheduleFullUpdate`'s sides live in the frame's handlers over the stored
 //! scene's own paths, as Q501's eight rules and Q497's pose handlers do.
 
+use ferroan_scripting::ListValue;
 use uuid::Uuid;
 
 use crate::objects::ObjectShape;
@@ -84,7 +85,7 @@ use crate::prim_appearance::{
     PATH_CURVE1, PATH_CURVE2, PATH_FLEXIBLE, PATH_STRAIGHT, PROFILE_CIRCLE, PROFILE_EQUILATERAL,
     PROFILE_HALF, PROFILE_SQUARE, ShapeFields, apply_shape,
 };
-use crate::xml::extra_sculpt;
+use crate::xml::{extra_sculpt, extra_sculpt_entry};
 
 /// `SceneObjectPart.PrimType`, whose numeric values are the `PRIM_TYPE_*` codes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -279,6 +280,174 @@ pub(crate) fn scene_prim_type(shape: &ObjectShape, ignore_sculpt: bool) -> Scene
     ScenePrimType::Box
 }
 
+/// `PrimitiveBaseShape.HollowShape` as the `PRIM_TYPE` getter's `(int)` reads it
+/// (9330 and its two siblings).
+///
+/// Ferroan keeps no separate field: the hollow shape is the high nibble of
+/// `profile_curve`, which is where the pin's `ProfileCurve` getter puts it
+/// (`PrimitiveBaseShape.cs` 188) and where its setter takes it from (193-206).
+/// That setter replaces an undefined high nibble with `HollowShape.Same`, so a
+/// nibble outside the four answers zero rather than itself, as the match below
+/// does.
+pub(crate) fn get_hollow_shape(shape: &ObjectShape) -> i32 {
+    let nibble = shape.profile_curve & 0xf0;
+    match nibble {
+        16 | 32 | 48 => i32::from(nibble),
+        _ => 0,
+    }
+}
+
+/// `LSLSystemAPI.PrimSlice` 7675-7685 with `DEFAULT_SLICE_VEC` 8757: the
+/// `PRIM_SLICE` getter. A sculpt reads `<0, 1, 0>`; a sphere, torus, tube or
+/// ring reads its profile cut and every other type its path cut, each as
+/// `begin / 50000.0f` and `1 - end / 50000.0f` over the pin's `ushort` fields.
+///
+/// This is the read side of [`update_slice`], which writes the same two pairs
+/// for the same type test.
+pub(crate) fn get_prim_slice(shape: &ObjectShape) -> [f32; 3] {
+    let kind = scene_prim_type(shape, false);
+    if kind == ScenePrimType::Sculpt {
+        return [0.0, 1.0, 0.0];
+    }
+    let (begin, end) = if matches!(
+        kind,
+        ScenePrimType::Sphere | ScenePrimType::Torus | ScenePrimType::Tube | ScenePrimType::Ring
+    ) {
+        (shape.profile_begin, shape.profile_end)
+    } else {
+        (shape.path_begin, shape.path_end)
+    };
+    [
+        f32::from(begin) / 50000.0f32,
+        1.0f32 - f32::from(end) / 50000.0f32,
+        0.0,
+    ]
+}
+
+/// The `PRIM_TYPE` getter (`LSLSystemAPI.cs` 9320-9366): the script prim type,
+/// then that type's own argument elements in the pin's order.
+///
+/// The divisors are the pin's own mix. `50000.0f` and `100.0f` are single
+/// literals and divide in single precision; `50000.0`, `66.666667` and `100.0`
+/// carry a `.` and no `f`, so they are doubles and divide in double precision
+/// before the surrounding `(float)` cast. Case 3 divides the profile hollow by
+/// the single `50000.0f` where cases 0-2 and 4-6 divide it by the double
+/// `50000.0`, and the last three elements of cases 4-6 are double throughout.
+/// The difference is in the last bits, so it is followed rather than normalised.
+///
+/// The part is not needed here: `sculpt_name` is the sculpt case's first
+/// element already resolved. The caller runs `ConditionalTextureNameOrUUID`
+/// over the entry's texture
+/// ([`crate::gltf::conditional_texture_name_or_uuid`]) and hands the text in,
+/// as it does for every other key this row answers, and the helper reads it
+/// only when the type is seven.
+pub(crate) fn get_prim_type_params(shape: &ObjectShape, sculpt_name: &str) -> Vec<ListValue> {
+    let prim_type = get_script_prim_type(shape);
+    let mut out = vec![ListValue::Int(prim_type)];
+    let hollow = || ListValue::Int(get_hollow_shape(shape));
+    let twist = || {
+        ListValue::Vector([
+            f32::from(shape.path_twist_begin) / 100.0f32,
+            f32::from(shape.path_twist) / 100.0f32,
+            0.0,
+        ])
+    };
+    let path_cut = || {
+        ListValue::Vector([
+            f32::from(shape.path_begin) / 50000.0f32,
+            1.0f32 - f32::from(shape.path_end) / 50000.0f32,
+            0.0,
+        ])
+    };
+    let profile_cut = || {
+        ListValue::Vector([
+            f32::from(shape.profile_begin) / 50000.0f32,
+            1.0f32 - f32::from(shape.profile_end) / 50000.0f32,
+            0.0,
+        ])
+    };
+    let scales = || {
+        ListValue::Vector([
+            1.0f32 - (f32::from(shape.path_scale_x) / 100.0f32 - 1.0f32),
+            1.0f32 - (f32::from(shape.path_scale_y) / 100.0f32 - 1.0f32),
+            0.0,
+        ])
+    };
+    let shear = || {
+        // `(sbyte)` of the pin's `byte` field: ferroan stores the wrapped byte.
+        ListValue::Vector([
+            unpack_path_shear(shape.path_shear_x as i8),
+            unpack_path_shear(shape.path_shear_y as i8),
+            0.0,
+        ])
+    };
+    match prim_type {
+        // 9327-9336: box, cylinder and prism — the profile cut, the hollow in
+        // double, the twist, the scales and the shear.
+        0..=2 => {
+            out.push(hollow());
+            out.push(profile_cut());
+            out.push(ListValue::Float(
+                (f64::from(shape.profile_hollow) / 50000.0) as f32,
+            ));
+            out.push(twist());
+            out.push(scales());
+            out.push(shear());
+        }
+        // 9337-9343: sphere — the path cut, the hollow in single, the twist and
+        // the profile cut.
+        3 => {
+            out.push(hollow());
+            out.push(path_cut());
+            out.push(ListValue::Float(
+                f32::from(shape.profile_hollow) / 50000.0f32,
+            ));
+            out.push(twist());
+            out.push(profile_cut());
+        }
+        // 9349-9363: torus, tube and ring — the path cut, the hollow in double,
+        // the twist, the scales, the shear, the profile cut, the taper, the
+        // revolutions over the pin's double `66.666667`, and the offset and skew
+        // in double.
+        4..=6 => {
+            out.push(hollow());
+            out.push(path_cut());
+            out.push(ListValue::Float(
+                (f64::from(shape.profile_hollow) / 50000.0) as f32,
+            ));
+            out.push(twist());
+            out.push(scales());
+            out.push(shear());
+            out.push(profile_cut());
+            out.push(ListValue::Vector([
+                f32::from(shape.path_taper_x) / 100.0f32,
+                f32::from(shape.path_taper_y) / 100.0f32,
+                0.0,
+            ]));
+            out.push(ListValue::Float(
+                (f64::from(shape.path_revolutions) / 66.666667 + 1.0) as f32,
+            ));
+            out.push(ListValue::Float(
+                (f64::from(shape.path_radius_offset) / 100.0) as f32,
+            ));
+            out.push(ListValue::Float(
+                (f64::from(shape.path_skew) / 100.0) as f32,
+            ));
+        }
+        // 9344-9348: sculpt — the texture as a script may see it and the type.
+        // `get_script_prim_type` answers 7 only when the entry is there, and the
+        // zero pair is what an absent one would leave behind.
+        7 => {
+            let kind = extra_sculpt_entry(&shape.extra_params).map_or(0, |(_, kind)| kind);
+            out.push(ListValue::Text(sculpt_name.as_bytes().to_vec()));
+            out.push(ListValue::Int(i32::from(kind)));
+        }
+        // Unreachable: `get_script_prim_type` answers one of the eight.
+        _ => {}
+    }
+    out
+}
+
 /// `SceneObjectPart.UpdateSlice` 5244-5289, without its physics, group-changed
 /// and full-update sides. Returns whether the slice moved, which is the pin's
 /// `updatePossiblyNeeded` and the only thing its callers act on.
@@ -399,6 +568,11 @@ pub(crate) fn set_primitive_block_shape_params(
 }
 
 /// `SetPrimitiveShapeParamsCommon` 8827-8854 — the box, cylinder and prism path.
+///
+/// The nine parameters are the pin's nine arguments in its own order, one for
+/// one, so that a reading of this signature against 8827-8835 needs no
+/// translation; the lint's seven is not a shape this port may improve on.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn set_primitive_shape_params_common(
     shape: &mut ObjectShape,
     holeshape: i32,
@@ -475,6 +649,10 @@ pub(crate) fn set_primitive_shape_params_sphere(
 }
 
 /// `SetPrimitiveShapeParamsTorus` 8879-8928 — the torus, tube and ring path.
+///
+/// The thirteen parameters are the pin's thirteen arguments in its own order,
+/// one for one; see the note on `set_primitive_shape_params_common`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn set_primitive_shape_params_torus(
     shape: &mut ObjectShape,
     holeshape: i32,
@@ -559,7 +737,7 @@ pub(crate) fn set_primitive_shape_params_sculpt(
     const SCULPT_TYPE_MASK: i32 = 0x0f;
     let sculpt_type = type_bits & SCULPT_TYPE_MASK;
     let sculpt_options = type_bits & !SCULPT_TYPE_MASK;
-    let type_bits = if matches!(sculpt_type, 1 | 2 | 3 | 4) {
+    let type_bits = if matches!(sculpt_type, 1..=4) {
         type_bits
     } else {
         sculpt_options | 1
@@ -1200,5 +1378,217 @@ mod tests {
         // The extra-parameters blob is not one of the eighteen, so a shape
         // write leaves it alone.
         assert_eq!(value.extra_params, shape().extra_params);
+    }
+
+    /// The high nibble of `profile_curve`, which is where the pin's
+    /// `HollowShape` lives (`PrimitiveBaseShape.cs` 188-206).
+    #[test]
+    fn the_hollow_getter_answers_the_four_nibbles_and_zero_otherwise() {
+        let mut value = shape();
+        for (nibble, want) in [(0x00u8, 0), (0x10, 16), (0x20, 32), (0x30, 48)] {
+            value.profile_curve = nibble | 1;
+            assert_eq!(get_hollow_shape(&value), want, "nibble {nibble:#04x}");
+        }
+        // The low nibble is not part of it: this is the shape the prim-type walk
+        // above reads as a sphere, and the getter still answers the hollow.
+        value.profile_curve = 48 | PROFILE_HALF;
+        assert_eq!(get_hollow_shape(&value), 48);
+        // A nibble the enum does not define answers `Same`, not itself: the
+        // pin's setter validates with `Enum.IsDefined` and falls back (200-206).
+        value.profile_curve = 0x50 | PROFILE_SQUARE;
+        assert_eq!(get_hollow_shape(&value), 0);
+        value.profile_curve = 0x40;
+        assert_eq!(get_hollow_shape(&value), 0);
+    }
+
+    /// The read side of [`update_slice`]: the same type test picks the same pair.
+    #[test]
+    fn the_slice_getter_reads_back_the_pair_the_type_walk_picks() {
+        // A box carries its cut on the path pair.
+        let mut value = shape();
+        set_profile(&mut value, PROFILE_SQUARE, PATH_STRAIGHT);
+        assert!(update_slice(&mut value, 0.1, 0.9));
+        assert_eq!((value.path_begin, value.path_end), (5000, 5000));
+        assert_eq!(get_prim_slice(&value), [0.1, 0.9, 0.0]);
+
+        // A sphere carries it on the profile pair, and the getter reads that
+        // pair for the sphere too. `1 - 0.8` truncated the stored end down to
+        // 9999, so the read-back is not the 0.8 that went in: the getter answers
+        // what is stored, which is what the pin answers.
+        set_profile(&mut value, PROFILE_HALF, PATH_CURVE2);
+        assert!(update_slice(&mut value, 0.2, 0.8));
+        assert_eq!((value.profile_begin, value.profile_end), (10000, 9999));
+        let cut = get_prim_slice(&value);
+        assert!(
+            (cut[0] - 0.2).abs() < 1e-6,
+            "the begin read back as {}",
+            cut[0]
+        );
+        assert!(
+            (cut[1] - 0.80002).abs() < 1e-6,
+            "the end read back as {}, not the 0.80002 the stored 9999 gives",
+            cut[1]
+        );
+
+        // A sculpt has no cut at all and answers the pin's `DEFAULT_SLICE_VEC`
+        // (8757), whatever its two pairs hold.
+        let sculpt = sculpted();
+        assert_eq!(get_prim_slice(&sculpt), [0.0, 1.0, 0.0]);
+    }
+
+    /// 9327-9336 through the setter the write arm uses. The fixture is the one
+    /// `common_shape_params_uses_the_double_two_and_packs_the_shear` already
+    /// pins, with the box fudge and a hollow the getter must report.
+    #[test]
+    fn the_type_getter_answers_seven_elements_for_a_box() {
+        let mut value = shape();
+        value.path_curve = PATH_STRAIGHT;
+        set_primitive_shape_params_common(
+            &mut value,
+            32,
+            [0.1, 0.9, 0.0],
+            0.25,
+            [0.2, -0.2, 0.0],
+            [0.5, 1.5, 0.0],
+            [0.25, -0.25, 0.0],
+            [0.1, 0.9, 0.0],
+            1,
+        );
+        assert_eq!(get_script_prim_type(&value), 0);
+        // 32 is the square hollow and the fudge makes the profile nibble square.
+        assert_eq!(value.profile_curve, 33);
+
+        let got = get_prim_type_params(&value, "");
+        // One element for the type, then six: the hollow, the profile cut, the
+        // hollow as a float, the twist, the scales and the shear.
+        assert_eq!(got.len(), 7);
+        assert_eq!(got[0], ListValue::Int(0));
+        assert_eq!(got[1], ListValue::Int(32));
+        assert_eq!(got[2], ListValue::Vector([0.1, 0.9, 0.0]));
+        // The double `50000.0` over the stored 12500, then cast back.
+        assert_eq!(got[3], ListValue::Float(0.25));
+        assert_eq!(got[4], ListValue::Vector([0.2, -0.2, 0.0]));
+        assert_eq!(got[5], ListValue::Vector([0.5, 1.5, 0.0]));
+        // The shear comes back out through `(sbyte)` of the stored byte: 231 is
+        // -25, and `unpack_path_shear(-25)` is -0.25.
+        assert_eq!(got[6], ListValue::Vector([0.25, -0.25, 0.0]));
+        // The caller's resolved sculpt name is not read for a type below seven.
+        let ignored = get_prim_type_params(&value, "not used");
+        assert_eq!(ignored, got);
+    }
+
+    /// 8443-8452 sets the path curve to Curve1 and fudges five, then
+    /// 9337-9343 answers the type, the hollow, the *path* cut, the hollow as a
+    /// single-precision float, the twist and the profile cut.
+    #[test]
+    fn the_type_getter_answers_six_elements_for_a_sphere() {
+        let mut value = shape();
+        value.path_curve = PATH_CURVE1;
+        set_primitive_shape_params_sphere(
+            &mut value,
+            16,
+            [0.2, 0.8, 0.0],
+            0.1,
+            [0.0, 0.0, 0.0],
+            [0.3, 0.7, 0.0],
+            5,
+        );
+        assert_eq!(get_script_prim_type(&value), 3);
+        assert_eq!(value.profile_curve, 21);
+        // The path pair is the cut pair the helper copied before the dimple
+        // rewrote the profile pair, and `1 - 0.8` truncated its end to 9999.
+        assert_eq!((value.path_begin, value.path_end), (10000, 9999));
+        assert_eq!((value.profile_begin, value.profile_end), (15000, 15000));
+
+        let got = get_prim_type_params(&value, "");
+        assert_eq!(got.len(), 6);
+        assert_eq!(got[0], ListValue::Int(3));
+        assert_eq!(got[1], ListValue::Int(16));
+        assert_eq!(got[2], ListValue::Vector([0.2, 0.80002, 0.0]));
+        // Case 3 divides by the single `50000.0f` where cases 0-2 and 4-6 divide
+        // by the double `50000.0`; both answer 0.1 over the stored 5000.
+        assert_eq!(got[3], ListValue::Float(0.1));
+        assert_eq!(got[4], ListValue::Vector([0.0, 0.0, 0.0]));
+        assert_eq!(got[5], ListValue::Vector([0.3, 0.7, 0.0]));
+    }
+
+    /// 9349-9363, eleven elements after the type. The last three are the ones
+    /// whose divisors carry no `f`, so they divide in double precision and are
+    /// cast back; the fixture is the torus the single-precision `2` test above
+    /// already pins, with fudge zero so the profile nibble is a circle.
+    #[test]
+    fn the_type_getter_answers_twelve_elements_for_a_torus() {
+        let mut value = shape();
+        value.path_curve = PATH_CURVE1;
+        set_primitive_shape_params_torus(
+            &mut value,
+            0,
+            [0.0, 1.0, 0.0],
+            0.0,
+            [0.0, 0.0, 0.0],
+            [0.5, 0.25, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.2, 0.8, 0.0],
+            [0.5, -0.5, 0.0],
+            2.5,
+            0.5,
+            0.25,
+            0,
+        );
+        assert_eq!(get_script_prim_type(&value), 4);
+        assert_eq!(value.profile_curve, 0);
+
+        let got = get_prim_type_params(&value, "");
+        assert_eq!(got.len(), 12);
+        assert_eq!(got[0], ListValue::Int(4));
+        assert_eq!(got[1], ListValue::Int(0));
+        // The path pair is the block's cut pair, copied before the profile band
+        // was recomputed, so both ends are zero.
+        assert_eq!(got[2], ListValue::Vector([0.0, 1.0, 0.0]));
+        assert_eq!(got[3], ListValue::Float(0.0));
+        assert_eq!(got[4], ListValue::Vector([0.0, 0.0, 0.0]));
+        // `1 - (150/100 - 1)` and `1 - (175/100 - 1)`.
+        assert_eq!(got[5], ListValue::Vector([0.5, 0.25, 0.0]));
+        assert_eq!(got[6], ListValue::Vector([0.0, 0.0, 0.0]));
+        assert_eq!(got[7], ListValue::Vector([0.2, 0.80002, 0.0]));
+        assert_eq!(got[8], ListValue::Vector([0.5, -0.5, 0.0]));
+        // `(float)(100 / 66.666667 + 1.0)`: the double quotient is
+        // 1.4999999925, which rounds to 2.5 in single precision.
+        assert_eq!(got[9], ListValue::Float(2.5));
+        assert_eq!(got[10], ListValue::Float(0.5));
+        assert_eq!(got[11], ListValue::Float(0.25));
+    }
+
+    /// 9344-9348: the resolved texture text and the stored type byte. The name
+    /// is handed in already resolved, so the helper only carries its bytes.
+    #[test]
+    fn the_type_getter_answers_three_elements_for_a_sculpt() {
+        let mut value = sculpted();
+        set_profile(&mut value, PROFILE_CIRCLE, PATH_CURVE1);
+        assert_eq!(get_script_prim_type(&value), 7);
+
+        let got = get_prim_type_params(&value, "sculpt map");
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[0], ListValue::Int(7));
+        assert_eq!(got[1], ListValue::Text(b"sculpt map".to_vec()));
+        assert_eq!(got[2], ListValue::Int(1));
+
+        // The type comes from the entry, not from the shape fields: rewrite the
+        // payload and the answer follows.
+        let mut payload = [0u8; 17];
+        payload[16] = 4;
+        value.extra_params = crate::xml::apply_extra_param(&[], 0x30, true, &payload)
+            .expect("a 17-byte sculpt payload is inside the extra-parameters bound");
+        assert_eq!(extra_sculpt(&value.extra_params), Some(4));
+        assert_eq!(
+            get_prim_type_params(&value, "sculpt map")[2],
+            ListValue::Int(4)
+        );
+
+        // A name the inventory does not resolve to is the caller's problem: the
+        // frame arm resolves it to the uuid's own text and passes that in.
+        let nil = Uuid::nil().to_string();
+        let got = get_prim_type_params(&value, &nil);
+        assert_eq!(got[1], ListValue::Text(nil.into_bytes()));
     }
 }
