@@ -36958,6 +36958,7 @@ mod tests {
     mod set_home;
     mod simulator_data_replay;
     mod simulator_replay;
+    mod sit_target_replay;
     mod speed_replay;
     mod stand_pose_replay;
     mod status_replay;

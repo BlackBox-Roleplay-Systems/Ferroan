@@ -7,10 +7,12 @@ six dispatch arms in name order and the module declaration in `src/frame.rs`.
 They bind to the sit path that already exists and open no second one: the
 occupancy a sit records is `Scene::sit_claims`, the pin's `SitTargetAvatar`
 (`SceneObjectPart.cs` 1619, written by `AddSittingAvatar` 5867-5868 and cleared
-by `RemoveSittingAvatar` 5892-5901), the seat an avatar holds is
-`Body::sitting_on`, reading the pin's `ParentID`, and `llUnSit` stands through
-`Scene::stand_up_presence`, the region's one stand path, over Q198's
-viewer-facing sit and Q199a's physics sit host ([physics-sit-host-q199a.md](physics-sit-host-q199a.md),
+by `RemoveSittingAvatar` 5892-5901), the seat an avatar holds is the one the
+pin's `ParentID` names, read across both of Ferroan's pipelines — the viewer's
+`Avatar::seat` and the NPC door's `Body::sitting_on` — and `llUnSit` stands
+through the region's own door for whichever of the two holds it, over Q198's
+viewer-facing sit, Q199a's physics sit host and Q199b's stand
+([physics-sit-host-q199a.md](physics-sit-host-q199a.md),
 and [sit.md](sit.md) for the seat itself). The six bindings are ids 47900-47905
 under `crates/ferroan-scripting/src/bindings/` on the `ll` table, their argument
 letters and result kinds following the pin's signatures: `llSitTarget` 4038-4042,
@@ -46,8 +48,11 @@ owner, or a god. There is no owner case — the 4082 comment records that the ow
 is no exception and 4083 that Halcyon and YEngine have none either — so a refusal
 is the pin's silence. A null host, an empty or unparseable id, no presence, or a
 presence not seated on an object (`ParentID == 0`) all return without standing
-anyone, and the stand runs through `Scene::stand_up_presence` (Q199b), nothing
-here standing anyone a second way.
+anyone. The stand runs through the region's own door for the pipeline the seat
+came from — `Scene::clear_seat` for the viewer's record and
+`Scene::stand_up_presence` for the NPC's (Q199b) — because each releases the
+seat its own pipeline holds, so neither leaves a seat reference behind; nothing
+here stands anyone a third way.
 
 `llSitOnLink` (21196-21252) is the row's recorded divergence. The pin's codes in
 its order are -1 for a null host or an id that does not parse, -3
@@ -78,8 +83,17 @@ script-set target survives a Ferroan restart is not settled by this row, which
 touches neither the save nor the load path. [docs/found/Q479.md](../../../docs/found/Q479.md)
 records both.
 
-The row's tests are the three pure value-rule unit tests beside the handlers,
-over the clamp, the normalisation and the active/inactive edit. The script
-oracle's recording and the live bot sit/unseat comparison the row asks for are
-not yet carried, so both are pending and not claimed here; the handler-level
-behavioural tests they would drive are owed with them.
+The row's tests come in two layers. Beside the handlers are the pure value-rule
+unit tests, over the clamp, the normalisation and the active/inactive edit. In
+`src/frame/tests/sit_target_replay.rs` the six calls are driven through
+`Scene::scene_call`, the door the bindings reach, on frames built by hand: the
+two writers' edit read back out of the store, `llLinkSitTarget`'s selection at a
+child link, at a number past the last prim and at `LINK_SET`, the two readers'
+claim over a live presence and over one whose agent has left, `llUnSit`'s stand
+on the seat's own group for a viewer and for an NPC seated through the NPC
+module's own door, and on the host owner's parcel powers against a stranger's,
+the calls that name no sitter, and `llSitOnLink`'s -1 and -3. What
+those assert is what the handlers answer, for figures read off the pin; they are
+not a capture of it. The script oracle's recording of the same six calls and the
+live bot sit/unseat comparison are not yet carried, so both stay pending and not
+claimed here.

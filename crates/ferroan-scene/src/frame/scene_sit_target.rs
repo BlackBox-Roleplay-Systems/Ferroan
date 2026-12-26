@@ -147,8 +147,16 @@ impl Scene {
     /// ([`Self::has_parcel_powers`], the pin's `HasParcelPowers` 11149-11164 at
     /// the agent's `AbsolutePosition`). There is no owner case: the 4083 comment
     /// records that Halcyon and YEngine have none either, so a refusal is the
-    /// pin's silence. The stand runs through [`Scene::stand_up_presence`], the
-    /// region's own stand path (Q199b); nothing here stands anyone a second way.
+    /// pin's silence.
+    ///
+    /// The pin reads the presence's own `ParentID`, which both of its sit
+    /// pipelines write, so the seat is read across both here: the viewer's
+    /// `Avatar::seat` first and the NPC door's body seat after it, the read
+    /// [`Scene::sitting_roots`] and [`Scene::seated_stand_seat`] make. The stand
+    /// then runs through the region's own door for that pipeline, Q199b's —
+    /// [`Scene::clear_seat`] releases the viewer's record and
+    /// [`Scene::stand_up_presence`] the NPC's, so a stand leaves no seat
+    /// reference behind on either. Nothing here stands anyone a third way.
     pub(super) fn scene_un_sit(&mut self, call: &SceneCall) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
         let Some(host) = self.scene_owner_local(&call.owner) else {
@@ -168,16 +176,18 @@ impl Scene {
         // false answer gives, so the parsed id is read straight through.
         let target = crate::omv_uuid(text);
         // The seat and the agent's position are read together, then the borrow
-        // drops before the stand: `sitting_on()` is the pin's `ParentID` and the
-        // record [`Scene::stand_up_presence`] stands from, and `pose.position`
-        // is its `AbsolutePosition`, the point the land lookup reads.
+        // drops before the stand: the pin's `ParentID` is the presence's own, so
+        // it is read across both pipelines — the viewer's `Avatar::seat` and the
+        // NPC door's `sitting_on()` — and `pose.position` is its
+        // `AbsolutePosition`, the point the land lookup reads.
         let seated = self.presences.get(&target).and_then(|avatar| {
-            avatar
-                .body
-                .sitting_on()
-                .map(|seat| (seat.group_local_id, avatar.pose.position))
+            let viewer = avatar.seat.as_ref();
+            let seat_root = viewer
+                .map(|seat| seat.root_local)
+                .or_else(|| avatar.body.sitting_on().map(|seat| seat.group_local_id))?;
+            Some((viewer.is_some(), seat_root, avatar.pose.position))
         });
-        let Some((seat_group, position)) = seated else {
+        let Some((viewer, seat_group, position)) = seated else {
             return gone;
         };
         let Some(host_facts) = self.objects.describe(host) else {
@@ -191,7 +201,13 @@ impl Scene {
             self.has_parcel_powers(host_facts.owner_id, position)
         };
         if stand {
-            self.stand_up_presence(target);
+            // The door the seat came from: each releases its own record, and the
+            // other's would leave the seat reference bound.
+            if viewer {
+                self.clear_seat(target);
+            } else {
+                self.stand_up_presence(target);
+            }
         }
         SceneAnswer::Value(SceneValue::Void)
     }
