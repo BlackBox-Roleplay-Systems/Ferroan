@@ -345,6 +345,35 @@ impl StaffGate {
         self.is_god(agent, None)
     }
 
+    /// `Scene.Permissions.IsAdministrator`, the read the set-home chain asks
+    /// first (`LandManagementModule.cs` 2666, Q658b). It is not
+    /// [`Self::is_administrator`]: that one is the permissions module's own
+    /// handler (`PermissionsModule.cs` 617-631), which exists only under a
+    /// module, whereas this is the event the handler is subscribed to
+    /// (`PermissionsModule.cs` 257). With no module registered the event has
+    /// no handler and the event answers **true** for every agent
+    /// (`Scene.Permissions.cs` 911-923), so a region with no permissions
+    /// module admits everyone here — the opposite of
+    /// [`Self::is_administrator`], and the same inversion
+    /// [`Self::bypasses`] and [`Self::can_issue_estate_command`] already carry.
+    ///
+    /// The set-home chain asks `IsAdministrator` and then `IsGod` (2666-2667),
+    /// which are byte-identical at this pin and raise the same event
+    /// (`Scene.Permissions.cs` 883-895 and 911-923), so one call answers both
+    /// arms and the second cannot disagree with the first.
+    ///
+    /// `StaffPermissions::Bypass` is the module loaded with
+    /// `serverside_object_permissions` off (`StaffPermissions::read` in
+    /// `config.rs`): the handler exists and runs, so this asks it. The event
+    /// has no bypass rung of its own, unlike `CanIssueEstateCommand`, which
+    /// checks the bypass value first.
+    pub fn is_scene_administrator(&self, agent: Uuid) -> bool {
+        match self.permissions {
+            StaffPermissions::NoModule => true,
+            StaffPermissions::Bypass | StaffPermissions::Enforce => self.is_administrator(agent),
+        }
+    }
+
     /// `IsGod` or `IsEstateManager`. Either one skips the root-agent count.
     pub fn bypasses(&self, agent: Uuid, level: Option<i32>) -> bool {
         if self.permissions == StaffPermissions::NoModule {
@@ -943,6 +972,89 @@ mod tests {
         let gate = sample(false, false, false, false);
         gate.note_level(Uuid::from_u128(3), GOD_USER_LEVEL);
         assert!(!gate.can_issue_estate_command(Uuid::from_u128(3)));
+    }
+
+    /// `Scene.Permissions.IsAdministrator` (911-923) and `IsGod` (883-895),
+    /// the two arms the set-home chain asks in turn (`LandManagementModule.cs`
+    /// 2666-2667, Q658b). At this pin the two bodies are byte-identical and
+    /// walk the same `OnIsAdministrator` event (160), so one read answers both
+    /// arms and the second cannot disagree with the first. What separates this
+    /// from [`StaffGate::is_administrator`] is the module, not the event: that
+    /// one is the handler's own rules and reports no administrator with no
+    /// module registered, while the event has no handler to run and answers
+    /// **true** for every agent, the nil UUID included (`Scene.Permissions.cs`
+    /// 894, 922). The fixture's `allow-god-without-a-permissions-module` case
+    /// is that second half, recorded at the pin.
+    #[test]
+    fn the_scene_administrator_read_is_the_event_and_not_the_handler() {
+        let owner = Uuid::from_u128(1);
+        let manager = Uuid::from_u128(2);
+        let stranger = Uuid::from_u128(4);
+        // The module registered and enforcing: the event reaches the handler,
+        // so this is `PermissionsModule.IsAdministrator` (617-631), whose two
+        // estate arms each answer under their own key — `m_RegionOwnerIsAdmin`
+        // at 622 and `m_RegionManagerIsAdmin` at 625 — and whose last arm is
+        // `IsGridAdministrator` (640-660) at a level of 200 and above (652,
+        // 656). Neither estate key is on here, so neither estate identity is
+        // an administrator and the grid level is the only arm left.
+        let gate = sample(true, false, false, false);
+        assert!(
+            !gate.is_scene_administrator(owner),
+            "the owner without its key"
+        );
+        assert!(
+            !gate.is_scene_administrator(manager),
+            "the manager without its"
+        );
+        assert!(!gate.is_scene_administrator(stranger), "a stranger");
+        assert!(
+            !gate.is_scene_administrator(Uuid::nil()),
+            "the handler rejects nil before any rule (619-620)"
+        );
+        gate.note_level(stranger, GOD_USER_LEVEL);
+        assert!(gate.is_scene_administrator(stranger), "a grid god at 200");
+        gate.note_level(stranger, GOD_USER_LEVEL - 1);
+        assert!(!gate.is_scene_administrator(stranger), "199 is not a god");
+        // Each estate key is its own arm, so each is turned on on its own: the
+        // owner's makes the owner an administrator and leaves the manager, and
+        // the manager's makes the manager one. A handler-less region answers
+        // true for all three either way, which is the difference the rest of
+        // this test drives.
+        let owner_keyed = sample(true, true, false, false);
+        assert!(
+            owner_keyed.is_scene_administrator(owner),
+            "the owner under its key"
+        );
+        assert!(
+            !owner_keyed.is_scene_administrator(manager),
+            "the manager under the owner's"
+        );
+        let manager_keyed = sample(true, false, true, false);
+        assert!(
+            manager_keyed.is_scene_administrator(manager),
+            "the manager under its key"
+        );
+        // Bypass keeps the module loaded, so the handler still runs and a
+        // stranger at 199 is still not an administrator: the difference below
+        // is the module and not the ini key.
+        let mut bypassed = sample(true, false, false, false);
+        bypassed.permissions = StaffPermissions::Bypass;
+        bypassed.note_level(stranger, GOD_USER_LEVEL - 1);
+        assert!(!bypassed.is_scene_administrator(stranger));
+        // No module: the event has no handler and answers true for everyone,
+        // while the handler's rules are gone and `is_administrator` reports no
+        // administrator for the same agent. That difference is the whole
+        // reason the chain asks this read and not the other.
+        let mut handlerless = sample(true, false, false, false);
+        handlerless.permissions = StaffPermissions::NoModule;
+        assert!(handlerless.is_scene_administrator(stranger));
+        assert!(handlerless.is_scene_administrator(owner));
+        assert!(
+            handlerless.is_scene_administrator(Uuid::nil()),
+            "the handler-less event answers for the nil UUID too (894, 922)"
+        );
+        assert!(!handlerless.is_administrator(stranger));
+        assert!(!handlerless.is_administrator(Uuid::nil()));
     }
 
     /// The `estateaccessdelta` manager ladder (Q617), in the pin's order: the

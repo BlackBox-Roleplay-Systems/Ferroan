@@ -64,7 +64,10 @@ use ferroan_types::{
 use uuid::Uuid;
 
 use crate::take::{ITEM_FLAG_HAS_MULTIPLE_ITEMS, ITEM_FLAG_SLAM_PERM};
-use crate::xml::{bounded, check_prim_count, read_original, sanitize_xml, unix_now};
+use crate::xml::{
+    bounded, check_prim_count, read_original, read_original_at_first_root_part, sanitize_xml,
+    unix_now,
+};
 use crate::{ObjectGroup, ObjectPart};
 
 /// `InventoryItemFlags.ObjectSlamSale` (libopenmetaverse `InventoryManager.cs` 97).
@@ -77,6 +80,17 @@ pub const ITEM_FLAG_OVERWRITE_EVERYONE: u32 = 0x08_0000;
 pub const ITEM_FLAG_OVERWRITE_NEXT_OWNER: u32 = 0x10_0000;
 /// `PCode.Primitive`. `ClearPartAttachmentData` runs only for it.
 const PCODE_PRIM: u8 = 9;
+
+/// `PCode.Grass`, `PCode.NewTree` and `PCode.Tree`
+/// (`PrimitiveBaseShape.cs` 62–65): the system plants an attachment may not
+/// wear, which `InventoryAccessModule.cs` 997–1013 refuses the rez for.
+const PCODE_GRASS: u8 = 95;
+const PCODE_NEW_TREE: u8 = 111;
+const PCODE_TREE: u8 = 255;
+
+/// 1005's refusal, which `SendAgentAlertMessage` carries to the wearer and the
+/// plan's `agent_alert` channel already carries for the missing asset.
+const PLANT_ALERT: &str = "You cannot wear system plants. They could grow roots inside your avatar";
 
 /// The inventory item the rez reads, as `GetItem` returned it. `owner` is
 /// already the rezzing agent: `RezObject` overwrites it (924) before anything
@@ -109,6 +123,22 @@ impl RezItem {
     }
 }
 
+/// The attachment half of a `RezObject` the pin rezzes from an inventory
+/// item: the point and the append bit, split at `AttachmentsModule.cs`
+/// 796–797 (`append = (AttachmentPt & 0x80) != 0`, then `AttachmentPt &=
+/// 0x7f`) before `RezSingleAttachmentFromInventoryInternal` is called, and
+/// handed on to `AttachObjectInternal` at 1359 with the masked point. The
+/// rez reads neither: what the core form does with the flag is `IsAttachment`
+/// on the group and the skipped position, script and update writes, so the
+/// point rides to the frame's apply and not to the worker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttachmentRez {
+    /// The point the mask leaves, `0..=0x7f`.
+    pub point: u8,
+    /// The append, which the pin passes to the attach and not to the rez.
+    pub append: bool,
+}
+
 /// One `RezObject` packet (`HandlerRezObject`, `LLClientView.cs` 9197–9208)
 /// for the region's rez worker. `RemoveItem` is not read by the pin's rez.
 #[derive(Clone, Debug, PartialEq)]
@@ -122,6 +152,10 @@ pub struct RezObjectRequest {
     pub ray_target: Uuid,
     pub ray_end_is_intersection: bool,
     pub rez_selected: bool,
+    /// Q571e's attachment rez. `None` is the packet's own rez and the
+    /// `llRezObject` door, neither of which is one of the pin's two
+    /// `attachment` true calls (1303, 1307).
+    pub attachment: Option<AttachmentRez>,
 }
 
 /// The asset the worker fetched. `Missing` is `AssetService.Get` returning
@@ -151,6 +185,12 @@ pub struct RezFromInventory {
     pub bypass: bool,
     /// `m_Scene.Name`, for the per-object refusal alert.
     pub region_name: String,
+    /// Q571e's attachment rez, carried from the request the worker read so
+    /// the frame's apply can attach what it added. The worker does not read
+    /// it: the pin's `RezObject` overloads pass `attachment` down to the core
+    /// form (902 → 944), which uses it for the group's flag and the writes it
+    /// skips, and `GetObjectsToRez`'s `isAttachment` is the plan's own.
+    pub attachment: Option<AttachmentRez>,
 }
 
 /// What `GetObjectsToRez` returned. `single` is its return value; `broken`
@@ -216,6 +256,22 @@ pub trait RezScene {
 /// reports `object.xml-bytes`, and the plan returns before any check, so
 /// the item is never consumed for an asset this side refused to read.
 pub fn objects_to_rez(data: &[u8]) -> ObjectsToRez {
+    objects_to_rez_with(data, false)
+}
+
+/// `GetObjectsToRez` with the flag (`Scene.Inventory.cs` 3139): the reader
+/// tests `isSingleObject || isAttachment` at 3158 and, when either holds, takes
+/// the whole document through `FromOriginalXmlFormat` as the one object it is —
+/// one group, a zero offset and the group's own bounding box — and returns
+/// before the coalesced branch. Q571e's attachment rez is the second half of
+/// that test, so a coalesced document rezzed as an attachment is never split.
+/// The pin's `FromOriginalXmlFormat` opens with a forward scan to the first
+/// `RootPart` (`SceneObjectSerializer.cs` 116), so the one group of a
+/// coalesced document taken whole is the first member's: when the root is not
+/// a `SceneObjectGroup` for `read_original` to read, the plan reads the
+/// innermost `SceneObjectGroup` enclosing the first `RootPart`
+/// ([`read_original_at_first_root_part`]) instead of planning zero groups.
+fn objects_to_rez_with(data: &[u8], is_attachment: bool) -> ObjectsToRez {
     let mut out = ObjectsToRez {
         single: true,
         ..ObjectsToRez::default()
@@ -232,8 +288,10 @@ pub fn objects_to_rez(data: &[u8]) -> ObjectsToRez {
         return out;
     };
     let now = unix_now();
-    if root.name != "CoalescedObject" {
-        if let Some(group) = read_original(&root, now) {
+    if root.name != "CoalescedObject" || is_attachment {
+        if let Some(group) =
+            read_original(&root, now).or_else(|| read_original_at_first_root_part(&root, now))
+        {
             let (bbox, offset_height) = bounding_box(&group);
             out.groups.push(group);
             out.offsets.push([0.0; 3]);
@@ -571,6 +629,9 @@ pub(crate) fn matrix_axes(rot: [f32; 4]) -> [[f32; 3]; 3] {
 pub fn plan_rez(rez: &RezFromInventory, scene: &mut impl RezScene) -> RezPlan {
     let mut plan = RezPlan::default();
     let item = &rez.item;
+    // Q571e's attachment rez, `None` on the packet's own and on the scripted
+    // door, neither of which is one of the pin's two `attachment` true calls.
+    let attachment = rez.attachment;
     // `assetID.IsZero()` (InventoryAccessModule.cs 950) answers before the
     // asset service is asked: a zero asset rezzes nothing and says nothing.
     if item.asset_id.is_nil() {
@@ -593,7 +654,7 @@ pub fn plan_rez(rez: &RezFromInventory, scene: &mut impl RezScene) -> RezPlan {
         }
         RezAsset::Data(data) => data,
     };
-    let objects = objects_to_rez(data);
+    let objects = objects_to_rez_with(data, attachment.is_some());
     // A broken coalesced member throws in C# before any object or item
     // changes, and an oversized asset is Ferroan's own refusal the pin has
     // no ceiling for; both return before the placement, the checks and
@@ -618,10 +679,25 @@ pub fn plan_rez(rez: &RezFromInventory, scene: &mut impl RezScene) -> RezPlan {
         pos[1] -= bbox[1] / 2.0;
         pos[2] -= bbox[2] / 2.0;
     }
+    // 997–1013: an attachment walks the list for the system plants and the pin
+    // refuses the whole rez with this alert; the plain rez counts prims with no
+    // walk. The test is on each group's root, which is `parts.first()` here as
+    // the placement loop below reads it.
+    if attachment.is_some()
+        && groups
+            .iter()
+            .filter_map(|group| group.parts.first())
+            .any(|root| matches!(root.shape.pcode, PCODE_GRASS | PCODE_NEW_TREE | PCODE_TREE))
+    {
+        plan.agent_alert = Some(PLANT_ALERT.to_owned());
+        return plan;
+    }
     let count = groups.iter().map(|group| group.parts.len()).sum();
     // The client has already taken a no-copy item out of its folder; a refusal
-    // puts it back (1020–1033) with no alert.
-    if !scene.can_rez(count, pos) {
+    // puts it back (1020–1033) with no alert. 1020's own guard ends
+    // `&& !attachment`, so an attachment rezzes whatever the parcel answers and
+    // the no-copy put-back inside it is the attachment's second skip.
+    if attachment.is_none() && !scene.can_rez(count, pos) {
         plan.bulk_update = item.no_copy();
         return plan;
     }
@@ -637,8 +713,16 @@ pub fn plan_rez(rez: &RezFromInventory, scene: &mut impl RezScene) -> RezPlan {
     } else {
         Uuid::nil()
     };
+    // 1183–1195's per-group walk, and its guard ends `&& !isAttachment` exactly
+    // as 1020's does: an attachment rezzes whatever the parcel answers, so the
+    // no-copy put-back at 1192 and the `Can't rez object` alert at 1194 are both
+    // inert for it and the walk does not abort. This is the second of the pin's
+    // two parcel checks and not a duplicate of the first — 1020 counts the whole
+    // rez against the agent's prim allowance and this one asks the parcel about
+    // each group's own position, which for a coalesced document differs by the
+    // offset the placement loop reads. (Q571e)
     for (group, offset) in groups.iter().zip(&offsets) {
-        if !scene.can_rez(group.parts.len(), add(pos, *offset)) {
+        if attachment.is_none() && !scene.can_rez(group.parts.len(), add(pos, *offset)) {
             plan.bulk_update = item.no_copy();
             let parcel = scene
                 .parcel_name(pos)
@@ -657,7 +741,14 @@ pub fn plan_rez(rez: &RezFromInventory, scene: &mut impl RezScene) -> RezPlan {
     }
     let lone = groups.len() == 1;
     for group in &mut groups {
-        pre_rez_group(group, item, lone, from_user_item, rez.propagate);
+        pre_rez_group(
+            group,
+            item,
+            lone,
+            from_user_item,
+            rez.propagate,
+            attachment.is_some(),
+        );
     }
     // The placement loop (1038–1127).
     for (mut group, offset) in groups.into_iter().zip(offsets) {
@@ -669,11 +760,24 @@ pub fn plan_rez(rez: &RezFromInventory, scene: &mut impl RezScene) -> RezPlan {
             root.shape.last_attach_point = root.shape.state;
         }
         reset_ids(&mut group);
-        let selected = rez.rez_selected;
-        if group
-            .parts
-            .first()
-            .is_some_and(|root| root.shape.pcode == PCODE_PRIM)
+        // 1082–1120: the two halves. An attachment takes neither the selection
+        // nor `ClearPartAttachmentData`, and 1108's `AbsolutePosition` write is
+        // the plain rez's, because the seat writes an attachment's own position
+        // (`AttachmentsModule.cs` 1147–1148) and 1101–1107's comment is that
+        // more than one full update during the attachment process makes some
+        // clients fail to display it. The group's `IsAttachment` is scene state
+        // and not plan data: the pin marks it at 1094 inside the same `else`, and
+        // Ferroan's seat writes it through `StoredScene::set_attachment` inside
+        // `attach_object_internal`, where `AttachmentsModule.cs` 1146–1149 has
+        // the point and the offset beside it. Both line numbers are
+        // `InventoryAccessModule.cs`'s and `AttachmentsModule.cs`'s respectively,
+        // and the two files' 1300s are different methods.
+        let selected = rez.rez_selected && attachment.is_none();
+        if attachment.is_none()
+            && group
+                .parts
+                .first()
+                .is_some_and(|root| root.shape.pcode == PCODE_PRIM)
         {
             for part in &mut group.parts {
                 part.shape.state = 0;
@@ -681,16 +785,20 @@ pub fn plan_rez(rez: &RezFromInventory, scene: &mut impl RezScene) -> RezPlan {
         }
         set_group(&mut group, rez.group);
         group.rez_parameter = None;
-        let position = add(pos, offset);
-        set_absolute_position(&mut group, position);
+        if attachment.is_none() {
+            let position = add(pos, offset);
+            set_absolute_position(&mut group, position);
+        }
         plan.groups.push(RezzedGroup {
             group,
             selected,
             from_folder: item.folder,
         });
     }
-    // `DoPostRezWhenFromItem` (1319–1330).
-    plan.consume = !rez.bypass && item.no_copy();
+    // `DoPostRezWhenFromItem` (1319–1330), which 1132 reaches with the flag and
+    // whose own guard is `!isAttachment`: an attachment never loses a no-copy
+    // item, so nothing is consumed and the worker's delete does not run.
+    plan.consume = attachment.is_none() && !rez.bypass && item.no_copy();
     plan
 }
 
@@ -701,6 +809,7 @@ fn pre_rez_group(
     lone: bool,
     from_user_item: Uuid,
     propagate: bool,
+    attachment: bool,
 ) {
     let Some(root) = group.parts.first_mut() else {
         return;
@@ -763,6 +872,17 @@ fn pre_rez_group(
     }
     if let Some(root) = group.parts.first_mut() {
         trim_permissions(root);
+    }
+    // `InventoryAccessModule.cs` 1307–1308, the last write of the loop and the
+    // only place the pin gives a group the item it came from:
+    // `if (isAttachment) so.FromItemID = item.ID`. A plain rez keeps whatever
+    // the serializer read, and the guard above cannot be `item is not null`
+    // because 1035 only reaches this method with one. The id is what makes the
+    // seat's `AttachmentsModule.cs` 725–726 inventory add write a row for the
+    // item instead of taking a copy of the group it just rezzed (751–753).
+    // (Q571e)
+    if attachment {
+        group.from_item_id = item.id;
     }
 }
 
@@ -1127,6 +1247,7 @@ mod tests {
                 Uuid::nil()
             };
             let rez = RezFromInventory {
+                attachment: None,
                 item: item_of(&want["item"]),
                 asset: asset_of(assets, &want["asset"]),
                 ray_start: vector(&ray["rayStart"]),
@@ -1332,6 +1453,7 @@ mod tests {
         );
 
         let rez = RezFromInventory {
+            attachment: None,
             item: RezItem {
                 id: Uuid::from_u128(0x51),
                 asset_id: Uuid::from_u128(0x52),
@@ -1382,6 +1504,299 @@ mod tests {
         assert!(scene.checks.is_empty(), "the plan returns before any check");
     }
 
+    /// Q571e: an attachment walks the list for the system plants and the pin
+    /// refuses the whole rez with 1005's alert (997–1013), before the placement
+    /// check and before `DoPreRezWhenFromItem`, so nothing is rezzed, the plan
+    /// says nothing else, and a no-copy item stays in the folder. The same asset
+    /// rezzes for the packet, which is what makes the walk the attachment's own
+    /// and not the rez's.
+    #[test]
+    fn an_attachment_refuses_a_system_plant_and_the_plain_rez_does_not() {
+        use crate::xml::{blank_part, to_original_xml};
+        let mut part = blank_part();
+        part.uuid = Uuid::from_u128(0x81);
+        part.name = "Grass".into();
+        part.owner_id = Uuid::parse_str(REZZER).expect("rezzer");
+        part.shape.pcode = PCODE_GRASS;
+        part.shape.scale = [0.5; 3];
+        let group = ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let asset = RezAsset::Data(to_original_xml(&group).into_bytes());
+        let item = RezItem {
+            id: Uuid::from_u128(0x51),
+            asset_id: Uuid::from_u128(0x52),
+            folder: Uuid::from_u128(0x53),
+            owner: Uuid::parse_str(REZZER).expect("rezzer"),
+            name: "Grass".into(),
+            description: String::new(),
+            current_permissions: PERM_ALL & !PERM_COPY,
+            base_permissions: PERM_ALL & !PERM_COPY,
+            next_permissions: PERM_MOVE,
+            everyone_permissions: 0,
+            group_permissions: 0,
+            flags: 0,
+            sale_type: 0,
+            sale_price: 0,
+        };
+        let scene = || FixtureScene {
+            rez: RezRay {
+                start: [128.0, 128.0, 40.0],
+                end: [128.0, 128.0, 25.0],
+                intersection: false,
+                target: false,
+                water: 0.0,
+            },
+            deny_at_or_above_x: None,
+            checks: Vec::new(),
+        };
+        let mut worn = scene();
+        let plan = plan_rez(
+            &attachment_rez(
+                &item,
+                &asset,
+                Some(AttachmentRez {
+                    point: 4,
+                    append: false,
+                }),
+            ),
+            &mut worn,
+        );
+        assert!(plan.groups.is_empty(), "nothing is rezzed");
+        // The pin's own literal, not `PLANT_ALERT`: the constant is what the code
+        // under test writes, so comparing against it witnesses only that the
+        // constant equals itself. 1007 is the `SendAgentAlertMessage` call inside
+        // the 1004–1005 `PCode.Grass || PCode.NewTree || PCode.Tree` test, whose
+        // comment at 1006 is `// dont wear vegetables`.
+        assert_eq!(
+            plan.agent_alert.as_deref(),
+            Some("You cannot wear system plants. They could grow roots inside your avatar"),
+            "1007's refusal, which SendAgentAlertMessage carries"
+        );
+        assert!(plan.alert.is_none(), "the per-object refusal never runs");
+        assert!(!plan.bulk_update, "no put-back runs");
+        assert!(!plan.consume, "a no-copy attachment item is never lost");
+        assert!(worn.checks.is_empty(), "the plan returns before any check");
+
+        let mut packet = scene();
+        let plan = plan_rez(&attachment_rez(&item, &asset, None), &mut packet);
+        assert!(plan.agent_alert.is_none(), "the plain rez does not walk");
+        assert_eq!(plan.groups.len(), 1, "the plant rezzes for the packet");
+        assert!(plan.consume, "a no-copy item is consumed on that path");
+        assert!(!packet.checks.is_empty(), "the placement check ran");
+    }
+
+    /// Q571e: an attachment skips the parcel refusal at 1020 (`&& !attachment`),
+    /// the selection at 1084, `ClearPartAttachmentData` at 1090 and the position
+    /// write at 1108, and never consumes a no-copy item (1319's `!isAttachment`).
+    /// The asset is a prim with a nonzero state byte on purpose: 1090's clear
+    /// zeroes it on the plain path and an attachment leaves it, and 1084's
+    /// selection is the plan's `selected`. The check count is the refusal's
+    /// second skip, and it is an exact count on both sides rather than a
+    /// comparison of one run against another: 689's count check and 714's
+    /// per-group walk each open with `attachment.is_none()`, and `&&`
+    /// short-circuits, so an attachment plan records no check at all while the
+    /// plain plan records one at 689 and one per group at 714 - two here, for the
+    /// asset the reader took as the one object it is. The position is nonzero for
+    /// the same reason and is pinned the same way: against the value the part this
+    /// test serialises carries, because a path that wrote some other position
+    /// would also differ from the plain plan's and answer a mere inequality.
+    #[test]
+    fn an_attachment_skips_the_refusal_the_selection_the_clear_and_the_position() {
+        use crate::xml::{blank_part, to_original_xml};
+        let mut part = blank_part();
+        part.uuid = Uuid::from_u128(0x91);
+        part.name = "HUD".into();
+        part.owner_id = Uuid::parse_str(REZZER).expect("rezzer");
+        part.shape.pcode = PCODE_PRIM;
+        part.shape.state = 7;
+        part.shape.scale = [0.5; 3];
+        // A position of its own and not the blank part's zeros, so the
+        // attachment's skipped write at 1108 is pinned against a value the
+        // plain path demonstrably overwrites.
+        part.group_position = [1.5, 2.25, 3.0];
+        let group = ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let xml = to_original_xml(&group);
+        let item = RezItem {
+            id: Uuid::from_u128(0x51),
+            asset_id: Uuid::from_u128(0x52),
+            folder: Uuid::from_u128(0x53),
+            owner: Uuid::parse_str(REZZER).expect("rezzer"),
+            name: "HUD".into(),
+            description: String::new(),
+            current_permissions: PERM_ALL & !PERM_COPY,
+            base_permissions: PERM_ALL & !PERM_COPY,
+            next_permissions: PERM_MOVE,
+            everyone_permissions: 0,
+            group_permissions: 0,
+            flags: 0,
+            sale_type: 0,
+            sale_price: 0,
+        };
+        let asset = RezAsset::Data(xml.into_bytes());
+        let scene = || FixtureScene {
+            rez: RezRay {
+                start: [128.0, 128.0, 40.0],
+                end: [128.0, 128.0, 25.0],
+                intersection: false,
+                target: false,
+                water: 0.0,
+            },
+            deny_at_or_above_x: None,
+            checks: Vec::new(),
+        };
+
+        let mut worn = scene();
+        let plan = plan_rez(
+            &attachment_rez(
+                &item,
+                &asset,
+                Some(AttachmentRez {
+                    point: 4,
+                    append: true,
+                }),
+            ),
+            &mut worn,
+        );
+        assert_eq!(plan.groups.len(), 1, "the group rezzed");
+        assert!(
+            worn.checks.is_empty(),
+            "1020's refusal is the attachment's second skip, and it is a skip of \
+             both checks: 689 and 714 each open with `attachment.is_none()`"
+        );
+        for rezzed in &plan.groups {
+            assert!(!rezzed.selected, "1084's selection is the plain rez's");
+            assert_eq!(
+                rezzed.group.parts[0].shape.state, 7,
+                "1090's clear is the plain rez's"
+            );
+        }
+        assert!(!plan.consume, "1319's guard is !isAttachment");
+
+        let mut packet = scene();
+        let plain = plan_rez(&attachment_rez(&item, &asset, None), &mut packet);
+        assert_eq!(plain.groups.len(), 1);
+        assert_eq!(
+            packet.checks.len(),
+            2,
+            "one at 689 for the whole rez and one at 714 for the one group"
+        );
+        assert!(
+            plain.groups.iter().all(|rezzed| rezzed.selected),
+            "the packet asked for the selection"
+        );
+        assert_eq!(
+            plain.groups[0].group.parts[0].shape.state, 0,
+            "the clear ran on the plain path"
+        );
+        assert!(plain.consume, "a no-copy item is consumed on that path");
+        // The attachment's position is the one its own part carries, read off
+        // the part this test serialised and not off another run of the plan:
+        // 1108's write is the plain rez's, so a path that wrote some other
+        // position would still differ from the plain plan's and answer the
+        // `assert_ne!` below.
+        assert_eq!(
+            plan.groups[0].group.parts[0].group_position, group.parts[0].group_position,
+            "1108's position write is the plain rez's and an attachment keeps \
+             the position its part carries"
+        );
+        assert_ne!(
+            plan.groups[0].group.parts[0].group_position,
+            plain.groups[0].group.parts[0].group_position,
+            "and the plain path overwrites that position"
+        );
+    }
+
+    /// Q571e: the flag reaches the reader, so a coalesced document rezzed as an
+    /// attachment is never split (`Scene.Inventory.cs` 3155–3158: the
+    /// single-object branch takes `isSingleObject || isAttachment`, and the
+    /// plain rez's split into members is that branch's other arm). What the
+    /// test witnesses is the branch alone — the plain rez reads the same
+    /// document as its two members and the attachment rez does not split it.
+    ///
+    /// The pin parks its reader on `CoalescedObject` and its
+    /// `FromOriginalXmlFormat` opens with `reader.ReadToFollowing("RootPart")`
+    /// (`SceneObjectSerializer.cs` 116–118), a forward scan that lands on the
+    /// first member's root. The serializer writes every member's `OtherParts`
+    /// even when it is empty (235–249), so the scan's
+    /// `ReadToFollowing("OtherParts")` stays inside the first member and the
+    /// one group is that member alone, first (`0x91`), with one part. What is
+    /// not witnessed here is a hand-written document whose first member
+    /// carries no `OtherParts`: the pin's reader would then land on a later
+    /// member's `OtherParts`, a composition of `XmlTextReader`'s position
+    /// semantics that the oracle's rez round, which P2.13e1 owes, pins rather
+    /// than this side's own reader.
+    #[test]
+    fn an_attachment_does_not_split_a_coalesced_document() {
+        use crate::xml::{blank_part, to_coalesced_xml};
+        let member = |id: u128| {
+            let mut part = blank_part();
+            part.uuid = Uuid::from_u128(id);
+            part.name = format!("Part {id:x}");
+            part.owner_id = Uuid::parse_str(REZZER).expect("rezzer");
+            part.shape.pcode = PCODE_PRIM;
+            part.shape.scale = [0.5; 3];
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }
+        };
+        let xml = to_coalesced_xml(&[member(0x91), member(0x92)]).expect("the asset writes");
+        let split = objects_to_rez(xml.as_bytes());
+        assert!(!split.single, "the document splits for the plain rez");
+        assert_eq!(split.groups.len(), 2, "both members were read");
+        let whole = objects_to_rez_with(xml.as_bytes(), true);
+        assert!(
+            whole.single,
+            "3158's flag reached the reader: the attachment rez takes the \
+             single-object branch and leaves the document unsplit"
+        );
+        assert_eq!(
+            whole.groups.len(),
+            1,
+            "the pin's forward scan to the first `RootPart` yields one group"
+        );
+        assert_eq!(
+            whole.groups[0].parts.len(),
+            1,
+            "the first member stands alone: its `OtherParts` is empty"
+        );
+        assert_eq!(
+            whole.groups[0].parts[0].uuid,
+            Uuid::from_u128(0x91),
+            "the scan lands on the first member, not the second"
+        );
+    }
+
+    /// Q571e's item, the asset and the flag, with the packet's own fields.
+    fn attachment_rez(
+        item: &RezItem,
+        asset: &RezAsset,
+        attachment: Option<AttachmentRez>,
+    ) -> RezFromInventory {
+        RezFromInventory {
+            attachment,
+            item: item.clone(),
+            asset: asset.clone(),
+            ray_start: [128.0, 128.0, 40.0],
+            ray_end: [128.0, 128.0, 25.0],
+            ray_target: Uuid::nil(),
+            ray_end_is_intersection: false,
+            rez_selected: true,
+            group: Uuid::nil(),
+            propagate: true,
+            bypass: false,
+            region_name: "Fixture".into(),
+        }
+    }
+
     /// Q73 first-pass review fix: an asset past `MAX_OBJECT_XML_BYTES` is
     /// Ferroan's own refusal — `bounded` reports it under `object.xml-bytes`,
     /// whose reporting `object_xml_bounds_refuse_through_diagnostics` pins —
@@ -1408,6 +1823,7 @@ mod tests {
         assert!(objects.groups.is_empty(), "nothing was read");
 
         let rez = RezFromInventory {
+            attachment: None,
             item: RezItem {
                 id: Uuid::from_u128(0x51),
                 asset_id: Uuid::from_u128(0x52),
@@ -1850,6 +2266,7 @@ mod tests {
         let bbox = objects.bbox;
 
         let rez = RezFromInventory {
+            attachment: None,
             item: RezItem {
                 id: Uuid::from_u128(0x101),
                 asset_id: Uuid::from_u128(0x202),
@@ -1918,5 +2335,100 @@ mod tests {
             ),
             "the probe's non-finite alert"
         );
+    }
+
+    /// 1183–1195's per-group walk, which is the pin's second parcel check and
+    /// not a duplicate of 1020's: that one counts the whole rez against the
+    /// agent's allowance, this one asks the parcel about each group's own
+    /// position. Its guard ends `&& !isAttachment` exactly as 1020's does, so an
+    /// attachment rezzes whatever the parcel answers — the no-copy put-back at
+    /// 1192 and the alert at 1194 are both inert for it and the walk does not
+    /// abort. The scene below answers the count check and refuses the walk, and
+    /// the only difference between the two plans is the flag. (Q571e)
+    #[test]
+    fn an_attachment_rezzes_whatever_the_per_group_walk_answers() {
+        use crate::xml::blank_part;
+
+        struct PerGroupRefusal {
+            first: bool,
+        }
+
+        impl RezScene for PerGroupRefusal {
+            fn place(&mut self, _scale: [f32; 3]) -> [f32; 3] {
+                [128.0, 128.0, 25.0]
+            }
+            fn can_rez(&mut self, _count: usize, _position: [f32; 3]) -> bool {
+                let answer = self.first;
+                self.first = false;
+                answer
+            }
+            fn parcel_name(&self, _position: [f32; 3]) -> Option<String> {
+                Some("Home".to_owned())
+            }
+        }
+
+        let mut part = blank_part();
+        part.uuid = Uuid::from_u128(0x71);
+        part.name = "Cuff".into();
+        part.owner_id = Uuid::parse_str(REZZER).expect("rezzer");
+        part.shape.pcode = 9;
+        part.shape.scale = [0.5; 3];
+        let xml = crate::to_original_xml(&ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        });
+
+        let item = RezItem {
+            id: Uuid::from_u128(0x101),
+            asset_id: Uuid::from_u128(0x202),
+            folder: Uuid::nil(),
+            owner: Uuid::parse_str(REZZER).expect("rezzer"),
+            name: "Cuff".into(),
+            description: String::new(),
+            current_permissions: PERM_COPY,
+            base_permissions: PERM_COPY,
+            next_permissions: PERM_COPY,
+            everyone_permissions: 0,
+            group_permissions: 0,
+            flags: 0,
+            sale_type: 0,
+            sale_price: 0,
+        };
+        let rez = |attachment: Option<AttachmentRez>| RezFromInventory {
+            attachment,
+            item: item.clone(),
+            asset: RezAsset::Data(xml.clone().into_bytes()),
+            ray_start: [0.0; 3],
+            ray_end: [0.0; 3],
+            ray_target: Uuid::nil(),
+            ray_end_is_intersection: false,
+            rez_selected: false,
+            group: Uuid::nil(),
+            propagate: false,
+            bypass: false,
+            region_name: "Ferroan".into(),
+        };
+
+        let plain = plan_rez(&rez(None), &mut PerGroupRefusal { first: true });
+        assert!(plain.alert.is_some(), "the walk refuses the plain rez");
+        assert!(plain.groups.is_empty(), "and the walk aborts");
+
+        let attached = plan_rez(
+            &rez(Some(AttachmentRez {
+                point: 4,
+                append: true,
+            })),
+            &mut PerGroupRefusal { first: true },
+        );
+        assert_eq!(
+            attached.alert, None,
+            "1185's `&& !isAttachment` leaves the parcel's answer alone"
+        );
+        assert!(
+            !attached.bulk_update,
+            "1192's own `&& (!isAttachment)` skips the put-back"
+        );
+        assert_eq!(attached.groups.len(), 1, "the group lands");
     }
 }

@@ -2360,7 +2360,11 @@ impl RegionScene {
     /// here meets what the port really stored and not a second derivation of
     /// 3995 inside the test — the same reason [`Self::read_character_desired`]
     /// exists for Q574's guard recording.
-    #[cfg(test)]
+    ///
+    /// Gated on the crate's `test-support` feature as well as on `cfg(test)`
+    /// because Q511b's caller is in `crates/ferroan-scene`, behind
+    /// `Physics::scene_character_carry`, which that feature exposes.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn read_character_carry(&self, handle: u32) -> Option<[f32; 3]> {
         let _guard = system_lock();
         self.characters

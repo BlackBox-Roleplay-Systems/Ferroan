@@ -39,9 +39,19 @@ sha1 = "0.10.6"
 sha2 = "0.10.9"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "mysql", "postgres", "uuid"] }
 thiserror = "2.0.21"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+# `net` is the linker's DNS lookup and `sync` is the lock `TryCreateLink`
+# holds across the gatekeeper call; both were dev-only features before P1.14a2a.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "sync"] }
 tracing = "0.1"
+# The pin canonicalises every hypergrid address through .NET's `Uri`
+# (`Util.buildHGRegionURI` 621–640, `HypergridLinker.TryCreateLinkImpl`
+# 309–315). Already in the lock through the HTTP stack; declared here so the
+# canonicalisation names the type the pin reads.
+url = "2.5.8"
 uuid = { version = "1.27.0", features = ["v4"] }
+# The map search draws the linked region's coordinate from `Random.Shared`
+# (`HypergridLinker.cs` 141 and 156). Already used by `ferroan-scene`.
+rand = "0.10"
 xml = "1.4.0"
 
 [dev-dependencies]

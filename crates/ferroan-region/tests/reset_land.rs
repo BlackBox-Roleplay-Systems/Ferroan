@@ -23,7 +23,7 @@
 use std::sync::{Arc, Mutex};
 
 use ferroan_region::config::RemoteAdminSettings;
-use ferroan_region::remote_admin::{AdminRegion, RemoteAdmin, Reply};
+use ferroan_region::remote_admin::{AdminRegion, RemoteAdmin, Reply, StopSlot};
 use ferroan_scene::TerrainFrame;
 use ferroan_scene::parcels::{ParcelBand, ParcelMap, ResetLand, test_parcel_bands};
 use serde_json::Value;
@@ -186,6 +186,7 @@ async fn the_recorded_reset_cases_write_what_the_pin_writes() {
                 id: uuid::Uuid::nil(),
                 name: String::new(),
                 frame: Some(Arc::clone(&frame)),
+                stop: Arc::new(StopSlot::new()),
             });
         // The pin's logger, captured: this thread's default, set before the
         // request runs. `handle` is async but its reset path awaits nothing

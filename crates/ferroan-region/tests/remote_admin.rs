@@ -26,7 +26,7 @@ use std::sync::atomic::AtomicBool;
 use ferroan_region::config::RemoteAdminSettings;
 use ferroan_region::remote_admin::{
     AdminRegion, BindPolicy, BindRefusal, CONSOLE_COMMAND_METHOD, MAX_REQUEST_BODY, METHOD_NAMES,
-    RemoteAdmin, Reply, SERVER_ERROR_METHOD, SHIPPED_PASSWORD,
+    RemoteAdmin, Reply, SERVER_ERROR_METHOD, SHIPPED_PASSWORD, StopSlot,
 };
 use ferroan_scene::parcels::{ParcelBand, ParcelMap, test_parcel_bands};
 use ferroan_scene::terse::ViewerFeed;
@@ -1331,6 +1331,7 @@ async fn seated_host(regions: &[&Value], identity: &Value) -> Host {
                 .unwrap_or_else(|error| panic!("the recorded id: {error}")),
             name: identity["name"].as_str().expect("a name").to_owned(),
             frame: Some(Arc::new(frame)),
+            stop: Arc::new(StopSlot::new()),
         });
     Host { admin, feeds }
 }
@@ -1844,6 +1845,7 @@ async fn agent_host(region: &Value) -> AgentsHost {
             id: recorded_uuid(region, "id", name),
             name: name.to_owned(),
             frame: Some(Arc::clone(&frame)),
+            stop: Arc::new(StopSlot::new()),
         });
     AgentsHost {
         admin,
@@ -1929,6 +1931,8 @@ async fn hold_recorded_seat(
                         motion_state: 0,
                     },
                 },
+                // This hold records no dress, so the hop returns none.
+                attachments: Vec::new(),
             },
         )
         .unwrap_or_else(|error| panic!("{label}: the hold {error}"))
@@ -2316,6 +2320,7 @@ async fn the_alert_to_a_stopped_frame_rides_the_catch_shape() {
             id: Uuid::parse_str("00000691-0000-4000-8000-000000000001").expect("the recorded id"),
             name: "Ferroan Messages".to_owned(),
             frame: Some(Arc::new(frame)),
+            stop: Arc::new(StopSlot::new()),
         });
     // The request the recording's alert cases send, with the host's own
     // root as the agent: the parse at 413 accepts the text, so the door is

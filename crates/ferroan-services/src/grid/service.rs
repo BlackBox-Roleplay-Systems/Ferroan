@@ -55,15 +55,14 @@
 //! the pin does when its configured service is absent.
 //!
 //! The name lookups parse their `NAME` with [`RegionUri`] and then answer as
-//! the pin answers. Hypergrid stays off before P1.14: the pin resolves a
-//! host-bearing URI's DNS and asks `HypergridLinker` whether the host is this
-//! grid's (`GridService.cs` 543–546, 601–604 and 642–645), and this build has
-//! neither. A host-bearing URI therefore answers as C# answers a non-local
-//! host — null from `GetRegionByURI` and `GetLocalRegionByURI`, an empty list
-//! from `GetRegionsByURI` — and `AllowHypergridMapSearch` is read at open through
-//! the pin's own `GetBoolean`, so a malformed value refuses there while a true one
-//! earns a warning and is dropped rather than acted on (docs/DECISIONS.md). The
-//! link-region part of that is P1.14.
+//! the pin answers. A host-bearing URI is resolved through [`DnsResolver`] and
+//! the host is asked of the hypergrid linker whether it is this grid's
+//! (`GridService.cs` 541–547, 599–605 and 640–650). With no linker attached, or
+//! with `[GridService] AllowHypergridMapSearch` off, it answers as C# answers a
+//! non-local host: null from `GetRegionByURI` and `GetLocalRegionByURI`, an
+//! empty list from `GetRegionsByURI`. `AllowHypergridMapSearch` is read at open
+//! through the pin's own `GetBoolean`, so a malformed value refuses there
+//! (docs/DECISIONS.md).
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -74,7 +73,7 @@ use uuid::Uuid;
 use crate::dotnet::convert_i32;
 use crate::regions::{RegionData, RegionFlag, RegionStore, RegionStoreError, distance_compare};
 
-use super::region_uri::{RegionUri, RegionUriFault};
+use super::region_uri::{DnsResolver, RegionUri, RegionUriFault, SystemDns};
 use super::wire::{
     GridRegion, REGION_SIZE, escape_for_like, handle_to_position, parse_flags, region_fields,
     region_to_world_loc, uints_to_long, world_to_region_loc,
@@ -194,6 +193,13 @@ pub enum GridServiceError {
         maximum: usize,
         observed: usize,
     },
+    /// A hypergrid link that threw rather than answering null: the store, a row
+    /// whose cells the dictionary constructor refuses, or the gatekeeper reply's
+    /// cast at `GatekeeperServiceConnector.cs` 115. The pin lets all three
+    /// leave `HypergridLinker.TryCreateLinkImpl` and reach the handler's catch,
+    /// so they reach this and the bare failure document.
+    #[error("hypergrid link: {0}")]
+    Link(#[from] crate::grid::hypergrid_linker::LinkError),
 }
 
 /// A bound the request crossed, in the shape `regions/mod.rs` 408 uses: report
@@ -234,6 +240,12 @@ pub struct GridSettings {
     /// the opener reads it for both and the service carries it for the
     /// registration gate in `ferroan-robust`.
     pub suppress_console_commands: bool,
+    /// `AllowHypergridMapSearch`, false by default (`GridService.cs` 55 and
+    /// 81). It gates the two non-local arms at 566–585 and 688–723, which ask
+    /// [`super::hypergrid_linker::HypergridLinker`] to link the region across;
+    /// with it off, and with the linker off, a host-bearing URI answers as C#
+    /// answers a non-local host: null here and an empty list there.
+    pub allow_hypergrid_map_search: bool,
 }
 
 impl Default for GridSettings {
@@ -246,6 +258,7 @@ impl Default for GridSettings {
             default_region_flags: String::new(),
             region_flags: Vec::new(),
             suppress_console_commands: false,
+            allow_hypergrid_map_search: false,
         }
     }
 }
@@ -286,6 +299,18 @@ pub struct GridService<D: RegionStore + ?Sized, C: GridClock> {
     /// construction; one process holds one grid service, so the pairs live on
     /// the service in the same insertion order.
     extra_features: Vec<(String, String)>,
+    /// `m_HypergridLinker` (`GridService.cs` 51 and 140): `None` where the
+    /// pin's constructor returns early at `HypergridLinker.cs` 67–72 and leaves
+    /// the object half-built. The pin then throws a `NullReferenceException`
+    /// out of `IsLocalGrid` (248–251) for a host-bearing name; Ferroan answers
+    /// as a non-local host with the map search off, which is the null and the
+    /// empty list those arms already answer.
+    linker: Option<Arc<super::hypergrid_linker::HypergridLinker<D>>>,
+    /// The resolver `GetRegionByURI` (543), `GetLocalRegionByURI` (601) and
+    /// `GetRegionsByURI` (642) resolve a host through. [`SystemDns`] is the
+    /// production one; [`with_dns_resolver`](Self::with_dns_resolver) replaces
+    /// it for a test.
+    dns: Arc<dyn DnsResolver>,
 }
 
 impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
@@ -300,7 +325,31 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
             clock,
             settings,
             extra_features,
+            linker: None,
+            dns: Arc::new(SystemDns),
         }
+    }
+
+    /// `m_HypergridLinker` attached, as `GridService.cs` 140 attaches it. The
+    /// pin's field is `protected static` and every one of its four readers
+    /// (545, 603, 644, 715) dereferences it without a null test, which is the
+    /// throw recorded in docs/tranquillity-bugs; Ferroan's `None` answers as
+    /// the map search being off.
+    pub fn with_linker(mut self, linker: Arc<super::hypergrid_linker::HypergridLinker<D>>) -> Self {
+        self.linker = Some(linker);
+        self
+    }
+
+    /// The resolver the three URI lookups resolve a host through.
+    pub fn with_dns_resolver(mut self, dns: Arc<dyn DnsResolver>) -> Self {
+        self.dns = dns;
+        self
+    }
+
+    /// Whether a linker is attached, which is the pin's
+    /// `m_HypergridLinker != null` at `GridService.cs` 545.
+    pub fn has_linker(&self) -> bool {
+        self.linker.is_some()
     }
 
     pub fn store(&self) -> &Arc<D> {
@@ -650,50 +699,95 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
         scope: Uuid,
         name: &str,
     ) -> Result<Option<GridRegion>, GridServiceError> {
-        let uri = parse_name(name)?;
+        let mut uri = parse_name(name)?;
         if !uri.is_valid() {
             return Ok(None);
         }
-        self.get_region_by_uri(scope, &uri).await
+        self.get_region_by_uri(scope, &mut uri).await
     }
 
     /// `GetRegionByURI` (`GridService.cs` 535–586).
     ///
     /// The pin resolves a host-bearing URI's DNS and asks the hypergrid linker
     /// whether that host is this grid's (541–547), then searches the remote
-    /// map and links the region when it is not (566–585). Ferroan has no
-    /// `HypergridLinker` before P1.14 and the maintainer's ruling for Q29d
-    /// keeps hypergrid map search off, so a host-bearing URI answers as C#
-    /// answers a non-local host with `AllowHypergridMapSearch` off: null. The
-    /// setting itself is read at open and warned about when asked for
-    /// (`open.rs`), which is the recorded decision (docs/DECISIONS.md).
+    /// map and links the region when it is not (566–585). The URI is the pin's
+    /// mutable one: `ResolveDNS` writes the address into it and 546 writes the
+    /// linker's answer back through the `IsLocalGrid` setter, which clears the
+    /// host.
+    ///
+    /// With no linker attached the pin throws a `NullReferenceException` at 545
+    /// instead of answering; Ferroan answers what a non-local host with
+    /// `AllowHypergridMapSearch` off answers, which is null.
     pub async fn get_region_by_uri(
         &self,
         scope: Uuid,
-        uri: &RegionUri,
+        uri: &mut RegionUri,
     ) -> Result<Option<GridRegion>, GridServiceError> {
         if !uri.is_valid() {
             return Ok(None);
         }
-        // 541–547: a host is not local without a linker to ask about it.
+        let mut local_grid = true;
         if uri.has_host() {
+            // 543–544: a host nothing resolves answers null before the linker
+            // is asked.
+            if !uri.resolve_dns(&*self.dns).await {
+                return Ok(None);
+            }
+            local_grid = self.is_local_host(&uri.host_url());
+            uri.set_is_local_grid(local_grid);
+        }
+
+        if local_grid {
+            if uri.has_region_name() {
+                return Ok(
+                    match self.store.get_specific(&uri.region_name, scope).await? {
+                        Some(row) => Some(GridRegion::from_row(&row)?),
+                        None => None,
+                    },
+                );
+            }
+
+            // `defregs[0]` (559): `GetDefaultRegions` builds its list and never
+            // answers null, so the `defregs != null` guard beside it is always
+            // true and an empty list reaches the index as the pin's
+            // `ArgumentOutOfRangeException` rather than answering null.
+            return self.first_default(scope).await;
+        }
+
+        // 566–567: the map search is the maintainer's ruling for Q29d and
+        // turns on with the linker.
+        if !self.settings.allow_hypergrid_map_search {
             return Ok(None);
         }
 
-        if uri.has_region_name() {
-            return Ok(
-                match self.store.get_specific(&uri.region_name, scope).await? {
-                    Some(row) => Some(GridRegion::from_row(&row)?),
-                    None => None,
-                },
-            );
+        // 569–582: a stored hyperlink row whose text after `://` is this map
+        // name answers, and the search runs before the linker is asked at 584.
+        let mapname = uri.region_host_port_space_name();
+        let pattern = format!("%{}", escape_for_like(&mapname));
+        if let Some(rows) = self.store.get_by_name(&pattern, scope).await? {
+            for row in rows {
+                if linked_row_matches(&row, &mapname) {
+                    return Ok(Some(GridRegion::from_row(&row)?));
+                }
+            }
         }
 
-        // `defregs[0]` (559): `GetDefaultRegions` builds its list and never
-        // answers null, so the `defregs != null` guard beside it is always
-        // true and an empty list reaches the index as the pin's
-        // `ArgumentOutOfRangeException` rather than answering null.
-        self.first_default(scope).await
+        match &self.linker {
+            Some(linker) => Ok(linker.link_region(scope, uri).await?),
+            None => Ok(None),
+        }
+    }
+
+    /// `m_HypergridLinker.IsLocalGrid(uri.HostUrl)` (545, 603 and 644): the
+    /// pin's four readers all dereference the field without a null test, which
+    /// is the throw docs/tranquillity-bugs records. With no linker attached
+    /// Ferroan answers "not this grid's", which is the answer the map search
+    /// being off already gives.
+    fn is_local_host(&self, host: &str) -> bool {
+        match &self.linker {
+            Some(linker) => linker.is_local_grid(host),
+            None => false,
+        }
     }
 
     /// `GetLocalRegionByName` (`GridService.cs` 588–592). Unlike
@@ -703,24 +797,29 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
         scope: Uuid,
         name: &str,
     ) -> Result<Option<GridRegion>, GridServiceError> {
-        let uri = parse_name(name)?;
-        self.get_local_region_by_uri(scope, &uri).await
+        let mut uri = parse_name(name)?;
+        self.get_local_region_by_uri(scope, &mut uri).await
     }
 
-    /// `GetLocalRegionByURI` (`GridService.cs` 594–620).
+    /// `GetLocalRegionByURI` (`GridService.cs` 594–620). The host branch
+    /// (599–605) refuses a URI that is not this grid's and, unlike 546, does
+    /// not write the answer back: this reader never links, so the host stays in
+    /// the URI.
     pub async fn get_local_region_by_uri(
         &self,
         scope: Uuid,
-        uri: &RegionUri,
+        uri: &mut RegionUri,
     ) -> Result<Option<GridRegion>, GridServiceError> {
         if !uri.is_valid() {
             return Ok(None);
         }
-        // 596–603: the pin resolves the host and refuses one that is not this
-        // grid's, so a host-bearing URI answers null here as it does in
-        // `get_region_by_uri`.
         if uri.has_host() {
-            return Ok(None);
+            if !uri.resolve_dns(&*self.dns).await {
+                return Ok(None);
+            }
+            if !self.is_local_host(&uri.host_url()) {
+                return Ok(None);
+            }
         }
 
         if uri.has_region_name() {
@@ -743,22 +842,23 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
         name: &str,
         max_number: i32,
     ) -> Result<Vec<GridRegion>, GridServiceError> {
-        let uri = parse_name(name)?;
+        let mut uri = parse_name(name)?;
         if !uri.is_valid() {
             return Ok(Vec::new());
         }
-        self.get_regions_by_uri(scope, &uri, max_number).await
+        self.get_regions_by_uri(scope, &mut uri, max_number).await
     }
 
     /// `GetRegionsByURI` (`GridService.cs` 633–724).
     ///
     /// The `LIKE` query at 655 runs before the `localGrid` branch, so it runs
-    /// for a host-bearing URI too and its rows are discarded there; a store
-    /// refusal on that path is the pin's and reaches the handler's catch.
+    /// for a host-bearing URI too; the local branch discards its rows and the
+    /// remote one reads them as stored hyperlinks (691–713). A store refusal on
+    /// either path is the pin's and reaches the handler's catch.
     pub async fn get_regions_by_uri(
         &self,
         scope: Uuid,
-        uri: &RegionUri,
+        uri: &mut RegionUri,
         max_number: i32,
     ) -> Result<Vec<GridRegion>, GridServiceError> {
         check_bound(
@@ -771,12 +871,23 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
             return Ok(Vec::new());
         }
 
-        // 639–650: the pin resolves the host, asks the linker whether it is
-        // this grid's and writes the answer back through the `IsLocalGrid`
-        // setter. Ferroan has no linker, so a host-bearing URI is not local,
-        // the setter is never reached and the `!m_AllowHypergridMapSearch` arm
-        // at 688–689 answers the list as it stands, which is empty.
-        let local_grid = !uri.has_host();
+        let mut local_grid = true;
+        if uri.has_host() {
+            if !uri.resolve_dns(&*self.dns).await {
+                return Ok(Vec::new());
+            }
+            local_grid = self.is_local_host(&uri.host_url());
+            uri.set_is_local_grid(local_grid);
+            // 647: the setter cleared the host, so `IsValid` now turns on the
+            // region name alone and a bare `http://host:port/` that turned out
+            // to be this grid's answers the empty list rather than the default
+            // region at 660.
+            if !uri.is_valid() {
+                return Ok(Vec::new());
+            }
+        }
+
+        let mut count: i32 = 0;
 
         // 651–653: `RegionHostPortSpaceName` is the pattern's text and
         // `Util.EscapeForLike` escapes it for the `LIKE`.
@@ -785,48 +896,69 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
         let rows = self.store.get_by_name(&pattern, scope).await?;
 
         let mut regions: Vec<GridRegion> = Vec::new();
-        if !local_grid {
-            return Ok(regions);
-        }
 
-        if !uri.has_region_name() {
-            // 660–665: the first default region, and this branch does test
-            // the count where 559 and 615 do not.
-            let defaults = self.get_default_regions(scope).await?;
-            if let Some(first) = defaults.first() {
-                regions.push(first.clone());
+        if local_grid {
+            if !uri.has_region_name() {
+                // 660–665: the first default region, and this branch does test
+                // the count where 559 and 615 do not.
+                let defaults = self.get_default_regions(scope).await?;
+                if let Some(first) = defaults.first() {
+                    regions.push(first.clone());
+                }
+                return Ok(regions);
             }
-            return Ok(regions);
-        }
 
-        // 672–682: an exact match is inserted at the front and the last row
-        // dropped when the list already holds `maxNumber` of them; a miss is
-        // added only while `count` is below `maxNumber`. `count++` is a
-        // post-increment and sits in the `else if`, so it runs on every miss
-        // whether or not that test holds, and not at all on a match.
-        let name = uri.region_name.to_lowercase();
-        let mut count: i32 = 0;
-        if let Some(rows) = &rows {
-            for row in rows {
-                // `name.Equals(rdata.RegionName, InvariantCultureIgnoreCase)`.
-                // Folding both sides to lowercase agrees with it on ASCII and
-                // not outside it, as `get_specific` does (D163).
-                if row.region_name().to_lowercase() == name {
-                    regions.insert(0, GridRegion::from_row(row)?);
-                    if count == max_number {
-                        remove_at(&mut regions, count - 1)?;
-                    }
-                } else {
-                    let taken = count < max_number;
-                    // At most `regions.results` rows arrive from the store, so
-                    // `count` cannot reach the overflow the overflow-checks leg
-                    // looks for.
-                    count += 1;
-                    if taken {
-                        regions.push(GridRegion::from_row(row)?);
-                    }
+            // 672–682: the stored rows, matched on the whole name.
+            let name = uri.region_name.to_lowercase();
+            if let Some(rows) = &rows {
+                for row in rows {
+                    // `name.Equals(rdata.RegionName, InvariantCultureIgnoreCase)`.
+                    // Folding both sides to lowercase agrees with it on ASCII
+                    // and not outside it, as `get_specific` does (D163).
+                    let matched = row.region_name().to_lowercase() == name;
+                    add_matched(&mut regions, &mut count, max_number, matched, row)?;
                 }
             }
+            return Ok(regions);
+        }
+
+        // 688–689: the map search is the maintainer's ruling for Q29d and
+        // turns on with the linker.
+        if !self.settings.allow_hypergrid_map_search {
+            return Ok(regions);
+        }
+
+        // 691–713: the rows a host-bearing URI's own map name found. A row
+        // whose name holds no `://` is a local region and is skipped at 698,
+        // and the list answers whatever was gathered when none matched, so the
+        // linker is asked at 715 and its row joins the list at the end. A row
+        // that holds `://` and says something else is not skipped: it takes the
+        // `else if` at 708, which counts it and adds it while the count is
+        // below `maxNumber`.
+        if let Some(rows) = &rows {
+            let mut have_match = false;
+            for row in rows {
+                let matched = match linked_suffix(&row.region_name()) {
+                    None => continue,
+                    Some(suffix) => suffix.to_lowercase() == mapname.to_lowercase(),
+                };
+                if matched {
+                    have_match = true;
+                }
+                add_matched(&mut regions, &mut count, max_number, matched, row)?;
+            }
+            if have_match {
+                return Ok(regions);
+            }
+        }
+
+        if let Some(linker) = &self.linker
+            && let Some(region) = linker.link_region(scope, uri).await?
+        {
+            if count == max_number {
+                remove_at(&mut regions, count - 1)?;
+            }
+            regions.push(region);
         }
 
         Ok(regions)
@@ -892,16 +1024,15 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
     /// rows that also carry `RegionOnline`, in the store's order. The `flags`
     /// cell is read through `row_flags`, as the pin's `Convert.ToInt32` does.
     ///
-    /// The six name lookups do not reach this. Each of their three
-    /// `!HasRegionName` branches (559, 615 and 662) needs a URI that is valid
-    /// without a region name, which means a host, and a host is not local
-    /// without a linker to ask whether it is this grid's, so all three answer
-    /// before they get here (D201). What reaches it over the wire is
-    /// `get_default_regions` and, through it,
-    /// `the_default_regions_are_the_online_default_rows_in_the_stores_order`,
-    /// which drives a store double: P1.14 is what makes a host local, and the
-    /// Null provider answers a flag list from the process-wide `Instance`,
-    /// which no test in this binary may install.
+    /// The six name lookups reach this only through a host that is this grid's,
+    /// which needs a linker to say so: each of their three `!HasRegionName`
+    /// branches (559, 615 and 662) needs a URI valid without a region name, so
+    /// a host, and a host is local only when the linker answers that it is this
+    /// grid's. P1.14 attaches the linker, so all three now reach this and
+    /// `the_local_grid_answer_is_written_back_and_the_three_read_it_back`
+    /// witnesses them over a store whose flag list answers. What the Null
+    /// provider cannot do is answer one: it reads a flag list from the
+    /// process-wide `Instance`, which no test in this binary may install.
     pub async fn get_default_regions(
         &self,
         scope: Uuid,
@@ -1071,6 +1202,67 @@ fn remove_at(regions: &mut Vec<GridRegion>, index: i32) -> Result<(), GridServic
     }
 }
 
+/// `GridService.cs` 578–580 and 700–701: a stored row's text after the first
+/// `://` is the map name it was linked from, and a row whose name holds no
+/// `://` is a local region that never answers a map search. `://` is three
+/// ASCII bytes, so `index + 3` is a character boundary.
+///
+/// The comparison is `mapname.Equals(rname, InvariantCultureIgnoreCase)`.
+/// Folding both sides to lowercase agrees with it on ASCII and not outside it,
+/// which is what the local-match branch at 674 already does (D163).
+fn linked_row_matches(row: &RegionData, mapname: &str) -> bool {
+    linked_suffix(&row.region_name())
+        .is_some_and(|suffix| suffix.to_lowercase() == mapname.to_lowercase())
+}
+
+/// The row's text after the first `://`, and `None` where the name holds no
+/// `://` and the row is a local region (575–577, 697–699).
+///
+/// The two callers read that `None` differently, which is why the question is
+/// asked here and the answer is not: `GetRegionByURI` skips the row outright
+/// (576–577), while `GetRegionsByURI` skips it too (698–699) but then counts
+/// and may add a row that holds the scheme and says something else (708–709).
+fn linked_suffix(name: &str) -> Option<&str> {
+    let index = name.find("://")?;
+    Some(&name[index + 3..])
+}
+
+/// The bookkeeping both `GetRegionsByURI` loops do with the list they are
+/// building (672–682 for a local match, 700–712 for a hyperlink match): a
+/// match is inserted at the front and the last row dropped when the list
+/// already holds `maxNumber` of them; a miss is added only while `count` is
+/// below `maxNumber`. `count++` is a post-increment and sits in the `else if`,
+/// so it runs on every miss whether or not that test holds, and not at all on
+/// a match.
+///
+/// The row is converted here rather than by the caller because the pin calls
+/// `RegionData2RegionInfo` inside each branch: a row that is never added must
+/// not be converted, and that constructor's failure shapes reach the handler's
+/// catch.
+fn add_matched(
+    regions: &mut Vec<GridRegion>,
+    count: &mut i32,
+    max_number: i32,
+    matched: bool,
+    row: &RegionData,
+) -> Result<(), GridServiceError> {
+    if matched {
+        regions.insert(0, GridRegion::from_row(row)?);
+        if *count == max_number {
+            remove_at(regions, *count - 1)?;
+        }
+    } else {
+        let taken = *count < max_number;
+        // At most `regions.results` rows arrive from the store, so `count`
+        // cannot reach the overflow the overflow-checks leg looks for.
+        *count += 1;
+        if taken {
+            regions.push(GridRegion::from_row(row)?);
+        }
+    }
+    Ok(())
+}
+
 /// `Convert.ToInt32(row.Data["flags"])` at the pin's read sites: a missing
 /// cell is the pin's `KeyNotFoundException` and one that does not convert is
 /// its `FormatException` or `OverflowException`, all of which reach the
@@ -1094,7 +1286,7 @@ pub(crate) fn row_flags(row: &RegionData, field: &'static str) -> Result<i32, Gr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::regions::{NullRegionData, RegionFuture};
+    use crate::regions::{NullRegionData, RegionFuture, RegionStore};
     use std::collections::BTreeMap;
     use std::sync::Mutex;
 
@@ -2532,5 +2724,628 @@ mod tests {
             Err(GridServiceError::MissingCell { field }) => assert_eq!(field, "flags"),
             other => panic!("a missing flags cell is the pin's exception, answered {other:?}"),
         }
+    }
+
+    use crate::grid::{
+        ConnectorFuture, DnsFuture, DnsResolver, GatekeeperSender, HypergridLinker, SendFailure,
+    };
+    use ferroan_config::Config;
+    use std::collections::VecDeque;
+    use std::net::IpAddr;
+
+    /// The addresses the pair `fixtures/hg-baseline/baselines.json` records for
+    /// grid a: its own gatekeeper, and the partner's. `OWN_URI` is this grid's
+    /// own address with a region name, `OWN_BARE` the same address with none —
+    /// valid on the host alone, which is the shape 559, 615 and 660 need.
+    const OWN: &str = "http://127.0.0.1:9010/";
+    const OWN_URI: &str = "http://127.0.0.1:9010/Ferroan HG";
+    const OWN_BARE: &str = "http://127.0.0.1:9010/";
+    /// The partner's gatekeeper, and the descriptor the console command carries.
+    const REMOTE_URI: &str = "http://127.0.0.1:9013/ Ferroan HG Partner";
+
+    /// What the programmed resolver answers every lookup with.
+    #[derive(Clone, Copy)]
+    enum DnsAnswer {
+        /// The address, as `Util.GetHostFromDNS` answers a literal.
+        Literal(IpAddr),
+        /// The pin's `return null`: an empty name, an address that is `Any`, or
+        /// a host nothing resolves (1777, 1786 and 1798).
+        Null,
+        /// The pin's `catch` at 1796–1799, and the deadline behind it.
+        Refused,
+    }
+
+    /// The resolver the three URI lookups resolve a host through: it records the
+    /// hosts it was asked and answers them all the same way. The bound behind it
+    /// is `hypergrid.dns-seconds` (docs/LIMITS.md); a programmed answer means no
+    /// test here pays it.
+    struct DnsProbe(Mutex<Vec<String>>, DnsAnswer);
+
+    impl DnsProbe {
+        fn new(answer: DnsAnswer) -> Arc<Self> {
+            Arc::new(Self(Mutex::new(Vec::new()), answer))
+        }
+
+        fn asked(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    impl DnsResolver for DnsProbe {
+        fn lookup<'a>(&'a self, host: &'a str) -> DnsFuture<'a, Option<IpAddr>> {
+            self.0.lock().unwrap().push(host.to_owned());
+            let answer = self.1;
+            Box::pin(async move {
+                match answer {
+                    DnsAnswer::Literal(address) => Ok(Some(address)),
+                    DnsAnswer::Null => Ok(None),
+                    DnsAnswer::Refused => Err(()),
+                }
+            })
+        }
+    }
+
+    /// The gatekeeper transport, recording the URL of every POST and answering
+    /// the programmed replies. An empty list answers the transport failure the
+    /// pin's catch answers, which the connector turns into `linked` false and
+    /// the contact text, so a lookup that reached the linker with no reply
+    /// programmed still witnesses that it did.
+    struct GateProbe(Mutex<Vec<String>>, Mutex<VecDeque<Vec<u8>>>);
+
+    impl GateProbe {
+        fn new(replies: Vec<Vec<u8>>) -> Arc<Self> {
+            Arc::new(Self(Mutex::new(Vec::new()), Mutex::new(replies.into())))
+        }
+
+        fn sent_to(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    impl GatekeeperSender for GateProbe {
+        fn send<'a>(
+            &'a self,
+            url: &'a str,
+            _body: &'a [u8],
+        ) -> ConnectorFuture<'a, Result<Vec<u8>, SendFailure>> {
+            let reply = self.1.lock().unwrap().pop_front();
+            self.0.lock().unwrap().push(url.to_owned());
+            Box::pin(async move {
+                match reply {
+                    Some(reply) => Ok(reply),
+                    None => Err(SendFailure::Transport),
+                }
+            })
+        }
+    }
+
+    /// A store over the Null provider's own map, so the `LIKE` and the equality
+    /// comparison the name lookups go through are the provider's and not a
+    /// restatement, plus the one list the provider refuses to answer: its flag
+    /// lists come from the process-wide `Instance`
+    /// (`NullRegionData.cs` 286–289), which no test in this binary may install.
+    struct MapStore {
+        map: NullRegionData,
+        list: Mutex<Vec<Arc<RegionData>>>,
+    }
+
+    impl MapStore {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                map: NullRegionData::local(),
+                list: Mutex::new(Vec::new()),
+            })
+        }
+
+        async fn rows(&self) -> Vec<Arc<RegionData>> {
+            self.list.lock().unwrap().clone()
+        }
+    }
+
+    impl RegionStore for MapStore {
+        fn store(&self, row: Arc<RegionData>) -> RegionFuture<'_, bool> {
+            Box::pin(async move {
+                let stored = self.map.store(Arc::clone(&row)).await?;
+                self.list.lock().unwrap().push(row);
+                Ok(stored)
+            })
+        }
+
+        fn get_by_id(
+            &self,
+            region_id: Uuid,
+            scope: Uuid,
+        ) -> RegionFuture<'_, Option<Arc<RegionData>>> {
+            Box::pin(async move { self.map.get_by_id(region_id, scope).await })
+        }
+
+        fn get_by_name<'a>(
+            &'a self,
+            pattern: &'a str,
+            scope: Uuid,
+        ) -> RegionFuture<'a, Option<Vec<Arc<RegionData>>>> {
+            Box::pin(async move { self.map.get_by_name(pattern, scope).await })
+        }
+
+        fn get_specific<'a>(
+            &'a self,
+            name: &'a str,
+            scope: Uuid,
+        ) -> RegionFuture<'a, Option<Arc<RegionData>>> {
+            Box::pin(async move { self.map.get_specific(name, scope).await })
+        }
+
+        fn get_at(
+            &self,
+            pos_x: i32,
+            pos_y: i32,
+            scope: Uuid,
+        ) -> RegionFuture<'_, Option<Arc<RegionData>>> {
+            Box::pin(async move { self.map.get_at(pos_x, pos_y, scope).await })
+        }
+
+        fn get_range(
+            &self,
+            start_x: i32,
+            start_y: i32,
+            end_x: i32,
+            end_y: i32,
+            scope: Uuid,
+        ) -> RegionFuture<'_, Vec<Arc<RegionData>>> {
+            Box::pin(async move {
+                self.map
+                    .get_range(start_x, start_y, end_x, end_y, scope)
+                    .await
+            })
+        }
+
+        fn delete(&self, region_id: Uuid) -> RegionFuture<'_, bool> {
+            Box::pin(async move { self.map.delete(region_id).await })
+        }
+
+        /// The private `Get(int regionFlags, UUID ScopeID)`
+        /// (`MySQLRegionData.cs` 403): the planted rows whose `flags` cell
+        /// carries the requested bit, in the order they were planted.
+        fn get_flagged(
+            &self,
+            flag: RegionFlag,
+            _scope: Uuid,
+        ) -> RegionFuture<'_, Vec<Arc<RegionData>>> {
+            let bit = flag.as_bits();
+            let rows: Vec<Arc<RegionData>> = self
+                .list
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|row| row_flags(row, "flags").is_ok_and(|value| value & bit != 0))
+                .cloned()
+                .collect();
+            Box::pin(async move { Ok(rows) })
+        }
+    }
+
+    /// A row under a name of its own. `row` names every row `Region <id>`, and
+    /// a stored hyperlink row is named by the address it was linked from
+    /// (`GatekeeperService.cs` 234–240), so the map-search tests carry one.
+    fn named(id: u8, name: &str, x: i32, y: i32, flags: &str) -> RegionData {
+        RegionData::new(
+            Uuid::from_u128(u128::from(id)),
+            Uuid::nil(),
+            name.to_owned(),
+            x,
+            y,
+            256,
+            256,
+            data(&[("flags", Some(flags))]),
+        )
+    }
+
+    /// A grid service with a linker attached, as `GridService.cs` 140 attaches
+    /// it, over a store and behind a resolver and a gate whose answers are
+    /// programmed. `OWN` is this grid's gatekeeper, so a URI whose host and port
+    /// are that address is the local grid and any other is remote.
+    fn linking(
+        store: Arc<MapStore>,
+        dns: Arc<DnsProbe>,
+        gate: Arc<GateProbe>,
+        settings: GridSettings,
+    ) -> GridService<MapStore, SystemClock> {
+        let config = Config::parse(&format!(
+            "[GridService]\nHypergridLinker = true\n[Hypergrid]\nGatekeeperURI = {OWN}\n"
+        ))
+        .expect("the config parses");
+        let sender: Arc<dyn GatekeeperSender> = gate.clone();
+        let linker = HypergridLinker::<MapStore>::open(&config, Arc::clone(&store), sender)
+            .expect("the gate is open and the config names a gatekeeper")
+            .expect("the linker was built");
+        GridService::new(store, Arc::new(SystemClock), settings, Vec::new())
+            .with_linker(Arc::new(linker))
+            .with_dns_resolver(dns)
+    }
+
+    fn map_search() -> GridSettings {
+        GridSettings {
+            allow_hypergrid_map_search: true,
+            ..GridSettings::default()
+        }
+    }
+
+    /// `GridService.cs` 543–544, 601–602 and 642–643: a host nothing resolves answers
+    /// null and the empty list, and the linker is never asked. The URI here is
+    /// this grid's own address, so a rewrite that dropped the test would answer
+    /// the row the store holds under that name rather than refusing.
+    #[tokio::test]
+    async fn a_host_that_nothing_resolves_answers_before_the_linker_is_asked() {
+        for answer in [DnsAnswer::Refused, DnsAnswer::Null] {
+            let store = MapStore::new();
+            store
+                .store(Arc::new(named(1, "Ferroan HG", 1024, 4352, "5")))
+                .await
+                .expect("the bounds hold");
+            let dns = DnsProbe::new(answer);
+            let gate = GateProbe::new(Vec::new());
+            let service = linking(
+                Arc::clone(&store),
+                Arc::clone(&dns),
+                gate.clone(),
+                map_search(),
+            );
+
+            let mut uri = RegionUri::parse(OWN_URI).expect("the pin parses it");
+            assert_eq!(
+                service
+                    .get_region_by_uri(Uuid::nil(), &mut uri)
+                    .await
+                    .expect("a refusal is the pin's null, not an error"),
+                None
+            );
+            let mut uri = RegionUri::parse(OWN_URI).expect("the pin parses it");
+            assert_eq!(
+                service
+                    .get_local_region_by_uri(Uuid::nil(), &mut uri)
+                    .await
+                    .expect("a refusal is the pin's null, not an error"),
+                None
+            );
+            let mut uri = RegionUri::parse(OWN_URI).expect("the pin parses it");
+            assert_eq!(
+                service
+                    .get_regions_by_uri(Uuid::nil(), &mut uri, 10)
+                    .await
+                    .expect("a refusal is the pin's empty list, not an error"),
+                Vec::new()
+            );
+
+            assert_eq!(
+                dns.asked(),
+                vec!["127.0.0.1"; 3],
+                "all three asked the resolver about the host"
+            );
+            assert!(
+                gate.sent_to().is_empty(),
+                "the linker was not asked after a refusal"
+            );
+        }
+    }
+
+    /// 545–546 and 644–645 write the linker's answer back through the
+    /// `IsLocalGrid` setter, which clears the host and the `HasHost` flag;
+    /// 599–605 does not write it back, so this reader keeps the host. 647's
+    /// second `IsValid` test is what turns a bare local address into the empty
+    /// list rather than the default region at 660, and 559 and 615 answer the
+    /// default region for the same URI where they are reached.
+    #[tokio::test]
+    async fn the_local_grid_answer_is_written_back_and_the_three_read_it_back() {
+        let store = MapStore::new();
+        store
+            .store(Arc::new(named(1, "Ferroan HG", 1024, 4352, "5")))
+            .await
+            .expect("the bounds hold");
+        let dns = DnsProbe::new(DnsAnswer::Literal("127.0.0.1".parse().expect("a literal")));
+        let gate = GateProbe::new(Vec::new());
+        let service = linking(
+            Arc::clone(&store),
+            Arc::clone(&dns),
+            gate.clone(),
+            map_search(),
+        );
+
+        let planted = store.rows().await;
+        let mut uri = RegionUri::parse(OWN_URI).expect("the pin parses it");
+        assert_eq!(
+            service
+                .get_region_by_uri(Uuid::nil(), &mut uri)
+                .await
+                .expect("the store answers"),
+            Some(GridRegion::from_row(&planted[0]).expect("the row stored under its own name")),
+            "553: the row stored under the URI's region name"
+        );
+        assert!(uri.is_local_grid(), "546 wrote the answer back");
+        assert_eq!(uri.host_url(), "", "and the setter cleared the host");
+
+        // 599–605 refuses a host that is not this grid's and does not write a
+        // host that is one back.
+        let mut uri = RegionUri::parse(OWN_URI).expect("the pin parses it");
+        assert!(
+            service
+                .get_local_region_by_uri(Uuid::nil(), &mut uri)
+                .await
+                .expect("the store answers")
+                .is_some()
+        );
+        assert_eq!(
+            uri.host_url(),
+            "http://127.0.0.1:9010",
+            "this reader keeps the host"
+        );
+        assert!(!uri.is_local_grid(), "and sets no flag");
+
+        // 645 writes it back, and 647's test then answers the empty list.
+        let mut uri = RegionUri::parse(OWN_URI).expect("the pin parses it");
+        let found = service
+            .get_regions_by_uri(Uuid::nil(), &mut uri, 10)
+            .await
+            .expect("the store answers");
+        assert_eq!(
+            names(&found),
+            vec![Some("Ferroan HG".to_owned())],
+            "674: the row stored under the region name"
+        );
+        assert_eq!(uri.host_url(), "", "645 wrote the answer back here too");
+
+        let mut bare = RegionUri::parse(OWN_BARE).expect("the pin parses it");
+        assert!(bare.has_host() && !bare.has_region_name());
+        assert_eq!(
+            service
+                .get_regions_by_uri(Uuid::nil(), &mut bare, 10)
+                .await
+                .expect("the store answers"),
+            Vec::new(),
+            "647: the host is gone, so the list is empty and 660 is not reached"
+        );
+
+        // The same URI over the two readers that index `defregs[0]`.
+        let mut bare = RegionUri::parse(OWN_BARE).expect("the pin parses it");
+        assert_eq!(
+            service
+                .get_region_by_uri(Uuid::nil(), &mut bare)
+                .await
+                .expect("the store answers")
+                .map(|region| region.region_name),
+            Some(Some("Ferroan HG".to_owned())),
+            "559: the first default region"
+        );
+        let mut bare = RegionUri::parse(OWN_BARE).expect("the pin parses it");
+        assert_eq!(
+            service
+                .get_local_region_by_uri(Uuid::nil(), &mut bare)
+                .await
+                .expect("the store answers")
+                .map(|region| region.region_name),
+            Some(Some("Ferroan HG".to_owned())),
+            "615: the same"
+        );
+
+        assert!(
+            gate.sent_to().is_empty(),
+            "a local grid is never linked, and the resolver was asked {n} times",
+            n = dns.asked().len()
+        );
+    }
+
+    /// 569–582 and 691–713: the stored hyperlink row whose text after `://` is
+    /// this map name answers, and two rows that do not are skipped — a local
+    /// row with no `://` at all (576, 698) and a row that holds `://` and says
+    /// something else, which 698 does not skip but 708 counts and adds while the
+    /// count is below `maxNumber`.
+    #[tokio::test]
+    async fn the_map_search_answers_the_stored_hyperlink_row_and_counts_the_rest() {
+        let store = MapStore::new();
+        // The row the pin recorded for grid a, under the name it recorded.
+        store
+            .store(Arc::new(named(
+                2,
+                "http://127.0.0.1:9013/ Ferroan HG Partner",
+                256000,
+                256000,
+                "524",
+            )))
+            .await
+            .expect("the bounds hold");
+        let dns = DnsProbe::new(DnsAnswer::Literal("127.0.0.1".parse().expect("a literal")));
+        let gate = GateProbe::new(Vec::new());
+        let service = linking(
+            Arc::clone(&store),
+            Arc::clone(&dns),
+            gate.clone(),
+            map_search(),
+        );
+
+        let mut uri = RegionUri::parse(REMOTE_URI).expect("the pin parses it");
+        assert_eq!(
+            uri.region_host_port_space_name(),
+            "127.0.0.1:9013/ Ferroan HG Partner",
+            "the text the stored row carries after its scheme"
+        );
+        let found = service
+            .get_regions_by_uri(Uuid::nil(), &mut uri, 10)
+            .await
+            .expect("the store answers");
+        assert_eq!(
+            names(&found),
+            vec![Some("http://127.0.0.1:9013/ Ferroan HG Partner".to_owned())],
+            "704: the match is inserted at the front"
+        );
+        assert_eq!(
+            gate.sent_to(),
+            Vec::<String>::new(),
+            "711: a match answers before the linker is asked"
+        );
+    }
+
+    /// The same loop with no row matching: 708 adds a row that holds `://` and
+    /// says something else, `haveMatch` stays false, and 715 asks the linker,
+    /// whose contact failure answers null and leaves the gathered row in the
+    /// list. A row with no `://` is not gathered, which is the skip at 698.
+    #[tokio::test]
+    async fn a_hyperlink_row_that_says_something_else_is_counted_and_the_linker_is_asked() {
+        let store = MapStore::new();
+        for (id, name, flags) in [
+            (
+                3u8,
+                "http://127.0.0.1:9013/ Ferroan HG Partner extra",
+                "524",
+            ),
+            (4, "linked 127.0.0.1:9013/ Ferroan HG Partner", "4"),
+        ] {
+            store
+                .store(Arc::new(named(id, name, 256000, 256000, flags)))
+                .await
+                .expect("the bounds hold");
+        }
+        let dns = DnsProbe::new(DnsAnswer::Literal("127.0.0.1".parse().expect("a literal")));
+        let gate = GateProbe::new(Vec::new());
+        let service = linking(
+            Arc::clone(&store),
+            Arc::clone(&dns),
+            gate.clone(),
+            map_search(),
+        );
+
+        let mut uri = RegionUri::parse(REMOTE_URI).expect("the pin parses it");
+        let found = service
+            .get_regions_by_uri(Uuid::nil(), &mut uri, 10)
+            .await
+            .expect("the store answers");
+        assert_eq!(
+            names(&found),
+            vec![Some(
+                "http://127.0.0.1:9013/ Ferroan HG Partner extra".to_owned()
+            )],
+            "708: the miss arm adds it, and 698 skips the row with no scheme"
+        );
+        assert_eq!(
+            gate.sent_to(),
+            vec!["http://127.0.0.1:9013/".to_owned()],
+            "715: the linker was asked, at the URI's own address"
+        );
+    }
+
+    /// 566–567 and 688–689: with a linker attached and the map search off, a
+    /// remote host answers the gate's null and empty list before the stored-row
+    /// search and before the linker is asked. The planted row is the one the
+    /// map search answers when the gate stands open, so deleting either gate
+    /// answers it here, and the probe witnesses the linker was never reached in
+    /// either reader. `GridSettings::default()` carries the key off, as the
+    /// shipped `GridServer.HG.ini.example` leaves it until the operator sets it.
+    #[tokio::test]
+    async fn the_map_search_gate_answers_the_null_and_the_empty_before_the_linker() {
+        let store = MapStore::new();
+        // The row the map search would answer, under the name the pin recorded.
+        store
+            .store(Arc::new(named(
+                2,
+                "http://127.0.0.1:9013/ Ferroan HG Partner",
+                256000,
+                256000,
+                "524",
+            )))
+            .await
+            .expect("the bounds hold");
+        let dns = DnsProbe::new(DnsAnswer::Literal("127.0.0.1".parse().expect("a literal")));
+        let gate = GateProbe::new(Vec::new());
+        let service = linking(
+            Arc::clone(&store),
+            Arc::clone(&dns),
+            gate.clone(),
+            GridSettings::default(),
+        );
+
+        let mut uri = RegionUri::parse(REMOTE_URI).expect("the pin parses it");
+        assert_eq!(
+            service
+                .get_region_by_uri(Uuid::nil(), &mut uri)
+                .await
+                .expect("the gate answers, not an error"),
+            None,
+            "566: the map search off answers null before the stored row at 569"
+        );
+        let mut uri = RegionUri::parse(REMOTE_URI).expect("the pin parses it");
+        assert!(
+            service
+                .get_regions_by_uri(Uuid::nil(), &mut uri, 10)
+                .await
+                .expect("the gate answers, not an error")
+                .is_empty(),
+            "688: the map search off answers the empty list before the row at 691"
+        );
+        assert_eq!(
+            gate.sent_to(),
+            Vec::<String>::new(),
+            "the linker was never asked in either reader"
+        );
+    }
+
+    /// 672–682, the bookkeeping both loops do. A match is inserted at the front
+    /// and the last row dropped when the list already holds `maxNumber` of them;
+    /// a miss is added only while `count` is below `maxNumber`, and `count++`
+    /// runs on every miss whether or not that test holds. The Null provider
+    /// answers a `LIKE` in registration order, so the match arrives behind one
+    /// miss here: with `MAX` at 0 the guard at 677 reads `count` 1 against 0,
+    /// does not fire, and the match answers alone. `the_region_search_counts_drops_and_bounds_max`
+    /// carries the order in which it does fire.
+    #[tokio::test]
+    async fn the_count_bookkeeping_inserts_matches_and_counts_misses() {
+        let rows = || {
+            vec![
+                Arc::new(named(1, "Ferroan East", 1024, 4352, "4")),
+                Arc::new(named(2, "Ferroan", 2048, 4352, "4")),
+                Arc::new(named(3, "Ferroan West", 3072, 4352, "4")),
+                Arc::new(named(4, "Other", 4096, 4352, "4")),
+            ]
+        };
+
+        let store = MapStore::new();
+        for row in rows() {
+            store.store(row).await.expect("the bounds hold");
+        }
+        let dns = DnsProbe::new(DnsAnswer::Literal("127.0.0.1".parse().expect("a literal")));
+        let gate = GateProbe::new(Vec::new());
+        let service = linking(Arc::clone(&store), dns, gate, map_search());
+
+        async fn found(
+            service: &GridService<MapStore, SystemClock>,
+            max: i32,
+        ) -> Vec<Option<String>> {
+            let mut uri =
+                RegionUri::parse("http://127.0.0.1:9010/Ferroan").expect("the pin parses it");
+            service
+                .get_regions_by_uri(Uuid::nil(), &mut uri, max)
+                .await
+                .expect("the store answers")
+                .iter()
+                .map(|region| region.region_name.clone())
+                .collect()
+        }
+
+        assert_eq!(
+            found(&service, 10).await,
+            vec![
+                Some("Ferroan".to_owned()),
+                Some("Ferroan East".to_owned()),
+                Some("Ferroan West".to_owned())
+            ],
+            "the match at the front and both misses behind it, `Other` not matching the pattern"
+        );
+        assert_eq!(
+            found(&service, 1).await,
+            vec![Some("Ferroan East".to_owned())],
+            "677: the match is inserted and then dropped by `RemoveAt(count - 1)`"
+        );
+        assert_eq!(
+            found(&service, 0).await,
+            vec![Some("Ferroan".to_owned())],
+            "677: `count` is 1 by the match, so the guard is false and nothing is dropped"
+        );
     }
 }

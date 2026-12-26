@@ -110,7 +110,7 @@ mod tests {
             object_capacity: 15_000,
             object_bonus: 1.0,
             prims: PrimCounts::default(),
-            agent_environment_version: 0,
+            agent_environment_version: -1,
         };
         let agent = Uuid::from_u128(9);
         let caps = CapsRegistry::new("http://127.0.0.1:9").unwrap();
@@ -134,7 +134,7 @@ mod tests {
             object_capacity: 15_000,
             object_bonus: 1.0,
             prims: PrimCounts::default(),
-            agent_environment_version: 0,
+            agent_environment_version: -1,
         }
     }
 }

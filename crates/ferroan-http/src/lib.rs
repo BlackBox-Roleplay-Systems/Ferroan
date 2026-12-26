@@ -36,7 +36,8 @@ pub use service::{BodyLimit, FormBody, XmlResponse, form_router, read_body, xml_
 pub use value::{Field, FieldMap};
 pub use xml::{build_xml_response, parse_xml_response, parse_xml_response_limited};
 pub use xmlrpc::{
-    Call, Int32Error, ReplyBody, XmlRpcError, XmlValue, parse_call, parse_int32, serialize_reply,
+    Call, Int32Error, ReplyBody, XmlRpcError, XmlValue, parse_call, parse_int32, parse_response,
+    serialize_call, serialize_reply,
 };
 
 /// Tranquillity revision of the committed `fixtures/http` documents.

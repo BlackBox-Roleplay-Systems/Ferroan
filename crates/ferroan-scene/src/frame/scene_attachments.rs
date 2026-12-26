@@ -603,6 +603,257 @@ impl Scene {
         self.attach_object_internal(agent, root, point, silent, add_to_inventory, false, append)
     }
 
+    /// `AttachmentsModule.cs` 1368–1374's failure cleanup, which the rez path
+    /// reaches when [`Self::attach_object_internal`] answers false: 1371's
+    /// `RemoveAttachment` and 1372's `DeleteSceneObject`, then 1373's null.
+    /// Nothing is logged at either step — the `LogWarning` at 1315 and 1319 is
+    /// for the `RezObject` that answered null at 1311, not for a seat that
+    /// refused. The inventory item stays, because 1303–1305's call passes
+    /// `RemoveItem` false, so the wearer can be offered it again. (Q571e)
+    pub(super) fn lift_failed_attachment(&mut self, agent: Uuid, root: u32) {
+        self.remove_attachment(agent, root);
+        self.objects.remove_group(root);
+    }
+
+    /// The sending half of `CopyAttachments` (`AttachmentsModule.cs` 315–345
+    /// at Pin10 `7dbaf74dd6`), reached from the frame's `Departure` arm: what
+    /// the presence wears answers as the hop's attachments. The pin clones
+    /// each worn group for the new scene (`CloneForNewScene`), writes the
+    /// attach offset into the clone root's `GroupPosition` (331–333 —
+    /// "Attachment module assumes that GroupPosition holds the offsets...!"),
+    /// leaves `IsAttachment` false in memory only (334 — the serializer does
+    /// not carry it, so nothing lands here) and snapshots the script state
+    /// (336 — Ferroan has none, P4.22, so `state` sends empty and the
+    /// receiver drops a non-empty one from a peer).
+    ///
+    /// The group's snapshot is the stored scene's `crossing_snapshot`,
+    /// `begin_crossing`'s read without the in-transit marking: a worn group
+    /// is not walking a border. `None` — a hidden root, a child id, a group
+    /// that cannot be snapshotted — skips the element; the pin's
+    /// `GetAttachments` list holds only seated roots, so this never fires for
+    /// a healthy presence.
+    pub(super) fn crossing_attachments(&self, agent: Uuid) -> Vec<CrossAttachment> {
+        self.attachments_of(agent)
+            .into_iter()
+            .filter_map(|attachment| {
+                let (mut group, modified) =
+                    self.objects.crossing_snapshot(attachment.root_local_id)?;
+                // 331–333: the clone root's `GroupPosition` takes the attach
+                // offset. `attached_pos` carries the same offset through the
+                // XML, and the receiver's attach reads it back there.
+                let root = group.parts.first_mut()?;
+                root.group_position = root.attached_pos;
+                Some(CrossAttachment {
+                    sog: crate::to_xml2(&group),
+                    extra: group.extra_to_xml_string(),
+                    modified,
+                    state: String::new(),
+                })
+            })
+            .collect()
+    }
+
+    /// The receiving half of `CopyAttachments` (`AttachmentsModule.cs`
+    /// 347–397 at Pin10 `7dbaf74dd6`), reached from the frame's `Complete`
+    /// arm after the returning pose is stored: the departing region's worn
+    /// attachments land here, one element at a time, before the `Arrive` that
+    /// follows.
+    ///
+    /// The pin's order, kept. The outer guard (351) is the caller's — the arm
+    /// answers only a non-empty list. `IsDeleted` (355) is a structural no-op
+    /// because the arm just created or took this presence.
+    /// `DeleteAttachmentsFromScene(isp, true)` (357) goes first, so a failed
+    /// hop's dress is replaced, never doubled. Each element then passes the
+    /// owner filter (371 — `sog is SceneObjectGroup &&
+    /// sog.OwnerID.Equals(sp.UUID)`; an object of another owner never lands
+    /// and the pin skips it silently), the extra read (902) and the state
+    /// (905). The pin decodes every element at the PUT (`AgentData.Unpack`
+    /// 892–908); Ferroan decodes here at frame time, the same observable
+    /// result because the decode is pure, and one bad element is refused
+    /// alone where the pin's `DeserializeObject` would take the whole
+    /// `Unpack` with it.
+    ///
+    /// Each admitted element lands through `Scene.AddSceneObject`'s
+    /// attachment branch (`Scene.cs` 3264–3309), reached at the pin through
+    /// `IncomingAttechments` (`Scene.cs` 3217–3230) and
+    /// `HandleIncomingAttachments` (`EntityTransferModule.cs` 3147–3172),
+    /// which adds one group at a time and skips a refusal alone (3161–3167):
+    /// the temporary flag first (3266), the add with no client update — the
+    /// pin's own reason at 3268–3269: "Don't sent a full update here because
+    /// this will cause full updates to be sent twice for attachments on
+    /// region crossings, resulting in viewer glitches." — then the one attach
+    /// door (3292: `AttachObject(sp, grp, 0, false, false, true,
+    /// UUID.Zero)`). A successful attach clears the flag for free
+    /// (`attach_root_writes`), which is the pin's `RemFlag` (3295); a refusal
+    /// keeps it and logs, the pin's "arrived but failed to attach, setting to
+    /// temp" (3297). The pin's `GetScenePresence` cannot answer null here —
+    /// the arm holds this presence — so its two failure logs (3297 and 3301)
+    /// collapse to the one below.
+    ///
+    /// Five divergences are recorded in
+    /// [docs/found/Q571i.md](../../../../docs/found/Q571i.md): the
+    /// estate-ban gate (`EntityTransferModule.cs` 3152) is not ported, as
+    /// every add path records (Q78); `GotAttachmentsData` (3170) is written
+    /// at the pin and read nowhere, so no gate lands here; the region's
+    /// object bound is spent per element where the pin checks no capacity
+    /// (D42); the wire `modified` mark is inert at the pin on both branches —
+    /// `attachToBackup=false` leaves it (`SceneGraph.cs` 355–359) and the
+    /// non-attachment branch overwrites it with true — so the receiver
+    /// parses it and carries it no further; and a duplicate refusal here
+    /// skips the element alone, where the pin ignores
+    /// `AddRestoredSceneObject`'s false (3270) and attaches a group the scene
+    /// graph refused.
+    pub(super) fn apply_crossed_attachments(
+        &mut self,
+        agent: Uuid,
+        attachments: Vec<CrossAttachment>,
+    ) {
+        use crate::arrival::{attachment_shaped, clamp_position};
+
+        // 357: the attachments the presence wore are deleted first.
+        self.delete_attachments_from_scene(agent);
+
+        for entry in &attachments {
+            // `Unpack`'s decode (901), at frame time. A group that does not
+            // decode is refused alone.
+            let Some(mut group) = crate::from_xml2(&entry.sog) else {
+                log::warn!(
+                    "ferroan-scene: refused a crossing attachment: its `sog` did not decode"
+                );
+                continue;
+            };
+            // 371: the owner filter. The reader refuses a group with no
+            // parts, so the root is here; the shape keeps the answer total.
+            match group.parts.first() {
+                Some(root) if root.owner_id == agent => {}
+                _ => continue,
+            }
+            // 902: `so.ExtraFromXmlString(info["extra"].AsString())`.
+            group.extra_from_xml_string(&entry.extra);
+            // 905: `so.SetState(state, m_scene)` — Ferroan has no script
+            // state to apply (P4.22). A sender here writes it empty; a
+            // non-empty one from a peer is dropped with a log.
+            if !entry.state.is_empty()
+                && let Some(root) = group.parts.first()
+            {
+                log::warn!(
+                    "ferroan-scene: dropped a crossing attachment's script state: {}({})",
+                    root.name,
+                    root.uuid
+                );
+            }
+
+            // 3264: `IsAttachmentCheckFull`'s shape half — an arriving group
+            // never carries the flag; the deserializer does not set it.
+            let shaped = attachment_shaped(&group);
+            let mut parts = group.parts.clone();
+            let Some((root_uuid, root_name)) =
+                parts.first().map(|root| (root.uuid, root.name.clone()))
+            else {
+                continue;
+            };
+
+            // `AddRestoredSceneObject`'s clamp (SceneGraph.cs 303–347): the
+            // attachment-shaped root skips it — its `GroupPosition` holds the
+            // attach offset, not a placement — and every other shape takes
+            // it, written to every part with the root's velocities zeroed
+            // when a bound moved it.
+            if !shaped {
+                let (placed, clamped) =
+                    clamp_position(parts[0].group_position, REGION_SIZE, MIN_HEIGHT);
+                parts[0].group_position = placed;
+                for part in parts[1..].iter_mut() {
+                    part.group_position = placed;
+                }
+                if clamped {
+                    parts[0].velocity = [0.0; 3];
+                    parts[0].angular_velocity = [0.0; 3];
+                    parts[0].acceleration = [0.0; 3];
+                }
+            }
+
+            // `SceneGraph.AddSceneObject`'s gates (452–465): a zero uuid and
+            // an uuid the scene graph already holds are refused, and the
+            // refusal skips this element alone, as
+            // `HandleIncomingAttachments` 3161–3167 logs and continues. The
+            // pin's own attachment branch ignores that false (3270);
+            // docs/found/Q571i.md records the divergence.
+            if root_uuid.is_nil()
+                || self.objects.root_of_uuid(root_uuid).is_some()
+                || self.presences.contains_key(&root_uuid)
+            {
+                log::warn!(
+                    "ferroan-scene: refused crossing attachment {}({}): uuid zero or already held",
+                    root_name,
+                    root_uuid
+                );
+                continue;
+            }
+
+            // The region's object bound, spent per element before the commit
+            // (D42 — the pin checks no capacity here; docs/found/Q571i.md).
+            if !self.objects.room_for(parts.len() as u64, "cross-attach") {
+                log::warn!(
+                    "ferroan-scene: refused crossing attachment {}({}): the region's prims are at their bound",
+                    root_name,
+                    root_uuid
+                );
+                continue;
+            }
+
+            // `AddSceneObject`'s scale clamp (SceneGraph.cs 470–487) and the
+            // attach clamp pair, as every runtime add path.
+            for part in parts.iter_mut() {
+                self.objects.clamp_new_part(part);
+            }
+
+            // Local ids: 3260–3262 forces them to 0 and `AttachToScene`
+            // (SceneObjectGroup.cs 2377–2408) allocates — the root first,
+            // its `ParentID` taking 0 for every shape but the attachment's,
+            // which keeps the decoded value until the attach overwrites it
+            // with the wearer's (2383–2384, `AttachToAgent` 1144); then the
+            // children in link order, each the new root's.
+            let mut order: Vec<usize> = (1..parts.len()).collect();
+            order.sort_by_key(|&index| parts[index].link_num);
+            let root_id = self.local_ids.allocate();
+            parts[0].local_id = root_id;
+            if !shaped {
+                parts[0].parent_id = 0;
+            }
+            for &index in &order {
+                parts[index].local_id = self.local_ids.allocate();
+                parts[index].parent_id = root_id;
+            }
+
+            // 3266: the temporary flag before the add. A successful attach
+            // clears it through `attach_root_writes` — the pin's `RemFlag`
+            // (3295) — and a refusal leaves it, the pin's "setting to temp".
+            if shaped {
+                parts[0].flags |= crate::prim_flags::TEMPORARY_ON_REZ;
+            }
+
+            // 3270: `AddRestoredSceneObject(sceneObject, false, false,
+            // false)` — no client update, per the pin's own reason at
+            // 3268–3269. `plan_arrival` with no clients answers the empty
+            // schedule that skipped update would, and the receiver offers
+            // nothing, as the pin schedules no full update here.
+            let schedules = link::plan_arrival(&parts, false);
+            let meta = (group.from_item_id, group.rez_parameter.clone());
+            self.commit_new_group(&parts, &schedules, meta);
+
+            // 3290–3304: the attach through the one door. The point is 0 —
+            // "wear wherever the object says" — and the receiver's
+            // `resolve_point` reads the offset the XML carries back.
+            if shaped && !self.attach_object(agent, root_id, 0, false, false, true) {
+                log::warn!(
+                    "ferroan-scene: attachment {}({}) arrived but failed to attach; it stays temporary",
+                    root_name,
+                    root_uuid
+                );
+            }
+        }
+    }
+
     /// `AttachmentsModule.AttachObjectInternal` (613–746), in the pin's order.
     ///
     /// Four of the pin's calls have no Ferroan counterpart at this part and
@@ -629,20 +880,24 @@ impl Scene {
     /// pre-lock snapshot would admit a second attach in that window, Ferroan
     /// refuses it and reports `region.attachments`. (Q571c)
     ///
-    /// Eight arguments, which is the pin's own count and not a Ferroan one:
-    /// `resumeScripts` is false at every caller this row has — 600 is the only
-    /// one — but 1359 is the pin's second caller, inside the rez-from-inventory
-    /// path Q571e lands, and it is the one that passes it true, so the parameter
-    /// stays here under its name rather than being dropped and re-added.
+    /// Eight arguments, which is the pin's own count and not a Ferroan one.
+    /// [`Scene::attach_object`] passes `resumeScripts` false and is the only
+    /// caller with the packet's own shape; 1359, inside the rez-from-inventory
+    /// path, passes it true and `add_to_inventory` true, which is Q571e's call
+    /// at [`Scene::rez_inventory`]. The parameter stays live under its name
+    /// because the two halves it selects land in different places — the script
+    /// instances the true arm selects in the worker behind the answer, the
+    /// `attach` event the false arm selects in the tail below — and the call
+    /// site reads which one it asked for.
     #[allow(clippy::too_many_arguments)]
-    fn attach_object_internal(
+    pub(super) fn attach_object_internal(
         &mut self,
         agent: Uuid,
         root: u32,
         asked: u8,
         silent: bool,
         add_to_inventory: bool,
-        _resume_scripts: bool,
+        resume_scripts: bool,
         append: bool,
     ) -> bool {
         // 619–626: the sitting avatars' refusal. `GetSittingAvatarsCount` counts
@@ -785,18 +1040,24 @@ impl Scene {
         // appearance save behind a true, and a refusal in the window between the
         // read above and the append must not queue one.
         //
-        // 730–743: `resumeScripts` is false on this path, so the pin fires the
-        // `attach` event and not the script instances; the instance half stays
-        // the ground detach's gap (895-900, D6). The event half is Q478's: 743's
-        // `TriggerOnAttach(group.LocalId, group.FromItemID, sp.UUID)` reaches
-        // `PhloxEngine.OnAttach` (1315–1323), which carries the wearer's key
-        // alone and drops the item id, and the event walks to every LSLText
-        // item of the prim. The pin fires it behind a seat that cannot refuse
-        // and answers true at 745 whatever the seat did; Ferroan's seat can,
-        // and a group the seat refused is not worn, so the event rides the
-        // seat's answer here.
+        // 730–743: `resumeScripts` picks between the script instances and the
+        // `attach` event, and the pin fires one or the other, never both: the
+        // `else` runs 743's `TriggerOnAttach(group.LocalId, group.FromItemID,
+        // sp.UUID)` alone, which reaches `PhloxEngine.OnAttach` (1315–1323),
+        // carries the wearer's key alone and drops the item id, and the event
+        // walks to every LSLText item of the prim. The pin fires it behind a
+        // seat that cannot refuse and answers true at 745 whatever the seat
+        // did; Ferroan's seat can, and a group the seat refused is not worn, so
+        // the event rides the seat's answer here (Q478). The instances half has
+        // no counterpart at this tail — starting a script is the region's
+        // worker's job, which the frame thread cannot reach without blocking on
+        // it (D6; the ground detach records the same gap for 895) — and Q571e's
+        // rez path passes true and takes its `CreateScriptInstances` from the
+        // seeds the answer carries, started by the worker behind this call,
+        // which is the pin's own order. The tail posts the event only on the
+        // false arm, the packet's own shape. (Q571c, Q478, Q571e)
         let attached = self.attach_to_agent(agent, root, point, attach_pos, silent);
-        if attached {
+        if attached && !resume_scripts {
             self.offer_attach(root, agent);
         }
         attached
