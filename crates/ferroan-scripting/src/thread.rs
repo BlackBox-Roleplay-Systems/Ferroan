@@ -2943,9 +2943,9 @@ fn drive_held(
     // reading into the peak only while the script is profiling
     // (`RuntimeState.SampleMemoryPeak`, `RuntimeState.cs` 146-151). This is
     // one of the two drives that have a session to read before they run; the
-    // other is the delivery below. The three open runs take no sample: a fresh
-    // mark carries profiling off, so the fold there writes nothing whatever
-    // the reading is (Q509b).
+    // other is the delivery below. The region start's own open runs take no
+    // sample: a fresh mark carries profiling off, so the fold there writes
+    // nothing whatever the reading is (Q509b).
     runtime.sample_memory_peak(
         SessionId::Item(item),
         executor::session_used_memory(&held.session),

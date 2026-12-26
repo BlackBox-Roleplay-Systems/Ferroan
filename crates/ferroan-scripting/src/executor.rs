@@ -6789,7 +6789,7 @@ pub unsafe extern "C" fn ferroan_adjust_damage(number: c_int, new_damage: f32) -
 /// The one bit `llScriptProfiler` reads (Q509b): the pin's
 /// `PROFILE_SCRIPT_MEMORY`, 1 (`SlConst.cs` 305 and `LSL_Constants.cs`
 /// 569-570 at Pin10 `7dbaf74dd6`), tested as `(flags & PROFILE_SCRIPT_MEMORY)
-/// != 0` (`LSLSystemAPI.cs` 3156). Only bit 0 is read, so a flag of 3, 5 or
+/// != 0` (`LSLSystemAPI.cs` 3155). Only bit 0 is read, so a flag of 3, 5 or
 /// -1 turns profiling on and 2, 4 or -2 turns it off, and the pin never
 /// refuses a value that is neither 0 nor 1 — it just tests the bit.
 pub(crate) const PROFILE_SCRIPT_MEMORY: c_int = 1;
