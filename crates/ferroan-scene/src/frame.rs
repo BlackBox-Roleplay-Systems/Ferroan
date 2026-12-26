@@ -28203,9 +28203,9 @@ impl Scene {
             PRIM_MATERIAL => {
                 // 7969-7980: `[ PRIM_MATERIAL, integer ]`, the conversion the
                 // pin's `Convert.ToInt32` makes — whose `catch` skips the rule
-                // and whose text form the recorded `material_text` case
+                // and whose text form the set's `material_text` case
                 // exercises — and the `mat < 0 || mat > 7` guard at 7975 that
-                // skips it too, which is the recorded `material_refused`. The
+                // skips it too, which is the set's `material_refused`. The
                 // `Material` setter (`SceneObjectPart.cs`) guards the same
                 // range at 1811 and answers nothing outside it, so the guard is
                 // the whole of the difference. The setter writes the material
@@ -28243,12 +28243,12 @@ impl Scene {
                 // own: the two integers through `Convert.ToInt32`, the four
                 // floats through `(float)Convert.ToDouble` and the force as a
                 // `Vector3` cast, every failure skipping the whole rule, which
-                // is the recorded `flexi_short`. Nothing is clamped — the
-                // softness and the five floats go in as given — which is what
-                // the recorded `flexi_clamp` reads back and what the fifteen
-                // values beside the blob exist for: the blob holds two bits of
-                // the softness and a byte of each of the other four, and a
-                // gravity of -50 is not a byte at all.
+                // is the set's `flexi_short`. Nothing is clamped — the
+                // softness, the four floats and the force go in as given,
+                // which is what the set's `flexi_clamp` reads back and what
+                // the fifteen values beside the blob exist for: the blob holds
+                // two bits of the softness and a byte of each of the other
+                // four, and a gravity of -50 is not a byte at all.
                 //
                 // The stored write is the `0x10` entry and the fifteen beside
                 // it in one pass, as `part.Shape = shape` is in the pin, and
@@ -28313,10 +28313,10 @@ impl Scene {
                 // 8137-8160: `[ PRIM_POINT_LIGHT, integer on, vector color,
                 // float intensity, float radius, float falloff ]`, the
                 // five-element remainder guard the pin's `idx + 4 >=
-                // data.Length` and the five conversions the recorded
+                // data.Length` and the five conversions the set's
                 // `light_short` fails. All seven assignments (8149-8155, the
                 // colour one per axis) run whether the light is on or not and
-                // the cutoff is never assigned, so the recorded `light_off`
+                // the cutoff is never assigned, so the set's `light_off`
                 // reads its colour, intensity, radius and falloff back and the
                 // cutoff keeps the value the part already held — which is why
                 // the fifteen ride the write rather than being read back out of
@@ -28357,7 +28357,7 @@ impl Scene {
                 // own write and which marks the group changed, pushes to
                 // physics and schedules only when one of the two `ushort`
                 // fields actually moved — so a pair that moves nothing writes
-                // and schedules nothing here either, and the recorded
+                // and schedules nothing here either, and the set's
                 // `slice_tight` and `slice_after_sculpt` are those two
                 // refusals' neighbours. `UpdateSlice` fires no changed event
                 // and stamps no rez clock, and ferroan's only stored write for
@@ -28398,7 +28398,7 @@ impl Scene {
                 // new shout (7701) and a `return` that writes nothing, so it
                 // rides `shout` and the walk runs on. The empty text and a nil
                 // key turn the entry off when it was on and return when it was
-                // already off, which is the recorded `projector_off` from
+                // already off, which is the set's `projector_off` from
                 // either side; the pin keeps the three fields when it turns the
                 // entry off and Ferroan drops them with the entry, which no
                 // read of the seven can see — the getter answers the nil key
@@ -28464,7 +28464,7 @@ impl Scene {
                 // `PrimFloat`. `PrimSetReflectionProbe` (7759-7783) holds the
                 // ambiance to 0..100 and the clip to 0..1024, stores the flags
                 // through `(byte)`, which wraps — 300 stores as 44, the
-                // recorded `probe_clamp` — and answers `if (!changed) return`
+                // set's `probe_clamp` — and answers `if (!changed) return`
                 // when the probe the part already holds carries all three, so a
                 // repeat write neither stores nor schedules. FALSE removes the
                 // probe, and removing one that is not there is the same return.
@@ -28514,7 +28514,7 @@ impl Scene {
                 // `SetPrimitiveShapeParams*` helpers it reaches; a short
                 // remainder, a conversion the pin's `Convert` refuses and a
                 // type code the switch does not name all skip the rule, the
-                // recorded `type_short_box` being the first of those.
+                // set's `type_short_box` being the first of those.
                 //
                 // The stored write is [`Scene::prim_type_write`], below, because
                 // case 7 resolves its map against the prim's inventory first.
