@@ -17,9 +17,9 @@
 //!
 //! Nothing else in the item witnesses that call site. The runtime and entry
 //! tests reach `SharedRuntime::sample_memory_peak` and
-//! `ferroan_sample_memory_peak` directly from Rust, so they stay green with the
-//! drive's own `if (posted_drive) { ... }` deleted; the recording only ever
-//! shows a boundary that does not fold. These two tests drive the call site
+//! `ferroan_sample_memory_peak` directly from Rust, so the drive's own
+//! `if (posted_drive) { ... }` block is not on their path at all; the recording
+//! only ever shows a boundary that does not fold. These two tests drive the call site
 //! through the engine instead — a real session on the script thread's bound
 //! engine, posted through [`ScriptThread::region_post`], the entry the region's
 //! delivery runs — and read the peak back off the session's runtime mark with
