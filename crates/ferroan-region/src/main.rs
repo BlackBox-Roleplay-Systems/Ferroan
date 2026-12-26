@@ -2441,6 +2441,14 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::SetFollowCamProperties(packet) => {
                     out.push(ferroan_client::AvatarPacket::SetFollowCamProperties(packet));
                 }
+                // The viewer-time delivery (Q569e) reaches one viewer per
+                // packet: the frame built the phase from that viewer's own
+                // environment and day fraction, and the packet carries no
+                // `AgentData`, so as with the follow-cam setter above there is
+                // no session for the circuit to stamp.
+                ferroan_scene::AvatarPacket::ViewerTime(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ViewerTime(packet));
+                }
             }
         }
         out
