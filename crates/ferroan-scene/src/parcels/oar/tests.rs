@@ -103,11 +103,15 @@ struct Install {
     /// Parcels `TriggerIncomingLandDataFromStorage` was handed at 1028: the
     /// archive's and then the merge's kept ones.
     offered: usize,
-    /// `TriggerLandObjectRemoved` fired once per parcel `Clear` collected.
-    removed: Vec<String>,
-    /// `TriggerLandObjectAdded` fired once per parcel `AddLandObject` took, in
-    /// the order it took them — the local id order.
-    added: Vec<String>,
+    /// The two land events in the order the scene fired them, each
+    /// `added:<global id>` or `removed:<global id>`. The order is the
+    /// behaviour: `Clear` (874-897) fires the default parcel it sets up at 888
+    /// as an add — through `AddLandObject` at 825, which `Scene.cs` 953 stores
+    /// — and only then the removals at 894, while
+    /// `TriggerIncomingLandDataFromStorage` fires its own adds at 1977. Two
+    /// lists cannot show which ran first, and the rows either order writes are
+    /// the same, so the sequence is the whole witness.
+    events: Vec<String>,
     parcels: Vec<Value>,
     /// `m_landIDList` run-length encoded, row by row from the south west.
     grid: Vec<[u32; 2]>,
@@ -538,22 +542,37 @@ async fn every_install_matches_pin8() {
                 .all(|parcel| parcel.data.claim_date != CLAIM_SENTINEL),
             "{name}: an archive parcel carries the claim sentinel"
         );
-        // `Clear` fires one removal per parcel it collected (891-895), in the
-        // order the land list holds them.
-        let removed: Vec<String> = start
-            .parcels()
-            .iter()
-            .map(|parcel| named(parcel.id))
-            .collect();
-        assert_eq!(removed, want.removed, "{name}: Clear's removals");
-        // `TriggerLandObjectAdded` fires once per parcel `AddLandObject` took
-        // (1976-1978), in local id order, which is the order the map holds.
-        let added: Vec<String> = installed
-            .parcels()
-            .iter()
-            .map(|parcel| named(parcel.id))
-            .collect();
-        assert_eq!(added, want.added, "{name}: the adds");
+        // The land events, in the order the pin fired them. `Clear` collects
+        // the old parcels (884-886), resets the grid, sets up the default
+        // parcel when the archive held none (887-888) and only then fires every
+        // removal (890-895); `TriggerIncomingLandDataFromStorage` fires the adds
+        // at 1976-1978, in local id order, once the clear is over.
+        let mut events: Vec<String> = Vec::new();
+        let added = if *setup_default {
+            // The parcel `Clear` set up is the leading fill's: it covers every
+            // cell, so it is the map's first and nothing the load offered
+            // survives it (769-793). Its add fires before the removals.
+            let (default, survivors) = installed
+                .parcels()
+                .split_first()
+                .expect("a map Clear set up holds the parcel it set up");
+            events.push(format!("added:{}", named(default.id)));
+            survivors
+        } else {
+            installed.parcels()
+        };
+        events.extend(
+            start
+                .parcels()
+                .iter()
+                .map(|parcel| format!("removed:{}", named(parcel.id))),
+        );
+        events.extend(
+            added
+                .iter()
+                .map(|parcel| format!("added:{}", named(parcel.id))),
+        );
+        assert_eq!(events, want.events, "{name}: the land events in order");
         assert_eq!(
             installed.parcels().len(),
             want.parcels.len(),

@@ -435,13 +435,24 @@ static class Program
             land.AddLandObject(seeded);
         }
 
-        var removed = new List<string>();
-        scene.EventManager.OnLandObjectRemoved += id => removed.Add(Named(id, known));
-        var added = new List<string>();
+        // The two events in the order the scene fired them, because on this
+        // path the order is the behaviour. `Clear` (874-897) ends in
+        // `CreateDefaultParcel` (888), whose `AddLandObject` fires
+        // `TriggerLandObjectAdded` (825) — which Scene.cs 953 stores — and only
+        // then fires `TriggerLandObjectRemoved` for every old parcel (894);
+        // `TriggerIncomingLandDataFromStorage` fires its own adds at 1977, after
+        // the clear is over. Two lists cannot show which ran first, and the
+        // database sees the same rows either way, so the sequence is the only
+        // witness. Each entry is `added:<global id>` or `removed:<global id>`,
+        // the id spelled by `Named`.
+        //
         // A parcel AddLandObject refuses for overlapping an older one arrives as
         // a gap: 1914 adds whatever the call returned and 1976 fires only for a
-        // non-null one, so `offered` against `added` is the refusal.
-        scene.EventManager.OnLandObjectAdded += parcel => added.Add(Named(parcel.LandData.GlobalID, known));
+        // non-null one, so `offered` against the adds is the refusal.
+        var events = new List<string>();
+        scene.EventManager.OnLandObjectRemoved += id => events.Add($"removed:{Named(id, known)}");
+        scene.EventManager.OnLandObjectAdded += parcel =>
+            events.Add($"added:{Named(parcel.LandData.GlobalID, known)}");
 
         land.Clear(cleared[0]);
         scene.EventManager.TriggerIncomingLandDataFromStorage(stored ?? []);
@@ -450,8 +461,7 @@ static class Program
         {
             setupDefaultParcel = cleared[0],
             offered = stored?.Count ?? 0,
-            removed = removed.ToArray(),
-            added = added.ToArray(),
+            events = events.ToArray(),
             // In local id order, which is the order AddLandObject assigned them
             // and therefore the order the pin fires TriggerLandObjectAdded in.
             // A parcel whose land data is not one the load handed over at 1028 is
