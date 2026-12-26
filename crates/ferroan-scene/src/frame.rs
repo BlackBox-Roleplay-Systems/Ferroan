@@ -4564,14 +4564,6 @@ pub(crate) enum Request {
         point: u8,
         reply: Sender<bool>,
     },
-    /// One light-share refresh (Q569d): `EnvironmentModule.WindlightRefresh`
-    /// (259-288) or `WindlightRefreshForced` (290-316) on the spec the
-    /// region's push builds — the caps source, the event sink and the
-    /// precomputed light-share block. The reply is the walk's report.
-    WindlightRefresh {
-        spec: crate::light_share::RefreshSpec,
-        reply: oneshot::Sender<crate::light_share::RefreshReport>,
-    },
     /// Test-only. One weather volume created on the frame's own wind module,
     /// the door Q463's recording replay needs and no LSL function in this tree
     /// reaches: the pin's volume creators are the `osWindVolume*` OSSL family
@@ -4590,6 +4582,14 @@ pub(crate) enum Request {
         creator: Uuid,
         owner: Uuid,
         reply: Sender<i32>,
+    },
+    /// One light-share refresh (Q569d): `EnvironmentModule.WindlightRefresh`
+    /// (259-288) or `WindlightRefreshForced` (290-316) on the spec the
+    /// region's push builds — the caps source, the event sink and the
+    /// precomputed light-share block. The reply is the walk's report.
+    WindlightRefresh {
+        spec: crate::light_share::RefreshSpec,
+        reply: oneshot::Sender<crate::light_share::RefreshReport>,
     },
     /// The resolved `[Map]`/`[Startup]` `WorldMapModule` key, installed before
     /// logins (Q740). The pin's `WorldMapModule.Initialise` and `AddRegion`
@@ -13037,9 +13037,6 @@ fn answer(
                 .is_some_and(|local| scene.add_attachment(agent, local, point).is_some());
             let _ = reply.send(seated);
         }
-        Request::WindlightRefresh { spec, reply } => {
-            let _ = reply.send(scene.windlight_refresh(&spec));
-        }
         #[cfg(test)]
         Request::WindVolume {
             spec,
@@ -13051,6 +13048,9 @@ fn answer(
             // `WindModule.cs` 634 and implements at `WindVolumeStore.cs`
             // 55-80: the handle, or the negative code and nothing stored.
             let _ = reply.send(scene.wind.wind_volumes().create(creator, owner, &spec));
+        }
+        Request::WindlightRefresh { spec, reply } => {
+            let _ = reply.send(scene.windlight_refresh(&spec));
         }
         Request::WorldMapModule { module, reply } => {
             scene.world_map = module;
