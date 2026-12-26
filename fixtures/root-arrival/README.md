@@ -61,7 +61,11 @@ HTTP pairings.
 
 Rust checks the same online state and compares the captured C# region, handle,
 look and — on a run that selected Jolt, the regime this capture was taken in —
-all three coordinates of the stored row. The HTTP form comparison in
+all three coordinates of the stored row, exactly and with no tolerance. A run
+that selected no physics module compares no coordinate: the lateral pair above
+is the Jolt character's settle offset, which neither side produces without the
+module, and its Z is the asked Z on both sides, so all three of the fixture's
+numbers are outside what this capture describes. The HTTP form comparison in
 `xtask/src/grid_capture.rs` still retains every field and the exact field
 ordering while waiving Z, which is pending P2.0e and is a different row; the
 fixture form tests use the captured position to prove exact C# serialization.
