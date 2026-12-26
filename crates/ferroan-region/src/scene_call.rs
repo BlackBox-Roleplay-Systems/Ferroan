@@ -661,16 +661,16 @@ pub(super) fn scene_call_with_address(
         // upload machine through the frame the same way the download's chunks
         // reach Q735's. The pin's `HandleSendXferPacket`
         // (`LLClientView.cs` 10354-10358) runs no gate at all — it invokes
-        // `OnXferReceive`, whose one subscriber is the upload itself
+        // `OnXferReceive`, whose one subscriber is the upload's own client
         // (`EstateManagementModule.cs` 1845) and whose handler matches the id
-        // (`EstateTerrainXferHandler.cs` 89-90) — so this arm carries none
-        // either, and a chunk for an id nothing is waiting on is the frame's to
-        // drop.
+        // (`EstateTerrainXferHandler.cs` 89-90) — so this arm carries the agent
+        // the circuit received the packet on and lets the frame answer it only
+        // when that is the viewer the region's one place belongs to.
         SceneCall::XferUploadPacket {
             xfer_id,
             packet,
             data,
-        } => queued(frame.xfer_upload_packet(xfer_id, packet, data)),
+        } => queued(frame.xfer_upload_packet(agent, xfer_id, packet, data)),
     }
 }
 

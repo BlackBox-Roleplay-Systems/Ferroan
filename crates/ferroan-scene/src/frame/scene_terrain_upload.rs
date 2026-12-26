@@ -264,13 +264,18 @@ impl Scene {
     /// `LastPacket` test (42, 130) reads it that way. `has_map` is the region's
     /// terrain channel's presence, which 1746 asks about.
     ///
-    /// The pin routes this through the subscription it made at 1845, so a packet
-    /// for another viewer's upload reaches only that viewer's handler; Ferroan
-    /// has one place and matches the id, and a packet that is not the place's
-    /// answers [`XferUploadReply::Foreign`] and does nothing at all (89-90),
-    /// which is what the pin's absent subscription does.
+    /// The pin routes this through the subscription it made at 1845, and that
+    /// subscription is on the client that asked, so a packet any other viewer
+    /// sends never fires the handler at all — whatever id it carries. Ferroan
+    /// has one place and one frame thread, so `agent`, the client the circuit
+    /// received the packet on, is compared against it here and a packet from
+    /// anyone else is dropped with no answer, which is what the pin's absent
+    /// subscription does. The id the packet does carry is matched inside the
+    /// machine (89-90), and one that is not this upload's answers
+    /// [`XferUploadReply::Foreign`] and does nothing either.
     pub(super) fn apply_xfer_upload_packet(
         &mut self,
+        agent: Uuid,
         xfer_id: u64,
         packet: u32,
         data: &[u8],
@@ -285,12 +290,18 @@ impl Scene {
                 // the pin's `OnXferReceive` has no handler to fire.
                 return;
             };
-            // 96: `LastActivity = DateTime.UtcNow` on every packet taken.
-            place.last_activity_ms = scene_now_ms();
-            (
-                place.upload.xfer_receive(xfer_id, packet, data),
-                place.client,
-            )
+            // 1845 subscribes the handler on the client that asked, so another
+            // viewer's packet reaches no handler and leaves the place alone.
+            if agent != place.client {
+                return;
+            }
+            let reply = place.upload.xfer_receive(xfer_id, packet, data);
+            // 96, after the id test at 89-90: `LastActivity = DateTime.UtcNow`
+            // on every packet the upload took, and on none it refused.
+            if !matches!(reply, XferUploadReply::Foreign) {
+                place.last_activity_ms = scene_now_ms();
+            }
+            (reply, place.client)
         };
         match reply {
             // 89-90: not this upload's id. No confirm, no append, nothing.

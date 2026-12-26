@@ -667,14 +667,14 @@ pub(super) enum Inbound {
     /// One `SendXferPacket` (High 18) of an upload (Q738): the viewer is sending
     /// the region a terrain file. `HandleSendXferPacket` (`LLClientView.cs`
     /// 10354-10358) routes the packet's `ID` to the handler the region
-    /// subscribed, which is `EstateTerrainXferHandler.XferReceive`
-    /// (87-151) when the `ID` is the region's upload. `packet` still carries the
-    /// viewer's high bit, as 10357 passes it, and `data` is the packet's payload
-    /// — one of the circuit's own packet-sized chunks, never the whole file,
-    /// which the machine assembles against the size the first packet declared.
-    /// One post, no answer: the machine answers with the confirm, the abort or
-    /// the completed file.
+    /// subscribed, which is `EstateTerrainXferHandler.XferReceive` (87-151)
+    /// when the `ID` is the region's upload. `packet` still carries the viewer's
+    /// high bit, as 10357 passes it, and `data` is one of the circuit's own
+    /// packet-sized chunks, never the whole file, which the machine assembles
+    /// against the size the first packet declared. One post, no answer, and only
+    /// for `agent`: the pin's handler is subscribed per client (1845).
     XferUploadPacket {
+        agent: Uuid,
         xfer_id: u64,
         packet: u32,
         data: Vec<u8>,
@@ -1518,10 +1518,11 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             scene.abort_terrain_upload(xfer_id);
         }
         Inbound::XferUploadPacket {
+            agent,
             xfer_id,
             packet,
             data,
-        } => scene.apply_xfer_upload_packet(xfer_id, packet, &data, map.is_some()),
+        } => scene.apply_xfer_upload_packet(agent, xfer_id, packet, &data, map.is_some()),
         Inbound::TerrainDecoded {
             agent,
             name,

@@ -928,12 +928,12 @@ pub enum SceneCall {
     /// still on, and `DataPacket.Data`, and raises `OnXferReceive` — which the
     /// region's upload subscribed and the download did not, so this post is the
     /// upload's and [`SceneCall::XferRequest`] above is the download's. The
-    /// packet carries no `AgentData`, so no id check ran above and none runs
-    /// here, as in the pin. `data` is the payload as the circuit decoded it, at
-    /// most the datagram bound the circuit already applied; the region's machine
-    /// assembles the file from these and bounds the total itself. One post, no
-    /// answer: the confirm, the abort or the completed file come back on the
-    /// viewer's feed.
+    /// packet carries no `AgentData`, so no id check ran above; the client it arrived
+    /// on rides `post_scene`, and the region answers it only for the upload's viewer.
+    /// `data` is the payload as the circuit decoded it, at most the datagram bound
+    /// the circuit already applied; the region's machine assembles the file from
+    /// these and bounds the total itself. One post, no answer: the confirm, the
+    /// abort or the completed file come back on the viewer's feed.
     XferUploadPacket {
         xfer_id: u64,
         packet: u32,
@@ -4673,9 +4673,9 @@ impl State {
             // The route is the region's to make: the upload machine's id is the
             // one the region began, and a packet that is not it answers nothing
             // (EstateTerrainXferHandler.cs 89-90), exactly as the pin's
-            // subscription does when no upload is being taken. The template
-            // marks the message NotTrusted and it carries no AgentData, so no id
-            // check ran above and none runs here, as in the pin.
+            // subscription does when no upload is being taken. The template marks
+            // the message NotTrusted and carries no AgentData, so no id check ran
+            // above; `expect.agent_id` rides the post, answered only for its viewer.
             if let Ok(received) = packet.decode::<SendXferPacket>() {
                 self.post_scene(
                     expect.agent_id,

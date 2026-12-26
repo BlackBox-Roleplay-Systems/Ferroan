@@ -160,6 +160,40 @@ fn aborts(packets: &[AvatarPacket]) -> Vec<&msgs::AbortXfer> {
         .collect()
 }
 
+/// The `ferroan_limit_hits_total` row `limit` carries in a `ferroan_diag`
+/// snapshot, the read `stored_scene.rs`'s `refuse_count` makes: absent counts
+/// zero, so every assertion below is a delta and not an absolute, and a bound
+/// another test in the process hit cannot move it.
+fn refuse_count(snapshot: &str, limit: &str) -> u64 {
+    let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
+    snapshot
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+        .unwrap_or(0)
+}
+
+/// The held place's `m_nextPacket` (53), the number of the packet expected next:
+/// what an upload has taken, and what a packet that was dropped or refused did
+/// not.
+fn taken(scene: &Scene) -> u32 {
+    scene
+        .terrain_upload
+        .as_ref()
+        .expect("the place is held")
+        .upload
+        .next_packet()
+}
+
+/// Age the held place back by a minute and return the stamp as it now stands, so
+/// that a refresh a packet caused moves it by the whole age and cannot hide
+/// inside the millisecond several posts in one test share. The stamp is what
+/// 1832's two-minute bound reads, so a test of it measures against a stamp it
+/// moved itself rather than against a wall clock.
+fn aged_back(scene: &mut Scene) -> i64 {
+    scene.age_terrain_upload(60_000);
+    scene.terrain_upload_stamp().expect("the place is held")
+}
+
 /// The pin's committed `.raw` body, `fixtures/terrain-formats/body.raw`:
 /// `LLRAW.SaveStream` over the ladder map at Pin10. `cases.txt`'s
 /// `body raw 851968 65f47aea…` line names its length and sha, and the length is
@@ -288,6 +322,7 @@ fn upload(
     first.extend_from_slice(&body[..CHUNK.min(body.len())]);
     apply_inbound(
         Inbound::XferUploadPacket {
+            agent: AGENT,
             xfer_id: id,
             packet: 0,
             data: first,
@@ -302,6 +337,7 @@ fn upload(
         let last = end == body.len();
         apply_inbound(
             Inbound::XferUploadPacket {
+                agent: AGENT,
                 xfer_id: id,
                 packet: if last {
                     number | crate::xfer_upload::LAST_PACKET
@@ -725,6 +761,7 @@ fn a_file_too_large_by_its_declared_size_is_refused_with_the_pins_text() {
     data.extend_from_slice(&[1, 2]);
     apply_inbound(
         Inbound::XferUploadPacket {
+            agent: AGENT,
             xfer_id: id,
             packet: 0,
             data,
@@ -806,6 +843,7 @@ fn a_file_too_large_by_its_real_size_is_refused_with_the_pins_text() {
     declared.resize(4 + BIG_CHUNK, 0);
     apply_inbound(
         Inbound::XferUploadPacket {
+            agent: AGENT,
             xfer_id: id,
             packet: 0,
             data: declared,
@@ -816,6 +854,7 @@ fn a_file_too_large_by_its_real_size_is_refused_with_the_pins_text() {
     for number in 1..4 {
         apply_inbound(
             Inbound::XferUploadPacket {
+                agent: AGENT,
                 xfer_id: id,
                 packet: number,
                 data: vec![0_u8; BIG_CHUNK],
@@ -829,6 +868,7 @@ fn a_file_too_large_by_its_real_size_is_refused_with_the_pins_text() {
     // viewer has sent what it believes is the whole file.
     apply_inbound(
         Inbound::XferUploadPacket {
+            agent: AGENT,
             xfer_id: id,
             packet: 4 | crate::xfer_upload::LAST_PACKET,
             data: vec![0_u8; 65_537],
@@ -1080,6 +1120,7 @@ fn a_region_with_no_terrain_channel_answers_the_module_alert_and_decodes_nothing
     declared.extend_from_slice(&body);
     apply_inbound(
         Inbound::XferUploadPacket {
+            agent: AGENT,
             xfer_id: id,
             packet: crate::xfer_upload::LAST_PACKET,
             data: declared,
@@ -1217,5 +1258,332 @@ fn a_name_past_the_machine_s_bound_begins_nothing_and_sends_no_alert() {
     assert!(
         scene.terrain_upload.is_none(),
         "no place is held for an upload that never began"
+    );
+}
+
+/// 1845 subscribes `XferReceive` on the client that asked, so a packet any other
+/// viewer sends never fires it — whatever id it carries. Ferroan has one place
+/// and one frame thread, so the frame compares the client the circuit received
+/// the packet on against the place and drops it: no confirm to the stranger,
+/// nothing to the owner, no append and no `LastActivity`, and the owner's upload
+/// exactly where the stranger left it. The mutant this kills appends the
+/// stranger's bytes to the owner's file, which no other test in this file can
+/// see because every packet it sends is the owner's.
+#[test]
+fn a_strangers_packet_for_the_regions_upload_id_is_dropped() {
+    let mut scene = bare_scene();
+    let feed = open_stored_viewer(&mut scene, AGENT);
+    let stranger = open_stored_viewer(&mut scene, OTHER);
+    let _ = packets(&feed);
+    let _ = packets(&stranger);
+
+    apply_inbound(
+        Inbound::UploadTerrain {
+            agent: AGENT,
+            client_filename: CLIENT_NAME.to_owned(),
+        },
+        &mut scene,
+        None,
+    );
+    let id = asks(&packets(&feed))
+        .first()
+        .copied()
+        .expect("the upload's ask")
+        .xfer_id
+        .id;
+
+    // The owner has sent nothing yet, and the place is aged back so that a stamp
+    // the stranger's packet refreshed would move by the whole age and not by the
+    // millisecond two posts in one test share.
+    let before = aged_back(&mut scene);
+    assert_eq!(taken(&scene), 0, "the owner has taken no packet");
+
+    // The owner's own first packet, small and whole behind its size, sent by
+    // somebody else.
+    let mut data = 4_i32.to_le_bytes().to_vec();
+    data.extend_from_slice(&[9, 8, 7, 6]);
+    apply_inbound(
+        Inbound::XferUploadPacket {
+            agent: OTHER,
+            xfer_id: id,
+            packet: 0,
+            data: data.clone(),
+        },
+        &mut scene,
+        None,
+    );
+
+    assert!(
+        packets(&stranger).is_empty(),
+        "1845's subscription is on the owner, so the stranger is sent no confirm"
+    );
+    assert!(
+        packets(&feed).is_empty(),
+        "and the owner is sent nothing either: the packet fired no handler at all"
+    );
+    assert_eq!(
+        scene.terrain_upload_stamp().expect("the place is held"),
+        before,
+        "96 runs only after 89-90's id test, and here neither ran"
+    );
+    assert_eq!(
+        taken(&scene),
+        0,
+        "the owner's file took nothing from the stranger"
+    );
+    assert!(
+        !scene
+            .terrain_upload
+            .as_ref()
+            .expect("the place is held")
+            .upload
+            .is_done(),
+        "and the upload is still open"
+    );
+
+    // The owner's own packet is then taken at the number it expects, so the
+    // stranger's did not spend it.
+    apply_inbound(
+        Inbound::XferUploadPacket {
+            agent: AGENT,
+            xfer_id: id,
+            packet: 0,
+            data,
+        },
+        &mut scene,
+        None,
+    );
+    assert_eq!(
+        confirms(&packets(&feed)).len(),
+        1,
+        "the owner's first packet is confirmed, taken and not re-confirmed"
+    );
+    assert_eq!(
+        taken(&scene),
+        1,
+        "one packet taken, the stranger's having taken none"
+    );
+    assert!(
+        scene.terrain_upload_stamp().expect("the place is held") > before,
+        "and the owner's own packet is the one 96 stamps"
+    );
+}
+
+/// 96 after 89-90: `LastActivity` is set on every packet the upload *took* and
+/// on none it refused, so the stamp the two-minute bound (1832) reads is moved by
+/// a taken packet and left alone by one carrying another transfer's id. The three
+/// readings differ only in the id and in where the number sits, and each is taken
+/// against a stamp aged back by the same amount, so a refresh cannot hide inside
+/// the millisecond three posts in one test share. `Awaited` is the one that
+/// separates 96's place from 89-90's: 108-109 sends nothing, but 96 has already
+/// run by then.
+#[test]
+fn only_a_packet_the_upload_took_moves_the_stamp_it_is_measured_by() {
+    let mut scene = bare_scene();
+    let feed = open_stored_viewer(&mut scene, AGENT);
+    let _ = packets(&feed);
+
+    apply_inbound(
+        Inbound::UploadTerrain {
+            agent: AGENT,
+            client_filename: CLIENT_NAME.to_owned(),
+        },
+        &mut scene,
+        None,
+    );
+    let id = asks(&packets(&feed))
+        .first()
+        .copied()
+        .expect("the upload's ask")
+        .xfer_id
+        .id;
+    let mut data = 4_i32.to_le_bytes().to_vec();
+    data.extend_from_slice(&[9, 8, 7, 6]);
+
+    // 89-90: another transfer's id. The handler returns before 96.
+    let before = aged_back(&mut scene);
+    apply_inbound(
+        Inbound::XferUploadPacket {
+            agent: AGENT,
+            xfer_id: id + 1,
+            packet: 0,
+            data: data.clone(),
+        },
+        &mut scene,
+        None,
+    );
+    assert!(
+        packets(&feed).is_empty(),
+        "89-90 sends nothing: no confirm and no abort"
+    );
+    assert_eq!(
+        scene.terrain_upload_stamp().expect("the place is held"),
+        before,
+        "96 is after the id test, so a packet the upload refused does not refresh the stamp"
+    );
+    assert!(
+        scene
+            .terrain_upload
+            .as_ref()
+            .expect("the place is held")
+            .upload
+            .assembled()
+            .is_empty(),
+        "and nothing was appended"
+    );
+
+    // The upload's own id at the number expected: taken, so 96 runs.
+    let before = aged_back(&mut scene);
+    apply_inbound(
+        Inbound::XferUploadPacket {
+            agent: AGENT,
+            xfer_id: id,
+            packet: 0,
+            data: data.clone(),
+        },
+        &mut scene,
+        None,
+    );
+    assert_eq!(confirms(&packets(&feed)).len(), 1, "129's confirm");
+    assert!(
+        scene.terrain_upload_stamp().expect("the place is held") > before,
+        "96 sets `LastActivity` on every packet the upload took"
+    );
+
+    // 108-109: ahead of the one expected, so nothing is sent — but 96 has run.
+    let before = aged_back(&mut scene);
+    apply_inbound(
+        Inbound::XferUploadPacket {
+            agent: AGENT,
+            xfer_id: id,
+            packet: 2,
+            data,
+        },
+        &mut scene,
+        None,
+    );
+    assert!(
+        packets(&feed).is_empty(),
+        "108-109 waits for the confirm of the packet before it"
+    );
+    assert!(
+        scene.terrain_upload_stamp().expect("the place is held") > before,
+        "96 precedes 108-109 at the pin, so an awaited packet still refreshes"
+    );
+    assert_eq!(
+        scene
+            .terrain_upload
+            .as_ref()
+            .expect("the place is held")
+            .upload
+            .next_packet(),
+        1,
+        "and the awaited packet appended nothing"
+    );
+}
+
+/// `region.terrain-decode-jobs`: the queue is one job deep, so a second
+/// completion inside the first decode is refused. The bound reports, the file is
+/// dropped, the ground is untouched and the viewer keeps the 1742 alert they were
+/// already sent with no answer after it — which is what
+/// `docs/limits/region.terrain-decode-jobs.md` records. The pin cannot reach this
+/// arm, because 1750-1751 decodes synchronously on the thread that received the
+/// last packet; the mutant this kills deletes the `Full` arm and leaves every
+/// other test in this file green.
+#[test]
+fn a_second_completion_inside_one_decode_is_refused_and_reports_the_bound() {
+    let mut scene = bare_scene();
+    let feed = open_stored_viewer(&mut scene, AGENT);
+    let mut map = zero_terrain();
+    let mut maybe_map = Some(&mut map);
+    let _ = packets(&feed);
+    // A body past `CHUNK`, which is what the driver's last packet needs to carry
+    // the high bit; the bytes are the machine's and not a decode claim, since the
+    // worker that decodes them is this crate's absent counterpart.
+    let first_body = vec![7_u8; CHUNK + 1];
+    let second_body = vec![8_u8; CHUNK + 1];
+
+    let before = ferroan_diag::metrics();
+    apply_inbound(
+        Inbound::UploadTerrain {
+            agent: AGENT,
+            client_filename: CLIENT_NAME.to_owned(),
+        },
+        &mut scene,
+        None,
+    );
+    upload(&first_body, &mut scene, &feed, &mut maybe_map);
+    assert_eq!(
+        alerts(&packets(&feed)),
+        [LOADING_ALERT],
+        "the first completion answers 1742 and hands the file to the worker"
+    );
+    assert!(
+        scene.terrain_upload.is_none(),
+        "1737-1739 freed the place before the load, so the second upload may begin"
+    );
+
+    apply_inbound(
+        Inbound::UploadTerrain {
+            agent: AGENT,
+            client_filename: "second.raw".to_owned(),
+        },
+        &mut scene,
+        None,
+    );
+    upload(&second_body, &mut scene, &feed, &mut maybe_map);
+    let seen = packets(&feed);
+    assert_eq!(
+        alerts(&seen),
+        [LOADING_ALERT],
+        "1742 is the last answer the viewer gets: the refusal sends nothing"
+    );
+    assert_eq!(
+        confirms(&seen).len(),
+        1 + second_body.len().saturating_sub(CHUNK).div_ceil(CHUNK),
+        "one confirm per packet of the second upload, every one of them taken"
+    );
+    assert!(
+        aborts(&seen).is_empty(),
+        "and no abort: the refused hand-off answers the viewer nothing"
+    );
+
+    let after = ferroan_diag::metrics();
+    assert_eq!(
+        refuse_count(&after, ferroan_diag::REGION_TERRAIN_DECODE_JOBS),
+        refuse_count(&before, ferroan_diag::REGION_TERRAIN_DECODE_JOBS) + 1,
+        "the refusal reports region.terrain-decode-jobs"
+    );
+
+    drop(maybe_map);
+    assert!(
+        map.cells().iter().all(|&cell| cell == 0.0),
+        "the ground is as it was: neither file reached the merge"
+    );
+    assert!(
+        map.taints_are_clear(),
+        "and nothing was tainted, so the frame's passes carry no patch"
+    );
+    assert!(scene.baked.is_none(), "and no bake ran");
+
+    let held = scene
+        ._terrain_decode_hold
+        .as_mut()
+        .expect("the test scene holds the receiver");
+    let queued = held.try_recv().expect("the first file is still queued");
+    assert_eq!(
+        queued.name, CLIENT_NAME,
+        "the queue holds the first upload's file and not the refused second one"
+    );
+    assert_eq!(
+        queued.bytes, first_body,
+        "whole, and the second was dropped"
+    );
+    assert!(
+        matches!(
+            held.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ),
+        "so the queue holds exactly one job, its bound"
     );
 }

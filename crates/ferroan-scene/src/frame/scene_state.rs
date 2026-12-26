@@ -829,9 +829,9 @@ pub(super) struct Scene {
     /// upload exists here, so the region keeps its own.
     pub(super) terrain_xfer_ids: crate::xfer_upload::XferIdSource,
     /// Assembled upload files bound for the region's decode worker (Q738),
-    /// bounded by [`TERRAIN_DECODE_JOBS`]. A full queue refuses the hand-off
-    /// and reports `region.terrain-decodes`; a closed one — no worker, the
-    /// region having stopped one — abandons the file with its own log line.
+    /// bounded by [`TERRAIN_DECODE_JOBS`]. A full queue refuses the hand-off and
+    /// reports `region.terrain-decode-jobs`; a closed one — no worker, the region
+    /// having stopped one — abandons the file with its own log line.
     pub(super) terrain_decode_tx: tokio::sync::mpsc::Sender<TerrainDecodeJob>,
     /// Keeps the decode channel open when no region task has taken the
     /// receiver. The value is held for its drop, so nothing reads it.

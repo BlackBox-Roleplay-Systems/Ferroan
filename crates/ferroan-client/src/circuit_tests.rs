@@ -17171,14 +17171,17 @@ async fn an_abort_xfer_decodes_to_the_frame_post() {
 /// upload's packet with the number and the payload the circuit decoded.
 /// `HandleSendXferPacket` (`LLClientView.cs` 10354-10358) reads the id, the
 /// packet number and `DataPacket.Data` and raises `OnXferReceive`, which the
-/// region's upload subscribed per upload (`EstateManagementModule.cs` 1845)
+/// region's upload subscribed on the client that asked
+/// (`EstateManagementModule.cs` 1845)
 /// and the download did not, so this post is the upload's and the `RequestXfer` above
 /// is the download's. The number keeps the viewer's last-packet bit: 10357
 /// passes it as it arrived and the machine's own `LastPacket` test
 /// (`EstateTerrainXferHandler.cs` 42, 130) reads it that way, so masking it
 /// here would complete an upload one packet early. The template marks the
-/// message `NotTrusted` and it carries no `AgentData`, so no id check ran above
-/// and none runs here, as in the pin.
+/// message `NotTrusted` and it carries no `AgentData`, so no id check ran above;
+/// the client the circuit received it on rides the post instead, which is what
+/// 1845's per-client subscription does and what the frame compares against the
+/// place's viewer.
 #[tokio::test]
 async fn a_send_xfer_packet_decodes_to_the_upload_post() {
     use ferroan_protocol::msgs::SendXferPacket;
@@ -17374,7 +17377,7 @@ async fn the_upload_ask_and_its_confirms_go_out_zero_coded() {
     let mut body = i32::try_from(4_usize).unwrap().to_le_bytes().to_vec();
     body.extend_from_slice(&[9, 8, 7, 6]);
     walk.frame
-        .xfer_upload_packet(request.xfer_id.id, LAST_PACKET, body)
+        .xfer_upload_packet(walk.agent, request.xfer_id.id, LAST_PACKET, body)
         .unwrap();
     let (ack, _after) =
         pump_for(&mut walk.state, &walk.io, ConfirmXferPacket::ID, next, None).await;
@@ -17429,7 +17432,7 @@ async fn a_refused_upload_goes_out_as_the_pins_hand_built_abort() {
     let mut body = 20_000_000_i32.to_le_bytes().to_vec();
     body.extend_from_slice(&[1, 2, 3, 4]);
     walk.frame
-        .xfer_upload_packet(request.xfer_id.id, 0, body)
+        .xfer_upload_packet(walk.agent, request.xfer_id.id, 0, body)
         .unwrap();
 
     let (abort, _after) = pump_for(&mut walk.state, &walk.io, AbortXfer::ID, next, None).await;

@@ -220,7 +220,9 @@ mod tests {
                 .to_le_bytes()
                 .to_vec();
             body.extend_from_slice(&bytes);
-            frame.xfer_upload_packet(id, LAST_PACKET, body).unwrap();
+            frame
+                .xfer_upload_packet(agent, id, LAST_PACKET, body)
+                .unwrap();
             assert_eq!(
                 wait_for_alert(&feed, want).await,
                 want,

@@ -1450,9 +1450,9 @@ pub enum TerrainSaveJob {
 }
 
 /// Decodes the frame has handed off and the region's decode worker has not
-/// taken (`region.terrain-decodes`, Q738). One job is one assembled upload
-/// file, at most [`crate::xfer_upload::MAX_UPLOAD_BYTES`] of it, bound for the
-/// one loader row its name selects.
+/// taken (`region.terrain-decode-jobs`, Q738). One job is one assembled
+/// upload file, at most [`crate::xfer_upload::MAX_UPLOAD_BYTES`] of it, bound
+/// for the one loader row its name selects.
 ///
 /// The pin decodes inside the call that received the last packet
 /// (`EstateManagementModule.cs` 1750-1751, `TerrainModule.LoadFromStream`
@@ -7420,17 +7420,23 @@ impl TerrainFrame {
     /// (`LLClientView.cs` 10354-10358) routes the packet to the handler the
     /// region subscribed with, which is `EstateTerrainXferHandler.XferReceive`
     /// (`EstateTerrainXferHandler.cs` 87-151) when the id is the region's
-    /// upload. One inbound slot, no answer: the machine answers with the confirm,
+    /// upload. `agent` is the client the circuit received it on, and the frame
+    /// answers it only when it is the viewer the region's one place belongs to:
+    /// the pin's `OnXferReceive` is a per-client event and 1845 subscribes the
+    /// viewer that asked, so another client's packet never fires the handler at
+    /// all. One inbound slot, no answer: the machine answers with the confirm,
     /// the abort, or — when the number the viewer sent had the last-packet bit on
     /// — the completed file, which the frame thread hands to the region's decode
     /// worker.
     pub fn xfer_upload_packet(
         &self,
+        agent: Uuid,
         xfer_id: u64,
         packet: u32,
         data: Vec<u8>,
     ) -> Result<(), TerrainError> {
         self.push(Inbound::XferUploadPacket {
+            agent,
             xfer_id,
             packet,
             data,
