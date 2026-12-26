@@ -5,11 +5,13 @@
 //! for the restart's walk to restore from (Q802, P4.27c).
 //!
 //! The frame's exit hook writes the store when the run loop ends: it asks the
-//! script thread for every held session's payload, reports a wait past
-//! [`SAVE_BOUND`] on `script.save-bound` and goes on waiting for the answer,
-//! and the answers land here, one entry per item the save carried. A save that
-//! crossed its bound lands its entries like any other's, so a stop writes once
-//! whatever the script thread was doing. The region's next start reads them
+//! script thread for every held session's payload and hands this store to the
+//! command as its writer, so the loop is what lands the answers here, one entry
+//! per item the save carried. A wait past [`SAVE_BOUND`] reports on
+//! `script.save-bound` and the hook gives the wait up, but the command stays
+//! queued with its writer beside it, so a stop whose script was slow still
+//! lands its entries once the drive in flight returns; only a drive that never
+//! returns lands nothing. The region's next start reads them
 //! back through [`ScriptStore::take`] from its walk of the stored scripts: an
 //! entry whose item still starts and whose asset still matches is the session
 //! the script resumes inside; one written under another asset is dropped and
@@ -68,8 +70,9 @@ impl ScriptStore {
 
     /// Take the stop's save's answers: one entry per payload, each replacing
     /// its item's earlier entry. The last save to answer stands, and a save
-    /// that crossed its bound answers late and lands here like any other's, so
-    /// a restart reads the entries the stop that just ran wrote.
+    /// whose wait the hook gave up on lands here from the command loop when
+    /// its drive in flight returns, like any other's, so a restart reads the
+    /// entries the stop that just ran wrote.
     pub fn save(&self, entries: Vec<SavedScript>) {
         let mut guard = match self.saved.lock() {
             Ok(guard) => guard,

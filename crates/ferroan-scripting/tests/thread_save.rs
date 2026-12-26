@@ -31,8 +31,8 @@ use std::time::{Duration, Instant};
 use ferroan_scripting::scene_ids::SCENE_GET_TIME;
 use ferroan_scripting::{
     BoundedSave, CHANGED_REGION_START, DEFAULT_MEMORY_LIMIT, EngineLayout, HostSay, RegionNote,
-    RegionSink, STATE_BYTES, SceneAnswer, SceneBridge, SceneCall, SceneValue, ScheduleError,
-    ScriptThread, StartRouting,
+    RegionSink, STATE_BYTES, SavedScript, SceneAnswer, SceneBridge, SceneCall, SceneValue,
+    ScheduleError, ScriptThread, StartRouting,
 };
 use uuid::Uuid;
 
@@ -607,7 +607,7 @@ fn a_bounded_save_answers_when_the_command_loop_is_free() {
         )
         .unwrap();
 
-    match thread.save_scripts_within(Duration::from_secs(30)) {
+    match thread.save_scripts_within(Duration::from_secs(30), None) {
         BoundedSave::Saved(entries) => {
             assert_eq!(entries.len(), 1, "the one held script is saved");
             assert_eq!(entries[0].item, item);
@@ -615,10 +615,9 @@ fn a_bounded_save_answers_when_the_command_loop_is_free() {
             assert!(!entries[0].state.is_empty(), "the payload is not empty");
         }
         BoundedSave::Refused(error) => panic!("the free loop refused the save: {error}"),
-        BoundedSave::SavedAfterBound(entries) => panic!(
-            "the free loop crossed a 30 s bound and answered {} entries after it",
-            entries.len()
-        ),
+        BoundedSave::GivenUp => {
+            panic!("the free loop crossed a 30 s bound and gave its save up")
+        }
     }
 
     thread.stop().unwrap();
@@ -632,31 +631,36 @@ fn a_bounded_save_answers_when_the_command_loop_is_free() {
 fn a_bounded_save_of_a_stopped_thread_is_refused() {
     let mut thread = ScriptThread::start().unwrap();
     thread.stop().unwrap();
-    match thread.save_scripts_within(Duration::from_secs(30)) {
+    match thread.save_scripts_within(Duration::from_secs(30), None) {
         BoundedSave::Refused(_) => {}
         BoundedSave::Saved(entries) => panic!("a stopped thread saved {} entries", entries.len()),
-        BoundedSave::SavedAfterBound(entries) => panic!(
-            "a stopped thread crossed the bound and answered {} entries after it",
-            entries.len()
-        ),
+        BoundedSave::GivenUp => {
+            panic!("a stopped thread gave its save up at the bound instead of refusing it")
+        }
     }
 }
 
 /// The bound runs out when a script still inside an execute call holds the
-/// command loop, and the save answers anyway once that drive returns (Q802's
+/// command loop, and the wait is given up while the save is not (Q802's
 /// crossing): the save stands in the queue behind the drive, the script's one
 /// `llGetTime` scene call blocks the drive until the test releases it, and
-/// `save_scripts_within` reports the crossing on `script.save-bound` and keeps
-/// its reply — so the payloads the loop writes when the drive finishes are the
-/// ones the caller gets, and not a save that carried nothing.
+/// `save_scripts_within` reports the crossing on `script.save-bound` and answers
+/// `GivenUp` at the bound rather than waiting that drive out — the frame's exit
+/// hook owes the region its reaping and its exit, and a script that never
+/// returns to its command loop must not hold either. The command keeps its
+/// writer, so the payloads the loop serializes when the drive finally returns
+/// still reach the store the caller handed it: a give-up costs the wait, not
+/// the state.
 ///
-/// The save runs on its own thread because it now waits past its bound: with
-/// the drive parked, a caller on this thread would block until the release.
-/// The first assertion is the crossing itself — nothing answered while the
-/// drive stood in the bridge — and the second is what the dropped reply used
-/// to lose: the held session's own payload, arriving after the bound.
+/// The save runs on its own thread because it answers at the bound from there.
+/// The first reading is the give-up, taken while the drive still stands in the
+/// bridge; the second is the writer's own payloads, arriving after the bound.
+/// Both assertions follow the release, because `ScriptThread` joins its thread
+/// when it is dropped and this thread is dropped before the gate sender
+/// declared above it: a failure taken with the gate still held would hang the
+/// run instead of reporting it.
 #[test]
-fn a_save_that_crossed_its_bound_answers_when_the_drive_in_flight_returns() {
+fn a_save_that_crossed_its_bound_gives_up_and_its_writer_lands_the_state() {
     let (gate_tx, gate_rx) = mpsc::sync_channel::<()>(1);
     let mut thread = Arc::new(ScriptThread::start().unwrap());
     thread
@@ -693,57 +697,71 @@ fn a_save_that_crossed_its_bound_answers_when_the_drive_in_flight_returns() {
         .unwrap();
 
     // The save, from its own thread, with a bound far shorter than the wait
-    // the parked drive costs.
+    // the parked drive costs, and with a writer that forwards the payloads here
+    // the way the region's store takes them.
     let (answer_tx, answer_rx) = mpsc::channel();
+    let (entries_tx, entries_rx) = mpsc::channel();
     let saver = {
         let thread = Arc::clone(&thread);
         std::thread::spawn(move || {
-            let _ = answer_tx.send(thread.save_scripts_within(Duration::from_millis(200)));
+            let write: Box<dyn FnOnce(Vec<SavedScript>) + Send> =
+                Box::new(move |entries: Vec<SavedScript>| {
+                    let _ = entries_tx.send(entries);
+                });
+            let answer = thread.save_scripts_within(Duration::from_millis(200), Some(write));
+            let _ = answer_tx.send(answer);
         })
     };
 
-    // The bound ran out and the drive is still in flight, so the save is still
-    // waiting on a reply the loop has not come to. The reading is taken here,
-    // with the drive standing in the bridge, and asserted after the release.
-    let answered_while_parked = answer_rx.recv_timeout(Duration::from_millis(1_000)).is_ok();
+    // The bound ran out with the drive still in flight, so the save answers
+    // `GivenUp` from its own thread instead of waiting that drive out. The
+    // reading is taken here, with the drive standing in the bridge, and every
+    // assertion follows the release.
+    let answered_while_parked = answer_rx.recv_timeout(Duration::from_millis(1_000));
 
-    // Release the bridge: the drive finishes, the start's completion runs on
-    // the worker, and the command loop takes the save queued behind it and
-    // answers it. The release comes before the assertion because `ScriptThread`
-    // joins its thread when it is dropped, and this thread is dropped before
-    // the gate sender declared above it: a failure taken with the gate still
-    // held would hang the run instead of reporting it.
+    // Release the bridge: the drive finishes, the command loop comes to the
+    // save queued behind it, hands its payloads to the writer and answers the
+    // start's completion on the worker. The release comes before the assertions
+    // because `ScriptThread` joins its thread when it is dropped, and this
+    // thread is dropped before the gate sender declared above it: a failure
+    // taken with the gate still held would hang the run instead of reporting it.
     gate_tx.send(()).unwrap();
-    done_rx
-        .recv_timeout(WAIT)
-        .expect("the start's completion ran once the drive finished")
-        .expect("the start ran");
 
-    assert!(
-        !answered_while_parked,
-        "the save answered while its drive was still in flight"
-    );
-
-    match answer_rx.recv_timeout(WAIT) {
-        Ok(BoundedSave::SavedAfterBound(entries)) => {
-            assert_eq!(
-                entries.len(),
-                1,
-                "the save that crossed its bound carried the held session"
-            );
-            assert_eq!(entries[0].item, item);
-            assert_eq!(entries[0].asset, asset(21));
-            assert!(!entries[0].state.is_empty(), "the payload is not empty");
-        }
+    match answered_while_parked {
+        Ok(BoundedSave::GivenUp) => {}
         Ok(BoundedSave::Saved(entries)) => panic!(
             "the save answered {} entries inside its 200 ms bound, with the drive still in flight",
             entries.len()
         ),
         Ok(BoundedSave::Refused(error)) => {
-            panic!("the parked loop refused the save instead of answering it late: {error}")
+            panic!("the parked loop refused the save instead of giving its wait up: {error}")
         }
-        Err(error) => panic!("the save never answered once its drive returned: {error}"),
+        Err(_) => panic!(
+            "the save never answered at its bound while its drive was still in flight, so the \
+             frame worker's exit is gated on the script thread"
+        ),
     }
+
+    match entries_rx.recv_timeout(WAIT) {
+        Ok(entries) => {
+            assert_eq!(
+                entries.len(),
+                1,
+                "the save that gave its wait up still wrote the held session"
+            );
+            assert_eq!(entries[0].item, item);
+            assert_eq!(entries[0].asset, asset(21));
+            assert!(!entries[0].state.is_empty(), "the payload is not empty");
+        }
+        Err(error) => {
+            panic!("the writer never landed the payloads once its drive returned: {error}")
+        }
+    }
+
+    done_rx
+        .recv_timeout(WAIT)
+        .expect("the start's completion ran once the drive finished")
+        .expect("the start ran");
 
     saver.join().unwrap();
     let thread = Arc::get_mut(&mut thread).expect("the saver thread let the thread go");

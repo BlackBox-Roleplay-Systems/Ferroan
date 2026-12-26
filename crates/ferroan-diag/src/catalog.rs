@@ -1449,13 +1449,15 @@ pub const SCRIPT_LANE_ANSWER_BYTES: &str = "script.lane-answer-bytes";
 pub const SCRIPT_LANE_EVENT_BYTES: &str = "script.lane-event-bytes";
 pub const SCRIPT_LANE_JOIN: &str = "script.lane-join";
 /// The region stop's bound on the script save (`script.save-bound`, Q802): the
-/// stop waits this long for the script thread's command loop to answer
-/// `save_scripts`, the pin's master-scheduler stop waiting its 5 s join
+/// stop waits this long for the script thread's command loop to answer the
+/// save, the pin's master-scheduler stop waiting its 5 s join
 /// (`PhloxMasterScheduler.cs:93`). A script still inside an execute call holds
-/// that loop, and the wait then goes on: the crossing is the readout, not a
-/// give-up, and the loop answers the save once the drive in flight returns, so
-/// the region proceeds with every held session's state written. The observed
-/// value is the elapsed milliseconds.
+/// that loop, and a wait past the bound is this readout **and a give-up**: the
+/// hook returns, so the region's teardown and the frame worker's exit are held
+/// on no script that may never come back to its command loop, and the command
+/// stays queued with the store as its writer, so the loop still writes every
+/// held session's state when the drive in flight returns. A drive that never
+/// returns writes nothing. The observed value is the elapsed milliseconds.
 pub const SCRIPT_SAVE_BOUND: &str = "script.save-bound";
 pub const SCRIPT_REZ_REQUESTS: &str = "script.rez-requests";
 pub const SCRIPT_QUANTA_RESUMES: &str = "script.quanta-resumes";

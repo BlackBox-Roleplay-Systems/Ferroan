@@ -7,7 +7,8 @@
 //! start's walk — and the run loop's exit hook
 //! ([`save_at_stop`], called by `run.rs` after it drops the request channel)
 //! writes the save's answers into it; a wait past the 5 s [`SAVE_BOUND`] (the
-//! pin's master-scheduler join, `PhloxMasterScheduler.cs` 93-97) is a readout.
+//! pin's master-scheduler join, `PhloxMasterScheduler.cs` 93-97) is a give-up
+//! the command's own writer outlives.
 //! The restart's walk then takes each item's entry
 //! ([`TerrainFrame::take_saved_script`]), restores the entries whose asset
 //! still matches ([`TerrainFrame::restore_region_script`]) and prunes the rest
@@ -28,14 +29,17 @@
 //! (`PhloxEngine.cs` 942-981: `OnShutdown` 942-951 and `SaveStateAtStop`
 //! 958-981) at the frame's own scale: `run.rs` drops the request channel first,
 //! so a script parked in a scene call answers its call's failure and the
-//! command loop frees, then this hook waits for the loop to answer with every
-//! held session's payload. A script still inside an execute call holds the loop
-//! until its call returns — a body that will not finish — and the hook waits
-//! that drive out instead of giving the save up at the bound: the bound reports
-//! the crossing (`script.save-bound`) and the loop answers when the drive
-//! returns, so the stop writes its entries either way. The pin saves every
-//! script but the stuck one at this same point (`StateManager.cs` 250-262); one
-//! command loop cannot, and `docs/found/Q802.md` records the divergence.
+//! command loop frees, then this hook waits up to [`SAVE_BOUND`] for the loop
+//! to answer with every held session's payload. A script still inside an
+//! execute call holds the loop until its call returns, and a body that never
+//! returns holds it for good — so the bound is a give-up and not a readout:
+//! the crossing reports (`script.save-bound`), the hook returns and the
+//! region's teardown runs behind it, and the store is written by the loop's own
+//! writer when the drive does come back. The pin's two waits at this point are
+//! both bounded (`Join(5000)` on the scheduler and `Join(5000)` on the state
+//! manager's flush thread, `StateManager.cs` 249-262), so its shutdown always
+//! reaches its end; it also saves every script but the stuck one there, and one
+//! command loop cannot — `docs/found/Q802.md` records the divergence.
 
 use std::sync::Arc;
 
@@ -49,36 +53,46 @@ use super::*;
 /// silently — a frame that ran no scripts, and a frame whose region installs
 /// no store, have nothing for a restart's walk to read. Every other answer
 /// logs: the saved count on the success path, the refusal's text when the
-/// thread answered, and the crossing's meaning when the bound ran out — the
-/// diag readout `script.save-bound` carries the elapsed milliseconds, and the
-/// entries the loop answered with once the drive in flight returned are
-/// written here like any other save's.
+/// thread answered, and the give-up's meaning when the bound ran out — the
+/// diag readout `script.save-bound` carries the elapsed milliseconds.
 ///
-/// Both answers write, which is why the two are one body and not two arms: a
-/// stop whose save crossed its bound writes the stop's state, and the crossing
-/// changes what the log says and nothing else.
+/// The hook writes nothing itself. The store goes to the command as its
+/// writer, so the loop is what writes it on all three answers: the two that
+/// answered have written it by the time the hook logs, and the one that gave
+/// up writes it when the drive in flight returns. That is what lets the bound
+/// be a bound at all — the hook does not have to outlive the drive to write the
+/// store, so the reaping `run.rs` owes after it is not held on a script that
+/// may never come back to its command loop.
 pub(super) fn save_at_stop(clock: &FrameScriptClock) {
     let (Some(thread), Some(store)) = (clock.thread.as_ref(), clock.store.as_ref()) else {
         return;
     };
-    let (entries, crossed) = match thread.save_scripts_within(SAVE_BOUND) {
-        BoundedSave::Saved(entries) => (entries, false),
-        BoundedSave::SavedAfterBound(entries) => (entries, true),
+    // The store travels with the command as its writer, so the loop writes it
+    // when the save answers — including an answer that arrives after this hook
+    // has given up on its wait and gone on with the region's teardown. That is
+    // what lets the bound be a bound: the hook is not the only thing that can
+    // write the store, so it does not have to outlive the drive to write it.
+    let write: Box<dyn FnOnce(Vec<SavedScript>) + Send> = {
+        let store = Arc::clone(store);
+        Box::new(move |entries: Vec<SavedScript>| store.save(entries))
+    };
+    match thread.save_scripts_within(SAVE_BOUND, Some(write)) {
+        BoundedSave::Saved(entries) => {
+            let count = entries.len();
+            log::info!(
+                "ferroan-scene: region stop: saved {count} script state(s) for the restart"
+            );
+        }
+        BoundedSave::GivenUp => {
+            log::warn!(
+                "ferroan-scene: region stop: the script save crossed its bound and the wait \
+                 gave up; the command stays queued and its writer lands the store when the \
+                 drive in flight returns, and a drive that never returns saves nothing"
+            );
+        }
         BoundedSave::Refused(error) => {
             log::warn!("ferroan-scene: region stop: the script save was refused: {error}");
-            return;
         }
-    };
-    let count = entries.len();
-    store.save(entries);
-    if crossed {
-        log::info!(
-            "ferroan-scene: region stop: the script save crossed its bound; a script still \
-             inside a call held the command loop, and the {count} state(s) written are what \
-             it answered once the call returned"
-        );
-    } else {
-        log::info!("ferroan-scene: region stop: saved {count} script state(s) for the restart");
     }
 }
 
@@ -360,22 +374,25 @@ mod tests {
         }
     }
 
-    /// A stop whose save crossed its bound writes the store anyway (Q802's
-    /// review round): a script still inside an execute call holds the command
-    /// loop, the hook's wait runs past the bound, reports the crossing and goes
-    /// on waiting, and the payloads the loop answers with once the drive returns
-    /// are the ones the store gets and the next start's walk reads. The shape
-    /// that gave the save up at the bound left this store empty while the stop
-    /// joined the thread that owed the answer. The elapsed assertion is what
-    /// keeps the test from passing on a drive that never parked: the bound is
-    /// the hook's, so a save answered inside it witnesses nothing about the
-    /// crossing.
+    /// A stop whose save crossed its bound gives the wait up and still writes
+    /// the store (Q802's review round): a script still inside an execute call
+    /// holds the command loop, the hook reports the crossing and returns at the
+    /// bound rather than waiting that drive out — the reaping `run.rs` owes
+    /// behind it and the worker's own exit are not held on a script that may
+    /// never come back to its command loop — and the store is written by the
+    /// command's own writer when the loop returns to the save behind the drive,
+    /// so the next start's walk reads the entry like any other's. The lower
+    /// elapsed assertion is what keeps the test from passing on a drive that
+    /// never parked: the bound is the hook's, so a save answered inside it
+    /// witnesses nothing about the crossing. The upper one is what reddens a
+    /// hook that waits the drive out instead of giving up, and the park
+    /// outlasts the bound by two seconds so the two cannot be confused.
     #[test]
-    fn a_stop_whose_save_crossed_its_bound_still_writes_the_store() {
+    fn a_stop_that_crossed_its_bound_gives_the_wait_up_and_still_writes_the_store() {
         let mut thread = Arc::new(ScriptThread::start().unwrap());
         thread
             .set_scene_bridge(Arc::new(ParkingBridge {
-                park: SAVE_BOUND + Duration::from_millis(500),
+                park: SAVE_BOUND + Duration::from_secs(2),
             }))
             .unwrap();
         let store = Arc::new(ScriptStore::new());
@@ -420,10 +437,25 @@ mod tests {
             waited >= SAVE_BOUND,
             "the hook returned in {waited:?} without waiting out its bound"
         );
+        assert!(
+            waited < SAVE_BOUND + Duration::from_secs(1),
+            "the hook waited its drive out instead of giving the wait up at the bound, so the \
+             region's teardown behind it is held: {waited:?}"
+        );
 
-        let entry = store
-            .take(item)
-            .expect("the crossing save wrote the entry the hook waited for");
+        // The hook is gone at the bound and the store is the command's own
+        // writer's, so the entry lands when the loop comes back to the save
+        // behind the drive — after the park runs out, not before.
+        let mut entry = None;
+        let deadline = Instant::now() + WAIT;
+        while entry.is_none() && Instant::now() < deadline {
+            entry = store.take(item);
+            if entry.is_none() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        let entry =
+            entry.expect("the command's writer landed the entry once its drive returned");
         assert_eq!(entry.asset, asset, "the entry names the item's asset");
         assert!(!entry.state.is_empty(), "the payload is not empty");
         assert_eq!(store.len(), 0, "the one held session is the whole store");

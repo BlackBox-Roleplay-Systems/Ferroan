@@ -533,30 +533,41 @@ pub struct RestoreRouting {
 /// gives its master scheduler one 5 s join before the final save takes its
 /// give-up path — `m_Thread.Join(5000)` (`PhloxMasterScheduler.cs` 93-97) —
 /// and a scheduler that did not stop leaves the script inside its call
-/// running, "whose last saved state is kept" (`PhloxEngine.cs` 958-981).
+/// running, "whose last saved state is kept" (`PhloxEngine.cs` 958-981). The
+/// pin bounds the second wait at the same point the same way:
+/// `StateManager.StopExcept` joins its flush thread under another
+/// `m_Thread?.Join(5000)` (`StateManager.cs` 249-262), so no wait at region
+/// stop in the pin runs past its bound and the shutdown always reaches its
+/// own end.
 /// Ferroan's stop has one command loop, so the whole save is one answer and
-/// this is the length of the wait the frame's exit hook reports before it
-/// goes on waiting: the crossing reports as `script.save-bound`, and the save
-/// is not given up, because the loop answers only between execute calls and
-/// the `stop` join behind the hook waits for that same drive either way.
+/// this is the length of the wait the frame's exit hook gives it: the crossing
+/// reports as `script.save-bound`, the hook goes on with the teardown behind
+/// it, and the writer [`ScriptThread::save_scripts_within`] handed the command
+/// lands the payloads when the drive in flight returns and the loop comes back
+/// to it. A hook that waited that drive out instead would gate the frame
+/// worker's exit — and the reaping the worker owes after it — on a script that
+/// may never return to its command loop.
 pub const SAVE_BOUND: Duration = Duration::from_millis(5_000);
 
 /// What [`ScriptThread::save_scripts_within`] answered at the region stop
 /// (Q802).
 pub enum BoundedSave {
     /// The save ran inside the bound: every held session's payload, items
-    /// sorted by id, exactly what [`ScriptThread::save_scripts`] answers.
+    /// sorted by id, exactly what [`ScriptThread::save_scripts`] answers. The
+    /// writer the caller handed the command has already taken the same
+    /// payloads, so a store is written and this is the count of what went.
     Saved(Vec<SavedScript>),
-    /// The bound ran out with the command loop still inside a drive and the
-    /// wait went on: the loop answered once that drive returned, carrying the
-    /// same payloads [`Self::Saved`] would have. The stop's hook writes them
-    /// into the store like any other save's, and the crossing — reported as
-    /// `script.save-bound` with the elapsed milliseconds — is the only
-    /// difference the caller sees.
-    SavedAfterBound(Vec<SavedScript>),
+    /// The bound ran out with the command loop still inside a drive, so the
+    /// wait gave up and the caller went on with its own teardown. The command
+    /// stays queued and its writer stays with it: when the drive returns the
+    /// loop takes the save and writes the payloads, so a stop whose script was
+    /// merely slow still lands its state. A drive that never returns lands
+    /// nothing, and the crossing — reported as `script.save-bound` with the
+    /// elapsed milliseconds — is the readout of either.
+    GivenUp,
     /// The thread refused the save before its command loop ran it — closed,
     /// queue-full, an engine refusal — carrying the error
-    /// [`ScriptThread::save_scripts`] would have returned.
+    /// [`ScriptThread::save_scripts`] would have returned. Nothing is written.
     Refused(ScheduleError),
 }
 
@@ -874,8 +885,18 @@ enum Command {
     /// Save every held script's thread. The command runs on this thread's
     /// command loop, which only runs between execute calls, so the save
     /// waits behind any drive in flight and reads a resting script.
+    ///
+    /// `write` takes the payloads when the save answers, so the caller's
+    /// store is written by the loop that holds them and not by whoever asked:
+    /// a caller whose wait ran out and gave up (Q802's review round) leaves
+    /// this command queued, and the store is still written when the drive in
+    /// flight returns and the loop comes back to it. The reply carries the
+    /// entries either way, so a caller still waiting reads them itself; the
+    /// two copies are the payloads the loop just serialized, made once at a
+    /// region stop.
     SaveAll {
         reply: Sender<Result<Vec<SavedScript>, ScheduleError>>,
+        write: Option<Box<dyn FnOnce(Vec<SavedScript>) + Send>>,
     },
     /// Restore one saved script as a held session, driven by the scheduler
     /// from where its payload left it. `asset` is the script asset's UUID
@@ -6129,37 +6150,50 @@ impl ScriptThread {
     /// stop is worse than none, and the caller can retry.
     pub fn save_scripts(&self) -> Result<Vec<SavedScript>, ScheduleError> {
         let (reply, rx) = mpsc::channel();
-        self.submit(Command::SaveAll { reply })?;
+        self.submit(Command::SaveAll {
+            reply,
+            write: None,
+        })?;
         rx.recv().map_err(|_| ScheduleError::Closed)?
     }
 
     /// The region stop's bounded [`Self::save_scripts`] (Q802).
     ///
-    /// The frame's exit hook runs this with [`SAVE_BOUND`]. The bound is the
-    /// pin's master-scheduler join (`PhloxMasterScheduler.cs` 93-97) and it
-    /// bounds the length of the wait the hook *reports*, not the save: when it
-    /// runs out the reply is kept and the wait goes on, because the command
-    /// loop takes commands only between execute calls and a script still
-    /// inside a call holds the loop until that call returns. Dropping the
-    /// reply at the bound discards every payload the loop writes when the
-    /// drive finally returns — and the `stop` join behind the hook waits for
-    /// that same drive with no timeout of its own, so the state the wait would
-    /// have saved was lost for nothing.
+    /// The frame's exit hook runs this with [`SAVE_BOUND`] and a writer for
+    /// the region's store. The bound is the pin's master-scheduler join
+    /// (`PhloxMasterScheduler.cs` 93-97) and it bounds the *wait*: when it runs
+    /// out the hook is answered [`BoundedSave::GivenUp`] and goes on with the
+    /// teardown behind it, because the command loop takes commands only between
+    /// execute calls and a script still inside a call holds the loop until that
+    /// call returns. A script that never returns would hold the frame worker
+    /// with it, and the worker owes the region its reaping and its exit — the
+    /// pin's own two waits at this point are both bounded (`Join(5000)` on the
+    /// scheduler, `Join(5000)` on the state manager's flush thread,
+    /// `StateManager.cs` 249-262), so its shutdown always reaches its end.
+    ///
+    /// Giving the wait up does not give the save up. The command stays queued
+    /// with `write` beside it, so when the drive in flight returns the loop
+    /// takes the save and writes the payloads into the store the caller handed
+    /// it: a stop whose script was merely slow still lands its state, and only
+    /// a drive that never returns lands nothing. The reply dies with the wait
+    /// and the loop's send into it fails harmlessly.
     ///
     /// The pin takes the other branch at the same point. Its state manager
     /// writes rows continuously on its own thread, so a join that did not
     /// finish costs only the stuck script's row and
     /// `StateManager.StopExcept(running)` saves every other script
-    /// (`PhloxEngine.cs` 958-981, `StateManager.cs` 250-262). This save is one
+    /// (`PhloxEngine.cs` 958-981, `StateManager.cs` 249-262). This save is one
     /// command on one loop, so it cannot serialize the resting sessions while
-    /// one script is inside a call, and the row's own sentence is what this
-    /// carries: a script still inside an execute call waits until that call
-    /// returns, and then the save answers. The crossing reports as
-    /// `script.save-bound` with the elapsed milliseconds, the same readout as
-    /// `script.lane-join`'s.
-    pub fn save_scripts_within(&self, bound: Duration) -> BoundedSave {
+    /// one script is inside a call: a give-up here costs the whole save, where
+    /// the pin's costs one row. The crossing reports as `script.save-bound`
+    /// with the elapsed milliseconds, the same readout as `script.lane-join`'s.
+    pub fn save_scripts_within(
+        &self,
+        bound: Duration,
+        write: Option<Box<dyn FnOnce(Vec<SavedScript>) + Send>>,
+    ) -> BoundedSave {
         let (reply, rx) = mpsc::channel();
-        if let Err(error) = self.submit(Command::SaveAll { reply }) {
+        if let Err(error) = self.submit(Command::SaveAll { reply, write }) {
             return BoundedSave::Refused(error);
         }
         let started = Instant::now();
@@ -6170,9 +6204,10 @@ impl ScriptThread {
             Err(RecvTimeoutError::Timeout) => {
                 let waited = started.elapsed();
                 // The bound ran out with the loop still inside a drive. Report
-                // the crossing, then keep the reply: the drive in flight will
-                // return and the loop will answer this save, and the payloads
-                // it writes are the state the stop came for.
+                // the crossing and give the wait up: the command stays queued
+                // with its writer, so the payloads still land when the drive
+                // returns, and this caller's exit is not held on a script that
+                // may never come back to its command loop.
                 hit(&Hit {
                     id: SCRIPT_SAVE_BOUND,
                     kind: Kind::Hard,
@@ -6182,11 +6217,7 @@ impl ScriptThread {
                     route: "region stop save",
                     agent_id: None,
                 });
-                match rx.recv() {
-                    Ok(Ok(saved)) => BoundedSave::SavedAfterBound(saved),
-                    Ok(Err(error)) => BoundedSave::Refused(error),
-                    Err(_) => BoundedSave::Refused(ScheduleError::Closed),
-                }
+                BoundedSave::GivenUp
             }
         }
     }
@@ -7964,7 +7995,7 @@ fn script_main(
             Command::RegionDelayState { item, reply } => {
                 let _ = reply.send(region_delay_state(&started, &region_host, item));
             }
-            Command::SaveAll { reply } => {
+            Command::SaveAll { reply, write } => {
                 note(&ran);
                 // The command loop only runs between execute calls, so every
                 // held script is resting here: a drive in flight returned
@@ -7991,10 +8022,21 @@ fn script_main(
                         }
                     }
                 }
-                let _ = reply.send(match failure {
+                let answer = match failure {
                     Some(error) => Err(error),
-                    None => Ok(saved),
-                });
+                    None => {
+                        // The caller's writer takes the payloads on this
+                        // thread, so a save whose wait ran out and was given up
+                        // still writes the store it was handed when this command
+                        // finally comes up behind the drive. A refusal writes
+                        // nothing, as it always has.
+                        if let Some(write) = write {
+                            write(saved.clone());
+                        }
+                        Ok(saved)
+                    }
+                };
+                let _ = reply.send(answer);
             }
             Command::Restore {
                 item,
