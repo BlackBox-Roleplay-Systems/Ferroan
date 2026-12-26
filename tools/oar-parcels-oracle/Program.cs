@@ -365,9 +365,12 @@ static class Program
     /// </summary>
     /// <param name="held">
     /// The old parcels, as the first region's land channel handed them to
-    /// <c>AllParcels</c> (906). Each is a fresh <c>LandObject</c>, so seeding the
-    /// second region through <c>AddLandObject</c> (739-828) gives it local ids
-    /// and grid cells of its own.
+    /// <c>AllParcels</c> (906) — copies taken before the load ran, because a
+    /// merge rewrites an old parcel's <c>Bitmap</c> in place (963-964) and the
+    /// region a load meets is the one it found. Seeding the second region
+    /// through <c>AddLandObject</c> (739-828) gives it local ids and grid cells
+    /// of its own, and refuses a parcel that overlaps one already seeded, which
+    /// is what a region started from these same rows would have refused too.
     /// </param>
     /// <param name="cleared">
     /// The argument <c>Clear</c> took, through the stand-in channel. One entry
@@ -378,7 +381,7 @@ static class Program
     /// when the load threw between the clear and the trigger, which is the case
     /// where the pin leaves a region with no parcels at all.
     /// </param>
-    static object Install(Case c, List<ILandObject> held, List<bool> cleared, List<LandData> stored,
+    static object Install(Case c, List<LandData> held, List<bool> cleared, List<LandData> stored,
         HashSet<UUID> known)
     {
         if (cleared.Count != 1)
@@ -425,9 +428,9 @@ static class Program
         // starts from is not this oracle's encoding of it. The adds fire before
         // the subscriptions below, so only the install's own events are
         // recorded.
-        foreach (ILandObject parcel in held)
+        foreach (LandData parcel in held)
         {
-            var seeded = new LandObject(parcel.LandData, scene);
+            var seeded = new LandObject(parcel, scene);
             seeded.SetLandBitmapFromByteArray();
             land.AddLandObject(seeded);
         }
@@ -533,6 +536,12 @@ static class Program
         var load = typeof(ArchiveReadRequest).GetMethod("LoadParcels", BindingFlags.Instance | BindingFlags.NonPublic)
             ?? throw new InvalidOperationException("LoadParcels not found");
 
+        // The region's parcels as the load found them. A merge rewrites an old
+        // parcel's Bitmap in place (963-964), and the install leg seeds a second
+        // region from these copies: what Clear removes is what the region held
+        // before the load, not what the load left of it.
+        var held = existing.Select(parcel => parcel.LandData.Copy()).ToList();
+
         string error = null;
         try
         {
@@ -550,7 +559,7 @@ static class Program
             clear = cleared.Select(setup => new { setupDefaultParcel = setup }).ToArray(),
             parcels = stored?.Select(land => Record(land, known)).ToArray(),
             kept = stored is null ? 0 : stored.Count(land => existing.Any(e => ReferenceEquals(e.LandData, land))),
-            install = Install(c, existing, cleared, stored, known),
+            install = Install(c, held, cleared, stored, known),
             calls,
         };
     }
