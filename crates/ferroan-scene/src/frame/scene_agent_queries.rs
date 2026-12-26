@@ -194,8 +194,13 @@ impl Scene {
     /// [`Self::identity_sitters`] reads — the viewer's `avatar.seat` and the
     /// NPC door's body seat — and keeps the ones naming this part rather than
     /// this part's group's root, child agents excepted exactly as
-    /// [`Self::identity_sitters`] excepts them. A ground sit names no part and
-    /// passes over, as the pin's `ParentID == 0` does.
+    /// [`Self::identity_sitters`] excepts them. That exception is Ferroan's and
+    /// not the pin's: `GetSittingAvatars` is a plain copy of the part's set and
+    /// `iwAvatarOnLink` answers its first sitter whatever the flag, so a
+    /// presence made child while seated is answered there and dropped here.
+    /// `docs/found/Q562.md` records the difference and why this walk keeps the
+    /// filter. A ground sit names no part and passes over, as the pin's
+    /// `ParentID == 0` does.
     ///
     /// The order is Ferroan's own. The pin answers a `HashSet<ScenePresence>`
     /// copy (`SceneObjectPart.cs` 5921-5930), whose enumeration order is the
