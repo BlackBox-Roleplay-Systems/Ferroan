@@ -108,6 +108,7 @@ use ferroan_config::Config;
 use ferroan_diag::{self, Kind};
 use ferroan_regex::{MatchBound, MatchClock, PreparedMatch, prepare_match};
 
+use super::failure_limit::FailureLimitSettings;
 use super::open::{LoginError, config_var, nini_bool, nini_int, nini_text};
 
 /// `docs/LIMITS.md`'s `login.access-control-bytes`: 64 KiB, each of the four
@@ -167,7 +168,8 @@ impl ClientPattern {
 }
 
 /// What the constructor read. Every field is the pin's own read, in the
-/// pin's own order, and the three bounds above are the only departures.
+/// pin's own order, and the three bounds above and [`Self::failure_limit`]
+/// below are the only departures.
 #[derive(Clone)]
 pub struct Startup {
     /// `UserAccountService` (109). Required: empty with `AuthenticationService`
@@ -257,6 +259,16 @@ pub struct Startup {
     /// `Debug` impl: the section carries `WelcomeMessage` (191), operator
     /// text the dump keeps out.
     pub login_keys: Vec<(String, String)>,
+    /// Q832's four `[LoginService]` keys, and the one field here that is not
+    /// the pin's own read. The pin reads `DOSAllowXForwardedForHeader`,
+    /// `DOSRequestTimeFrameMS`, `DOSMaxRequestsInTimeFrame` and
+    /// `DOSForgiveClientAfterMS` (93–99) and drops them, because
+    /// `XmlRpcBasicDOSProtector`'s registration is commented out (108–110);
+    /// those four keys keep their meaning and are not read here. What this
+    /// field holds is the limit the maintainer decided on 25 December 2026 that
+    /// Ferroan shall run in their place.
+    /// [D-Q832](../../../../docs/decisions/D-Q832-login-failure-limit.md)
+    pub failure_limit: FailureLimitSettings,
 }
 
 impl std::fmt::Debug for Startup {
@@ -288,6 +300,7 @@ impl std::fmt::Debug for Startup {
             .field("max_agent_groups", &self.max_agent_groups)
             .field("allow_duplicate_presences", &self.allow_duplicate_presences)
             .field("message_key_len", &self.message_key.len())
+            .field("failure_limit", &self.failure_limit)
             .finish()
     }
 }
@@ -417,6 +430,13 @@ fn read_before_download(config: &Config) -> Result<Startup, LoginError> {
         allow_duplicate_presences: false,
         message_key: String::new(),
         login_keys,
+        // Q832's four keys, read at the end of the first half's reads so a bad
+        // value here is reported after a bad value in one the pin also reads
+        // there, and the pin's own order is left untouched. They are not the
+        // last reads of the section: the four access-control texts below run
+        // after them, so a bad value in one of those is reported after a bad
+        // value in one of these.
+        failure_limit: FailureLimitSettings::read(config)?,
     };
 
     // 142–172: the four access-control texts, each bounded on its own.
