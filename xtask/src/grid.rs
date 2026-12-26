@@ -2080,6 +2080,18 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                 }
                 let second = run_bot(scenario, &bot_login_uri, &estate, &chat, &home_log, true, (&presence_probe_uri, &griduser_probe, &root, true, login_probe::LoginLeg::Second, spec.physics), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
                 report.http.extend(second.http);
+                // Q833: the second leg's own arrival line is what witnesses that
+                // this login was read against the fixture's second block and on
+                // which axes, so it travels into the report instead of being
+                // discarded with the rest of the leg's text. The summary under it
+                // is unchanged.
+                if row.observe_login {
+                    let arrival = second.lines.lines()
+                        .find(|line| line.starts_with("root arrival:"))
+                        .ok_or("the second login's report carries no root-arrival line")?;
+                    report.lines.push('\n');
+                    report.lines.push_str(arrival);
+                }
                 report.lines.push_str("\nlogout state: GridUser offline, Presence empty; second login and logout pass");
             }
             // Q833: the C# arm logs in twice too, so that a Ferroan run's
