@@ -514,8 +514,8 @@ async fn a_viewer_who_may_not_open_a_session_is_answered_with_nothing() {
 /// Why the owner is not one of the refusals above, and why the seed's Owners
 /// role cannot be read as a zero-power role. East's Owners role stores
 /// `Powers = 0` (`fixtures/group-memberships/seed.sql`), so the seed read alone
-/// says the owner holds nothing — but `membership_of`
-/// (`crates/ferroan-services/src/groups/service.rs` 786-792) answers
+/// says the owner holds nothing — but `membership_of` in
+/// `crates/ferroan-services/src/groups/service.rs` answers
 /// `ALL_POWERS` for whoever holds the group's `OwnerRoleID`, whatever that
 /// role's own column says, and `JOIN_CHAT` is one of `ALL_POWERS`'s bits. The
 /// rule belongs to the groups row and is not changed here; this records that it

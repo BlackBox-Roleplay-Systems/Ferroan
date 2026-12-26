@@ -10,8 +10,8 @@
 //! (`llimview.cpp` 2161-2180, recorded in the pin's own
 //! `Addons/os-webrtc-janus/WebRtcVoiceRegionModule/NonSpatial/AdhocChatMembership.cs`
 //! 39-43). They therefore arrive on the `ImprovedInstantMessage` packet the
-//! inventory-transfer dialogs already ride, and the dialog switch at
-//! `circuit.rs` 3902-3905 is where they are read.
+//! inventory-transfer dialogs already ride, and the dialog switch in
+//! `circuit.rs` is where they are read.
 //!
 //! The values are `InstantMessageDialog`, measured by reflecting the deployed
 //! enumeration rather than trusting either name (`AdhocChatMembership.cs`
@@ -58,9 +58,9 @@ pub const DIALOG_SESSION_DROP: u8 = 18;
 
 /// True for one of the four dialogs the module acts on. The instant-message
 /// handler reads nine: these four and the inventory-transfer module's five
-/// (4, 5, 6, 10 and 11, across the two arms at `circuit.rs` 3905-3925 and
-/// 3926-3958). A dialog outside the nine posts nothing, as the pin's
-/// `switch` falls through for them.
+/// (4, 5, 6, 10 and 11, in the two arms `circuit.rs` reads them in). A dialog
+/// outside the nine posts nothing, as the pin's `switch` falls through for
+/// them.
 pub fn is_session_dialog(dialog: u8) -> bool {
     matches!(
         dialog,

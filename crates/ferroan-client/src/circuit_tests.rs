@@ -18358,7 +18358,7 @@ async fn a_group_chat_session_dialog_posts_the_scene_call() {
     let group = Uuid::from_u128(0x753_0001);
     let session = Uuid::from_u128(0x753_0002);
     // Each packet carries its own sequence: a reliable packet whose sequence
-    // the circuit has already noted is dropped as a resend (circuit.rs 2149).
+    // the circuit has already noted is dropped as a resend (circuit.rs).
     let mut sequence = 1;
     let mut session_packet = |dialog: u8| {
         let mut packet = ferroan_protocol::msgs::ImprovedInstantMessage::default();

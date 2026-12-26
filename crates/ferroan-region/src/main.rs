@@ -13252,8 +13252,8 @@ mod tests {
             config.resolve_control_plane().await.unwrap();
             // The pin's groups module is not live until `Initialise` completes,
             // and the region's startup is the pass that opens a local connector
-            // (`startup.rs` 382). The harness runs no startup pass, so it opens
-            // the connector here or a local source stays pending and
+            // (`startup.rs`). The harness runs no startup pass, so it opens the
+            // connector here or a local source stays pending and
             // `registered()` answers false. Every other variant is already final
             // at `from_config` — no `[Groups]` section, the remote pair, or the
             // HG pair the config pass leaves unregistered — and `open` returns
