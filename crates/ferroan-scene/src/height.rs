@@ -1003,9 +1003,10 @@ mod tests {
     }
 
     /// The loader channel's bounds. A cell buffer longer than the dimensions,
-    /// an edge that does not divide by the 16 m patch and a zero edge all fold
-    /// past the patch grid, and each answers without tainting and without
-    /// panicking — the bound `taint_patch` already carries for one cell.
+    /// an edge that does not divide by the 16 m patch, a grid taller than wide
+    /// and a zero edge all fold past the patch grid, and each answers without
+    /// tainting and without panicking — the bound `taint_patch` already carries
+    /// for one cell.
     #[test]
     fn a_loader_channel_outside_the_patch_grid_taints_nothing_and_does_not_panic() {
         // 24 by 24 folds to one patch, so only a cell in the first 16 by 16
@@ -1030,6 +1031,20 @@ mod tests {
             long.tainted_patches(),
             1,
             "the cells inside the first patch taint it, the rest fold past"
+        );
+
+        // A grid taller than wide, where a cell past the one patch across folds
+        // onto a patch the grid does have. The 24 by 24 case above cannot show
+        // it: there the fold lands past the end of a one-patch grid, which the
+        // `get_mut` already refuses, so the bound and its absence agree.
+        let mut cells = vec![0.0f32; 24 * 48];
+        cells[0] = 5.0;
+        cells[20] = 5.0;
+        let mut tall = Heightmap::from_loader_cells(24, 48, cells);
+        assert_eq!(
+            tall.check_terrain_updates(),
+            vec![0],
+            "the column past the grid earns no second patch"
         );
 
         let empty = Heightmap::from_loader_cells(0, 0, Vec::new());
