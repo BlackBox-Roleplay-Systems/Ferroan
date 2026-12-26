@@ -5,8 +5,9 @@ on Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`: the configuration verdicts
 and the gate's inputs Q571b compares against, the report formats the
 attachments console commands print, the three other commands' verdicts, the
 detach outcomes and save-queue close outcomes Q571d compares against, the
-attach outcomes Q571c compares against and the exit outcomes Q571h compares
-against, recorded from a real Scene. The stack is
+attach outcomes Q571c compares against, the exit outcomes Q571h compares
+against and the crossing outcomes Q571i compares against in both directions,
+recorded from a real Scene. The stack is
 .NET 10 (no patch recorded, see below), Nini 0.9.2.16 and OpenMetaverse 1.2.9;
 the first lines of every file record the pin, the packages, the recording host's
 culture, the cited sources and the sender. The first three files record no
@@ -14,10 +15,11 @@ runtime line: no verdict consults a runtime table, so a .NET 10 patch change
 alters no byte and `verify` stays green across one. `detach.txt` does consult a
 clock and says so in its own header; what it records of the clock is a whole
 number of seconds and a comparison against a fixed instant, never an absolute
-time. `attach.txt` and `exit.txt` record none: the save queue is read as present
-or absent and not as a deadline, and what they cannot record — the take refusal,
-the private-HUD kill, `RemoveClient`'s own kill of the leaver — their own
-`harness` lines say why.
+time. `attach.txt`, `exit.txt` and `crossing.txt` record none: the save queue is
+read as present or absent and not as a deadline, and what they cannot record —
+the take refusal, the private-HUD kill, `RemoveClient`'s own kill of the leaver —
+their own `harness` lines say why. `crossing.txt` adds one of its own: the two
+ids the scene seeds at random reach the file by role and by presence instead.
 
 `config.txt` holds one block per variant — sixteen in all: fourteen synthetic
 and the two shipped runs, `shipped-section` on the `[Attachments]` block
@@ -193,6 +195,43 @@ between two runs of one rig and the digest would never verify; the group element
 and the part count are what tell a stored linkset from a stored single prim and
 from no data at all.
 
+`crossing.txt` records the Q571i round: seven cases in two directions over two
+real test scenes on the detach round's stack. The two sender cases run the
+pin's own `CopyAttachments` sender (315–345) over the `AgentData`
+`ScenePresence.CopyTo` (5204) fills and calls it with at 5269, and record what
+it leaves and what `Pack` then writes; each also records `originals-intact`,
+the clone leaving the wearer's own groups untouched, and `in-transit`, the
+pin's script-state list. The five receiver cases run the whole landing chain
+`IncomingAttechments` (3217–3230), `HandleIncomingAttachments` (3147–3172),
+`AddSceneObject` and `AttachObject` with `DeleteAttachmentsFromScene`
+(576–593) ahead, over batches that arrive clean, replace an old dress, carry
+another owner's group, carry nothing but that group, and whose first `sog` will
+not decode. The destination rig carries the pin's own `EntityTransferModule`
+under its config key, because `IncomingAttechments` does not null-check
+`Scene.EntityTransferModule` and the property is only assigned from
+`SetModuleInterfaces`; a stand-in `IScriptModule` registered on the source
+scene the way the pin's own `ForeignObjectExperienceLinkTests` register
+stand-ins gives `GetStateSnapshot` a state to see, and the destination holds no
+engine, so `SetState`'s no-engine return (540–556) is what `dest-engines`
+measures. The two owner-filter cases fabricate their batch the way
+`ForeignObjectExperienceLinkTests` 283–293 does — the sender only ever copies
+the wearer's own dress — with the sender's own three clone writes (327–331),
+and still run it through `Pack`, JSON and `Unpack`, so every receiver case
+consumes wire bytes; the undecodable case corrupts the first entry's `sog` in
+the parsed wire and lets `Unpack` meet it. Each receiver block records the
+destination's start (`dest-worn`, plus `old-group` where the case wears one),
+the unpack census (`unpack`, `unpacked`, `dest-engines`), what the update
+carries (`sends`, `delete-inventory`, `save-queue`), what `Incoming` admitted
+in order, `got-attachments-data`, `attachment-count`, and per landed row the
+owner, presence and the `landed-detail` reads — `is-attachment`, `point`,
+`attached-pos`, `group-position`, `parent` by role, `temp` and the `from-item`
+pair — ending with `old-removed` where the case removes an old dress. No local
+id is a fixture value, so the parent a landing writes is `zero`, `own` or
+`other` and the `FromItemID` the copy path stamps is `set` or `zero`; the
+landed `group-position` is the pin's getter answering the wearer's position,
+not the field underneath it
+([docs/found/Q571i.md](../../docs/found/Q571i.md)).
+
 Values the pin generates at random are recorded by role and never as values.
 The wear's own inventory item comes from `InventoryAccessModule.CreateItemForObject`
 (722–889) with `UUID.Random()` and a wall-clock date (879–886), so `FromItemID`
@@ -205,19 +244,19 @@ ids that *are*
 fixture values are the region's, the two agents', the script item's and its
 asset's, and the group's own two part UUIDs, which `SceneHelpers.CreateSceneObject`
 (718–735) derives from the tail the round passes. Floats are invariant `R`, so
-the `env culture` line documents the first three files and not the three scene
+the `env culture` line documents the first three files and not the four scene
 rounds, and the
 appearance entries and the `shape-state` lines are sorted by the key they carry
 rather than by a dictionary's or an array's order.
 
 `config-digest.txt`, `report-digest.txt`, `commands-digest.txt`,
-`detach-digest.txt`, `attach-digest.txt` and `exit-digest.txt` are the lowercase
-hex SHA-256 of each
-file's text plus a newline. The first three files record no runtime line on
-purpose, and regenerating over the committed files leaves `git status` clean;
-`detach.txt`, `attach.txt` and `exit.txt` are reproducible for the reasons their
-own headers give, and `verify` — which re-renders them and compares bytes — is
-the measure.
+`detach-digest.txt`, `attach-digest.txt`, `exit-digest.txt` and
+`crossing-digest.txt` are the lowercase hex SHA-256 of each file's text plus a
+newline. The first three files record no runtime line on purpose, and
+regenerating over the committed files leaves `git status` clean; `detach.txt`,
+`attach.txt`, `exit.txt` and `crossing.txt` are reproducible for the reasons
+their own headers give, and `verify` — which re-renders them and compares bytes
+— is the measure.
 
 The Rust side compares against these files, never a Ferroan round trip.
 `attachments_verdicts_match_the_attachments_oracle` in
@@ -265,8 +304,21 @@ second kill list to the pin's rows plus the one the frame's own `known_by` loop
 adds, and asserts the pin's leftover attachment flag on a deleted group against
 Ferroan's retired registry rather than comparing it. These three assert the
 fixture's case count and its key coverage in both directions, so a growing
-fixture cannot slip past a shrinking comparison. The findings these rows recorded
+fixture cannot slip past a shrinking comparison.
+`the_crossing_outcomes_match_the_crossing_oracle` in
+`crates/ferroan-scene/src/frame/tests/crossing_attachments.rs` does the same
+for the seven crossing cases: it runs them in the fixture's order through the
+frame's own doors in both directions — the undecodable one meeting the port's
+per-element refusal where the pin threw the whole batch — compares the ten keys
+this side can answer, and names the thirteen the recording carries and that
+side cannot read in `CROSS_SKIPPED` with their reasons.
+`the_attachment_leg_matches_the_crossing_oracle` in
+`crates/ferroan-region/src/simulation_client.rs` compares the wire half of the
+same recording over the two sender cases: the `attach_objects` slot, each
+entry's key list after the pin's default drop, the markers, the round trip and
+the wire-key delta between the fixture's two. The findings these rows recorded
 are [docs/found/Q571b.md](../../docs/found/Q571b.md),
 [docs/found/Q571d.md](../../docs/found/Q571d.md),
-[docs/found/Q571c.md](../../docs/found/Q571c.md) and
-[docs/found/Q571h.md](../../docs/found/Q571h.md).
+[docs/found/Q571c.md](../../docs/found/Q571c.md),
+[docs/found/Q571h.md](../../docs/found/Q571h.md) and
+[docs/found/Q571i.md](../../docs/found/Q571i.md).

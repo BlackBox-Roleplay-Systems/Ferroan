@@ -281,6 +281,30 @@ pub struct RegionConfig {
     /// A value other than true or false stops startup. The region passes
     /// this to the frame (`TerrainFrame::set_fly_slow`) before logins.
     pub fly_slow: bool,
+    /// `[Startup] InworldRestartShutsDown` (Q692): whether an in-world restart
+    /// ends the process instead of rebuilding the region.
+    /// `RemoteAdminPlugin.cs` 274 reads it to make `XmlRpcRestartMethod` restart
+    /// every scene rather than the one the request names, and
+    /// `Scene.RestartNow` (`Scene.cs` 1503–1505) reads the same key to run the
+    /// console's `shutdown` command instead of `Close()` and `Restart()`, so the
+    /// two agree: with the key set, "restart this region" means the process
+    /// ends. `RestartModule.Initialise` (65) reads it a third time as
+    /// `m_rebootAll`. The shipped `RegionServerDefaults.ini` 185 carries
+    /// `false`. A value other than true or false stops startup, as
+    /// [`boolean`] makes it.
+    pub restart_shuts_down: bool,
+    /// `[Startup] SkipDelayOnEmptyRegion` (Q692): whether a restart with no
+    /// avatar in the region waits out its countdown.
+    /// `XmlRpcRestartMethod` 341–373 reads it to count the region's root avatars
+    /// and set the delay to zero when it finds none, and
+    /// `RestartModule.Initialise` (64) reads the same key as
+    /// `m_shortCircuitDelays`, which `OnTimer` (248–255) puts to work again at
+    /// every rung of the countdown. `ScheduleRestart` 134–141 short-circuits on
+    /// a region holding no presences at all and reads no key, so the pin carries
+    /// three readings of one condition. The row's range is the plugin's, so the
+    /// plugin's is the one ported; the module's two are
+    /// [docs/found/Q692.md](../../../docs/found/Q692.md)'s.
+    pub skip_delay_on_empty_region: bool,
     /// `[InWorldz.Phlox] AllowGodFunctions`, else `[YEngine]
     /// AllowGodFunctions`, else false: the script engine's god-function
     /// switch, which `llSetObjectPermMask` gates on before the
@@ -983,6 +1007,8 @@ impl RegionConfig {
             environment_settings_cap: environment_settings_cap(server),
             login_connect_wait: login_connect_wait(server)?,
             fly_slow: boolean(server, "Startup", "enableflyslow")?,
+            restart_shuts_down: boolean(server, "Startup", "InworldRestartShutsDown")?,
+            skip_delay_on_empty_region: boolean(server, "Startup", "SkipDelayOnEmptyRegion")?,
             allow_god_functions: allow_god_functions(server)?,
             legacy_sit_offsets: boolean_or(server, "Startup", "LegacySitOffsets", true)?,
             backup: backup_policy(server)?,

@@ -124,6 +124,7 @@ use crate::linkset_store::{self, LinksetStore};
 use crate::motion::rotate_by_quat;
 use crate::obb::{quat_mul, rotate_vec};
 use crate::object_change::{self, Applied, Change, EditDecision, LinkPart, ScaleLimits};
+use crate::object_owner::OwnerPlan;
 use crate::objects::{InventoryItem, MAX_REGION_OBJECTS, MAX_TASK_ITEMS};
 use crate::prim_update::{LinksetUpdateFlags, PrimUpdateError, StoredPrimUpdate};
 use crate::viewer_cache::{self, CacheView};
@@ -489,6 +490,7 @@ fn scene_prim(
     part: &ObjectPart,
     root: &ObjectPart,
     collidable: bool,
+    buoyancy: f32,
 ) -> Option<ferroan_physics::ScenePrim> {
     let is_root = part.local_id == root.local_id;
     // `IsAttachmentCheckFull`, as admission reads it.
@@ -572,12 +574,17 @@ fn scene_prim(
         // Every part of a physical group is a dynamic body: a lone part its
         // own, a linkset's parts welded into their root's compound. The
         // region scene steps it, so a camera ray meets it where it has
-        // fallen. `Buoyancy` is not a region store column in Pin9, so a
-        // restored part's actor starts at 0; the OAR reader skips the element.
+        // fallen. `Buoyancy` is not a region store column: the OAR reader
+        // skips the element, and a restored part's actor starts at 0. What
+        // Q466a adds is the runtime overlay — the root's `m_buoyancy` a
+        // `llSetBuoyancy` stored — which every member's actor takes at
+        // placement, as the pin's actor creation reads the root's `Buoyancy`
+        // getter for each part (`SceneObjectPart.cs` 5076, the getter's root
+        // routing at 1730-1737).
         dynamics: physical.then_some(ferroan_physics::PrimDynamics {
             density: part.density,
             gravity_modifier: part.gravity_modifier,
-            buoyancy: 0.0,
+            buoyancy,
         }),
         link_root: root.local_id,
         // `pa.Friction = Friction; pa.Restitution = Restitution`
@@ -823,6 +830,47 @@ pub(crate) struct RotTarget {
     pub script: Option<Uuid>,
 }
 
+/// The pin's `m_scriptMoveActive`/`m_scriptMoveTarget`/`m_scriptMoveTau`
+/// group fields (Q466a), as `MoveToTarget` leaves them
+/// (`SceneObjectGroup.cs` 3663-3696): a tau of 0 or less — NaN included,
+/// `tau > 0` being false for it — runs nothing and leaves an earlier target
+/// as it is, and a stop clears only the active flag (3698-3720, the clear at
+/// 3709 — before the grabbed check and the actor write, so the clear runs
+/// whatever the root holds). The pin writes the remember only for a group
+/// whose root holds an actor (3680-3685); the handler's actor-presence
+/// guard is Ferroan's own read of that.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct MoveState {
+    /// `m_scriptMoveActive`.
+    pub active: bool,
+    /// `m_scriptMoveTarget`.
+    pub target: [f32; 3],
+    /// `m_scriptMoveTau`.
+    pub tau: f32,
+}
+
+/// The pin's hover group fields (Q466a), as `SetHoverHeight` leaves them
+/// (`SceneObjectGroup.cs` 3866-3911): a nonzero height remembers all five
+/// (3885-3892), a zero height only clears the active flag, and `llStopHover`
+/// is the zero height (`SceneObjectPart.cs` 2778-2781). The type is the
+/// pin's `PIDHoverType`: 0 `Ground`, 1 `GroundAndWater` —
+/// `llSetHoverHeight`'s and `llGroundRepel`'s water flag picks it
+/// (`LSLSystemAPI.cs` 2406-2413, 2420-2429).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct HoverState {
+    /// `m_scriptHoverActive`.
+    pub active: bool,
+    /// `m_scriptHoverHeight`.
+    pub height: f32,
+    /// `m_scriptHoverType`, the pin's `PIDHoverType` value.
+    pub hover_type: u8,
+    /// `m_scriptHoverTau`.
+    pub tau: f32,
+    /// `m_scriptHoverRepel`: `llGroundRepel`'s flag, false for every other
+    /// hover call.
+    pub repel: bool,
+}
+
 /// A prim rezzed after startup. The admitted groups stay the startup set.
 struct RuntimePrim {
     part: ObjectPart,
@@ -932,6 +980,35 @@ struct RuntimeObjects {
     /// waypoints, and the map would otherwise grow by one entry per
     /// armed-then-removed root.
     targets: HashMap<u32, crate::targets::TargetRegistries>,
+    /// The pin's `m_scriptMoveActive`/`m_scriptMoveTarget`/`m_scriptMoveTau`
+    /// group fields (Q466a), by root local id: what `llMoveToTarget` asked of
+    /// the group and what `llStopMoveToTarget` cleared. Absent means the
+    /// fields hold their defaults (inactive, zero). The actor half of the
+    /// request rides the physics worker's own record
+    /// ([`ferroan_physics::Physics::set_scene_prim_move`]); these are the
+    /// group's. It retires with the root's runtime state at every site that
+    /// drops one, beside `targets`, for the same reason.
+    move_state: HashMap<u32, MoveState>,
+    /// The pin's `m_scriptHoverActive`/`m_scriptHoverHeight`/
+    /// `m_scriptHoverType`/`m_scriptHoverTau`/`m_scriptHoverRepel` group
+    /// fields (Q466a), by root local id: what `llSetHoverHeight`,
+    /// `llGroundRepel` and `llStopHover` asked of the group. Absent means
+    /// the fields hold their defaults (inactive, zero), and the entry
+    /// retires as [`Self::move_state`]'s does.
+    hover_state: HashMap<u32, HoverState>,
+    /// The pin's root part `m_buoyancy` (Q466a), by root local id: the value
+    /// `llSetBuoyancy` stored on the root whatever prim the script ran on
+    /// (`SceneObjectPart.cs` 1730-1758's setter, which every part writes the
+    /// root's field through). No column carries it — the region store and
+    /// the OAR reader skip the element, as the placement's own note reads —
+    /// so a restored root reads 0 again. The placement's `PrimDynamics`
+    /// takes the value from here, and the actor's own copy (legacy-clamped,
+    /// gravity-factored and woken) rides the physics worker
+    /// ([`ferroan_physics::Physics::set_scene_prim_buoyancy`]). It retires
+    /// with the root's runtime state as the two above do; nothing persists
+    /// the overlay, so a value does not come back across a link and a
+    /// delink, the pin's part-object artifact having no counterpart here.
+    buoyancy: HashMap<u32, f32>,
     /// A part's collision-sound runtime state (Q611): `m_lastColliders`,
     /// `m_lastLandCollide` and `LastColSoundSentTime`
     /// (`SceneObjectPart.cs` 363-364, 428), which no column carries and the
@@ -1245,8 +1322,10 @@ pub(crate) struct CrossStart {
     pub ids: Vec<u32>,
 }
 
-/// The region's X and Y size, for `CrossAsyncCompleted`'s clamp.
-const REGION_EDGE: [f32; 2] = [256.0, 256.0];
+/// The region's X and Y size, for `CrossAsyncCompleted`'s clamp and the
+/// Q466a `llMoveToTarget` clamp. The pin reads `World.RegionInfo.RegionSizeX/Y`
+/// (`LSLSystemAPI.cs` 2353); both clamps here read this constant: `D-Q466a`.
+pub(crate) const REGION_EDGE: [f32; 2] = [256.0, 256.0];
 
 /// `Utils.Clamp(value, 0.5f, size - 0.5f)`. A NaN stays NaN, as in C#.
 fn clamp_inside(value: f32, size: f32) -> f32 {
@@ -3430,9 +3509,23 @@ impl StoredScene {
     /// group is leaving, and dropping a hidden part's seat would leave the
     /// sitter the pin stands up (`DeleteGroupFromScene` 3014-3032) seated on a
     /// part that has gone.
+    ///
+    /// A stored row that describes nothing — a group a delete left the region
+    /// with, its mark [`Self::remove_group`] writes — falls through to the
+    /// runtime branch instead of answering `None` beside it. [`Self::admit`]
+    /// is the map's only insert, so the row outlives the group, where the
+    /// pin's own map sheds the uuid at the delete (`SceneGraph.cs` 593's
+    /// `m_scenePartsByID.Remove`). A uuid the scene graph holds again under a
+    /// runtime twin — the crossing back Q571i lands, where 356's delete-first
+    /// takes the old dress out and the new group arrives with the same uuid —
+    /// would otherwise answer absent while the runtime layer carries it, and
+    /// the duplicate gate that reads this beside the landing would miss the
+    /// twin it just took and let a second element of the same batch land.
     pub(crate) fn root_of_uuid(&self, uuid: Uuid) -> Option<u32> {
-        if let Some(local_id) = self.by_uuid.get(&uuid).copied() {
-            return self.describe(local_id).map(|facts| facts.root_local_id);
+        if let Some(local_id) = self.by_uuid.get(&uuid).copied()
+            && let Some(facts) = self.describe(local_id)
+        {
+            return Some(facts.root_local_id);
         }
         let runtime = self.runtime();
         let local_id = runtime
@@ -4040,6 +4133,115 @@ impl StoredScene {
     /// the roots [`Self::target_roots`] answered.
     pub(crate) fn targets_of(&self, root_id: u32) -> Option<crate::targets::TargetRegistries> {
         self.runtime().targets.get(&root_id).cloned()
+    }
+
+    // ── Q466a: move-to-target, hover and buoyancy (P4.G8.3a) ─────────────
+    //
+    // The pin's group-level half of the split row: `SceneObjectGroup`'s
+    // `m_scriptMove*` fields (3663-3720) and its `SetHoverHeight` remember
+    // (3866-3911) at Pin10 7dbaf74dd6, plus the root part's `m_buoyancy`
+    // (`SceneObjectPart.cs` 1730-1758). The actor-level half rides the
+    // physics worker. Every writer takes the root's local id: the pin's
+    // calls all route through `ParentGroup` and its `RootPart`, so a child's
+    // address lands on the root here too, as the frame's handlers resolve it
+    // before calling.
+
+    /// The pin's `m_scriptMove*` write (Q466a): `MoveToTarget`'s remember,
+    /// active with the target and the tau (`SceneObjectGroup.cs` 3683-3685).
+    pub(crate) fn set_move_state(&self, root: u32, state: MoveState) {
+        self.runtime().move_state.insert(root, state);
+    }
+
+    /// The pin's `StopMoveToTarget` clear (Q466a): `m_scriptMoveActive =
+    /// false`, the remembered target and tau staying (3698-3720, the clear
+    /// at 3709 — before the grabbed check and the actor write, so the clear
+    /// runs whatever the root holds). A root that never asked keeps no
+    /// entry.
+    pub(crate) fn clear_move_active(&self, root: u32) {
+        let mut runtime = self.runtime();
+        if let Some(state) = runtime.move_state.get_mut(&root) {
+            state.active = false;
+        }
+    }
+
+    /// The pin's `ScheduleTerseUpdate` (SceneObjectPart.cs 3442-3469) as a
+    /// ride with no content change: `llStopMoveToTarget`'s terse update —
+    /// "send a stop information" (SceneObjectGroup.cs 3718) — runs on the
+    /// non-attachment path whatever the root holds, and its observable
+    /// effect is the pseudo-CRC bump and `HasGroupChanged` the update
+    /// machinery reads. The counterpart is the block revise and the root
+    /// stamp `store_edit` rides — the same ride
+    /// [`Self::script_update_rotation`] and [`Self::script_angular_velocity`]
+    /// take, with no field written. A hidden or unknown root runs nothing,
+    /// as the pin's null-parent, deleted and null-scene guards do.
+    pub(crate) fn schedule_terse_update(&self, local_id: u32) {
+        if self.hidden(local_id) {
+            return;
+        }
+        if let Some((_links, back)) = self.gather_edit(local_id) {
+            self.store_edit(back);
+        }
+    }
+
+    /// One root's move state for the replay's read-back (Q466a): `None` for
+    /// the untouched group, whose pin fields hold their defaults. Tests only:
+    /// production reads the group's ask through the worker's own record, and
+    /// the frame's check reads the registries, not this.
+    #[cfg(test)]
+    pub(crate) fn move_state(&self, root: u32) -> Option<MoveState> {
+        self.runtime().move_state.get(&root).copied()
+    }
+
+    /// The pin's `m_scriptHover*` write (Q466a): `SetHoverHeight`'s remember
+    /// (`SceneObjectGroup.cs` 3885-3892) — a nonzero height remembers all
+    /// five fields, a zero height only clears the active flag, so `StopHover`
+    /// and a zero-height set leave the remembered height, type, tau and
+    /// repel as they were.
+    pub(crate) fn set_hover_state(
+        &self,
+        root: u32,
+        height: f32,
+        hover_type: u8,
+        tau: f32,
+        repel: bool,
+    ) {
+        let mut runtime = self.runtime();
+        let mut state = runtime.hover_state.get(&root).copied().unwrap_or_default();
+        // `m_scriptHoverActive = height != 0f` and the remember inside it
+        // (3885-3892): NaN is not zero, so a NaN height remembers as active,
+        // exactly as C#'s `!=` reads it.
+        state.active = height != 0.0;
+        if state.active {
+            state.height = height;
+            state.hover_type = hover_type;
+            state.tau = tau;
+            state.repel = repel;
+        }
+        runtime.hover_state.insert(root, state);
+    }
+
+    /// One root's hover state for the replay's read-back (Q466a): `None` for
+    /// the untouched group, whose pin fields hold their defaults. Tests only,
+    /// as [`Self::move_state`]'s is.
+    #[cfg(test)]
+    pub(crate) fn hover_state(&self, root: u32) -> Option<HoverState> {
+        self.runtime().hover_state.get(&root).copied()
+    }
+
+    /// The pin's root `m_buoyancy` write (Q466a): the part setter's last step
+    /// (`SceneObjectPart.cs` 1730-1758), which every path that reaches the
+    /// root stores — actor or not, attachment routed to the wearer or not.
+    pub(crate) fn set_buoyancy(&self, root: u32, value: f32) {
+        self.runtime().buoyancy.insert(root, value);
+    }
+
+    /// One root's stored buoyancy (Q466a), 0 for a root no set touched — the
+    /// placement's `PrimDynamics` reads the overlay through `physics_prims`,
+    /// and this is the test's read-back, beside that read. Tests only, as
+    /// [`Self::move_state`]'s is.
+    #[cfg(test)]
+    pub(crate) fn buoyancy(&self, root: u32) -> f32 {
+        self.runtime().buoyancy.get(&root).copied().unwrap_or(0.0)
     }
 
     /// `UpdateRotation` (5188-5199) through the `RotationOffset` setter
@@ -4920,6 +5122,9 @@ impl StoredScene {
             runtime.anims.remove(id);
             runtime.look_at.remove(id);
             runtime.targets.remove(id);
+            runtime.move_state.remove(id);
+            runtime.hover_state.remove(id);
+            runtime.buoyancy.remove(id);
             overrides.forget(*id);
             runtime.parts.insert(
                 *id,
@@ -4983,6 +5188,9 @@ impl StoredScene {
         runtime.anims.remove(&id);
         runtime.look_at.remove(&id);
         runtime.targets.remove(&id);
+        runtime.move_state.remove(&id);
+        runtime.hover_state.remove(&id);
+        runtime.buoyancy.remove(&id);
         // The linkset store is not retired here (Q440): the pin's delink
         // path touches no store — `LinkPartsToGroup` 4335-4350 is its only
         // site in `SceneObjectGroup.cs`, and it ran at `commit_link` — so a
@@ -6908,6 +7116,86 @@ impl StoredScene {
                 );
             }
         }
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root_local, window);
+        Some(())
+    }
+
+    /// One linkset's `ObjectOwner` commit (Q757): the pin's `Scene.ObjectOwner`
+    /// (`Scene.Inventory.cs` 3581–3653) resolves a listed id to its group, runs
+    /// one of the two branches over that group and then schedules a full update
+    /// for every part of it. This is the branch's body over the store, for the
+    /// one group the frame admitted; the frame runs it once per distinct group
+    /// the packet's list names, and the second properties walk is the frame's
+    /// alone.
+    ///
+    /// The shape is [`Self::set_allowed_drop`]'s — hidden check, the group's
+    /// views, `with_edits` clones, the plan applied, revised blocks, the
+    /// runtime write, the stamp — with the pin's per-part writes replaced by
+    /// [`OwnerPlan::apply`] and the step count taken from
+    /// [`OwnerPlan::steps`] rather than fixed at one, because the god branch's
+    /// `SetGroup` steps every part's `PseudoCRC` itself (`SceneObjectPart.cs`
+    /// 4224) before the schedule does. `None` is the gone, hidden or partless
+    /// local id, which the pin's `GetSceneObjectPart` null guards (3595–3596,
+    /// 3649–3650) answer with a `continue`.
+    pub(crate) fn object_owner(&self, local_id: u32, plan: &OwnerPlan) -> Option<()> {
+        if local_id == 0 || self.hidden(local_id) {
+            return None;
+        }
+        let root = self.root_local(local_id)?;
+        let ids = self.group_local_ids(root)?;
+        let views = ids
+            .iter()
+            .map(|id| self.view(*id))
+            .collect::<Option<Vec<_>>>()?;
+        let mut parts: Vec<ObjectPart> = views
+            .iter()
+            .map(|view| (*self.with_edits(Arc::clone(&view.part))).clone())
+            .collect();
+        // The pin's two branches write every part of `sog.Parts` (3609, 3637),
+        // the root included, and `Parts` is the insertion order with the root
+        // first (2900), which the store's link order already is.
+        plan.apply(&mut parts);
+        // Bounded the way the two other callers in this file that take a root
+        // from `group_local_ids` bound it — `set_item_grant` and
+        // `clear_script_perms`, both `?.first()?`. That method's `Some` carries
+        // no length with it, and the `split_first` on the line below already
+        // answers `None` for the same shape, so the index was the one
+        // unguarded read on the path a packet's id list reaches. Taking the
+        // root from the list `parts` came from also keeps this mark and the
+        // part `from_parts` treats as the root in agreement.
+        let &root_local = ids.first()?;
+        let (root_only, children) = parts.split_first()?;
+        let linkset = LinksetUpdateFlags::from_parts(root_only, children);
+        let attachment = self.attachment(root_local);
+        // `ScheduleGroupForFullUpdate` runs `ScheduleFullUpdate` on the root
+        // and on every other part (`SceneObjectGroup.cs` 4047–4063), and each
+        // of those increments that part's `PseudoCRC` once
+        // (`SceneObjectPart.cs` 3404), so every part is revised with the
+        // branch's own steps even where its content does not move.
+        let steps = plan.steps();
+        for (view, part) in views.iter().zip(parts.iter()) {
+            let revised = match view.update.as_ref() {
+                Ok(block) => block.revise_steps(part, &linkset, root_local, steps, attachment),
+                Err(err) => Err(copy_update_error(err)),
+            };
+            let revised = Arc::new(revised);
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&part.local_id) {
+                prim.part = part.clone();
+                prim.update = revised;
+            } else if self.by_local_id.contains_key(&part.local_id) {
+                runtime.posed.insert(
+                    part.local_id,
+                    PosedPart {
+                        part: Arc::new(part.clone()),
+                        update: revised,
+                    },
+                );
+            }
+        }
+        // The owner and the group are persisted columns, so the stamp is what
+        // carries a deed across a restart.
         let window = self.persist_sample();
         self.stamp_changed(&mut self.runtime(), root_local, window);
         Some(())
@@ -8927,6 +9215,9 @@ impl StoredScene {
                     runtime.anims.remove(id);
                     runtime.look_at.remove(id);
                     runtime.targets.remove(id);
+                    runtime.move_state.remove(id);
+                    runtime.hover_state.remove(id);
+                    runtime.buoyancy.remove(id);
                     runtime.linkset.remove(id);
                     runtime.link_of.remove(id);
                     runtime.attachments.remove(id);
@@ -8954,6 +9245,9 @@ impl StoredScene {
             runtime.collision_groups.remove(&root_local_id);
             runtime.look_at.remove(&root_local_id);
             runtime.targets.remove(&root_local_id);
+            runtime.move_state.remove(&root_local_id);
+            runtime.hover_state.remove(&root_local_id);
+            runtime.buoyancy.remove(&root_local_id);
             runtime.linkset.remove(&root_local_id);
             self.actor_overrides().forget(root_local_id);
             let removed = runtime.parts.remove(&root_local_id).is_some();
@@ -8997,12 +9291,15 @@ impl StoredScene {
             runtime.anims.remove(&id);
             runtime.look_at.remove(&id);
             runtime.targets.remove(&id);
+            runtime.move_state.remove(&id);
+            runtime.hover_state.remove(&id);
+            runtime.buoyancy.remove(&id);
             runtime.linkset.remove(&id);
             runtime.attachments.remove(&id);
             // Q474: this admitted-only path retires the damage overlay too.
             // The local ids come from one region-wide allocator, so an entry
             // left here would answer for the next part to take the id; the
-            // four overlays above are retired on the paths that drop a runtime
+            // overlays above are retired on the paths that drop a runtime
             // part, and this one does not drop any, so nothing else rides here.
             runtime.damage.remove(&id);
             runtime.collision_parts.remove(&id);
@@ -9105,18 +9402,24 @@ impl StoredScene {
                     .get(&root_id)
                     .cloned()
                     .unwrap_or_else(|| vec![root_id]);
+                // Q466a: the root's stored buoyancy, every member's actor
+                // taking it at placement as the pin's creation reads the
+                // root's getter (the comment on `scene_prim`'s dynamics).
+                let buoyancy = runtime.buoyancy.get(&root_id).copied().unwrap_or(0.0);
                 return members
                     .iter()
                     .filter_map(|id| runtime.parts.get(id))
-                    .filter_map(|member| scene_prim(&member.part, &root_prim.part, collidable))
+                    .filter_map(|member| {
+                        scene_prim(&member.part, &root_prim.part, collidable, buoyancy)
+                    })
                     .collect();
             }
         }
         if let Some(&index) = self.by_local_id.get(&root) {
             let group = &self.groups[self.parts[index].group];
-            let posed = {
+            let (posed, buoyancy) = {
                 let runtime = self.runtime();
-                group
+                let posed = group
                     .parts
                     .iter()
                     .map(|part| {
@@ -9125,7 +9428,11 @@ impl StoredScene {
                             .get(&part.local_id)
                             .map(|posed| Arc::clone(&posed.part))
                     })
-                    .collect::<Vec<_>>()
+                    .collect::<Vec<_>>();
+                // Q466a: the root's stored buoyancy, as the runtime branch
+                // reads it.
+                let buoyancy = runtime.buoyancy.get(&root).copied().unwrap_or(0.0);
+                (posed, buoyancy)
             };
             let live: Vec<&ObjectPart> = group
                 .parts
@@ -9138,10 +9445,85 @@ impl StoredScene {
             };
             return live
                 .iter()
-                .filter_map(|part| scene_prim(part, root_part, collidable))
+                .filter_map(|part| scene_prim(part, root_part, collidable, buoyancy))
                 .collect();
         }
         Vec::new()
+    }
+
+    /// Whether the region places a physics actor for the part at `local_id` —
+    /// the pin's `PhysActor != null`, which is what the six drive calls read:
+    /// the root's in `MoveToTarget` and `StopMoveToTarget`
+    /// (`SceneObjectGroup.cs` 3679-3680 and 3713-3714) and in
+    /// `SetHoverHeight` (3876-3878), and the calling part's in the hover
+    /// trio's LSL bodies (`LSLSystemAPI.cs` 2408, 2417 and 2424).
+    ///
+    /// The test is the admission one [`Self::physics_prims`] runs, not the
+    /// part's own `PrimFlags.Physics` bit. `ApplyPhysics` hands every part of
+    /// a linkset the ROOT's effective flags (`SceneObjectGroup.cs`
+    /// 3163-3178, over `GetEffectiveObjectFlags` at `SceneObjectPart.cs`
+    /// 2645-2651), and a part that is neither phantom nor physical still
+    /// receives an actor — `AddToPhysics` with `isPhysical` false
+    /// (`SceneObjectPart.cs` 2350-2366) — so a plain box whose Physics bit is
+    /// clear holds one, and the bit is the dynamic flag rather than the
+    /// actor. What does hold no actor: a child stored with no shape type
+    /// (2342-2348), a worn group's parts (`IsAttachmentCheckFull`), a phantom
+    /// part that is not physical and does not detect volume (2357-2366), and
+    /// every part of a region whose collidable prims are off.
+    pub(crate) fn holds_actor(&self, local_id: u32) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let collidable = self.collidable_prims;
+        // `IsAttachmentCheckFull`, as the placement reads it.
+        let attachment = |root: &ObjectPart| root.shape.pcode == 9 && root.shape.state != 0;
+        {
+            let runtime = self.runtime();
+            if let Some(member) = runtime.parts.get(&local_id) {
+                // A member resolves to its linkset's root and is read against
+                // that root, as [`Self::physics_prims`] walks it (Q71).
+                let root_id = runtime.link_of.get(&local_id).copied().unwrap_or(local_id);
+                let Some(root) = runtime.parts.get(&root_id) else {
+                    return false;
+                };
+                return actor_clamps_scale(
+                    &member.part,
+                    local_id == root_id,
+                    root.part.flags,
+                    attachment(&root.part),
+                    collidable,
+                );
+            }
+        }
+        let Some(&index) = self.by_local_id.get(&local_id) else {
+            return false;
+        };
+        let group = &self.groups[self.parts[index].group];
+        let (Some(root), Some(part)) = (
+            group.parts.first(),
+            group.parts.iter().find(|part| part.local_id == local_id),
+        ) else {
+            return false;
+        };
+        // The posed overlay the placement reads, when one exists.
+        let runtime = self.runtime();
+        let rooted = runtime
+            .posed
+            .get(&root.local_id)
+            .map(|posed| Arc::as_ref(&posed.part))
+            .unwrap_or(root);
+        let member = runtime
+            .posed
+            .get(&part.local_id)
+            .map(|posed| Arc::as_ref(&posed.part))
+            .unwrap_or(part);
+        actor_clamps_scale(
+            member,
+            member.local_id == rooted.local_id,
+            rooted.flags,
+            attachment(rooted),
+            collidable,
+        )
     }
 
     /// World poses for the geometric rez ray. Hidden parts are skipped.
@@ -9773,6 +10155,27 @@ impl StoredScene {
         true
     }
 
+    /// `so.FromItemID = item.ID` (`InventoryAccessModule.cs` 1306–1308): the
+    /// group takes the inventory item it was rezzed from, and only an attachment
+    /// does. [`Self::clear_from_item`] in the other direction, and the same
+    /// reasoning about where the write lands — a rezzed group is a runtime group
+    /// by construction, since the plan admits a part and not a startup row, so
+    /// the pair goes into the link metadata [`Self::group_meta`] reads and the
+    /// admitted arm's overlay has no case here. What reads it back is the seat's
+    /// inventory add: `UpdateUserInventoryWithAttachment` (751–753) takes the id
+    /// when the group has one and otherwise copies the group into the wearer's
+    /// inventory as a new attachment item, so a rez that left the field nil would
+    /// store a duplicate and write the row against the copy. (Q571e)
+    pub(crate) fn set_from_item(&self, root: u32, item: Uuid) {
+        let mut runtime = self.runtime();
+        let (_, parameter) = runtime
+            .link_meta
+            .get(&root)
+            .cloned()
+            .unwrap_or((Uuid::nil(), None));
+        runtime.link_meta.insert(root, (item, parameter));
+    }
+
     /// `SceneObjectGroup.RemoveScriptsPermissions` (SceneObjectGroup.Inventory.cs
     /// 111–116) over every part's `SceneObjectPartInventory
     /// .RemoveScriptsPermissions` (879–924): the bits the caller names leave
@@ -10210,6 +10613,20 @@ impl StoredScene {
         }
         transit.extend(ids);
         Some(start)
+    }
+
+    /// The `CopyAttachments` counterpart's read (Q571i): the worn group as
+    /// the sender serializes it, with the `HasGroupChanged` mark `Pack` 585
+    /// reads (`ChildAgentDataUpdate.cs`). `begin_crossing`'s guards without
+    /// its in-transit marking — a worn attachment is not walking a border,
+    /// and the transit set belongs to the group's own crossing. `None` is a
+    /// missing or hidden root or a child id, as `begin_crossing`'s is.
+    pub(crate) fn crossing_snapshot(&self, root: u32) -> Option<(crate::ObjectGroup, bool)> {
+        if root == 0 || self.hidden(root) || self.root_local(root) != Some(root) {
+            return None;
+        }
+        let group = self.snapshot_group(root)?;
+        Some((group, self.runtime().dirty.contains(&root)))
     }
 
     /// `CrossAsyncCompleted` for a group that stays (`SceneObjectGroup.cs`
@@ -12313,6 +12730,233 @@ mod backup_tests {
         let prims = scene.physics_prims(scene.groups[0].parts[0].local_id);
         assert_eq!(prims.len(), 1);
         assert!(prims[0].physical && prims[0].shape_none && !prims[0].convex);
+    }
+
+    /// The buoyancy overlay reaches the placement (Q466a): `physics_prims`
+    /// reads the root's stored `m_buoyancy` for every member's dynamics, as
+    /// the pin's actor creation reads the root's `Buoyancy` getter for each
+    /// part (`SceneObjectPart.cs` 5076), on the admitted branch and the
+    /// runtime branch alike. A root no `llSetBuoyancy` touched reads 0, the
+    /// default the pin's restored part starts at, and a value that is not a
+    /// number reaches the dynamics unchanged, which is the arm that keeps the
+    /// finiteness fold in the worker rather than in this map.
+    #[test]
+    fn the_buoyancy_overlay_reaches_the_placement() {
+        let mut physical = box_part(1, [1.0; 3]);
+        physical.flags = super::PHYSICS;
+        let scene = admit(vec![physical]);
+        let root_id = scene.groups[0].parts[0].local_id;
+        assert_eq!(scene.buoyancy(root_id), 0.0);
+        let untouched = scene.physics_prims(root_id);
+        scene.set_buoyancy(root_id, 0.42);
+        assert_eq!(scene.buoyancy(root_id), 0.42);
+        let prims = scene.physics_prims(root_id);
+        assert_eq!(prims.len(), 1);
+        assert_eq!(prims[0].dynamics.map(|d| d.buoyancy), Some(0.42));
+        assert_ne!(prims, untouched, "the overlay rides the placement");
+
+        // A value that is not a number rides the overlay too, and this is the
+        // arm that says so on purpose: the store is the pin's unconditional
+        // `m_buoyancy` write (`SceneObjectPart.cs` 1756, witnessed by
+        // `the_overlays_store_what_the_handlers_forward`) and the placement
+        // reads it, so the finiteness fold belongs to the worker —
+        // `PrimDynamics::gravity_factor` and `place_prim`'s report under
+        // `physics.prim-finite` — and not to this map. Filtering it here would
+        // diverge from the pin's store to fix a divergence the pin does not
+        // have, which is the remedy `docs/found/Q466a.md` records as rejected,
+        // so a later "guard the overlay" edit reddens here rather than
+        // silently changing the store's meaning.
+        scene.set_buoyancy(root_id, f32::NAN);
+        let prims = scene.physics_prims(root_id);
+        assert_eq!(prims.len(), 1);
+        assert!(
+            prims[0]
+                .dynamics
+                .is_some_and(|dynamics| dynamics.buoyancy.is_nan()),
+            "the overlay filtered a buoyancy the pin's store keeps: {:?}",
+            prims[0].dynamics
+        );
+
+        // The runtime branch reads the same overlay: a solo installed by a
+        // commit, then given a value.
+        let view = scene.view(root_id).expect("the admitted part views");
+        let member = super::LinkMember {
+            part: (*view.part).clone(),
+            update: Arc::clone(&view.update),
+            flags: super::FULL_UPDATE,
+        };
+        assert!(scene.commit_solo(member, (uuid::Uuid::nil(), None)));
+        assert_eq!(scene.buoyancy(root_id), 0.0, "the solo retires the overlay");
+        scene.set_buoyancy(root_id, 0.75);
+        let prims = scene.physics_prims(root_id);
+        assert_eq!(prims.len(), 1);
+        assert_eq!(prims[0].dynamics.map(|d| d.buoyancy), Some(0.75));
+    }
+
+    /// The stored-scene half of the handlers' rules (Q466a), each the pin's
+    /// field write the handler forwards: the move remember and the stop's
+    /// active-only clear (`SceneObjectGroup.cs` 3683-3685, 3709), the hover
+    /// remember with its zero-height branch and C#'s `!=` reading of a NaN
+    /// (3885-3892), and the buoyancy store's unconditional write
+    /// (`SceneObjectPart.cs` 1756). The tau gate, the clamp, the water flag
+    /// and the actor guards belong to the frame's handlers, not to these
+    /// maps; a root that never asked keeps no move or hover entry, and the
+    /// clear of such a root runs nothing.
+    #[test]
+    fn the_overlays_store_what_the_handlers_forward() {
+        let mut physical = box_part(1, [1.0; 3]);
+        physical.flags = super::PHYSICS;
+        let scene = admit(vec![physical]);
+
+        scene.set_move_state(
+            7,
+            super::MoveState {
+                active: true,
+                target: [1.0, 2.0, 3.0],
+                tau: 1.5,
+            },
+        );
+        assert_eq!(
+            scene.move_state(7),
+            Some(super::MoveState {
+                active: true,
+                target: [1.0, 2.0, 3.0],
+                tau: 1.5,
+            })
+        );
+        scene.clear_move_active(7);
+        assert_eq!(
+            scene.move_state(7),
+            Some(super::MoveState {
+                active: false,
+                target: [1.0, 2.0, 3.0],
+                tau: 1.5,
+            }),
+            "the stop clears only the active flag"
+        );
+        scene.clear_move_active(8);
+        assert_eq!(scene.move_state(8), None);
+
+        scene.set_hover_state(7, 4.0, 1, 2.0, true);
+        assert_eq!(
+            scene.hover_state(7),
+            Some(super::HoverState {
+                active: true,
+                height: 4.0,
+                hover_type: 1,
+                tau: 2.0,
+                repel: true,
+            })
+        );
+        // The zero height clears the active flag only: the remembered
+        // height, type, tau and repel stay, as a zero-height set and
+        // `llStopHover` leave them at the pin.
+        scene.set_hover_state(7, 0.0, 0, 0.0, false);
+        assert_eq!(
+            scene.hover_state(7),
+            Some(super::HoverState {
+                active: false,
+                height: 4.0,
+                hover_type: 1,
+                tau: 2.0,
+                repel: true,
+            })
+        );
+        // `m_scriptHoverActive = height != 0f`: NaN is not zero, so a NaN
+        // height remembers as active, exactly as C#'s `!=` reads it.
+        scene.set_hover_state(7, f32::NAN, 0, 0.0, false);
+        let state = scene.hover_state(7).expect("the NaN height remembers");
+        assert!(state.active && state.height.is_nan());
+
+        // The buoyancy store is unconditional and stores what it is given:
+        // the finiteness refusal is the worker's, not the field's.
+        scene.set_buoyancy(7, 0.5);
+        assert_eq!(scene.buoyancy(7), 0.5);
+        scene.set_buoyancy(7, f32::NAN);
+        assert!(scene.buoyancy(7).is_nan());
+        assert_eq!(scene.buoyancy(9), 0.0, "a root no set touched reads 0");
+    }
+
+    /// The three overlays retire with the root's runtime state (Q466a), at
+    /// each site that drops one and beside `targets`: an admitted removal, a
+    /// solo commit and the runtime removal a solo commit leaves. Local ids
+    /// come from one region-wide allocator, so an entry outliving its root
+    /// could only mark the next group handed that id.
+    #[test]
+    fn the_overlays_retire_with_the_root() {
+        let mut physical = box_part(1, [1.0; 3]);
+        physical.flags = super::PHYSICS;
+        let scene = admit(vec![physical]);
+        let root_id = scene.groups[0].parts[0].local_id;
+
+        let view = scene.view(root_id).expect("the admitted part views");
+        let member = super::LinkMember {
+            part: (*view.part).clone(),
+            update: Arc::clone(&view.update),
+            flags: super::FULL_UPDATE,
+        };
+        assert!(scene.commit_solo(member, (uuid::Uuid::nil(), None)));
+        scene.set_move_state(
+            root_id,
+            super::MoveState {
+                active: true,
+                target: [1.0; 3],
+                tau: 1.0,
+            },
+        );
+        scene.set_hover_state(root_id, 2.0, 0, 1.0, false);
+        scene.set_buoyancy(root_id, 0.25);
+        assert!(scene.move_state(root_id).is_some());
+        assert!(scene.hover_state(root_id).is_some());
+
+        // The runtime root the commit leaves retires them at the removal.
+        assert!(scene.remove_group(root_id));
+        assert_eq!(scene.move_state(root_id), None);
+        assert_eq!(scene.hover_state(root_id), None);
+        assert_eq!(scene.buoyancy(root_id), 0.0);
+
+        // An admitted removal retires them the same way.
+        let mut physical = box_part(2, [1.0; 3]);
+        physical.flags = super::PHYSICS;
+        let scene = admit(vec![physical]);
+        let root_id = scene.groups[0].parts[0].local_id;
+        scene.set_move_state(
+            root_id,
+            super::MoveState {
+                active: true,
+                target: [1.0; 3],
+                tau: 1.0,
+            },
+        );
+        scene.set_hover_state(root_id, 2.0, 0, 1.0, false);
+        scene.set_buoyancy(root_id, 0.25);
+        assert!(scene.remove_group(root_id));
+        assert_eq!(scene.move_state(root_id), None);
+        assert_eq!(scene.hover_state(root_id), None);
+        assert_eq!(scene.buoyancy(root_id), 0.0);
+    }
+
+    /// The terse ride (Q466a): `llStopMoveToTarget`'s stop information —
+    /// `ScheduleTerseUpdate` with no content change (`SceneObjectPart.cs`
+    /// 3442-3469) — runs the change path the pin's CRC bump and
+    /// `HasGroupChanged` ride: the block revise and the root stamp, with the
+    /// root joining the physics-dirty set. The part's fields and the
+    /// placement read from them come out unchanged, and an unknown root runs
+    /// nothing, as the pin's null-parent, deleted and null-scene guards do.
+    #[test]
+    fn the_terse_ride_stamps_without_changing_content() {
+        let mut physical = box_part(1, [1.0; 3]);
+        physical.flags = super::PHYSICS;
+        let scene = admit(vec![physical]);
+        let root_id = scene.groups[0].parts[0].local_id;
+        let before = scene.physics_prims(root_id);
+        scene.take_physics_dirty();
+        scene.schedule_terse_update(root_id);
+        assert_eq!(scene.take_physics_dirty(), vec![root_id]);
+        let after = scene.physics_prims(root_id);
+        assert_eq!(before, after, "the ride writes no content");
+        scene.schedule_terse_update(4242);
+        assert_eq!(scene.take_physics_dirty(), Vec::<u32>::new());
     }
 
     /// Q125 (P3.44): the stored `RotationAxisLocks` byte reaches physics on

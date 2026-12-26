@@ -445,6 +445,20 @@ pub(super) enum Inbound {
         flags: u32,
         local_ids: Vec<u32>,
     },
+    /// `ObjectOwner` (Q757): the header's `OwnerID` and `GroupID` and every
+    /// `ObjectData.ObjectLocalID`, in packet order with the duplicates kept.
+    /// `HandleObjectOwner` (`LLClientView.cs` 11536–11547) collects the list
+    /// the same way and hands the three to `Scene.ObjectOwner`
+    /// (`Scene.Inventory.cs` 3581–3653), which deduplicates the linksets in
+    /// its own first walk and then sends the asker properties over the raw
+    /// list a second time. `HeaderData.Override` rides the packet and no
+    /// handler reads it, so the post does not carry it.
+    ObjectOwner {
+        agent: Uuid,
+        owner_id: Uuid,
+        group_id: Uuid,
+        local_ids: Vec<u32>,
+    },
     /// `EconomyDataRequest`. `HandleEconomyDataRequest`
     /// (`LLClientView.cs` 11432–11435) reads no field of the packet and fires
     /// the event with the client alone. The frame answers with `EconomyData`
@@ -953,10 +967,10 @@ pub(super) struct Avatar {
     /// viewer link holds) carries no attachment: the two lists are separate
     /// at the pin too, `m_attachments` on the appearance and `m_attachments`
     /// on the presence (ScenePresence.cs 300), and this field is the first.
-    /// P2.13c's attach form and the login replay are its writers; this part's
-    /// is the ground detach's `DetachAttachment` (`AttachmentsModule.cs`
-    /// 859), so nothing fills it yet and the gate keeps a non-test build
-    /// quiet (docs/found/Q571d.md).
+    /// P2.13c's attach form and the login replay are its writers; the login replay
+    /// has landed, the stored `_ap_` rows an arriving avatar carries draining into
+    /// the presence the frame builds on arrival (Q571e), and the lift is the ground
+    /// detach's `DetachAttachment` (`AttachmentsModule.cs` 859).
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) appearance_attachments: super::scene_detach::AppearanceAttachments,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -1359,6 +1373,12 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             flags,
             local_ids,
         } => scene.duplicate_objects(agent, group_id, offset, flags, &local_ids),
+        Inbound::ObjectOwner {
+            agent,
+            owner_id,
+            group_id,
+            local_ids,
+        } => scene.apply_object_owner(agent, owner_id, group_id, &local_ids),
         Inbound::EconomyDataRequest { agent } => {
             // `EconomyDataRequestHandler` (698–706) reads the module's fields
             // and `RegionInfo.ObjectCapacity`. An unregistered module left no

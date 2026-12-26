@@ -273,6 +273,19 @@ impl CreateContext {
             file_template,
         }
     }
+
+    /// `m_requestLock` (`RemoteAdminPlugin.cs` 54), the one lock the plugin takes
+    /// around every region-administration body that mutates: 703 for create, and
+    /// 974, 1027 and 1085 for Q690's delete, close and modify. It is one static
+    /// for the plugin, so those four serialise against each other and a slow
+    /// close holds the other three off; `XmlRpcRegionQueryMethod` (1934–1961)
+    /// takes no lock and reads the region's health while one runs.
+    ///
+    /// [`crate::remote_admin::RemoteAdmin`] reaches it through this context, so a
+    /// listener that can serve `admin_create_region` takes it for all four.
+    pub(crate) fn request_lock(&self) -> &tokio::sync::Mutex<()> {
+        &self.create_lock
+    }
 }
 
 /// `XmlRpcCreateRegionMethod` (696–939), in the pin's order, answering the
@@ -651,7 +664,7 @@ fn cast_convertible(value: &Value) -> String {
 /// empty, or the refusal the recording answers. A missing or empty name pushes
 /// `accepted` false first; a value of another type is the cast fault inside
 /// `IsNullOrEmpty`, which pushes nothing.
-fn check_strings<'a>(
+pub(crate) fn check_strings<'a>(
     members: &'a [(String, Value)],
     data: &mut Vec<(String, Value)>,
     names: &[&str],
@@ -700,7 +713,11 @@ fn check_integers(
 /// The plugin's `GetBoolean` (2507–2528): the key absent is the default, a nil
 /// member is the null its `.ToLower()` faults on, the words true/t/1 and
 /// false/f/0 match case-insensitively, and anything else is the default.
-fn plugin_get_bool(members: &[(String, Value)], name: &str, default: bool) -> Result<bool, String> {
+pub(crate) fn plugin_get_bool(
+    members: &[(String, Value)],
+    name: &str,
+    default: bool,
+) -> Result<bool, String> {
     match member(members, name) {
         None => Ok(default),
         Some(Value::Nil) => Err(NULL_REFERENCE.to_owned()),
@@ -815,6 +832,26 @@ fn convert_to_u32(value: &Value) -> Result<u32, String> {
         Value::DateTime(_) => Err("Invalid cast from 'DateTime' to 'UInt32'.".to_owned()),
         other => Err(cast_convertible(other)),
     }
+}
+
+/// `Int32.Parse(string)`, one argument: the text [`dotnet_int_digits`] measured
+/// and the two recorded refusals, at the `Int32` range.
+///
+/// The remote admin's two delayed methods stringify a member and parse it this
+/// way — `XmlRpcShutdownMethod` 575 and `XmlRpcRestartMethod` 318 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a` — and a third read, the restart's
+/// `alerts` sum at 310, uses `Convert.ToInt32` on each entry and so is
+/// [`convert_to_i32`]'s string arm. The two agree on every text: the
+/// one-argument `Int32.Parse` carries `NumberStyles.Integer` and the current
+/// culture, which is what [`convert_to_i32`]'s string arm reads, and both name
+/// `Int32` in the overflow text. They differ only on a value that is not text,
+/// and neither method is handed one — both call `.ToString()` first, so a
+/// `<nil/>` member faults on the null reference rather than reaching a parse.
+pub(crate) fn parse_int32_text(text: &str) -> Result<i32, String> {
+    let (negative, digits) = dotnet_int_digits(text)?;
+    let magnitude: i128 = digits.parse().map_err(|_| overflow("Int32"))?;
+    let value = if negative { -magnitude } else { magnitude };
+    i32::try_from(value).map_err(|_| overflow("Int32"))
 }
 
 /// `Convert.ToInt32` (767): the same shape, at the `Int32` range.
