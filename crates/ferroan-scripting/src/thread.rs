@@ -3094,7 +3094,11 @@ fn process_enable_disable(
         // [`reset_held`] clears the reason, turns the flag on and re-queues
         // the fresh `state_entry`. A refusal there changes nothing and the
         // request is spent, as every held-session command's refusal is.
-        if enable && started.get(&item).is_some_and(|held| held.terminated.is_some()) {
+        if enable
+            && started
+                .get(&item)
+                .is_some_and(|held| held.terminated.is_some())
+        {
             let _ = reset_held(lane, started, host, runtime, item, now);
             continue;
         }

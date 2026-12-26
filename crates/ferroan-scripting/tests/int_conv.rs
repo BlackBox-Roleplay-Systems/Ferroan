@@ -708,7 +708,10 @@ fn a_kill_on_a_later_drive_matches_the_phlox_recording() {
         .unwrap()
         .expect("the ended script keeps its session");
     assert!(lifecycle.loaded, "the ended script is not loaded");
-    assert!(lifecycle.terminated, "IsTerminated does not answer the kill");
+    assert!(
+        lifecycle.terminated,
+        "IsTerminated does not answer the kill"
+    );
     assert!(
         !lifecycle.running && !lifecycle.general_enable,
         "TerminateWithError's flag is still on"

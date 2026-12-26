@@ -35,7 +35,7 @@ use ferroan_scripting::{
     CHANGED_REGION_START, EngineLayout, HostSay, RegionNote, RegionSink, RegionStart, ScriptThread,
     StartRouting,
 };
-use trace_fixture::{scenario, DIGEST, TRACE};
+use trace_fixture::{DIGEST, TRACE, scenario};
 use uuid::Uuid;
 
 /// The routing these starts carry: no stored choice, on a region with the
