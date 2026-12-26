@@ -691,6 +691,8 @@ async fn stage_listeners(
     // client the region already builds for startup registration below — and
     // `[AuthenticationService] AuthenticationServerURI`, whose absence is the
     // pin's scene holding no authentication module and so carries no client.
+    // P5.77b (Q698) adds the last, `[MapImageService]`, which is not a client
+    // but the module `XmlRpcRefreshMap` asks the scene for.
     let admin_services = || ferroan_region::remote_admin::AdminServices {
         accounts_uri: config.user_account_server_uri.clone(),
         scope_id: config.scope_id,
@@ -698,6 +700,12 @@ async fn stage_listeners(
         auth: (!config.authentication_server_uri.is_empty()).then(|| {
             ferroan_region::authentication::AuthClient::new(&config.authentication_server_uri)
         }),
+        // `[MapImageService]`, which `XmlRpcRefreshMap` (2336–2363) asks the
+        // scene for as its `IMapImageUploadModule` (Q698). The region's own
+        // service object, so the same one `generate_maptiles` would spawn a
+        // worker for; a configuration that turns the module off leaves it
+        // disabled and the body answers the pin's null-module `success` false.
+        map_image: config.map_image.clone(),
     };
     // The two `[Startup]` keys `XmlRpcRestartMethod` reads at 272 and 341
     // (Q692). The pin reads both from `m_configSource` at the moment of the
