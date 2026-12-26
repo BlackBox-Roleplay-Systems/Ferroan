@@ -500,14 +500,19 @@ pub fn set_region_debug(message: &msgs::EstateOwnerMessage) -> Option<RegionDebu
 /// when the method matched and no block converted.
 ///
 /// The cast is the pin's `(int)timeSeconds` at 11133. For a value inside the
-/// `i32` range it truncates toward zero, as C# does; for `NaN`, `±inf` or a
-/// magnitude past the range C#'s unchecked cast is unspecified (INT_MIN on the
-/// x86 CLR the pin ships) where Rust's `as i32` saturates. No viewer sends such
-/// a delay and the pin's own answer is undefined there, so the divergence is
-/// recorded in docs/found/Q726.md and not reproduced. A block that does not
-/// convert is skipped, not a stop: `TryParseSingle` answers a bool and throws
-/// nothing, so the `foreach` continues to the next block, unlike the covenant
-/// walk's constructor at 11142, whose throw escapes.
+/// `i32` range it truncates toward zero, as C# does. A non-finite value is
+/// dropped before the cast and posts no delay. Rust's `NaN as i32` is `0`, not
+/// saturation, which would schedule an immediate restart, while the pin's
+/// `(int)NaN` is INT_MIN on the x86 CLR it ships — a negative delay builds an
+/// empty ladder whose `m_Alerts[0]` read throws, so the pin restarts nothing
+/// (docs/found/Q726.md). `±inf` and a finite magnitude past the range saturate
+/// in Rust to `i32::MAX`/`i32::MIN`; the week cap (`estate.restart-countdown`)
+/// refuses a delay past a week and a negative delay stands the ladder down, so
+/// both already answer nothing-restarts as the pin does there, and they are
+/// dropped with `NaN` rather than cast. A block that does not convert is
+/// skipped, not a stop: `TryParseSingle` answers a bool and throws nothing, so
+/// the `foreach` continues to the next block, unlike the covenant walk's
+/// constructor at 11142, whose throw escapes.
 ///
 /// A name that differs by case, by a second trailing NUL or by any other byte
 /// is another method: the pin's `switch` falls to its `default` (11329–11341),
@@ -519,7 +524,9 @@ pub fn restart(message: &msgs::EstateOwnerMessage) -> Option<Vec<i32>> {
     let mut seconds = Vec::new();
     for block in message.param_list.as_slice() {
         if let Some(value) = try_parse_single_omv(&bytes_to_string(&block.parameter)) {
-            seconds.push(value as i32);
+            if value.is_finite() {
+                seconds.push(value as i32);
+            }
         }
     }
     Some(seconds)
@@ -2408,10 +2415,28 @@ mod tests {
         // so the region's arm fires nothing.
         assert_eq!(restart(&message(method, &[])), Some(vec![]));
         assert_eq!(restart(&message(method, &[b"garbage"])), Some(vec![]));
-        // The recorded divergence: the pin's unchecked `(int)` cast of ±inf is
-        // unspecified (INT_MIN on the x86 CLR); Rust's `as i32` saturates, and no
-        // viewer sends such a delay (docs/found/Q726.md).
-        assert_eq!(restart(&message(method, &[b"1e400"])), Some(vec![i32::MAX]));
+        // A non-finite delay is dropped, not cast, and posts no delay: `1e400`
+        // overflows to +inf, `-1e400` to -inf, and `NaN`/`+NaN`/`-NaN` parse to
+        // NaN, all non-finite. Rust's `NaN as i32` is 0, which would schedule an
+        // immediate restart, while the pin's `(int)NaN` is INT_MIN — a negative
+        // delay whose empty ladder throws, so the pin restarts nothing; dropping
+        // matches it (docs/found/Q726.md). ±inf saturates to i32::MAX/MIN in
+        // Rust, which the week cap and the negative stand-down already refuse, so
+        // it is dropped with NaN rather than left to saturate.
+        assert_eq!(restart(&message(method, &[b"1e400"])), Some(vec![]));
+        assert_eq!(restart(&message(method, &[b"-1e400"])), Some(vec![]));
+        assert_eq!(restart(&message(method, &[b"NaN"])), Some(vec![]));
+        assert_eq!(restart(&message(method, &[b"+NaN"])), Some(vec![]));
+        assert_eq!(restart(&message(method, &[b"-NaN"])), Some(vec![]));
+        // The walk continues past a dropped block, as it does past a refused one.
+        assert_eq!(
+            restart(&message(method, &[b"NaN", b"60"])),
+            Some(vec![60])
+        );
+        // A finite magnitude past the range still saturates: only non-finite is
+        // dropped. 3e9 fits an f32 but not an i32, so `as i32` gives i32::MAX,
+        // which the week cap (`estate.restart-countdown`) then refuses.
+        assert_eq!(restart(&message(method, &[b"3e9"])), Some(vec![i32::MAX]));
         // One trailing NUL on the name drops (Utils.BytesToString); two do not.
         assert_eq!(restart(&message(b"restart\0", &[b"5"])), Some(vec![5]));
         assert_eq!(restart(&message(b"restart\0\0", &[b"5"])), None);
