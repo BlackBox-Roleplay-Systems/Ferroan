@@ -182,6 +182,13 @@ fn run() -> Result<(), RunError> {
     // and `docs/found/Q819.md` records the divergence. An error from any start
     // ends the process the way an error from the first one does, because the
     // loop returns it unchanged and `main` prints it.
+    // Q802: the saved-script store is one per process, created here and
+    // cloned into every generation the loop runs: a stop's save writes the
+    // entries into it and the next start's walk reads them back through the
+    // frame. The pin's rows live in its SQLite `script_state.db` and survive
+    // the process; Ferroan's store is in memory and lives within it
+    // (`docs/found/Q802.md` records the divergence).
+    let script_store = Arc::new(ferroan_scene::script_store::ScriptStore::new());
     // Q692: the one long-lived worker `region_lifecycle` holds both delayed
     // actions with. It is spawned once per process and never per request, which
     // is the row's rule and not a preference: a task started per call would
@@ -191,14 +198,15 @@ fn run() -> Result<(), RunError> {
     // `Refusal::NoWorker` once the abort below has taken its receiver, so a
     // request arriving after the loop is refused rather than silently dropped.
     let lifecycle = runtime.spawn(region_lifecycle::run());
-    let started = runtime.block_on(region_restart::run_starts(|| async move {
+    let started = runtime.block_on(region_restart::run_starts(move || {
         // Q819: the start is one named function and this loop is the only thing
         // between it and the runtime, so every generation clears the readout the
         // generation before it left. The clear is the start's and not the loop's,
         // so that a test driving the loop beside this crate's counter tests cannot
         // wipe a count it is measuring — a grep for `ferroan_diag::metrics()`
         // under `crates/ferroan-region/src` finds 80 reads across 25 files.
-        start_region(load).await
+        let store = Arc::clone(&script_store);
+        async move { start_region(load, store).await }
     }));
     // The loop has answered, so no start is waiting on a deadline and nothing is
     // left to fire. The worker is aborted rather than asked to stop: it holds no
@@ -9088,7 +9096,12 @@ mod tests {
         )
         .unwrap();
         let config = RegionConfig::from_configs(&server, &regions).unwrap();
-        match serve(config).await {
+        match serve(
+            config,
+            Arc::new(ferroan_scene::script_store::ScriptStore::new()),
+        )
+        .await
+        {
             Err(RunError::Config(error)) => {
                 let text = error.to_string();
                 assert!(
