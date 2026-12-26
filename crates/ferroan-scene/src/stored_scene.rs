@@ -2270,9 +2270,10 @@ pub(crate) enum ScriptFieldEdit {
     /// three fields that setter writes and nothing else. The callers
     /// (`llSitTarget` and `llLinkSitTarget`'s frame handlers) hold the offset
     /// to SL's [-300, 300] m on each axis and normalise the rotation
-    /// (`NormalizedRot`, `LSLSystemAPI.cs` 2028-2032: a zero-length or NaN
-    /// rotation reads as identity) before the edit arrives, and pass the zero
-    /// offset with the identity rotation for a removed target, as the pin's
+    /// (`NormalizedRot`, `LSLSystemAPI.cs` 2028-2032: its own test at 2031
+    /// reads a length under 1e-6 — zero included — or a NaN one as identity)
+    /// before the edit arrives, and pass the zero offset with the identity
+    /// rotation for a removed target, as the pin's
     /// inactive branch does. The mark and the one scheduled full update are the
     /// pin's `HasGroupChanged` and `ScheduleFullUpdate` (4066-4067).
     SitTarget {

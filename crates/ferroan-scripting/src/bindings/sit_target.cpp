@@ -9,9 +9,10 @@
 // otherwise `PrimSetSitTarget(m_host, offset != Vector3.Zero, offset, rot)`.
 // `PrimSetSitTarget` (4058-4068) sets the part's sit target active for a
 // non-zero offset, holding each offset axis to SL's [-300, 300] m and
-// normalising the rotation (`NormalizedRot`, 2028-2032: a zero-length or NaN
-// rotation reads as identity), and removes it for a zero offset — zero
-// offset, identity rotation. The group is marked changed and the part's full
+// normalising the rotation (`NormalizedRot`, 2028-2032: its own test at
+// 2031 reads a length under 1e-6 — zero included — or a NaN one as
+// identity), and removes it for a zero offset — zero offset, identity
+// rotation. The group is marked changed and the part's full
 // update scheduled. The state is the part's own (`SceneObjectPart.SetSitTarget`)
 // and the region stores do not save it: after a region restart the target is
 // off (the 4044-4057 comment). The frame thread answers and applies this call

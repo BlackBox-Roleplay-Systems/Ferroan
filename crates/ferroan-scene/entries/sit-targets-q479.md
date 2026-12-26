@@ -28,8 +28,10 @@ zero offset is an inactive target at the zero offset with the identity rotation.
 The clamp is `Math.Clamp(offset.Axis, -300f, 300f)` (4061-4062), and because
 `f32::clamp` compares with `<` and `>` a NaN axis compares against neither limit
 and passes through, as .NET's operator-based clamp leaves it; the normalisation
-is `NormalizedRot` (2028-2032), a zero-length or NaN rotation reading as the
-identity. `llSitTarget` addresses the host part itself, as the pin does, while
+is `NormalizedRot` (2028-2032), whose own test at 2031 —
+`len < 1e-6f || float.IsNaN(len)` — reads a length under that band, zero
+included, or a NaN one as the identity, and the port carries that test clause
+for clause. `llSitTarget` addresses the host part itself, as the pin does, while
 `llLinkSitTarget` is the row's only loop, over `GetLinkParts`, and an empty
 selection runs nothing — the pin's own answer for a link number no part carries.
 The two readers answer the agent `Scene::sit_claims` holds for the part, the zero

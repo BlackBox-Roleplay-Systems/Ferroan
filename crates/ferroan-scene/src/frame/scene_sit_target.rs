@@ -360,8 +360,11 @@ fn clamp_sit_axis(axis: f32) -> f32 {
 }
 
 /// `NormalizedRot` (`LSLSystemAPI.cs` 2028-2032): the rotation as a unit
-/// quaternion, a zero-length or NaN one reading as the identity. The rotation is
-/// `[x, y, z, w]`, so the identity is `[0.0, 0.0, 0.0, 1.0]`.
+/// quaternion. The pin's own test at 2031 is `len < 1e-6f || float.IsNaN(len)`:
+/// a length under that band — zero included — or a NaN one reads as the
+/// identity, and every other length divides through. The guard below is that
+/// test clause for clause. The rotation is `[x, y, z, w]`, so the identity is
+/// `[0.0, 0.0, 0.0, 1.0]`.
 fn normalized_sit_rotation(rotation: [f32; 4]) -> [f32; 4] {
     let len = (rotation[0] * rotation[0]
         + rotation[1] * rotation[1]
@@ -399,7 +402,9 @@ mod tests {
     }
 
     /// `NormalizedRot` (`LSLSystemAPI.cs` 2028-2032): the rotation as a unit
-    /// quaternion, a zero-length or NaN one reading as the identity.
+    /// quaternion, the pin's own `len < 1e-6f || float.IsNaN(len)` test at 2031
+    /// reading a length under the band — zero included — or a NaN one as the
+    /// identity.
     #[test]
     fn normalized_sit_rotation_makes_the_rotation_unit() {
         // Already unit: unchanged.
@@ -425,6 +430,19 @@ mod tests {
         assert_eq!(
             normalized_sit_rotation([f32::NAN, 0.0, 0.0, 0.0]),
             [0.0, 0.0, 0.0, 1.0]
+        );
+        // A length under the pin's 1e-6 band reads as the identity even when
+        // it is not zero (2031's `len < 1e-6f`): 2^-24 is under the band, and
+        // the exact power of two makes the length exact.
+        assert_eq!(
+            normalized_sit_rotation([1.0 / 16777216.0, 0.0, 0.0, 0.0]),
+            [0.0, 0.0, 0.0, 1.0]
+        );
+        // A length just past the band divides through: 2^-18 is over 1e-6,
+        // and the quotient of the two exact powers of two is exactly one.
+        assert_eq!(
+            normalized_sit_rotation([1.0 / 262144.0, 0.0, 0.0, 0.0]),
+            [1.0, 0.0, 0.0, 0.0]
         );
     }
 
