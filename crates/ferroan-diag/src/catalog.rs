@@ -2522,3 +2522,11 @@ pub const MAPUPLOAD_BUSY: &str = "mapupload.busy";
 /// range instead of reproducing either answer. The configured count is the
 /// bound and the observed count is the minutes the configuration asked for.
 pub const MAPUPLOAD_REFRESH_MINUTES: &str = "mapupload.refresh-minutes";
+/// The distinct ids the attach comparator's token maps register in all three
+/// together (Q571g): a capture read past the bound is refused rather than read
+/// to the end. The capture is already bounded at `capture.file-bytes`, but that
+/// bound is on bytes and the maps are keyed by the ids a datagram carries, so
+/// the smallest datagram the format allows is what would otherwise size them.
+/// The configured count is the bound and the observed count is the ids the
+/// capture registered when the check ran.
+pub const LIVE_ATTACH_TOKENS: &str = "live.attach-tokens";
