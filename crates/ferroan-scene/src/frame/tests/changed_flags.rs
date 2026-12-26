@@ -20,11 +20,13 @@
 //! (`SceneObjectPart.cs` 47-65 at Pin10 `7dbaf74dd6`) read off the setter each
 //! write belongs to, and [`crate::changed`] cites that setter line by line. So
 //! what a section proves is the wiring and the mask the frame posts, and the
-//! values rest on the pin's code rather than on a run of it. `docs/found/Q848.md`
-//! records the flags whose writer this harness cannot reach — the shape edit,
-//! which has no LSL surface and enters through the viewer's appearance packet,
-//! and the media and render-material writes, whose doors need a media gate and
-//! a material asset the blank part does not carry.
+//! values rest on the pin's code rather than on a run of it. A section owes a
+//! count, and the count is met before its sink is settled and the stream
+//! required to end there: a frame that posted on every call rather than on every
+//! stored one would say one too many, and a loop that stopped at the count would
+//! never read it. SHAPE is the one flag no section reaches — the edit that
+//! raises it is built only by the viewer's appearance packet — so
+//! [`crate::prim_appearance`]'s own module witnesses it.
 
 use super::*;
 use ferroan_scripting::RegionNote;
@@ -74,6 +76,14 @@ fn drain_ready_notes(rx: &mpsc::Receiver<RegionNote>) -> Vec<HostSay> {
 /// point; `texture_replay`'s `start_tx_script` and `texture_animation_replay`'s
 /// `start_ta_script` set the same 30 seconds for the same sleep.
 const SECTION_WAIT: Duration = Duration::from_secs(30);
+
+/// How long the sink must stay quiet once a section owes its says, and the
+/// stream is then read for length. A count alone is not a proof of absence: a
+/// frame that posted on every call rather than on every stored change queues
+/// its extra changed event in the same drive as the first, and a loop that
+/// stops at the count never reads it. The extra post is queued beside the one
+/// it duplicates, so a window this long is well past it.
+const SETTLE_WAIT: Duration = Duration::from_secs(5);
 
 /// Run one section and answer with its whole say stream: the start's own lines,
 /// then the pump for whatever the start left queued, then a wait for the `expected`
@@ -138,6 +148,24 @@ fn run_section(script: &str, expected: usize) -> Vec<HostSay> {
             Err(error) => panic!("the section stopped after {} says: {error}", all.len()),
         }
     }
+
+    // The count is met, so the sink is settled and the stream required to end
+    // there: a write that posts when it stored nothing says one too many, and
+    // the compare below sees the extra line rather than the loop discarding it.
+    let settle = Instant::now() + SETTLE_WAIT;
+    while let Ok(note) = rx.recv_timeout(settle.saturating_duration_since(Instant::now())) {
+        match note {
+            RegionNote::Says(batch) => all.extend(batch),
+            RegionNote::Ran(_) => {}
+            other => panic!("the sink got {other:?}"),
+        }
+    }
+    assert_eq!(
+        all.len(),
+        expected,
+        "the section said {} says and owes {expected}",
+        all.len()
+    );
     all
 }
 
@@ -241,5 +269,55 @@ fn a_texture_write_raises_changed_texture() {
             "changed 16".to_owned()
         ],
         "a texture write did not raise TEXTURE and only TEXTURE"
+    );
+}
+
+/// `llSetPrimMediaParams` raises `Changed.MEDIA` (2048): the pin's walk stores
+/// the entry through `IMoapModule.SetMediaEntry`, whose body fires the flag
+/// after the write (`MoapModule.cs` 191-200), and the frame posts it on that
+/// write's success. The rules are the `PRIM_MEDIA_*` code and its value
+/// (`SlConst.cs` 249-263) and face zero is inside the blank part's six sides.
+/// The pin's own body opens with `ScriptSleep(1000)` (`LSLSystemAPI.cs` 14880),
+/// so the section's say rides the resume drive that sleep leaves behind, as the
+/// texture section's does.
+#[test]
+fn a_media_write_raises_changed_media() {
+    let script = section(
+        "        llSetPrimMediaParams(0, [PRIM_MEDIA_CURRENT_URL, \"https://q848.example/s\"]);\n",
+    );
+    let got = messages(&run_section(&script, SAYS_PER_SECTION));
+    assert_eq!(
+        got,
+        vec![
+            "entry".to_owned(),
+            ARRIVAL_MASK.to_owned(),
+            "changed 2048".to_owned()
+        ],
+        "a media write did not raise MEDIA and only MEDIA"
+    );
+}
+
+/// `llSetLinkRenderMaterial` raises `Changed.MATERIAL` (4096) on the part whose
+/// override changed. The pin's body runs the same `SetPartRenderMaterial` per
+/// link part (`LSLSystemAPI.cs` 21753-21762), and both of its raisers sit behind
+/// the write that changed something (`LSL_Api.cs` 21901, `LSLSystemAPI.cs`
+/// 19887). The material is named as a key, which the pin's
+/// `RenderMaterialKeyOrName` resolves with no inventory item behind it
+/// (`LSLSystemAPI.cs` 19866-19878), and `ALL_SIDES` writes every side of the
+/// blank part's six. Its 0.2 s delay rides the resume drive as well.
+#[test]
+fn a_render_material_write_raises_changed_material() {
+    let script = section(
+        "        llSetLinkRenderMaterial(0, \"08480003-0000-0000-0000-000000000000\", ALL_SIDES);\n",
+    );
+    let got = messages(&run_section(&script, SAYS_PER_SECTION));
+    assert_eq!(
+        got,
+        vec![
+            "entry".to_owned(),
+            ARRIVAL_MASK.to_owned(),
+            "changed 4096".to_owned()
+        ],
+        "a render-material write did not raise MATERIAL and only MATERIAL"
     );
 }

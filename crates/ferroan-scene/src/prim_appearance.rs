@@ -1877,6 +1877,11 @@ mod tests {
     /// fires once (`SceneObjectPart.cs` 5336, 5345, 5381). The fourth case is the
     /// pin's early return at 5369–5370, where nothing is stored and no mask
     /// rides, so the region posts nothing for a write that changed nothing.
+    ///
+    /// The expected masks are the pin's own enum literals — `Changed.COLOR` 2 and
+    /// `Changed.TEXTURE` 16 at `SceneObjectPart.cs` 51 and 54, OR-ed to 18 — and
+    /// not [`crate::changed`]'s constants, so a constant edited away from the pin
+    /// goes red here rather than being read back as its own value.
     #[test]
     fn the_texture_compare_folds_colour_and_texture_into_one_mask() {
         let shape = box_shape();
@@ -1886,17 +1891,13 @@ mod tests {
             (
                 "a colour write",
                 entry_with(Uuid::nil(), (1.0, 0.0, 0.0, 1.0)),
-                Some(crate::changed::CHANGED_COLOR),
+                Some(2),
             ),
-            (
-                "a texture write",
-                entry_with(written, white),
-                Some(crate::changed::CHANGED_TEXTURE),
-            ),
+            ("a texture write", entry_with(written, white), Some(16)),
             (
                 "a write that changes both",
                 entry_with(written, (1.0, 0.0, 0.0, 1.0)),
-                Some(crate::changed::CHANGED_COLOR | crate::changed::CHANGED_TEXTURE),
+                Some(18),
             ),
             (
                 "a write that changes neither",
@@ -1919,7 +1920,9 @@ mod tests {
     /// A shape edit raises SHAPE without comparing, as `UpdateShape` does
     /// (`SceneObjectPart.cs` 5240): the fields below are the ones the part
     /// already held, and the pin still fires. An edit that compared first would
-    /// answer zero here.
+    /// answer zero here. The expected mask is the pin's `Changed.SHAPE` literal 4
+    /// (`SceneObjectPart.cs` 52) and not [`crate::changed::CHANGED_SHAPE`], so a
+    /// constant edited away from the pin goes red here.
     #[test]
     fn a_shape_edit_raises_changed_shape_even_when_it_stores_nothing_new() {
         let mut part = bare_part();
@@ -1936,8 +1939,7 @@ mod tests {
             "the shape block stored"
         );
         assert_eq!(
-            effect.changed,
-            crate::changed::CHANGED_SHAPE,
+            effect.changed, 4,
             "a shape edit that compares first fires no SHAPE"
         );
     }
