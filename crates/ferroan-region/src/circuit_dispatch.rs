@@ -568,6 +568,40 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         let members = group_powers.keys().copied().collect();
         (position, land, members, group_powers)
     };
+    // Q829: the arrival this region reports is the centre the frame creates the
+    // character at on a region whose pose owner is the character leg, and the
+    // seat `terrain_login` lifted to on one the stand-in owns. The pin builds
+    // the actor at the arrival centre in `JoltScene.CreateAvatar` (1164-1204)
+    // and `ActivityDetector` samples `SceneAgent.AbsolutePosition` after it, so
+    // its arrival is the centre on all three axes: that getter writes
+    // `m_pos = PhysicsActor.Position` and returns it once `MakeRootAgent` has
+    // created the actor (`ScenePresence.cs` 784-790), and `CompleteMovement`
+    // re-reads it for `MoveAgentIntoRegion` (2325-2331, 2375, 2451), so the
+    // packet carries the centre over the `StartPos` the field held at the head
+    // of that method. `ArrivalCentreZ` has that one production caller and no
+    // other, so a region on any other backend takes the position as given and
+    // reports the seat it has. This region's half of the centre is the
+    // `GridUser` row and the spawn; the packet's half is the frame's `Arrive`
+    // answer, which runs the same arithmetic over the pose the record keeps, so
+    // all three carry one number either way. The pose the region steps from is
+    // the seat. A region with no map, or a frame that cannot answer, reports the
+    // seat it has, as `terrain_login` does.
+    let arrival_centre = match terrain.as_deref() {
+        Some(frame) => match frame.arrival_centre(position) {
+            Ok(pending) => match pending.wait().await {
+                Ok(centre) => centre,
+                Err(error) => {
+                    tracing::error!("ferroan-region: arrival centre: {error}");
+                    position
+                }
+            },
+            Err(error) => {
+                tracing::error!("ferroan-region: arrival centre: {error}");
+                position
+            }
+        },
+        None => position,
+    };
     // Logout reports this. It starts as the login position and follows a local landing.
     let landed = Arc::new(Mutex::new(position));
     // `LLClientView.IsActive`: the frame sends minimap dots only once the
@@ -583,7 +617,7 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         .await;
         let expect = agent.expect;
         let half_height = avatar.height / 2.0;
-        let mut arrival = config.arrival(position);
+        let mut arrival = config.arrival(arrival_centre);
         arrival.land = land;
         arrival.teleport_flags = agent.teleport_flags;
         arrival.crossing_flags = 0;
@@ -852,7 +886,14 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                             let _guard = agent.lock_lifecycle().await;
                             if agent.is_current() && !agent.return_slot.is_view() {
                                 agent.mark_root();
-                                notify_root_arrival(&grid_user, &presence, &config, &agent, position).await;
+                                notify_root_arrival(
+                                    &grid_user,
+                                    &presence,
+                                    &config,
+                                    &agent,
+                                    arrival_centre,
+                                )
+                                .await;
                             }
                         };
                         tokio::pin!(reporting);
