@@ -139,8 +139,9 @@ pub async fn online(
                     compare_arrival(&observation, expected, leg)?;
                     // The regime named is the one whose capture was read, and that
                     // is not always the one the run selected: a Ferroan region's ini
-                    // carries `physics = Jolt` and nothing else, so the two
-                    // selections that are not Jolt are one region and read one pair.
+                    // carries no `physics` key at all outside the Jolt selection, so
+                    // the two selections that are not Jolt are one region and read
+                    // one pair.
                     let selected = if physics == regime {
                         String::new()
                     } else {
@@ -185,10 +186,11 @@ const POSITION_AXES: usize = 3;
 /// of its own legs — which is the defect this row exists to remove.
 ///
 /// The regime is a parameter and not an assumption about the run. A Ferroan
-/// region's ini carries `physics = Jolt` and nothing else, so a run that
-/// selected nothing and one that selected BasicPhysics are one region reading
-/// one ini, and [`Physics::fixture_regime`] names the capture that stands in for
-/// it. A fixture holding no pair for that regime refuses by name rather than
+/// region's ini carries no `physics` key at all outside the Jolt selection, so a
+/// run that selected nothing and one that selected BasicPhysics are one region
+/// reading one ini, the extractor reads that absent key as the shipped
+/// selection, and [`Physics::fixture_regime`] names the capture that stands in
+/// for it. A fixture holding no pair for that regime refuses by name rather than
 /// comparing the run against a pair captured in another regime's region.
 fn arrival_block(baseline: &Value, leg: LoginLeg, regime: Physics) -> Result<&Value, String> {
     let key = format!("{}{}", leg.block(), regime.fixture_suffix());
@@ -2069,10 +2071,10 @@ mod tests {
         );
         assert_ne!(basic_first["last_position"], first["last_position"]);
         assert_ne!(basic_second["last_position"], second["last_position"]);
-        // A Ferroan region's ini carries `physics = Jolt` and nothing else, so
-        // the two selections that are not Jolt are one region and read one pair;
-        // the fixture holds no no-module pair, and a read that asked for one by
-        // name would find none.
+        // A Ferroan region's ini carries no `physics` key at all outside the Jolt
+        // selection, so the two selections that are not Jolt are one region and
+        // read one pair; the fixture holds no no-module pair, and a read that
+        // asked for one by name would find none.
         assert_eq!(Physics::Jolt.fixture_regime(), Physics::Jolt);
         assert_eq!(Physics::Basic.fixture_regime(), Physics::Basic);
         assert_eq!(Physics::Shipped.fixture_regime(), Physics::Basic);

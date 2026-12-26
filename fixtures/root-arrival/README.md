@@ -46,9 +46,10 @@ selected Jolt — the fixture's original names, which the blocks the earlier row
 recorded were read under — and `online_basic` and `online_second_basic` for the
 run that selected BasicPhysics. Each leg is compared with its own and not with
 the other's, in its own regime and not in another's, on all three axes, with no
-tolerance added. The Jolt blocks and the `services` block below were measured in
-six independent C# runs of the same scenario and agree in all six, and the
-BasicPhysics pair in two.
+tolerance added. The Jolt blocks and the `services` block below agree in every
+independent C# run of the same scenario at this pin, and so does the
+BasicPhysics pair in every run that selected it. A C# run that selected no
+module is a third case and is recorded below.
 
 ## What is read
 
@@ -69,26 +70,38 @@ BasicPhysics pair in two.
   row equals that leg's own observed arrival.
 - `online_basic.last_position` and `online_basic.arrival_position`, both
   `[128.0, 128.0, 25.96000099182129]`, and `online_second_basic`'s, both
-  `[128.0, 128.0, 27.100000381469727]` — the same island with no physics
-  module selected. There the Jolt module is not loaded, so neither
+  `[128.0, 128.0, 27.100000381469727]` — the run that selected BasicPhysics.
+  There the Jolt module is not loaded, so neither
   `CreateAvatar` nor `ArrivalCentreZ` runs and the stored height is the one
   `ScenePresence.MakeRootAgent` chose before any backend: the ground plus
   `0.01` plus half the avatar's height, that half `0.5 * Appearance.AvatarHeight`
   with an appearance and `0.8` without (`ScenePresence.cs` 1536-1550), which is
   what `JoltScene.cs` 1170-1174 means by "ScenePresence has already chosen the
-  height". Ferroan's non-Jolt runs read the second of those two arms and not the
-  first: Ferroan measures `[128.0, 128.0, 25.809999465942383]` on that leg at
-  this pin, its `movement_z` lifting the cell by `0.01 + 0.8` alone because a
-  Ferroan avatar carries no appearance height. The gate compares that leg
-  against `online_basic` and refuses on it, and
-  [docs/found/Q833.md](../../docs/found/Q833.md) carries both numbers. A C# run
-  that selected no module at all reads a third second leg,
+  height". In f32 the two arms are those two numbers and nothing else:
+  `25.0 + 0.01` is `41c8147b`, adding the half of `1.899999976158142` is C#'s
+  `41cfae15`, and adding `0.8` is Ferroan's `41ce7ae1`, the
+  `[128.0, 128.0, 25.809999465942383]` Ferroan measures on that leg at this pin.
+  The height is not what is missing: the CreateAgent the C# grid captured for
+  this bot carries `packed_appearance.height` `1.899999976158142` beside
+  `start_pos` `<128, 128, 0>` ([the region-login fixture](../region-login/README.md),
+  at a revision earlier than Pin10 and recorded byte-identical since), the
+  harness's parity captures at this pin carry the same height, and the region
+  parses that key into the accepted agent beside the `start_pos` the lift is
+  handed. What differs is the reader: `terrain_login` takes no appearance and
+  `movement_z` takes no height, so it answers `0.8` however the login is shaped.
+  The gate compares that leg against `online_basic` and refuses on it; the
+  refused number sits in that run's own `root-arrival-online.json`, which the
+  probe writes before it compares, and [docs/found/Q833.md](../../docs/found/Q833.md)
+  carries both. A C# run that selected no module at all reads the same first leg
+  and a third second leg,
   `[128.0, 128.0, 26.0340576171875]` in one run and
   `[128.0, 128.0, 26.03327178955078]` in another of the same scenario at the
   same pin, so that leg is not bit-stable; neither Ferroan run reproduces either
   and no gate compares them, because a Ferroan region's ini carries
-  `physics = Jolt` and nothing else, so a Ferroan run that selected no module
-  and one that selected BasicPhysics are one region reading one ini.
+  `physics = Jolt` for the Jolt selection and no key at all for the other two,
+  so a Ferroan run that selected no module and one that selected BasicPhysics
+  are one region reading one ini, and the extractor reads that absent key as the
+  shipped selection, which the comparison collapses onto the BasicPhysics pair.
 - `services.griduser-setposition` — the form the region posted, whose `Position`
   carries the first centre as `26.06`, its f32 spelling.
 

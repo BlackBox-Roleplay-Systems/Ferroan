@@ -81,9 +81,10 @@ impl Physics {
     /// The selection whose root-arrival fixture blocks a Ferroan run of this
     /// selection reads (Q833).
     ///
-    /// A Ferroan region's ini carries `physics = Jolt` and nothing else
-    /// ([`Physics::ferroan_startup_lines`]), so a run that selected nothing and
-    /// one that selected BasicPhysics are one region reading one ini. Measured
+    /// A Ferroan region's ini carries no `physics` key at all outside the Jolt
+    /// selection ([`Physics::ferroan_startup_lines`]), so a run that selected
+    /// nothing and one that selected BasicPhysics are one region reading one ini
+    /// and the extractor reads that absent key as the shipped selection. Measured
     /// on the second login's stored row, the stand-in answers the BasicPhysics
     /// capture bit for bit while the pin's own no-module run answers a different
     /// Z, so every Ferroan run that selects no Jolt reads that capture and not
