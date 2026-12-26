@@ -273,8 +273,7 @@ fn the_region_names_the_owner_of_the_pose_it_resolved() {
          captured:\n{stand_in}"
     );
     let rig = capture_pose_owner_lines(|| {
-        let _frame = crate::frame::TerrainFrame::start_without_map()
-            .expect("the rig frame opens");
+        let _frame = crate::frame::TerrainFrame::start_without_map().expect("the rig frame opens");
     });
     assert!(
         !rig.contains("[POSE OWNER]"),

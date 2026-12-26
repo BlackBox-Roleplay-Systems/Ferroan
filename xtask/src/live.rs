@@ -3631,8 +3631,12 @@ mod tests {
 
     #[test]
     fn the_pose_owner_check_reads_one_line_and_refuses_the_rest() {
-        let characters = format!("ferroan-scene: {POSE_OWNER_CHARACTERS} - the region ini's [Startup] physics is Jolt\n");
-        let stand_in = format!("ferroan-scene: {POSE_OWNER_STAND_IN} - the region ini's [Startup] physics is absent or not Jolt\n");
+        let characters = format!(
+            "ferroan-scene: {POSE_OWNER_CHARACTERS} - the region ini's [Startup] physics is Jolt\n"
+        );
+        let stand_in = format!(
+            "ferroan-scene: {POSE_OWNER_STAND_IN} - the region ini's [Startup] physics is absent or not Jolt\n"
+        );
         assert!(
             pose_owner_log_ok(&characters, POSE_OWNER_CHARACTERS),
             "the line a Jolt region writes is the witness for that run"
@@ -3650,14 +3654,14 @@ mod tests {
             "a run whose ini names Jolt cannot be satisfied by the stand-in line"
         );
         assert!(
-            !pose_owner_log_ok("INITIALIZATION COMPLETE FOR home - LOGINS ENABLED\n", POSE_OWNER_STAND_IN),
+            !pose_owner_log_ok(
+                "INITIALIZATION COMPLETE FOR home - LOGINS ENABLED\n",
+                POSE_OWNER_STAND_IN
+            ),
             "a region that logged no owner at all made no decision this check can read"
         );
         assert!(
-            !pose_owner_log_ok(
-                &format!("{characters}{stand_in}"),
-                POSE_OWNER_CHARACTERS
-            ),
+            !pose_owner_log_ok(&format!("{characters}{stand_in}"), POSE_OWNER_CHARACTERS),
             "two lines are two answers to one question, and neither is the witness"
         );
         // The mapping the run's own flag decides, read back off the same enum the
