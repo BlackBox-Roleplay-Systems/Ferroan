@@ -572,7 +572,7 @@ fn sitting_frame() -> TerrainFrame {
         look_of_params(
             RESIDENT_FIRST,
             "Seated",
-            &ferroan_types::DEFAULT_VISUAL_PARAMS,
+            ferroan_types::DEFAULT_VISUAL_PARAMS,
         ),
         false,
     );

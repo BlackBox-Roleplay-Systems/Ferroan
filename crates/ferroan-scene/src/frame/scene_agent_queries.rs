@@ -43,7 +43,12 @@
 //! workspace does not hold, and `iwDetectedBot` reads a detect field the frame's
 //! detect record does not carry.
 
+// The answer's own charge, which the boundary runs over what it copies and
+// this row's list walk runs per agent as it appends. Imported here and not
+// added to `frame.rs`'s block, as the busy-file rule asks and
+// `scene_camera_params.rs` and `run.rs` already do.
 use super::*;
+use ferroan_scripting::charge_answer_items;
 
 impl Scene {
     // ── The Q562 agent queries ─────────────────────────────────────────────
@@ -308,11 +313,17 @@ impl Scene {
     /// (11669): the pin's `iwGetAgentList` breaks nowhere in its loop, so the
     /// bound is the scene codec's answer charge — 64 bytes per element against
     /// `script.scene-list-bytes` (`docs/LIMITS.md`), reached at 16,384 elements
-    /// — which refuses the answer before the boundary copies it and reports on
-    /// its own limit id. A details leg multiplies that by the parameter count,
-    /// so a large parameter list reaches the charge sooner; both counts come
-    /// from the script and both are charged at the boundary before this handler
-    /// runs, so no new bound is owed here.
+    /// — and no new bound is owed here. A details leg multiplies that charge by
+    /// the converted parameter count and both counts come from outside, so the
+    /// walk runs the same charge over what it appends rather than leaving the
+    /// product to the boundary that copies the answer: each agent's own entries
+    /// go through `charge_answer_items` before the next agent's are built, and
+    /// an agent that carries the answer past the budget ends the walk on a
+    /// refusal reported on that one id and on no other. That is Q501's
+    /// prim-params getter walk's own shape (`prim_params.rs` 443-449 and
+    /// 505-516, answered in `frame.rs`'s `prim_params_get`): an answer past the
+    /// budget is refused before the frame builds the rest of it, where the
+    /// bridge's encoder would have refused it after building the whole list.
     fn query_agent_list(&self, call: &SceneCall) -> SceneAnswer {
         let Some(scope) = call.args.ints.first() else {
             return SceneAnswer::Failed("iwGetAgentList arrived without its scope".into());
@@ -360,14 +371,23 @@ impl Scene {
         }
         // 11723: the box applies only when both corners are non-zero.
         let use_box = *corners != [0.0; 3] && *other != [0.0; 3];
-        // The pin's parameters are the list's own elements, converted or
-        // skipped by `AvatarDetails` (11496); the conversion is Q496's
-        // `detail_param`, so a parameter that does not convert to an Int32
-        // answers nothing here as it answers nothing there.
+        // 11736 branches on the parameter list's own `Length` and not on the
+        // converted count, so a list whose every element refuses conversion takes
+        // the details arm and contributes nothing: `AvatarDetails` skips each
+        // refused element (11496) and appends no entry, and the agent drops out
+        // of the answer. The conversion is Q496's `detail_param`, so a parameter
+        // that does not convert to an Int32 answers nothing here as it answers
+        // nothing there.
         let wanted: Vec<i32> = params.iter().filter_map(Self::detail_param).collect();
         let mut agents: Vec<Uuid> = self.presences.keys().copied().collect();
         agents.sort();
         let mut out: Vec<ListValue> = Vec::new();
+        // The answer's charge, accumulated as the walk appends. The element count
+        // is the presences the filters leave times the converted parameter count
+        // and both come from outside, so the product is bounded here on
+        // `script.scene-list-bytes` and not only where the answer is encoded.
+        let mut entries: u64 = 0;
+        let mut text: u64 = 0;
         for agent in agents {
             let Some(avatar) = self.presences.get(&agent) else {
                 continue;
@@ -415,8 +435,12 @@ impl Scene {
             }
             // 11736-11737: an empty or null parameter list answers the agent's
             // key text, and a non-empty one the details in place. Ferroan's
-            // list argument is never null, so the empty test carries both.
-            if wanted.is_empty() {
+            // list argument is never null, so the empty test carries both, and
+            // the test is the list's own and not `wanted`'s — a list every one
+            // of whose elements refuses conversion is non-empty at the pin and
+            // answers no entry for this agent.
+            let before = out.len();
+            if params.is_empty() {
                 // The pin's entries are `UUID.ToString()`s — dashed, lower-case
                 // C# text, not keys — so they cross as text elements, as Q496's
                 // UUID answers and Q483's agent list do.
@@ -424,6 +448,14 @@ impl Scene {
             } else {
                 let name = self.presence_name(agent, avatar);
                 out.extend(self.avatar_object_details(agent, &name, avatar, &wanted));
+            }
+            // This agent's batch, charged with the encoder's own accounting
+            // before the walk builds another agent's. The charge reports a
+            // refusal on `script.scene-list-bytes` itself, so this arm answers
+            // and adds no second readout — the prim-params getter walk's shape,
+            // and the reason that walk's `Refused` arm is silent too.
+            if !charge_answer_items(&out[before..], &mut entries, &mut text, 0) {
+                return SceneAnswer::Failed("scene list answer is past its budget".into());
             }
         }
         SceneAnswer::Value(SceneValue::List(out))
