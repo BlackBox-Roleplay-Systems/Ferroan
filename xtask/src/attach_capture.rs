@@ -85,9 +85,14 @@
 //! representative literal cases rather than a dump.
 //!
 //! `ObjectUpdateCompressed` (13) and `ObjectUpdateCached` (14) are refused
-//! rather than skipped. The harness's region turns the viewer object cache off
-//! (`xtask/src/grid.rs` 380, `[ClientStack.LindenUDP] SupportViewerObjectsCache
-//! = false`), so a run that produced one is not a run this comparison read.
+//! rather than skipped, because neither carries a block layout this comparator
+//! decodes and a run that produced one is not a run this comparison read. That
+//! is a guard on the run and not a description of a setting: the pin defaults
+//! `SupportViewerObjectsCache` to true (`LLUDPServer.cs` 361, read from
+//! `[ClientStack.LindenUDP]` at 424), and `xtask/src/grid.rs` 370-383 writes a
+//! key only for a stored scene or a prim capture, which `attach` is neither —
+//! its home store is `Standard` — so the run carries the pin's default. None of
+//! the nine windows measured produced one.
 //!
 //! The capture is read whole through `records`, which bounds it at
 //! `MAX_CAPTURE` (64 MiB) and takes its complete prefix; no field of a decoded
@@ -168,8 +173,10 @@ const RECEIVED: [MsgId; 7] = [
     RemoveInventoryItem::ID,
 ];
 
-/// The two the harness's region cannot produce with the viewer object cache
-/// off. A run that produced one is refused rather than compared without it.
+/// The two whose blocks this comparator does not decode, so a run that produced
+/// one is refused rather than compared without it. See the module doc: the pin
+/// defaults the viewer object cache on and this row's region writes no key to
+/// turn it off, so a run can produce one.
 const FORBIDDEN: [MsgId; 2] = [ObjectUpdateCompressed::ID, ObjectUpdateCached::ID];
 
 pub(super) fn extract(root: &Path, ferroan: bool) -> Result<String, String> {
@@ -612,8 +619,8 @@ fn select(udp: &[Record]) -> Result<(Value, String), String> {
         };
         if FORBIDDEN.contains(&packet.id) {
             return Err(format!(
-                "the run produced an object update {} packet, which the harness's region turns \
-                 the viewer object cache off for; this comparison does not read one",
+                "the run produced an object update {} packet, whose blocks this comparison does \
+                 not decode; it is refused rather than read past",
                 number(packet.id)
             ));
         }
@@ -839,7 +846,7 @@ mod tests {
                 // Even seeds carry an appended ack and odd ones do not: the header
                 // bits a published datagram drops, so the two documents have to
                 // agree whatever the run carried.
-                acks: seed % 2 == 0,
+                acks: seed.is_multiple_of(2),
             }
         }
 
@@ -1393,7 +1400,7 @@ mod tests {
         );
     }
 
-    /// A run that produced one of the two the harness's region cannot produce is
+    /// A run that produced one of the two this comparator does not decode is
     /// refused rather than compared without it, and the refusal names the packet.
     #[test]
     fn a_compressed_or_cached_object_update_is_refused() {
@@ -1555,7 +1562,7 @@ mod tests {
             match (entry.get("body"), entry.get("sha256")) {
                 (Some(body), None) => {
                     let body = body.as_str().expect("a body is hex");
-                    assert!(body.len() % 2 == 0, "{entry}");
+                    assert!(body.len().is_multiple_of(2), "{entry}");
                     assert_eq!(body.len() / 2, len, "{entry}");
                     assert!(len <= LITERAL, "{entry} is published as a digest");
                 }
