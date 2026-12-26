@@ -85,8 +85,9 @@ script-set target survives a Ferroan restart is not settled by this row, which
 touches neither the save nor the load path. [docs/found/Q479.md](../../../docs/found/Q479.md)
 records both.
 
-The row's tests come in two layers. Beside the handlers are the pure value-rule
-unit tests, over the clamp, the normalisation and the active/inactive edit. In
+The row's tests come in three layers. Beside the handlers are the pure value-rule
+unit tests, over the clamp, the normalisation — both edges of the pin's 1e-6
+band and the NaN case — and the active/inactive edit. In
 `src/frame/tests/sit_target_replay.rs` the six calls are driven through
 `Scene::scene_call`, the door the bindings reach, on frames built by hand: the
 two writers' edit read back out of the store, `llLinkSitTarget`'s selection at a
@@ -96,6 +97,13 @@ on the seat's own group for a viewer and for an NPC seated through the NPC
 module's own door, and on the host owner's parcel powers against a stranger's,
 the calls that name no sitter, and `llSitOnLink`'s -1 and -3. What
 those assert is what the handlers answer, for figures read off the pin; they are
-not a capture of it. The script oracle's recording of the same six calls and the
-live bot sit/unseat comparison are not yet carried, so both stay pending and not
-claimed here.
+not a capture of it. The third layer runs the markers themselves:
+`crates/ferroan-scripting/tests/sit_target_bindings.rs` rez's one LSL script
+through the real engine with a capturing bridge installed, so each call crosses
+the C++ readers, the generated count checks and decode and the kind admission on
+the path the region drives, and the test holds the six ids in call order, every
+literal in its own kind's slots, and the key and integer answers back at the
+script — a marker whose letters, stack positions or result kind were wrong fails
+the run instead of being restated by it. The script oracle's recording of the
+same six calls and the live bot sit/unseat comparison are not yet carried, so
+both stay pending and not claimed here.
