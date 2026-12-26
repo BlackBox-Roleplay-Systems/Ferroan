@@ -711,7 +711,10 @@ pub struct LLLoginService {
     /// Q832: the gate over repeated wrong passwords, which the pin leaves
     /// switched off. Consulted at the top of [`Self::admit_inner`] and of
     /// [`Self::set_level`], before any store read and before the password is
-    /// checked, and fed at the two places the pin answers a wrong password.
+    /// checked, which reserves the attempt a place until it is answered, and fed
+    /// at every answer the pin gives for a name it could not admit on its
+    /// credentials — not at the wrong password alone, or the pause text would say
+    /// whether an account exists.
     /// [D-Q832](../../../../docs/decisions/D-Q832-login-failure-limit.md)
     failure_limit: super::failure_limit::FailureGate,
 }
@@ -808,15 +811,25 @@ impl LLLoginService {
         // the section configures and the account's existence is never tested.
         // The reason is the wrong-password reply's own, so the shape carries
         // nothing that tells one name from another.
-        if let super::failure_limit::Verdict::Paused { retry_after } =
-            self.failure_limit
-                .check(request.viewer_source, &request.first, &request.last)
+        //
+        // The attempt the gate hands back is held to the end of the admission.
+        // That is what keeps logins arriving together from all passing the
+        // check before any of them is counted: each one takes its place under
+        // the same lock the check reads, and the place goes back when this
+        // function returns however it returns — on a wrong password the count
+        // takes it, on a right one or a store away it goes back untouched.
+        let attempt = match self
+            .failure_limit
+            .reserve(request.viewer_source, &request.first, &request.last)
         {
-            return Ok(Admission::Refused(FailedLoginResponse::new(
-                "key",
-                &super::failure_limit::pause_message(retry_after),
-            )));
-        }
+            Ok(attempt) => attempt,
+            Err(retry_after) => {
+                return Ok(Admission::Refused(FailedLoginResponse::new(
+                    "key",
+                    &super::failure_limit::pause_message(retry_after),
+                )));
+            }
+        };
 
         // 381–385: the client name the two patterns are matched against. A
         // version with a space in it is the name on its own; otherwise the
@@ -905,6 +918,14 @@ impl LLLoginService {
                 request.first,
                 request.last
             );
+            // Q832: a name the store holds no row for is counted the way a wrong
+            // password is, because the pin answers both with the same
+            // `UserProblem` and a gate that counted only the password would let
+            // the pause text say whether an account exists. The pin's line goes
+            // first and unchanged; the gate's own line is written inside
+            // `failure` and only when the failure starts a pause.
+            self.failure_limit
+                .failure(request.viewer_source, &request.first, &request.last);
             return Ok(Admission::Refused(FailedLoginResponse::user_problem()));
         };
 
@@ -929,6 +950,12 @@ impl LLLoginService {
         // 458–462: the services god agent is not a user. The pin's own
         // comment on these two lines is "really?".
         if account.principal_id == services_god_agent_id() {
+            // Q832: counted as the other two `UserProblem` answers below are,
+            // and for the same reason. The pin writes no line here, so the
+            // gate's own pause line — written only when the failure starts a
+            // pause — is the only one this refusal leaves.
+            self.failure_limit
+                .failure(request.viewer_source, &request.first, &request.last);
             return Ok(Admission::Refused(FailedLoginResponse::user_problem()));
         }
 
@@ -943,6 +970,10 @@ impl LLLoginService {
                 request.first,
                 request.last
             );
+            // Q832: the pin's `UserProblem` for it at 477, counted as the
+            // missing account's is. The pin's line goes first and unchanged.
+            self.failure_limit
+                .failure(request.viewer_source, &request.first, &request.last);
             return Ok(Admission::Refused(FailedLoginResponse::user_problem()));
         }
 
@@ -991,6 +1022,8 @@ impl LLLoginService {
             );
             self.failure_limit
                 .failure(request.viewer_source, &request.first, &request.last);
+            // The count took this attempt's place, so the place goes back.
+            drop(attempt);
             return Ok(Admission::Refused(FailedLoginResponse::user_problem()));
         };
         // Q832: the password was right, so this address and account's count
@@ -999,6 +1032,9 @@ impl LLLoginService {
         // password, so none of them counts.
         self.failure_limit
             .success(request.viewer_source, &request.first, &request.last);
+        // The password has been answered either way, so the place goes back and
+        // nothing below holds one.
+        drop(attempt);
 
         // 497–498: the GridUser record.
         let principal = account.principal_id.to_string();
@@ -1965,17 +2001,25 @@ impl LLLoginService {
         // this method. The reply keeps the pin's `success` member and adds a
         // `message`, which is a Ferroan difference the pin has no counterpart
         // for and which is recorded as one.
-        if let super::failure_limit::Verdict::Paused { retry_after } =
-            self.failure_limit.check(client_ip.ip(), first, last)
-        {
-            return XmlValue::struct_of(vec![
-                ("success".to_string(), XmlValue::Text("false".to_string())),
-                (
-                    "message".to_string(),
-                    XmlValue::Text(super::failure_limit::pause_message(retry_after)),
-                ),
-            ]);
-        }
+        //
+        // The attempt is held to the end of the method for the reason the
+        // admission's is, and the two refusals below that are the pin's own
+        // `UserProblem` answers are counted the way its authentication failure
+        // is, so the `message` appears for a name that does not exist as soon
+        // as it appears for one that does. The pin's catch is not one of them:
+        // an exception from a store is not a wrong password.
+        let attempt = match self.failure_limit.reserve(client_ip.ip(), first, last) {
+            Ok(attempt) => attempt,
+            Err(retry_after) => {
+                return XmlValue::struct_of(vec![
+                    ("success".to_string(), XmlValue::Text("false".to_string())),
+                    (
+                        "message".to_string(),
+                        XmlValue::Text(super::failure_limit::pause_message(retry_after)),
+                    ),
+                ]);
+            }
+        };
         let account = match self.stores.user_account(Uuid::nil(), first, last).await {
             Ok(Some(account)) => account,
             Ok(None) => {
@@ -1984,6 +2028,9 @@ impl LLLoginService {
                     first,
                     last
                 );
+                // Q832: the pin's 316–319, counted the way the bad-token
+                // refusal below is counted.
+                self.failure_limit.failure(client_ip.ip(), first, last);
                 return refused();
             }
             Err(_failure) => {
@@ -1996,6 +2043,9 @@ impl LLLoginService {
         };
         if account.user_level < 200 {
             tracing::info!("[LLOGIN SERVICE]: Set Level failed, reason: user level too low");
+            // Q832: the pin's 322–325, counted the way the bad-token refusal
+            // below is counted.
+            self.failure_limit.failure(client_ip.ip(), first, last);
             return refused();
         }
         // 331: "We don't support clear passwords here", so the same `$1$`
@@ -2021,10 +2071,14 @@ impl LLLoginService {
             // admission's is, pin's line first.
             tracing::info!("[LLOGIN SERVICE]: SetLevel failed, reason: authentication failed");
             self.failure_limit.failure(client_ip.ip(), first, last);
+            // The count took this attempt's place, so the place goes back.
+            drop(attempt);
             return refused();
         }
         // Q832: the password was right, so this address and account's count goes.
         self.failure_limit.success(client_ip.ip(), first, last);
+        // The password has been answered either way, so the place goes back.
+        drop(attempt);
         // 347: the pin's assignment, and the only thing `SetLevel` stores — the
         // reply carries no member for it, so the recording carries the stored
         // value beside the reply and `set_level_matches_the_recording` reads it
