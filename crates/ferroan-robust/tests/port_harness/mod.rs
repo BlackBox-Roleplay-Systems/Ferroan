@@ -12,23 +12,24 @@
 //! the other's child refuses its own startup and exits, and a readiness loop
 //! that polls the port alone is satisfied by the first test's server — so the
 //! second test asks its own route and is answered by a listener that has no
-//! route for it. That is what reddened
+//! route for it, with the pin's unknown-path answer for a path it does not
+//! serve. That is the shape of the failure that reddened
 //! `the_account_plugins_open_the_stores_when_the_list_leaves_the_connectors_out`
-//! on Windows: its `POST /accounts` came back 404, the pin's unknown-path
-//! answer, from the appearance test's listener.
+//! on Windows, whose `POST /accounts` came back 404.
 //!
-//! One set per process closes it. A number handed out is kept, so no two tests
-//! of a binary are ever given the same one, and the tests still run in
-//! parallel: the set is held for the length of one bind and not for the length
-//! of a test. Nothing here serialises them.
+//! One set per process closes that shape. A number handed out is kept, so no
+//! two tests of a binary are ever given the same one, and the tests still run
+//! in parallel: the set is held for the length of one bind and not for the
+//! length of a test. Nothing here serialises them.
 //!
 //! The set is per process because the collision is. `cargo test` runs the test
 //! binaries of a workspace one after another, so two of them are never up at
 //! the same time; a port some third process holds is outside what a handout in
-//! this process can see. What a file does with the number it is handed is its
-//! own: `service_ports.rs` retries a start its child refuses rather than
-//! trusting a port that answers from elsewhere, and the other files that start
-//! the process poll the port they drew.
+//! this process can see, and it answers a readiness loop the same way. What a
+//! file does with the number it is handed is its own: `service_ports.rs` waits
+//! for the process's own line saying it bound the port, so a start some process
+//! outside this one has taken a port from is a refusal it retries on a fresh
+//! draw, and the other files that start the process poll the port they drew.
 //!
 //! The module is included by `#[path]` in each test file that asks this folder
 //! for a port, the way `crates/ferroan-scripting/tests/rot_harness/mod.rs` is
