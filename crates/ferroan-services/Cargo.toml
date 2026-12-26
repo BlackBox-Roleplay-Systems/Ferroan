@@ -39,8 +39,14 @@ sha1 = "0.10.6"
 sha2 = "0.10.9"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "mysql", "postgres", "uuid"] }
 thiserror = "2.0.21"
-# `net` is the linker's DNS lookup and `sync` is the lock `TryCreateLink`
-# holds across the gatekeeper call; both were dev-only features before P1.14a2a.
+# `net` is the linker's DNS lookup and the login's host-name lookup
+# (`login/endpoint.rs`), the same feature `ferroan-region`'s neighbour
+# resolution already pulls in; `sync` is the lock `TryCreateLink` holds across
+# the gatekeeper call and the login's `watch`, which shares one name's answer
+# with the logins that arrive while its lookup is in flight — `Notify` cannot,
+# because a `Notified` registers on its first poll and a driver answering
+# between a joiner's check and its wait is missed. Both were dev-only features
+# before P1.14a2a.
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "sync"] }
 tracing = "0.1"
 # The pin canonicalises every hypergrid address through .NET's `Uri`
