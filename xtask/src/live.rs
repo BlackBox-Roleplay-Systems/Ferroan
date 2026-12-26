@@ -2556,11 +2556,15 @@ const POSE_OWNER_STAND_IN: &str = "[POSE OWNER] stand-in";
 /// to two different owners and each answer is checkable against the log. A run
 /// with no physics flag is not checked at all: it asks the ini no question, and
 /// the stand-in is what D38 says it is.
-pub(crate) fn expected_pose_owner(physics: crate::live_args::Physics) -> &'static str {
-    if physics.is_jolt() {
-        POSE_OWNER_CHARACTERS
-    } else {
-        POSE_OWNER_STAND_IN
+pub(crate) fn expected_pose_owner(physics: Physics) -> &'static str {
+    // A match and not `Physics::is_jolt`: that predicate is compiled only for
+    // the Linux harness and the tests, and this mapping is read by the Windows
+    // leg's cross check, where the predicate does not exist. Exhaustive, so a
+    // fourth selection reddens here rather than resolving to the stand-in by
+    // falling into an arm written for three.
+    match physics {
+        Physics::Jolt => POSE_OWNER_CHARACTERS,
+        Physics::Shipped | Physics::Basic => POSE_OWNER_STAND_IN,
     }
 }
 
