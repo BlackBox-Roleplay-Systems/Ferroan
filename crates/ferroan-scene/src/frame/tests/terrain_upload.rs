@@ -1278,17 +1278,25 @@ fn a_region_with_no_terrain_channel_answers_the_module_alert_and_decodes_nothing
     );
 }
 
-/// 1756-1781's two reachable catches. A loader refusal the pin's own loader
-/// answers with an `IOException` — the image family's `SKBitmap.Decode`
-/// answering null (`GenericSystemDrawing.cs` 106-107) — reaches 1759's alert;
-/// every other refusal is a `SystemException` or an `Exception` and reaches
-/// 1780's. The ground is untouched either way, because the merge is the only
-/// writer and a refused decode never reaches it: 461 assigns and 462 merges in
-/// the pin, and `decode_for` refuses before it writes anything here. The pin's
-/// two further catches, 1763's `SecurityException` and 1770's
-/// `UnauthorizedAccessException`, are .NET's own from a file-system or
-/// code-access path this load does not reach — the bytes are already in memory
-/// and `FileInfo` is built and not read — so neither has a constant here.
+/// 1756-1781's two reachable catches and the line between them. A loader
+/// refusal the pin's own loader answers with an `IOException` reaches 1759's
+/// alert, and [`TerrainError::is_io_exception`] is that mapping: the image
+/// family's null decode (`GenericSystemDrawing.cs` 106-107) and the three
+/// loaders' runs out of stream — LLRAW's `ReadByte` (`LLRAW.cs` 164-176),
+/// RAW32's `ReadSingle` (`RAW32.cs` 122-141) and a `.ter` walk's `ReadInt32`
+/// (`Terragen.cs` 178-205) — which are all `EndOfStreamException`, whose base
+/// is `IOException`. Every other refusal is a `SystemException` or an
+/// `Exception` and reaches 1780's, and the table holds the two the split turns
+/// on: a loader's length, edge, overflow and taint-word guard is beside it and
+/// must not be read as a stream-end refusal. The ground is untouched either
+/// way, because the merge is the only writer and a refused decode never reaches
+/// it: 461 assigns and 462 merges in the pin, and `decode_for` refuses before
+/// it writes anything here. The pin's two further catches, 1763's
+/// `SecurityException` and 1770's `UnauthorizedAccessException`, are .NET's own
+/// from a file-system or code-access path this load does not reach — the bytes
+/// are already in memory and `FileInfo` is built and not read — so neither has
+/// a constant here, and both derive from `SystemException` rather than
+/// `IOException`, so neither would take an `EndOfStreamException` either.
 /// `docs/found/Q738.md` records both.
 #[test]
 fn a_broken_file_leaves_the_old_ground_and_answers_the_pins_alert() {
@@ -1296,7 +1304,32 @@ fn a_broken_file_leaves_the_old_ground_and_answers_the_pins_alert() {
         (
             crate::TerrainError::ImageDecode,
             IO_ALERT,
-            "the image family's null decode, the one IOException (1759)",
+            "the image family's null decode, the pin's own IOException (1759)",
+        ),
+        (
+            crate::TerrainError::LlrawTruncated,
+            IO_ALERT,
+            "a .raw that ran out at ReadByte: EndOfStreamException is an IOException (1759)",
+        ),
+        (
+            crate::TerrainError::Raw32Truncated,
+            IO_ALERT,
+            "a .r32 that ran out at ReadSingle: the same IOException (1759)",
+        ),
+        (
+            crate::TerrainError::TerragenTruncated,
+            IO_ALERT,
+            "a .ter whose chunk walk ran out at ReadInt32: the same IOException (1759)",
+        ),
+        (
+            crate::TerrainError::Llraw,
+            GENERAL_ALERT,
+            "LLRAW's unrepresentable length, which no IOException answers for (1780)",
+        ),
+        (
+            crate::TerrainError::Raw32,
+            GENERAL_ALERT,
+            "RAW32's edge, overflow and taint-word guards, an IndexOutOfRangeException at the pin (1780)",
         ),
         (
             crate::TerrainError::NoLoader,
@@ -1304,9 +1337,9 @@ fn a_broken_file_leaves_the_old_ground_and_answers_the_pins_alert() {
             "a name no loader row matches, the pin's TerrainException (476-477)",
         ),
         (
-            crate::TerrainError::Damaged,
+            crate::TerrainError::ParserUnsupported("JPEG".to_owned()),
             GENERAL_ALERT,
-            "a truncated blob, which the pin's LLRAW answers EndOfStreamException (LLRAW.cs 164-176)",
+            "the NotImplementedException wrap, a TerrainException from Exception alone (465-468)",
         ),
     ] {
         let mut scene = bare_scene();

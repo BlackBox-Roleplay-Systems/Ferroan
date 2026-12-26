@@ -139,9 +139,9 @@ pub fn is_llraw_name(filename: &str) -> bool {
 /// [`TerrainError::Edge`] before the cell buffer is allocated; the pin allocates
 /// that square. A length whose square root will not cast to an `int` is
 /// [`TerrainError::Llraw`], as the RAW32 guard is. A file that runs out of
-/// stream at a cell's `ReadByte` is [`TerrainError::Llraw`] where the pin's
-/// `BinaryReader` throws `EndOfStreamException`, and the recording names the
-/// pin's exception. Every length under the full square runs out of stream
+/// stream at a cell's `ReadByte` is [`TerrainError::LlrawTruncated`] where the
+/// pin's `BinaryReader` throws `EndOfStreamException`, and the recording names
+/// the pin's exception. Every length under the full square runs out of stream
 /// except the eleven one to eleven bytes under it: there the last cell's
 /// `ReadBytes(11)` short-reads and both sides answer a complete channel.
 pub fn load_llraw(bytes: &[u8]) -> Result<Heightmap, TerrainError> {
@@ -314,10 +314,13 @@ fn trimmed_edge(byte_len: usize) -> Result<i32, TerrainError> {
 }
 
 /// One byte of a cell, the pin's `ReadByte`, which throws at the end of the
-/// stream.
+/// stream. The throw is `EndOfStreamException`, an `IOException`, so this is
+/// [`TerrainError::LlrawTruncated`] and not the length guard's
+/// [`TerrainError::Llraw`]: the two reach different catches of
+/// `HandleTerrainApplication`.
 fn read_byte(bytes: &[u8], pos: &mut usize) -> Result<u8, TerrainError> {
     let Some(&byte) = bytes.get(*pos) else {
-        return Err(TerrainError::Llraw);
+        return Err(TerrainError::LlrawTruncated);
     };
     *pos += 1;
     Ok(byte)
@@ -615,7 +618,12 @@ mod tests {
     #[test]
     fn a_short_file_fails() {
         let err = load_llraw(&input("short.raw")).unwrap_err();
-        assert!(matches!(err, TerrainError::Llraw));
+        assert!(matches!(err, TerrainError::LlrawTruncated));
+        // The recording's exception is the pin's `EndOfStreamException`, whose
+        // base is `IOException`, so the upload answers 1756's alert with it;
+        // the length guard's `Llraw` stays on 1780's.
+        assert!(err.is_io_exception(), "{err}");
+        assert!(!TerrainError::Llraw.is_io_exception());
         let line = recorded(&cases(), "load short ").join(" ");
         assert!(
             line.contains("EndOfStreamException"),
@@ -626,7 +634,7 @@ mod tests {
     #[test]
     fn an_empty_file_fails() {
         let err = load_llraw(&input("empty.raw")).unwrap_err();
-        assert!(matches!(err, TerrainError::Llraw));
+        assert!(matches!(err, TerrainError::LlrawTruncated));
         let line = recorded(&cases(), "load empty ").join(" ");
         assert!(
             line.contains("EndOfStreamException"),
@@ -693,7 +701,7 @@ mod tests {
         let cut = body[..body.len() - 12].to_vec();
         assert_eq!(derived[2], sha256_hex(&cut));
         let err = load_llraw(&cut).unwrap_err();
-        assert!(matches!(err, TerrainError::Llraw));
+        assert!(matches!(err, TerrainError::LlrawTruncated));
         let line = recorded(&cases, "load cut12 ").join(" ");
         assert!(
             line.contains("EndOfStreamException"),

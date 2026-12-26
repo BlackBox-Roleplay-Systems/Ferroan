@@ -260,10 +260,16 @@ fn taint_word(width: i32, height: i32, x: i32, y: i32) -> Result<(), TerrainErro
     Ok(())
 }
 
+/// One cell's float, the pin's `ReadSingle` (`RAW32.cs` 122-141). A stream
+/// with fewer than four bytes left answers `EndOfStreamException`, an
+/// `IOException`, so the short read is [`TerrainError::Raw32Truncated`] and
+/// not one of this loader's own guards; the `checked_add` beside it is an
+/// arithmetic guard no position this loop reaches can trip, and stays
+/// [`TerrainError::Raw32`].
 fn read_f32(bytes: &[u8], pos: &mut usize) -> Result<f32, TerrainError> {
     let end = pos.checked_add(4).ok_or(TerrainError::Raw32)?;
     let Some(chunk) = bytes.get(*pos..end) else {
-        return Err(TerrainError::Raw32);
+        return Err(TerrainError::Raw32Truncated);
     };
     let mut buf = [0u8; 4];
     buf.copy_from_slice(chunk);
@@ -369,7 +375,12 @@ mod tests {
     #[test]
     fn a_short_file_fails() {
         let err = load_raw32(&read("short.r32")).unwrap_err();
-        assert!(matches!(err, TerrainError::Raw32));
+        assert!(matches!(err, TerrainError::Raw32Truncated));
+        // The recording's exception is the pin's `EndOfStreamException`, whose
+        // base is `IOException`: the upload answers 1756's alert with it, and
+        // not 1780's. The loader's own guards stay on the other side.
+        assert!(err.is_io_exception(), "{err}");
+        assert!(!TerrainError::Raw32.is_io_exception());
         let note = std::fs::read_to_string(fixture("short.txt")).unwrap();
         assert!(note.contains("EndOfStreamException"), "{note}");
     }
@@ -425,16 +436,21 @@ mod tests {
         let _guard = crate::parcels::limits_lock();
         let err = trimmed_edge(reported).unwrap_err();
         assert!(matches!(err, TerrainError::Edge));
-        assert!(matches!(load_raw32(&[]), Err(TerrainError::Raw32)));
+        // An empty body trims to the 256 floor and then runs out at the first
+        // `ReadSingle`, which is the stream-end refusal and not this loader's
+        // own edge or overflow guard.
+        assert!(matches!(load_raw32(&[]), Err(TerrainError::Raw32Truncated)));
     }
 
     /// 1,155,713,165,040 bytes. No input was saved. The section reader
-    /// allocates 16 by 16 and then finds the empty slice short.
+    /// allocates 16 by 16, short-reads the Y strip's skips as the pin's
+    /// `ReadBytes` does, and then finds the empty slice short at a
+    /// `ReadSingle`.
     #[test]
     fn f016_raw32_section() {
         let reported: u64 = 1_155_713_165_040;
         assert_eq!(reported % 4, 0);
         let err = load_raw32_section(&[], 0, 0, 1000, 1000, 16, 16).unwrap_err();
-        assert!(matches!(err, TerrainError::Raw32));
+        assert!(matches!(err, TerrainError::Raw32Truncated));
     }
 }

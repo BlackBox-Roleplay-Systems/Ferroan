@@ -518,23 +518,34 @@ impl Scene {
             }
             // 1756-1781: the pin's four catches. Which one a Ferroan loader
             // refusal reaches is decided by the exception the pin's own loader
-            // throws for the same body, and only one of them is an
-            // `IOException`: the image family's `SKBitmap.Decode` answering null
-            // (`GenericSystemDrawing.cs` 106-107). Every other refusal is a
-            // `SystemException` or an `Exception` — LLRAW's
-            // `EndOfStreamException` for a file that runs out of stream
-            // (`LLRAW.cs` 164-176) is the first, and `TerrainException` (468,
-            // 477) derives from the second — so they all reach 1777's
-            // `catch (Exception e)`. `SecurityException` (1763-1769) and
-            // `UnauthorizedAccessException` (1770-1776) are .NET's own, from a
-            // file-system or code-access path this load does not reach: the
-            // bytes are already in memory, `FileInfo` is built and not read, and
-            // neither can fire — in the pin as much as here. Their text, sent
-            // twice by the pin, is "There was a security Exception loading your
-            // terrain.  Please check the security on the simulator drive", and
-            // this module carries no constant for it. docs/found/Q738.md records
-            // both unreachable catches and the LLRAW conflation.
-            Err(error) if matches!(error, TerrainError::ImageDecode) => {
+            // throws for the same body, and [`TerrainError::is_io_exception`]
+            // carries that mapping. Four refusals are an `IOException` and take
+            // 1759: the image family's `SKBitmap.Decode` answering null
+            // (`GenericSystemDrawing.cs` 106-107), which `TerrainModule`'s
+            // `NotImplementedException`-only catch at 465-469 lets out of the
+            // lock, and the three loaders' runs out of stream — LLRAW's
+            // `ReadByte` (`LLRAW.cs` 164-176), RAW32's `ReadSingle`
+            // (`RAW32.cs` 122-141) and a `.ter` body's `ReadInt16`/`ReadInt32`
+            // (`Terragen.cs` 178-205) — which are all
+            // `System.IO.EndOfStreamException`, whose base is
+            // `System.IO.IOException`. Everything else reaches 1777's
+            // `catch (Exception e)`: a `TerrainException` (468, 477) derives
+            // from `Exception` alone (`TerrainException.cs` 30), and the
+            // loaders' length, edge and taint-word refusals are at the pin an
+            // undefined cast, an `OverflowException` or an
+            // `IndexOutOfRangeException`, none of them an `IOException`.
+            // `SecurityException` (1763-1769) and `UnauthorizedAccessException`
+            // (1770-1776) sit between the two catches and both derive from
+            // `SystemException`, so neither takes an `EndOfStreamException`;
+            // they are .NET's own, from a file-system or code-access path this
+            // load does not reach — the bytes are already in memory, `FileInfo`
+            // is built and not read — and neither can fire, in the pin as much
+            // as here. Their text, sent twice by the pin, is "There was a
+            // security Exception loading your terrain.  Please check the
+            // security on the simulator drive", and this module carries no
+            // constant for it. docs/found/Q738.md records both unreachable
+            // catches and this split.
+            Err(error) if error.is_io_exception() => {
                 // 1757-1758: "Error Saving a terrain file uploaded via the
                 // estate tools." — the pin's own wording, which says Saving
                 // where it means loading.

@@ -141,19 +141,21 @@ mod tests {
     /// back into the region's own frame. Nothing here asserts a wire byte — the
     /// ask, the confirms and the abort are `frame/tests/terrain_upload.rs`'s and
     /// `ferroan-client`'s — and nothing here decodes an input to learn what it
-    /// should become: the three bodies are the loader's own refusals and the
+    /// should become: the five bodies are the loader's own refusals and the
     /// alert each reaches is decided by which catch of `HandleTerrainApplication`
     /// (1756-1781) the pin's loader would have thrown into.
     ///
     /// A name no loader row matches is the pin's `TerrainException`
-    /// (`TerrainModule.cs` 476-477) and reaches 1777's general catch; a `.raw`
-    /// that runs out of stream is LLRAW's `EndOfStreamException`
-    /// (`LLRAW.cs` 164-176), which the pin's first catch does not take and so
-    /// reaches the same; and an image family whose decode answers null
-    /// (`GenericSystemDrawing.cs` 106-107) is the one `IOException` and reaches
-    /// 1756's. Each is untrusted input, and the region answers it and keeps
-    /// running: three refusals in a row on one frame, and a fourth upload still
-    /// begins.
+    /// (`TerrainModule.cs` 476-477) and reaches 1777's general catch. The other
+    /// four bodies throw an `IOException` and reach 1756's: a `.raw` that
+    /// runs out of stream at LLRAW's `ReadByte` (`LLRAW.cs` 164-176), a `.r32`
+    /// that runs out at RAW32's `ReadSingle` (`RAW32.cs` 122-141), a `.ter`
+    /// whose chunk walk runs out at `ReadInt32` (`Terragen.cs` 178-205) — all
+    /// three `EndOfStreamException`, whose base is `IOException` — and an image
+    /// family whose decode answers null (`GenericSystemDrawing.cs` 106-107),
+    /// which is the pin's own `IOException`. Each is untrusted input, and the
+    /// region answers it and keeps running: five refusals in a row on one frame,
+    /// and a sixth upload still begins.
     #[tokio::test]
     async fn the_worker_takes_a_handed_off_file_and_the_frame_answers_it() {
         let frame = Arc::new(
@@ -200,14 +202,30 @@ mod tests {
             (
                 "terrain.raw",
                 vec![0_u8; 8],
-                GENERAL_ALERT,
-                "a .raw that runs out of stream: LLRAW's EndOfStreamException (164-176)",
+                IO_ALERT,
+                "a .raw that runs out of stream: LLRAW's ReadByte (164-176)",
+            ),
+            (
+                "terrain.r32",
+                vec![0_u8; 8],
+                IO_ALERT,
+                "a .r32 that runs out of stream: RAW32's ReadSingle (122-141)",
+            ),
+            (
+                // The pin's own sixteen-byte magic (`Terragen.cs` 168), and all
+                // of it: the walk's first tag is empty, falls to the default arm
+                // and its `ReadInt32` is past the end. A body with no magic
+                // never enters the walk and answers the dummy channel instead.
+                "terrain.ter",
+                b"TERRAGENTERRAIN ".to_vec(),
+                IO_ALERT,
+                "a .ter whose chunk walk runs out of stream: Terragen's ReadInt32 (178-205)",
             ),
             (
                 "terrain.bmp",
                 b"not an image".to_vec(),
                 IO_ALERT,
-                "an image family whose decode answers null: the one IOException (106-107)",
+                "an image family whose decode answers null: the pin's own IOException (106-107)",
             ),
         ] {
             frame.upload_terrain(agent, name.to_owned()).unwrap();
@@ -230,15 +248,15 @@ mod tests {
             );
         }
 
-        // The fourth upload begins on the same frame: a refused file neither
+        // The sixth upload begins on the same frame: a refused file neither
         // stopped the region nor left a place held.
         frame
             .upload_terrain(agent, "terrain.xyz".to_owned())
             .unwrap();
         assert_eq!(
             wait_for_ask(&feed).await,
-            ferroan_scene::xfer_upload::FIRST_XFER_ID + 3,
-            "the three refusals above took the first three ids and the fourth \
+            ferroan_scene::xfer_upload::FIRST_XFER_ID + 5,
+            "the five refusals above took the first five ids and the sixth \
              upload is the next, so no refusal spent one"
         );
         worker.abort();

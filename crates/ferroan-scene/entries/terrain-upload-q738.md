@@ -44,12 +44,18 @@ because the pin decodes inside the call that received the last packet (1750-1751
 (D6). The split is free rather than defensive: 461 assigns the channel from the loader
 and 462 merges it, so a loader that throws never reaches the merge, and a broken or
 cut-off file leaves the old ground exactly as it was on both sides. The pin's four
-catches answer two alerts here, and the reasoning is in the file: only the image family's
-null decode is an `IOException` (1756-1762), `LLRAW`'s `EndOfStreamException` is a
-`SystemException` and a `TerrainException` (468, 477) reaches 1777-1781 all the same, and
-the two security catches (1763-1776) answer file-system and code-access failures a
-`MemoryStream` load does not reach — in the pin as much as here — so their text carries
-no constant. `apply_terrain_decoded` then merges at 462's three zero arguments, calls
+catches answer two alerts here, and the reasoning is in the file: `EndOfStreamException`
+derives from `IOException`, so the three loaders' runs out of stream — LLRAW's `ReadByte`,
+RAW32's `ReadSingle` and a `.ter` walk's `ReadInt32` — reach 1759 beside the image family's
+null decode, which `TerrainModule` 465-469's `NotImplementedException`-only catch lets out
+of the lock; a `TerrainException` (468, 477) derives from `Exception` alone and reaches
+1777-1781, as do the loaders' length, edge and taint-word guards, which at the pin are an
+undefined cast, an `OverflowException` or an `IndexOutOfRangeException`.
+`TerrainError::is_io_exception` carries that mapping, and the stream-end reads are their
+own variants beside the guards they must not be confused with. The two security catches
+(1763-1776) derive from `SystemException`, so neither would take an `EndOfStreamException`
+either, and they answer file-system and code-access failures a `MemoryStream` load does not
+reach — in the pin as much as here — so their text carries no constant. `apply_terrain_decoded` then merges at 462's three zero arguments, calls
 `apply_bake_terrain` for 463's `UpdateBakedMap()`, logs 472 and sends the extension
 alert (1753-1754), the extension being `new FileInfo(filename).Extension` as
 `loaded_extension` reads it — .NET's `Path.GetExtension` rule, measured against .NET 10
