@@ -470,7 +470,11 @@ fn texture_change_mask(old_tex: &TextureEntry, new_tex: &TextureEntry, sides: i3
     mask
 }
 
-fn effective_face(entry: &TextureEntry, index: usize) -> Option<TextureFaceView> {
+/// The face a read answers: the face itself when the wire created it, else the
+/// default face's. `pub(crate)` for Q503's face rules
+/// ([`crate::prim_params_faces`]), which compare a write against what the face
+/// shows and so read the same effective face the pin's properties do.
+pub(crate) fn effective_face(entry: &TextureEntry, index: usize) -> Option<TextureFaceView> {
     entry.face_view(index).or_else(|| entry.default_view())
 }
 
@@ -799,14 +803,14 @@ pub(crate) fn texture_id_at(entry: &TextureEntry, sides: i32, face: i32) -> Uuid
 /// [`TextureEntry::apply_face`]'s limit readout and drops only the value: every
 /// caller bounds the index by the part's side count and [`number_of_sides`]
 /// answers at most nine.
-fn write_face_set(entry: &mut TextureEntry, index: usize, set: &TextureFaceSet) {
+pub(crate) fn write_face_set(entry: &mut TextureEntry, index: usize, set: &TextureFaceSet) {
     let _ = entry.apply_face(index, set);
 }
 
 /// The default texture's field set written back through its own setter, when
 /// the entry carries a default face to write — the pin's `DefaultTexture !=
 /// null` test in all four bodies.
-fn write_default_set(entry: &mut TextureEntry, set: &TextureFaceSet) {
+pub(crate) fn write_default_set(entry: &mut TextureEntry, set: &TextureFaceSet) {
     if entry.default_view().is_some() {
         entry.apply_default(set);
     }

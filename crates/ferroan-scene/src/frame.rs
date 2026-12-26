@@ -368,6 +368,15 @@ mod scene_viewer_time;
 // this file already imports are `ferroan_scripting::scene_ids`'s, which the
 // door does not use.
 mod scene_environment_door;
+// Q569f: the two environment capabilities' frame half, in its own file per the
+// same rule and beside Q803's door — the gets' scene reads, the parcel clear
+// their delete runs and the parcel store their setter runs, behind the gates
+// both setters answer. `frame.rs` carries the `mod` line, the five `Request`
+// variants and the five dispatch arms, and adds no import: the module reaches
+// its own types by full path from `crate::environment_caps`, the one
+// permission fold it reads is Q658a's `Scene::parcel_power` and the one power
+// bit it asks for is `crate::parcels::edit::powers::ALLOW_ENVIRONMENT`.
+mod scene_environment_caps;
 // Q461: the fifteen sun, moon and day names' frame half, in its own file per
 // the row's busy-file rule, beside Q803's door — the first row to read the
 // region's installed environment module from a scene call, where Q803 exposed
@@ -595,8 +604,20 @@ mod scene_camera_params;
 mod scene_damage_health;
 mod scene_detected_pose;
 mod scene_engine_identity;
+// Q541's own module, written into it from the start as Q795c's split asks of a
+// feature: the three `osForce*` link writes, which reach the same three cores
+// the `ll` calls' arms further down already reach, and the five group reads of
+// the row's counts half. As with `scene_link_inventory` above, this file
+// carries the module line, the one dispatch arm below naming the row's eight
+// constants in name order, and no body.
+mod scene_forced_link_counts;
 mod scene_inventory_edits;
 mod scene_inventory_getters;
+// Q482e's landmark leg: `llTeleportAgent`'s landmark branch is the pin's one
+// scene-side body that reads an asset for a teleport, so the scan, the door
+// admission and the answer's decode live in their own module and this file
+// carries only the `mod` line, the two declarations and the dispatch arms.
+mod scene_landmark_teleport;
 mod scene_link_inventory;
 mod scene_object_animation;
 // Q757's own module, in the same run: the `ObjectOwner` post into the inbound
@@ -611,6 +632,12 @@ mod scene_object_owner;
 // set.
 mod scene_ossl_health;
 mod scene_position;
+// Q503's own module, not a Q795 move, for the same reason `scene_camera_constants`
+// below is: the row adds no banner group to this file, so the face, material and
+// override rules it widens the two prim-params switches with live in their own
+// `impl Scene` from the start and this file carries only the declaration and the
+// two arm groups.
+mod scene_prim_params_faces;
 mod scene_region_identity;
 mod scene_remote_load;
 mod scene_render_material;
@@ -624,6 +651,15 @@ mod scene_camera_constants;
 // busy; the declarations and the dispatch arms below are the only edits it
 // carries, as the Q795c split asks and Q490's and Q495's rows did.
 mod scene_agent_information;
+// Q562's agent-queries row: the five of P4.G27.6's nine `iw*` calls whose
+// answer the frame already owns — `iwActiveGroup`, `iwAvatarOnLink`,
+// `iwGetAgentList`, `iwGetAppearanceParam` and `iwIsPlusUser`, ids
+// 56200-56204. New methods of this row land there and not in this file, which
+// is busy; the declaration and the one dispatch arm below are the whole of its
+// edit here, as Q483's and Q495's rows did. The four calls the row leaves reach
+// a service or an asset rather than the scene, and `docs/found/Q562.md` names
+// each and what it owes.
+mod scene_agent_queries;
 // Q153c's avatar pose owner: the one decision of who writes an avatar's
 // position, the character seat, and the reconcile, feed and answer legs. New
 // code of this row lands there and not in this file, which is busy; the
@@ -687,6 +723,18 @@ mod scene_telehub;
 // fields and replies name: `SavedScript` for the take variant's reply and
 // `ScriptStore` for the install variant's field.
 mod script_save;
+// Q837's touch row (P4.20a), not a Q795 move: the three viewer grab packets —
+// `ObjectGrab`, `ObjectGrabUpdate` and `ObjectDeGrab` — post through the frame
+// to the script thread's `touch_start`, `touch` and `touch_end`. The handlers,
+// the apply arms and the detect record live in their own `impl TerrainFrame`
+// and `impl Scene`, and this file carries only the declaration and the
+// `GrabSurface` re-export, the shape Q466's, Q483's and Q757's rows set. The
+// pin's gate and pass rule over the held sessions is the scripting crate's
+// `post_object_touch` (Q272's seam), and the drag movement the pin runs beside
+// them is another row's, owned by none — `docs/found/Q837.md` names what the
+// row leaves out.
+mod scene_grab;
+pub use scene_grab::GrabSurface;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -2964,6 +3012,57 @@ pub(crate) enum Request {
         mode: Option<PermissionMode>,
         reply: oneshot::Sender<PermissionMode>,
     },
+    /// The parcel half of one `ExtEnvironment` delete (Q569f):
+    /// `LandObject.StoreEnvironment(null)` (2152-2168) on the one parcel
+    /// `GetLandObject(parcel)` named — the null cell, the `-1` version, the
+    /// persist route `UpdateLandObject` reaches and the walk over the viewers
+    /// standing on it, each behind the version test at 2163.
+    EnvironmentCapsDelete {
+        parcel: i32,
+        reply: oneshot::Sender<crate::environment_caps::EnvironmentCapsDeleteOutcome>,
+    },
+    /// The scene reads the two environment gets make (Q569f): the presence
+    /// test (460, 682), the estate gate (475, 694) and the parcel lookup
+    /// behind it, keyed by [`EnvironmentCapsParcel`](crate::environment_caps::EnvironmentCapsParcel).
+    EnvironmentCapsRead {
+        agent: Uuid,
+        parcel: crate::environment_caps::EnvironmentCapsParcel,
+        reply: oneshot::Sender<crate::environment_caps::EnvironmentCapsRead>,
+    },
+    /// `SetEnvironmentSettings` 735-753's gates (Q569f): the presence test,
+    /// 742-746's forced-environment test — which has no counterpart and
+    /// [`EnvironmentCapsRegionWrite`](crate::environment_caps::EnvironmentCapsRegionWrite)
+    /// records why — and the parcel under the viewer's own position carrying a
+    /// cell of its own. 729-733's estate gate is the region's and runs before
+    /// the post is made, which is the pin's order and the opposite of
+    /// `EnvironmentCapsWrite`'s.
+    EnvironmentCapsRegionWrite {
+        agent: Uuid,
+        reply: oneshot::Sender<crate::environment_caps::EnvironmentCapsRegionWrite>,
+    },
+    /// `LandObject.StoreEnvironment(VEnv)` on one parcel (Q569f): the value
+    /// carrying twin of `EnvironmentCapsDelete` — the cell 625 stores, the `++`
+    /// at 2160 and the write-back into the environment's own `version` at 2161,
+    /// the persist route `UpdateLandObject` reaches and the walk over the
+    /// viewers standing on it, each behind the version test at 2163.
+    EnvironmentCapsStoreParcel {
+        parcel: i32,
+        environment: crate::ViewerEnvironment,
+        reply: oneshot::Sender<crate::environment_caps::EnvironmentCapsParcelStore>,
+    },
+    /// `SetExtEnvironmentSettings` 517-577's gates (Q569f): the presence test,
+    /// the query's two parse refusals and its track refusal — all three made on
+    /// the region side, because the cap layer owns the request and the frame
+    /// does not read one — and then 552's arm: 554's estate command, or 564's
+    /// `GetLandObject` behind 571's `CanEditParcelProperties` with
+    /// [`ALLOW_ENVIRONMENT`](crate::parcels::edit::powers::ALLOW_ENVIRONMENT).
+    /// The body at 579-674 is the region's and is never posted.
+    EnvironmentCapsWrite {
+        agent: Uuid,
+        query: crate::environment_caps::EnvironmentCapsQuery,
+        estate: bool,
+        reply: oneshot::Sender<crate::environment_caps::EnvironmentCapsWrite>,
+    },
     /// The region's environment module, installed before logins (Q803): the
     /// same `Arc` the region's `SimulationState::environment` holds, so the
     /// frame thread reads the module the cap handlers, the stores and the
@@ -3251,11 +3350,24 @@ pub(crate) enum Request {
     },
     /// One landmark fetch's answer, posted by the region's landmark worker
     /// with the job it took (Q448). The frame parses the landmark's text and
-    /// answers the asker's prim through the dataserver fan-out; the worker does
-    /// not wait. A stopped frame refuses the post.
+    /// answers the asker's prim through the dataserver fan-out, or moves the
+    /// agent a teleport job asked for (Q482e); the worker does not wait. A
+    /// stopped frame refuses the post.
     LandmarkFetched {
         job: crate::inventory_edits::LandmarkJob,
         fetch: crate::inventory_edits::LandmarkFetch,
+    },
+    /// `llTeleportAgent`'s landmark leg (Q482e), the request-shaped form of the
+    /// scan the pin runs before its read: find the named item in the asking
+    /// script's prim, admit the asset read through the landmark door, and answer
+    /// on a later frame. The gates and the throttle that run around it are
+    /// Q482b's.
+    LandmarkTeleport {
+        asker: Uuid,
+        asker_part: u32,
+        agent: Uuid,
+        name: Box<str>,
+        look_at: [f32; 3],
     },
     Layers {
         reply: oneshot::Sender<Vec<TerrainLayer>>,
@@ -7389,6 +7501,32 @@ impl TerrainFrame {
         self.request(Request::LandmarkFetched { job, fetch })
     }
 
+    /// `llTeleportAgent`'s landmark leg (Q482e), the request-shaped form of the
+    /// frame's internal rule: the named item is found in the asking script's
+    /// prim, its asset is read through the landmark door without the frame
+    /// waiting, and the agent is moved where the landmark names on a later
+    /// frame. A miss shouts the pin's one sentence and spends no queue slot.
+    /// The gates and the throttle that run around the body are Q482b's binding;
+    /// this is the one narrow internal call, in the shape
+    /// [`TerrainFrame::server_teleport`] is, and no LSL function is bound here.
+    /// A stopped frame refuses the post.
+    pub fn landmark_teleport(
+        &self,
+        asker: Uuid,
+        asker_part: u32,
+        agent: Uuid,
+        name: Box<str>,
+        look_at: [f32; 3],
+    ) -> Result<(), TerrainError> {
+        self.request(Request::LandmarkTeleport {
+            asker,
+            asker_part,
+            agent,
+            name,
+            look_at,
+        })
+    }
+
     /// Install the sink a given copy's bulk-update element is queued through.
     /// The region points it at one agent's event queue before logins are
     /// enabled. A missing sink logs and drops the element.
@@ -10979,6 +11117,34 @@ fn answer(
             }
             let _ = reply.send(scene.permission_mode);
         }
+        Request::EnvironmentCapsDelete { parcel, reply } => {
+            let _ = reply.send(scene.environment_caps_delete(parcel));
+        }
+        Request::EnvironmentCapsRead {
+            agent,
+            parcel,
+            reply,
+        } => {
+            let _ = reply.send(scene.environment_caps_read(agent, parcel));
+        }
+        Request::EnvironmentCapsRegionWrite { agent, reply } => {
+            let _ = reply.send(scene.environment_caps_region_write(agent));
+        }
+        Request::EnvironmentCapsStoreParcel {
+            parcel,
+            environment,
+            reply,
+        } => {
+            let _ = reply.send(scene.environment_caps_store_parcel(parcel, environment));
+        }
+        Request::EnvironmentCapsWrite {
+            agent,
+            query,
+            estate,
+            reply,
+        } => {
+            let _ = reply.send(scene.environment_caps_write(agent, query, estate));
+        }
         Request::EnvironmentModule { module, reply } => {
             scene.environment = Some(module);
             let _ = reply.send(());
@@ -11357,6 +11523,15 @@ fn answer(
         }
         Request::LandmarkFetched { job, fetch } => {
             scene.landmark_fetched(job, fetch);
+        }
+        Request::LandmarkTeleport {
+            asker,
+            asker_part,
+            agent,
+            name,
+            look_at,
+        } => {
+            scene.landmark_teleport(asker, asker_part, agent, &name, look_at);
         }
         Request::Layers { reply } => {
             let _ = reply.send(layers.to_vec());
@@ -22200,6 +22375,23 @@ impl Scene {
             SCENE_CREATE_LINK => self.scene_create_link(call),
             SCENE_BREAK_LINK => self.scene_break_link(call),
             SCENE_BREAK_ALL_LINKS => self.scene_break_all_links(call),
+            // Q541's eight calls, one arm over the row's own module: the three
+            // `osForce*` writes reach the same three link cores as the `ll`
+            // arms above and skip the script-permission question those wrap,
+            // and the five reads answer a group's link number and counts.
+            // `osGetLinkNumber` and the four counts carry `gate=none` or the
+            // generated master-switch test only, as the pin's bodies gate them
+            // (`LSLSystemAPI.cs` 14037-14044, 14182-14200). Q795c's split has
+            // landed, so this file carries the module line above, this arm and
+            // no body.
+            SCENE_OS_FORCE_BREAK_ALL_LINKS
+            | SCENE_OS_FORCE_BREAK_LINK
+            | SCENE_OS_FORCE_CREATE_LINK
+            | SCENE_OS_GET_LINK_NUMBER
+            | SCENE_OS_GET_PRIM_COUNT
+            | SCENE_OS_GET_PRIM_COUNT_KEY
+            | SCENE_OS_GET_SITTING_AVATARS_COUNT
+            | SCENE_OS_GET_SITTING_AVATARS_COUNT_KEY => self.scene_forced_link_counts(call),
             SCENE_SET_TEXTURE => self.scene_set_texture(call),
             SCENE_SCALE_TEXTURE => self.scene_scale_texture(call),
             SCENE_OFFSET_TEXTURE => self.scene_offset_texture(call),
@@ -22693,6 +22885,18 @@ impl Scene {
             SCENE_GET_AGENT_LIST => self.scene_get_agent_list(call),
             SCENE_IS_FRIEND => self.scene_is_friend(call),
             SCENE_GET_VISUAL_PARAMS => self.scene_get_visual_params(call),
+            // Q562's agent-queries row — the five `iw*` calls of P4.G27.6 the
+            // frame can answer at ids 56200-56204. One arm and one call, as the
+            // identity, names and agent-data rows above: the bodies are the
+            // `impl Scene` methods in `frame/scene_agent_queries.rs`, the four
+            // scope constants are Q483's rather than a second copy, and the five
+            // ids arrive through the glob at the top of this file (Q806), so
+            // this arm adds no name list to it.
+            SCENE_ACTIVE_GROUP
+            | SCENE_AVATAR_ON_LINK
+            | SCENE_GET_AGENT_LIST_IW
+            | SCENE_GET_APPEARANCE_PARAM
+            | SCENE_IS_PLUS_USER => self.scene_agent_queries(call),
             // The three creation stamps are gated and `osGetPSTWallclock` is
             // not: each stamp's body opens with `OsslCheck(TlLow, ...)`
             // (`LSLSystemAPI.cs` 11938, 11945 and 11952 at Pin10) and the wall
@@ -28957,11 +29161,14 @@ impl Scene {
     //
     // The rules these handlers act on are the row's eight — PRIM_POSITION,
     // PRIM_SIZE, PRIM_ROTATION, PRIM_TEXT, PRIM_NAME, PRIM_DESC,
-    // PRIM_ROT_LOCAL and PRIM_POS_LOCAL — plus the routing. The pin's reader
-    // and setter answer many more (colour, texture, shape, the material
-    // rules and the rest); the walk skips those whole here, the way it skips
-    // every rule the pin's own table does not define, and the recording
-    // carries none of them. A later row widens the two switches.
+    // PRIM_ROT_LOCAL and PRIM_POS_LOCAL — plus the routing, and Q503's fifteen
+    // face, material and override rules, which the two switches in
+    // `scene_prim_params_faces` name. The pin's reader and setter answer more
+    // again (shape, physics, sit and the behaviour rules, the rows after
+    // P4.G12.7d); the walk skips those whole here, the way it skips every rule
+    // the pin's own table does not define, and the recording carries none of
+    // them. Each row widens the two switches and adds nothing to this file
+    // beyond its arms, so two rows landing together merge there.
 
     /// The setter walk over the caller's selection, and the answer the pin's
     /// setter bodies answer: nothing for a walk that ran to its end, and the
@@ -28977,11 +29184,21 @@ impl Scene {
     /// a pin stop leaves them (Q501's review round, docs/found/Q501.md).
     fn prim_params_set(&self, host: u32, parts: Vec<u32>, list: &[ListValue]) -> SceneAnswer {
         let mut parts = parts;
+        // Q503's three name-resolving rules — PRIM_TEXTURE's write,
+        // PRIM_RENDER_MATERIAL and the four `PRIM_GLTF_*` rules — read the
+        // script's own prim's task inventory, as the pin's `m_host.TaskInventory`
+        // is, and the walk resolves it once for the whole call rather than once
+        // per rule: `script_part` clones a part with its inventory, and one call
+        // may run many rules over many prims. A gone host resolves no name, which
+        // answers nothing for exactly those rules and changes nothing for the rest,
+        // which take no name (Q505's `scene_set_link_texture` resolves the same way
+        // for the same reason).
+        let host_part = self.objects.script_part(host);
         let end = crate::prim_params::set_walk(
             list,
             &mut parts,
             &|link| self.objects.link_parts(host, link),
-            &mut |part, code, values| self.prim_param_write(part, code, values),
+            &mut |part, code, values| self.prim_param_write(host_part.as_ref(), part, code, values),
         );
         match end {
             crate::prim_params::SetWalkEnd::Done => SceneAnswer::Value(SceneValue::Void),
@@ -29016,11 +29233,18 @@ impl Scene {
     /// reader does not answer builds no entry for the byte charge to trip
     /// on, so the cap is what bounds the reads the frame thread runs.
     fn prim_params_get(&self, host: u32, parts: &[u32], list: &[ListValue]) -> SceneAnswer {
+        // Resolved once for the whole call, as the setter does, and for one rule
+        // only: PRIM_TEXTURE's read is the one read in Q503's row whose two prims
+        // are apart, because `ConditionalTextureNameOrUUID` (9074) passes no
+        // `namesFrom` and so reads the name from `m_host` while the key still comes
+        // from the read part's own owner mask. Every read of the render material and
+        // of the four overrides names the read part alone, so they need no host.
+        let host_part = self.objects.script_part(host);
         match crate::prim_params::get_walk(
             list,
             parts,
             &|link| self.objects.link_parts(host, link),
-            &mut |part, slice, out| self.prim_param_read(part, slice, out),
+            &mut |part, slice, out| self.prim_param_read(host_part.as_ref(), part, slice, out),
         ) {
             crate::prim_params::GetWalkEnd::Done(out) => SceneAnswer::Value(SceneValue::List(out)),
             // This arm stays silent on purpose: the charge that stopped the
@@ -29142,11 +29366,23 @@ impl Scene {
     /// One setter rule on one prim: the cases of the pin's `SetPrimRule`
     /// (7871) that Q501 ports — PRIM_SIZE 7983, PRIM_ROT_LOCAL 7996,
     /// PRIM_POSITION and PRIM_POS_LOCAL 8005, PRIM_ROTATION 8034, PRIM_TEXT
-    /// 8047, PRIM_NAME 8488 and PRIM_DESC 8496. A rule the switch does not
-    /// name is the pin's unimplemented rule: the walk skips it whole, and the
-    /// pin's `LogUnimplementedPrimRule` (7859-7865) writes its one line to
-    /// the server log, which no recording sees and Ferroan does not carry.
-    fn prim_param_write(&self, local_id: u32, code: i32, values: &[ListValue]) {
+    /// 8047, PRIM_NAME 8488 and PRIM_DESC 8496 — and Q503's face, material and
+    /// override cases at 8162, 8178, 8198, 8242, 19897 and `PrimSetGltf`
+    /// 19910, whose bodies are in `scene_prim_params_faces` and
+    /// `prim_params_faces`. `host` is the script's own prim, resolved once per
+    /// call by `prim_params_set` and read by the three rules that resolve a name
+    /// against its task inventory; `None` is the pin's null `m_host`, and those
+    /// three rules alone ask for it. A rule the switch does not name is the
+    /// pin's unimplemented rule: the walk skips it whole, and the pin's
+    /// `LogUnimplementedPrimRule` (7859-7865) writes its one line to the
+    /// server log, which no recording sees and Ferroan does not carry.
+    fn prim_param_write(
+        &self,
+        host: Option<&ObjectPart>,
+        local_id: u32,
+        code: i32,
+        values: &[ListValue],
+    ) {
         use crate::prim_params::{
             PRIM_DESC, PRIM_NAME, PRIM_POS_LOCAL, PRIM_POSITION, PRIM_ROT_LOCAL, PRIM_ROTATION,
             PRIM_SIZE, PRIM_TEXT,
@@ -29370,6 +29606,42 @@ impl Scene {
                 };
                 self.objects.set_text(local_id, None, Some(desc));
             }
+            // ── Q503's face, material and override rules ────────────────────
+            //
+            // The pin's cases at 8162 PRIM_ALPHA_MODE, 8178 PRIM_NORMAL, 8198
+            // PRIM_SPECULAR, 8242 IW_PRIM_ALPHA, 19897 PRIM_RENDER_MATERIAL and
+            // `PrimSetGltf` 19910 for the four `PRIM_GLTF_*` rules. The bodies are
+            // in `scene_prim_params_faces`, so this file carries the dispatch and
+            // nothing else; the paths are spelled out rather than added to the
+            // `use` above so the group merges against whatever another row adds to
+            // that list at the same time.
+            //
+            // PRIM_ALPHA_MODE, PRIM_NORMAL and PRIM_SPECULAR name the pin's own
+            // no-module return (`PrimEditFaceMaterials` 7363-7400 returns at its
+            // first line without a region `IMaterialsModule`) rather than staying
+            // out of the switch: a rule the pin defines and Ferroan cannot write is
+            // not the same as a rule the pin's table does not define, and the row
+            // asks that nothing here silently do nothing. Their read half is
+            // portable and is answered in the getter.
+            crate::prim_params::IW_PRIM_ALPHA => self.prim_face_alpha_set(local_id, values),
+            crate::prim_params::PRIM_ALPHA_MODE
+            | crate::prim_params::PRIM_NORMAL
+            | crate::prim_params::PRIM_SPECULAR => self.prim_face_material_unsupported(),
+            crate::prim_params::PRIM_BUMP_SHINY => self.prim_face_bump_shiny_set(local_id, values),
+            crate::prim_params::PRIM_COLOR => self.prim_face_colour_set(local_id, values),
+            crate::prim_params::PRIM_FULLBRIGHT => self.prim_face_fullbright_set(local_id, values),
+            crate::prim_params::PRIM_GLOW => self.prim_face_glow_set(local_id, values),
+            crate::prim_params::PRIM_GLTF_BASE_COLOR
+            | crate::prim_params::PRIM_GLTF_EMISSIVE
+            | crate::prim_params::PRIM_GLTF_METALLIC_ROUGHNESS
+            | crate::prim_params::PRIM_GLTF_NORMAL => {
+                self.prim_gltf_set(host, local_id, code, values)
+            }
+            crate::prim_params::PRIM_RENDER_MATERIAL => {
+                self.prim_render_material_set(host, local_id, values)
+            }
+            crate::prim_params::PRIM_TEXGEN => self.prim_face_texgen_set(local_id, values),
+            crate::prim_params::PRIM_TEXTURE => self.prim_face_texture_set(host, local_id, values),
             _ => {}
         }
     }
@@ -29436,8 +29708,8 @@ impl Scene {
 
     /// The per-part getter reader: one rule's slice and the answers the
     /// slice's rules give for the part — the pin's `GetPrimParams(part,
-    /// parms)` (9034-9406) over the rules Q501 reads. The rule code is the
-    /// reader's own lenient conversion (9044's `Convert.ToInt32`,
+    /// parms)` (9034-9406) over the rules Q501 and Q503 read. The rule code is
+    /// the reader's own lenient conversion (9044's `Convert.ToInt32`,
     /// [`crate::prim_params::get_code`]), which the outer walk's exact
     /// `is int` pattern is not; a rule the switch does not name consumes its
     /// getter value counts and contributes nothing (9400-9402), as the pin's
@@ -29446,8 +29718,16 @@ impl Scene {
     /// own: the pose through `part_pose` — the same resolution Q497's
     /// handlers read — the labels and the text through `view` with the
     /// admitted-part overlays applied, the read `scene_get_object_details`
-    /// takes for the same two fields.
-    fn prim_param_read(&self, local_id: u32, slice: &[ListValue], out: &mut Vec<ListValue>) {
+    /// takes for the same two fields. `host` is the script's own prim,
+    /// resolved once per call by `prim_params_get`, and Q503's PRIM_TEXTURE
+    /// read alone asks for it.
+    fn prim_param_read(
+        &self,
+        host: Option<&ObjectPart>,
+        local_id: u32,
+        slice: &[ListValue],
+        out: &mut Vec<ListValue>,
+    ) {
         let pose = self.objects.part_pose(local_id);
         let scale = self.objects.part_scale(local_id);
         let part = self
@@ -29532,6 +29812,73 @@ impl Scene {
                         out.push(ListValue::Vector([r, g, b]));
                         out.push(ListValue::Float(a));
                     }
+                }
+                // ── Q503's face, material and override reads ────────────────
+                //
+                // The pin's cases at 9053 PRIM_COLOR, 9066 PRIM_TEXTURE, 9082
+                // PRIM_GLOW, 9091 PRIM_FULLBRIGHT, 9100 PRIM_BUMP_SHINY, 9112
+                // PRIM_TEXGEN with the three material rules sharing its
+                // selection, 9137 IW_PRIM_ALPHA and 9388 PRIM_RENDER_MATERIAL
+                // with the four `PRIM_GLTF_*` rules. Every one of them reads its
+                // face with the reader's own lenient conversion where the pin
+                // uses `Convert.ToInt32` and with `is int` where the pin does,
+                // which is the difference [`crate::prim_params_faces`] 's two
+                // readers carry. Every one of them answers **one face's worth of
+                // values per face the selection names**, and the worth is not one
+                // entry: glow, fullbright, texgen and the render material one
+                // (9087, 9096, 9130, 19990), colour, bump and shiny and alpha
+                // mode two (9060-9061, 9106-9107, 7435-7436), texture, normal
+                // and the gltf normal four (9074-9077, 7418-7421, 19999-20008),
+                // the emissive five, the metallic-roughness six, specular seven
+                // (7425-7432) and base colour nine (20012-20017 over
+                // 19999-20008). `IW_PRIM_ALPHA` is the one arm that is not per
+                // face at all: 9142 adds a single float for the whole rule, and
+                // on `ALL_SIDES` that float is the sum over the faces. Each arm
+                // consumes the face element it read, as the `PRIM_LINK_TARGET`
+                // arm above consumes its link: a face the slice does not hold
+                // answers nothing and leaves the rule at the pin's
+                // `idx >= data.Length` break.
+                crate::prim_params::IW_PRIM_ALPHA => {
+                    self.prim_face_alpha_get(local_id, &slice[idx..], out);
+                    idx += 1;
+                }
+                crate::prim_params::PRIM_ALPHA_MODE
+                | crate::prim_params::PRIM_NORMAL
+                | crate::prim_params::PRIM_SPECULAR => {
+                    self.prim_face_material_get(local_id, code, &slice[idx..], out);
+                    idx += 1;
+                }
+                crate::prim_params::PRIM_BUMP_SHINY => {
+                    self.prim_face_bump_shiny_get(local_id, &slice[idx..], out);
+                    idx += 1;
+                }
+                crate::prim_params::PRIM_COLOR => {
+                    self.prim_face_colour_get(local_id, &slice[idx..], out);
+                    idx += 1;
+                }
+                crate::prim_params::PRIM_FULLBRIGHT => {
+                    self.prim_face_fullbright_get(local_id, &slice[idx..], out);
+                    idx += 1;
+                }
+                crate::prim_params::PRIM_GLOW => {
+                    self.prim_face_glow_get(local_id, &slice[idx..], out);
+                    idx += 1;
+                }
+                crate::prim_params::PRIM_GLTF_BASE_COLOR
+                | crate::prim_params::PRIM_GLTF_EMISSIVE
+                | crate::prim_params::PRIM_GLTF_METALLIC_ROUGHNESS
+                | crate::prim_params::PRIM_GLTF_NORMAL
+                | crate::prim_params::PRIM_RENDER_MATERIAL => {
+                    self.prim_gltf_get(local_id, code, &slice[idx..], out);
+                    idx += 1;
+                }
+                crate::prim_params::PRIM_TEXGEN => {
+                    self.prim_face_texgen_get(local_id, &slice[idx..], out);
+                    idx += 1;
+                }
+                crate::prim_params::PRIM_TEXTURE => {
+                    self.prim_face_texture_get(host, local_id, &slice[idx..], out);
+                    idx += 1;
                 }
                 _ => {
                     // 9400-9402: the unknown rule consumes its getter value
@@ -36953,6 +37300,7 @@ fn step_avatars(
 mod tests {
     mod agent_data_scene_replay;
     mod agent_info_replay;
+    mod agent_queries_replay;
     mod agent_rot_replay;
     mod animation_replay;
     mod apparent_time_replay;
@@ -36992,12 +37340,15 @@ mod tests {
     mod dynamic_texture_bounds;
     mod dynamic_texture_replay;
     mod email_part_facts;
+    mod environment_caps;
     mod environment_recording;
     mod environment_replay;
     mod estate_access;
     mod estate_bans;
     mod estate_flag_write;
     mod estate_groups;
+    mod forced_link_refusals;
+    mod forced_link_replay;
     mod frame_names_replay;
     mod gltf_replay;
     mod grid_info_replay;
@@ -37073,6 +37424,7 @@ mod tests {
     mod position_replay;
     mod prim_media_past_list;
     mod prim_media_replay;
+    mod prim_params_faces_replay;
     mod prim_params_replay;
     mod probes;
     mod push_replay;
@@ -37082,6 +37434,7 @@ mod tests {
     mod save_appearance_replay;
     mod scale_replay;
     mod scene_admin;
+    mod scene_grab_replay;
     mod script_accounting_replay;
     mod script_rez_queue;
     mod set_home;
