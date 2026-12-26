@@ -1686,6 +1686,12 @@ pub const SCRIPT_INSTANT_MESSAGE_BYTES: &str = "script.instant-message-bytes";
 /// terminator inside the 255. Ferroan reports the truncate; the pin's conversion
 /// is silent.
 pub const SCRIPT_INSTANT_MESSAGE_BUCKET: &str = "script.instant-message-bucket";
+/// The messages the region's instant-message door (Q847) may hold for its one
+/// delivery thread. Ferroan's own bound — the pin's module bounds nothing and
+/// `llInstantMessage` sends inside the script's call — so the door's frame-thread
+/// sink refuses rather than make the frame wait, and a message that finds the
+/// queue full is dropped with this readout.
+pub const SCRIPT_INSTANT_MESSAGE_QUEUE: &str = "script.instant-message-queue";
 /// The characters `llTextBox`'s message may carry (Q367): the pin's own cut
 /// at `LSLSystemAPI.cs` 1785, which counts UTF-16 code units (.NET
 /// `string.Length`) and not bytes. Ferroan reports the truncate; the pin

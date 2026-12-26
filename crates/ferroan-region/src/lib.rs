@@ -41,6 +41,7 @@ pub mod hg_arrival;
 pub mod hg_groups;
 pub mod iar_drive;
 pub mod instant_message;
+pub mod instant_message_door;
 pub mod inventory;
 pub mod item_delete;
 pub mod land_properties;

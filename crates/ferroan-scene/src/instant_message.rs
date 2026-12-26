@@ -9,15 +9,19 @@
 //! depends on the scene, not the other way round — so the frame owns the trait
 //! and the region installs an implementation over its transfer module, the way
 //! the remote-data rows install a `RemoteDataDoor` over the XML-RPC module
-//! ([`crate::remote_data`]). Nothing installs one in this row. The transport
-//! that puts a grid message on the wire and the viewer packet an in-region
-//! recipient hears are later rows — P4.30 (Q331) ports the in-memory decision
-//! core of `IMessageTransferModule` and leaves both pending — and the scene then
-//! runs the pin's null-module case, `RequestModuleInterface<IMessageTransferModule>()`
+//! ([`crate::remote_data`]). Q369 left the door uninstalled, so the scene ran
+//! the pin's null-module case — `RequestModuleInterface<IMessageTransferModule>()`
 //! answering null (`LSLSystemAPI.cs` 1684-1685 at Pin10
-//! 7dbaf74dd6d4c520d31875b7e37a31fade29323a), on every path. That is the
-//! shipped region's behavior today, and it is the case the row's recording
-//! carries beside its send sections.
+//! 7dbaf74dd6d4c520d31875b7e37a31fade29323a) — on every path, which is what
+//! the row's recording carries beside its send sections. Q847 (P4.F3.5a)
+//! installs one, in `crates/ferroan-region/src/instant_message_door.rs`, over
+//! the in-region recipient: [`viewer_message`] is the packet that recipient
+//! hears and the region's worker posts it through
+//! [`TerrainFrame::send_instant_message`](crate::TerrainFrame::send_instant_message).
+//! The pin's two other arms are still not installed — the hypergrid send
+//! (`SendGridInstantMessageViaXMLRPC`, 183) and the offline store
+//! (`OfflineMessageModule.UndeliveredMessage`) — and P4.30 (Q331) ports the
+//! in-memory decision core of `IMessageTransferModule` they run through.
 //!
 //! The trait carries the message the body builds and none of the module's own
 //! types, so the frame never names a region type. The two conversions the body
@@ -34,8 +38,11 @@ use std::fmt;
 use std::sync::Arc;
 
 use ferroan_diag::{
-    Action, Hit, Kind, SCRIPT_INSTANT_MESSAGE_BUCKET, SCRIPT_INSTANT_MESSAGE_BYTES, hit,
+    Action, Hit, IM_VIEWER_MESSAGE_BYTES, IM_VIEWER_NAME_BYTES, Kind,
+    SCRIPT_INSTANT_MESSAGE_BUCKET, SCRIPT_INSTANT_MESSAGE_BYTES, hit,
 };
+use ferroan_protocol::msgs::ImprovedInstantMessage;
+use ferroan_protocol::msgs::improved_instant_message::{AgentData, MessageBlock};
 use uuid::Uuid;
 
 /// The bytes `llInstantMessage`'s message may carry: the pin's
@@ -190,6 +197,92 @@ pub struct OutboundMessage {
     /// `timestamp = (uint)Util.UnixTimeSinceEpoch()` (1693): the C# `int`
     /// truncation of the seconds since the epoch, cast to the wire's `uint`.
     pub timestamp: u32,
+}
+
+/// `LLClientView.SendInstantMessage(im)` (`LLClientView.cs` 1167-1256 at Pin10
+/// 7dbaf74dd6d4c520d31875b7e37a31fade29323a): the packet a recipient **holding
+/// a presence in this region** hears, as the `ImprovedInstantMessage` the
+/// circuit encodes.
+///
+/// The pin hand-builds the datagram rather than running the template's encoder,
+/// and the reason is the coding flag: its header (1160-1165) is
+/// `MSG_RELIABLE` with `MSG_ZEROCODED` commented out — "not doing spec
+/// zeroencode on this" — and `ferroan-client`'s `im_payload` reaches the same
+/// bytes by encoding the message and forcing `Coding::Plain`. The header's
+/// comment names "ID 139 (low frequency bigendian)" and its last byte is 254;
+/// the byte is the one that governs, and the template's
+/// `ImprovedInstantMessage Low 254 NotTrusted Zerocoded` agrees with it.
+///
+/// Three fields are not the message's own. `AgentData.SessionID` is
+/// `UUID.Zero` whatever the session id is (1183, under the pin's own
+/// `// sessionID zero?? TO check`). `MessageBlock.ID` is the session id the
+/// body set, or the sender XORed with the recipient when that session id is
+/// nil (1200-1204, the pin's `// this is odd`); a part's UUID is never nil, so
+/// that branch is here for the shape of the pin and not for a caller, and
+/// [`xor_uuid`] is its per-byte form. The four trailing bytes are the unused
+/// `EstateBlock`, which the pin writes as zeros at 1245-1249 with its own
+/// `// EstateBlock does not seem in use TODO`.
+///
+/// The name and the message go through the same `Util.osUTF8Getbytes` cut the
+/// give's offer packet uses
+/// ([`crate::inventory_transfer::text_field_with_route`]) and report under the
+/// same two ids, `im.viewer-name-bytes` and `im.viewer-message-bytes`, on this
+/// route. The message cannot reach its cut: [`cap_message`] already left it at
+/// [`MESSAGE_BYTES`] or fewer, which is the 1023 bytes 1211 leaves room for.
+/// The name is the part's own, which nothing bounds, so it can.
+///
+/// The bucket is copied, not re-encoded: [`bucket`] already ran
+/// `Util.StringToBytes256` over it and 1231-1243 writes those bytes under a
+/// two-byte length, which the template's `Variable 2` does itself.
+pub fn viewer_message(message: &OutboundMessage) -> ImprovedInstantMessage {
+    let id = if message.im_session_id == Uuid::nil() {
+        xor_uuid(message.from_agent_id, message.to_agent_id)
+    } else {
+        message.im_session_id
+    };
+    ImprovedInstantMessage {
+        agent_data: AgentData {
+            agent_id: message.from_agent_id,
+            // 1183: `UUID.Zero.ToBytes(data, 26)`, the session id of the agent
+            // block is always zero on this packet.
+            session_id: Uuid::nil(),
+        },
+        message_block: MessageBlock {
+            from_group: message.from_group,
+            to_agent_id: message.to_agent_id,
+            parent_estate_id: message.parent_estate_id,
+            region_id: message.region_id,
+            position: glam::Vec3::from(message.position),
+            offline: message.offline,
+            dialog: message.dialog,
+            id,
+            timestamp: message.timestamp,
+            from_agent_name: crate::inventory_transfer::text_field_with_route(
+                &message.from_agent_name,
+                crate::inventory_transfer::NAME_MAX,
+                IM_VIEWER_NAME_BYTES,
+                "instant-message",
+            ),
+            message: crate::inventory_transfer::text_field_with_route(
+                &message.message,
+                crate::inventory_transfer::MESSAGE_MAX,
+                IM_VIEWER_MESSAGE_BYTES,
+                "instant-message",
+            ),
+            binary_bucket: message.binary_bucket.clone(),
+        },
+        estate_block: Default::default(),
+        omitted_trailing_blocks: 0,
+    }
+}
+
+/// `fromAgentID ^ toAgentID` (1202): C#'s `Guid` operator XORs the two
+/// 16-byte arrays element for element, and `uuid`'s `Uuid` implements no
+/// bitwise operator, so the bytes are paired by hand. `as_bytes` and .NET's
+/// `ToByteArray` agree on the order, which is the order `UUID.ToBytes` writes.
+fn xor_uuid(left: Uuid, right: Uuid) -> Uuid {
+    let (left, right) = (left.as_bytes(), right.as_bytes());
+    Uuid::from_bytes(core::array::from_fn(|index| left[index] ^ right[index]))
 }
 
 /// The door the frame's `llInstantMessage` handler runs through (Q369).

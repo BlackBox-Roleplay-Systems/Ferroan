@@ -107,8 +107,21 @@ pub(super) async fn serve(
     // run is the use: the frame closes, the thread's source and the doors go
     // with it, and an abandoned lane worker's upgrade then answers the pin's
     // missing-store returns (D240).
+    // Q847: the instant-message route's seat. `stage_environment` fills it when
+    // the door installs, before the script walk starts an item; the shutdown
+    // stage takes it from here and joins the delivery thread. Held by this
+    // local for the run, the way `_services` below is.
+    let mut instant_message: Option<ferroan_region::instant_message_door::ScriptInstantMessage> =
+        None;
     let (scripts_disabled, mut start_chat, mut object_backup, environment_module, _services) =
-        stage_environment(&mut config, &terrain, &region_settings, store).await?;
+        stage_environment(
+            &mut config,
+            &terrain,
+            &region_settings,
+            store,
+            &mut instant_message,
+        )
+        .await?;
     // Q690: the region's runtime stop, which `admin_delete_region` and
     // `admin_close_region` run. The slot is built here and the handle installed
     // after `stage_workers`, which is the stage that yields the simulation the
@@ -360,6 +373,7 @@ pub(super) async fn serve(
         &mut account_drive,
         &mut landmark_drive,
         &mut start_chat,
+        &mut instant_message,
         &mut http,
         stop_http,
         &mut metrics_task,
@@ -458,12 +472,19 @@ async fn stage_config(
 /// The region's environment: the simulator geometry and grid, the
 /// script walk's answer, the chat route, the backup worker, the
 /// environment module and the control plane.
+///
+/// `instant_message` is the Q847 route's slot, filled when the door installs
+/// and left `None` when it does not. It is an out parameter and not an element
+/// of the tuple below because the driver's wiring test pins that tuple's shape
+/// — the fifth element is the services holder the driver holds for the run —
+/// and this row may not edit the driver.
 #[allow(clippy::needless_borrow)]
 async fn stage_environment(
     config: &mut RegionConfig,
     terrain: &Option<Arc<TerrainFrame>>,
     region_settings: &Option<Arc<ferroan_scene::RegionSettings>>,
     store: Arc<ferroan_scene::script_store::ScriptStore>,
+    instant_message: &mut Option<ferroan_region::instant_message_door::ScriptInstantMessage>,
 ) -> Result<
     (
         bool,
@@ -618,6 +639,19 @@ async fn stage_environment(
             tracing::warn!(
                 "ferroan-region: region start: scene chat sink not installed; whisper and shout are computed and dropped: {error}"
             );
+        }
+        // Q847: the instant-message door, installed over the same window as the
+        // chat sink's and for the same reason — the walk's first started item
+        // can call `llInstantMessage` on its first drive. A refusal leaves the
+        // region without a door and warns as the others do: the scene then
+        // answers the pin's null-module return (`LSLSystemAPI.cs` 1684-1685),
+        // which is the state Q369 shipped, so no recipient can tell a dropped
+        // message from one the grid took.
+        match ferroan_region::instant_message_door::ScriptInstantMessage::install(frame).await {
+            Ok(route) => *instant_message = Some(route),
+            Err(error) => tracing::warn!(
+                "ferroan-region: region start: instant-message door not installed; llInstantMessage is computed and dropped: {error}"
+            ),
         }
         let records = ferroan_region::region_scripts::start_loaded_scripts(
             frame,
@@ -2959,6 +2993,7 @@ async fn stage_shutdown(
     account_drive: &mut Option<tokio::task::JoinHandle<()>>,
     landmark_drive: &mut Option<tokio::task::JoinHandle<()>>,
     start_chat: &mut Option<Arc<Mutex<ferroan_region::region_scripts::StartChat>>>,
+    instant_message: &mut Option<ferroan_region::instant_message_door::ScriptInstantMessage>,
     mut http: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     stop_http: oneshot::Sender<()>,
     metrics_task: &mut Option<tokio::task::JoinHandle<std::io::Result<()>>>,
@@ -3153,6 +3188,14 @@ async fn stage_shutdown(
         chat.lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .close();
+    }
+    // Q847: the instant-message route's delivery thread joins at the same
+    // point, after the same aborts. The door stays on the frame: the thread's
+    // receiver dies with the thread, so a scene call still in flight finds its
+    // queue disconnected and drops its message instead of blocking the frame
+    // over a shutdown already under way.
+    if let Some(mut route) = instant_message.take() {
+        route.close();
     }
     // The owned seat, as `stage_register`'s abort cascade takes it.
     let mut seat = object_backup.take().map(BackupSink::Owned);
