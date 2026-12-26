@@ -458,6 +458,28 @@ impl TargetDrive {
         self.apid_target
     }
 
+    /// The stored linear move request — the target and the tau — as the
+    /// setter stored it (Q466a). A test seam, as [`Self::stored_rot_target`]
+    /// is: no write carries the stored request back, and the plan flags say
+    /// only whether a request acted.
+    #[cfg(test)]
+    pub(crate) fn stored_move(&self) -> ([f32; 3], f32) {
+        (self.move_target, self.move_tau)
+    }
+
+    /// The stored hover request — the height, the tau, the repel flag and the
+    /// surface the water flag picked (Q466a). A test seam, as
+    /// [`Self::stored_move`] is.
+    #[cfg(test)]
+    pub(crate) fn stored_hover(&self) -> (f32, f32, bool, HoverMeasure) {
+        (
+            self.hover_height,
+            self.hover_tau,
+            self.repel,
+            self.settings.measure,
+        )
+    }
+
     /// Mark a spin written since the last step (`_apidSpunByScript`,
     /// `JoltPrim.AngularTarget.cs` 97, written by the `RotationalVelocity` setter
     /// at 1602). The rotation target takes such a spin as the speed it starts
@@ -579,6 +601,54 @@ impl TargetDrive {
     #[must_use]
     pub fn armed(&self) -> bool {
         self.armed
+    }
+
+    /// Whether the scene's target set still holds this prim (Q466a):
+    /// [`Self::prepare`] clears the flag when neither request stands, and
+    /// the region host deregisters the prim when it does — the pin drops the
+    /// prim from `_targeted` when `StepTargets` answers false for both
+    /// (`JoltScene.cs` 2635-2636).
+    #[must_use]
+    pub fn targeted(&self) -> bool {
+        self.targeted
+    }
+
+    /// The hover surface the request's water flag picked (Q466a):
+    /// `llSetHoverHeight`'s and `llGroundRepel`'s integer answers
+    /// `PIDHoverType.Ground` (0) or `PIDHoverType.GroundAndWater` (1)
+    /// (`LSLSystemAPI.cs` 2409-2412, 2423-2426), and the region host points
+    /// the spring at it before the request lands. The water level itself
+    /// rides [`Self::set_environment`], which the Update-rate walk refreshes;
+    /// a [`TargetCommand::Hover`] that carries a level keeps its own path.
+    pub(crate) fn set_hover_measure(&mut self, measure: HoverMeasure) {
+        self.settings.measure = measure;
+    }
+
+    /// The environment facts the springs read, refreshed at every Update by
+    /// the region host (Q466a): the terrain span, the water level and the
+    /// part's script gravity — `(1 - buoyancy) * gravityModifier`, clamped
+    /// (`crate::gravity::script_gravity_factor`). A `llSetBuoyancy` landing
+    /// between Updates changes it: the pin's per-slice `SetGravity` reads the
+    /// actor's stored buoyancy live and does not dedupe against an external
+    /// write, so `applied` — the dedup's memory of the last factor written —
+    /// resets with the change and the next slice writes the new one.
+    pub(crate) fn set_environment(&mut self, span: GroundSpan, water: f32, script_gravity: f32) {
+        if script_gravity != self.settings.script_gravity {
+            self.applied = None;
+        }
+        self.settings.span = span;
+        self.settings.water = water;
+        self.settings.script_gravity = script_gravity;
+    }
+
+    /// The configured law (`JoltPrim.Targets.cs` 187): `StepTargets` copies
+    /// `BasicForcesBehaviour` into the plan every Update, before either
+    /// prepare reads it, so a mode the region reads between calls lands on
+    /// the next walk. Q466a's region host makes that copy; the
+    /// [`TargetCommand::SecondLife`] and [`TargetCommand::InWorldz`] shapes
+    /// carry the same switch for a caller that reaches the drive directly.
+    pub(crate) fn set_inworldz(&mut self, inworldz: bool) {
+        self.inworldz = inworldz;
     }
 
     /// Flags after [`Self::prepare`].

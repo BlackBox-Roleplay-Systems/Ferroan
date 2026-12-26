@@ -1658,15 +1658,18 @@ impl Physics {
     /// `SetCharacterCarry` (3989-3997): the velocity an avatar arrived with,
     /// which `StepCharacter` fades to its controls' intent (4213-4214 on the
     /// ground, 4153-4159 in flight). `JoltCharacter.SetMomentum`
-    /// (`JoltCharacter.cs` 378-389) is the pin's one caller. A non-finite
+    /// (`JoltCharacter.cs` 378-382) is the pin's one caller. A non-finite
     /// velocity is counted and refused, as the pin's non-finite guard counts
     /// it; the stored carry stays.
     ///
-    /// Ferroan has no caller yet, and Q153c (P3.15c) left it that way when it
-    /// wired the character to the production frame: the pin's caller is the
-    /// actor's `SetMomentum`, which Ferroan has not ported, and Ferroan's own
-    /// arrival zeroes the pose's velocity (`arrive_at_rest`) before its owner
-    /// creates the character, so an arrival carries no momentum to set.
+    /// Q511b (P4.G14.1b) gave this its first caller: the frame's local-teleport
+    /// arm, which writes the call's clamped velocity to a placed character's
+    /// carry as the pin's `PhysicsActor?.SetMomentum` (1995) does. Q153c (P3.15c)
+    /// left it without one when it wired the character to the production frame,
+    /// because the pin's caller is the actor's `SetMomentum`, which Ferroan had
+    /// not ported, and Ferroan's own arrival zeroes the pose's velocity
+    /// (`arrive_at_rest`) before its owner creates the character, so an arrival
+    /// carries no momentum to set.
     pub fn set_scene_character_carry(
         &self,
         handle: u32,
@@ -1856,7 +1859,14 @@ impl Physics {
     /// what `SetCharacterCarry` (3989-3997) stored through this rather than
     /// deriving 3995 inside the test, the way [`Self::scene_character_desired`]
     /// does for Q574's guard recording.
-    #[cfg(test)]
+    ///
+    /// Q511b (P4.G14.1b) gave [`Self::set_scene_character_carry`] its first
+    /// caller, the frame's local-teleport arm, and that arm's witness is in
+    /// `crates/ferroan-scene` - so this read-out is gated on the crate's
+    /// `test-support` feature as well as on `cfg(test)`, and `ferroan-scene`
+    /// enables it through its dev-dependency. An ordinary library consumer
+    /// still cannot reach it.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn scene_character_carry(&self, handle: u32) -> Result<Option<[f32; 3]>, NativeError> {
         self.with_scene(move |scene| Ok(scene.read_character_carry(handle)))
     }
@@ -1997,6 +2007,74 @@ impl Physics {
     pub fn set_scene_prim_float_on_water(&self, local: u32, on: bool) -> Result<(), NativeError> {
         self.with_scene(move |scene| {
             scene.set_prim_float_on_water(local, on);
+            Ok(())
+        })
+    }
+
+    /// `JoltPrim.Buoyancy` (`JoltPrim.cs` 2000–2014 at Pin10) for one placed
+    /// part, the Q466a scene route's write: the guard, InWorldz's 0.977-to-1
+    /// boundary, the unchanged skip, the stored `_buoyancy` and the gravity
+    /// factor the body rewrites with a wake (`ApplyScriptGravity`,
+    /// 2018–2024). A refusal is the guard's own `physics.prim-finite` report
+    /// and note, not an error: the call arrived and the pin's setter would
+    /// have ignored it too.
+    ///
+    /// # Errors
+    /// As [`Self::set_scene_prim_float_on_water`].
+    pub fn set_scene_prim_buoyancy(&self, local: u32, value: f32) -> Result<(), NativeError> {
+        self.with_scene(move |scene| {
+            scene.set_prim_buoyancy(local, value);
+            Ok(())
+        })
+    }
+
+    /// The move-to-target writes (`JoltPrim.Targets.cs` 89–118's `PIDTarget`,
+    /// `PIDTau` and `PIDActive`) for one placed part, the Q466a scene route's
+    /// write: an active request stores the target and the tau on the drive
+    /// the region scene hosts and registers the prim for its Update-rate
+    /// walk; a stop clears `PIDActive` and leaves the remembered target and
+    /// tau. The finiteness guard is the drive's own — a refused request
+    /// reports `physics.prim-finite` and stores nothing, as the pin's setter
+    /// refusals do — so this seam answers nothing about it.
+    ///
+    /// # Errors
+    /// As [`Self::set_scene_prim_float_on_water`].
+    pub fn set_scene_prim_move(
+        &self,
+        local: u32,
+        target: [f32; 3],
+        tau: f32,
+        active: bool,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| {
+            scene.set_prim_move(local, target, tau, active);
+            Ok(())
+        })
+    }
+
+    /// The hover writes (`JoltPrim.Targets.cs` 120–172's `PIDHoverHeight`,
+    /// `PIDHoverType`, `PIDHoverTau`, `PIDHoverRepel` and `PIDHoverActive`)
+    /// for one placed part, on the same standing as
+    /// [`Self::set_scene_prim_move`]'s: an active request stores the height
+    /// — clamped to ±4096, as the pin's setter does — the surface the water
+    /// flag picked, the tau and the repel flag, and registers the prim; the
+    /// zero height's and the stop's write clears `PIDHoverActive` and leaves
+    /// the remembered fields. The finiteness guard is the drive's own, as in
+    /// [`Self::set_scene_prim_move`].
+    ///
+    /// # Errors
+    /// As [`Self::set_scene_prim_float_on_water`].
+    pub fn set_scene_prim_hover(
+        &self,
+        local: u32,
+        height: f32,
+        hover_type: u8,
+        tau: f32,
+        repel: bool,
+        active: bool,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| {
+            scene.set_prim_hover(local, height, hover_type, tau, repel, active);
             Ok(())
         })
     }
