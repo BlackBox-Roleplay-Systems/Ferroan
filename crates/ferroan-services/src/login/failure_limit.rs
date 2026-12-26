@@ -820,7 +820,11 @@ mod tests {
     fn an_ipv6_address_is_counted_per_64_and_not_per_address() {
         let (gate, clock) = gate(2, 60_000, 30_000);
         let first: IpAddr = "2001:db8:1234:5678::1".parse().unwrap();
-        let same_prefix: IpAddr = "2001:db8:1234:5678::9abc".parse().unwrap();
+        // The two differ in the fifth group and not only in the tail, so the
+        // pair turns on the boundary itself: a narrowing that stopped short of
+        // /64 — /112, say — would leave them apart and fail the first assertion,
+        // where the old `::9abc` tail collapsed under any prefix from /64 down.
+        let same_prefix: IpAddr = "2001:db8:1234:5678:abcd::1".parse().unwrap();
         let next_prefix: IpAddr = "2001:db8:1234:5679::1".parse().unwrap();
         assert_eq!(
             FailureGate::address_key(first),
