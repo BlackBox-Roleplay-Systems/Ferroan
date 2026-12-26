@@ -4366,6 +4366,28 @@ static class Program
                 Body = "XmlRpcRefreshMap",
                 Members = unknownName,
             },
+
+            // The split's separator set, appended last rather than placed with
+            // the other `admin_acl_add` cases so the indices the crate entry,
+            // this README and the replay's skip list cite do not move.
+            new()
+            {
+                Label = "add a name whose halves are separated by a non-breaking space",
+                Method = "admin_acl_add",
+                Body = "XmlRpcAccessListAdd",
+                // 2021's split reads the set `char.IsWhiteSpace` reads and
+                // U+00A0 is in it, so the two halves resolve and the add
+                // succeeds; a reader that took the character as an ordinary one
+                // would leave a single part and answer case 11's out-of-range
+                // error. Measured at the pin: the deserializer boxes the name
+                // and splits on it, and `Users`' own `HtmlEncode` writes the
+                // character as the reference `&#160;`, which the deserializer
+                // decodes back. A body carrying U+001C never reaches the body at
+                // all — the deserializer refuses it — so that face is recorded
+                // in the crate entry and not as a case.
+                Members = byName + Users("Hank\u00A0Handset"),
+                Accounts = [("Hank", "Handset", AclAlpha)],
+            },
         ];
     }
 

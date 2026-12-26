@@ -2317,6 +2317,57 @@
       "search_refreshes": 0,
       "map_calls": [],
       "persistent": true
+    },
+    {
+      "label": "add a name whose halves are separated by a non-breaking space",
+      "method": "admin_acl_add",
+      "body": "XmlRpcAccessListAdd",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_add\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eusers\u003C/name\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003E0\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EHank\u0026#160;Handset\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61646465643c2f6e616d653e3c76616c75653e3c69343e313c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eadded\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "added",
+          "type": "Int32",
+          "value": 1
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Add Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Access List Add Request complete"
+        }
+      ],
+      "adding": [
+        "[RADMIN]: adding \u0022Hank\u00A0Handset\u0022 to ACL for \u0022Acl Fixture\u0022"
+      ],
+      "account_service": "AclAccountService",
+      "service_calls": [
+        "GetUserAccount name=Hank Handset scope=00000000-0000-4000-8000-000000000d02 -\u003E found principal 00000000-0000-4000-8000-000000000a01"
+      ],
+      "estate_service_calls": [
+        "StoreEstateSettings id=0 name=My Estate owner=00000000-0000-0000-0000-000000000000 public=True"
+      ],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [],
+          "access": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
     }
   ]
 }

@@ -833,7 +833,7 @@ async fn the_recorded_access_list_cases_answer_what_the_pin_answers() {
     let cases = recorded["cases"].as_array().expect("the cases");
     // An empty or short section would satisfy every assert below while
     // comparing nothing, so the count is asserted first.
-    assert_eq!(cases.len(), 45, "the fixture carries 45 access-list cases");
+    assert_eq!(cases.len(), 46, "the fixture carries 46 access-list cases");
     let scope: Uuid = recorded["scope_id"]
         .as_str()
         .expect("the scope")
