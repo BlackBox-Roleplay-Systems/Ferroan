@@ -400,10 +400,20 @@ fn tt_plan(script: &str, section: &str) -> Vec<TtLeg> {
             let secs = rest
                 .strip_suffix(");")
                 .unwrap_or_else(|| panic!("an llSleep that does not end in `);`: {line}"));
+            // Rounded, not truncated: the harness writes one decimal place and
+            // requires a whole hundred milliseconds, and a one-decimal reading
+            // times 1000.0 lands a hair under the integer often enough to
+            // matter — 32.3 s is 32299.999999999996, and three more leg lengths
+            // inside the harness's two-minute settle cap are the same. No leg
+            // this set carries is one of them, so the rounding changes no
+            // reading here; it is what keeps a leg added later from disagreeing
+            // with the recording's own `leg` line, which the comparison below
+            // holds it against.
             let ms = (secs
                 .parse::<f64>()
                 .unwrap_or_else(|error| panic!("{line}: {error}"))
-                * 1000.0) as u64;
+                * 1000.0)
+                .round() as u64;
             legs.push(TtLeg {
                 sleep_ms: ms,
                 calls: Vec::new(),
