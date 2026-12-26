@@ -1,0 +1,611 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+//! Q465 (P4.G8.2): the velocity and mass readouts — the nine calls the row
+//! names, the guards each one runs, and the two writes that move a body.
+//!
+//! This module is the frame's half of the row, per the busy-file rule:
+//! [`crate::frame`] carries only the `mod` line, the nine dispatch arms in
+//! name order and the `mod tests` line, and no body of one lives there.
+//!
+//! The pin's nine bodies are `LSLSystemAPI.cs` 2115-2122 (`llGetVel`),
+//! 2139 (`llGetOmega`), 2144-2148 (`llGetCenterOfMass`), 2372-2379
+//! (`llGetMass`), 2381 (`llGetMassMKS`), 2389-2399 (`llGetObjectMass`),
+//! 2669-2673 (`llSetAngularVelocity`), 2675-2679 (`llSetVelocity`) and 17493
+//! (`llGetEnergy`) at Pin10 7dbaf74dd6. The group side is
+//! `SceneObjectGroup.Velocity` 2019-2024, `GetMass` 6504-6512 and
+//! `GetCenterOfMass` 6515-6545; the part side is `SceneObjectPart.Velocity`
+//! 1046-1073, `AngularVelocity` 1097-1121, `SetVelocity` 2241-2263,
+//! `SetAngularVelocity` 2266-2288, `GetMass` 2712-2716, `GetCenterOfMass`
+//! 2718-2725 and `GetPartCenterOfMass` 2727-2731.
+//!
+//! `llGetAccel` (`LSLSystemAPI.cs` 2128-2133) is **Q465b's** and this row
+//! does not bind it: id 46501 stays free for it, and Ferroan carries no
+//! acceleration primitive for a handler to read — `ObjectPart.acceleration`
+//! (`objects.rs` 200) is written only by the archive and store loaders and
+//! read only by the outbound encoders, and the pin's own Jolt actor answers
+//! `Vector3.Zero` from a setter that discards its argument
+//! (`JoltPrim.cs` 1991).
+//!
+//! The three attachment branches — `llGetVel`'s and `llGetMass`'s wearer
+//! read and `llGetObjectMass`'s presence arm — are **Q465a's**, with the
+//! avatar's mass. Ferroan models no wearer: `SceneObjectGroup.AttachedAvatar`
+//! has no field here, so an attachment answers the pin's own
+//! null-presence fallback — `Vector3.Zero` from `llGetVel` and `0` from
+//! `llGetMass` — and `llGetObjectMass` of a key that names no part answers
+//! the pin's `sp == null` `0`. Each handler says so at its own branch.
+//!
+//! ## The worker and the stored cache
+//!
+//! The pin's two motion getters read the part's `m_velocity` and
+//! `m_angularVelocity` caches and refresh each from its actor only while
+//! `actor.IsPhysical` (`SceneObjectPart.cs` 1050-1058 and 1101-1109).
+//! Ferroan's actor is the physics worker's body, so [`Scene::motion`] reads
+//! the worker while one holds the part and the stored cache otherwise — the
+//! same two sources the pin's two halves read, in the same order.
+//!
+//! Mass is the one reading with no stored source. `SceneObjectPart.GetMass`
+//! is `pa is null ? 0 : pa.Mass` and a Ferroan part carries no mass column:
+//! its mass is Jolt's own body mass, computed from the part's shape and its
+//! `Density` (`stored_scene.rs`'s `physics_prims` handing
+//! [`ferroan_physics::PrimDynamics`] to the worker). With no worker every
+//! part answers the pin's `pa is null` zero, which is what a recording
+//! harness holds — the oracle runs no live physics — and the worker's
+//! magnitude is proved beside the recording, by the Jolt tests in
+//! `frame/tests/velocity_mass_worker.rs`, not by it.
+//!
+//! [`ferroan_physics::PrimDynamics`]: ferroan_physics::PrimDynamics
+
+use super::*;
+
+impl Scene {
+    // ── The nine Q465 readouts and writes ──────────────────────────────────
+
+    /// `llGetVel` (`LSLSystemAPI.cs` 2115-2122): a null host answers
+    /// `Vector3.Zero`, a worn group routes on to the wearer's
+    /// `ScenePresence.GetWorldVelocity` with the pin's own `?? Vector3.Zero`
+    /// behind it, and an unworn one answers `m_host.Velocity` — the part the
+    /// script is in, **not** the group's root, which is the one place this
+    /// row's three motion reads differ in scope (`llGetOmega` redirects to
+    /// the root and `llGetCenterOfMass` and `llGetMass` describe the group).
+    ///
+    /// The attachment branch is Q465a's and Ferroan models no wearer, so a
+    /// worn group answers the pin's fallback zero here: `World` is null in
+    /// the pin's own expression when no scene runs, and the `?.` chain
+    /// answers null into `?? Vector3.Zero` when the wearer is absent.
+    pub(super) fn scene_get_vel(&self, call: &SceneCall, physics: Option<&Physics>) -> SceneAnswer {
+        let zero = SceneAnswer::Value(SceneValue::Vector([0.0; 3]));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return zero;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return zero;
+        };
+        if facts.attachment {
+            // Q465a: the wearer's `GetWorldVelocity`
+            // (`ScenePresence.cs` 1078-1086). No wearer is modelled, so the
+            // pin's null-presence fallback is the whole of this branch.
+            return zero;
+        }
+        match self.motion(physics, local_id) {
+            Ok((linear, _)) => SceneAnswer::Value(SceneValue::Vector(linear)),
+            Err(error) => worker_silence("llGetVel", error),
+        }
+    }
+
+    /// `llGetOmega` (`LSLSystemAPI.cs` 2139):
+    /// `m_host?.ParentGroup?.RootPart.AngularVelocity ?? Vector3.Zero`. The
+    /// null host and the null group both answer zero, and the read is the
+    /// **root's** — the pin's `AngularVelocity` getter refreshes its cache
+    /// only while `ParentGroup.RootPart == this` (`SceneObjectPart.cs`
+    /// 1101-1109), so a child's own spin is never what this answers. The
+    /// pin carries no attachment branch here, and none is added: a worn
+    /// group's root is the attachment itself.
+    pub(super) fn scene_get_omega(
+        &self,
+        call: &SceneCall,
+        physics: Option<&Physics>,
+    ) -> SceneAnswer {
+        let zero = SceneAnswer::Value(SceneValue::Vector([0.0; 3]));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return zero;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return zero;
+        };
+        match self.motion(physics, facts.root_local_id) {
+            Ok((_, angular)) => SceneAnswer::Value(SceneValue::Vector(angular)),
+            Err(error) => worker_silence("llGetOmega", error),
+        }
+    }
+
+    /// `llGetMass` (`LSLSystemAPI.cs` 2372-2379): a null group answers `0`,
+    /// a worn group the wearer's `ScenePresence.GetMass` with the pin's own
+    /// `?? 0` behind it, and an unworn one `group.GetMass()` —
+    /// `SceneObjectGroup.cs` 6504-6512, the sum of every part's `GetMass`
+    /// over `m_parts.GetArray()`. The sum is the group's, so a script in a
+    /// child answers the whole object's mass and not its own.
+    ///
+    /// The wearer branch is Q465a's; with no wearer modelled a worn group
+    /// answers the pin's `0`.
+    pub(super) fn scene_get_mass(
+        &self,
+        call: &SceneCall,
+        physics: Option<&Physics>,
+    ) -> SceneAnswer {
+        let zero = SceneAnswer::Value(SceneValue::Float(0.0));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return zero;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return zero;
+        };
+        if facts.attachment {
+            return zero;
+        }
+        match self.group_states(physics, local_id) {
+            Ok(states) => match self.group_mass(local_id, &states) {
+                Some(mass) => SceneAnswer::Value(SceneValue::Float(mass)),
+                None => zero,
+            },
+            Err(error) => worker_silence("llGetMass", error),
+        }
+    }
+
+    /// `llGetMassMKS` (`LSLSystemAPI.cs` 2381): `100f * llGetMass()`, and
+    /// nothing of its own. The pin's `iwGetObjectMassMKS` (2388) is the same
+    /// hundred over `llGetObjectMass`, and no binding here carries it.
+    pub(super) fn scene_get_mass_mks(
+        &self,
+        call: &SceneCall,
+        physics: Option<&Physics>,
+    ) -> SceneAnswer {
+        let answer = self.scene_get_mass(call, physics);
+        let SceneAnswer::Value(SceneValue::Float(mass)) = answer else {
+            return answer;
+        };
+        SceneAnswer::Value(SceneValue::Float(100.0 * mass))
+    }
+
+    /// `llGetEnergy` (`LSLSystemAPI.cs` 17493): `=> 1.0f;` with the pin's
+    /// own comment "Halcyon: always 1.0". It reads no host, no velocity and
+    /// no mass, and the pin's known-defects table records it as a function
+    /// that always answers 1.0 (`Docs/PhloxKnownDefects.md` 872). Ferroan
+    /// reproduces the constant rather than computing kinetic energy: a
+    /// computed answer would diverge from the pin on every call, and the
+    /// recording carries the constant beside a moving body so the two cannot
+    /// be confused.
+    pub(super) fn scene_get_energy(&self, _call: &SceneCall) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Float(1.0))
+    }
+
+    /// `llGetCenterOfMass` (`LSLSystemAPI.cs` 2144-2148): a null group
+    /// answers `Vector3.Zero` and an unworn one
+    /// `ParentGroup.GetCenterOfMass()` — `SceneObjectGroup.cs` 6515-6545,
+    /// which answers an **absolute** region-coordinate centre. That is not
+    /// [`Scene::scene_get_inertia_data`]'s centre: `GetInertiaData`
+    /// (6547-6569) subtracts the group position and turns the result by the
+    /// conjugate of the root rotation, and neither step belongs here.
+    ///
+    /// The pin has no attachment branch on this call, so a worn group answers
+    /// its own group's centre.
+    pub(super) fn scene_get_center_of_mass(
+        &self,
+        call: &SceneCall,
+        physics: Option<&Physics>,
+    ) -> SceneAnswer {
+        let zero = SceneAnswer::Value(SceneValue::Vector([0.0; 3]));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return zero;
+        };
+        match self.group_states(physics, local_id) {
+            Ok(states) => match self.group_center_of_mass(local_id, &states) {
+                Some(center) => SceneAnswer::Value(SceneValue::Vector(center)),
+                None => zero,
+            },
+            Err(error) => worker_silence("llGetCenterOfMass", error),
+        }
+    }
+
+    /// `llGetObjectMass(string id)` (`LSLSystemAPI.cs` 2389-2399): a key
+    /// `UUID.TryParse` refuses answers `0`; a key that names a part answers
+    /// that part's `ParentGroup.GetMass()`, so any member of a linkset
+    /// answers the whole object's mass; a key that names a presence answers
+    /// `0.01` for a child agent and otherwise its
+    /// `ScenePresence.GetMass` (`ScenePresence.cs` 6281-6291); a key that
+    /// names neither answers `0`.
+    ///
+    /// The presence arm is Q465a's with the avatar's mass, so this row
+    /// answers the pin's `sp == null` zero for a key that names no part. The
+    /// argument is bounded as every key argument is: the shim reads the text
+    /// into the scene arena and frees it after the call, and the key itself
+    /// is one UUID. [`crate::omv_uuid_parsed`] is the pin's `TryParse` split
+    /// from its nil collapse, so an unparseable key and an explicit zero key
+    /// are told apart here as they are in the pin — both answer zero, for
+    /// different reasons, and the recording carries both.
+    pub(super) fn scene_get_object_mass(
+        &self,
+        call: &SceneCall,
+        physics: Option<&Physics>,
+    ) -> SceneAnswer {
+        let zero = SceneAnswer::Value(SceneValue::Float(0.0));
+        let Some(key) = call.args.texts.first() else {
+            // The pin's `llGetObjectMass()` with no argument does not compile
+            // to a call; a binding that arrives without its key is a Ferroan
+            // failure and the call dies as one.
+            return SceneAnswer::Failed("llGetObjectMass arrived without its key".into());
+        };
+        let Ok(text) = std::str::from_utf8(key) else {
+            // The shim hands the argument over as the bytes the script's text
+            // argument held. The pin's `UUID.TryParse` reads a string, and no
+            // byte sequence outside UTF-8 is one of its grammars, so the
+            // unparseable arm is the answer here too.
+            return zero;
+        };
+        let Some(key) = crate::omv_uuid_parsed(text) else {
+            return zero;
+        };
+        let Some(local_id) = self.objects.local_id_of_uuid(key) else {
+            // The pin's `World?.GetScenePresence(key) == null` arm. A presence
+            // is Q465a's, so a key naming neither a part nor a person answers
+            // the pin's `0` here.
+            return zero;
+        };
+        let Ok(states) = self.group_states(physics, local_id) else {
+            return zero;
+        };
+        match self.group_mass(local_id, &states) {
+            Some(mass) => SceneAnswer::Value(SceneValue::Float(mass)),
+            None => zero,
+        }
+    }
+
+    /// `llSetAngularVelocity(Vector3 force, int local)`
+    /// (`LSLSystemAPI.cs` 2669-2673): `m_host.ParentGroup.RootPart
+    /// .SetAngularVelocity(force, local != 0)`, and nothing else.
+    /// [`Scene::scene_set_spin`] carries the body both this and
+    /// `llSetVelocity` share.
+    pub(super) fn scene_set_angular_velocity(
+        &self,
+        call: &SceneCall,
+        physics: Option<&Physics>,
+    ) -> SceneAnswer {
+        self.scene_set_spin(call, physics, true)
+    }
+
+    /// `llSetVelocity(Vector3 force, int local)`
+    /// (`LSLSystemAPI.cs` 2675-2679): `m_host.ParentGroup.RootPart
+    /// .SetVelocity(force, local != 0)`, and nothing else. The call does not
+    /// make the prim physical — the pin's guard refuses a root with no
+    /// physical actor and stores nothing — so a non-physical object's call is
+    /// inert, as the pin's is.
+    pub(super) fn scene_set_velocity(
+        &self,
+        call: &SceneCall,
+        physics: Option<&Physics>,
+    ) -> SceneAnswer {
+        self.scene_set_spin(call, physics, false)
+    }
+
+    // ── The body the two writes share ──────────────────────────────────────
+
+    /// `SceneObjectPart.SetVelocity` (`SceneObjectPart.cs` 2241-2263) and
+    /// `SetAngularVelocity` (2266-2288), which are the same body twice over
+    /// but for the field each lands on: the group's `Velocity`, which is the
+    /// root's (`SceneObjectGroup.cs` 2019-2024), and the root's
+    /// `AngularVelocity` directly.
+    ///
+    /// The pin's five guards run in this order and each answers the binding's
+    /// void, its `return` being nothing a caller can see:
+    ///
+    /// 1. a null, deleted or in-transit group (2242-2243). Ferroan's store
+    ///    holds no in-transit group and a deleted part is hidden, so
+    ///    [`StoredScene::describe`] answering nothing is the whole of it.
+    /// 2. a worn group (2245-2246), "don't work on attachments (for now ??)"
+    ///    in the pin's own comment. Q465a's, and inert here as it is there.
+    /// 3. a vehicle root (2251-2252), "don't mess with vehicles":
+    ///    `root.VehicleType != (int)Vehicle.TYPE_NONE`. Ferroan's stored part
+    ///    carries the vehicle as [`crate::objects::ObjectPart::vehicle`],
+    ///    whose `kind` is that `VehicleType`, so a `Some` with a non-zero
+    ///    kind is the pin's refusal.
+    /// 4. the root's actor absent or not physical (2254-2257). This is the
+    ///    one guard of the row's that reads `IsPhysical` and not merely
+    ///    `PhysActor != null` — Q466a's three move and hover families read
+    ///    the actor alone — so Ferroan reads the stored `PrimFlags.Physics`
+    ///    bit beside [`StoredScene::holds_actor`], the admission test the
+    ///    pin's `PhysActor != null` is.
+    /// 5. then the local-frame turn (2259-2260): `pAngVel *= GetWorldRotation()`
+    ///    of the part the setter was called on. `llSetVelocity` and
+    ///    `llSetAngularVelocity` redirect to `ParentGroup.RootPart`
+    ///    (`LSLSystemAPI.cs` 2672, 2678), so that part **is** the root and a
+    ///    child script's ask turns by the root's rotation and not its own.
+    ///
+    /// What lands is the root's motion, through the part setter the pin's own
+    /// assignment reaches (`SceneObjectPart.Velocity` 1060-1073,
+    /// `AngularVelocity` 1112-1121): a value with a NaN or an infinite
+    /// component is replaced by `Vector3.Zero` — the pin's
+    /// `Util.IsNanOrInfinity` arm, not a refusal — the cache takes that value,
+    /// and the actor is written only while it is physical and, for the spin,
+    /// the part is the root. Ferroan normalises once, before either half, so
+    /// the worker is never handed a value it would refuse: its linear seam
+    /// only notes a refusal (`native.rs`'s `set_prim_linear`) while its
+    /// angular seam reports `physics.prim-finite`, and the pin has no such
+    /// report to reproduce.
+    ///
+    /// The worker's seam commands the body Jolt steps; with no worker the
+    /// stored part's own field takes the value, which is the cache the pin's
+    /// getter would have refreshed from that actor.
+    fn scene_set_spin(
+        &self,
+        call: &SceneCall,
+        physics: Option<&Physics>,
+        angular: bool,
+    ) -> SceneAnswer {
+        let name = if angular {
+            "llSetAngularVelocity"
+        } else {
+            "llSetVelocity"
+        };
+        let nothing = SceneAnswer::Value(SceneValue::Void);
+        // The pin's body dereferences `m_host` with no check, so a gone host
+        // throws where the body runs and the engine stops the script.
+        let Some(host) = self.scene_owner_local(&call.owner) else {
+            return gone_host(name);
+        };
+        let Some(facts) = self.objects.describe(host) else {
+            return nothing;
+        };
+        if facts.attachment {
+            return nothing;
+        }
+        let root = facts.root_local_id;
+        let Some(root_part) = self.objects.script_part(root) else {
+            return nothing;
+        };
+        if root_part
+            .vehicle
+            .as_ref()
+            .is_some_and(|vehicle| vehicle.kind != 0)
+        {
+            return nothing;
+        }
+        if !self.objects.holds_actor(root) || root_part.flags & crate::prim_flags::PHYSICS == 0 {
+            return nothing;
+        }
+        let Some(&force) = call.args.vectors.first() else {
+            return SceneAnswer::Failed(format!("{name} arrived without its vector").into());
+        };
+        let local = call.args.ints.first().copied().unwrap_or(0) != 0;
+        let force = if local {
+            // `pVel *= GetWorldRotation()` (2259-2260), turned by the `Vector3
+            // * Quaternion` matrix form `obb::rotate_vec` transcribes, the
+            // same one `AbsolutePosition`'s child offset goes through.
+            // `GetWorldRotation` of a root is `RotationOffset` (2760-2765),
+            // whose getter answers the **live** actor orientation while a
+            // physical root has one (997-1010) rather than the rotation the
+            // part was rezzed with, so the worker's own orientation is read
+            // first and the stored part's stands in where no worker reports
+            // the body.
+            let rotation = physics
+                .and_then(|physics| physics.scene_prim_state(root).ok().flatten())
+                .map(|state| state.rotation)
+                .or_else(|| self.objects.part_pose(root).map(|pose| pose.world_rotation));
+            let Some(rotation) = rotation else {
+                return nothing;
+            };
+            crate::obb::rotate_vec(force, rotation)
+        } else {
+            force
+        };
+        // `Util.IsNanOrInfinity` (1062-1066, 1114-1118): the pin stores zero
+        // for a non-finite component rather than refusing the call.
+        let force = normalise_motion(force);
+        if let Some(physics) = physics {
+            let written = if angular {
+                physics.set_scene_prim_angular(root, force)
+            } else {
+                physics.set_scene_prim_linear(root, force)
+            };
+            match written {
+                Ok(true) => {}
+                Ok(false) => {
+                    // The worker holds no body for the root. The pin's actor
+                    // write would have been a no-op on an actor that stopped
+                    // existing, and the stored cache still takes the value the
+                    // pin's setter assigns before it reaches the actor.
+                    let _ = self.store_motion(root, angular, &force);
+                }
+                Err(error) => return worker_silence(name, error),
+            }
+        } else {
+            let _ = self.store_motion(root, angular, &force);
+        }
+        nothing
+    }
+
+    /// The stored half of the pin's part setter: `m_velocity` and
+    /// `m_angularVelocity`, the two caches the getters at
+    /// `SceneObjectPart.cs` 1046-1073 and 1097-1121 serve. The pin's setter
+    /// assigns the cache before it reaches the actor and marks the group
+    /// nothing and schedules nothing, so the edit carries `(0, false, false)`
+    /// as Q480d's three plain part writes do.
+    fn store_motion(&self, root: u32, angular: bool, force: &[f32; 3]) -> bool {
+        let edit = if angular {
+            ScriptFieldEdit::AngularVelocity { angular: *force }
+        } else {
+            ScriptFieldEdit::Velocity { velocity: *force }
+        };
+        let effect = self.objects.apply_script_field(root, &edit);
+        self.offer_script_effect(&effect);
+        true
+    }
+
+    // ── The reads' two sources ─────────────────────────────────────────────
+
+    /// One part's motion as the pin's two getters answer it: the worker's
+    /// body readout while a worker holds the part, and the stored cache
+    /// otherwise. [`ferroan_physics::ScenePrimState::velocity`] and
+    /// `angular` are the actor's own caches, refilled from
+    /// `JPH_BodyInterface_GetLinearVelocity` and `GetAngularVelocity` on every
+    /// drain (`native.rs`'s `with_body`), so a value a write set a moment ago
+    /// reads back without a heartbeat — and a static body answers the motion
+    /// it was placed with, which is the pin's `m_velocity` for a part whose
+    /// actor is not physical.
+    fn motion(
+        &self,
+        physics: Option<&Physics>,
+        local: u32,
+    ) -> Result<([f32; 3], [f32; 3]), ferroan_physics::NativeError> {
+        if let Some(physics) = physics
+            && let Ok(Some(state)) = physics.scene_prim_state(local)
+        {
+            return Ok((state.velocity, state.angular));
+        }
+        let stored = self.objects.script_part(local);
+        Ok((
+            stored.as_ref().map_or([0.0; 3], |part| part.velocity),
+            stored
+                .as_ref()
+                .map_or([0.0; 3], |part| part.angular_velocity),
+        ))
+    }
+
+    /// What the worker reports for one group's part locals, keyed by local id
+    /// — [`Scene::inertia_answer`]'s read, which Q530's handler shares. An
+    /// unknown or hidden address answers an empty map without asking the
+    /// worker, and a direct call with no worker answers one too: every part
+    /// then takes the pin's `pa is null` arm, which is the actor-less
+    /// condition the recording harness holds.
+    fn group_states(
+        &self,
+        physics: Option<&Physics>,
+        local_id: u32,
+    ) -> Result<HashMap<u32, ferroan_physics::ScenePrimState>, ferroan_physics::NativeError> {
+        let Some(physics) = physics else {
+            return Ok(HashMap::new());
+        };
+        let Some(locals) = self.objects.group_locals(local_id) else {
+            return Ok(HashMap::new());
+        };
+        let read = physics.scene_prim_states(&locals)?;
+        let mut states = HashMap::new();
+        for (local, state) in locals.iter().zip(read) {
+            if let Some(state) = state {
+                states.insert(*local, state);
+            }
+        }
+        Ok(states)
+    }
+
+    /// `SceneObjectGroup.GetMass` (`SceneObjectGroup.cs` 6504-6512): the sum
+    /// of every part's `GetMass` (`SceneObjectPart.cs` 2712-2716,
+    /// `pa is null ? 0 : pa.Mass`) over `m_parts.GetArray()`, in store order.
+    /// A part the worker does not hold answers the pin's zero.
+    fn group_mass(
+        &self,
+        local_id: u32,
+        states: &HashMap<u32, ferroan_physics::ScenePrimState>,
+    ) -> Option<f32> {
+        let (_, parts) = self.objects.group_parts(local_id)?;
+        let mut total = 0.0f32;
+        for part in &parts {
+            if let Some(state) = states.get(&part.local_id) {
+                total += state.mass;
+            }
+        }
+        Some(total)
+    }
+
+    /// `SceneObjectGroup.GetCenterOfMass` (`SceneObjectGroup.cs` 6515-6545),
+    /// the absolute centre: the root actor's while the root carries the
+    /// `Physics` flag and the worker reports it — "physics knows better about
+    /// center of mass of physical prims" (6521) — and otherwise the
+    /// mass-weighted mean of every part's `GetPartCenterOfMass`
+    /// (`SceneObjectPart.cs` 2727-2731, the part actor's centre or its
+    /// `AbsolutePosition`), weighted by `1 / total` only when the total is
+    /// not zero, so a massless group's answer stays at zero instead of
+    /// dividing (6538-6543).
+    ///
+    /// This is [`StoredScene::inertia_data`]'s walk without its last two
+    /// steps: `GetInertiaData` (6547-6569) takes the group position off the
+    /// sum and turns the result by the conjugate of the root rotation, and
+    /// neither belongs to `GetCenterOfMass`. The two are separate methods at
+    /// the pin and answer different numbers, so the walk is written here
+    /// rather than shared and undone.
+    fn group_center_of_mass(
+        &self,
+        local_id: u32,
+        states: &HashMap<u32, ferroan_physics::ScenePrimState>,
+    ) -> Option<[f32; 3]> {
+        let (root, parts) = self.objects.group_parts(local_id)?;
+        let root_state = states.get(&root.local_id);
+        if root.flags & crate::prim_flags::PHYSICS != 0
+            && let Some(state) = root_state
+        {
+            return Some(state.center_of_mass);
+        }
+        let mut ptot = [0.0f32; 3];
+        let mut totmass = 0.0f32;
+        for part in &parts {
+            let state = states.get(&part.local_id);
+            let mass = state.map(|state| state.mass).unwrap_or(0.0);
+            let center = state.map(|state| state.center_of_mass).unwrap_or_else(|| {
+                // `AbsolutePosition` (`SceneObjectPart.cs` 1367-1374), the
+                // same expression `inertia_data` computes and the same
+                // `part_pose` answers.
+                if part.local_id == root.local_id {
+                    part.group_position
+                } else {
+                    let turned = crate::obb::rotate_vec(part.offset, root.rotation);
+                    [
+                        root.group_position[0] + turned[0],
+                        root.group_position[1] + turned[1],
+                        root.group_position[2] + turned[2],
+                    ]
+                }
+            });
+            ptot = [
+                ptot[0] + center[0] * mass,
+                ptot[1] + center[1] * mass,
+                ptot[2] + center[2] * mass,
+            ];
+            totmass += mass;
+        }
+        let divisor = if totmass == 0.0 { 0.0 } else { 1.0 / totmass };
+        Some([ptot[0] * divisor, ptot[1] * divisor, ptot[2] * divisor])
+    }
+}
+
+/// `Util.IsNanOrInfinity` (`SceneObjectPart.cs` 1062-1066 and 1114-1118):
+/// the pin replaces a non-finite value with `Vector3.Zero` before it stores
+/// or forwards one, so the replacement is the value, and a refusal would be
+/// a different behaviour. Component-wise, as the pin's is: .NET's
+/// `IsNanOrInfinity` tests the three components and the whole vector is
+/// replaced when any one of them fails.
+fn normalise_motion(force: [f32; 3]) -> [f32; 3] {
+    if force.iter().all(|component| component.is_finite()) {
+        force
+    } else {
+        [0.0; 3]
+    }
+}
+
+/// A worker that cannot answer, where C# has no equivalent: its actors live
+/// in the scene's own process, so a read that cannot be served is a Ferroan
+/// failure and the call dies as one, as Q530's inertia read dies
+/// (`frame.rs`'s `scene_get_inertia_data`).
+fn worker_silence(name: &str, error: ferroan_physics::NativeError) -> SceneAnswer {
+    SceneAnswer::Failed(format!("{name}: the worker did not answer: {error}").into())
+}
+
+/// The pin's null host on a body that dereferences `m_host` with no check:
+/// `llSetVelocity` runs `m_host.ParentGroup.RootPart.SetVelocity(...)`
+/// (`LSLSystemAPI.cs` 2677) and `llSetAngularVelocity` its twin (2671), so a
+/// gone part throws where the body runs and the engine stops the script. The
+/// same answer Q480d's three dereferencing writes give
+/// (`scene_part_camera.rs`'s `gone_host`), and the three getters' null host is
+/// a different answer — `Vector3.Zero`, which each handler carries.
+fn gone_host(function: &str) -> SceneAnswer {
+    SceneAnswer::Failed(
+        format!("{function}: the calling part is gone, which the pin's null host throws on").into(),
+    )
+}
