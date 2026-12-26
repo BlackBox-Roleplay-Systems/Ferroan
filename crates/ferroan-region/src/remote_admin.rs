@@ -3989,8 +3989,11 @@ fn install_refusal(refusal: HeightmapInstallRefusal) -> Throw {
 /// decoded through the URL grammar, which is what turns `file:///a%20b` into
 /// `/a b` — and every other name stands as the path it is. A `file:` name the
 /// grammar will not map to a path (a host that is not localhost, a
-/// non-hierarchical shape) stands as the path it is too, and answers the
-/// reader's own not-found text rather than a parse of its parts.
+/// non-hierarchical shape, and on Windows a host-less name that carries no
+/// drive letter, whose mapping that grammar reserves for `file:///C:/a%20b`)
+/// stands as the path it is too, and answers the reader's own not-found text
+/// rather than a parse of its parts. The mapping is the host's own: the test
+/// in `p577a_rules` carries one arm per host for that reason.
 fn xml2_source(filename: &str) -> String {
     reqwest::Url::parse(filename)
         .ok()
@@ -6537,17 +6540,48 @@ mod p577a_rules {
     /// leaves every other name as the path it is: the percent decoding, the
     /// localhost host, the host the grammar will not map, bare and relative
     /// names, a fetched scheme and a name that is not a URL at all.
+    ///
+    /// The `file:` rows are each host's own mapping and not one mapping. The
+    /// resolver is `Url::to_file_path`, whose Windows builder maps a host-less
+    /// name only through a drive letter and a named host to a UNC path, while
+    /// every other host maps the same name to its POSIX path; one arm of one
+    /// host cannot assert both. The drive-letter row below is the mapping .NET
+    /// answers for the same name — `LocalPath` `C:\tmp\a b.xml` for
+    /// `file:///C:/tmp/a%20b.xml`, measured on dotnet 10.0.15 — and the other
+    /// three Windows rows are read off that builder (`url` 2.5.8,
+    /// `file_url_segments_to_pathbuf_windows`) and not measured on a Windows
+    /// host. The non-Windows arm is measured on Linux, which macOS takes the
+    /// same code path through.
     #[test]
     fn the_xml2_source_resolves_file_urls_and_leaves_other_names_alone() {
-        assert_eq!(xml2_source("file:///tmp/a%20b.xml"), "/tmp/a b.xml");
-        assert_eq!(
-            xml2_source("file://localhost/tmp/scene.xml"),
-            "/tmp/scene.xml"
-        );
-        assert_eq!(
-            xml2_source("file://host/share/x.xml"),
-            "file://host/share/x.xml"
-        );
+        #[cfg(not(windows))]
+        {
+            assert_eq!(xml2_source("file:///tmp/a%20b.xml"), "/tmp/a b.xml");
+            assert_eq!(
+                xml2_source("file://localhost/tmp/scene.xml"),
+                "/tmp/scene.xml"
+            );
+            assert_eq!(
+                xml2_source("file://host/share/x.xml"),
+                "file://host/share/x.xml"
+            );
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(xml2_source("file:///C:/tmp/a%20b.xml"), r"C:\tmp\a b.xml");
+            assert_eq!(
+                xml2_source("file:///tmp/a%20b.xml"),
+                "file:///tmp/a%20b.xml"
+            );
+            assert_eq!(
+                xml2_source("file://localhost/tmp/scene.xml"),
+                "file://localhost/tmp/scene.xml"
+            );
+            assert_eq!(
+                xml2_source("file://host/share/x.xml"),
+                r"\\host\share\x.xml"
+            );
+        }
         assert_eq!(xml2_source("/tmp/scene.xml"), "/tmp/scene.xml");
         assert_eq!(xml2_source("scene.xml"), "scene.xml");
         assert_eq!(xml2_source("http://host/x.xml"), "http://host/x.xml");
@@ -6948,6 +6982,46 @@ mod p577a_rules {
         );
         assert!(has_boolean(&reply, "accepted", false), "{reply}");
         assert!(!reply.contains("<name>loaded</name>"), "{reply}");
+    }
+
+    /// A Windows host's own path is a file and not a URL, and which branch a
+    /// name takes is this side's decision on every host: the pin's gate
+    /// (`Uri.IsWellFormedUriString(file, UriKind.Absolute)`, 2679) answers
+    /// false for a DOS drive path — measured on dotnet 10.0.15 for
+    /// `C:\Users\x\body.r32`, `c:/foo`, `a://host/x` and `a:foo` — so
+    /// `LoadFromFile` (2690) runs there. The name below therefore reaches the
+    /// file branch's not-found throw, which names it back, on this host as
+    /// well, and not the URL branch's transport text. A one-letter scheme read
+    /// as a URL is what made a Windows temp path answer the fetch's refusal on
+    /// `windows-latest` where the pin answers a file load; this test is red on
+    /// that reading here too, and it is the witness the host-bound source test
+    /// cannot be on a Linux CI job.
+    #[tokio::test]
+    async fn a_windows_drive_path_takes_the_file_branch_on_every_host() {
+        let file = r"C:\Users\runner\AppData\Local\Temp\ferroan-q734\body.r32";
+        let reply = call(
+            &seated(),
+            &admin_request(
+                ADMIN_LOAD_HEIGHTMAP,
+                &format!(
+                    "{}{}",
+                    string_member("region_id", REGION_ID),
+                    string_member("filename", file)
+                ),
+            ),
+        )
+        .await;
+        assert!(
+            has_string(
+                &reply,
+                "error",
+                &format!(
+                    "unable to load heightmap: file {file} not found (or permissions do not allow access"
+                )
+            ),
+            "{reply}"
+        );
+        assert!(has_boolean(&reply, "accepted", true), "{reply}");
     }
 
     /// The URL path's three faces (2679–2692): a served `.r32` body reaches

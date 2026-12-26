@@ -183,8 +183,30 @@ pub async fn fetch(url: &str) -> Result<Vec<u8>, FetchFailure> {
 /// here as it does at the pin, and both then refuse it: the pin inside its
 /// `HttpClient`, this side inside the bounded fetch, which reports the
 /// transport failure. `docs/found/Q734.md` records the reading.
+///
+/// One edge the two grammars do not diverge on, and this side had to be told:
+/// .NET reads an ASCII letter before the colon as a DOS drive path and not as a
+/// scheme, and its well-formedness gate refuses that reading, so a Windows
+/// host's own path reaches `LoadFromFile` (2690) at the pin. Measured on
+/// dotnet 10.0.15 — the gate answers false for `C:\Users\x\body.r32`,
+/// `C:\foo`, `c:/foo`, `z:/foo`, `a://host/x` and `a:foo`, each of which the
+/// `url` crate parses as a one-letter scheme, and true for every multi-letter
+/// scheme tried — so a one-letter scheme is not an absolute URL here either.
+/// Without it a Windows host's temp path took this side's URL branch and
+/// answered the fetch's transport text where the pin answers a file load. The
+/// gate's other measured divergence, a name carrying a character that must be
+/// escaped (`http://host/a b.xml`, which .NET refuses and this parser accepts
+/// by escaping it into the request), is left standing: both sides refuse the
+/// name and only the texts differ, and closing it needs .NET's
+/// well-formedness character rules ported and measured, which this row does
+/// not carry.
 pub fn is_absolute_url(text: &str) -> bool {
-    reqwest::Url::parse(text).is_ok()
+    match reqwest::Url::parse(text) {
+        // A DOS drive path: .NET reads the letter as a drive, not a scheme.
+        Ok(url) if url.scheme().len() == 1 => false,
+        Ok(_) => true,
+        Err(_) => false,
+    }
 }
 
 /// Whether `text` carries an `http` or `https` scheme — the two the v2 XML
@@ -587,6 +609,38 @@ mod tests {
             error.to_string(),
             "An error occurred while sending the request."
         );
+    }
+
+    /// The pin's gate reads a DOS drive path as a path and not as a URL, so a
+    /// Windows host's own name takes the file branch here as it does there:
+    /// measured false on dotnet 10.0.15 for every one-letter form below, and
+    /// each of those is a name the `url` crate parses as a one-letter scheme —
+    /// which is how a Windows temp path reached this side's fetch and answered
+    /// the transport text where the pin answers a file load. The multi-letter
+    /// rows hold the other side: the gate answers true for them, so narrowing
+    /// the predicate to the two http schemes reddens them.
+    #[test]
+    fn a_dos_drive_path_is_a_file_and_not_a_url() {
+        for text in [
+            r"C:\Users\runner\AppData\Local\Temp\body.r32",
+            r"C:\foo",
+            "c:/foo",
+            "z:/foo",
+            "a://host/x",
+            "a:foo",
+        ] {
+            assert!(
+                !is_absolute_url(text),
+                "{text} is a drive path, so the pin's gate refuses it"
+            );
+        }
+        for text in [
+            "file:///tmp/terrain.r32",
+            "http://host/x.r32",
+            "https://host/x.r32",
+        ] {
+            assert!(is_absolute_url(text), "{text} is an absolute URL");
+        }
     }
 
     #[tokio::test]
