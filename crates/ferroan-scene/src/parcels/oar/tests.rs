@@ -165,7 +165,12 @@ fn b64(bytes: &[u8]) -> String {
 /// The oracle's record of one `LandData`. An id that is neither a file's nor
 /// an existing parcel's is `random`.
 fn record(parcel: &OarParcel, known: &HashSet<Uuid>) -> Value {
-    record_parcel(&parcel.data, &parcel.bitmap, known, json!(parcel.data.claim_date))
+    record_parcel(
+        &parcel.data,
+        &parcel.bitmap,
+        known,
+        json!(parcel.data.claim_date),
+    )
 }
 
 /// [`record`] over a parcel the region holds rather than one a load read, with
@@ -578,9 +583,7 @@ async fn every_install_matches_pin8() {
             want.parcels.len(),
             "{name}: installed parcel count"
         );
-        for (index, (parcel, pin)) in
-            installed.parcels().iter().zip(&want.parcels).enumerate()
-        {
+        for (index, (parcel, pin)) in installed.parcels().iter().zip(&want.parcels).enumerate() {
             let bitmap = match installed.stored_bitmap(parcel.local_id) {
                 Some(bytes) => bytes.to_vec(),
                 // A generated parcel has no row, and the pin's SetLandBitmap
