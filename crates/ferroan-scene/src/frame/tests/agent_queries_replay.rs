@@ -746,7 +746,7 @@ const BOUND_AT: [[f32; 3]; 4] = [RESIDENT_AT, WEST_AT, MIDDLE_AT, EAST_AT];
 /// third agent's batch, so the two batches before it are already accumulated in
 /// the walk's counters when the refusal fires. Four over 2,500 are 10,000
 /// answers at 820,000, under the budget by 228,576.
-const BOUND_PRESENCES: usize = 4;
+const BOUND_PRESENCES: usize = BOUND_AT.len();
 const BOUND_OVER_DETAILS: usize = 5_000;
 const BOUND_UNDER_DETAILS: usize = 2_500;
 
@@ -771,15 +771,15 @@ fn bound_details(count: usize) -> Vec<ListValue> {
 
 /// The frame the two bound tests run on: no parts and no parcels, and four
 /// seated presences. The region scope reads no land and the zero corners make
-/// the box inert, so the walk's only work is the details leg and the three
+/// the box inert, so the walk's only work is the details leg and the presence
 /// filters a seated, non-child, non-god presence passes.
 fn bound_frame() -> TerrainFrame {
     let frame = agent_queries_frame(None, Vec::new());
-    for index in 0..BOUND_PRESENCES {
+    for (index, at) in BOUND_AT.iter().enumerate() {
         seat(
             &frame,
             Uuid::from_u128(AGENT_QUERIES_BOUND_BASE + index as u128),
-            BOUND_AT[index],
+            *at,
         );
     }
     frame
