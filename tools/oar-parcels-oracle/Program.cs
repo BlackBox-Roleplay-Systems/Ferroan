@@ -253,9 +253,17 @@ static class Program
         protected override IConfigSource GetConfig() => new IniConfigSource();
     }
 
-    static object Record(LandData land, HashSet<UUID> knownIds) => new
+    /// <param name="claimDate">
+    /// Overrides the recorded claim date, or null to record the parcel's own.
+    /// The parcels <c>CreateDefaultParcel</c> (322) and the auto-create branch
+    /// (1957) generate take <c>Util.UnixTimeSinceEpoch</c>, which is the wall
+    /// clock and so cannot sit in a fixture the verifier rebuilds and compares
+    /// byte for byte; the install leg passes a marker for those and the load
+    /// leg, whose parcels all arrive in a file, passes none.
+    /// </param>
+    static object Record(LandData land, HashSet<UUID> knownIds, object claimDate = null) => new
     {
-        globalId = knownIds.Contains(land.GlobalID) ? land.GlobalID.ToString() : "random",
+        globalId = Named(land.GlobalID, knownIds),
         localId = land.LocalID,
         name = land.Name,
         description = land.Description,
@@ -266,7 +274,7 @@ static class Program
         auctionId = land.AuctionID,
         authBuyerId = land.AuthBuyerID.ToString(),
         category = (int)(sbyte)land.Category,
-        claimDate = land.ClaimDate,
+        claimDate = claimDate ?? land.ClaimDate,
         claimPrice = land.ClaimPrice,
         salePrice = land.SalePrice,
         status = (int)(sbyte)land.Status,
@@ -304,6 +312,166 @@ static class Program
             expires = entry.Expires,
         }).ToArray(),
     };
+
+    static readonly FieldInfo LandIdListField = typeof(LandManagementModule)
+        .GetField("m_landIDList", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+    /// <summary>
+    /// <c>m_landIDList</c>, the cell map: one local id per 4 m cell, zero where
+    /// no parcel holds it. Both the wire bitmap and the viewer overlay read it.
+    /// <para>
+    /// Recorded run-length encoded in row-major order — one
+    /// <c>[local id, count]</c> pair per run of equal cells, the first run the
+    /// cell at (0, 0) — because 4,096 cells for a 256 m region and 16,384 for a
+    /// 512 m one, a case as rows, is a dump. The encoding keeps every cell, so a
+    /// difference still localises to a run.
+    /// </para>
+    /// </summary>
+    static int[][] ReadGrid(LandManagementModule land)
+    {
+        var grid = (int[,])LandIdListField.GetValue(land)!;
+        int width = grid.GetLength(0);
+        int height = grid.GetLength(1);
+        var runs = new List<int[]>();
+        int current = grid[0, 0];
+        int count = 0;
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                int cell = grid[x, y];
+                if (cell == current)
+                {
+                    count++;
+                    continue;
+                }
+                runs.Add([current, count]);
+                current = cell;
+                count = 1;
+            }
+        }
+        runs.Add([current, count]);
+        return runs.ToArray();
+    }
+
+    /// <summary>
+    /// The install leg (Q221, row P2.0e4.6b): the hand-off
+    /// <c>LoadParcels</c> made at <c>ArchiveReadRequest.cs</c> 1011-1028, run by
+    /// the pin's own <c>LandManagementModule</c> over a second region seeded with
+    /// the parcels the first held. <c>null</c> is the answer for a load that
+    /// never reached <c>LandChannel.Clear</c> — its file list was empty
+    /// (886-890) or it threw first — and is itself the witness that such a load
+    /// leaves the region's parcels alone.
+    /// </summary>
+    /// <param name="held">
+    /// The old parcels, as the first region's land channel handed them to
+    /// <c>AllParcels</c> (906). Each is a fresh <c>LandObject</c>, so seeding the
+    /// second region through <c>AddLandObject</c> (739-828) gives it local ids
+    /// and grid cells of its own.
+    /// </param>
+    /// <param name="cleared">
+    /// The argument <c>Clear</c> took, through the stand-in channel. One entry
+    /// means the load got as far as 1012.
+    /// </param>
+    /// <param name="stored">
+    /// The list <c>TriggerIncomingLandDataFromStorage</c> received at 1028. Null
+    /// when the load threw between the clear and the trigger, which is the case
+    /// where the pin leaves a region with no parcels at all.
+    /// </param>
+    static object Install(Case c, List<ILandObject> held, List<bool> cleared, List<LandData> stored,
+        HashSet<UUID> known)
+    {
+        if (cleared.Count != 1)
+            return null;
+
+        var info = new RegionInfo
+        {
+            RegionName = "Fixture",
+            ScopeID = Scope,
+            RegionSizeX = c.RegionSize,
+            RegionSizeY = c.RegionSize,
+        };
+        info.EstateSettings.EstateOwner = c.ZeroEstateOwner ? UUID.Zero : EstateOwner;
+        var scene = new FixtureScene(info);
+        // A real region runs a dwell module, and LandObject's storage
+        // constructor (339-376) zeroes LandData.Dwell when the scene has none
+        // (372-373). The stub stands in for a module nothing on this path calls,
+        // so the archive's own dwell stays observable instead of an artefact.
+        scene.RegisterModuleInterface<IDwellModule>(InputProxy.For<IDwellModule>((m, a) =>
+            m is "GetDwell" ? 0 : Unexpected(m)));
+        var config = new IniConfigSource();
+        // The prim count module goes in before the land module: AddLandObject
+        // (750-751) takes each parcel's counts and FinalizeLandPrimCountUpdate
+        // (1184) reads them, and with none registered the recount fails inside
+        // the event manager's per-delegate catch and SimwideArea never moves.
+        // The region holds no prims, so every count the module answers is zero.
+        var prims = new PrimCountModule();
+        prims.Initialise(config);
+        prims.AddRegion(scene);
+        // LandManagementModule.AddRegion ends in RegisterCommands (2698-2716),
+        // which reads MainConsole.Instance.Commands.
+        var commands = InputProxy.For<ICommands>((m, _) =>
+            m.StartsWith("AddCommand", StringComparison.Ordinal) ? null : Unexpected(m));
+        MainConsole.Instance = InputProxy.For<ICommandConsole>((m, _) =>
+            m == "get_Commands" ? commands : Unexpected(m));
+
+        var land = new LandManagementModule();
+        land.Initialise(config);
+        land.AddRegion(scene);
+        land.RegionLoaded(scene);
+
+        // Seed the old parcels. SetLandBitmapFromByteArray (1195-1198) is the
+        // pin's own decode of the stored bytes, so the grid the second region
+        // starts from is not this oracle's encoding of it. The adds fire before
+        // the subscriptions below, so only the install's own events are
+        // recorded.
+        foreach (ILandObject parcel in held)
+        {
+            var seeded = new LandObject(parcel.LandData, scene);
+            seeded.SetLandBitmapFromByteArray();
+            land.AddLandObject(seeded);
+        }
+
+        var removed = new List<string>();
+        scene.EventManager.OnLandObjectRemoved += id => removed.Add(Named(id, known));
+        var added = new List<string>();
+        // A parcel AddLandObject refuses for overlapping an older one arrives as
+        // a gap: 1914 adds whatever the call returned and 1976 fires only for a
+        // non-null one, so `offered` against `added` is the refusal.
+        scene.EventManager.OnLandObjectAdded += parcel => added.Add(Named(parcel.LandData.GlobalID, known));
+
+        land.Clear(cleared[0]);
+        scene.EventManager.TriggerIncomingLandDataFromStorage(stored ?? []);
+
+        return new
+        {
+            setupDefaultParcel = cleared[0],
+            offered = stored?.Count ?? 0,
+            removed = removed.ToArray(),
+            added = added.ToArray(),
+            // In local id order, which is the order AddLandObject assigned them
+            // and therefore the order the pin fires TriggerLandObjectAdded in.
+            // A parcel whose land data is not one the load handed over at 1028 is
+            // one the module generated — CreateDefaultParcel (316) or the
+            // auto-create branch (1953) — and its claim date is the clock.
+            parcels = land.AllParcels()
+                .OrderBy(parcel => parcel.LandData.LocalID)
+                .Select(parcel => Record(parcel.LandData, known,
+                    stored is not null && stored.Any(data => ReferenceEquals(data, parcel.LandData))
+                        ? null
+                        : "generated"))
+                .ToArray(),
+            grid = ReadGrid(land),
+        };
+    }
+
+    /// <summary>
+    /// A global id the way the fixture spells it: its own when a parcel file or
+    /// the region parcels named it, and <c>random</c> otherwise. The ids
+    /// <c>LandData</c> generates are not the same on every run, and the verifier
+    /// rebuilds the fixture and compares it byte for byte.
+    /// </summary>
+    static string Named(UUID id, HashSet<UUID> known) => known.Contains(id) ? id.ToString() : "random";
 
     static object Observe(Case c, Dictionary<string, string> files, string emptyArchive)
     {
@@ -382,6 +550,7 @@ static class Program
             clear = cleared.Select(setup => new { setupDefaultParcel = setup }).ToArray(),
             parcels = stored?.Select(land => Record(land, known)).ToArray(),
             kept = stored is null ? 0 : stored.Count(land => existing.Any(e => ReferenceEquals(e.LandData, land))),
+            install = Install(c, existing, cleared, stored, known),
             calls,
         };
     }
