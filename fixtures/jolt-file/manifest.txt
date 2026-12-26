@@ -55,6 +55,7 @@ console
 sensor
 avatar-status
 vehicle-status
+sit-status
 physics-enabled
 sculpt
 targets

@@ -76,7 +76,7 @@ pub fn load_raw32(bytes: &[u8]) -> Result<Heightmap, TerrainError> {
             store(&mut cells[index(edge, x, y)?], value);
         }
     }
-    Ok(Heightmap::from_cells(edge, edge, cells))
+    Ok(Heightmap::from_loader_cells(edge, edge, cells))
 }
 
 /// `RAW32.SaveStream` (RAW32.cs 159-174): one little-endian float per cell,
@@ -154,7 +154,7 @@ pub(crate) fn load_raw32_section(
             curr_x = curr_x.checked_add(1).ok_or(TerrainError::Raw32)?;
         }
     }
-    Ok(Heightmap::from_cells(width_i, height_i, cells))
+    Ok(Heightmap::from_loader_cells(width_i, height_i, cells))
 }
 
 /// `LoadStream`'s dimension trim. A square above [`MAX_EDGE`] reports
@@ -330,6 +330,49 @@ mod tests {
         let map = load_raw32(&input).unwrap();
         assert_eq!(map.width(), 256);
         assert_eq!(le_bytes(&map), read("trim-out.r32"));
+    }
+
+    /// The taints a RAW32 load leaves on the channel it returns: `RAW32
+    /// .LoadStream` writes every sample through `TerrainChannel`'s indexer, so
+    /// a sample that differs from the `ClearLand(0f)` base taints its 16 m
+    /// patch. The recorded channel node cannot carry this, because the replay
+    /// reads the live frame map's taints and the frame's terrain check has
+    /// spent them by then; the direction-A reading compares the count instead.
+    #[test]
+    fn a_load_taints_the_patches_its_non_zero_samples_touched() {
+        let mut cells = vec![0.0f32; 256 * 256];
+        // One sample in each of five patches of the 16 by 16 grid.
+        for (x, y) in [(0, 0), (255, 0), (16, 32), (0, 255), (255, 255)] {
+            cells[y * 256 + x] = 12.5;
+        }
+        // Two samples the indexer drops or does not store, in a patch of their
+        // own: a NaN is never stored (`store`), and −0 compares equal to the
+        // base, so patch 12 stays clear.
+        cells[10 * 256 + 200] = f32::NAN;
+        cells[10 * 256 + 201] = -0.0;
+        let mut body = Vec::with_capacity(cells.len() * 4);
+        for value in &cells {
+            body.extend_from_slice(&value.to_le_bytes());
+        }
+
+        let mut map = load_raw32(&body).unwrap();
+        assert_eq!(map.width(), 256);
+        assert_eq!(map.tainted_patches(), 5, "five patches hold a sample");
+        // `px + py * 16`: (0,0) 0, (255,0) 15, (16,32) 33, (0,255) 240,
+        // (255,255) 255.
+        assert_eq!(
+            map.check_terrain_updates(),
+            vec![0, 15, 33, 240, 255],
+            "the check answers those five, ascending"
+        );
+        assert!(map.terrain_tick_pending(), "the check raised the save flag");
+
+        // An all-zero file taints nothing, as the review notes: the indexer
+        // does not taint a cell the base already holds.
+        let mut flat = load_raw32(&vec![0u8; 256 * 256 * 4]).unwrap();
+        assert_eq!(flat.tainted_patches(), 0);
+        assert_eq!(flat.check_terrain_updates(), Vec::<i32>::new());
+        assert!(!flat.terrain_tick_pending());
     }
 
     #[test]
