@@ -7751,6 +7751,12 @@ impl TerrainFrame {
     /// [`Self::ground`] height, the arithmetic `work_for` runs for the
     /// descriptor it posts. An error when the region has no map, as
     /// [`Self::ground`] is.
+    ///
+    /// A region the stand-in owns is answered the pose it asked about and not a
+    /// centre, because the pin applies `ArrivalCentreZ` only inside the Jolt
+    /// module's `CreateAvatar` (`JoltScene.cs` 1164-1221 at Pin10) and every
+    /// other backend takes the position as given. The region needs no branch on
+    /// the owner: it asks, and the answer is the number its record keeps.
     pub fn arrival_centre(&self, position: [f32; 3]) -> Result<Pending<[f32; 3]>, TerrainError> {
         if !self.has_map {
             return Err(TerrainError::NoMap);
@@ -10237,7 +10243,15 @@ fn answer(
             let _ = reply.send(scene.allow_land_resell);
         }
         Request::ArrivalCentre { position, reply } => {
-            let _ = reply.send(character::arrival_centre_for(map, position));
+            // Q829: the owner decides, through the one function both doors read.
+            // A region the stand-in owns answers the pose it was asked about,
+            // which is the seat `terrain_login` lifted to and the number its
+            // record keeps, so the row, the packet and the step are one number.
+            let _ = reply.send(character::arrival_centre_lifted(
+                scene.pose_owner,
+                map,
+                position,
+            ));
         }
         Request::ArrivalOverlay {
             agent,
@@ -10310,18 +10324,24 @@ fn answer(
             // `MoveAgentIntoRegion`, by which time the getter has written
             // `m_pos = PhysicsActor.Position` and returned it
             // (`ScenePresence.cs` 784-790, 2325-2331, 2375, 2451 at Pin10), so
-            // the packet carries the centre `CreateAvatar` spawns the actor at,
-            // which is the number the create loop derives from the pose the
-            // frame keeps. A region that seats the avatar before it serves the
-            // login holds that seat here, and the packet has to carry the
-            // centre or the wire and `GridUser` report two numbers (Q829). The
-            // record keeps its own pose and the next drain writes the actor
-            // onto it, as the getter writes the actor onto `m_pos` at that same
-            // re-read. A frame with no heightmap answers no centre, where
-            // `TerrainFrame::arrival_centre` refuses too.
-            if let Some(terrain) = map {
-                pose.position = character::arrival_centre_for(Some(terrain), pose.position);
-            }
+            // on a region whose character is Jolt's the packet carries the
+            // centre `CreateAvatar` spawns the actor at, which is the number the
+            // create loop derives from the pose the frame keeps. A region that
+            // seats the avatar before it serves the login holds that seat here,
+            // and the packet has to carry the centre or the wire and `GridUser`
+            // report two numbers (Q829). The record keeps its own pose and the
+            // next drain writes the actor onto it, as the getter writes the
+            // actor onto `m_pos` at that same re-read.
+            //
+            // The gate is the pose owner and not the heightmap, and it is the
+            // same one the region's own ask goes through: `ArrivalCentreZ` has
+            // one production caller, inside the Jolt module's `CreateAvatar`, so
+            // a region the stand-in owns answers the seat its record keeps and
+            // the packet, the row and the step stay one number. Lifting on the
+            // map alone put the centre in this packet while chat read the seat
+            // out of the record, which is what the merge queue's chat leg
+            // refused.
+            pose.position = character::arrival_centre_lifted(scene.pose_owner, map, pose.position);
             // The fields, not the property: no parcel-cross check. The sends
             // below read the parcel (`ScenePresence.cs` 2407–2422, then 2482).
             scene.stamp_arrival_parcel(agent);

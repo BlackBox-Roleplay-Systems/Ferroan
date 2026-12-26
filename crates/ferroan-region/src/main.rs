@@ -18782,10 +18782,33 @@ mod tests {
     /// literal written from the formula would be the number Ferroan's arithmetic
     /// gives over the same cell, so a lift wrong in the same way as the literal
     /// would have passed.
+    ///
+    /// The region is opened through `with_region_ini` on an ini that says
+    /// `physics = Jolt`, because Q829 gates the lift on the pose owner and not on
+    /// the map: `ArrivalCentreZ` has one production caller, inside the Jolt
+    /// module's `CreateAvatar`, so a region on D38's stand-in reports the seat
+    /// and this row would read 25.81.
     #[tokio::test]
     async fn the_region_reports_the_centre_the_character_is_created_at() {
         let map = ferroan_scene::Heightmap::from_cells(256, 256, vec![25.0; 256 * 256]);
-        let frame = Arc::new(TerrainFrame::start_region(Some(map), None).unwrap());
+        // Q829: a Jolt region, opened through the one door that resolves the
+        // operator's ini. `start_region` hands a config no door resolves, so its
+        // frame answers D38's stand-in and the arrival is the seat; the same map
+        // and the same login through that door answer 25.81 and redden below.
+        let frame = Arc::new(
+            TerrainFrame::with_region_ini(
+                Some(map),
+                None,
+                Arc::default(),
+                None,
+                Default::default(),
+                true,
+                true,
+                String::new(),
+                Config::parse("[Startup]\nphysics = Jolt\n").expect("the region ini"),
+            )
+            .unwrap(),
+        );
         let mut harness = Harness::with_god_account(Some(frame)).await;
         let expect = harness.admit(false, false).await;
         let socket = open(&harness, expect).await;

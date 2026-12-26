@@ -43,9 +43,15 @@ byte for byte.
 Every assertion that anchors the centre reads `online.arrival_position`
 from this file and nothing else from it.
 `crates/ferroan-scene/src/frame/tests/character.rs` anchors the frame's
-arrival answer and the centre it answers back at itself;
-`crates/ferroan-region/src/main.rs` anchors the `Position` the region
-posts to GridUser; and `xtask/src/script_teleport_capture.rs` anchors the
-spawn constant the live harness asserts against. No assertion reads
-`online.last_position`, which is recorded because the C# run stored the
-settled pose and the centre together.
+arrival answer and the centre it answers back at itself, on a region whose
+ini says `physics = Jolt` — the regime this capture was taken in, and the
+only one Q829 lifts on; `crates/ferroan-region/src/main.rs` anchors the
+`Position` the region posts to GridUser through a frame opened with the same
+key. No assertion reads `online.last_position`, which is recorded because
+the C# run stored the settled pose and the centre together.
+
+`xtask/src/script_teleport_capture.rs` read this file until Q829's gate
+moved to the pose owner. That leg runs without `--physics`, so its Ferroan
+home is a region the stand-in owns and its spawn is the `movement_z` seat,
+0.25 m below the centre captured here; the constant and the assertion that
+compared it to this file went back together.

@@ -283,6 +283,24 @@ fn captured_arrival_centre() -> [f32; 3] {
         .expect("the capture's arrival position is three decimals")
 }
 
+/// A rig scene on a region whose ini says `physics = Jolt`, so its pose owner is
+/// the character leg (Q829).
+///
+/// A rig scene is hand-built and no door resolves an ini for it, so the owner is
+/// resolved here through the one function `TerrainFrame::with_region_ini` calls
+/// rather than written as a variant, and
+/// `the_door_hands_open_scene_the_ini_it_was_given` proves that door resolves the
+/// same ini to the same owner. The arrival tests below ask through both doors,
+/// and the gate they exercise is the owner this resolves: on a scene left at
+/// D38's default the lift does not run and each answer is the pose it asked
+/// about, which is what `a_stand_in_region_answers_the_seat_at_both_doors`
+/// asserts.
+fn jolt_scene() -> Scene {
+    let mut scene = bare_scene();
+    scene.pose_owner = PoseOwner::resolve(true, &default_jolt_config().expect("the rig's config"));
+    scene
+}
+
 /// Q829: the centre a region is told an arrival lands at, the centre the
 /// arrival itself answers, and the centre the character the frame then spawns is
 /// created at. The pin builds the actor in `JoltScene.CreateAvatar`
@@ -309,12 +327,17 @@ fn captured_arrival_centre() -> [f32; 3] {
 /// a difference in the terrain sample and not in the lift — and is why this test
 /// reads the newer capture. The arrival over a record the frame already holds has
 /// its own test, `an_arrival_over_a_seated_record_answers_the_centre`.
+///
+/// The region is a Jolt one (Q829): [`jolt_scene`] resolves the owner from an ini
+/// that says `physics = Jolt`, which is the region the pin's `ArrivalCentreZ`
+/// belongs to. The same map and the same asked Z on a scene the stand-in owns
+/// answer the seat instead, which is the other half of the gate.
 #[test]
 fn the_frame_answers_the_centre_the_character_is_created_at() {
     use crate::frame::Request;
 
     let agent = Uuid::from_u128(23);
-    let mut scene = bare_scene();
+    let mut scene = jolt_scene();
     let map = flat_map(REGION_SIZE[0] as i32, 25.0);
     let seat = [128.0, 128.0, 0.0];
     let captured = captured_arrival_centre();
@@ -370,7 +393,8 @@ fn the_frame_answers_the_centre_the_character_is_created_at() {
 
     let config = default_jolt_config().expect("the rig's config");
     let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
-    scene.pose_owner = PoseOwner::Characters;
+    // The owner the rig resolved above is the one the create leg runs under, so
+    // the descriptor is posted and not skipped as idle.
     let work = heartbeat_work(&physics, &mut scene, Some(&map));
     assert_eq!(
         work.create.len(),
@@ -403,19 +427,22 @@ fn the_frame_answers_the_centre_the_character_is_created_at() {
 /// wire.
 ///
 /// The pose posted here is 30.0 and not the centre, and the test measures that
-/// choice through `arrival_centre_for` before it relies on it: the lift never
+/// choice through the gate the arm runs before it relies on it: the lift never
 /// lowers, so a posted centre and a lifted seat answer the same centre and the
 /// assertion could not tell the pose the arm lifts, the record's, from the pose
 /// it discards. The expected centre is [`captured_arrival_centre`], the same
 /// committed capture the test above reads.
+///
+/// The region is a Jolt one (Q829), as the test above is: on a scene the
+/// stand-in owns the answer here is the seat the record keeps and not the centre.
 #[test]
 fn an_arrival_over_a_seated_record_answers_the_centre() {
     use crate::frame::Request;
-    use crate::frame::character::arrival_centre_for;
+    use crate::frame::character::arrival_centre_lifted;
 
     let agent = Uuid::from_u128(23);
     let owner = Uuid::from_u128(24);
-    let mut scene = bare_scene();
+    let mut scene = jolt_scene();
     let map = flat_map(REGION_SIZE[0] as i32, 25.0);
     let seat = [128.0, 128.0, 0.0];
     let centre = captured_arrival_centre();
@@ -429,11 +456,11 @@ fn an_arrival_over_a_seated_record_answers_the_centre() {
     // rather than leaving the answer below unable to fail.
     let posted = [128.0, 128.0, 30.0];
     assert_eq!(
-        arrival_centre_for(Some(&map), posted),
+        arrival_centre_lifted(scene.pose_owner, Some(&map), posted),
         posted,
-        "the premise: the posted pose is not below the terrain seat, so its lift \
-         answers it back and the only route to `centre` below runs over the pose \
-         the record keeps"
+        "the premise, through the same gate the arm runs: the posted pose is not \
+         below the terrain seat, so its lift answers it back and the only route \
+         to `centre` below runs over the pose the record keeps"
     );
 
     let (pose_reply, mut seated) = tokio::sync::oneshot::channel();
@@ -492,6 +519,82 @@ fn an_arrival_over_a_seated_record_answers_the_centre() {
         "the record keeps the seat it was seated at and the next drain writes \
          the actor's position onto it, as the pin's getter writes the actor \
          onto `m_pos` at the re-read that puts the centre on the wire"
+    );
+}
+
+/// Q829's other half, and the one the merge queue's chat leg turned on: a region
+/// the stand-in owns answers the seat at both doors.
+///
+/// The pin applies `ArrivalCentreZ` only inside the Jolt module's `CreateAvatar`
+/// (`JoltScene.cs` 1164-1221 at Pin10), whose own comment says BulletS and ubODE
+/// take the position as given, so a region on D38's stand-in has no centre to
+/// report. Gating the lift on the heightmap alone put the centre in the
+/// `AgentMovementComplete` and in the `GridUser` row while the record — and so
+/// the chat pose the viewer reads — stayed at the seat, which
+/// `grid_capture::say_keeps_arrival_xy` refuses. The map and the asked Z below
+/// are the Jolt-region tests' own, so the answers here witness the gate and not
+/// the arithmetic: a frame that lifted on the map alone answers the captured
+/// centre at both doors and reddens.
+#[test]
+fn a_stand_in_region_answers_the_seat_at_both_doors() {
+    use crate::frame::Request;
+
+    let agent = Uuid::from_u128(25);
+    let mut scene = bare_scene();
+    scene.pose_owner = PoseOwner::StandIn;
+    let map = flat_map(REGION_SIZE[0] as i32, 25.0);
+    // Under the terrain, so the lift is the one a Jolt region takes here.
+    let seat = [128.0, 128.0, 0.0];
+    assert_ne!(
+        seat,
+        captured_arrival_centre(),
+        "the premise: the asked pose is not the centre a Jolt region answers, so \
+         neither answer below can hold by arithmetic alone"
+    );
+
+    let (reply, mut answered) = tokio::sync::oneshot::channel();
+    assert!(answer(
+        Request::Arrive {
+            agent,
+            pose: pose_at(seat),
+            look_at: EAST,
+            reply,
+        },
+        &mut scene,
+        Some(&map),
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    assert_eq!(
+        answered
+            .try_recv()
+            .expect("the arrival was answered")
+            .position,
+        seat,
+        "the packet carries the seat the record keeps and not the centre, \
+         because chat reads the record and the two have to be one number"
+    );
+
+    let (centre_reply, mut centre_answer) = tokio::sync::oneshot::channel();
+    assert!(answer(
+        Request::ArrivalCentre {
+            position: seat,
+            reply: centre_reply,
+        },
+        &mut scene,
+        Some(&map),
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    assert_eq!(
+        centre_answer.try_recv().expect("the centre was answered"),
+        seat,
+        "the door the `GridUser` row is written from answers the seat too, so \
+         the row and the packet agree on a region the stand-in owns"
     );
 }
 

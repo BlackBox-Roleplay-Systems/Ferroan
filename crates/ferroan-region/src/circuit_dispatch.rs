@@ -471,20 +471,23 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         (position, land, members, group_powers)
     };
     // Q829: the arrival this region reports is the centre the frame creates the
-    // character at, not the seat `terrain_login` lifted to. The pin builds the
-    // actor at the arrival centre in `JoltScene.CreateAvatar` (1164-1204) and
-    // `ActivityDetector` samples `SceneAgent.AbsolutePosition` after it, so its
-    // arrival is the centre on all three axes: that getter writes
+    // character at on a region whose pose owner is the character leg, and the
+    // seat `terrain_login` lifted to on one the stand-in owns. The pin builds
+    // the actor at the arrival centre in `JoltScene.CreateAvatar` (1164-1204)
+    // and `ActivityDetector` samples `SceneAgent.AbsolutePosition` after it, so
+    // its arrival is the centre on all three axes: that getter writes
     // `m_pos = PhysicsActor.Position` and returns it once `MakeRootAgent` has
     // created the actor (`ScenePresence.cs` 784-790), and `CompleteMovement`
     // re-reads it for `MoveAgentIntoRegion` (2325-2331, 2375, 2451), so the
     // packet carries the centre over the `StartPos` the field held at the head
-    // of that method. This region's half of that is the `GridUser` row and the
-    // spawn; the packet's half is the frame's `Arrive` answer, which runs the
-    // same arithmetic over the pose the record keeps, so all three carry one
-    // number. The pose the region steps from stays the seat. A region with no
-    // map, or a frame that cannot answer, reports the seat it has, as
-    // `terrain_login` does.
+    // of that method. `ArrivalCentreZ` has that one production caller and no
+    // other, so a region on any other backend takes the position as given and
+    // reports the seat it has. This region's half of the centre is the
+    // `GridUser` row and the spawn; the packet's half is the frame's `Arrive`
+    // answer, which runs the same arithmetic over the pose the record keeps, so
+    // all three carry one number either way. The pose the region steps from is
+    // the seat. A region with no map, or a frame that cannot answer, reports the
+    // seat it has, as `terrain_login` does.
     let arrival_centre = match terrain.as_deref() {
         Some(frame) => match frame.arrival_centre(position) {
             Ok(pending) => match pending.wait().await {
