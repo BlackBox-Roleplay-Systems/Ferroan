@@ -538,6 +538,7 @@ mod tests {
         AvatarLook, AvatarPacket, DeleteRights, EnvironmentModule, ObjectStoreKind, Presence,
         ViewerLink, load_region_environment,
         parcels::{ParcelMap, test_parcel_cover},
+        store_region_environment,
         terse::ViewerFeed,
     };
 
@@ -550,6 +551,7 @@ mod tests {
     const STRANGER: Uuid = Uuid::from_u128(0x569f_0000_0000_4000_8000_0000_0000_0002);
 
     const CASES: &str = include_str!("../../../fixtures/environment-caps/cases.txt");
+    const MODULE_CASES: &str = include_str!("../../../fixtures/environment-module/module.json");
 
     /// The recorded line of `kind` whose `key=value` pairs all match. `kind`
     /// carries its trailing space, because `cap` is a prefix of `capcache`.
@@ -596,6 +598,35 @@ mod tests {
             .split_once(" bytes=")
             .unwrap_or_else(|| panic!("the cell record for {name} carries no body"));
         text.to_owned()
+    }
+
+    /// The light-share block the pin recorded for the environment the rig's
+    /// `cell single` holds. The module fixture's cell-row case stores that
+    /// cell's own text under the same region id, so the two fixtures' records
+    /// describe one environment, and the block is a capture of its bytes and
+    /// not a restatement of the port's conversion.
+    fn recorded_light_share_block() -> Vec<u8> {
+        let fixture: serde_json::Value =
+            serde_json::from_str(MODULE_CASES).expect("the module fixture parses");
+        let case = fixture["cases"]
+            .as_array()
+            .expect("the fixture holds cases")
+            .iter()
+            .find(|case| case["spec"]["name"].as_str() == Some("lightshare-cell-row"))
+            .unwrap_or_else(|| panic!("the fixture holds the cell-row case"));
+        let entry = case["observed"]["light_share"]
+            .as_array()
+            .expect("the case observed the light-share surface")
+            .iter()
+            .find(|entry| entry["kind"].as_str() == Some("block"))
+            .expect("the case recorded the block");
+        let hex = entry["block"][0]
+            .as_str()
+            .expect("the block is recorded as hex");
+        (0..hex.len())
+            .step_by(2)
+            .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).expect("the record is hex"))
+            .collect()
     }
 
     /// One region's one parcel, carrying `text` at version 3, over a 256 m
@@ -739,7 +770,11 @@ mod tests {
     /// A store holding the region's environment row: a copy of the region's own
     /// seed store, the fixture `light_share_push`'s completion tests open, with
     /// a row `store_on_region` wrote for the rig's region and the module that
-    /// stored it. The temp dir removes itself with the test.
+    /// stored it. The stored environment is the rig's `cell single`, whose text
+    /// the module fixture's cell-row case stores under the same region id, so
+    /// the block the delete tests compare is the pin's record of this very
+    /// environment; the version `store_on_region` stamps over the document's is
+    /// not in the block. The temp dir removes itself with the test.
     async fn seeded_store() -> (ferroan_testkit::TempDir, ObjectStore, EnvironmentModule) {
         let dir = ferroan_testkit::TempDir::new("ferroan-region-environment-caps");
         let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -758,8 +793,8 @@ mod tests {
         let pool = Pool::open(Backend::Sqlite, &connection, &["RegionStore"])
             .await
             .unwrap();
-        let mut environment = ViewerEnvironment::new();
-        environment.day_length = 111;
+        let mut environment =
+            ViewerEnvironment::from_osd_string(&cell("single")).expect("the fixture's cell parses");
         let mut module = module();
         module.store_on_region(&pool, Some(&mut environment)).await;
         assert!(
@@ -771,6 +806,39 @@ mod tests {
         );
         pool.close().await;
         (dir, store, module)
+    }
+
+    /// A module whose region slot holds the rig's `cell single`, loaded the way
+    /// the region's loader leaves it: the temp store's row is the cell's own
+    /// text and `region_loaded` parses it, so the slot's environment carries
+    /// the cell's `env_version` and the two gets below answer the bodies the
+    /// pin recorded for that text. A `store_on_region` seed would stamp the
+    /// module's counter over the document's version and differ in that one
+    /// field. The temp dir removes itself with the test.
+    async fn loaded_cell_module() -> (ferroan_testkit::TempDir, EnvironmentModule) {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-environment-caps");
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures")
+            .join("regionstore/objects.db");
+        std::fs::copy(source, dir.path().join("store.db"))
+            .unwrap_or_else(|error| panic!("the seed store copied: {error}"));
+        let connection = format!(
+            "Data Source={};Version=3",
+            dir.path().join("store.db").display()
+        );
+        let pool = Pool::open(Backend::Sqlite, &connection, &["RegionStore"])
+            .await
+            .unwrap();
+        store_region_environment(&pool, REGION, &cell("single"))
+            .await
+            .unwrap();
+        let mut module = module();
+        module
+            .region_loaded(Some(&pool), |_uuid| std::future::ready(None))
+            .await
+            .unwrap();
+        pool.close().await;
+        (dir, module)
     }
 
     /// **The decision D-Q569f records, as a measurement.** The two write verbs
@@ -1011,6 +1079,72 @@ mod tests {
         drop(hold);
     }
 
+    /// 471-472 and 490: the query names no parcel, so the get reads the
+    /// module's region slot — not any parcel's cell — and answers the body the
+    /// pin's `ToCapBytes(regionID, -1)` recorded for the environment that slot
+    /// holds. The slot is the rig's cell through `region_loaded`, so the
+    /// environment carries the cell's `env_version` and the body is the
+    /// recorded body of this very text.
+    #[tokio::test]
+    async fn the_region_arm_get_answers_the_modules_recorded_body() {
+        let (_dir, environment) = loaded_cell_module().await;
+        let frame = frame_with(None, true).await;
+        let hold = seated(&frame, VIEWER).await;
+        let caps = Arc::new(EnvironmentCaps::new(Some(Arc::clone(&frame)), None));
+        caps.bind(
+            registry(VIEWER),
+            Arc::new(tokio::sync::Mutex::new(environment)),
+        );
+        let answer = caps
+            .handle(exchange(EXT_ENVIRONMENT_CAP, "GET", "", VIEWER))
+            .await;
+        assert_body(
+            &answer,
+            "cap ",
+            &[
+                ("cell", "single"),
+                ("region", REGION_TEXT),
+                ("parcel", "-1"),
+            ],
+            "the region arm's get",
+        );
+        drop(hold);
+    }
+
+    /// 694-703: the viewer stands over a parcel the land channel holds with no
+    /// cell, so 701's `VEnv ??= GetRegionEnvironment()` falls to the module's
+    /// region slot, and 703 answers `ToCapWLBytes` of that environment with the
+    /// pin's `UUID.Zero` message. The water form of the recorded cell, and the
+    /// fallback's own witness: the cell path above takes 697's branch and never
+    /// reaches the slot.
+    #[tokio::test]
+    async fn the_settings_get_falls_to_the_modules_water_body_over_a_parcel_with_no_cell() {
+        let mut map = test_parcel_cover(REGION, 0);
+        map.update_geometry(None);
+        let frame = frame_with(Some(map), true).await;
+        let (_dir, environment) = loaded_cell_module().await;
+        let hold = seated(&frame, VIEWER).await;
+        let caps = Arc::new(EnvironmentCaps::new(Some(Arc::clone(&frame)), None));
+        caps.bind(
+            registry(VIEWER),
+            Arc::new(tokio::sync::Mutex::new(environment)),
+        );
+        let answer = caps
+            .handle(exchange(ENVIRONMENT_SETTINGS_CAP, "GET", "", VIEWER))
+            .await;
+        assert_body(
+            &answer,
+            "capwl ",
+            &[
+                ("cell", "single"),
+                ("message", "00000000-0000-0000-0000-000000000000"),
+                ("region", REGION_TEXT),
+            ],
+            "the settings get's fallback to the region slot",
+        );
+        drop(hold);
+    }
+
     /// 424-428 and 439-446: the region arm stores the null row and walks the
     /// region, and the answer is the success body `LLSDxmlEncode2` builds. The
     /// object store is `None` here, so the row is not written and the handler
@@ -1101,9 +1235,13 @@ mod tests {
     /// runs with `create_if_missing(false)`, so nothing is written behind the
     /// test's back. 426's store cannot run, so the row stays, the module keeps
     /// answering it, and 427's walk runs regardless and answers the
-    /// environment rather than the reset. The answer is still the success
-    /// body: 439-446 sits outside the `if` at 424, and the pin's delete
-    /// answers 200 whatever its store did.
+    /// environment rather than the reset. The block it sends is compared
+    /// against the bytes the pin recorded for this environment — the module
+    /// fixture's cell-row case — and not against a conversion this test
+    /// recomputes from the code under test, which a stale, wrong or empty
+    /// block would pass. The answer is still the success body: 439-446 sits
+    /// outside the `if` at 424, and the pin's delete answers 200 whatever its
+    /// store did.
     #[tokio::test]
     async fn the_region_delete_with_a_store_that_will_not_open_keeps_the_row_and_walks_it() {
         let (dir, good, environment) = seeded_store().await;
@@ -1140,14 +1278,28 @@ mod tests {
                 .is_some(),
             "the store that ran nothing left the environment answering"
         );
-        let expected = {
-            let guard = runtime.environment.lock().await;
-            ferroan_scene::light_share::light_share_block(&guard.to_light_share()).to_vec()
-        };
         let messages = generic_messages(&hold);
         assert_eq!(messages.len(), 1, "427's walk ran whatever the store did");
         assert_eq!(messages[0].method_data.method, b"Windlight\0".to_vec());
-        assert_eq!(messages[0].param_list[0].parameter, expected);
+        assert_eq!(
+            messages[0].param_list.len(),
+            1,
+            "the walk carries the environment's block"
+        );
+        let sent = &messages[0].param_list[0].parameter;
+        assert_eq!(
+            sent.len(),
+            ferroan_scene::light_share::LIGHT_SHARE_BLOCK_LEN,
+            "the pin's block length"
+        );
+        assert_eq!(
+            sent,
+            &recorded_light_share_block(),
+            "the walk sent the block the pin recorded for this environment"
+        );
+        // The pin's maxAltitude offset, and the value the recording's own tail
+        // carries: a field-level witness beside the byte comparison above.
+        assert_eq!(sent[244..246], 1605u16.to_le_bytes());
         drop(hold);
         let pool = Pool::open(Backend::Sqlite, &good.connection, &["RegionStore"])
             .await
@@ -1219,12 +1371,16 @@ mod tests {
         // built by its HTTP layer and never fails, so this is Ferroan's bound
         // and not a state the pin has.
         let mut over = String::new();
-        for index in 0..ferroan_http::MAX_FIELDS {
+        for index in 0..=ferroan_http::MAX_FIELDS {
             if index > 0 {
                 over.push('&');
             }
             over.push_str(&format!("k{index}=1"));
         }
+        assert!(
+            ferroan_http::parse_query_string(&over).is_err(),
+            "one field past the bound is the parser's refusal, not a query"
+        );
         for (query, want) in [
             ("", REGION_PARCEL),
             ("other=7", REGION_PARCEL),
