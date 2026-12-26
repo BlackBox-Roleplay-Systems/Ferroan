@@ -69312,15 +69312,19 @@ mod tests {
     /// Q842a (P4.20d1): the frame's actor list resolves a prim, and the four
     /// user words on a body report are the only thing that resolves it.
     ///
-    /// This makes the five calls `thread.rs`'s `dispatch_avatar_planes` makes,
-    /// in its order, and reads what the last one returns:
-    /// [`RegionScene::drain_contacts`], [`SceneContactReport::dispatch_form`],
-    /// [`crate::ActorSets::frame_ids`] (`JoltScene.cs` 3260–3276, Pin9),
-    /// [`RegionScene::frame_prims`] beside [`RegionScene::frame_avatars`]
-    /// (3277–3293) and [`crate::ActorSets::dispatch`]. The worker keeps the
-    /// planes and drops the sends, because a prim's delivery reaches no script
-    /// until Q842b (P4.20d2); the sends are the only place this ring can be
-    /// read, so this reads them.
+    /// This makes the two calls `thread.rs`'s `dispatch_avatar_planes` makes, in
+    /// its order, and reads what the second returns:
+    /// [`crate::thread::contact_reports`], which is the drain and the
+    /// conversion into the dispatch's own form, and
+    /// [`crate::thread::dispatch_frame`], which is [`crate::ActorSets::frame_ids`]
+    /// (`JoltScene.cs` 3260–3276, Pin9), [`RegionScene::frame_prims`] beside
+    /// [`RegionScene::frame_avatars`] (3277–3293) and
+    /// [`crate::ActorSets::dispatch`]. They are the worker's own functions and
+    /// not a copy of the order they run in, so a mutation in either half reddens
+    /// this test and a worker that stopped calling one of them leaves it unused.
+    /// The worker keeps the planes and drops the sends, because a prim's
+    /// delivery reaches no script until Q842b (P4.20d2); the sends are the only
+    /// place this ring can be read, so this reads them.
     ///
     /// Four boxes on the level map, in two objects: a solo box with a second
     /// dropped onto it, and a pair welded into one linkset. So one frame's
@@ -69401,46 +69405,31 @@ mod tests {
                 let mut time = 0.0f64;
                 for _ in 0..120 {
                     scene.advance(1, heartbeat, 6).expect("step");
-                    let drained = scene.drain_contacts();
-                    let contacts: Vec<crate::ContactReport> = drained
-                        .iter()
-                        .map(crate::SceneContactReport::dispatch_form)
-                        .collect();
+                    let contacts = crate::thread::contact_reports(scene);
                     persists += contacts
                         .iter()
                         .filter(|contact| contact.phase == crate::ContactPhase::Persist)
                         .count();
-                    for report in &drained {
+                    for report in &contacts {
                         // Both struck parts of a solver report are a local id
                         // (`ResolveStruckPart`, `JoltPhysicsBackend.cs`
                         // 1599–1603, Pin9), and the terrain's record carries
-                        // `UserData = 0u` (4590).
-                        if report.child_user_a != 0 && report.child_user_b != 0 {
+                        // `UserData = 0u` (4590). The dispatch's own form keeps
+                        // them as `child_a`/`user_a` and `child_b`/`user_b`.
+                        if report.child_a != 0 && report.child_b != 0 {
                             prim_word = true;
                         }
-                        if report.child_user_a == 9613 || report.child_user_b == 9613 {
+                        if report.child_a == 9613 || report.child_b == 9613 {
                             child_word = true;
                         }
-                        let zero_a = report.user_a == 0 && report.child_user_a == 0;
-                        let zero_b = report.user_b == 0 && report.child_user_b == 0;
-                        if (zero_a && report.child_user_b != 0)
-                            || (zero_b && report.child_user_a != 0)
-                        {
+                        let zero_a = report.user_a == 0 && report.child_a == 0;
+                        let zero_b = report.user_b == 0 && report.child_b == 0;
+                        if (zero_a && report.child_b != 0) || (zero_b && report.child_a != 0) {
                             land_word = true;
                         }
                     }
-                    let ids = sets.frame_ids(&contacts);
-                    let mut actors = scene.frame_avatars();
-                    actors.extend(scene.frame_prims(&ids));
                     time += f64::from(heartbeat);
-                    let out = sets.dispatch(&crate::FrameInput {
-                        time,
-                        merge_substeps: true,
-                        overflow: false,
-                        capacity: super::CONTACT_RING_CAP,
-                        actors,
-                        contacts,
-                    });
+                    let out = crate::thread::dispatch_frame(scene, &mut sets, contacts, time);
                     for send in out.sends {
                         told.insert(send.prim);
                         let colliders: Vec<u32> =
@@ -69518,11 +69507,18 @@ mod tests {
     /// every collision slice, so the ring fills with continuing reports and the
     /// frame's id set grows with the region rather than staying at the avatars.
     ///
-    /// The four phases are the four calls `thread.rs`'s `dispatch_avatar_planes`
-    /// makes, in its order, and the counters say what each one had to hold: the
-    /// reports the ring handed over and the largest single beat's share of them
-    /// against [`super::CONTACT_RING_CAP`], the ids the tracker resolved and the
-    /// actors that came of them, and the deliveries the dispatch made.
+    /// The four phases are the sequence `thread.rs`'s `dispatch_avatar_planes`
+    /// runs, cut where this row separates it: the step, then
+    /// [`crate::thread::contact_reports`], which is that function's own drain,
+    /// then the two halves of [`crate::thread::dispatch_frame`] timed apart,
+    /// because the row's numbers have to say which half costs what, and the
+    /// dispatch itself. The wiring is witnessed by
+    /// `the_frame_names_the_parts_a_contact_reports` and not here: this test is
+    /// ignored, it measures, and it asserts nothing but that the run finished.
+    /// The counters say what each phase had to hold: the reports the ring handed
+    /// over and the largest single beat's share of them against
+    /// [`super::CONTACT_RING_CAP`], the ids the tracker resolved and the actors
+    /// that came of them, and the deliveries the dispatch made.
     #[test]
     #[ignore]
     fn the_cost_of_a_region_of_resting_objects() {
@@ -69562,11 +69558,7 @@ mod tests {
                     scene.advance(1, heartbeat, 6).expect("step");
                     step += started.elapsed();
                     let started = std::time::Instant::now();
-                    let contacts: Vec<crate::ContactReport> = scene
-                        .drain_contacts()
-                        .iter()
-                        .map(crate::SceneContactReport::dispatch_form)
-                        .collect();
+                    let contacts = crate::thread::contact_reports(scene);
                     drain += started.elapsed();
                     let started = std::time::Instant::now();
                     let frame_ids = sets.frame_ids(&contacts);
