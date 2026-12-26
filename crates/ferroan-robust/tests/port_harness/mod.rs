@@ -36,12 +36,15 @@
 
 use std::collections::HashSet;
 use std::net::TcpListener;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
-/// The ports this process has handed out. A `Mutex` and not a `OnceLock`
-/// because the handout is a set that grows, and the lock covers one bind and
-/// not one test.
-static HANDOUT: Mutex<HashSet<u16>> = Mutex::new(HashSet::new());
+/// The ports this process has handed out.
+///
+/// A `LazyLock` because `HashSet::new` is not a constant function and a static
+/// may only hold one; the set is built on the first handout and every later
+/// call takes the same lock. What the lock covers is one bind and not one test,
+/// so holding it hands a number out and nothing else is serialised behind it.
+static HANDOUT: LazyLock<Mutex<HashSet<u16>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
 /// A port nothing else holds and no other test of this binary has been handed.
 ///
