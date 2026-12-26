@@ -1055,6 +1055,9 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::PrimPermissions(_)
             | SceneCall::ObjectLink { .. }
             | SceneCall::ObjectDelink(_)
+            | SceneCall::ObjectGrab { .. }
+            | SceneCall::ObjectGrabUpdate { .. }
+            | SceneCall::ObjectDeGrab { .. }
             | SceneCall::EconomyDataRequest
             | SceneCall::MoneyBalance { .. }
             | SceneCall::RequestPayPrice { .. }
@@ -11263,6 +11266,262 @@ async fn the_pinned_object_sale_info_datagram_posts_its_blocks() {
         }
         other => panic!("expected the sale info, got {other:?}"),
     }
+}
+
+/// The pin library's own datagram for `ObjectGrab`:
+/// `fixtures/oracle/packet/ObjectGrab.bin`, generated from the same
+/// libopenmetaverse revision as the sale info's, zerocoded and reliable
+/// (flags 192). Its AgentData and its one SurfaceInfo block carry the
+/// generator's fill values — agent and session `00112233-…-eeff`, local id
+/// and face index `0x04030201`, every vector `1 2 3` — so the circuit must
+/// post exactly those, the first block only, as `ProcessObjectGrab`
+/// (`Scene.PacketHandlers.cs` 328–330) takes `surfaceArgs[0]`, and the
+/// circuit's own agent, which the id check has already proved equal to the
+/// packet's.
+#[tokio::test]
+async fn the_pinned_object_grab_datagram_posts_its_first_surface() {
+    let fill = Uuid::from_bytes([
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ]);
+    let expect = CircuitExpect {
+        agent_id: fill,
+        session_id: fill,
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/oracle/packet/ObjectGrab.bin");
+    let bytes = std::fs::read(path).expect("the packet oracle fixture");
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    match seen.as_slice() {
+        [SceneCall::ObjectGrab { local_id, surface }] => {
+            // The fixture fills LocalID and FaceIndex with the bytes
+            // 04 03 02 01. The wire is little-endian, so the production
+            // decoder reads 0x01020304; the protocol crate's rebuild test
+            // holds the same bytes.
+            assert_eq!(*local_id, u32::from_le_bytes([0x04, 0x03, 0x02, 0x01]));
+            assert_eq!(
+                *surface,
+                Some(ObjectSurface {
+                    uv_coord: [1.0, 2.0, 3.0],
+                    st_coord: [1.0, 2.0, 3.0],
+                    face_index: i32::from_le_bytes([0x04, 0x03, 0x02, 0x01]),
+                    position: [1.0, 2.0, 3.0],
+                    normal: [1.0, 2.0, 3.0],
+                    binormal: [1.0, 2.0, 3.0],
+                })
+            );
+        }
+        other => panic!("expected the grab, got {other:?}"),
+    }
+}
+
+/// The pin library's own datagram for `ObjectGrabUpdate`
+/// (`fixtures/oracle/packet/ObjectGrabUpdate.bin`, flags 192): the same
+/// fill values, the object by UUID, and the two offsets and the position
+/// all `1 2 3`. The arm carries the grab position and the first surface
+/// block; `GrabOffsetInitial` and `TimeSinceLast` ride to the movement the
+/// pin runs here and the row leaves out, so the post does not carry them.
+#[tokio::test]
+async fn the_pinned_object_grab_update_datagram_posts_the_grab_position() {
+    let fill = Uuid::from_bytes([
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ]);
+    let expect = CircuitExpect {
+        agent_id: fill,
+        session_id: fill,
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/oracle/packet/ObjectGrabUpdate.bin");
+    let bytes = std::fs::read(path).expect("the packet oracle fixture");
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    match seen.as_slice() {
+        [
+            SceneCall::ObjectGrabUpdate {
+                object_id,
+                grab_position,
+                surface,
+            },
+        ] => {
+            assert_eq!(*object_id, fill);
+            assert_eq!(*grab_position, [1.0, 2.0, 3.0]);
+            assert_eq!(
+                *surface,
+                Some(ObjectSurface {
+                    uv_coord: [1.0, 2.0, 3.0],
+                    st_coord: [1.0, 2.0, 3.0],
+                    face_index: i32::from_le_bytes([0x04, 0x03, 0x02, 0x01]),
+                    position: [1.0, 2.0, 3.0],
+                    normal: [1.0, 2.0, 3.0],
+                    binormal: [1.0, 2.0, 3.0],
+                })
+            );
+        }
+        other => panic!("expected the grab update, got {other:?}"),
+    }
+}
+
+/// The pin library's own datagram for `ObjectDeGrab`
+/// (`fixtures/oracle/packet/ObjectDeGrab.bin`, reliable and not zerocoded,
+/// flags 64): the same fill values, the part by local id, one surface
+/// block. The post carries the id and the first block only.
+#[tokio::test]
+async fn the_pinned_object_de_grab_datagram_posts_its_first_surface() {
+    let fill = Uuid::from_bytes([
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ]);
+    let expect = CircuitExpect {
+        agent_id: fill,
+        session_id: fill,
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/oracle/packet/ObjectDeGrab.bin");
+    let bytes = std::fs::read(path).expect("the packet oracle fixture");
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    match seen.as_slice() {
+        [SceneCall::ObjectDeGrab { local_id, surface }] => {
+            assert_eq!(*local_id, u32::from_le_bytes([0x04, 0x03, 0x02, 0x01]));
+            assert_eq!(
+                *surface,
+                Some(ObjectSurface {
+                    uv_coord: [1.0, 2.0, 3.0],
+                    st_coord: [1.0, 2.0, 3.0],
+                    face_index: i32::from_le_bytes([0x04, 0x03, 0x02, 0x01]),
+                    position: [1.0, 2.0, 3.0],
+                    normal: [1.0, 2.0, 3.0],
+                    binormal: [1.0, 2.0, 3.0],
+                })
+            );
+        }
+        other => panic!("expected the de-grab, got {other:?}"),
+    }
+}
+
+/// A grab packet whose AgentData does not name this circuit posts nothing:
+/// `NeedValidateIDs` (`LLUDPServer.cs` 1327–1331) holds the packet's
+/// AgentID and SessionID against the circuit before the handler, and all
+/// three grab templates declare `IdCheck { agent: 0, session: 16 }`. The
+/// packets are the oracle's own bytes; only the circuit's expectation of
+/// the session differs, so the gate exercised is the circuit's.
+#[tokio::test]
+async fn a_grab_packet_from_another_session_posts_nothing() {
+    let fill = Uuid::from_bytes([
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ]);
+    let expect = CircuitExpect {
+        agent_id: fill,
+        session_id: Uuid::from_u128(99),
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    for name in ["ObjectGrab", "ObjectGrabUpdate", "ObjectDeGrab"] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/oracle/packet")
+            .join(format!("{name}.bin"));
+        let bytes = std::fs::read(path).expect("the packet oracle fixture");
+        state
+            .handle(
+                &io,
+                peer(),
+                &expect,
+                &parse_packet(&bytes).unwrap(),
+                bytes.len(),
+            )
+            .await
+            .unwrap();
+    }
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty(),
+        "a mismatched session must not reach the scene"
+    );
 }
 
 /// `ObjectBuy` posts every block in packet order with the packet's own

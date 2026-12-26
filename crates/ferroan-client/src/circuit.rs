@@ -109,13 +109,14 @@ use ferroan_protocol::msgs::{
     EjectUser, EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser,
     ImprovedInstantMessage, KickUser, LayerData, LogoutReply, LogoutRequest, MapBlockRequest,
     MapNameRequest, ModifyLand, MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectAttach,
-    ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach,
-    ObjectDrop, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
-    ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions, ObjectSaleInfo, ObjectSelect,
-    ObjectShape, PacketAck, ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy,
-    ParcelBuyPass, ParcelDeedToGroup, ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner,
-    ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest,
-    ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
+    ObjectBuy, ObjectClickAction, ObjectDeGrab, ObjectDelink, ObjectDescription, ObjectDeselect,
+    ObjectDetach, ObjectDrop, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectGrab,
+    ObjectGrabUpdate, ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner,
+    ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck,
+    ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDeedToGroup,
+    ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent,
+    ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest, ParcelOverlay,
+    ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
     ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
     RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
     RequestXfer, RezMultipleAttachmentsFromInv, RezObject, RezSingleAttachmentFromInv,
@@ -734,6 +735,45 @@ pub enum SceneCall {
     /// `ObjectDelink`. Every requested id; the frame decides which is the
     /// root. One post, no answer.
     ObjectDelink(Vec<u32>),
+    /// `ObjectGrab` (117, Q837): the viewer's hand on the object — the
+    /// touched part's local id and the packet's first surface block when it
+    /// carries one. `HandleObjectGrab` (`LLClientView.cs` 9890–9915) converts
+    /// every `SurfaceInfo` block and the region's `ProcessObjectGrab`
+    /// (`Scene.PacketHandlers.cs` 315–353) takes `surfaceArgs[0]` only, so
+    /// the arm carries the first. The packet's grab offset is not carried:
+    /// the pin's `OnObjectGrab` (`PhloxEngine.cs` 1115–1126) receives it and
+    /// builds the detect params with `Vector3.Zero` anyway, and the drag
+    /// movement that reads an offset is another row's, owned by none — the
+    /// shape `ObjectOwner`'s unread `HeaderData.Override` takes. The general
+    /// id check covers the agent and the session. One post, no answer: the
+    /// pin's handler returns void.
+    ObjectGrab {
+        local_id: u32,
+        surface: Option<ObjectSurface>,
+    },
+    /// `ObjectGrabUpdate` (118, Q837): the held drag's position update — the
+    /// touched part's uuid, the position the packet names and its first
+    /// surface block. The pin's `ProcessObjectGrabUpdate`
+    /// (`Scene.PacketHandlers.cs` 355–398) computes the detect's grab offset
+    /// as `pos - part.AbsolutePosition`, so the frame needs the position and
+    /// resolves the part by the uuid; `GrabOffsetInitial` and
+    /// `TimeSinceLast` are not carried — the movement that reads them
+    /// (`CanMoveObject`/`GrabMovement`) is another row's, owned by none, as
+    /// `ObjectGrab`'s offset is. One post, no answer.
+    ObjectGrabUpdate {
+        object_id: Uuid,
+        grab_position: [f32; 3],
+        surface: Option<ObjectSurface>,
+    },
+    /// `ObjectDeGrab` (119, Q837): the viewer let go — the touched part's
+    /// local id and the packet's first surface block. `HandleObjectDeGrab`
+    /// (`LLClientView.cs` 9946–9971) and `ProcessObjectDeGrab`
+    /// (`Scene.PacketHandlers.cs` 400–429) read nothing else. One post, no
+    /// answer.
+    ObjectDeGrab {
+        local_id: u32,
+        surface: Option<ObjectSurface>,
+    },
     /// `ObjectDuplicate`. One post carries every block. `group_id` is the
     /// packet's raw group; the frame folds it through the membership cache as
     /// `IsGroupMember` does in the client. One post, no answer.
@@ -1059,6 +1099,47 @@ pub struct ObjectEdit {
     pub local_id: u32,
     pub kind: u8,
     pub data: Vec<u8>,
+}
+
+/// One `SurfaceInfo` block of a grab packet (Q837): the face the viewer
+/// touched and its surface data, in the wire's own field names. The pin's
+/// adapters convert every block 1:1 (`LLClientView.cs` 9890–9971) and the
+/// region's handlers take the first block only
+/// (`Scene.PacketHandlers.cs` 328–330's `surfaceArg = surfaceArgs[0]`); the
+/// frame builds the detect record's face, texture point, surface point,
+/// normal and binormal from it, and an absent block leaves the record's
+/// invalid defaults (`Helpers.cs` 156–164's
+/// `initializeSurfaceTouch`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ObjectSurface {
+    pub uv_coord: [f32; 3],
+    pub st_coord: [f32; 3],
+    pub face_index: i32,
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    pub binormal: [f32; 3],
+}
+
+/// One generated `SurfaceInfo` block's six fields as the wire carries them,
+/// in the shape the frame reads (Q837). The three grab packets each generate
+/// their own block type with the same six fields, so the conversion is one
+/// function over the fields rather than one over the type.
+fn object_surface(
+    uv_coord: glam::Vec3,
+    st_coord: glam::Vec3,
+    face_index: i32,
+    position: glam::Vec3,
+    normal: glam::Vec3,
+    binormal: glam::Vec3,
+) -> ObjectSurface {
+    ObjectSurface {
+        uv_coord: [uv_coord.x, uv_coord.y, uv_coord.z],
+        st_coord: [st_coord.x, st_coord.y, st_coord.z],
+        face_index,
+        position: [position.x, position.y, position.z],
+        normal: [normal.x, normal.y, normal.z],
+        binormal: [binormal.x, binormal.y, binormal.z],
+    }
 }
 
 /// The eighteen `ObjectShape` fields. The frame copies them onto the part.
@@ -4367,6 +4448,84 @@ impl State {
                     .map(|block| block.object_local_id)
                     .collect();
                 self.post_scene(expect.agent_id, SceneCall::ObjectDelink(ids));
+            }
+        } else if packet.id == ObjectGrab::ID {
+            // HandleObjectGrab converts every SurfaceInfo block and the
+            // region's ProcessObjectGrab takes the first only
+            // (`Scene.PacketHandlers.cs` 328-330). The general id check
+            // covered the agent and the session, as it does every
+            // AgentData-carrying packet on this circuit.
+            if let Ok(request) = packet.decode::<ObjectGrab>() {
+                let surface = request.surface_info.first().map(|block| {
+                    object_surface(
+                        block.uv_coord,
+                        block.st_coord,
+                        block.face_index,
+                        block.position,
+                        block.normal,
+                        block.binormal,
+                    )
+                });
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ObjectGrab {
+                        local_id: request.object_data.local_id,
+                        surface,
+                    },
+                );
+            }
+        } else if packet.id == ObjectGrabUpdate::ID {
+            // HandleObjectGrabUpdate converts every SurfaceInfo block and
+            // ProcessObjectGrabUpdate takes the first only. The packet's
+            // GrabOffsetInitial and TimeSinceLast ride to the movement the
+            // pin runs here and this row leaves out, so the arm does not
+            // carry them.
+            if let Ok(request) = packet.decode::<ObjectGrabUpdate>() {
+                let surface = request.surface_info.first().map(|block| {
+                    object_surface(
+                        block.uv_coord,
+                        block.st_coord,
+                        block.face_index,
+                        block.position,
+                        block.normal,
+                        block.binormal,
+                    )
+                });
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ObjectGrabUpdate {
+                        object_id: request.object_data.object_id,
+                        grab_position: [
+                            request.object_data.grab_position.x,
+                            request.object_data.grab_position.y,
+                            request.object_data.grab_position.z,
+                        ],
+                        surface,
+                    },
+                );
+            }
+        } else if packet.id == ObjectDeGrab::ID {
+            // HandleObjectDeGrab converts every SurfaceInfo block and
+            // ProcessObjectDeGrab takes the first only
+            // (`Scene.PacketHandlers.cs` 411-413).
+            if let Ok(request) = packet.decode::<ObjectDeGrab>() {
+                let surface = request.surface_info.first().map(|block| {
+                    object_surface(
+                        block.uv_coord,
+                        block.st_coord,
+                        block.face_index,
+                        block.position,
+                        block.normal,
+                        block.binormal,
+                    )
+                });
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ObjectDeGrab {
+                        local_id: request.object_data.local_id,
+                        surface,
+                    },
+                );
             }
         } else if packet.id == ObjectDuplicate::ID {
             // HandleObjectDuplicate folds the packet's group through the
@@ -8547,6 +8706,9 @@ mod tests {
                 | SceneCall::PrimPermissions(_)
                 | SceneCall::ObjectLink { .. }
                 | SceneCall::ObjectDelink(_)
+                | SceneCall::ObjectGrab { .. }
+                | SceneCall::ObjectGrabUpdate { .. }
+                | SceneCall::ObjectDeGrab { .. }
                 | SceneCall::EconomyDataRequest
                 | SceneCall::MoneyBalance { .. }
                 | SceneCall::RequestPayPrice { .. }
