@@ -3594,8 +3594,9 @@ mod tests {
         );
 
         // `light_clamp`: colour <2.0,-1.0,0.5>, intensity 5.0, radius 0.001,
-        // falloff 99.0. The rule's four clamps answer <1.0,0.0,0.5>, 1.0, 0.1 and
-        // 2.0, and the colour's 0.5 truncates to 127 from 127.5.
+        // falloff 99.0. The rule's six clamps (8150-8155) answer the colour's
+        // three axes <1.0,0.0,0.5> and then intensity 1.0, radius 0.1 and
+        // falloff 2.0, and the colour's 0.5 truncates to 127 from 127.5.
         let light_clamp = ShapeFloats {
             light: [1.0, 0.0, 0.5],
             intensity: 1.0,
