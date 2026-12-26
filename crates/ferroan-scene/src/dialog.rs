@@ -6,18 +6,21 @@
 //! dialog module and viewer sends through.
 //!
 //! The crate direction puts both out of the frame's reach — the region depends
-//! on the scene, not the other way round — so the frame owns the trait and a
-//! later row installs an implementation over the region's dialog module and the
-//! avatar circuits, the way Q369's [`InstantMessageDoor`](crate::instant_message)
-//! waits for P4.30's transport. The viewer packets are P4.F3.4a (Q368):
-//! `ScriptDialog`, `LoadURL` and `ScriptTeleportRequest` with options 0 are
-//! defined in the message template and no sender emits them yet, so nothing
-//! installs a door in this row. The scene then runs the pin's null cases —
+//! on the scene, not the other way round — so the frame owns the trait and an
+//! implementation is installed over it, the way Q369's
+//! [`InstantMessageDoor`](crate::instant_message) waits for P4.30's transport.
+//! P4.F3.4a (Q368) installs the first one:
+//! [`crate::dialog_seats::production`] is a door that writes the family's four
+//! sends to the seated viewer's own feed, and `scene_open` opens every scene
+//! with it, so a shipped region reaches the viewer the pin's
+//! `ControllingClient` reaches and the pin's dialog module never enters into.
+//! The scene still runs the pin's null cases for a scene with no door over it —
 //! `RequestModuleInterface<IDialogModule>()` answering null
 //! (`LSLSystemAPI.cs` 1779-1780, 17541-17545 at Pin10
 //! 7dbaf74dd6d4c520d31875b7e37a31fade29323a) for the two module calls, and the
-//! avatar's absent client for the two direct sends — and the row's recording
-//! carries the host-call fields proved through a spy door beside those cases.
+//! avatar's absent client for the two direct sends — which is the stance the
+//! recording's moduleless sections run and what an avatar the region holds no
+//! viewer for gets whatever the door is.
 //!
 //! The pin reaches two interfaces, and the handler keeps the two gates apart:
 //! `llTextBox` and `llLoadURL` gate on the dialog module (the missing module

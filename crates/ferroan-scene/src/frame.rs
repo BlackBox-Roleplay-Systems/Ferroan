@@ -5649,9 +5649,11 @@ impl TerrainFrame {
     /// `llMapDestination` scene-call handlers reach the region's dialog module
     /// and the avatar circuits through (Q367). `None` removes it, and the
     /// scene then runs the pin's null-module case on the two module calls and
-    /// the pin's absent-client case on the two direct sends — the shipped
-    /// region's behavior until P4.F3.4a (Q368) mounts the module and the
-    /// three viewer packets.
+    /// the pin's absent-client case on the two direct sends. Q368 opens every
+    /// scene with a door of its own — [`crate::dialog_seats::production`], which
+    /// writes the family's four sends to the seated viewer's feed — so `None`
+    /// here is no longer the shipped region's stance but the pin's moduleless
+    /// one, and the two replay sections that run it ask for it by name.
     pub fn set_dialog_door(
         &self,
         door: Option<Arc<dyn DialogDoor>>,
@@ -10350,6 +10352,9 @@ fn answer(
             };
             link.feed.configure_culling(scene.interest);
             link.feed.set_viewer(agent);
+            // Q368's dialog seat: the feed the family's four sends write to,
+            // cloned out of the link before the link moves into the viewer.
+            scene.dialog_seats.seat(agent, Arc::clone(&link.feed));
             scene.viewers.insert(
                 agent,
                 Viewer {
@@ -11638,6 +11643,9 @@ fn answer(
                 scene.derez_attachments(agent);
             }
             if let Some(viewer) = scene.viewers.remove(&agent) {
+                // Q368's dialog seat leaves with the viewer it named, so a
+                // send that arrives after a departure reaches nobody.
+                scene.dialog_seats.unseat(&agent);
                 scene.board.remove(viewer.local_id);
                 // `RemoveClient` kills a root on every client.
                 if root {
@@ -26526,9 +26534,9 @@ impl Scene {
         };
         // 1764-1773: the send, the texture the body's `UUID.Zero` writes
         // (1771). The pin reaches the avatar's client directly and its null
-        // answers no send with the sleep still due; the door absent is that
-        // case until Q368's packets give it a sender, and the door's refusal
-        // is Ferroan's own bound (Q369's shape).
+        // answers no send with the sleep still due; Q368's door answers that
+        // case with an avatar the region holds no viewer for, and the door's
+        // refusal is Ferroan's own bound (Q369's shape).
         if let Some(door) = self.dialog_door.as_ref() {
             let request = DialogRequest {
                 avatar,
@@ -26561,8 +26569,9 @@ impl Scene {
     /// send's 1 s (1787).
     fn scene_text_box(&self, call: &SceneCall) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
-        // The null module (1778-1780): the door absent is the module absent
-        // until Q368 installs one.
+        // The null module (1778-1780): the door absent is the module absent.
+        // Q368 opens every scene with a door, so this is the stance the
+        // recording's moduleless sections ask for by name.
         let Some(door) = self.dialog_door.as_ref() else {
             return gone;
         };
@@ -36818,6 +36827,7 @@ mod tests {
             off_region_send: None,
             frame_tx,
             dialog_door: None,
+            dialog_seats: Arc::new(crate::dialog_seats::ViewerSeats::default()),
             chat_sink: None,
             // `PhloxEngine.Initialise` reads the caps and the chat ranges from
             // the region's config before the engine runs
@@ -59431,6 +59441,21 @@ mod tests {
                 // the two legacy constants and the two zero vectors, and the
                 // viewer-time tests read the phase off the feed directly.
                 | AvatarPacket::ViewerTime(_) => None,
+                // The dialog family's four sends (Q368) fall on the one viewer
+                // the handler named, never on an arrival, and none of the four
+                // carries an `AgentData`, so there is no session to stamp and
+                // no agent id to report. `ScriptDialog` — `SendDialog`
+                // (3259-3289) and `SendTextBoxRequest` (13455-13484) — and
+                // `LoadURL` — `SendLoadURL` (3246-3257) — each name the object
+                // that asked, reported under `B` and `W`.
+                AvatarPacket::ScriptDialog(dialog) => Some(('B', dialog.data.object_id.as_u128())),
+                AvatarPacket::LoadURL(url) => Some(('W', url.data.object_id.as_u128())),
+                // `ScriptTeleportRequest` — `SendScriptTeleportRequest`
+                // (3871-3882) — names the object and the destination sim by
+                // name and carries no key at all, so there is nothing here to
+                // report and the map test reads that packet off the feed by
+                // variant.
+                | AvatarPacket::ScriptTeleportRequest(_) => None,
             })
             .collect()
     }
@@ -61433,6 +61458,7 @@ mod tests {
             off_region_send: None,
             frame_tx,
             dialog_door: None,
+            dialog_seats: Arc::new(crate::dialog_seats::ViewerSeats::default()),
             chat_sink: None,
             // `PhloxEngine.Initialise` reads the caps and the chat ranges from
             // the region's config before the engine runs

@@ -107,6 +107,8 @@ pub mod crossing;
 mod culling;
 pub mod descendents;
 pub mod dialog;
+mod dialog_seats;
+mod dialog_wire;
 mod dotnet_sort;
 pub mod dynamic_texture;
 pub mod entity_queue;

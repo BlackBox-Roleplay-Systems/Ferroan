@@ -637,11 +637,20 @@ pub(super) struct Scene {
     /// for the two module calls — `RequestModuleInterface<IDialogModule>`
     /// answers null (`LSLSystemAPI.cs` 1779-1780, 17541-17545 at Pin10) —
     /// and the pin's absent-client case for the two direct sends, whose
-    /// presence gate still passes and whose sleeps still ride. Nothing
-    /// installs one until a row mounts the module and the viewer packets
-    /// (P4.F3.4a leaves them pending, and `docs/found/Q367.md` records the
-    /// deferral).
+    /// presence gate still passes and whose sleeps still ride. Q368 installs
+    /// the production door, [`crate::dialog_seats::ViewerDoor`], at scene open
+    /// over [`Self::dialog_seats`]; `None` is what a scene that took the door
+    /// back out runs, and the two replay tests' moduleless sections are that
+    /// case.
     pub(super) dialog_door: Option<Arc<dyn DialogDoor>>,
+    /// The feeds of the region's attached viewers, keyed by the avatar the
+    /// dialog family's handlers name (Q368). The frame seats one as
+    /// `Request::Attach` inserts the viewer and unseats it as `Request::Remove`
+    /// takes the viewer out, so the map holds one entry per attached agent;
+    /// [`crate::dialog_seats::ViewerDoor`] reads it per send and writes to the
+    /// seated viewer's own feed, the route every other packet addressed to one
+    /// viewer takes.
+    pub(super) dialog_seats: Arc<crate::dialog_seats::ViewerSeats>,
     /// The scene-chat sink the `llWhisper` and `llShout` handlers hand the
     /// chat they computed to (Q364). `None` is the pin's null-delivery case:
     /// the cut line is computed and dropped, as `HostSimChat` drops a chat the

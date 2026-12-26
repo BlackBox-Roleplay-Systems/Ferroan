@@ -355,6 +355,14 @@ impl TerrainFrame {
         // frame thread below and D39 keeps it there, so the handle's copy is the
         // only way a test can read what this door decided.
         let pose_owner = character::PoseOwner::resolve(region_ini, &frame_physics.config);
+        // Q368's production dialog door: the seat registry the frame fills as
+        // viewers attach and empties as they leave, and the door that writes
+        // the family's four sends to the seated viewer's own feed. Every scene
+        // opens with one, the way it opens with a listen manager and a grid;
+        // a test that wants the pin's null-module stance takes it back out
+        // through `set_dialog_door`, and an avatar the region holds no viewer
+        // for is the pin's null-client case whatever the door is.
+        let (dialog_seats, dialog_door) = crate::dialog_seats::production();
         let scene = Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
@@ -456,7 +464,8 @@ impl TerrainFrame {
             // Q666's hand-off seat: the frame's own request channel, so a door
             // can post the pin's callback answer back onto this loop.
             frame_tx: tx.clone(),
-            dialog_door: None,
+            dialog_door: Some(dialog_door),
+            dialog_seats,
             chat_sink: None,
             rez_follow: Mutex::new(Vec::new()),
             #[cfg(test)]

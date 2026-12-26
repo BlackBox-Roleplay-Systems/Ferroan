@@ -72,7 +72,7 @@
 //! inactivity, with the pinned server's ping-derived RTO and timer intervals.
 
 use crate::arrival::{land_at_complete, land_at_initial, string_to_bytes};
-use crate::chat::{ChatSeat, DEBUG_CHANNEL, RegionChat, ViewerBound};
+use crate::chat::{ChatSeat, DEBUG_CHANNEL, REGION_CHAT_TYPE, RegionChat, ViewerBound};
 use crate::cross_attachment::CrossAttachment;
 use crate::datagram_log::DatagramLog;
 use crate::entity_feed::{
@@ -119,9 +119,9 @@ use ferroan_protocol::msgs::{
     ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
     RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
     RequestXfer, RezMultipleAttachmentsFromInv, RezObject, RezSingleAttachmentFromInv,
-    ScriptAnswerYes, SetAlwaysRun, SetStartLocationRequest, SoundTrigger, StartPingCheck,
-    TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, force_object_select,
-    logout_reply, packet_ack, start_ping_check,
+    ScriptAnswerYes, ScriptDialogReply, SetAlwaysRun, SetStartLocationRequest, SoundTrigger,
+    StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode,
+    force_object_select, logout_reply, packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -2302,6 +2302,42 @@ impl State {
                     payload.reliable = false;
                     payload
                 }
+                // `SendLoadURL` (Q368) ends with `OutPacket(loadURL,
+                // ThrottleOutPacketType.Task)` (`LLClientView.cs` 3256) and the
+                // template marks 194 `Trusted Unencoded`
+                // (`message_template.msg` 4353), with the packet class setting
+                // no header field, so `encode_payload`'s two rules both apply as
+                // written. The packet carries no AgentData, so there is no
+                // session for this side to stamp.
+                AvatarPacket::LoadURL(packet) => encode_payload(packet.as_ref())?,
+                // `SendDialog` (3259-3289) and `SendTextBoxRequest`
+                // (13455-13484) both end with `OutPacket(dialog,
+                // ThrottleOutPacketType.Task)` and the template marks 190
+                // `Trusted Zerocoded` (`message_template.msg` 4279), which the
+                // packet class carries, so `encode_payload` answers the wire's
+                // zero coding and a reliable packet. The two `Variable` blocks
+                // go out under their one-byte counts, the labels cut at 24 and
+                // the text box's one marker at 255 as the frame's own builders
+                // cut them. The packet carries no AgentData, so there is no
+                // session for this side to stamp.
+                AvatarPacket::ScriptDialog(packet) => encode_payload(packet.as_ref())?,
+                // `SendScriptTeleportRequest` (Q368) sets
+                // `packet.Header.Zerocoded = true` by hand
+                // (`LLClientView.cs` 3874) over a template that marks 195
+                // `Trusted Unencoded` (`message_template.msg` 4371), then
+                // `OutPacket(packet, ThrottleOutPacketType.Task)` (3881). So
+                // this arm overrides `encode_payload`'s coding rule alone — the
+                // pin's own and not a guess, and the same override the
+                // `ViewerTime` arm above takes for the other half of its header
+                // — and leaves the reliability the template's `Trusted` gives
+                // it. Options 3 sends no block at all and the others send one,
+                // both under the one-byte count. The packet carries no AgentData,
+                // so there is no session for this side to stamp.
+                AvatarPacket::ScriptTeleportRequest(packet) => {
+                    let mut payload = encode_payload(packet.as_ref())?;
+                    payload.coding = Coding::Zero;
+                    payload
+                }
             };
             // The pin writes the dwell reply on the land category
             // (`OutPacket(pd, ThrottleOutPacketType.Land)`,
@@ -3311,22 +3347,34 @@ impl State {
             }
         } else if packet.id == ChatFromViewer::ID {
             // Private channels have no viewer recipients and need no frame lookup.
-            if let Some(seat) = &self.chat
-                && let Ok(incoming) = packet.decode::<ChatFromViewer>()
+            if let Ok(incoming) = packet.decode::<ChatFromViewer>()
                 && matches!(incoming.chat_data.channel, 0 | DEBUG_CHANNEL)
             {
                 let text = ferroan_protocol::field_str(&incoming.chat_data.message);
-                let audience = seat.hub.audience();
-                let places = self
-                    .chat_places(audience.seated_ids(), expect.agent_id)
-                    .await;
-                audience.publish(
-                    expect.agent_id,
+                self.client_chat_line(
+                    expect,
                     incoming.chat_data.type_,
                     incoming.chat_data.channel,
                     &text,
-                    &places,
-                );
+                )
+                .await;
+            }
+        } else if packet.id == ScriptDialogReply::ID {
+            // `HandlerScriptDialogReply` (Q368, `LLClientView.cs` 9107–9124)
+            // types a script dialog reply as one client chat line and hands it
+            // to `OnChatFromClient`, reading the channel and the label off the
+            // packet's `Data` block and nothing else. It carries no channel gate
+            // of its own: `ChatModule.OnChatFromClient` runs its listen trigger
+            // (164) *before* the channel gate (167), so a reply on a private
+            // channel still reaches the entry and only its fan-out is refused.
+            // This arm therefore reads the reply and calls the same entry the
+            // viewer's own chat does, with no channel test in front of it.
+            // `NeedValidateIDs` already dropped a packet whose agent or session
+            // mismatched the circuit, as 191's `AgentData` carries both ids.
+            if let Ok(reply) = packet.decode::<ScriptDialogReply>() {
+                let text = ferroan_protocol::field_str(&reply.data.button_label);
+                self.client_chat_line(expect, REGION_CHAT_TYPE, reply.data.chat_channel, &text)
+                    .await;
             }
         } else if packet.id == TeleportLocationRequest::ID {
             if let Ok(request) = packet.decode::<TeleportLocationRequest>() {
@@ -5133,6 +5181,39 @@ impl State {
             Ok(SceneReply::Places(places)) => places,
             _ => HashMap::new(),
         }
+    }
+
+    /// One client chat line, the entry the viewer's own `ChatFromViewer` and
+    /// the script dialog reply of Q368 both reach.
+    ///
+    /// This is `ChatModule.OnChatFromClient` (`ChatModule.cs` 160–187) from its
+    /// channel gate on: the seat map stands in for the scene's presences, the
+    /// frame answers the pose query, and `publish` runs the freeze alert and the
+    /// fan-out. The pin's first statement — `TriggerOnChatFromClient` at 164,
+    /// the event a script's `llListen` waits on — runs *before* that gate and so
+    /// on every channel. Ferroan delivers no listen on this path yet, and the
+    /// row that adds it adds it here, where a caller that put no channel gate in
+    /// front of the call reaches the entry on every channel exactly as the pin
+    /// does; Q368's reply arm is that caller, and the viewer's own chat keeps
+    /// the gate its comment above states.
+    ///
+    /// No caller holds the seat map's lock across this call: `audience()` copies
+    /// the map and no holder of its lock survives the copy (`chat.rs`, F002).
+    async fn client_chat_line(
+        &self,
+        expect: &CircuitExpect,
+        chat_type: u8,
+        channel: i32,
+        text: &str,
+    ) {
+        let Some(seat) = &self.chat else {
+            return;
+        };
+        let audience = seat.hub.audience();
+        let places = self
+            .chat_places(audience.seated_ids(), expect.agent_id)
+            .await;
+        audience.publish(expect.agent_id, chat_type, channel, text, &places);
     }
 
     /// `TeleportLocationRequest` for this region. `TeleportStart` and

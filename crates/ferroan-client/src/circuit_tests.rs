@@ -11705,6 +11705,228 @@ async fn chat_on_another_channel_does_not_ask_the_scene() {
     }
 }
 
+/// `HandlerScriptDialogReply` (Q368, `LLClientView.cs` 9107–9124 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`): a script dialog reply becomes
+/// one client chat line typed `Region` (`ChatTypeEnum.cs` 39), carrying the
+/// label the viewer pressed and the channel the dialog asked for, and it reaches
+/// the same entry the viewer's own chat does. `Region` carries no distance cap —
+/// `TrySendChatMessage`'s type switch (429–443) leaves it on its
+/// `default: maxDistSQ = -1f` arm — so a reply is a line every seated viewer
+/// hears, which is what the pin's own comment on 9113 says.
+#[tokio::test]
+async fn a_script_dialog_reply_is_client_chat_on_its_own_channel() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let chat = RegionChat::new();
+    state.chat = Some(chat.seat(expect.agent_id, "Test User".into()));
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    state.login_scene = Some(Arc::new(move |_agent, _call| {
+        counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(SceneReply::Places(HashMap::from([(
+            expect.agent_id,
+            [128.0, 128.0, 23.0],
+        )])))
+        .into()
+    }));
+    let mut reply = ScriptDialogReply::default();
+    reply.agent_data.agent_id = expect.agent_id;
+    reply.agent_data.session_id = expect.session_id;
+    reply.data.object_id = Uuid::from_u128(11);
+    reply.data.chat_channel = 0;
+    reply.data.button_index = 1;
+    reply.data.button_label = ferroan_protocol::str_field("Two");
+    let bytes = wire(&reply, 4, &[]);
+    state
+        .handle(
+            &FakeIo::default(),
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::Relaxed),
+        1,
+        "the reply did not reach the entry that asks the scene for the poses"
+    );
+    let crate::chat::ViewerBound::Chat(said) = state.chat.as_mut().unwrap().rx.try_recv().unwrap()
+    else {
+        panic!("a dialog reply on channel 0 did not become a chat line");
+    };
+    assert_eq!(
+        said.chat_data.chat_type, REGION_CHAT_TYPE,
+        "the reply is not typed the way 9118 types it"
+    );
+    assert_eq!(REGION_CHAT_TYPE, 7, "ChatTypeEnum.cs 39");
+    assert_eq!(
+        said.chat_data.source_id, expect.agent_id,
+        "the reply has another speaker"
+    );
+    assert_eq!(
+        said.chat_data.owner_id, expect.agent_id,
+        "the line has another owner"
+    );
+    assert_eq!(
+        ferroan_protocol::field_str(&said.chat_data.from_name),
+        "Test User",
+        "the line does not carry the seat's name"
+    );
+    assert_eq!(
+        ferroan_protocol::field_str(&said.chat_data.message),
+        "Two",
+        "the line does not carry the label the viewer pressed"
+    );
+    assert_eq!(
+        said.chat_data.position.to_array(),
+        [128.0, 128.0, 23.0],
+        "the line does not carry the speaker's pose"
+    );
+    // `chat_packet`'s own two constants: an agent source, audible in full.
+    assert_eq!(
+        said.chat_data.source_type, 1,
+        "the line is not from an agent"
+    );
+    assert_eq!(said.chat_data.audible, 1, "the line is not audible in full");
+}
+
+/// The pin runs the listen trigger (`ChatModule.OnChatFromClient` 164) *before*
+/// its channel gate (166–167), so a dialog reply on a private channel still
+/// reaches the entry and only its fan-out is refused. This is the half of that
+/// order Q368 can prove: the scene is asked for the poses on every channel and
+/// no seat hears the line, while the viewer's own chat on the same channel is
+/// still gated in front of the entry and does not ask. The other half — the
+/// listen the trigger raises — is Q836's, and it lands on this same entry.
+#[tokio::test]
+async fn a_dialog_reply_on_a_private_channel_reaches_the_entry_and_no_viewer() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let chat = RegionChat::new();
+    state.chat = Some(chat.seat(expect.agent_id, "Test User".into()));
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    state.login_scene = Some(Arc::new(move |_agent, _call| {
+        counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(SceneReply::Places(HashMap::from([(
+            expect.agent_id,
+            [128.0, 128.0, 23.0],
+        )])))
+        .into()
+    }));
+    let mut reply = ScriptDialogReply::default();
+    reply.agent_data.agent_id = expect.agent_id;
+    reply.agent_data.session_id = expect.session_id;
+    reply.data.chat_channel = 3;
+    reply.data.button_label = ferroan_protocol::str_field("Two");
+    let bytes = wire(&reply, 4, &[]);
+    state
+        .handle(
+            &FakeIo::default(),
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::Relaxed),
+        1,
+        "a reply on a private channel did not reach the entry"
+    );
+    assert!(
+        matches!(
+            state.chat.as_mut().unwrap().rx.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ),
+        "a reply on a private channel was fanned out to a seat"
+    );
+
+    // The viewer's own chat keeps the gate its own arm states, so the same
+    // channel from `ChatFromViewer` asks the scene nothing and the count above
+    // is the entry's alone.
+    let mut message = ChatFromViewer::default();
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    message.chat_data.channel = 3;
+    message.chat_data.type_ = 1;
+    message.chat_data.message = ferroan_protocol::str_field("hello");
+    let bytes = wire(&message, 5, &[]);
+    state
+        .handle(
+            &FakeIo::default(),
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::Relaxed),
+        1,
+        "the viewer's own chat on a private channel reached the entry"
+    );
+}
+
+/// `NeedValidateIDs` — 191 is registered with `true` (`LLClientView.cs` 8545)
+/// and its `AgentData` carries both ids — drops a reply whose agent or session
+/// is not this circuit's before the handler runs, so a reply from another
+/// circuit never reaches the chat entry.
+#[tokio::test]
+async fn a_dialog_reply_from_another_circuit_is_dropped() {
+    let expect = identity(Uuid::from_u128(1));
+    // `identity` seats session 2, so the stranger has to be neither id.
+    let stranger = Uuid::from_u128(3);
+    for (agent, session) in [(stranger, expect.session_id), (expect.agent_id, stranger)] {
+        let mut state = State::new(captured_config(), ArrivalConfig::default());
+        state.peer = Some(peer());
+        let chat = RegionChat::new();
+        state.chat = Some(chat.seat(expect.agent_id, "Test User".into()));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        state.login_scene = Some(Arc::new(move |_agent, _call| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(SceneReply::Places(HashMap::new())).into()
+        }));
+        let mut reply = ScriptDialogReply::default();
+        reply.agent_data.agent_id = agent;
+        reply.agent_data.session_id = session;
+        reply.data.chat_channel = 0;
+        reply.data.button_label = ferroan_protocol::str_field("Two");
+        let bytes = wire(&reply, 4, &[]);
+        assert!(
+            !state
+                .handle(
+                    &FakeIo::default(),
+                    peer(),
+                    &expect,
+                    &parse_packet(&bytes).unwrap(),
+                    bytes.len(),
+                )
+                .await
+                .unwrap(),
+            "a 191 from another circuit was served"
+        );
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "a 191 from another circuit reached the chat entry"
+        );
+        assert!(
+            matches!(
+                state.chat.as_mut().unwrap().rx.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            ),
+            "a 191 from another circuit became a chat line"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_viewer_connecting_during_the_pose_lookup_does_not_hear_the_line() {
     let expect = identity(Uuid::from_u128(1));

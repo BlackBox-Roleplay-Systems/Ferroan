@@ -795,10 +795,11 @@ impl DialogDoor for BoundDoor {
     }
 }
 
-/// A frame holding the section's prim on the shipped layout, with the scene the
-/// section's own `scene` line records installed and the door the section ran
-/// behind.
-fn dlg_frame(section: &DlgSection, door: Option<Arc<dyn DialogDoor>>) -> TerrainFrame {
+/// A frame holding the section's prim on the shipped layout and the scene the
+/// section's own `scene` line records installed, with **no** door installed over
+/// it: the production door Q368 opens every scene with, and so what a shipped
+/// region runs. [`dlg_frame`] puts a door on one of these.
+fn dlg_bare_frame(section: &DlgSection) -> TerrainFrame {
     let mut part = crate::xml::blank_part();
     part.uuid = section.prim;
     part.owner_id = section.owner;
@@ -828,13 +829,23 @@ fn dlg_frame(section: &DlgSection, door: Option<Arc<dyn DialogDoor>>) -> Terrain
     )
     .unwrap();
 
-    if let Some(door) = door {
-        frame
-            .set_dialog_door(Some(door))
-            .unwrap()
-            .blocking_wait()
-            .unwrap();
-    }
+    frame
+}
+
+/// A frame holding the section's prim on the shipped layout, with the scene the
+/// section's own `scene` line records installed and the door the section ran
+/// behind — `None` for the moduleless sections, which Q368's production door
+/// would otherwise answer for.
+fn dlg_frame(section: &DlgSection, door: Option<Arc<dyn DialogDoor>>) -> TerrainFrame {
+    let frame = dlg_bare_frame(section);
+    // Q368 installs the production door at scene open, so `None` here is the
+    // test asking for the pin's moduleless stance and has to say so: the setter
+    // runs unconditionally, on every section.
+    frame
+        .set_dialog_door(door)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
     frame
 }
 
@@ -845,9 +856,37 @@ fn dlg_frame(section: &DlgSection, door: Option<Arc<dyn DialogDoor>>) -> Terrain
 /// a child agent away with no shout and no sleep, and a login alone leaves
 /// the seat a child until the arrival.
 fn dlg_seat(frame: &TerrainFrame, agent: Uuid, first: &str, last: &str) {
+    let _ = dlg_seat_with_feed(frame, agent, first, last);
+}
+
+/// [`dlg_seat`], and the feed the link carries: the one the frame's seat for
+/// that agent holds, and the one a dialog send then lands on.
+fn dlg_seat_with_feed(
+    frame: &TerrainFrame,
+    agent: Uuid,
+    first: &str,
+    last: &str,
+) -> Arc<crate::terse::ViewerFeed> {
     let feed = frame.new_feed();
-    let link = ViewerLink {
-        feed: Arc::clone(&feed),
+    frame
+        .attach(agent, dlg_link(Arc::clone(&feed), first, last))
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    login(frame, agent, pose_at([12.5, 40.0, 23.0]));
+    frame
+        .arrive(agent, pose_at([12.5, 40.0, 23.0]), [1.0, 0.0, 0.0])
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    feed
+}
+
+/// The viewer link one attached agent holds: the feed the seat carries, the
+/// look the presence's name reads, and the flags a root arrival carries.
+fn dlg_link(feed: Arc<crate::terse::ViewerFeed>, first: &str, last: &str) -> ViewerLink {
+    ViewerLink {
+        feed,
         seeds_sent: Arc::new(AtomicBool::new(false)),
         circuit_open: Arc::new(AtomicBool::new(true)),
         look: Arc::new(AvatarLook {
@@ -862,14 +901,7 @@ fn dlg_seat(frame: &TerrainFrame, agent: Uuid, first: &str, last: &str) {
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
         viewer_god: false,
-    };
-    frame.attach(agent, link).unwrap().blocking_wait().unwrap();
-    login(frame, agent, pose_at([12.5, 40.0, 23.0]));
-    frame
-        .arrive(agent, pose_at([12.5, 40.0, 23.0]), [1.0, 0.0, 0.0])
-        .unwrap()
-        .blocking_wait()
-        .unwrap();
+    }
 }
 
 /// One section's run through the region-start path, as the production start
@@ -1177,6 +1209,232 @@ fn the_dialog_send_sections_match_the_phlox_recording() {
         );
         dlg_compare_send(name, send, want);
     }
+}
+
+/// The `ScriptDialog` packets one feed holds, in the order they were sent, and
+/// nothing else the feed carries: a viewer's feed also holds the packets an
+/// arrival writes, and the claim here is about the family's own sends.
+fn dlg_dialogs_on(feed: &crate::terse::ViewerFeed) -> Vec<ferroan_protocol::msgs::ScriptDialog> {
+    feed.take_avatar_packets(usize::MAX)
+        .into_iter()
+        .filter_map(|packet| match packet {
+            crate::AvatarPacket::ScriptDialog(dialog) => Some(*dialog),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The production door's way to one viewer: the family's sends leave the frame
+/// on the seated viewer's own feed and nowhere else. The section runs on a frame
+/// with **no** test door over it — the door `scene_open` opens every scene with,
+/// and the one a shipped region runs — so the packet is read off the feed a real
+/// viewer holds rather than off a spy, and every field the recording carries is
+/// read off the packet that viewer would have been sent. The owner is seated
+/// beside the target and takes no send: the handler names the target, and the
+/// pin's `ControllingClient` is the target's client (1764-1773).
+#[test]
+fn the_production_door_sends_to_the_seated_viewer_s_feed() {
+    let recording = dlg_recording();
+    let section = dlg_section(&recording, "dialog-present");
+    let key = dlg_script_key(section.source());
+    let target = Uuid::parse_str(&key).unwrap_or_else(|error| {
+        panic!("{}: the script's key is not a uuid: {error}", section.name)
+    });
+    let frame = dlg_bare_frame(section);
+    let target_feed = dlg_seat_with_feed(&frame, target, "testfirstname", "testlastname");
+    let want = section
+        .dialog
+        .as_ref()
+        .expect("the recording carries no dialog");
+    let owner_first = String::from_utf8(want.owner_first.clone()).unwrap();
+    let owner_last = String::from_utf8(want.owner_last.clone()).unwrap();
+    let owner_feed = dlg_seat_with_feed(&frame, section.owner, &owner_first, &owner_last);
+
+    let (outcome, notes) = dlg_start(&frame, section);
+    dlg_assert(&section.name, &outcome, section);
+    dlg_assert_alive(&section.name, &notes);
+
+    let dialogs = dlg_dialogs_on(&target_feed);
+    assert_eq!(
+        dialogs.len(),
+        section.sends,
+        "{}: the named viewer's feed took a different count of dialogs than the recording sent",
+        section.name
+    );
+    assert!(
+        dlg_dialogs_on(&owner_feed).is_empty(),
+        "{}: the send reached the owner's feed as well as the target's",
+        section.name
+    );
+    for dialog in &dialogs {
+        assert_eq!(
+            dialog.data.object_id, want.object_id,
+            "the packet names a different object than the recording sent"
+        );
+        assert_eq!(
+            ferroan_protocol::field_str(&dialog.data.object_name).as_bytes(),
+            want.object_name.as_slice(),
+            "the packet carries a different object name"
+        );
+        assert_eq!(
+            ferroan_protocol::field_str(&dialog.data.first_name),
+            owner_first,
+            "the packet carries the owner's first name from somewhere but the record"
+        );
+        assert_eq!(
+            ferroan_protocol::field_str(&dialog.data.last_name),
+            owner_last,
+            "the packet carries the owner's last name from somewhere but the record"
+        );
+        assert_eq!(
+            dialog.data.chat_channel, want.channel,
+            "the packet carries a different channel"
+        );
+        assert_eq!(
+            dialog.data.image_id, want.texture,
+            "the packet carries a different texture"
+        );
+        want.message.matches(
+            ferroan_protocol::field_str(&dialog.data.message).as_bytes(),
+            &section.name,
+        );
+        assert_eq!(
+            dialog.buttons.len(),
+            want.buttons,
+            "the packet carries a different count of buttons"
+        );
+        for (index, (button, label)) in dialog.buttons.iter().zip(want.labels.iter()).enumerate() {
+            assert_eq!(
+                ferroan_protocol::field_str(&button.button_label).as_bytes(),
+                label.as_slice(),
+                "{}: button {index} carries a different label",
+                section.name
+            );
+        }
+        assert_eq!(
+            dialog.owner_data.len(),
+            1,
+            "3282-3286: exactly one owner block"
+        );
+        assert_eq!(
+            dialog.owner_data[0].owner_id, want.owner_id,
+            "the packet names a different owner"
+        );
+    }
+}
+
+/// The dialog request one send takes, with the fields [`crate::dialog_seats`]'s
+/// own tests use, so the packet read off the feed below is the packet the
+/// production door builds from a handler's request.
+fn dlg_send_request(avatar: Uuid) -> DialogRequest {
+    DialogRequest {
+        avatar,
+        object_name: "Dialog Object".to_owned(),
+        object_id: Uuid::from_u128(11),
+        owner_id: Uuid::from_u128(12),
+        owner_first: "Test".to_owned(),
+        owner_last: "Avatar".to_owned(),
+        message: "Choose a button".to_owned(),
+        texture: Uuid::from_u128(13),
+        channel: 7,
+        buttons: vec!["One".to_owned(), "Two".to_owned()],
+    }
+}
+
+/// The frame's two ends of the seat: `Request::Attach` puts the viewer's feed
+/// under the avatar the handlers name, and `Request::Remove` takes it back out,
+/// so a send that arrives after a departure reaches nobody rather than a
+/// departed circuit. Both run the frame's own request path over the production
+/// pair [`crate::dialog_seats::production`] builds — the pair `scene_open` opens
+/// every scene with — because no production path leaves a seat behind to
+/// observe: after `Remove` the presence is gone too, and the family's handlers
+/// turn an absent avatar away at their presence gate (1746-1747) without a send
+/// to watch for.
+#[test]
+fn the_frame_seats_a_viewer_and_takes_the_seat_on_departure() {
+    let mut scene = object_scene(vec![], crate::culling::settings(false, false, 5000.0, 32.0));
+    let (seats, door) = crate::dialog_seats::production();
+    scene.dialog_seats = Arc::clone(&seats);
+    let agent = Uuid::from_u128(0x368_0001);
+    let feed = Arc::new(crate::terse::ViewerFeed::new(
+        crate::terse::AvatarBoard::default(),
+    ));
+
+    let (reply, attached) = pending();
+    assert!(
+        answer(
+            Request::Attach {
+                agent,
+                link: dlg_link(Arc::clone(&feed), "Test", "Avatar"),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ),
+        "the frame stopped on the attach"
+    );
+    let _ = attached.blocking_wait().unwrap();
+    assert!(
+        dlg_dialogs_on(&feed).is_empty(),
+        "the attach itself wrote a dialog-family packet"
+    );
+
+    let request = dlg_send_request(agent);
+    assert!(
+        door.send_dialog(&request).is_ok(),
+        "the door refused an avatar the frame had just seated"
+    );
+    let sent = dlg_dialogs_on(&feed);
+    assert_eq!(
+        sent.len(),
+        1,
+        "the seated viewer's feed did not take the send"
+    );
+    assert_eq!(
+        sent[0].data.object_id,
+        Uuid::from_u128(11),
+        "the packet is not this request's"
+    );
+    assert_eq!(
+        sent[0].data.chat_channel, 7,
+        "the packet carries another channel"
+    );
+    assert_eq!(
+        sent[0].buttons.len(),
+        2,
+        "the packet carries another button count"
+    );
+
+    let (leave, left) = pending();
+    assert!(
+        answer(
+            Request::Remove {
+                agent,
+                owner: None,
+                reply: leave,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ),
+        "the frame stopped on the remove"
+    );
+    let _ = left.blocking_wait().unwrap();
+    assert!(
+        door.send_dialog(&request).is_ok(),
+        "an avatar the region holds no viewer for is the pin's null client, not a refusal"
+    );
+    assert!(
+        dlg_dialogs_on(&feed).is_empty(),
+        "a send after the departure reached a viewer that had left"
+    );
 }
 
 /// The deferred send: the pin's `NeedsService` defers this one and its null

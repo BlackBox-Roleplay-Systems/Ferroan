@@ -41,8 +41,10 @@
 // 267–279 that `publish_agent` does not run, and `TrySendChatMessage`
 // 418–461 with its type switch 429–443 — the
 // `default: maxDistSQ = -1f` that leaves a broadcast outside every range — and
-// its range refusal 451. The four type bytes follow
-// Source/OpenSim.Framework/ChatTypeEnum.cs 30–43 at the same revision. The C#
+// its range refusal 451. The type bytes follow
+// Source/OpenSim.Framework/ChatTypeEnum.cs 30–43 at the same revision, Q368
+// adding `Region` (39), the byte `LLClientView.HandlerScriptDialogReply`
+// (9107–9124, registered at 8545) types every script dialog reply with. The C#
 // source is not copied.
 // The seat map and the outbound queue are new Rust. Parcel hide, the god
 // prefix and instant messages are not ported. An object say on channel 0
@@ -82,6 +84,13 @@ const START_TYPING: u8 = 4;
 const STOP_TYPING: u8 = 5;
 pub(crate) const DEBUG_CHANNEL: i32 = i32::MAX;
 const DEBUG_CHAT_TYPE: u8 = 6;
+/// `ChatTypeEnum.Region` (`ChatTypeEnum.cs` 39): the byte a script dialog
+/// reply's line carries. `LLClientView.HandlerScriptDialogReply`
+/// (9107–9124) types every reply `Region` — "Behaviour in SL is that the
+/// response can be heard from any distance" — and `TrySendChatMessage`'s type
+/// switch (429–443) leaves `Region` on its `default: maxDistSQ = -1f` arm, so
+/// the line carries no distance cap.
+pub(crate) const REGION_CHAT_TYPE: u8 = 7;
 const SOURCE_AGENT: u8 = 1;
 const AUDIBLE_FULLY: u8 = 1;
 const WHISPER_SQ: f32 = 10.0 * 10.0;
