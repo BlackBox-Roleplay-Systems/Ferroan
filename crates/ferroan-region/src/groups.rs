@@ -4301,9 +4301,9 @@ mod tests {
         }
     }
 
-    /// One recorded row: all eighteen fields [`MembershipRecord`] carries
-    /// (`crates/ferroan-services/src/groups/service.rs` 139-158), the census
-    /// `GroupMembershipKey` states (`xtask/src/owner_lookups.rs` 587-606). The
+    /// One recorded row: all eighteen fields [`MembershipRecord`] carries in
+    /// `crates/ferroan-services/src/groups/service.rs`, the census
+    /// `GroupMembershipKey` states in `xtask/src/owner_lookups.rs`. The
     /// three numbers are read from the decimal text the pin's own writer puts on
     /// the wire (`GroupsDataUtils.GroupMembershipData` 207, 212, 216) and not
     /// from JSON numbers, because `group_powers` reaches `u64::MAX` in the
@@ -10007,7 +10007,7 @@ mod tests {
     /// Rust store read of the rows those bytes were captured from — the shape
     /// `local_memberships_match_the_pin8_store` makes with the two-power map and
     /// `a_role_refusal_answers_false_on_both_connectors` makes across the two
-    /// connectors in one test. The two answers are equal row for row, and the
+    /// connectors in a test. The two answers are equal row for row, and the
     /// local list keeps the store's order, East before West.
     #[tokio::test]
     async fn the_two_arms_answer_the_same_rows_over_the_seeded_store() {

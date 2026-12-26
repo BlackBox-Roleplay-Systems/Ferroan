@@ -675,7 +675,7 @@ mod tests {
     /// FIX 1's evidence: the element ferroan queues for a viewer whose caps
     /// event queue is open is the element the pin's handler enqueued, byte for
     /// byte. `to_xml_builder`'s wrapper comes off the way the event queue takes
-    /// it (`EventQueue::enqueue`, event_queue.rs 145-158), because the queue
+    /// it (`EventQueue::enqueue`, `event_queue.rs`), because the queue
     /// stores the element and not the document.
     #[test]
     fn the_membership_event_is_the_recorded_event() {
@@ -770,7 +770,7 @@ mod tests {
         );
     }
 
-    /// [`CapsRegistry::enqueue_for`] (caps.rs 450-465) answers `Closed` for a
+    /// [`CapsRegistry::enqueue_for`] (`caps.rs`) answers `Closed` for a
     /// viewer whose seed was never fetched. The registry is installed and holds
     /// another agent's queue, so this viewer has no event queue of its own and
     /// the 389 is the path this circuit still has.

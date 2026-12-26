@@ -114,7 +114,7 @@ impl Scene {
                 None => return,
             },
         };
-        // `presence.Grouptitle != Title` (1518): one test guards the store
+        // `presence.Grouptitle != Title` (1518): a test guards the store
         // and the broadcast.
         if carries.title == title {
             return;

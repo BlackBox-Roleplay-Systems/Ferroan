@@ -17221,7 +17221,7 @@ mod tests {
     /// The configuration behind the staff gate the (351) bridge reads. The
     /// permissions module is the default and server-side object permissions are
     /// on, so the gate is `Enforce` and `is_administrator` is the module's own
-    /// handler (`config.rs` 2192-2218); `extra` names the three god keys the
+    /// handler (`config.rs`); `extra` names the three god keys the
     /// override's second half reads.
     fn staff_config(extra: &str) -> RegionConfig {
         let server = Config::parse(&format!(
@@ -17251,7 +17251,7 @@ mod tests {
 
     /// The gate for the override: grid gods allowed and the viewer level filled
     /// from the rights level automatically, the pair `viewer_ui_god` reads
-    /// (`staff.rs` 801-805), with the agent's level remembered first so
+    /// (`staff.rs`), with the agent's level remembered first so
     /// `god_level` reads the cache and makes no account request.
     fn god_staff(agent: Uuid) -> StaffGate {
         let gate =
@@ -17265,7 +17265,7 @@ mod tests {
     /// the stored 250 and the override's zero is a difference, and
     /// `OpenEnrollment` starts false so the override's `true` is one too
     /// (`LLClientView.cs` 11929-11930). Both are the columns the pin's parses
-    /// read (`GroupsDataUtils.GroupRecord`, `groups.rs` 3066-3067).
+    /// read (`GroupsDataUtils.GroupRecord`, `groups.rs`).
     async fn set_east_enrolment(scratch: &ferroan_testkit::TempDir) {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)

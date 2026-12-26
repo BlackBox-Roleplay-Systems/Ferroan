@@ -200,9 +200,9 @@ internal static class MembershipCases
     }
 
     // The recorded row list: every one of the eighteen fields
-    // `MembershipRecord` (`crates/ferroan-services/src/groups/service.rs`
-    // 139-158) carries and `GroupMembershipKey`
-    // (`xtask/src/owner_lookups.rs` 587-606) lists, in that order and no other
+    // `MembershipRecord` (`crates/ferroan-services/src/groups/service.rs`)
+    // carries and `GroupMembershipKey` (`xtask/src/owner_lookups.rs`) lists,
+    // in that order and no other
     // — four ids, four texts, three numbers and seven flags. The three numbers
     // are recorded as the decimal text the pin's own writer puts on the wire
     // (`GroupsDataUtils.GroupMembershipData` 207, 212, 216), because
@@ -256,7 +256,7 @@ internal static class MembershipCases
     /// compares the two role lists after a sort for that reason. A fixture whose
     /// row order can flip is a fixture that fails verify at random, so the rows
     /// are sorted here the way the `notices` shape sorts its gathered bodies
-    /// (`ChangeNoticeCases.cs` 759-779): field by field, in the order
+    /// (`ChangeNoticeCases.cs`): field by field, in the order
     /// `GroupMembershipKey` states, each with its own type's natural order, so
     /// two runs write the same bytes whatever plan the store chose. The Rust
     /// reader sorts its own side the same way before it compares.

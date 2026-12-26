@@ -257,7 +257,7 @@ fn seen_word(seen: bool) -> &'static str {
 
 /// The title line of an avatar block's `name_value`: the third of the three
 /// lines the pin writes (`LLClientView.cs` 7488-7494, and the same three in
-/// `crates/ferroan-client/src/appearance.rs` 269-274), read up to the block's
+/// `crates/ferroan-client/src/appearance.rs`), read up to the block's
 /// NUL terminator the way `name_has` reads it. `None` when the block carries
 /// no Title line; the hidden-title shape reads as the empty string, which
 /// never equals [`TITLE`].
