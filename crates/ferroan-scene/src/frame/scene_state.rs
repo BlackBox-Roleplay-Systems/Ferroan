@@ -31,6 +31,17 @@ use ferroan_scripting::ListenManager;
 pub(super) struct Scene {
     pub(super) presences: HashMap<Uuid, Avatar>,
     pub(super) viewers: HashMap<Uuid, Viewer>,
+    /// The stored `_ap_` rows an attached viewer has not arrived with yet
+    /// (Q571e). The region posts them between [`Request::Attach`] and the
+    /// arrival that builds the presence, because the pin's appearance carries
+    /// them from the presence's construction and both readers of them — the
+    /// startup wear's already-worn check and the arrival rez — run after that.
+    /// [`Request::Arrive`] drains the entry into the model the presence is
+    /// built with, and a departure takes the entry with the viewer and the
+    /// presence beside it, so this holds one entry per attached agent that has
+    /// not arrived and nothing else — the same shape [`Self::viewers`] and
+    /// [`Self::presences`] hold, and no bound of its own.
+    pub(super) pending_attachments: HashMap<Uuid, Vec<crate::attachments::StoredAttachment>>,
     pub(super) board: AvatarBoard,
     pub(super) local_ids: Arc<LocalIds>,
     pub(super) watch: Arc<ChildWatch>,

@@ -88,6 +88,50 @@
 //! the six-subscription shells (`subscribe_to_client_events`,
 //! `unsubscribe_from_client_events`) whose handlers are later rows.
 
+use uuid::Uuid;
+
+/// One stored attachment row, as `IAvatarService.ToAvatarAppearance` reads it
+/// (`Source/OpenSim.Services.Interfaces/IAvatarService.cs` 397–413 at Pin10
+/// `7dbaf74dd6`): the avatar service holds what an agent wears as
+/// `_ap_<attach point>` keys whose value is a comma-separated list of item
+/// ids, and the appearance it builds carries one record per id.
+///
+/// The region parses these off the `getavatar` reply
+/// (`ferroan_region::avatar::stored_from_map`) and posts them to the frame
+/// between the viewer's attach and the arrival that builds the presence, which
+/// replays them into the model (Q571e). Every key whose suffix parses
+/// contributes a clear row ahead of its appends: the pin's reader does
+/// `SetAttachment(point, UUID.Zero, UUID.Zero)` per key (406) before the id
+/// loop, and that removal takes the map key as given (645–646), so a later
+/// key at the same raw point deletes the earlier key's appends — the "empty
+/// and extended slots" fixture keeps `…0032` alone at point 5. A flat list
+/// of append rows cannot express that, which is why [`Self::item`] is an
+/// `Option`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoredAttachment {
+    /// The point the row's key names, as `Int32.TryParse` reads the key
+    /// suffix (402): the raw value, which the replay masks with the append bit
+    /// the way the pin's `SetAttachment(point | 0x80, ...)` (411) does. A key
+    /// whose suffix does not parse contributes no row, as the pin's failed
+    /// `TryParse` skips the whole key.
+    pub point: i32,
+    /// The worn item, or `None` for the pin's per-key clear row (406): the
+    /// replay writes that through `set_attachment`'s nil-item branch at the
+    /// raw point (645–646), which removes the map key and lifts the appends
+    /// an earlier key left under it. `Some` is an append row — the pin's
+    /// inner `UUID.TryParse` (410) answered true for the id and
+    /// `SetAttachment(point | 0x80, id, UUID.Zero)` (411) writes it; an id
+    /// that does not parse contributes no row, as the pin's `TryParse` skips
+    /// it and keeps the rest.
+    ///
+    /// The pin's record also carries an asset id, and the service writes
+    /// `UUID.Zero` for it (411): the asset is not stored beside the item, so a
+    /// row read back has none, and `frame/scene_detach.rs`'s `set_attachment`
+    /// carries an existing nil-asset record on rather than refusing it. This
+    /// type does not repeat a field that is the same nil value on every row.
+    pub item: Option<Uuid>,
+}
+
 /// `AttachmentsModule.RegionLoaded`'s gate warning (119), verbatim: the typo
 /// "unvailable" is the pin's and is reproduced, not corrected. The gate
 /// (111–121) clears `Enabled`, unregisters the module interface and
