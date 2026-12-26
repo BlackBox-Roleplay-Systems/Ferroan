@@ -239,8 +239,8 @@ pub fn parity_fixtures(directory: &Path) -> std::process::ExitCode {
     live::finish(login_probe::generate(directory))
 }
 
-pub fn root_arrival_fixtures(directory: &Path) -> std::process::ExitCode {
-    live::finish(login_probe::generate_root_arrival(directory))
+pub fn root_arrival_fixtures(directory: &Path, second: Option<&Path>) -> std::process::ExitCode {
+    live::finish(login_probe::generate_root_arrival(directory, second))
 }
 
 fn run_inner(spec: &crate::live_args::RunSpec) -> Result<String, String> {

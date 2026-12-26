@@ -87,5 +87,61 @@
     "arrival_handle": 1099511628032000,
     "source": "csharp",
     "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
+  },
+  "online_basic": {
+    "online": true,
+    "presence_region": "00000000-0000-4000-8000-000000000002",
+    "last_region": "00000000-0000-4000-8000-000000000002",
+    "last_position": [
+      128.0,
+      128.0,
+      25.96000099182129
+    ],
+    "last_look_at": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "arrival_position": [
+      128.0,
+      128.0,
+      25.96000099182129
+    ],
+    "arrival_look_at": [
+      0.9900000095367432,
+      0.041999999433755875,
+      0.0
+    ],
+    "arrival_handle": 1099511628032000,
+    "source": "csharp",
+    "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
+  },
+  "online_second_basic": {
+    "online": true,
+    "presence_region": "00000000-0000-4000-8000-000000000002",
+    "last_region": "00000000-0000-4000-8000-000000000002",
+    "last_position": [
+      128.0,
+      128.0,
+      27.100000381469727
+    ],
+    "last_look_at": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "arrival_position": [
+      128.0,
+      128.0,
+      27.100000381469727
+    ],
+    "arrival_look_at": [
+      0.9900000095367432,
+      0.041999999433755875,
+      0.0
+    ],
+    "arrival_handle": 1099511628032000,
+    "source": "csharp",
+    "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
   }
 }
