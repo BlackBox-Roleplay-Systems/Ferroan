@@ -4332,20 +4332,6 @@ pub(crate) enum Request {
     VehicleForwarded {
         reply: oneshot::Sender<Vec<(u32, VehicleForward)>>,
     },
-    /// One `ChatFromViewer` line raised for the region's listens before the
-    /// avatars are served (Q836, P4.F3.3a), as the pin raises it
-    /// (`ChatModule.cs` 160-187 at Pin10: the trigger at 164, the channel
-    /// return at 167, the fan-out at 185). The match runs on this thread — the
-    /// registrations are scene state (D39) and both resolvers read the scene —
-    /// and the seated agents' poses answer after it, so one round trip carries
-    /// both halves and the script hears the line before the viewers do.
-    /// `places` are the ids the caller wants poses for; an agent the scene does
-    /// not hold is omitted, as [`Request::Places`] omits it.
-    ViewerChat {
-        chat: ViewerChat,
-        places: Vec<Uuid>,
-        reply: oneshot::Sender<HashMap<Uuid, [f32; 3]>>,
-    },
     /// Seat a neighbour view child at the posted start. No physics actor and
     /// no `made_child`: the first `SendInitialData` still runs.
     ViewChild {
@@ -4360,6 +4346,20 @@ pub(crate) enum Request {
     ViewerAddress {
         agent: Uuid,
         reply: oneshot::Sender<Option<std::net::SocketAddr>>,
+    },
+    /// One `ChatFromViewer` line raised for the region's listens before the
+    /// avatars are served (Q836, P4.F3.3a), as the pin raises it
+    /// (`ChatModule.cs` 160-187 at Pin10: the trigger at 164, the channel
+    /// return at 167, the fan-out at 185). The match runs on this thread — the
+    /// registrations are scene state (D39) and both resolvers read the scene —
+    /// and the seated agents' poses answer after it, so one round trip carries
+    /// both halves and the script hears the line before the viewers do.
+    /// `places` are the ids the caller wants poses for; an agent the scene does
+    /// not hold is omitted, as [`Request::Places`] omits it.
+    ViewerChat {
+        chat: ViewerChat,
+        places: Vec<Uuid>,
+        reply: oneshot::Sender<HashMap<Uuid, [f32; 3]>>,
     },
     /// Install the region's viewer-time wiring (Q569e): the two closures the
     /// per-tick delivery reads and the scene crate cannot build, as
@@ -12635,23 +12635,6 @@ fn answer(
         Request::VehicleForwarded { reply } => {
             let _ = reply.send(scene.vehicle_forwarded.clone());
         }
-        Request::ViewerChat {
-            chat,
-            places,
-            reply,
-        } => {
-            // The pin raises the script engine's chat event before it serves
-            // the avatars (`ChatModule.cs` 160-187 at Pin10), so the match
-            // runs first and the poses answer behind it.
-            scene.deliver_viewer_chat(&chat);
-            let mut found = HashMap::new();
-            for agent in places {
-                if let Some(avatar) = scene.presences.get(&agent) {
-                    found.insert(agent, avatar.pose.position);
-                }
-            }
-            let _ = reply.send(found);
-        }
         Request::ViewChild {
             agent,
             mut pose,
@@ -12704,6 +12687,23 @@ fn answer(
                     .get(&agent)
                     .and_then(|avatar| avatar.viewer_address),
             );
+        }
+        Request::ViewerChat {
+            chat,
+            places,
+            reply,
+        } => {
+            // The pin raises the script engine's chat event before it serves
+            // the avatars (`ChatModule.cs` 160-187 at Pin10), so the match
+            // runs first and the poses answer behind it.
+            scene.deliver_viewer_chat(&chat);
+            let mut found = HashMap::new();
+            for agent in places {
+                if let Some(avatar) = scene.presences.get(&agent) {
+                    found.insert(agent, avatar.pose.position);
+                }
+            }
+            let _ = reply.send(found);
         }
         Request::ViewerDelivery { delivery, reply } => {
             scene.viewer_delivery = Some(delivery);
