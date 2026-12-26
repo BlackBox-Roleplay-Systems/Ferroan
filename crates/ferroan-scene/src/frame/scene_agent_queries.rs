@@ -169,7 +169,7 @@ impl Scene {
         }
         // 5075-5077: the part leg, `World.GetSceneObjectPart(targetId)` and its
         // `GroupID`. The lookup is the frame's `local_id_of_uuid` plus
-        // `script_part`, the same pair Q484a's `llKey2Name` runs at 4313, and
+        // `script_part`, the same pair Q484a's `llKey2Name` runs at 4314, and
         // the group is the part's own stored id — the field Q493's
         // `llDetectedGroup` reads off its host at 5228.
         let Some(local) = self.objects.local_id_of_uuid(target) else {
