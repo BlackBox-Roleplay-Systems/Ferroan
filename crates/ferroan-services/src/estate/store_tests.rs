@@ -398,7 +398,11 @@ async fn held_write_cleanup_releases_and_aborts_a_parked_save() {
     // it must be enough on its own to let the save run to its end and commit.
     store.hold_next_write();
     let second_done = Arc::new(AtomicBool::new(false));
-    let second = spawn_save(Arc::clone(&store), state(&base, 7, 700), Arc::clone(&second_done));
+    let second = spawn_save(
+        Arc::clone(&store),
+        state(&base, 7, 700),
+        Arc::clone(&second_done),
+    );
     let release_only = HeldWriteCleanup::arm(&store);
     reached("the second save to reach its hold", || store.is_held()).await;
     drop(release_only);
@@ -416,7 +420,10 @@ async fn held_write_cleanup_releases_and_aborts_a_parked_save() {
     let after = read(&store, base.estate_id)
         .await
         .expect("the estate the tests wrote");
-    assert_eq!(after, whole, "the released save did not land its whole state");
+    assert_eq!(
+        after, whole,
+        "the released save did not land its whole state"
+    );
 
     store.closer().close().await;
     dir.assert_removed();
