@@ -3966,7 +3966,7 @@ impl State {
                     // field a sender could put in the block — while
                     // `im.toAgentID` is `MessageBlock.ToAgentID` (9138) and
                     // `im.imSessionID` is `MessageBlock.ID` (9142), the same
-                    // session field the inventory acceptor reads at 3947.
+                    // session field the inventory acceptor reads at 3954.
                     //
                     // All four are posted and the module decides. Its
                     // `OnInstantMessage` (649-725) acts on 15 and 17; 13 and 18

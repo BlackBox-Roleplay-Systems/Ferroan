@@ -215,7 +215,7 @@ fn the_agent_list_is_the_bytes_the_pin_enqueued() {
 ///
 /// The rows' third recorded field, `online_only`, has no Ferroan counterpart in
 /// this row: `m_messageOnlineAgentsOnly` is assigned true unconditionally at
-/// 108, the `else` at 114-118 that would disable the module is dead at this
+/// 108, the `else` at 114-119 that would disable the module is dead at this
 /// pin, and the presence cache at 112 and the online-only filter at 309-319
 /// belong to P5.23g.
 #[test]

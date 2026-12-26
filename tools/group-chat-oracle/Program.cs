@@ -334,7 +334,7 @@ public static class Program
     /// the three private fields it leaves read back by reflection. The row's
     /// <c>messaging_module</c> says whether the section named this module as
     /// its MessagingModule; an absent key and a wrong one both answer false,
-    /// which is also how <c>Initialise</c> reads them (91).
+    /// which is also how <c>Initialise</c> reads them (93-94).
     /// </summary>
     static JsonArray Gate(string moduleName)
     {

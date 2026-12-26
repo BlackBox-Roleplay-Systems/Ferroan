@@ -29,8 +29,8 @@
 //      129-150, `RegionLoaded` 152-191, `MayChat` 261-265,
 //      `ProcessMessageFromGroupSession` 550-597, `AddAgentToSession`
 //      599-643, `OnInstantMessage` 649-725,
-//      `ChatterBoxSessionStartReplyViaCaps` 729-750, and the two session
-//      dictionaries with their two readers and four writers, 813-876)
+//      `ChatterBoxSessionStartReplyViaCaps` 729-750, the two session
+//      dictionaries 78-79 and their two readers and four writers, 813-876)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (`HandlerImprovedInstantMessage` 9126-9149: the `GridInstantMessage`
 //      built at 9135-9146 and the `OnInstantMessage` raise at 9148)
@@ -105,9 +105,12 @@
 //! until a role takes the bit back.
 //!
 //! **What a non-member gets back.** Nothing at all. 668's `if` has no `else`:
-//! no packet, no event and no error, and the pin's own test asserts the queue
-//! stays empty (`GroupsMessagingSessionSendTests.cs`). [`Outcome::Refused`] is
-//! that, and it queues nothing.
+//! no packet, no event and no error. [`Outcome::Refused`] is that, and it
+//! queues nothing. No pin test measures the answer: `GroupsMessagingSessionSendTests.cs`
+//! does not reach 668, its four tests all sending `SessionSend` (124) through
+//! the 685-724 arm and asserting on the received-message list (91, 113) —
+//! three that it stays empty (140, 169, 181) and the fourth that it carries
+//! one message (153-155) — rather than on a queue.
 //!
 //! **The order of the start reply and the first agent list.** The reply first
 //! (672), then the list update (679), both to the same agent. Ferroan enqueues
@@ -121,23 +124,26 @@
 //! different again: `OnMakeChildAgent` (448-451) unsubscribes `OnInstantMessage`
 //! and `OnMakeRootAgent` (443-446) subscribes it again, so a crossing neither
 //! drops the agent from a session nor re-invites them. [`GroupChat::reset_agent`]
-//! is ported and tested and is not wired: the pin raises it inside `CreateAgent`
-//! (`LocalSimulationConnector.CreateAgent` 195 → `Scene.NewUserConnection` →
-//! `AddClientAndCircuit`'s `TriggerOnNewClient` 3466), which is the frame's
+//! is ported and tested and is not wired: the pin raises it from
+//! `EventManager.TriggerOnNewClient` (`EventManager.cs` 1317) at `Scene.cs`
+//! 3466, inside `AddNewAgent` (3382-3470) under `if (reallyNew)` at 3465, and
+//! the user path reaches `AddNewAgent` from `LLClientView.cs` 819 — the frame's
 //! login path and not this module's, and the region's own arrival seat is not
-//! the same moment — a crossing re-arrives there and the pin does not reset.
+//! the same moment: a crossing re-arrives there and the pin does not reset.
 //!
 //! # What this row does not build
 //!
 //! `ProcessMessageFromGroupSession` (550-597) is ported with its three dialog
 //! cases, and two of them cannot run at this pin. Its three call sites are 344
 //! and 418, both inside `SendMessageToGroup` (289-427), and 541, inside
-//! `OnGridInstantMessage` (454-548); and `SendMessageToGroup` is called from
-//! exactly one place in the file, 723, the `SessionSend` arm of
-//! `OnInstantMessage` (649-725). Nothing anywhere in the file assigns
-//! `im.dialog` or `msg.dialog` — every mention of the field is a read, a
-//! `case` label, a log string or a comment — and 472 filters the grid path to
-//! `SessionSend`, so all three sites carry dialog 17 and the `SessionAdd`
+//! `OnGridInstantMessage` (454-548); and the four-argument
+//! `SendMessageToGroup` (289-427) is reached from one place outside itself,
+//! 286, which the two-argument overload (284-287) runs on behalf of its only
+//! caller, 723, the `SessionSend` arm of `OnInstantMessage` (649-725).
+//! Nothing anywhere in the file assigns `im.dialog` or `msg.dialog` — every
+//! mention of the field is a read, a `case` label, a log string or a comment —
+//! and 472 filters the grid path to `SessionSend`, so all three sites carry
+//! dialog 17 and the `SessionAdd`
 //! (560) and `SessionDrop` (564) cases never run. A viewer's chat-session
 //! `LEAVE` therefore matches neither of `OnInstantMessage`'s two arms, which
 //! have no `else` between them and no third, and is dropped there: the agent
@@ -242,7 +248,7 @@ impl Gate {
             });
         }
         // 105-119: `m_messageOnlineAgentsOnly` is assigned true unconditionally,
-        // so the `else` at 114-118 — which logs and disables the module — is
+        // so the `else` at 114-119 — which logs and disables the module — is
         // dead at this pin, and `MessageOnlineUsersOnly` is read only by the
         // Flotsam module. The presence cache at 112 belongs to `SendMessageToGroup`'s
         // online-only filter (309-319), which is P5.23g's.
@@ -351,10 +357,12 @@ impl GroupChat {
     /// disables the module when no `IGroupsServicesConnector` is registered.
     ///
     /// `RegionLoaded`'s other two tests (169-187) are not this row's. The
-    /// `IMessageTransferModule` it asks for is read at one place only, 410,
-    /// inside `SendMessageToGroup`'s grid forward — P5.23h's. The
-    /// `IUserManagement` it asks for is never read at all: the field is assigned
-    /// at 179 and nothing else in the file mentions it.
+    /// `IMessageTransferModule` it asks for is used at one place only, 410,
+    /// inside `SendMessageToGroup`'s grid forward — P5.23h's; its other three
+    /// mentions are the declaration at 49, the null test at 172 and `Close`'s
+    /// nulling at 217. The `IUserManagement` it asks for is never used at all:
+    /// declared at 50, assigned at 179 and null-tested at 182, which is its
+    /// last mention in the file.
     pub fn active(&self) -> bool {
         self.gate.enabled() && self.groups.registered()
     }
@@ -761,15 +769,16 @@ pub type Update = (Uuid, bool);
 /// key, `text`.
 ///
 /// `text` is a **boolean**, not a string. `GroupChatListAgentUpdateData.mutedText`
-/// is declared `bool` (`IEventQueue.cs` 40) and both constructors that the
-/// module uses set it `false` (48, 57), so `AddElem("text", up.mutedText, sb)`
+/// is declared `bool` (`IEventQueue.cs` 40) and the one constructor the
+/// module uses, at 637 and 677, sets it `false` (48), so `AddElem("text", up.mutedText, sb)`
 /// at 243 writes `<boolean>0</boolean>`. The field's name says otherwise and
 /// the encoder does not care.
 ///
 /// `can_voice_chat` and `is_moderator` are `false` for every update the module
 /// sends: 677 and 637 both use the one-argument constructor (43-50), which sets
-/// all three, and no caller anywhere in the pin uses the five-argument form
-/// (61-68).
+/// all three. Neither groups module uses the five-argument form (61-68); the
+/// pin's voice module does, at `A2AAgentListDelivery.cs` 47 and 63 and
+/// `CallModerationDelivery.cs` 39, which is not this module's path.
 pub fn agent_list_updates(group: Uuid, updates: &[Update]) -> Llsd {
     let mut agent_updates = Llsd::new_map();
     for (agent, enter) in updates {
