@@ -26,19 +26,23 @@
 // answers — the split `llReturnObjectsByOwner`'s trampoline takes for the
 // same reason (Q456).
 //
-// The frame thread answers this call (D39): the row's handlers, designed to
-// live in crates/ferroan-scene/src/frame/scene_derez_transfer_ownership.rs,
-// run the pin's chain against the stored scene. The void form's delete and
-// the die leg ride the frame's own `delete_without_trash` — the door Q456's
-// return and the parcel derez use — for the scene-side removal: the group
-// leaves the scene, its sitters stand and the viewer wires are cut. The
-// pin's delete additionally takes the group's script instances down with the
-// object (`Scene.DeleteSceneObject(group, false)` at Scene.cs 2938-2939
-// into `RemoveScriptInstances`, the engine-side kill the pin's recording
-// carries as its `state (no interpreter)` lines), and Ferroan's deletion
-// paths have no counterpart to that leg — docs/found/Q451.md records the
-// gap. The temp leg sets the frame's temporary-on-rez bit through the
-// stored scene's flag edit.
+// The frame thread answers this call (D39): the row's handlers live in
+// crates/ferroan-scene/src/frame/scene_derez_transfer_ownership.rs and run
+// the pin's chain against the stored scene. The void form's delete and the
+// die leg ride the frame's own `delete_without_trash` — the path the pin's
+// `DeleteSceneObject(sog, false)` reaches (Scene.cs 3027-3030) — for the
+// scene-side removal: the group leaves the scene, its sitters stand, the
+// claims retire and the viewer wires are cut. The pin's delete additionally
+// takes the group's script instances down with the object (Scene.cs
+// 2938-2939 into `RemoveScriptInstances`, the engine-side kill the pin's
+// recording carries as its `state (no interpreter)` lines), and Ferroan's
+// door records that leg too: `delete_without_trash` retires the group
+// through `StoredScene::remove_group`, which records the group's script ends
+// (Q841), so a script that derez's the object it lives in ends with the
+// object and the recording's state line reads `(no interpreter)`. The temp
+// leg sets the frame's temporary-on-rez bit through the stored scene's flag
+// edit and steps every part once, as the pin's `AddFlag` and the group's
+// full update do (21636-21640).
 //
 // A fragment of the shim's one translation unit, not a standalone source:
 // the generated ferroan_bindings.inc includes it at the register_scene site

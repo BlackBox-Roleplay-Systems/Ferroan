@@ -330,7 +330,7 @@ pub use thread::{
     REGION_PUMP_DRIVES, REGION_PUMP_PASSES, REZZED, RUN_QUEUE, RegionDelay, RegionEvent,
     RegionNote, RegionPump, RegionSink, RezError, RunState, SLEEP_HEAP, SavedScript, Schedule,
     ScheduleError, ScriptThread, SessionState, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY,
-    TOUCH_INTERVAL_MS, ThreadError, Wake,
+    TOUCH_INTERVAL_MS, ThreadError, TransferLaneFactory, Wake,
 };
 pub use throttles::{EngineThrottleError, EngineThrottles};
 pub use tokenize::{

@@ -5,7 +5,16 @@
 // trampoline the arity tells apart — `llTransferOwnership(key agent, integer
 // flags, list options)` (integer, the pin's `LSLSystemAPI.cs` 10615-10652 at
 // Pin10 7dbaf74dd6) and `llTransferOwnership(string destination)` (integer,
-// 21668-21706). The three-argument body refuses in the pin's order: no host
+// 21668-21706). The two forms cross differently because the pin's two shims
+// run them differently: the three-argument shim defers its body to the
+// service lane (`Defer(self, "llTransferOwnership", args, body, -6, false)`,
+// SyscallShim.cs 7547-7552, the deferral advisor's default arm deferring the
+// name, LSLSystemAPI.cs 91-177), so this trampoline parks the call on the
+// lane and the frame thread answers it late; the one-argument shim runs
+// inline (SyscallShim.cs 7156-7160), so the one-argument branch stays a
+// synchronous scene call the frame thread answers inside the call.
+//
+// The three-argument body refuses in the pin's order: no host
 // or group (-6), an attachment (-7), non-empty options and unknown or
 // combined flags (-1, 10621-10623), an unparseable or zero agent and an
 // absent or child agent (-2, 10624-10626), the owner or the effective
@@ -22,42 +31,50 @@
 // (21691-21699) — no `Changed.OWNER` event and no copy, and the answer is 1
 // for a present or an absent agent alike.
 //
+// The options argument is the one LSL type the lane's wire does not carry,
+// and the pin's body reads the options' length and no element (10621), so
+// the trampoline derives it into the integer the wire does carry: a list
+// becomes 1 when it holds an element and 0 when it is empty, and nil becomes
+// 0 the way the pin's `options != null` test lets null through the length
+// gate. Any other type stays and the lane's argument readers refuse it with
+// their own message; the compiler's declared `list` parameter is what keeps
+// that from reaching a script.
+//
 // The declarations are the pin's compiler table (`Defaults.cs` 4624-4630,
 // TableIndex 654, `llTransferOwnership__3` at 6986-6992, TableIndex 983);
 // the pinned engine's `builtins.txt` carries only the three-argument form
 // (its line 510), and `slua-patch/ll-builtins.txt` restores the one-argument
 // form the way Q367's `llMapBeacon` does — the arity resolves the two. The
-// engine's key parameter is why the agent rides the scene key reader here and
+// engine's key parameter is why the agent rides the lane's key reader and
 // the handler runs the pin's `UUID.TryParse` on the text it answers — the
 // split `llReturnObjectsByOwner`'s trampoline takes for the same reason
 // (Q456) — while the one-argument body takes a `string` and parses it itself,
 // so its destination crosses as text whole.
 //
-// The frame thread answers this call (D39): the row's handlers, designed to
-// live in crates/ferroan-scene/src/frame/scene_derez_transfer_ownership.rs,
-// run the pin's chain against the stored scene. The flags-0 leg rides the
-// frame's own buy path's owner change — the door Q711's `buy_original`
-// commits through, which is the owner-write mechanism the pin's `SetOwner`
-// and propagate loop need — and the TAKE and COPY legs ride the frame's
-// derez-copy door, the one Q456's return and Q657's parcel return use. The
-// pin's TAKE leg then deletes the object, and the pin's delete takes the
-// group's script instances with it (Scene.cs 2938-2939) — Ferroan's
-// deletion paths have no counterpart to that leg, which is what the
-// recording's parked-script silence carries; docs/found/Q451.md records the
-// gap.
+// The frame thread answers both forms, in the row's module
+// crates/ferroan-scene/src/frame/scene_derez_transfer_ownership.rs. The
+// three-argument handler runs the pin's chain against the stored scene: the
+// flags-0 leg rides the frame's give-to-temp-wearer door and the TAKE and
+// COPY legs ride the frame's derez-copy door, the one Q456's return and
+// Q657's parcel return use. The pin's TAKE leg then deletes the object, and
+// the pin's delete takes the group's script instances with it (Scene.cs
+// 2938-2939) — Ferroan's deletion door records the group's script ends the
+// same way (Q841), so the parked call's session ends with the object and the
+// answer lands on a session that is gone: the script never resumes, which is
+// the recording's take-section silence and its `(no interpreter)` state.
 //
 // A fragment of the shim's one translation unit, not a standalone source:
 // the generated ferroan_bindings.inc includes it at the register_scene site
-// in executor.cpp, where FerroanSceneArgs, scene_key, pure_string, pure_int,
-// scene_list, the scene arena and scene_invoke and the FERROAN_SCENE_* enum
-// sit above. build.rs scans this directory and generates the enum, the
-// registration and the Rust dispatch from the markers below, so no shared
-// file lists this binding, and a scene binding's row edits no shared Rust
-// file at all: the answer is the frame's handler. The two markers share one
-// trampoline, one `lsl` name and one table and build.rs registers the entry
-// once, as `osStringSubString`'s two do; the ids carry the two bodies.
+// in executor.cpp, where FerroanSceneArgs, pure_string, scene_invoke and the
+// FERROAN_SCENE_* enum sit above, along with the lane's park
+// (`ferroan_lane_park`, forward-declared above the include). build.rs scans
+// this directory and generates the enum, the registration and the Rust
+// dispatch from the marker below. The one-argument marker carries the scene
+// call; the three-argument form has no marker of its own — it is no scene
+// call — and `register_transfer_ownership` in executor.cpp registers the one
+// trampoline over the generated entry with the lane's continuation, after
+// `register_scene(L, "ll")` has run.
 
-// ferroan-binding id=45102 name=TRANSFER_OWNERSHIP args=kil result=int lsl=TransferOwnership cfn=ll_transfer_ownership tables=ll scene=write
 // ferroan-binding id=45103 name=TRANSFER_OWNERSHIP_DEST args=s result=int lsl=TransferOwnership cfn=ll_transfer_ownership tables=ll scene=write
 
 int ll_transfer_ownership(lua_State *L) {
@@ -76,33 +93,32 @@ int ll_transfer_ownership(lua_State *L) {
         return scene_invoke(L, FERROAN_SCENE_TRANSFER_OWNERSHIP_DEST, args);
     }
     if (n == 3) {
-        // The three-argument form: (key agent, integer flags, list options).
-        // The registry's per-call clear (D181's Notes): a previous list call's
-        // engine-reader raise may have left an arena for this entry to free.
-        // The options' walk charges every element against
-        // `script.scene-list-bytes` and its nesting against
-        // `script.scene-list-depth` before the block is copied, so a script's
-        // own list size is bounded here and not in the handler
-        // (docs/LIMITS.md). The pin's body reads the options' length and no
-        // element (10621), and the flags ride the integer slot.
-        scene_arena_drain();
-        FerroanSceneArgs args{};
-        SceneArena *arena = scene_arena_new();
-        size_t len = 0;
-        char agent_text[FERROAN_SCENE_KEY_BYTES + 1];
-        const uint8_t *agent = scene_key(L, 1, &len, agent_text, sizeof(agent_text));
-        args.text[0] = agent;
-        args.text_len[0] = len;
-        args.text_count = 1;
-        args.ints[0] = pure_int(L, 2);
-        args.int_count = 1;
-        scene_list(L, 3, args, 0, *arena);
-        int result = scene_invoke(L, FERROAN_SCENE_TRANSFER_OWNERSHIP, args);
-        // The success path: the frame has answered and the Rust side has read
-        // the block, so the arena goes now, and the count reads back to its
-        // baseline.
-        scene_arena_free(arena);
-        return result;
+        // The three-argument form: (key agent, integer flags, list options),
+        // parked on the service lane as the pin's shim defers it. The options
+        // are the one argument the lane's wire does not carry, and the pin's
+        // body reads their length and no element (10621): a list becomes the
+        // integer the wire carries, 1 when it holds an element and 0 when it
+        // is empty, and nil becomes 0 the way the pin's `options != null`
+        // test lets null through the length gate. Any other type stays and
+        // the lane's argument readers refuse it with their own message.
+        // The derived integer rides the engine's own integer push, the push
+        // `push_start_change` and the engine's LSL code use (llsl.cpp
+        // 1374-1386): the VM tags a bare `lua_pushinteger` number as a
+        // float, and the park's wire reader types each argument by
+        // `luaSL_lsl_type`, which answers LST_FLOATINGPOINT for that tag and
+        // LST_INTEGER only for the engine's — so a plain push would wire the
+        // derived value as a float and the body's integer reader would refuse
+        // it.
+        if (lua_isnil(L, 3)) {
+            luaSL_pushnativeinteger(L, 0);
+            lua_replace(L, 3);
+        } else if (lua_istable(L, 3)) {
+            // An LSL list is a Lua table, the basis `stat_list_length` reads
+            // on, and the raw length is the element count.
+            luaSL_pushnativeinteger(L, lua_objlen(L, 3) > 0 ? 1 : 0);
+            lua_replace(L, 3);
+        }
+        return ferroan_lane_park(L, "llTransferOwnership", std::strlen("llTransferOwnership"));
     }
     luaL_error(L, "llTransferOwnership takes one or three arguments");
     return 0;

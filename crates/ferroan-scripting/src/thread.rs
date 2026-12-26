@@ -698,6 +698,18 @@ type ListenBody = (i32, Vec<u8>, [u8; 16], Vec<u8>);
 pub type DamageLaneFactory =
     Arc<dyn Fn(&str, &ServiceHost) -> Option<LaneRegistration> + Send + Sync>;
 
+/// Q451's transfer-ownership registration factory, on the damage factory's
+/// shape: the region frame installs it at startup, and every region start
+/// builds `llTransferOwnership`'s three-argument body from it per session —
+/// the pin's shim defers that form to the service lane (`SyscallShim.cs`
+/// 7547-7552) and the body carries the host and the item the script runs on
+/// (`LSLSystemAPI.cs` 10617 and 10633 at Pin10 `7dbaf74dd6`, reading
+/// `m_host` and `GetInventorySelf()` off the per-script object). `None` for
+/// a name the factory does not build: the call then faults with the lane's
+/// own message, as a thread with no body registered for it does.
+pub type TransferLaneFactory =
+    Arc<dyn Fn(&str, &ServiceHost) -> Option<LaneRegistration> + Send + Sync>;
+
 enum Command {
     Eval {
         chunk: Receiver<Vec<u8>>,
@@ -1234,6 +1246,16 @@ enum Command {
     /// place before the first script runs, and commands run in order.
     DamageLaneFactory {
         factory: DamageLaneFactory,
+        reply: Sender<bool>,
+    },
+    /// The derez and transfer-ownership row's registration factory (Q451):
+    /// the region frame installs it at startup, and every region start after
+    /// this one builds `llTransferOwnership`'s three-argument body from it
+    /// per session. The damage factory's own shape, for the same reason: it
+    /// must be in place before the first script runs, and commands run in
+    /// order.
+    TransferLaneFactory {
+        factory: TransferLaneFactory,
         reply: Sender<bool>,
     },
     /// The seat the region frame installs for the email family's lane bodies
@@ -3182,12 +3204,8 @@ fn drive_held(
                             .event
                             .as_ref()
                             .map(|e| (e.key.as_slice(), e.data.as_slice()));
-                        match executor::lane_answer(
-                            &mut held.session,
-                            outcome.value.kind(),
-                            outcome.value.bytes(),
-                            event,
-                        ) {
+                        let (kind, bytes) = outcome.value.wire();
+                        match executor::lane_answer(&mut held.session, kind, &bytes, event) {
                             Ok(()) => state.lane_parked = false,
                             Err(error) => lane_fault = Some(error.to_string()),
                         }
@@ -3604,12 +3622,8 @@ fn run_delivery(
                             .event
                             .as_ref()
                             .map(|e| (e.key.as_slice(), e.data.as_slice()));
-                        match executor::lane_answer(
-                            &mut held.session,
-                            outcome.value.kind(),
-                            outcome.value.bytes(),
-                            event,
-                        ) {
+                        let (kind, bytes) = outcome.value.wire();
+                        match executor::lane_answer(&mut held.session, kind, &bytes, event) {
                             Ok(()) => state.lane_parked = false,
                             Err(error) => lane_fault = Some(error.to_string()),
                         }
@@ -4116,12 +4130,8 @@ fn lane_step(
                 .event
                 .as_ref()
                 .map(|e| (e.key.as_slice(), e.data.as_slice()));
-            match executor::lane_answer(
-                &mut held.session,
-                ret.value.kind(),
-                ret.value.bytes(),
-                event,
-            ) {
+            let (kind, bytes) = ret.value.wire();
+            match executor::lane_answer(&mut held.session, kind, &bytes, event) {
                 Ok(()) => held.state.lane_parked = false,
                 Err(error) => {
                     fault = Some(LaneFault {
@@ -6520,6 +6530,29 @@ impl ScriptThread {
         Ok(())
     }
 
+    /// Installs the registration factory the transfer-ownership row's lane
+    /// body asks through (Q451), the damage factory's own shape: commands run
+    /// in order, so every region start after this one builds
+    /// `llTransferOwnership`'s three-argument body from it per session. A
+    /// thread that never gets one registers no body for the call, and a
+    /// script calling it faults with the lane's own message.
+    pub fn set_transfer_lane_factory(
+        &self,
+        factory: TransferLaneFactory,
+    ) -> Result<(), ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        match self.send_reserved(
+            Command::TransferLaneFactory { factory, reply },
+            Slot::Command,
+        ) {
+            Ok(()) => {}
+            Err(ExecError::Backlog) => return Err(ScheduleError::Backlog),
+            Err(_) => return Err(ScheduleError::Closed),
+        }
+        rx.recv().map_err(|_| ScheduleError::Closed)?;
+        Ok(())
+    }
+
     /// Installs the seat the email family's lane bodies ask the frame for their
     /// prim facts through (Q370), the service source's own shape: commands run
     /// in order, so every region start after this boxes its email bodies over
@@ -6828,6 +6861,11 @@ fn script_main(
     // body for `llDamage` and `llSetHealth`, and a script calling either
     // faults with the lane's own message.
     let mut damage_lane_factory: Option<DamageLaneFactory> = None;
+    // The transfer-ownership row's registration factory (Q451). `None` is a
+    // thread the region frame did not wire: every start then registers no
+    // body for `llTransferOwnership`'s three-argument form, and a script
+    // calling it faults with the lane's own message.
+    let mut transfer_lane_factory: Option<TransferLaneFactory> = None;
     // The seat the region frame installed for the email family's lane bodies
     // (Q370): the part-facts ask over the frame's own request channel. `None`
     // is a region that installed none, and every start then boxes the email
@@ -7057,6 +7095,26 @@ fn script_main(
                                     }
                                 }
                             }
+                            // Q451's three-argument transfer call
+                            // (`SyscallShim.cs` 7547-7552's `Defer`): the
+                            // region frame's factory builds the body per
+                            // session over the frame's request channel,
+                            // because it carries the host and the item the
+                            // script runs on — the pin's deferred body reads
+                            // `m_host` and `GetInventorySelf()` off the
+                            // per-script `LSLSystemAPI`. A thread the region
+                            // frame did not wire registers none, and a script
+                            // calling it faults with the lane's own message.
+                            // The one-argument form is no lane call: its shim
+                            // runs inline and the scene-call bridge answers
+                            // it.
+                            if let Some(factory) = transfer_lane_factory.as_ref() {
+                                for name in ["llTransferOwnership"] {
+                                    if let Some(registration) = factory(name, &host) {
+                                        lane.register_for(item, (*name).to_owned(), registration);
+                                    }
+                                }
+                            }
                             // Q370's three calls, over the same door and the
                             // frame's part-facts seat: `llEmail` on the async
                             // lane as `Shim_llEmail` routes it
@@ -7177,10 +7235,11 @@ fn script_main(
                                                     .event
                                                     .as_ref()
                                                     .map(|e| (e.key.as_slice(), e.data.as_slice()));
+                                                let (kind, bytes) = outcome.value.wire();
                                                 match executor::lane_answer(
                                                     &mut session,
-                                                    outcome.value.kind(),
-                                                    outcome.value.bytes(),
+                                                    kind,
+                                                    &bytes,
                                                     event,
                                                 ) {
                                                     Ok(()) => state.lane_parked = false,
@@ -7614,10 +7673,11 @@ fn script_main(
                                                     let event = outcome.event.as_ref().map(|e| {
                                                         (e.key.as_slice(), e.data.as_slice())
                                                     });
+                                                    let (kind, bytes) = outcome.value.wire();
                                                     match executor::lane_answer(
                                                         &mut session,
-                                                        outcome.value.kind(),
-                                                        outcome.value.bytes(),
+                                                        kind,
+                                                        &bytes,
                                                         event,
                                                     ) {
                                                         Ok(()) => state.start.lane_parked = false,
@@ -8200,10 +8260,15 @@ fn script_main(
                 // the same runnable mark: a queued changed event makes the
                 // session runnable for its next drive, as the pin's
                 // QueueEvent does for every event (`PostEvent` →
-                // `m_WorkArrived`).
+                // `m_WorkArrived`). A session the lane holds is not woken,
+                // for the reason `Command::PostListen` states (P4.21): the
+                // event waits in the posted queue and the answer's resume
+                // drive delivers it — the order Q451's flags-0 leg records,
+                // the say of the call's answer before the `changed` the call
+                // posted.
                 if let Some(held) = started.get_mut(&item) {
                     let queued = held.posted.push(SessionPost::Changed(change));
-                    if queued {
+                    if queued && !held.state.lane_parked {
                         let _ = region_host.enqueue(held.held_id);
                     }
                 }
@@ -8597,6 +8662,11 @@ fn script_main(
             Command::DamageLaneFactory { factory, reply } => {
                 note(&ran);
                 damage_lane_factory = Some(factory);
+                let _ = reply.send(true);
+            }
+            Command::TransferLaneFactory { factory, reply } => {
+                note(&ran);
+                transfer_lane_factory = Some(factory);
                 let _ = reply.send(true);
             }
             Command::PartFactsAsk { ask, reply } => {

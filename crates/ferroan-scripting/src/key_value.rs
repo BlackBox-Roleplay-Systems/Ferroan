@@ -1069,7 +1069,7 @@ mod tests {
     /// reply.
     fn ask(body: &LaneBody, args: Vec<LaneArg>) -> (String, String) {
         let outcome = body(&args).expect("the body answers");
-        let query = outcome.value.bytes().to_vec();
+        let query = outcome.value.wire().1.to_vec();
         assert_eq!(
             outcome.value,
             LaneAnswer::Key(query.clone()),
