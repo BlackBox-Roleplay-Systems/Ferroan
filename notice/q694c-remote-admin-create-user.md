@@ -24,7 +24,8 @@ The two interfaces the header names beside the plugin, and
 behaviour the body reproduces and port little of their text:
 `Source/OpenSim.Services.Interfaces/IUserAccountService.cs` (`UserAccount`'s
 `ToKeyValuePairs` 172–197, the `LocalToGrid` initializer 93 and the `ServiceURLs`
-concatenation 189–194 the fresh account carries empty), which joins the entries
+concatenation 189–194 over the three empty keys `CreateUser`
+2576–2579 installs), which joins the entries
 [q689-remote-admin-create-region.md](q689-remote-admin-create-region.md),
 [q813a-user-account-service-oracle.md](q813a-user-account-service-oracle.md) and
 [q694a-remote-admin-exists-user.md](q694a-remote-admin-exists-user.md) already
@@ -75,8 +76,11 @@ stubs, writes the nineteen cases of
 and [crates/ferroan-region/tests/create_user.rs](../crates/ferroan-region/tests/create_user.rs)
 replays each through `RemoteAdmin::handle` against the recorded reply bytes, posted
 form fields and log lines. The fixture carries no stack trace, spells the random
-principal a `<uuid>` placeholder and drops the wall-clock `Created` second, so it
-does not drift the way the region fixtures do. The divergences the port
+principal a `<uuid>` placeholder and the wall-clock `Created` second `<created>`, so it
+does not drift the way the region fixtures do, and records the `ToKeyValuePairs` cells
+`UserAccountServicesConnector.StoreUserAccount` 311–337 posts as `account_cells` beside each
+case, so the replay compares every cell Ferroan puts on the wire against the pin's and refuses
+one the pin does not name. The divergences the port
 carries — `UpdateUserAppearance` 1215 left to Q695, the un-taken request lock, the
 always-present grid service that homes a zero region at the grid's default and then
 this region's, and the `[Modules]` gate Q694b left latent that `create_user.rs` 238

@@ -3837,6 +3837,12 @@ static class Program
             ["logs"] = CreateUserLines(
                 s_createUserLogs, spec.Method, error, generatedText, reachesAppearance),
             ["service_calls"] = serviceCalls,
+            // The cells the pin's account connector would post for this case's
+            // stored account, so the replay compares what Ferroan puts on the
+            // wire against the pin's own `ToKeyValuePairs` rather than against a
+            // reading of it. Null when the case never reached the store, which
+            // is the record that no `setaccount` call was made.
+            ["account_cells"] = AccountCells(accounts.StoredCells, generatedText),
             // What the reply's `avatar_uuid` cell (1218) holds in the cases that
             // reached it: the generated principal, spelled as the substitution
             // spells it, and the shape that substitution stands in for. A case
@@ -3846,6 +3852,32 @@ static class Program
             ["principal_shape"] = generated is { } principal ? UuidShape(principal) : null,
         };
         return recorded;
+    }
+
+    /// <summary>
+    /// The case's stored account's wire cells as <c>[name, value]</c> pairs, each
+    /// value normalized the way the call lines are so the generated principal
+    /// reads <c>&lt;uuid&gt;</c> wherever a cell carries it. Null when the case
+    /// never reached <see cref="StubAccountService.StoreUserAccount"/>, which is
+    /// the record that no <c>setaccount</c> call was made; the order is the
+    /// ordinal one <c>StubAccountService.WireCells</c> sorted them into,
+    /// and not the connector's dictionary order, which is per-process and is not
+    /// a contract the replay compares against.
+    /// </summary>
+    static JsonNode AccountCells(
+        List<KeyValuePair<string, string>> cells, string? generated)
+    {
+        if (cells is null)
+            return null;
+        var array = new JsonArray();
+        foreach (var (name, value) in cells)
+        {
+            var pair = new JsonArray();
+            pair.Add(name);
+            pair.Add(Normalize(value, generated, ""));
+            array.Add(pair);
+        }
+        return array;
     }
 
     /// <summary>
@@ -8825,6 +8857,13 @@ sealed class StubAccountService : IUserAccountService
     /// <summary>The account the last <c>StoreUserAccount</c> received, or null.</summary>
     public UserAccount Stored { get; private set; }
 
+    /// <summary>
+    /// The cells the last <c>StoreUserAccount</c> put on the wire, in ordinal
+    /// name order, or null when no case reached the store. See
+    /// <c>WireCells</c> for what is recorded and in what fixed form.
+    /// </summary>
+    public List<KeyValuePair<string, string>> StoredCells { get; private set; }
+
     public UserAccount GetUserAccount(UUID scopeID, UUID userID)
     {
         var found = ById.TryGetValue(userID, out var principal);
@@ -8862,38 +8901,88 @@ sealed class StubAccountService : IUserAccountService
         // none (IUserAccountService.cs 84-97), and the password reaches this
         // flow only through `IAuthenticationService.SetPassword`, whose stub
         // records the principal and nothing else.
-        //
-        // `Created` is deliberately absent. The pin sets it to
-        // `Util.UnixTimeSinceEpoch()` (IUserAccountService.cs 81, the overload
-        // `CreateUser` 2573 uses), a wall-clock second that differs between the
-        // generate and the verify run and that no line of the reply, no log line
-        // and no later call reads; recording it would put a timestamp into the
-        // fixture and normalizing it would put a number the pin never chose
-        // there instead.
-        //
-        // The service URLs are sorted by key: a `Dictionary<string, object>` of
-        // strings enumerates in a per-process order, as the reply's own
-        // `Hashtable` does, so the pin's order here is not reproducible either.
-        Calls.Add(
-            $"StoreUserAccount scope={data.ScopeID} principal={data.PrincipalID} "
-            + $"first={data.FirstName} last={data.LastName} email={(data.Email ?? "<nil>")} "
-            + $"service_urls={ServiceUrls(data)} -> {StoreResult}");
+        StoredCells = WireCells(data);
+        // The call and its answer only. The cells it put on the wire are not
+        // spelled into this line: a line is space separated, and a cell's text
+        // is the account's own and is not. `CreateUserCase` writes them beside
+        // the case as `account_cells`.
+        Calls.Add($"StoreUserAccount -> {StoreResult}");
         return StoreResult;
     }
 
     /// <summary>
-    /// The account's service URLs in ordinal key order, each as
-    /// <c>key=value</c>. <c>CreateUser</c> 2573-2579 fills the three keys the
-    /// empty dictionary leaves, so the recording says which three a real store
-    /// would have to hold.
+    /// The placeholder <c>Created</c>'s wall-clock second is recorded as.
     /// </summary>
-    static string ServiceUrls(UserAccount account)
+    public const string CreatedCell = "<created>";
+
+    /// <summary>
+    /// The cells <c>UserAccountServicesConnector.StoreUserAccount</c>
+    /// (UserAccountServicesConnector.cs 311-335) posts for <paramref name="data"/>:
+    /// every cell of <c>data.ToKeyValuePairs()</c> the connector does not skip,
+    /// each as the <c>kvp.Value.ToString()</c> of 328. A null value is skipped
+    /// with the connector's own debug log and never posted (323-327), so a fresh
+    /// account's <c>UserTitle</c>, <c>UserCountry</c> and <c>DisplayName</c> —
+    /// the three field defaults that are null (IUserAccountService.cs 91, 92, 99) —
+    /// are absent, and <c>Email</c> is absent exactly when the request's
+    /// <c>user_email</c> was nil. The connector's three protocol fields
+    /// (315-317) are the envelope every service call here carries and are not
+    /// account cells; the replay names them as such.
+    ///
+    /// <para>
+    /// Two cells are recorded in a fixed form rather than as drawn.
+    /// <c>Created</c> is the wall-clock second <c>Util.UnixTimeSinceEpoch()</c>
+    /// (Util.cs 1143-1147) sets at the overload <c>CreateUser</c> 2573 uses, and
+    /// is spelled <see cref="CreatedCell"/>: recording the drawn second would
+    /// put a timestamp into the file and normalizing it would put a number the
+    /// pin never chose there instead, while the cell's name and its presence on
+    /// the wire are pin facts and are recorded. <c>ServiceURLs</c> keeps the
+    /// pin's own <c>key*value;</c> spelling with its entries re-ordered into
+    /// ordinal key order, a <c>Dictionary&lt;string, object&gt;</c> of strings
+    /// enumerating in a per-process order as the reply's own <c>Hashtable</c>
+    /// does.
+    /// </para>
+    /// </summary>
+    static List<KeyValuePair<string, string>> WireCells(UserAccount data)
     {
-        if (account.ServiceURLs is null)
-            return "<null>";
-        return string.Join(",", account.ServiceURLs.Keys
-            .OrderBy(key => key, StringComparer.Ordinal)
-            .Select(key => key + "=" + account.ServiceURLs[key]));
+        var cells = new List<KeyValuePair<string, string>>();
+        foreach (var kvp in data.ToKeyValuePairs())
+        {
+            if (kvp.Value is null)
+                continue;
+            var value = kvp.Value.ToString();
+            if (kvp.Key == "Created")
+                value = CreatedCell;
+            else if (kvp.Key == "ServiceURLs")
+                value = ServiceUrlsCell(value);
+            cells.Add(new KeyValuePair<string, string>(kvp.Key, value));
+        }
+        cells.Sort((left, right) => string.CompareOrdinal(left.Key, right.Key));
+        return cells;
+    }
+
+    /// <summary>
+    /// The <c>ServiceURLs</c> cell's entries — the pin writes each as
+    /// <c>key*value;</c>, the value empty when its dictionary held none
+    /// (IUserAccountService.cs 189-194) — re-ordered into ordinal key order, so
+    /// the file is stable between runs while the spelling the cell witnesses,
+    /// the <c>*</c> and the <c>;</c>, stays the pin's. An entry carrying other
+    /// than exactly one <c>*</c> is not a cell the pin writes and throws.
+    /// </summary>
+    static string ServiceUrlsCell(string cell)
+    {
+        var entries = cell
+            .Split(';', StringSplitOptions.RemoveEmptyEntries)
+            .Select(entry =>
+            {
+                var parts = entry.Split('*');
+                if (parts.Length != 2)
+                    throw new InvalidOperationException(
+                        $"a ServiceURLs entry the pin does not spell: {entry}");
+                return parts;
+            })
+            .OrderBy(parts => parts[0], StringComparer.Ordinal)
+            .Select(parts => parts[0] + "*" + parts[1] + ";");
+        return string.Concat(entries);
     }
 
     public void InvalidateCache(UUID userID) =>

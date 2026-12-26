@@ -181,20 +181,14 @@ fn unquote(text: &str) -> String {
 }
 
 /// One posted field's value, or the empty text when the body carried no such
-/// field. The email is the one field whose absence is itself the record, so the
-/// membership test below — not this — tells an absent cell from an empty one.
+/// field. Whether the body carried one at all is [`assert_posted_cells`]'s to
+/// ask, in both directions, over the whole cell set.
 fn field<'a>(posted: &'a Posted, name: &str) -> &'a str {
     posted
         .fields
         .iter()
         .find(|(key, _)| key == name)
         .map_or("", |(_, value)| value)
-}
-
-/// Whether the body carried a field at all, which is how a posted `<nil>` email
-/// — the one cell `UserAccount.ToKeyValuePairs` skips — is told from an empty one.
-fn has_field(posted: &Posted, name: &str) -> bool {
-    posted.fields.iter().any(|(key, _)| key == name)
 }
 
 /// The request's first line and its body, read to its declared length before the
@@ -237,9 +231,10 @@ async fn read_request(socket: &mut tokio::net::TcpStream) -> Option<(String, Vec
 type Replies = HashMap<(String, String), String>;
 
 /// One field a recorded service call must post: its name and the value the
-/// recording names — `None` for the email cell a nil `user_email` makes the
-/// connector skip, so an absent cell is told from an empty one.
-type PostField = (String, Option<String>);
+/// recording names. The account's cells are not among them — those travel as
+/// `account_cells` beside the case, and [`assert_posted_cells`] compares them in
+/// both directions, which is also how an absent cell is told from an empty one.
+type PostField = (String, String);
 
 /// What the recording expects posted, keyed by the `(path, METHOD)` the stub
 /// dispatches each call on.
@@ -326,13 +321,11 @@ fn after_arrow<'a>(text: &'a str, label: &str, line: &str) -> &'a str {
 /// One recorded service call, parsed into the three things this test needs: the
 /// `(path, METHOD)` the stub answers it on, the reply body that produces the
 /// recorded outcome, and the fields Ferroan's client must post to earn it. The
-/// email is the one field whose presence is itself the record — a `<nil>` email
-/// posts no cell at all — so it is carried as `None` for absent and `Some` for
-/// present, and the service URLs as the recording's sorted `key=value` text, which
-/// the comparison canonicalises against Ferroan's `key*` form. The `SetHome` call
-/// carries the two fixed vectors the pin passes at 2606 as well as the user and
-/// the region, because a body that homes the account with other ones would
-/// otherwise be answered the same and answer the recorded reply.
+/// account's own cells are the one call's fields that are not on its line — see
+/// the `StoreUserAccount` arm — and the `SetHome` call carries the two fixed
+/// vectors the pin passes at 2606 as well as the user and the region, because a
+/// body that homes the account with other ones would otherwise be answered the
+/// same and answer the recorded reply.
 fn parse_call(line: &str, label: &str) -> (String, String, String, Vec<PostField>) {
     if let Some(rest) = line.strip_prefix("GetRegionByPosition ") {
         let scope = between(rest, "scope=", " x=", label, line);
@@ -357,9 +350,9 @@ fn parse_call(line: &str, label: &str) -> (String, String, String, Vec<PostField
             "get_region_by_position".to_owned(),
             reply,
             vec![
-                ("SCOPEID".to_owned(), Some(scope.to_owned())),
-                ("X".to_owned(), Some(x.to_owned())),
-                ("Y".to_owned(), Some(y.to_owned())),
+                ("SCOPEID".to_owned(), scope.to_owned()),
+                ("X".to_owned(), x.to_owned()),
+                ("Y".to_owned(), y.to_owned()),
             ],
         )
     } else if let Some(rest) = line.strip_prefix("GetUserAccount ") {
@@ -387,19 +380,12 @@ fn parse_call(line: &str, label: &str) -> (String, String, String, Vec<PostField
             "getaccount".to_owned(),
             reply,
             vec![
-                ("FirstName".to_owned(), Some(first.to_owned())),
-                ("LastName".to_owned(), Some(last.to_owned())),
-                ("ScopeID".to_owned(), Some(scope.to_owned())),
+                ("FirstName".to_owned(), first.to_owned()),
+                ("LastName".to_owned(), last.to_owned()),
+                ("ScopeID".to_owned(), scope.to_owned()),
             ],
         )
-    } else if let Some(rest) = line.strip_prefix("StoreUserAccount ") {
-        let scope = between(rest, "scope=", " principal=", label, line);
-        let principal = between(rest, "principal=", " first=", label, line);
-        let first = between(rest, "first=", " last=", label, line);
-        let last = between(rest, "last=", " email=", label, line);
-        let email = between(rest, "email=", " service_urls=", label, line);
-        let urls = between(rest, "service_urls=", " -> ", label, line);
-        let outcome = after_arrow(rest, label, line);
+    } else if let Some(outcome) = line.strip_prefix("StoreUserAccount -> ") {
         let reply = if outcome == "True" {
             "<ServerResponse><result type=\"List\"><UserID>0</UserID></result></ServerResponse>"
                 .to_owned()
@@ -408,23 +394,17 @@ fn parse_call(line: &str, label: &str) -> (String, String, String, Vec<PostField
         } else {
             panic!("{label}: a StoreUserAccount outcome this test does not read: {outcome:?}");
         };
-        let email = if email == "<nil>" {
-            ("Email".to_owned(), None)
-        } else {
-            ("Email".to_owned(), Some(email.to_owned()))
-        };
+        // This call's fields are not on its line. A line is space separated and a
+        // cell's text is the account's own — a name, an email, a URL list — and is
+        // not, so spelling them onto the line would make the recording unreadable
+        // the moment any of them carried a space. `CreateUserCase` writes them
+        // beside the case as `account_cells`, and [`assert_posted_cells`] compares
+        // every one of them against every cell the body posted.
         (
             "/accounts".to_owned(),
             "setaccount".to_owned(),
             reply,
-            vec![
-                ("ScopeID".to_owned(), Some(scope.to_owned())),
-                ("PrincipalID".to_owned(), Some(principal.to_owned())),
-                ("FirstName".to_owned(), Some(first.to_owned())),
-                ("LastName".to_owned(), Some(last.to_owned())),
-                email,
-                ("ServiceURLs".to_owned(), Some(urls.to_owned())),
-            ],
+            Vec::new(),
         )
     } else if let Some(rest) = line.strip_prefix("GetDefaultRegions ") {
         let scope = between(rest, "scope=", " -> ", label, line);
@@ -440,7 +420,7 @@ fn parse_call(line: &str, label: &str) -> (String, String, String, Vec<PostField
             "/grid".to_owned(),
             "get_default_regions".to_owned(),
             reply,
-            vec![("SCOPEID".to_owned(), Some(scope.to_owned()))],
+            vec![("SCOPEID".to_owned(), scope.to_owned())],
         )
     } else if let Some(rest) = line.strip_prefix("SetHome ") {
         let user = between(rest, "userID=", " home=", label, line);
@@ -465,10 +445,10 @@ fn parse_call(line: &str, label: &str) -> (String, String, String, Vec<PostField
             "sethome".to_owned(),
             reply,
             vec![
-                ("UserID".to_owned(), Some(user.to_owned())),
-                ("RegionID".to_owned(), Some(home.to_owned())),
-                ("Position".to_owned(), Some(format!("<{position}>"))),
-                ("LookAt".to_owned(), Some(format!("<{look_at}>"))),
+                ("UserID".to_owned(), user.to_owned()),
+                ("RegionID".to_owned(), home.to_owned()),
+                ("Position".to_owned(), format!("<{position}>")),
+                ("LookAt".to_owned(), format!("<{look_at}>")),
             ],
         )
     } else if let Some(rest) = line.strip_prefix("CreateUserInventory ") {
@@ -485,32 +465,150 @@ fn parse_call(line: &str, label: &str) -> (String, String, String, Vec<PostField
             "/xinventory".to_owned(),
             "CREATEUSERINVENTORY".to_owned(),
             reply,
-            vec![("PRINCIPAL".to_owned(), Some(user.to_owned()))],
+            vec![("PRINCIPAL".to_owned(), user.to_owned())],
         )
     } else {
         panic!("{label}: a service call line this test does not read: {line:?}");
     }
 }
 
-/// The recording's service URLs, in the ordinal key order it sorts them into.
-fn canonical_fixture_urls(text: &str) -> Vec<String> {
-    let mut entries: Vec<String> = text.split(',').map(str::to_owned).collect();
+/// One side's `ServiceURLs` cell as a sorted set of whole `key*value;` entries.
+///
+/// `UserAccount.ToKeyValuePairs` (`IUserAccountService.cs` 189–194) concatenates
+/// the account's own dictionary, which enumerates per process, so the order a run
+/// wrote the three entries in is not a fact: the recording re-sorts them into
+/// ordinal key order and this compares the two sides as sets. Each entry is kept
+/// whole — key, `*`, value and `;` alike — so an entry whose value or spelling
+/// differs reddens here and not only in its keys, which is the reading the first
+/// pass of this row was missing: it compared `key=` sets and dropped everything
+/// after the `*`, so `HomeURI*;` and `HomeURI=anything` matched.
+fn url_entries(label: &str, text: &str) -> Vec<String> {
+    let mut entries: Vec<String> = text
+        .split(';')
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            assert!(
+                entry.matches('*').count() == 1,
+                "{label}: a ServiceURLs entry the pin does not spell: {entry:?}"
+            );
+            entry.to_owned()
+        })
+        .collect();
     entries.sort();
     entries
 }
 
-/// Ferroan's service URLs — `ToKeyValuePairs`' `key*;` run in the pin's own
-/// dictionary order — canonicalised into the recording's sorted `key=` form, so
-/// the two are compared as the set of keys a real store would have to hold and
-/// not as the order a per-process dictionary happened to enumerate in.
-fn canonical_ferroan_urls(text: &str) -> Vec<String> {
-    let mut entries: Vec<String> = text
-        .split(';')
-        .filter(|entry| !entry.is_empty())
-        .map(|entry| format!("{}=", entry.strip_suffix('*').unwrap_or(entry)))
+/// The three protocol fields the pin's account connector posts beside the
+/// account's own cells (`UserAccountServicesConnector.cs` 315–317, with
+/// `Source/OpenSim.Server.Base/ProtocolVersions.cs` 49–50's two `1`s), which the recording cannot witness: the
+/// oracle's stub stands in for `IUserAccountService`, which `CreateUser` calls
+/// with the account alone, so the envelope around the cells is the pin's
+/// *connector's* and not the account's. It is this repository's client's, and
+/// [`crate::grid`] posts it in the form its own tests and the captured forms in
+/// `ferroan-services` witness. Every other posted cell must be named by the
+/// recording.
+const ACCOUNT_ENVELOPE: [&str; 3] = ["VERSIONMIN", "VERSIONMAX", "METHOD"];
+
+/// The cells the recording names for this case's stored account, from
+/// `UserAccount.ToKeyValuePairs` (`IUserAccountService.cs` 172–197) as the
+/// pin's connector would have posted them
+/// (`UserAccountServicesConnector.cs` 311–335): the three null cells the
+/// connector skips are absent here and in the body, and `Created` is recorded as
+/// `<created>` because its value is the wall clock's second and no two runs share
+/// it — [`assert_posted_cells`] checks its shape instead.
+fn recorded_cells(case: &Value, label: &str) -> Vec<(String, String)> {
+    let Some(array) = case["account_cells"].as_array() else {
+        return Vec::new();
+    };
+    let mut cells = Vec::with_capacity(array.len());
+    for pair in array {
+        let pair = pair.as_array().unwrap_or_else(|| {
+            panic!("{label}: an account cell that is not a name and a value: {pair:?}")
+        });
+        assert_eq!(
+            pair.len(),
+            2,
+            "{label}: an account cell is a name and a value"
+        );
+        let name = pair
+            .first()
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("{label}: an account cell with no name"));
+        let value = pair
+            .get(1)
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("{label}: an account cell with no value"));
+        cells.push((name.to_owned(), value.to_owned()));
+    }
+    cells
+}
+
+/// Every cell the recording names against every cell the body posted, in both
+/// directions: a named cell the body did not post, a posted cell the recording
+/// does not name, and a named cell posted with other text each redden here.
+///
+/// This is the comparison the first pass of this row was missing. It walked the
+/// six cells the `StoreUserAccount` line spelled out and nothing else, so
+/// `LocalToGrid`'s `True`, `UserLevel`'s and `UserFlags`'s `0`, `NameChanged`'s
+/// `0` and the `key*value;` spelling of `ServiceURLs` were written from the
+/// port's own reading of `ToKeyValuePairs` and no fixture node witnessed them;
+/// and because the walk was over the recording's fields, a cell Ferroan posted
+/// and the recording did not name could not fail it at all.
+fn assert_posted_cells(
+    label: &str,
+    request: &Posted,
+    cells: &[(String, String)],
+    principal: Option<&str>,
+) {
+    let mut posted: Vec<&str> = request
+        .fields
+        .iter()
+        .filter(|(name, _)| !ACCOUNT_ENVELOPE.contains(&name.as_str()))
+        .map(|(name, _)| name.as_str())
         .collect();
-    entries.sort();
-    entries
+    posted.sort_unstable();
+    let mut named: Vec<&str> = cells.iter().map(|(name, _)| name.as_str()).collect();
+    named.sort_unstable();
+    assert_eq!(
+        posted,
+        named,
+        "{label}: the cells the body posted and the cells the pin's \
+         `ToKeyValuePairs` names, METHOD={}",
+        field(request, "METHOD")
+    );
+    for (name, want) in cells {
+        let got = field(request, name);
+        if name == "Created" {
+            // The one cell whose text no recording can fix. The pin's is
+            // `UserAccount.Created`, an `int` of epoch seconds
+            // (`IUserAccountService.cs` 97) set from `Util.UnixTimeSinceEpoch()`
+            // (`Util.cs` 1143–1147), so what is witnessable is its shape: digits
+            // inside the pin's own `int`, which is also the bound a body that
+            // posted a wall-clock millisecond count or a text would miss.
+            assert!(
+                !got.is_empty() && got.bytes().all(|byte| byte.is_ascii_digit()),
+                "{label}: Created is the epoch's seconds in digits, posted {got:?}"
+            );
+            assert!(
+                got.parse::<i32>().is_ok(),
+                "{label}: Created fits the pin's `int` second count, posted {got:?}"
+            );
+            continue;
+        }
+        if name == "ServiceURLs" {
+            assert_eq!(
+                url_entries(label, got),
+                url_entries(label, want),
+                "{label}: the service urls posted"
+            );
+            continue;
+        }
+        assert_eq!(
+            substitute(got, principal),
+            want.as_str(),
+            "{label}: the {name} cell posted"
+        );
+    }
 }
 
 /// The recording's placeholder for the principal `UUID.Random()` mints, put back
@@ -531,11 +629,17 @@ fn substitute(text: &str, principal: Option<&str>) -> String {
 /// recorded `service_calls` are the only thing in the fixture that witnesses what
 /// Ferroan asked the services *for*, and each case compares the stub's posted
 /// fields against them: the two halves of the account's name, the scope both
-/// account calls and the position call carry, the principal the store, home and
-/// inventory calls name, and the email cell whose presence or absence is the
-/// record of whether the request's `user_email` was nil. A body that posted a
-/// different name, scope or principal is answered the same and would otherwise
-/// answer the recorded reply unchanged.
+/// account calls and the position call carry, and the principal the home and
+/// inventory calls name. A body that posted a different name, scope or principal
+/// is answered the same and would otherwise answer the recorded reply unchanged.
+///
+/// What the store was *given* is witnessed beside the calls, as `account_cells`:
+/// the pin's `UserAccount.ToKeyValuePairs` cells as its connector would have
+/// posted them. Every one of them is compared against the body, and every cell the
+/// body posted is required to be one of them — so a cell Ferroan writes that the
+/// pin does not, and a cell the pin writes that Ferroan does not, both redden. The
+/// account's own cells are the record of the email too: a nil `user_email` makes
+/// the connector skip the cell, and the recording names no `Email` for that case.
 #[tokio::test]
 async fn the_recorded_create_user_cases_answer_what_the_pin_answers() {
     let recorded = fixture();
@@ -580,6 +684,26 @@ async fn the_recorded_create_user_cases_answer_what_the_pin_answers() {
             replies.insert((path.clone(), method.clone()), reply);
             expected.insert((path, method), fields);
         }
+        // The account's cells travel beside the calls rather than on the store's
+        // line, and stand or fall with it: a case that reached the store records
+        // what the pin's `ToKeyValuePairs` would have put on the wire, and one
+        // that never reached it records none. An empty set beside a store call
+        // would make the refusal in [`assert_posted_cells`] vacuous rather than
+        // red, so the two are asserted together here.
+        let cells = recorded_cells(case, label);
+        let stored = case["service_calls"]
+            .as_array()
+            .expect("the service calls")
+            .iter()
+            .any(|line| {
+                line.as_str()
+                    .is_some_and(|line| line.starts_with("StoreUserAccount "))
+            });
+        assert_eq!(
+            stored,
+            !cells.is_empty(),
+            "{label}: the store call and the account cells stand or fall together"
+        );
         let (base, serving, posted) = serve(replies).await;
         let admin = RemoteAdmin::new(&settings("s3cret-pass"))
             .unwrap_or_else(|error| panic!("{label}: {error}"))
@@ -713,46 +837,20 @@ async fn the_recorded_create_user_cases_answer_what_the_pin_answers() {
                     )
                 });
             for (name, want_value) in want {
-                match name.as_str() {
-                    "ServiceURLs" => {
-                        let got = canonical_ferroan_urls(field(request, name));
-                        let want_urls = canonical_fixture_urls(
-                            want_value.as_deref().expect("a recorded service urls"),
-                        );
-                        assert_eq!(
-                            got, want_urls,
-                            "{label}: the service urls posted, METHOD={method}"
-                        );
-                    }
-                    "Email" => match want_value {
-                        None => assert!(
-                            !has_field(request, name),
-                            "{label}: a nil email posts no Email cell, METHOD={method}"
-                        ),
-                        Some(want_email) => {
-                            assert!(
-                                has_field(request, name),
-                                "{label}: the email cell is posted, METHOD={method}"
-                            );
-                            assert_eq!(
-                                field(request, name),
-                                want_email,
-                                "{label}: the email posted, METHOD={method}"
-                            );
-                        }
-                    },
-                    _ => {
-                        assert!(
-                            has_field(request, name),
-                            "{label}: the {name} cell is posted, METHOD={method}"
-                        );
-                        assert_eq!(
-                            substitute(field(request, name), principal.as_deref()),
-                            want_value.as_deref().expect("a recorded value"),
-                            "{label}: the {name} posted, METHOD={method}"
-                        );
-                    }
-                }
+                assert!(
+                    request.fields.iter().any(|(key, _)| key == name),
+                    "{label}: the {name} cell is posted, METHOD={method}"
+                );
+                assert_eq!(
+                    substitute(field(request, name), principal.as_deref()),
+                    want_value.as_str(),
+                    "{label}: the {name} posted, METHOD={method}"
+                );
+            }
+            // The store's own cells, which its line does not carry: the account's
+            // `ToKeyValuePairs`, in both directions, against what the body posted.
+            if method == "setaccount" {
+                assert_posted_cells(label, request, &cells, principal.as_deref());
             }
         }
         drop(requests);

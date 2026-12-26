@@ -44,9 +44,55 @@
       "service_calls": [
         "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d02 x=256000 y=256000 -\u003E region 33333333-4444-4555-8666-777777777777 HomeRegion at (256000, 256000)",
         "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E missing",
-        "StoreUserAccount scope=00000000-0000-4000-8000-000000000d02 principal=\u003Cuuid\u003E first=Alpha last=Avatar email= service_urls=AssetServerURI=,HomeURI=,InventoryServerURI= -\u003E True",
+        "StoreUserAccount -\u003E True",
         "SetHome userID=\u003Cuuid\u003E home=33333333-4444-4555-8666-777777777777 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E True",
         "CreateUserInventory user=\u003Cuuid\u003E -\u003E True"
+      ],
+      "account_cells": [
+        [
+          "Created",
+          "\u003Ccreated\u003E"
+        ],
+        [
+          "Email",
+          ""
+        ],
+        [
+          "FirstName",
+          "Alpha"
+        ],
+        [
+          "LastName",
+          "Avatar"
+        ],
+        [
+          "LocalToGrid",
+          "True"
+        ],
+        [
+          "NameChanged",
+          "0"
+        ],
+        [
+          "PrincipalID",
+          "\u003Cuuid\u003E"
+        ],
+        [
+          "ScopeID",
+          "00000000-0000-4000-8000-000000000d02"
+        ],
+        [
+          "ServiceURLs",
+          "AssetServerURI*;HomeURI*;InventoryServerURI*;"
+        ],
+        [
+          "UserFlags",
+          "0"
+        ],
+        [
+          "UserLevel",
+          "0"
+        ]
       ],
       "generated_principal": "\u003Cuuid\u003E",
       "principal_shape": {
@@ -84,9 +130,55 @@
       "service_calls": [
         "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d02 x=256000 y=256000 -\u003E region 33333333-4444-4555-8666-777777777777 HomeRegion at (256000, 256000)",
         "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E missing",
-        "StoreUserAccount scope=00000000-0000-4000-8000-000000000d02 principal=\u003Cuuid\u003E first=Alpha last=Avatar email=alpha.avatar@example.test service_urls=AssetServerURI=,HomeURI=,InventoryServerURI= -\u003E True",
+        "StoreUserAccount -\u003E True",
         "SetHome userID=\u003Cuuid\u003E home=33333333-4444-4555-8666-777777777777 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E True",
         "CreateUserInventory user=\u003Cuuid\u003E -\u003E True"
+      ],
+      "account_cells": [
+        [
+          "Created",
+          "\u003Ccreated\u003E"
+        ],
+        [
+          "Email",
+          "alpha.avatar@example.test"
+        ],
+        [
+          "FirstName",
+          "Alpha"
+        ],
+        [
+          "LastName",
+          "Avatar"
+        ],
+        [
+          "LocalToGrid",
+          "True"
+        ],
+        [
+          "NameChanged",
+          "0"
+        ],
+        [
+          "PrincipalID",
+          "\u003Cuuid\u003E"
+        ],
+        [
+          "ScopeID",
+          "00000000-0000-4000-8000-000000000d02"
+        ],
+        [
+          "ServiceURLs",
+          "AssetServerURI*;HomeURI*;InventoryServerURI*;"
+        ],
+        [
+          "UserFlags",
+          "0"
+        ],
+        [
+          "UserLevel",
+          "0"
+        ]
       ],
       "generated_principal": "\u003Cuuid\u003E",
       "principal_shape": {
@@ -124,9 +216,51 @@
       "service_calls": [
         "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d02 x=256000 y=256000 -\u003E region 33333333-4444-4555-8666-777777777777 HomeRegion at (256000, 256000)",
         "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E missing",
-        "StoreUserAccount scope=00000000-0000-4000-8000-000000000d02 principal=\u003Cuuid\u003E first=Alpha last=Avatar email=\u003Cnil\u003E service_urls=AssetServerURI=,HomeURI=,InventoryServerURI= -\u003E True",
+        "StoreUserAccount -\u003E True",
         "SetHome userID=\u003Cuuid\u003E home=33333333-4444-4555-8666-777777777777 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E True",
         "CreateUserInventory user=\u003Cuuid\u003E -\u003E True"
+      ],
+      "account_cells": [
+        [
+          "Created",
+          "\u003Ccreated\u003E"
+        ],
+        [
+          "FirstName",
+          "Alpha"
+        ],
+        [
+          "LastName",
+          "Avatar"
+        ],
+        [
+          "LocalToGrid",
+          "True"
+        ],
+        [
+          "NameChanged",
+          "0"
+        ],
+        [
+          "PrincipalID",
+          "\u003Cuuid\u003E"
+        ],
+        [
+          "ScopeID",
+          "00000000-0000-4000-8000-000000000d02"
+        ],
+        [
+          "ServiceURLs",
+          "AssetServerURI*;HomeURI*;InventoryServerURI*;"
+        ],
+        [
+          "UserFlags",
+          "0"
+        ],
+        [
+          "UserLevel",
+          "0"
+        ]
       ],
       "generated_principal": "\u003Cuuid\u003E",
       "principal_shape": {
@@ -164,9 +298,51 @@
       "service_calls": [
         "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d02 x=256000 y=256000 -\u003E region 33333333-4444-4555-8666-777777777777 HomeRegion at (256000, 256000)",
         "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E missing",
-        "StoreUserAccount scope=00000000-0000-4000-8000-000000000d02 principal=\u003Cuuid\u003E first=Alpha last=Avatar email=\u003Cnil\u003E service_urls=AssetServerURI=,HomeURI=,InventoryServerURI= -\u003E True",
+        "StoreUserAccount -\u003E True",
         "SetHome userID=\u003Cuuid\u003E home=33333333-4444-4555-8666-777777777777 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E True",
         "CreateUserInventory user=\u003Cuuid\u003E -\u003E True"
+      ],
+      "account_cells": [
+        [
+          "Created",
+          "\u003Ccreated\u003E"
+        ],
+        [
+          "FirstName",
+          "Alpha"
+        ],
+        [
+          "LastName",
+          "Avatar"
+        ],
+        [
+          "LocalToGrid",
+          "True"
+        ],
+        [
+          "NameChanged",
+          "0"
+        ],
+        [
+          "PrincipalID",
+          "\u003Cuuid\u003E"
+        ],
+        [
+          "ScopeID",
+          "00000000-0000-4000-8000-000000000d02"
+        ],
+        [
+          "ServiceURLs",
+          "AssetServerURI*;HomeURI*;InventoryServerURI*;"
+        ],
+        [
+          "UserFlags",
+          "0"
+        ],
+        [
+          "UserLevel",
+          "0"
+        ]
       ],
       "generated_principal": "\u003Cuuid\u003E",
       "principal_shape": {
@@ -204,9 +380,55 @@
       "service_calls": [
         "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d02 x=256000 y=256000 -\u003E region 33333333-4444-4555-8666-777777777777 HomeRegion at (256000, 256000)",
         "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E missing",
-        "StoreUserAccount scope=00000000-0000-4000-8000-000000000d02 principal=\u003Cuuid\u003E first=Alpha last=Avatar email= service_urls=AssetServerURI=,HomeURI=,InventoryServerURI= -\u003E True",
+        "StoreUserAccount -\u003E True",
         "SetHome userID=\u003Cuuid\u003E home=33333333-4444-4555-8666-777777777777 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E True",
         "CreateUserInventory user=\u003Cuuid\u003E -\u003E True"
+      ],
+      "account_cells": [
+        [
+          "Created",
+          "\u003Ccreated\u003E"
+        ],
+        [
+          "Email",
+          ""
+        ],
+        [
+          "FirstName",
+          "Alpha"
+        ],
+        [
+          "LastName",
+          "Avatar"
+        ],
+        [
+          "LocalToGrid",
+          "True"
+        ],
+        [
+          "NameChanged",
+          "0"
+        ],
+        [
+          "PrincipalID",
+          "\u003Cuuid\u003E"
+        ],
+        [
+          "ScopeID",
+          "00000000-0000-4000-8000-000000000d02"
+        ],
+        [
+          "ServiceURLs",
+          "AssetServerURI*;HomeURI*;InventoryServerURI*;"
+        ],
+        [
+          "UserFlags",
+          "0"
+        ],
+        [
+          "UserLevel",
+          "0"
+        ]
       ],
       "generated_principal": "\u003Cuuid\u003E",
       "principal_shape": {
@@ -244,9 +466,55 @@
       "service_calls": [
         "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d02 x=256000 y=256000 -\u003E region 33333333-4444-4555-8666-777777777777 HomeRegion at (256000, 256000)",
         "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E missing",
-        "StoreUserAccount scope=00000000-0000-4000-8000-000000000d02 principal=\u003Cuuid\u003E first=Alpha last=Avatar email= service_urls=AssetServerURI=,HomeURI=,InventoryServerURI= -\u003E True",
+        "StoreUserAccount -\u003E True",
         "SetHome userID=\u003Cuuid\u003E home=33333333-4444-4555-8666-777777777777 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E True",
         "CreateUserInventory user=\u003Cuuid\u003E -\u003E True"
+      ],
+      "account_cells": [
+        [
+          "Created",
+          "\u003Ccreated\u003E"
+        ],
+        [
+          "Email",
+          ""
+        ],
+        [
+          "FirstName",
+          "Alpha"
+        ],
+        [
+          "LastName",
+          "Avatar"
+        ],
+        [
+          "LocalToGrid",
+          "True"
+        ],
+        [
+          "NameChanged",
+          "0"
+        ],
+        [
+          "PrincipalID",
+          "\u003Cuuid\u003E"
+        ],
+        [
+          "ScopeID",
+          "00000000-0000-4000-8000-000000000d02"
+        ],
+        [
+          "ServiceURLs",
+          "AssetServerURI*;HomeURI*;InventoryServerURI*;"
+        ],
+        [
+          "UserFlags",
+          "0"
+        ],
+        [
+          "UserLevel",
+          "0"
+        ]
       ],
       "generated_principal": "\u003Cuuid\u003E",
       "principal_shape": {
@@ -288,6 +556,7 @@
         "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d02 x=256000 y=256000 -\u003E region 33333333-4444-4555-8666-777777777777 HomeRegion at (256000, 256000)",
         "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E found principal 00000000-0000-4000-8000-000000000e04"
       ],
+      "account_cells": null,
       "generated_principal": null,
       "principal_shape": null
     },
@@ -321,10 +590,56 @@
       "service_calls": [
         "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d02 x=256000 y=256000 -\u003E none",
         "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E missing",
-        "StoreUserAccount scope=00000000-0000-4000-8000-000000000d02 principal=\u003Cuuid\u003E first=Alpha last=Avatar email= service_urls=AssetServerURI=,HomeURI=,InventoryServerURI= -\u003E True",
+        "StoreUserAccount -\u003E True",
         "GetDefaultRegions scope=00000000-0000-0000-0000-000000000000 -\u003E 66666666-7777-4666-8888-999999999999",
         "SetHome userID=\u003Cuuid\u003E home=66666666-7777-4666-8888-999999999999 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E True",
         "CreateUserInventory user=\u003Cuuid\u003E -\u003E True"
+      ],
+      "account_cells": [
+        [
+          "Created",
+          "\u003Ccreated\u003E"
+        ],
+        [
+          "Email",
+          ""
+        ],
+        [
+          "FirstName",
+          "Alpha"
+        ],
+        [
+          "LastName",
+          "Avatar"
+        ],
+        [
+          "LocalToGrid",
+          "True"
+        ],
+        [
+          "NameChanged",
+          "0"
+        ],
+        [
+          "PrincipalID",
+          "\u003Cuuid\u003E"
+        ],
+        [
+          "ScopeID",
+          "00000000-0000-4000-8000-000000000d02"
+        ],
+        [
+          "ServiceURLs",
+          "AssetServerURI*;HomeURI*;InventoryServerURI*;"
+        ],
+        [
+          "UserFlags",
+          "0"
+        ],
+        [
+          "UserLevel",
+          "0"
+        ]
       ],
       "generated_principal": "\u003Cuuid\u003E",
       "principal_shape": {
@@ -362,10 +677,56 @@
       "service_calls": [
         "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d02 x=0 y=0 -\u003E none",
         "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E missing",
-        "StoreUserAccount scope=00000000-0000-4000-8000-000000000d02 principal=\u003Cuuid\u003E first=Alpha last=Avatar email= service_urls=AssetServerURI=,HomeURI=,InventoryServerURI= -\u003E True",
+        "StoreUserAccount -\u003E True",
         "GetDefaultRegions scope=00000000-0000-0000-0000-000000000000 -\u003E none",
         "SetHome userID=\u003Cuuid\u003E home=22222222-3333-4444-8555-666666666666 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E True",
         "CreateUserInventory user=\u003Cuuid\u003E -\u003E True"
+      ],
+      "account_cells": [
+        [
+          "Created",
+          "\u003Ccreated\u003E"
+        ],
+        [
+          "Email",
+          ""
+        ],
+        [
+          "FirstName",
+          "Alpha"
+        ],
+        [
+          "LastName",
+          "Avatar"
+        ],
+        [
+          "LocalToGrid",
+          "True"
+        ],
+        [
+          "NameChanged",
+          "0"
+        ],
+        [
+          "PrincipalID",
+          "\u003Cuuid\u003E"
+        ],
+        [
+          "ScopeID",
+          "00000000-0000-4000-8000-000000000d02"
+        ],
+        [
+          "ServiceURLs",
+          "AssetServerURI*;HomeURI*;InventoryServerURI*;"
+        ],
+        [
+          "UserFlags",
+          "0"
+        ],
+        [
+          "UserLevel",
+          "0"
+        ]
       ],
       "generated_principal": "\u003Cuuid\u003E",
       "principal_shape": {
@@ -408,6 +769,7 @@
         "[RADMIN]: Method admin_create_user failed.  Exception missing string parameter user_firstname"
       ],
       "service_calls": [],
+      "account_cells": null,
       "generated_principal": null,
       "principal_shape": null
     },
@@ -445,6 +807,7 @@
         "[RADMIN]: Method admin_create_user failed.  Exception missing string parameter user_lastname"
       ],
       "service_calls": [],
+      "account_cells": null,
       "generated_principal": null,
       "principal_shape": null
     },
@@ -482,6 +845,7 @@
         "[RADMIN]: Method admin_create_user failed.  Exception missing string parameter user_password"
       ],
       "service_calls": [],
+      "account_cells": null,
       "generated_principal": null,
       "principal_shape": null
     },
@@ -519,6 +883,7 @@
         "[RADMIN]: Method admin_create_user failed.  Exception parameter user_firstname is empty"
       ],
       "service_calls": [],
+      "account_cells": null,
       "generated_principal": null,
       "principal_shape": null
     },
@@ -556,6 +921,7 @@
         "[RADMIN]: Method admin_create_user failed.  Exception missing integer parameter start_region_x"
       ],
       "service_calls": [],
+      "account_cells": null,
       "generated_principal": null,
       "principal_shape": null
     },
@@ -591,7 +957,53 @@
       "service_calls": [
         "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d02 x=256000 y=256000 -\u003E region 33333333-4444-4555-8666-777777777777 HomeRegion at (256000, 256000)",
         "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E missing",
-        "StoreUserAccount scope=00000000-0000-4000-8000-000000000d02 principal=\u003Cuuid\u003E first=Alpha last=Avatar email= service_urls=AssetServerURI=,HomeURI=,InventoryServerURI= -\u003E False"
+        "StoreUserAccount -\u003E False"
+      ],
+      "account_cells": [
+        [
+          "Created",
+          "\u003Ccreated\u003E"
+        ],
+        [
+          "Email",
+          ""
+        ],
+        [
+          "FirstName",
+          "Alpha"
+        ],
+        [
+          "LastName",
+          "Avatar"
+        ],
+        [
+          "LocalToGrid",
+          "True"
+        ],
+        [
+          "NameChanged",
+          "0"
+        ],
+        [
+          "PrincipalID",
+          "\u003Cuuid\u003E"
+        ],
+        [
+          "ScopeID",
+          "00000000-0000-4000-8000-000000000d02"
+        ],
+        [
+          "ServiceURLs",
+          "AssetServerURI*;HomeURI*;InventoryServerURI*;"
+        ],
+        [
+          "UserFlags",
+          "0"
+        ],
+        [
+          "UserLevel",
+          "0"
+        ]
       ],
       "generated_principal": "\u003Cuuid\u003E",
       "principal_shape": {
@@ -630,9 +1042,55 @@
       "service_calls": [
         "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d02 x=256000 y=256000 -\u003E region 33333333-4444-4555-8666-777777777777 HomeRegion at (256000, 256000)",
         "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E missing",
-        "StoreUserAccount scope=00000000-0000-4000-8000-000000000d02 principal=\u003Cuuid\u003E first=Alpha last=Avatar email= service_urls=AssetServerURI=,HomeURI=,InventoryServerURI= -\u003E True",
+        "StoreUserAccount -\u003E True",
         "SetHome userID=\u003Cuuid\u003E home=33333333-4444-4555-8666-777777777777 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E False",
         "CreateUserInventory user=\u003Cuuid\u003E -\u003E True"
+      ],
+      "account_cells": [
+        [
+          "Created",
+          "\u003Ccreated\u003E"
+        ],
+        [
+          "Email",
+          ""
+        ],
+        [
+          "FirstName",
+          "Alpha"
+        ],
+        [
+          "LastName",
+          "Avatar"
+        ],
+        [
+          "LocalToGrid",
+          "True"
+        ],
+        [
+          "NameChanged",
+          "0"
+        ],
+        [
+          "PrincipalID",
+          "\u003Cuuid\u003E"
+        ],
+        [
+          "ScopeID",
+          "00000000-0000-4000-8000-000000000d02"
+        ],
+        [
+          "ServiceURLs",
+          "AssetServerURI*;HomeURI*;InventoryServerURI*;"
+        ],
+        [
+          "UserFlags",
+          "0"
+        ],
+        [
+          "UserLevel",
+          "0"
+        ]
       ],
       "generated_principal": "\u003Cuuid\u003E",
       "principal_shape": {
@@ -671,9 +1129,55 @@
       "service_calls": [
         "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d02 x=256000 y=256000 -\u003E region 33333333-4444-4555-8666-777777777777 HomeRegion at (256000, 256000)",
         "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E missing",
-        "StoreUserAccount scope=00000000-0000-4000-8000-000000000d02 principal=\u003Cuuid\u003E first=Alpha last=Avatar email= service_urls=AssetServerURI=,HomeURI=,InventoryServerURI= -\u003E True",
+        "StoreUserAccount -\u003E True",
         "SetHome userID=\u003Cuuid\u003E home=33333333-4444-4555-8666-777777777777 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E True",
         "CreateUserInventory user=\u003Cuuid\u003E -\u003E False"
+      ],
+      "account_cells": [
+        [
+          "Created",
+          "\u003Ccreated\u003E"
+        ],
+        [
+          "Email",
+          ""
+        ],
+        [
+          "FirstName",
+          "Alpha"
+        ],
+        [
+          "LastName",
+          "Avatar"
+        ],
+        [
+          "LocalToGrid",
+          "True"
+        ],
+        [
+          "NameChanged",
+          "0"
+        ],
+        [
+          "PrincipalID",
+          "\u003Cuuid\u003E"
+        ],
+        [
+          "ScopeID",
+          "00000000-0000-4000-8000-000000000d02"
+        ],
+        [
+          "ServiceURLs",
+          "AssetServerURI*;HomeURI*;InventoryServerURI*;"
+        ],
+        [
+          "UserFlags",
+          "0"
+        ],
+        [
+          "UserLevel",
+          "0"
+        ]
       ],
       "generated_principal": "\u003Cuuid\u003E",
       "principal_shape": {
@@ -711,6 +1215,7 @@
         "[RADMIN]: Method admin_create_user failed.  Exception Unable to cast object of type \u0027System.Boolean\u0027 to type \u0027System.String\u0027."
       ],
       "service_calls": [],
+      "account_cells": null,
       "generated_principal": null,
       "principal_shape": null
     },
@@ -743,6 +1248,7 @@
         "[RADMIN]: Method admin_create_user failed.  Exception Unable to cast object of type \u0027System.Int32\u0027 to type \u0027System.String\u0027."
       ],
       "service_calls": [],
+      "account_cells": null,
       "generated_principal": null,
       "principal_shape": null
     }
