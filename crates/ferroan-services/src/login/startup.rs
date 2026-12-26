@@ -430,9 +430,12 @@ fn read_before_download(config: &Config) -> Result<Startup, LoginError> {
         allow_duplicate_presences: false,
         message_key: String::new(),
         login_keys,
-        // Q832's four keys, read last of the section's reads so a bad value
-        // here is reported after a bad value in one the pin also reads, and
-        // the pin's own order is left untouched.
+        // Q832's four keys, read at the end of the first half's reads so a bad
+        // value here is reported after a bad value in one the pin also reads
+        // there, and the pin's own order is left untouched. They are not the
+        // last reads of the section: the four access-control texts below run
+        // after them, so a bad value in one of those is reported after a bad
+        // value in one of these.
         failure_limit: FailureLimitSettings::read(config)?,
     };
 
