@@ -1501,6 +1501,37 @@ pub const EMAIL_MAILBOXES: &str = "email.mailboxes";
 /// a region that admits no more parts than the cap answers the pin's own
 /// membership for every prim it holds.
 pub const EMAIL_LOCAL_PRIMS: &str = "email.local-prims";
+/// Outbound mails the region's egress queue holds at once (Q370b). The pin
+/// hands every message to MailKit on the thread that called `SendEmail`
+/// (`EmailModule.cs` 491-506 at Pin10 `7dbaf74dd6`) and bounds nothing, so a
+/// server that accepts the connection and then stalls holds a script; Ferroan
+/// queues the message for one transport task and reports the refusal when the
+/// queue is full, which drops the mail and logs it.
+pub const EMAIL_EGRESS_QUEUE: &str = "email.egress-queue";
+/// Bytes of outbound message text the egress queue holds at once (Q370b). The
+/// depth bound alone does not bound the memory: one message may carry
+/// `email.message-chars`' whole ceiling, so the queue carries a second bound on
+/// what it buffers and reports the refusal under this id.
+pub const EMAIL_EGRESS_BYTES: &str = "email.egress-bytes";
+/// Seconds one outbound connect may take (Q370b). The pin gives `SmtpClient`
+/// no deadline of its own, so a name that does not answer holds the script
+/// thread; Ferroan bounds the connect and reports the refusal under this id,
+/// the readout's observed value being the elapsed milliseconds.
+pub const EMAIL_CONNECT_SECONDS: &str = "email.connect-seconds";
+/// Seconds one outbound mail's whole dialogue may take (Q370b), connect
+/// included. The pin bounds no dialogue, so a server that answers `220` and
+/// then stalls holds the script thread for as long as its socket does;
+/// Ferroan bounds the dialogue and reports the refusal under this id, the
+/// readout's observed value being the elapsed milliseconds.
+pub const EMAIL_SEND_SECONDS: &str = "email.send-seconds";
+/// Bytes one inbound SMTP reply line may occupy (Q370b), the reply code, the
+/// separator and the text together. Every line the mail host writes is outside
+/// input and the pin reads them through MailKit with no line cap of its own
+/// (`Source/OpenSim.Region.CoreModules/Scripting/EMailModules/EmailModule.cs`
+/// 491-506 at Pin10 `7dbaf74dd6`), so Ferroan caps the read and reports the
+/// refusal under this id, the readout's observed value being the bytes read
+/// without a terminator.
+pub const EMAIL_REPLY_LINE_BYTES: &str = "email.reply-line-bytes";
 pub const SCRIPT_HTTP_URL_BYTES: &str = "script-http.url-bytes";
 pub const SCRIPT_HTTP_REQUEST_BYTES: &str = "script-http.request-bytes";
 pub const SCRIPT_HTTP_HEADER_COUNT: &str = "script-http.header-count";
