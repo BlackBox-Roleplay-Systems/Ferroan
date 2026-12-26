@@ -2477,10 +2477,11 @@ mod tests {
         // lines, and Q836 (P4.F3.3a) moved that half onto the frame thread, so
         // nothing here delivers a listen any more. What is checked is the
         // recording's own consistency, read off every field: each row names a
-        // listener the section declared and carries a uuid, a speaker name and a
-        // posted text. Nothing else compares them. The chain they were the pin's
-        // answer for is `ferroan-scripting`'s and its own cases pin it, and the
-        // frame's production route is replayed against
+        // listener the section declared and carries that section's speaker as
+        // its key, a speaker name and a posted text. Nothing else compares
+        // them. The chain they were the pin's answer for is
+        // `ferroan-scripting`'s and its own cases pin it, and the frame's
+        // production route is replayed against
         // `fixtures/script-oracle/listens.txt`, a different recording, in
         // `crates/ferroan-scene/src/frame/tests/listen_delivery_replay.rs`.
         for section in &rec.sections {
@@ -2503,11 +2504,19 @@ mod tests {
                     heard.listener,
                     section.name
                 );
+                // The pin renders the speaker's key as its text and the
+                // recording keeps that same text, so the key is the section's
+                // own speaker: not the listener that heard, not the owner, and
+                // not the region.
                 assert_eq!(
-                    heard.key.len(),
-                    16,
-                    "the {} listener's heard row carries a key that is not a uuid",
-                    heard.listener
+                    String::from_utf8(heard.key.clone()).ok(),
+                    section
+                        .speaker
+                        .as_ref()
+                        .map(|(_, uuid, _)| uuid.to_string()),
+                    "the {} listener's heard row carries a key that is not the {} section's speaker",
+                    heard.listener,
+                    section.name
                 );
                 assert!(
                     !heard.name.is_empty(),
@@ -4207,7 +4216,8 @@ mod tests {
             // half of these lines, and Q836 moved that half out of this crate, so
             // what is checked here is the recording's own consistency: every row
             // names a listener this section declared, on that listener's channel,
-            // carrying a uuid, a speaker name and a posted text. The cut section
+            // carrying that section's speaker as its key, a speaker name and a
+            // posted text. The cut section
             // goes one step further and ties each of its rows to the cut beside
             // it, for its length and its text. The frame's own production route
             // is replayed against `fixtures/script-oracle/listens.txt` and not
@@ -4225,11 +4235,19 @@ mod tests {
                     "the {} listener's heard row carries another channel",
                     heard.listener
                 );
+                // The pin renders the speaker's key as its text and the
+                // recording keeps that same text, so the key is this section's
+                // own speaker: not the listener that heard, not the owner, and
+                // not the region.
                 assert_eq!(
-                    heard.key.len(),
-                    16,
-                    "the {} listener's heard row carries a key that is not a uuid",
-                    heard.listener
+                    String::from_utf8(heard.key.clone()).ok(),
+                    section
+                        .speaker
+                        .as_ref()
+                        .map(|(_, uuid, _, _)| uuid.to_string()),
+                    "the {} listener's heard row carries a key that is not the {} section's speaker",
+                    heard.listener,
+                    tag
                 );
                 assert!(
                     !heard.name.is_empty(),
