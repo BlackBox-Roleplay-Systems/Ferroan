@@ -6,8 +6,8 @@
 //! [`ScriptStore`] — the payloads a stop's save wrote, kept for the next
 //! start's walk — and the run loop's exit hook
 //! ([`save_at_stop`], called by `run.rs` after it drops the request channel)
-//! writes the save's answers into it under [`SAVE_BOUND`], the pin's 5 s
-//! master-scheduler join's own bound (`PhloxMasterScheduler.cs` 93-97).
+//! writes the save's answers into it; a wait past the 5 s [`SAVE_BOUND`] (the
+//! pin's master-scheduler join, `PhloxMasterScheduler.cs` 93-97) is a readout.
 //! The restart's walk then takes each item's entry
 //! ([`TerrainFrame::take_saved_script`]), restores the entries whose asset
 //! still matches ([`TerrainFrame::restore_region_script`]) and prunes the rest

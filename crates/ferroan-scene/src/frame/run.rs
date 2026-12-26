@@ -605,9 +605,9 @@ pub(super) fn run(
     // dropped first, so the requests a script's parked scene call queued lose
     // their receiver and the call answers its failure — the command loop
     // frees for the save even with a script still inside a call. The hook
-    // then waits `SAVE_BOUND` for the save and writes the store the region
-    // installed (`frame/script_save.rs` names the window; a frame that holds
-    // no thread or no store saves nothing).
+    // then writes the store the region installed with what the loop answers;
+    // a wait past the bound reports on `script.save-bound` and goes on until
+    // the drive in flight returns (`frame/script_save.rs` names the window).
     drop(rx);
     script_save::save_at_stop(&scene.script_clock);
     // Q571d's reaping, on both exits: a row write still pending when the
