@@ -15,6 +15,14 @@
 //! sits in every section's queue ahead of the write's, as `changed.txt` shows,
 //! so a section expects the entry, `changed 1024`, then the write's mask.
 //!
+//! The last three sections write the other way: the edit is a viewer's
+//! appearance packet and not a script call, so it goes through
+//! [`TerrainFrame::prim_appearance`], the frame's inbound door and the post the
+//! region's `SceneCall` arm queues (`ferroan-region/src/scene_call.rs`). That
+//! door is the only one SHAPE's raiser has, and it lands on the same scene the
+//! six sections above post on, so their three masks are witnessed on the same
+//! channel and by the same handler.
+//!
 //! **What these sections do and do not witness.** This crate holds no recording
 //! of the flags below: the masks are the pin's `Changed` enum
 //! (`SceneObjectPart.cs` 47-65 at Pin10 `7dbaf74dd6`) read off the setter each
@@ -24,16 +32,25 @@
 //! count, and the count is met before its sink is settled and the stream
 //! required to end there: a frame that posted on every call rather than on every
 //! stored one would say one too many, and a loop that stopped at the count would
-//! never read it. SHAPE is the one flag no section reaches — the edit that
-//! raises it is built only by the viewer's appearance packet — so
-//! [`crate::prim_appearance`]'s own module witnesses it.
+//! never read it. Both halves of that rule are witnessed on the viewer's door as
+//! well as the script's: the texture section that stores nothing owes no
+//! `changed` line at all.
 
 use super::*;
+use crate::AppearanceEdit;
+use crate::objects::ObjectShape;
+use crate::prim_appearance::shape_fields;
 use ferroan_scripting::RegionNote;
+use ferroan_types::{Color4, TextureEntry, TextureFaceSet};
 
 /// The part and item ids of these sections.
 const FLAG_ROOT_UUID: u128 = 0x0848_0001;
 const FLAG_ITEM: u128 = 0x0848_0002;
+
+/// The agent the viewer's appearance sections drive as, and the texture id the
+/// texture section writes. Both sit in this row's own `0x0848_` block.
+const FLAG_AGENT: u128 = 0x0848_0004;
+const FLAG_WRITTEN_TEXTURE: u128 = 0x0848_0005;
 
 /// The start's own changed mask, which every section carries ahead of the
 /// write's (`changed.txt`'s second said line).
@@ -42,6 +59,11 @@ const ARRIVAL_MASK: &str = "changed 1024";
 /// How many says every section owes: its own entry line, the start's arrival
 /// mask and the write's.
 const SAYS_PER_SECTION: usize = 3;
+
+/// How many a section whose write stores nothing owes: its own entry line and
+/// the start's arrival mask, and no `changed` line. The stream is then required
+/// to end there, which is what makes the absence a witness rather than a gap.
+const SAYS_PER_SECTION_WITHOUT_A_CHANGED: usize = 2;
 
 /// One stored part holding the section's running LSL item.
 fn flag_part() -> ObjectPart {
@@ -52,6 +74,22 @@ fn flag_part() -> ObjectPart {
     row.inv_type = INV_TYPE_LSL;
     row.running = true;
     part.items.push(row);
+    part
+}
+
+/// The same part, owned by [`FLAG_AGENT`] and carrying the owner masks that
+/// answer the pin's `CanEditObject`: the three viewer sections post an edit
+/// through a gate a script's own write never reaches, and the gate reads the
+/// owner, the owner mask's modify bit and the move bit that marks the linkset
+/// unlocked (`src/object_permissions.rs`'s `object_mask` over
+/// `LinksetPermissions::from_parts` in `src/client_flags.rs`).
+/// `PERM_ALL_AND_EXPORT` is the mask a full-permission prim carries, and the
+/// item's permissions stay at `blank_item`'s `ITEM_PERM`, which narrows nothing.
+fn flag_part_owned() -> ObjectPart {
+    let mut part = flag_part();
+    part.owner_id = Uuid::from_u128(FLAG_AGENT);
+    part.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+    part.base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
     part
 }
 
@@ -85,19 +123,17 @@ const SECTION_WAIT: Duration = Duration::from_secs(30);
 /// it duplicates, so a window this long is well past it.
 const SETTLE_WAIT: Duration = Duration::from_secs(5);
 
-/// Run one section and answer with its whole say stream: the start's own lines,
-/// then the pump for whatever the start left queued, then a wait for the `expected`
-/// says the section owes. A write that ends in the pin's `ScriptSleep(200)`
-/// leaves the session parked on that sleep when the drain ends and its queued
-/// changed events ride the resume drive, so the count — not the drain's
-/// readout — is what the compare rests on.
-fn run_section(script: &str, expected: usize) -> Vec<HostSay> {
+/// The frame and the section's sink: the region start every section runs,
+/// whether its write is the script's own call or a viewer's appearance packet.
+/// The part carries the section's running LSL item, so the start's arrival
+/// change and the write's post both have a session to reach.
+fn started_section(script: &str, part: ObjectPart) -> (TerrainFrame, mpsc::Receiver<RegionNote>) {
     let frame = TerrainFrame::with_objects(
         None,
         Arc::new(vec![ObjectGroup {
             from_item_id: Uuid::nil(),
             rez_parameter: None,
-            parts: vec![flag_part()],
+            parts: vec![part],
         }]),
         None,
     )
@@ -117,21 +153,40 @@ fn run_section(script: &str, expected: usize) -> Vec<HostSay> {
         .unwrap()
         .blocking_wait()
         .unwrap();
+    (frame, rx)
+}
 
+/// The pump every section runs after its start: the script thread's handle, the
+/// drain of whatever the start left queued and the clock set that resumes a
+/// session parked on the pin's `ScriptSleep(200)`, then a wait for `at_least`
+/// says. A write that ends in that sleep leaves its queued changed events riding
+/// the resume drive, so the count — not the drain's readout — is what a compare
+/// rests on.
+fn pump_start(
+    frame: &TerrainFrame,
+    rx: &mpsc::Receiver<RegionNote>,
+    at_least: usize,
+) -> Vec<HostSay> {
     let thread = frame
         .script_thread_handle()
         .unwrap()
         .blocking_wait()
         .unwrap()
         .expect("the frame's worker started no script thread");
-    let mut all = drain_ready_notes(&rx);
+    let mut all = drain_ready_notes(rx);
     let report = thread.set_region_clock(None).unwrap();
     assert!(
         !report.capped,
         "the drain hit a cap after {} passes and {} drives",
         report.passes, report.drives
     );
-    all.extend(drain_ready_notes(&rx));
+    all.extend(drain_ready_notes(rx));
+    await_says(rx, &mut all, at_least);
+    all
+}
+
+/// Wait until `all` holds `expected` says, or the section's wait runs out.
+fn await_says(rx: &mpsc::Receiver<RegionNote>, all: &mut Vec<HostSay>, expected: usize) {
     let deadline = Instant::now() + SECTION_WAIT;
     while all.len() < expected {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -148,10 +203,12 @@ fn run_section(script: &str, expected: usize) -> Vec<HostSay> {
             Err(error) => panic!("the section stopped after {} says: {error}", all.len()),
         }
     }
+}
 
-    // The count is met, so the sink is settled and the stream required to end
-    // there: a write that posts when it stored nothing says one too many, and
-    // the compare below sees the extra line rather than the loop discarding it.
+/// The count is met, so the sink is settled and the stream required to end
+/// there: a write that posts when it stored nothing says one too many, and the
+/// compare sees the extra line rather than a loop discarding it.
+fn settle(rx: &mpsc::Receiver<RegionNote>, all: &mut Vec<HostSay>) {
     let settle = Instant::now() + SETTLE_WAIT;
     while let Ok(note) = rx.recv_timeout(settle.saturating_duration_since(Instant::now())) {
         match note {
@@ -160,6 +217,51 @@ fn run_section(script: &str, expected: usize) -> Vec<HostSay> {
             other => panic!("the sink got {other:?}"),
         }
     }
+}
+
+/// Run one section whose write is the script's own call and answer with its
+/// whole say stream: the start's own lines, the pump for whatever the start left
+/// queued, then a wait for the `expected` says the section owes.
+fn run_section(script: &str, expected: usize) -> Vec<HostSay> {
+    let (frame, rx) = started_section(script, flag_part());
+    let mut all = pump_start(&frame, &rx, expected);
+    settle(&rx, &mut all);
+    assert_eq!(
+        all.len(),
+        expected,
+        "the section said {} says and owes {expected}",
+        all.len()
+    );
+    all
+}
+
+/// Run one section whose write is a viewer's appearance packet. The start runs
+/// and is pumped to its own two says first, so the edit's mask cannot arrive
+/// ahead of them; the agent then attaches and logs in, which is what gives the
+/// pin's `CanEditObject` gate a presence to read, and the edit goes through
+/// [`TerrainFrame::prim_appearance`] — the frame's inbound door, the one that
+/// reaches `Scene::apply_appearances`, and the post the region's `SceneCall` arm
+/// queues for a viewer's `ObjectShape`, `ObjectImage` or `ObjectExtraParams`.
+/// The write lands on the scene the frame thread owns and posts through the same
+/// `Scene::post_part_changed` the six sections above post through, into the same
+/// handler.
+fn run_appearance_section(
+    script: &str,
+    edit: impl FnOnce(u32, &ObjectShape) -> Vec<AppearanceEdit>,
+    expected: usize,
+) -> Vec<HostSay> {
+    let (frame, rx) = started_section(script, flag_part_owned());
+    let mut all = pump_start(&frame, &rx, expected - 1);
+    let agent = Uuid::from_u128(FLAG_AGENT);
+    attach(&frame, agent);
+    login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
+    let stored = &frame.stored_groups()[0].parts[0];
+    let edits = edit(stored.local_id, &stored.shape);
+    frame
+        .prim_appearance(agent, edits)
+        .expect("the inbound door took the appearance edit");
+    await_says(&rx, &mut all, expected);
+    settle(&rx, &mut all);
     assert_eq!(
         all.len(),
         expected,
@@ -346,5 +448,122 @@ fn a_single_part_render_material_write_raises_changed_material() {
             "changed 4096".to_owned()
         ],
         "a single-part render-material write did not raise MATERIAL and only MATERIAL"
+    );
+}
+
+/// One texture entry whose face zero carries the given id and colour, as the
+/// viewer's `ObjectImage` block does when it writes one face. The other sides
+/// inherit the default face, so the compare reads the written value at every
+/// side and turns on exactly the two fields each case names; `prim_appearance`'s
+/// own module builds the same entry for the four-way unit compare of that
+/// mask.
+fn texture_entry(texture_id: Uuid, rgba: (f32, f32, f32, f32)) -> Vec<u8> {
+    let mut entry = TextureEntry::new(texture_id);
+    entry
+        .apply_face(
+            0,
+            &TextureFaceSet {
+                texture_id: Some(texture_id),
+                rgba: Some(Color4::from_floats(rgba.0, rgba.1, rgba.2, rgba.3)),
+                ..TextureFaceSet::default()
+            },
+        )
+        .expect("face zero is below the entry's face limit");
+    entry.to_bytes()
+}
+
+/// A viewer's shape block raises `Changed.SHAPE` (4), and it does so through the
+/// door no script call reaches: `UpdateShape` fires the flag unconditionally
+/// ahead of `ScheduleFullUpdate` (`SceneObjectPart.cs` 5239-5241 at Pin10
+/// `7dbaf74dd6`), and a shape block only ever arrives from the viewer's
+/// `ObjectShape` packet, which the region queues as `Inbound::PrimAppearance`.
+/// The fields below are the ones the part already holds, so this is also the
+/// case the pin does not compare: an edit that compared before firing would post
+/// nothing here and the section would say one line too few.
+#[test]
+fn a_viewer_shape_edit_raises_changed_shape() {
+    let script = section("");
+    let got = messages(&run_appearance_section(
+        &script,
+        |local_id, shape| {
+            vec![AppearanceEdit::Shape {
+                local_id,
+                fields: shape_fields(shape),
+            }]
+        },
+        SAYS_PER_SECTION,
+    ));
+    assert_eq!(
+        got,
+        vec![
+            "entry".to_owned(),
+            ARRIVAL_MASK.to_owned(),
+            "changed 4".to_owned()
+        ],
+        "a viewer shape edit did not raise SHAPE and only SHAPE"
+    );
+}
+
+/// A viewer's texture block raises `Changed.TEXTURE` (16) and `Changed.COLOR`
+/// (2) as **one** post carrying 18, not as two: the pin's `UpdateTextureEntry`
+/// accumulates both compares into one local across every side and fires once
+/// (`SceneObjectPart.cs` 5336, 5345, 5348, 5381). The written entry differs from
+/// the stored one in both fields the compare reads — the id and the colour — so
+/// both bits are set, and the section's stream carries the pair as a single
+/// number. A frame that posted the two flags separately would say one line too
+/// many here.
+#[test]
+fn a_viewer_texture_edit_raises_texture_and_colour_as_one_mask() {
+    let script = section("");
+    let bytes = texture_entry(Uuid::from_u128(FLAG_WRITTEN_TEXTURE), (1.0, 0.0, 0.0, 1.0));
+    let got = messages(&run_appearance_section(
+        &script,
+        move |local_id, _shape| {
+            vec![AppearanceEdit::Texture {
+                local_id,
+                bytes: bytes.clone(),
+            }]
+        },
+        SAYS_PER_SECTION,
+    ));
+    assert_eq!(
+        got,
+        vec![
+            "entry".to_owned(),
+            ARRIVAL_MASK.to_owned(),
+            "changed 18".to_owned()
+        ],
+        "a viewer texture edit did not raise TEXTURE and COLOR as one mask"
+    );
+}
+
+/// A viewer's texture block that carries the entry the part already stores posts
+/// nothing. The pin's `UpdateTextureEntry` returns before it fires when its
+/// accumulated flags are zero (`SceneObjectPart.cs` 5369-5370), and the frame's
+/// post sits behind that zero, so the section owes its two start says and no
+/// third. This is the viewer door's half of the rule the colour sections carry
+/// for the script's: a frame that posted on every call rather than on every
+/// stored change says one line too many, and the settle below reads it rather
+/// than the count's loop discarding it.
+#[test]
+fn a_viewer_texture_edit_that_stores_nothing_raises_no_changed() {
+    let script = section("");
+    // The very bytes `blank_part` stores, so the compare reads equal ids and
+    // equal colours at every side and the pin's early return is the one taken.
+    let stored = crate::objects::DEFAULT_BOX_TEXTURE.to_vec();
+    let got = messages(&run_appearance_section(
+        &script,
+        move |local_id, _shape| {
+            vec![AppearanceEdit::Texture {
+                local_id,
+                bytes: stored.clone(),
+            }]
+        },
+        SAYS_PER_SECTION_WITHOUT_A_CHANGED,
+    ));
+    assert_eq!(
+        got,
+        vec!["entry".to_owned(), ARRIVAL_MASK.to_owned()],
+        "a viewer texture edit that stored nothing raised a changed event"
     );
 }
