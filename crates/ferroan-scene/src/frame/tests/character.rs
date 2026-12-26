@@ -280,10 +280,18 @@ fn arrival_centre_lifts_only_what_would_be_under_the_terrain() {
 ///
 /// The map is the region's own — 256 cells at 25.0 m, the height of the generated
 /// pinhead-island's cell (128, 128) — and the arrival is asked at Z 0.0, under
-/// it, so the lift is the one the live login takes. The expected centre is the
-/// pin's captured value `26.06`: `fixtures/root-arrival/exchanges.json` records
-/// `25.96000099182129` over that fixture's 24.9 m cell, and the live C# run at
-/// the pin with `--physics jolt` records `26.059999465942383` over 25.0. The
+/// it, so the lift is the one the live login takes. The expected centre `26.06`
+/// is the pin's formula and not a committed capture: `ArrivalCentreZ`
+/// (`JoltScene.cs` 1214-1221) returns `terrainZ + standHalf + feetOffset +
+/// 0.01f` when `TryComputeUnbury` refuses the asked Z, and that is also exactly
+/// what Ferroan's arithmetic gives over this cell (bits `41d07ae1` =
+/// `f32(26.06)`), so the assertion witnesses the derivation and not a capture.
+/// `fixtures/root-arrival/exchanges.json` records `25.96000099182129` over that
+/// fixture's 24.9 m cell — one ULP above what an f32 24.9 m cell gives, a
+/// difference in the terrain sample and not in the lift — and the live C# run
+/// at the pin with `--physics jolt` that recorded `26.059999465942383` over
+/// 25.0 left its artifacts under the gitignored `.scratch/live/runs/`, so
+/// committing that arrival as an oracle fixture is the anchor still owed. The
 /// arrival over a record the frame already holds has its own test,
 /// `an_arrival_over_a_seated_record_answers_the_centre`.
 #[test]
