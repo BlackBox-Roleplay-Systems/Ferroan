@@ -154,6 +154,14 @@ pub struct RegionConfig {
     /// circuit code matches. `serve_agent` arms the listener only while
     /// [`HgArrival::active`](crate::hg_arrival::HgArrival::active).
     pub hg_arrival: crate::hg_arrival::HgArrival,
+    /// The region's group chat session module (P5.23c, Q753): the
+    /// `[Groups] MessagingModule` gate `GroupsMessagingModule.Initialise`
+    /// (83-127) reads, and the debug flag beside it. The shipped region leaves
+    /// `MessagingModule` unset, so the gate is closed and
+    /// [`GroupChat::active`](crate::group_chat::GroupChat::active) answers
+    /// false; `dispatch_circuits` builds the module from it and the groups
+    /// connector.
+    pub group_chat: crate::group_chat::Gate,
     /// Remote user aliases. Disabled unless `[Modules] UserAliasServices` is
     /// `RemoteUserAliasServicesConnector` and `[UserAliasService]` is present.
     pub alias: crate::alias::AliasClient,
@@ -1038,6 +1046,7 @@ impl RegionConfig {
             authentication_server_uri,
             groups: crate::groups::GroupsClient::from_config(server)?,
             hg_arrival: crate::hg_arrival::HgArrival::from_config(server)?,
+            group_chat: crate::group_chat::Gate::from_config(server)?,
             alias: crate::alias::AliasClient::from_config(server)?,
             generate_maptiles,
             map_image: crate::map_upload::MapImageService::from_config(server)?,

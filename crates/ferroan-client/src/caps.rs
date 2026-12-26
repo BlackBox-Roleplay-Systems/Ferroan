@@ -428,6 +428,24 @@ impl CapsRegistry {
         });
     }
 
+    /// Whether this agent has a registration here — the region's answer to the
+    /// pin's `GetActiveClient(agentID) != null` (`GroupsMessagingModule.cs`
+    /// 571, 605), which asks whether a live client exists for the agent in this
+    /// scene before it queues anything for them (Q753).
+    ///
+    /// A registration is removed and its queue closed in the same step
+    /// ([`clear_agent`](Self::clear_agent), [`clear`](Self::clear)), so an agent
+    /// with a registration here has an open queue; an agent whose queue was
+    /// closed on its own still answers `true`, and its [`enqueue_for`](Self::enqueue_for)
+    /// then answers [`EventQueueError::Closed`].
+    pub fn present(&self, agent_id: Uuid) -> bool {
+        self.active
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .iter()
+            .any(|registered| registered.state.agent_id == agent_id)
+    }
+
     /// Queue an event when exactly one agent is registered.
     ///
     /// Zero agents, or more than one, is [`EventQueueError::Closed`]: the
