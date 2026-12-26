@@ -905,11 +905,17 @@ pub(crate) struct HoverState {
 /// An entry is present only while one of the two is not zero, and a write that
 /// leaves both zero retires it. The pin stores the zero and answers it, and the
 /// two agree on the answer while the map stays bounded by the roots a script has
-/// a force running on rather than by every root it ever touched. It retires with
-/// the root's runtime state at every site that drops one, beside `look_at`, for
-/// the reason `look_at`'s own note gives: local ids come from one region-wide
-/// allocator and are never reused, so a root that leaves and another that takes
-/// its id must not inherit the first one's force.
+/// a force running on rather than by every root it ever touched. It survives a
+/// link and a delink, because the pin keeps `m_force` and `m_torque` on the part
+/// itself (`SceneObjectPart.cs` 404-405) and `SceneObjectGroup.cs` never
+/// assigns them: after a link the surviving root's vector is still there, and
+/// after a delink the part's own vector is still there, an absorbed member's
+/// orphaned under its own id until the day it delinks and surfaces again —
+/// harmless, because local ids come from one region-wide allocator and are never
+/// reused. It retires only where the part leaves the region: at the
+/// `remove_group` sites, beside `look_at`, for the reason `look_at`'s own note
+/// gives — a root that leaves and another that takes its id must not inherit the
+/// first one's force.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct ScriptForces {
     /// `m_force`, in region axes, in newtons.
@@ -5272,7 +5278,11 @@ impl StoredScene {
             runtime.move_state.remove(id);
             runtime.hover_state.remove(id);
             runtime.buoyancy.remove(id);
-            runtime.script_forces.remove(id);
+            // The stored pair is not retired here (Q464): the pin
+            // keeps `m_force` and `m_torque` on the part (`SceneObjectPart.cs`
+            // 404-405) and the group never assigns them, so after a link the
+            // surviving root's vector is still there, and an absorbed member's
+            // entry orphaned under its own id surfaces again when it delinks.
             overrides.forget(*id);
             runtime.parts.insert(
                 *id,
@@ -5339,7 +5349,11 @@ impl StoredScene {
         runtime.move_state.remove(&id);
         runtime.hover_state.remove(&id);
         runtime.buoyancy.remove(&id);
-        runtime.script_forces.remove(&id);
+        // The stored pair is not retired here (Q464): a delinked
+        // part keeps the vector its own scripts wrote, the way it keeps its
+        // linkset store below (Q440) — `m_force` and `m_torque` are fields of
+        // the part (`SceneObjectPart.cs` 404-405) and the C# delink path
+        // touches neither.
         // The linkset store is not retired here (Q440): the pin's delink
         // path touches no store — `LinkPartsToGroup` 4335-4350 is its only
         // site in `SceneObjectGroup.cs`, and it ran at `commit_link` — so a
@@ -15223,46 +15237,83 @@ mod link_runtime_tests {
         );
     }
 
-    /// The Q464 pair retires at every site that drops a root's runtime state and
-    /// can hold an entry, which is four of the five: `commit_link` (5232),
-    /// `commit_solo` (5299) and two of the three paths through `remove_group` — the
-    /// stored root's (9427) and the committed linkset's (9349). Each drive below
-    /// writes the pair first and asserts it is held, so the absence after it
-    /// witnesses the retirement and not an entry that was never written, and deleting
-    /// any one of those four `script_forces.remove` lines turns one assertion red.
+    /// The Q464 pair survives a link and a delink and retires only where the part
+    /// leaves the region. The pin keeps `m_force` and `m_torque` on the part
+    /// (`SceneObjectPart.cs` 404-405) and `SceneObjectGroup.cs` never assigns
+    /// them: after a link the surviving root's vector is still there, and after a
+    /// delink the part's own vector is still there, the absorbed member's entry
+    /// orphaned under its own id until the day it delinks and surfaces again.
+    /// `llGetForce` reads `RootPart.Force` (`LSLSystemAPI.cs` 2292), so a read
+    /// taken through a member answers the root's vector, never the member's. Each
+    /// drive below writes the pair first and asserts it is held, so what follows
+    /// witnesses the keeping or the retirement and not an entry that was never
+    /// written; re-adding either `script_forces.remove` the link and solo commits
+    /// used to carry turns a `contains_key` red, and deleting the stored path's or
+    /// the member loop's removal in `remove_group` turns an `is_empty` red.
     ///
-    /// The fifth site cannot be witnessed this way and is not claimed to be.
-    /// `remove_group`'s neither-map branch (9380) answers an id the region never
-    /// held, and [`StoredScene::write_script_forces`] refuses exactly that id —
-    /// `root_local` has no entry for it, so it returns `false` at 6362 — which means
-    /// no pair can exist under it for a removal to retire. The line stands for
-    /// symmetry with the four above it and its own absence is unobservable.
+    /// `remove_group`'s neither-map branch cannot be witnessed this way and is
+    /// not claimed. It answers an id the region never held, and
+    /// [`StoredScene::write_script_forces`] refuses exactly that id — `root_local`
+    /// has no entry for it, so the write returns `false` — which means no pair can
+    /// exist under it for a removal to retire. The line stands for symmetry with
+    /// the sites above it and its own absence is unobservable.
     ///
     /// The observation is the map and not [`StoredScene::root_script_force`]:
-    /// `remove_group` marks the ids it drops hidden (9320-9323), and the read answers
-    /// zero for a hidden id whatever the map holds, so a read-back after a removal
-    /// would pass with the retirement deleted.
+    /// `remove_group` marks the ids it drops hidden, and the read answers zero for
+    /// a hidden id whatever the map holds, so a read-back after a removal would
+    /// pass with the retirement deleted.
     #[test]
-    fn a_commit_or_a_removal_retires_the_script_force_pair() {
-        // commit_link: the pair leaves with the parts the link absorbs.
+    fn a_link_or_a_solo_commit_keeps_the_script_force_pair_and_a_removal_retires_it() {
+        // commit_link: the link absorbs the members. The surviving root keeps its
+        // own vector and the absorbed member's entry stays orphaned under its own
+        // id, the read resolving to the root's.
         let (scene, first_id, second_id) = two_solos();
-        assert!(scene.set_root_script_force(second_id, [1.0, 2.0, 3.0]));
-        assert!(scene.set_root_script_torque(second_id, [4.0, 5.0, 6.0]));
-        assert!(
-            scene.runtime().script_forces.contains_key(&second_id),
-            "the pair is held before the link"
+        assert!(scene.set_root_script_force(first_id, [1.0, 2.0, 3.0]));
+        assert!(scene.set_root_script_torque(first_id, [4.0, 5.0, 6.0]));
+        assert!(scene.set_root_script_force(second_id, [7.0, 8.0, 9.0]));
+        assert_eq!(
+            scene.root_script_force(second_id),
+            [7.0, 8.0, 9.0],
+            "the solo member holds its own vector before the link"
         );
         assert!(scene.commit_link(
             vec![member(&scene, first_id), member(&scene, second_id)],
             (Uuid::nil(), None)
         ));
         assert!(
-            scene.runtime().script_forces.is_empty(),
-            "commit_link left a pair behind"
+            scene.runtime().script_forces.contains_key(&first_id),
+            "commit_link retired the surviving root's pair"
+        );
+        assert!(
+            scene.runtime().script_forces.contains_key(&second_id),
+            "commit_link retired the absorbed member's pair"
+        );
+        assert_eq!(
+            scene.root_script_force(second_id),
+            [1.0, 2.0, 3.0],
+            "after the link the read resolves to the root's vector"
+        );
+        assert_eq!(
+            scene.root_script_torque(first_id),
+            [4.0, 5.0, 6.0],
+            "the link retired the root's torque"
         );
 
-        // commit_solo: the delink path keeps the part's LinksetData (5300-5304, Q440)
-        // and retires the pair, so the two stores part company here on purpose.
+        // commit_solo on an absorbed member: the delink surfaces the orphaned
+        // entry, its own vector coming back while the root keeps its own.
+        assert!(scene.commit_solo(member(&scene, second_id), (Uuid::nil(), None)));
+        assert_eq!(
+            scene.root_script_force(second_id),
+            [7.0, 8.0, 9.0],
+            "the delinked part did not surface its own vector"
+        );
+        assert_eq!(
+            scene.root_script_force(first_id),
+            [1.0, 2.0, 3.0],
+            "the delink retired the surviving root's vector"
+        );
+
+        // commit_solo on a solo: the part keeps the entry its own scripts wrote.
         let (scene, first_id, _second_id) = two_solos();
         assert!(scene.set_root_script_force(first_id, [7.0, 8.0, 9.0]));
         assert!(
@@ -15271,8 +15322,8 @@ mod link_runtime_tests {
         );
         assert!(scene.commit_solo(member(&scene, first_id), (Uuid::nil(), None)));
         assert!(
-            scene.runtime().script_forces.is_empty(),
-            "commit_solo left a pair behind"
+            scene.runtime().script_forces.contains_key(&first_id),
+            "commit_solo retired the solo part's pair"
         );
 
         // remove_group's stored path: an admitted root with no runtime part leaves.
