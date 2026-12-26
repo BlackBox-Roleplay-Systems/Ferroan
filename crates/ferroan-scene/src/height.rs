@@ -166,13 +166,39 @@ pub fn heightmap_with_pending_save(
 
 impl Heightmap {
     /// A map of `width * height` cells, `y * width + x`. The caller checks
-    /// the edges and the length. Patch taints start clear. That matches a
-    /// decoded blob (`ClearTaint`) and `TerrainData(int, int, int)`. Pin8's
+    /// the edges and the length. Patch taints start clear, which matches a
+    /// serialized row read back (`Clone` builds a fresh `TerrainData` and the
+    /// heightfield is copied over it) and `TerrainData(int, int, int)`. Pin8's
     /// `PinHeadIsland` writes through the indexer, so a newly generated
     /// island starts tainted and the first tick after startup stores the
-    /// same row again. `from_cells` does not taint.
+    /// same row again. `from_cells` does not taint; a heightmap file's
+    /// decoded channel does, and takes [`Self::from_loader_cells`].
     pub fn from_cells(width: i32, height: i32, cells: Vec<f32>) -> Self {
         Self::with_cells(width, height, cells)
+    }
+
+    /// The channel a heightmap file loader builds: [`Self::from_cells`]'s
+    /// cells plus the taints the pin's loaders leave on them.
+    ///
+    /// Every loader writes its samples through `TerrainChannel`'s indexer
+    /// (`TerrainChannel.cs` 143–155), which drops a non-finite value and
+    /// otherwise reaches `TerrainData`'s indexer (`TerrainData.cs` 105–109):
+    /// the 16 m patch goes tainted when the written cell differs from the one
+    /// already stored. The channel starts at `ClearLand(0f)` (238–242), which
+    /// writes the heightfield directly and leaves the taint bits clear, so
+    /// "differs from the stored one" here is "is not zero". −0.0 compares
+    /// equal to +0.0 in both languages and so taints in neither.
+    ///
+    /// Without those bits the frame's terrain check finds no patch to send,
+    /// the save flag stays clear and the tick stores no terrain row, so the
+    /// next start reloads the row the previous live terrain left
+    /// (`TerrainModule.cs` 355–400 installs the channel, 907–942 and
+    /// 949–971 are the check and the tick). An all-zero file matches the pin
+    /// either way, because the indexer taints nothing there.
+    pub fn from_loader_cells(width: i32, height: i32, cells: Vec<f32>) -> Self {
+        let mut map = Self::with_cells(width, height, cells);
+        map.taint_loader_patches();
+        map
     }
 
     fn with_cells(width: i32, height: i32, cells: Vec<f32>) -> Self {
@@ -272,6 +298,53 @@ impl Heightmap {
         if let Some(patch) = self.patch_tainted.get_mut(index) {
             *patch = true;
         }
+    }
+
+    /// The taints a heightmap file loader's writes leave behind
+    /// ([`Self::from_loader_cells`]): every patch holding a cell the
+    /// `ClearLand(0f)` base did not already hold. The fold is the indexer's,
+    /// `x / 16 + (y / 16) * patches_x`, and a cell outside the patch grid — a
+    /// buffer longer than `width * height`, or an edge that does not divide by
+    /// 16 — taints nothing, as [`Self::taint_patch`]'s bound does.
+    fn taint_loader_patches(&mut self) {
+        let patches_x = self.width / PATCH;
+        let patches_y = self.height / PATCH;
+        if patches_x <= 0 || patches_y <= 0 {
+            return;
+        }
+        let patches_x = patches_x as usize;
+        let patches_y = patches_y as usize;
+        // Both factors are at least `PATCH` once the guard above has passed,
+        // so neither `as` goes negative and the row width is never zero.
+        let width = self.width as usize;
+        for (index, cell) in self.cells.iter().enumerate() {
+            // A non-finite cell never reached the pin's heightfield: the
+            // `TerrainChannel` indexer drops it (`TerrainChannel.cs`
+            // 152-153). The guard is not redundant, because NaN does not
+            // compare equal to zero and would taint here.
+            if *cell == 0.0 || !cell.is_finite() {
+                continue;
+            }
+            let px = (index % width) / (PATCH as usize);
+            let py = (index / width) / (PATCH as usize);
+            if px >= patches_x || py >= patches_y {
+                continue;
+            }
+            let patch = py * patches_x + px;
+            if let Some(tainted) = self.patch_tainted.get_mut(patch) {
+                *tainted = true;
+            }
+        }
+    }
+
+    /// `TerrainTaintsArray.TaitedCount()` (`TerrainTaintsArray.cs` 74-77): how
+    /// many of the 16 m patches are marked. The read the C# oracle takes after
+    /// a load, and what a replay of that reading compares against.
+    pub fn tainted_patches(&self) -> usize {
+        self.patch_tainted
+            .iter()
+            .filter(|tainted| **tainted)
+            .count()
     }
 
     /// `ITerrainModule.TaintTerrain`'s half (`TerrainModule.cs` 584-594,
@@ -799,6 +872,34 @@ fn read_clipped(plain: &[u8], width: i32, height: i32) -> Result<Vec<f32>, Terra
     Ok(cells)
 }
 
+/// The pin's taint rule read off a decoded channel's own cells: a 16 m patch is
+/// tainted when it holds a cell the `ClearLand(0f)` base did not already hold.
+/// The count [`Heightmap::from_loader_cells`] answers, recomputed here from the
+/// cells alone so a loader's own test can compare the two without calling the
+/// pass under test. The fold is the indexer's, `x / 16 + (y / 16) * patches_x`.
+#[cfg(test)]
+pub(crate) fn tainted_patches_from_cells(map: &Heightmap) -> usize {
+    let patches_x = map.width / PATCH;
+    let patches_y = map.height / PATCH;
+    if patches_x <= 0 || patches_y <= 0 {
+        return 0;
+    }
+    let patches_x = patches_x as usize;
+    let width = map.width as usize;
+    let mut marked = vec![false; patches_x * (patches_y as usize)];
+    for (index, cell) in map.cells.iter().enumerate() {
+        if *cell == 0.0 || !cell.is_finite() {
+            continue;
+        }
+        let px = (index % width) / (PATCH as usize);
+        let py = (index / width) / (PATCH as usize);
+        if px < patches_x && py < patches_y as usize {
+            marked[py * patches_x + px] = true;
+        }
+    }
+    marked.iter().filter(|marked| **marked).count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -845,6 +946,85 @@ mod tests {
         assert!(changed.take_terrain_tick());
         changed.check_terrain_updates();
         assert!(!changed.take_terrain_tick());
+    }
+
+    /// The loader channel's taints. `ClearLand(0f)`'s base is zero, so the
+    /// patch a written cell taints is the one holding a cell that is not that
+    /// zero, and the check spends exactly those.
+    #[test]
+    fn a_loader_channel_taints_only_the_patches_a_non_zero_cell_touched() {
+        // 32 by 32 folds to two patches across, so the index is
+        // `px + py * 2`.
+        let mut cells = vec![0.0f32; 32 * 32];
+        cells[0] = 5.0;
+        cells[17 * 32 + 17] = 5.0;
+        let mut map = Heightmap::from_loader_cells(32, 32, cells);
+        assert_eq!(map.tainted_patches(), 2, "two patches hold a written cell");
+        assert!(map.is_tainted_at(0, 0));
+        assert!(map.is_tainted_at(17, 17));
+        assert!(!map.is_tainted_at(16, 0), "the patch beside them is clear");
+        assert!(!map.is_tainted_at(0, 31));
+        assert_eq!(
+            map.check_terrain_updates(),
+            vec![0, 3],
+            "the check answers the two patches, ascending"
+        );
+        assert!(map.terrain_tick_pending(), "the check raised the save flag");
+        assert!(map.take_terrain_tick());
+    }
+
+    /// What the loader channel does not taint: the zero cell the base already
+    /// held, the −0 that compares equal to it, the non-finite the pin's
+    /// `TerrainChannel` indexer drops, and every cell of an all-zero file. The
+    /// last is the case the review names, where the pin and a clear map agree.
+    #[test]
+    fn a_loader_channel_taints_nothing_the_base_already_held() {
+        let mut cells = vec![0.0f32; 32 * 32];
+        cells[0] = -0.0;
+        cells[1] = f32::NAN;
+        cells[2] = f32::INFINITY;
+        let map = Heightmap::from_loader_cells(32, 32, cells);
+        assert_eq!(map.tainted_patches(), 0, "nothing differs from the base");
+        assert!(!map.any_patch_tainted());
+
+        let mut flat = Heightmap::from_loader_cells(256, 256, vec![0.0f32; 256 * 256]);
+        assert_eq!(flat.tainted_patches(), 0, "an all-zero file taints nothing");
+        assert_eq!(flat.check_terrain_updates(), Vec::<i32>::new());
+        assert!(!flat.terrain_tick_pending());
+    }
+
+    /// The loader channel's bounds. A cell buffer longer than the dimensions,
+    /// an edge that does not divide by the 16 m patch and a zero edge all fold
+    /// past the patch grid, and each answers without tainting and without
+    /// panicking — the bound `taint_patch` already carries for one cell.
+    #[test]
+    fn a_loader_channel_outside_the_patch_grid_taints_nothing_and_does_not_panic() {
+        // 24 by 24 folds to one patch, so only a cell in the first 16 by 16
+        // has a patch to taint.
+        let mut cells = vec![0.0f32; 24 * 24];
+        cells[20 * 24 + 20] = 5.0;
+        let outside = Heightmap::from_loader_cells(24, 24, cells);
+        assert_eq!(outside.tainted_patches(), 0, "the cell folds past the grid");
+
+        let mut cells = vec![7.0f32; 5 * 5];
+        cells[24] = 0.0;
+        let short = Heightmap::from_loader_cells(24, 24, cells);
+        assert_eq!(
+            short.tainted_patches(),
+            1,
+            "a buffer shorter than the dimensions taints only the patch it covers"
+        );
+
+        let cells = vec![7.0f32; 24 * 24 + 64];
+        let long = Heightmap::from_loader_cells(24, 24, cells);
+        assert_eq!(
+            long.tainted_patches(),
+            1,
+            "the cells inside the first patch taint it, the rest fold past"
+        );
+
+        let empty = Heightmap::from_loader_cells(0, 0, Vec::new());
+        assert_eq!(empty.tainted_patches(), 0);
     }
 
     #[test]

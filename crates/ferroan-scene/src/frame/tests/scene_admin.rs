@@ -128,6 +128,95 @@ fn a_replace_swaps_the_map_and_re_reads_the_layers_extent_and_bake() {
     );
 }
 
+/// A RAW32 body with one non-zero sample in each of five patches of a 256 by
+/// 256 square, and nothing else: the shape the recording's channel node cannot
+/// carry, because the replay reads the live frame map and the frame's terrain
+/// check has spent its taints by then.
+fn sparse_body() -> Vec<u8> {
+    let mut cells = vec![0.0f32; 256 * 256];
+    for (x, y) in [(0, 0), (255, 0), (16, 32), (0, 255), (255, 255)] {
+        cells[y * 256 + x] = 12.5;
+    }
+    let mut body = Vec::with_capacity(cells.len() * 4);
+    for value in &cells {
+        body.extend_from_slice(&value.to_le_bytes());
+    }
+    body
+}
+
+/// The file branch end to end: the decoded channel's taints reach the installed
+/// map, the frame's terrain check spends them into the patches the viewers are
+/// sent and the save flag, and the tick hands the live terrain row to the store
+/// (`TerrainModule.cs` 355-400 installs, 907-942 sends, 949-971 stores). The
+/// all-zero half is the same walk with nothing to send: the pin's indexer taints
+/// no cell the `ClearLand(0f)` base already held, so the check finds no patch
+/// and the tick stores nothing.
+#[test]
+fn a_file_load_leaves_the_map_tainted_and_the_tick_stores_the_row() {
+    let run = |body: Vec<u8>| {
+        let mut scene = bare_scene();
+        let (tx, mut rx) = super::super::terrain_channel();
+        scene.terrain_tx = tx;
+        let mut map = Some(Heightmap::from_cells(256, 256, vec![0.0; 256 * 256]));
+        let mut layers = Vec::new();
+        let decoded = crate::load_raw32(&body).expect("the body decodes");
+        super::super::scene_admin_heightmap::apply_install(
+            &mut map,
+            &mut layers,
+            &mut scene,
+            HeightmapInstall::Replace(decoded),
+        );
+        // The install queues the baked row and nothing else: `UpdateBakedMap`
+        // stores the bake on its own, and the tick is what stores the live row.
+        let baked = match rx.try_recv() {
+            Ok(super::super::TerrainSaveJob::Baked(baked)) => baked.cells().to_vec(),
+            Ok(job) => panic!("the install handed off {job:?}, not the baked row"),
+            Err(error) => panic!("the install queued nothing: {error:?}"),
+        };
+        let map = map.as_mut().expect("the replace installs a map");
+        let tainted = map.tainted_patches();
+        scene.terrain_check(map);
+        let spent = map.tainted_patches() == 0;
+        let raised = map.terrain_tick_pending();
+        scene.terrain_tick(map);
+        let cleared = !map.terrain_tick_pending();
+        let stored = match rx.try_recv() {
+            Ok(super::super::TerrainSaveJob::Tick(stored)) => Some(stored.cells().to_vec()),
+            Ok(job) => panic!("the tick handed off {job:?}, not the terrain row"),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty) => None,
+            Err(error) => panic!("the tick's channel: {error:?}"),
+        };
+        (tainted, baked, spent, raised, cleared, stored)
+    };
+
+    let (tainted, baked, spent, raised, cleared, stored) = run(sparse_body());
+    assert_eq!(
+        tainted, 5,
+        "the installed channel carries the taints the file's samples earned"
+    );
+    assert_eq!(baked[0], 12.5, "the bake lands whatever the taints are");
+    assert!(spent, "the check cleared every taint");
+    assert!(raised, "the check raised the save flag");
+    assert!(cleared, "the tick spent the flag");
+    let stored = stored.expect("the tick handed the live terrain row to the store");
+    assert_eq!(stored[0], 12.5, "the row is the installed map's");
+    assert_eq!(stored[255], 12.5);
+    assert_eq!(stored[1], 0.0, "the flat ground stayed flat");
+
+    // The same walk over an all-zero file. The bake still lands, as the pin's
+    // `UpdateBakedMap` runs whatever the channel holds — and that is the gap a
+    // clear installed map left: no patch is sent, the flag stays clear, the tick
+    // stores no row, and the next start reloads the previous live terrain.
+    let (tainted, baked, _spent, raised, _cleared, stored) = run(vec![0u8; 256 * 256 * 4]);
+    assert_eq!(
+        tainted, 0,
+        "an all-zero file taints nothing, as the pin's indexer taints nothing"
+    );
+    assert_eq!(baked[0], 0.0, "the bake lands either way");
+    assert!(!raised, "the check found no patch, so the flag stays clear");
+    assert!(stored.is_none(), "the tick stored no terrain row");
+}
+
 /// The drain's merge: the zero-rotation branch assigns the incoming heights
 /// over the live cells — not adds to them (`merge.rs` 122-133, the pin's
 /// `m_channel.Merge` at 462).
