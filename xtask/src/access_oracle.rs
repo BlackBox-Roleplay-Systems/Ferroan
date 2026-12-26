@@ -368,6 +368,17 @@ fn host_contention_note(code: Option<i32>) -> Option<&'static str> {
     }
 }
 
+/// The `ContentionExitCode` the C# tool declares, read out of its source: the
+/// declaration line itself, not the prose around it. The runner and the tool
+/// must name one code, so the test reads the tool's own file and compares.
+fn contention_exit_code_in(text: &str) -> Option<i32> {
+    const needle: &str = "public const int ContentionExitCode = ";
+    let start = text.find(needle)? + needle.len();
+    let rest = &text[start..];
+    let end = rest.find(';')?;
+    rest[..end].trim().parse().ok()
+}
+
 fn dotnet(
     root: &Path,
     reference: &Path,
@@ -575,5 +586,26 @@ mod tests {
         assert!(host_contention_note(Some(1)).is_none());
         assert!(host_contention_note(Some(2)).is_none());
         assert!(host_contention_note(None).is_none());
+    }
+
+    #[test]
+    fn the_two_sides_name_one_contention_exit_code() {
+        // The runner reads the code off the tool's exit and names it as host
+        // contention; a drift between the two copies would make a contention
+        // stop read as a recording difference, so the tool's own declaration
+        // is read out of its source and compared here (Q840).
+        let text = fs::read_to_string(crate::repo_root().join("tools/script-oracle/HostLock.cs"))
+            .expect("the tool's host lock source ships with the repository");
+        let code = contention_exit_code_in(&text)
+            .expect("HostLock.cs declares `public const int ContentionExitCode = <n>;`");
+        assert_eq!(
+            code, ORACLE_HOST_CONTENTION_EXIT,
+            "the C# twin and the runner's copy must agree"
+        );
+        assert_eq!(
+            contention_exit_code_in("    public const int ContentionExitCode = 7;"),
+            Some(7)
+        );
+        assert_eq!(contention_exit_code_in("nothing here"), None);
     }
 }

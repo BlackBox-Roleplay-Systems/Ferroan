@@ -351,7 +351,9 @@ internal static class HostLock
         }
         catch (UnauthorizedAccessException)
         {
-            return TakeResult.Refused($"the lock file {path} is not writable by this user; its owner or root should run chmod 0666 {path}, or {LockPathVariable} should name a path this user can write");
+            return TakeResult.Refused(OperatingSystem.IsWindows()
+                ? $"the lock file {path} is not writable by this account; on a host more than one account runs the tool from, an administrator should grant this account Modify on its folder, or {LockPathVariable} should name a path every account can write — until then, accounts do not take turns with each other"
+                : $"the lock file {path} is not writable by this user; its owner or root should run chmod 0666 {path}, or {LockPathVariable} should name a path this user can write");
         }
         catch (IOException e)
         {
