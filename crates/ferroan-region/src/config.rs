@@ -2020,7 +2020,9 @@ fn email_string(read: &EmailRead<'_>, key: &str, default: &str) -> String {
     read.get(key).unwrap_or(default).to_owned()
 }
 
-/// The `[SMTP]` keys the reads after the DNS gate take (163-195).
+/// The `[SMTP]` keys the reads after the DNS gate take: the eight inside
+/// `if (m_enableEmailToSMTP)` (163-182) and `email_max_size`, which the pin reads
+/// outside that branch (190-195).
 const POST_GATE_KEYS: [&str; 9] = [
     "SMTP_SERVER_PORT",
     "SMTP_SERVER_TLS",
@@ -2172,17 +2174,26 @@ pub fn email_settings(server: &Config) -> EmailSettings {
             "[EMAIL]: SMTP disabled, set enableEmailSMTP to enable",
         ));
     }
-    if email_after_gate(&mut settings, &read) {
+    // 190-195 is the one read outside the branch, so it runs here too. 163-182
+    // belongs to the `if` and does not: a region whose section is off takes the
+    // size read and nothing else, and [`settle_email_host`] runs the SMTP reads
+    // on the path whose gate passed.
+    if email_size_read(&mut settings, &read) {
         settings.enabled();
     }
     settings
 }
 
-/// 163-195, over the text [`email_settings`] held. A value Nini refuses is the
-/// `catch` at 198-202 and the module off; the gate has already passed by the time
-/// this runs, so nothing here reverts a read. The answer is whether the module
-/// comes on.
-fn email_after_gate(settings: &mut EmailSettings, read: &EmailRead<'_>) -> bool {
+/// 163-182, the reads inside the pin's `if (m_enableEmailToSMTP)`, over the text
+/// [`email_settings`] held. A value Nini refuses is the `catch` at 198-202 and the
+/// module off; the gate has already passed by the time this runs, so nothing here
+/// reverts a read. The answer is whether the module comes on.
+///
+/// Only the path whose gate passed takes these. The pin's `else` at 184-188 runs
+/// before 190 and reads none of them, so on the section-off path a malformed port,
+/// sender or certificate flag cannot throw, cannot fill `m_HostName` and cannot
+/// replace the mask 186 stores; [`email_size_read`] is all that path runs.
+fn email_smtp_reads(settings: &mut EmailSettings, read: &EmailRead<'_>) -> bool {
     // `Convert.ToInt32` answers any signed 32-bit value, and the pin stores one
     // outside [0, 65535] and fails at connect; [`SmtpSettings::port`] is the same
     // text and [`crate::smtp`]'s connect refuses it there, so the module starts
@@ -2264,8 +2275,14 @@ fn email_after_gate(settings: &mut EmailSettings, read: &EmailRead<'_>) -> bool 
         mask |= crate::smtp::POLICY_NAME_MISMATCH;
     }
     settings.ssl_policy_mask = Some(!mask);
-    // 190-195: the size is read outside the SMTP branch and clamped to the
-    // shipped default.
+    true
+}
+
+/// 190-195, the one read the pin makes outside the SMTP branch and so on both
+/// paths. A value Nini refuses is the `catch` at 198-202 and the module off; the
+/// answer is whether the module comes on.
+fn email_size_read(settings: &mut EmailSettings, read: &EmailRead<'_>) -> bool {
+    // The size is read and clamped to the shipped default.
     let size = match email_int(read, "email_max_size", 4096) {
         Ok(value) => value,
         Err(message) => {
@@ -2316,7 +2333,10 @@ pub async fn settle_email_host(
     // the same value: nine short strings, and the alternative is a second borrow
     // checker argument for a gate that has already passed.
     let held = settings.pending_read.clone();
-    if email_after_gate(settings, &EmailRead::Snapshot(&held)) {
+    let read = EmailRead::Snapshot(&held);
+    // 163-182 then 190-195, in the pin's order, and the `&&` is its `catch`: a
+    // value Nini refuses in the SMTP reads returns before the size is read.
+    if email_smtp_reads(settings, &read) && email_size_read(settings, &read) {
         settings.enabled();
     }
 }

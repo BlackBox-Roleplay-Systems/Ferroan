@@ -687,6 +687,46 @@
       }
     },
     {
+      "id": "smtp-disabled-with-post-gate-keys",
+      "state": {
+        "enabled": true,
+        "moduleName": "DefaultEmailModule",
+        "hostName": "",
+        "interObjectHost": "lsl.opensim.local",
+        "checkSpecName": true,
+        "externalObjects": true,
+        "smtp": false,
+        "serverHostname": null,
+        "serverPort": 25,
+        "serverTls": false,
+        "from": null,
+        "fromAddress": null,
+        "login": null,
+        "passwordSet": false,
+        "parseOptions": "strict",
+        "maxEmailSize": 4096,
+        "maxQueue": 50,
+        "queueTimeout": 1800,
+        "ownerPerHour": 500,
+        "primPerHour": 50,
+        "smtpMailsPerDay": 100,
+        "smtpAddrPerHour": 10,
+        "ownerRate": 0.1388888888888889,
+        "primRate": 0.013888888888888888,
+        "smtpRate": 0.0011574074074074073,
+        "smtpAddrRate": 0.005555555555555556,
+        "smtpCountAtStart": 100,
+        "sslPolicyMask": -1,
+        "queueExpiryAfter": 1800,
+        "throttleExpiryAfter": 3600,
+        "thrown": null,
+        "logs": [
+          "Warning [EMAIL]: SMTP disabled, set enableEmailSMTP to enable",
+          "Warning [EMAIL]: email_max_size out of range [256, 1000000], Changed to default 4096"
+        ]
+      }
+    },
+    {
       "id": "smtp-without-enabled",
       "state": {
         "enabled": false,
