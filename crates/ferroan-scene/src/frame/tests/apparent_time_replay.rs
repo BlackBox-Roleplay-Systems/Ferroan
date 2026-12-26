@@ -341,7 +341,7 @@ fn any_non_zero_format_flag_asks_for_the_24_hour_form() {
             (0, &b"0:00:00 AM"[..]),
         ] {
             assert_eq!(
-                want_text(&apparent_answer(&frame, func, APPARENT_ROOT, &[flag]), name),
+                want_text(&apparent_answer(&frame, func, APPARENT_GONE, &[flag]), name),
                 want,
                 "{name} answered the wrong form for format24 {flag}"
             );
