@@ -133,6 +133,7 @@ use ferroan_services::parse_i32;
 
 use crate::config::RegionConfig;
 use crate::estate_connector::EstateConnector;
+use crate::simulation::SimulationState;
 
 /// The module name the `[Estates] EstateCommunicationsHandler` key is
 /// compared against (`EstateModule.cs` 74, `Name` 143–146).
@@ -843,34 +844,46 @@ impl EstateHandler {
         }
     }
 
-    /// The two home methods' teleport leg: the frame's target list (the
-    /// presence gate for one prey, the root walk for all), then per target the
-    /// pin's two calls in the pin's order — `SendTeleportStart(16)`
-    /// (`EstateRequestHandler.cs` 162, 196; the flags are `ViaLocation`,
-    /// `Constants.cs` 109–149) and `TeleportClientHome` (163, 197), whose
-    /// result the handler ignores. Both ride the agent's seat queue in that
-    /// order, so the viewer's packets are the pin's: the pre-start, then
-    /// whatever the home resolution answers through the Q482c door.
-    async fn teleport_home(&self, prey: Option<Uuid>) {
+    /// The two home methods' target list: the frame's presence gate for one
+    /// prey — `[prey]` when it is a root presence of this region, else empty —
+    /// or the root walk for all (`SceneGraph.ForEachScenePresence`,
+    /// `Scene.cs` 5778–5782). A stopped frame or a refused read answers the
+    /// pin's empty list: no target, so no packet and no connector post.
+    async fn home_targets(&self, prey: Option<Uuid>) -> Vec<Uuid> {
         let Some(frame) = &self.frame else {
-            return;
+            return Vec::new();
         };
-        let targets = match frame.estate_home_targets(prey) {
+        match frame.estate_home_targets(prey) {
             Ok(pending) => match pending.wait().await {
                 Ok(targets) => targets,
                 Err(error) => {
                     tracing::warn!(
                         "ferroan-region: the estate teleport targets were not read: {error}"
                     );
-                    return;
+                    Vec::new()
                 }
             },
             Err(error) => {
                 tracing::warn!(
                     "ferroan-region: the estate teleport targets were not read: {error}"
                 );
-                return;
+                Vec::new()
             }
+        }
+    }
+
+    /// The home leg both the inbound `/estate` route and Q726's viewer raises
+    /// ride: per target the pin's two calls in the pin's order —
+    /// `SendTeleportStart(16)` (`EstateRequestHandler.cs` 162, 196;
+    /// `EstateModule.cs` 265, 300; the flags are `ViaLocation`,
+    /// `Constants.cs` 109–149) and `TeleportClientHome`
+    /// (`EstateRequestHandler.cs` 163, 197; `EstateModule.cs` 266, 301), whose
+    /// result the pin ignores. Both ride the agent's seat queue in that order,
+    /// so the viewer's packets are the pin's: the pre-start, then whatever the
+    /// home resolution answers through the Q482c door.
+    async fn deliver_home(&self, targets: Vec<Uuid>) {
+        let Some(frame) = &self.frame else {
+            return;
         };
         for agent in targets {
             // The seat answers `false` when it is absent or full; the full
@@ -883,6 +896,97 @@ impl EstateHandler {
             if let Ok(pending) = frame.server_teleport(agent, ServerTeleport::Home) {
                 let _ = pending.wait().await;
             }
+        }
+    }
+
+    /// The inbound `/estate` route's home action (Q663, Q725): the target list,
+    /// then the home leg. Q726's viewer raises ([`raise_home_one`],
+    /// [`raise_home_all`]) share both halves and add the kick and the connector
+    /// post around them.
+    async fn teleport_home(&self, prey: Option<Uuid>) {
+        let targets = self.home_targets(prey).await;
+        self.deliver_home(targets).await;
+    }
+
+    /// Q726's viewer `teleporthomeuser` (`kick: false`) and `kickestate`
+    /// (`kick: true`) raise — `EstateModule.OnEstateTeleportOneUserHomeRequest`
+    /// (`EstateModule.cs` 239–279). The pin's gate (`CanIssueEstateCommand`,
+    /// 248) is asked by the dispatch arm before this runs, so a refusal never
+    /// reaches it; the `prey.IsZero()` guard (241) is here, ahead of the
+    /// connector post.
+    ///
+    /// The prey that is a root presence of this region (258) is handled here and
+    /// the method returns (274): kicked with the pin's own text (260–261), or
+    /// sent home by the shared leg (265–266). The pin's failure kick and close
+    /// (267–271) are not reproduced — `TeleportClientHome`'s false is the home
+    /// resolution's own answer, and ferroan ignores it as the inbound leg does
+    /// (docs/found/Q726.md). A prey no local scene took falls through to the
+    /// connector's one-user post (278); a tokenless region holds no connector
+    /// and posts nothing, as the pin's null connector does.
+    pub async fn raise_home_one(&self, simulation: &SimulationState, prey: Uuid, kick: bool) {
+        // 241: a nil prey is the pin's silent return, made ahead of the gate,
+        // the scene read and the connector post alike.
+        if prey.is_nil() {
+            return;
+        }
+        let targets = self.home_targets(Some(prey)).await;
+        if !targets.is_empty() {
+            if kick {
+                // 260–261: `Kick("You have been kicked out")` then
+                // `CloseAgent`. The kick sends this session's own KickUser
+                // packet and ends the circuit, and the logout that drops the
+                // presence runs as it does for any single-agent close.
+                simulation.kick_agent(prey, "You have been kicked out");
+            } else {
+                // 265–266: the home leg, the result ignored as the pin's is.
+                self.deliver_home(targets).await;
+            }
+            // 274: the local branch returns, so the connector post below does
+            // not run for a prey this region took.
+            return;
+        }
+        // 278: no local scene took the prey, so the estate's other regions are
+        // asked. A refusal — the queue full, the worker gone — is logged and
+        // carried on from, as the estate message's post is (docs/found/Q725.md).
+        let Some(connector) = &self.connector else {
+            return;
+        };
+        let Some(estate_id) = connector.live_estate_id().await else {
+            return;
+        };
+        if let Err(error) = connector.send_teleport_home_one_user(estate_id, prey) {
+            tracing::warn!(
+                "ferroan-region: the one-user teleport home was not posted to the estate: {error}"
+            );
+        }
+    }
+
+    /// Q726's viewer `teleporthomeallusers` raise —
+    /// `EstateModule.OnEstateTeleportAllUsersHomeRequest`
+    /// (`EstateModule.cs` 281–312). The pin's gate (287) is asked by the
+    /// dispatch arm; this form reads no parameter, so it has no `IsZero` guard.
+    ///
+    /// Every root presence of this region is sent home by the shared leg
+    /// (298–301), the result ignored. The pin calls `TeleportClientHome` a
+    /// second time at 302 and kicks and closes on its false — a double-call bug
+    /// recorded under docs/tranquillity-bugs/ and not reproduced: one call per
+    /// avatar, as the receive side makes. The connector's all-users post (311)
+    /// runs after the loop unconditionally, no local scene answering for it, so
+    /// this region's roots go home and the estate's other regions are asked too.
+    pub async fn raise_home_all(&self) {
+        let targets = self.home_targets(None).await;
+        self.deliver_home(targets).await;
+        // 311: the post runs after the loop whatever the local delivery found.
+        let Some(connector) = &self.connector else {
+            return;
+        };
+        let Some(estate_id) = connector.live_estate_id().await else {
+            return;
+        };
+        if let Err(error) = connector.send_teleport_home_all_users(estate_id) {
+            tracing::warn!(
+                "ferroan-region: the all-users teleport home was not posted to the estate: {error}"
+            );
         }
     }
 

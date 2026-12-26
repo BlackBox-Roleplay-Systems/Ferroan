@@ -57,6 +57,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use ferroan_llsd::{to_xml_spaced, Llsd};
 use ferroan_protocol::msgs::improved_terse_object_update::{ObjectData, RegionData};
 use ferroan_protocol::msgs::{
     AgentAlertMessage, AlertMessage, AvatarAnimation, AvatarAppearance, AvatarSitResponse,
@@ -476,6 +477,34 @@ pub fn triggered_sound(sound: &ferroan_scene::avatars::TriggeredSound) -> SoundT
 pub fn alert_message(text: &str) -> AlertMessage {
     let mut message = AlertMessage::default();
     message.alert_data.message = crate::arrival::string_to_bytes(text, 255);
+    message
+}
+
+/// `RestartModule.DoOneNotice`'s countdown notice (`RestartModule.cs`
+/// 203–217), written through `LLClientView.SendAlertMessage(message, info,
+/// extra)` (`LLClientView.cs` 3210–3223): the same `AlertMessage`
+/// [`alert_message`] builds, except its one `AlertInfo` block is filled.
+/// `AlertData.Message` and the block's `Message` are both
+/// `"RegionRestartSeconds"`, and the block's `ExtraParams` carry
+/// `Util.StringToBytes256` of the LLSD XML `OSDParser.SerializeLLSDXmlString`
+/// writes for `{NAME: <region name>, SECONDS: <seconds to the next rung>}` —
+/// [`to_xml_spaced`], in the map's insertion order, NAME before SECONDS as the
+/// pin's two `osd.Add` calls place them. Every field takes the same 255-byte
+/// bound `StringToBytes256` cuts at, so a long region name truncates the XML
+/// exactly where the pin's does.
+pub fn restart_notice(sim_name: &str, seconds: i32) -> AlertMessage {
+    const ID: &str = "RegionRestartSeconds";
+    let mut osd = Llsd::new_map();
+    osd.insert("NAME", Llsd::String(sim_name.to_owned()));
+    osd.insert("SECONDS", Llsd::Integer(seconds));
+    let xml_bytes = to_xml_spaced(&osd);
+    let xml = String::from_utf8_lossy(&xml_bytes);
+    let mut message = AlertMessage::default();
+    message.alert_data.message = crate::arrival::string_to_bytes(ID, 255);
+    message.alert_info = vec![ferroan_protocol::msgs::alert_message::AlertInfo {
+        message: crate::arrival::string_to_bytes(ID, 255),
+        extra_params: crate::arrival::string_to_bytes(&xml, 255),
+    }];
     message
 }
 

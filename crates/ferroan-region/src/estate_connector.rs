@@ -431,7 +431,7 @@ impl EstateConnector {
     }
 
     /// The estate id off the live model (213, 222).
-    async fn live_estate_id(&self) -> Option<u32> {
+    pub(crate) async fn live_estate_id(&self) -> Option<u32> {
         self.live_model()
             .await
             .map(|(_covenant, estate_id)| estate_id)

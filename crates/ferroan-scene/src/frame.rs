@@ -3003,6 +3003,16 @@ pub(crate) enum Request {
         message: String,
         reply: oneshot::Sender<usize>,
     },
+    /// `RestartModule.DoOneNotice`'s countdown notice (Q726):
+    /// `m_Scene.ForEachRootClient(client => client.SendAlertMessage(msg_id,
+    /// msg_id, extra))` (`RestartModule.cs` 203–217) — the restart notice to
+    /// every root client, built from this region's name, which the walk reads
+    /// off the live model, and the seconds to the next rung. The reply counts
+    /// the roots offered, as [`Request::EstateAlert`] counts.
+    RestartNotice {
+        seconds: i32,
+        reply: oneshot::Sender<usize>,
+    },
     /// What `estate show` (245-263) reads off the live `Scene.RegionInfo`: the
     /// region name, the two map-tile coordinates the four setters' filter
     /// compares against, and the estate settings' three printed fields.
@@ -6297,6 +6307,17 @@ impl TerrainFrame {
     pub fn estate_alert(&self, message: String) -> Result<Pending<usize>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::EstateAlert { message, reply })?;
+        Ok(answer)
+    }
+
+    /// `RestartModule.DoOneNotice`'s notice to every root client (Q726): the
+    /// region's restart countdown, one rung's seconds, as the
+    /// `ForEachRootClient` `SendAlertMessage` walk reaches it. The answer
+    /// counts the roots offered, as [`Self::estate_alert`] counts; it is not a
+    /// delivery count. A stopped frame refuses the fan-out.
+    pub fn restart_notice(&self, seconds: i32) -> Result<Pending<usize>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RestartNotice { seconds, reply })?;
         Ok(answer)
     }
 
@@ -11095,6 +11116,9 @@ fn answer(
         }
         Request::EstateAlert { message, reply } => {
             let _ = reply.send(scene.estate_alert(&message));
+        }
+        Request::RestartNotice { seconds, reply } => {
+            let _ = reply.send(scene.restart_notice(seconds));
         }
         Request::EstateConsole { reply } => {
             // 248-249 read `Scene.RegionInfo` and its `EstateSettings`, and the
@@ -18061,6 +18085,26 @@ impl Scene {
         let mut sent = 0_usize;
         for agent in self.root_recipients() {
             self.send(&agent, AvatarPacket::AgentAlert(message.to_owned()));
+            sent = sent.saturating_add(1);
+        }
+        sent
+    }
+
+    /// `RestartModule.DoOneNotice`'s `ForEachRootClient` walk (Q726): the same
+    /// roots [`Self::estate_alert`] reaches, and so the same notes carry, with
+    /// one `RestartNotice` per root built off this region's live name and the
+    /// rung's seconds. The answer counts the roots offered, not delivered.
+    fn restart_notice(&self, seconds: i32) -> usize {
+        let sim_name = self.region_info.sim_name.clone();
+        let mut sent = 0_usize;
+        for agent in self.root_recipients() {
+            self.send(
+                &agent,
+                AvatarPacket::RestartNotice {
+                    sim_name: sim_name.clone(),
+                    seconds,
+                },
+            );
             sent = sent.saturating_add(1);
         }
         sent
@@ -59748,6 +59792,11 @@ mod tests {
                 // the two legacy constants and the two zero vectors, and the
                 // viewer-time tests read the phase off the feed directly.
                 | AvatarPacket::ViewerTime(_)
+                // The restart countdown notice (Q726) falls on the region's own
+                // restart ladder, never on an arrival, and names no agent id:
+                // the packet's `AlertInfo` carries the region name and the
+                // rung's seconds.
+                | AvatarPacket::RestartNotice { .. }
                 | AvatarPacket::TelehubInfo(_) => None,
             })
             .collect()

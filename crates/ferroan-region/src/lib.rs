@@ -28,6 +28,7 @@ pub mod estate_connector;
 pub mod estate_console;
 pub mod estate_fanout;
 pub mod estate_messages;
+pub mod estate_restart;
 pub mod estate_write;
 pub mod experience;
 pub mod experience_caps;

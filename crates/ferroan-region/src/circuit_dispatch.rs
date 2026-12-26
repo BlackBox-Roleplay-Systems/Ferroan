@@ -24,6 +24,7 @@ use ferroan_client::CircuitServer;
 use ferroan_client::CircuitStop;
 use ferroan_client::SceneCall;
 use ferroan_region::simulation::DISPATCH_CAPACITY;
+use ferroan_region::simulation::SimulationState;
 use ferroan_region::simulation::release_callback;
 use ferroan_region::source_hop::HopEnv;
 use ferroan_region::source_hop::HopLogin;
@@ -90,6 +91,11 @@ pub(super) async fn dispatch_circuits(
     // the region's worker walks the owner's other estates. `None` is no
     // estate store to walk, and the delta stays with this estate alone.
     estate_fanout: Option<mpsc::Sender<ferroan_region::estate_fanout::EstateFanOutJob>>,
+    // Q726: the region's simulation state, which the (260) `teleporthomeuser`
+    // and `kickestate` raises hand the `EstateModule` override's kick leg
+    // (`EstateModule.cs` 263, the presence's close); the home leg does not read
+    // it. The dispatch arm clones it per call, the closure holding one.
+    simulation: SimulationState,
 ) -> Result<(), GridError> {
     circuit.enable_chat();
     // UserManagementModule: names from the account service, then GridUser.
@@ -171,6 +177,10 @@ pub(super) async fn dispatch_circuits(
         // (`EstateManagementModule.cs` 2409), which is the configured region
         // id the handler holds beside it.
         let region_id = config.id;
+        // Q726: the (260) `restart` command's gate, `AllowRegionRestartFromClient`
+        // (`EstateManagementModule.cs` 760), copied out before `config` moves
+        // into the dispatch context below.
+        let allow_restart = config.allow_region_restart_from_client;
         // Q374a: the login-scene closure reads the owner viewer's circuit address
         // at the arrival seat, so it holds a handle on the address board and not
         // on the server. The closure is stored on `CircuitInner`, so one that
@@ -348,6 +358,78 @@ pub(super) async fn dispatch_circuits(
                     delta,
                     estate_fanout.as_ref(),
                 );
+            }
+            // Q726: `restart` (LLClientView.cs 11126–11136) posts one call
+            // carrying every converted delay, and the gate at 11127 is the
+            // region's, asked once per packet as the pin's `foreach` sees it
+            // once; a refusal is the case's silent return at 11129. Each delay
+            // then answers `HandleEstateRestartSimRequest`
+            // (EstateManagementModule.cs 758–785): the disabled alert to this
+            // client alone (762), the `-1` delay (769–777) or `ScheduleRestart`
+            // (783), the pin's ladder now this region's `estate_restart`, whose
+            // last hop is the one restart door the admin restart reaches. The
+            // arm is synchronous because the circuit posts the call
+            // (`post_scene` drops the answer), so an awaited answer would be
+            // dropped before it ran.
+            if let SceneCall::EstateRestart(seconds) = call {
+                if estate_gate.can_issue_estate_command(agent) {
+                    for delay in seconds {
+                        if !allow_restart {
+                            match frame.admin_alert_user(
+                                agent,
+                                "Region restart has been disabled on this simulator.".to_owned(),
+                            ) {
+                                Ok(_) => {}
+                                Err(error) => tracing::warn!(
+                                    "ferroan-region: the restart-disabled alert was not sent: {error}"
+                                ),
+                            }
+                        } else if delay == -1 {
+                            ferroan_region::estate_restart::delay();
+                        } else {
+                            ferroan_region::estate_restart::schedule(delay);
+                        }
+                    }
+                }
+                return SceneAnswer::Ready(Ok(SceneReply::Applied));
+            }
+            // Q726: `teleporthomeuser` (11216–11222) and `kickestate`
+            // (11319–11327) raise the `EstateModule` override
+            // (EstateModule.cs 239–279), awaited on the circuit's task — send
+            // the prey home, or kick it out when the override's `kick` is set,
+            // while it is a root presence of this region, else post the estate
+            // connector's one-user home. The gate at 11217 and 11321 is the
+            // region's; a refusal is the pin's silent return. The raise is
+            // awaited here and not posted, as `forward_estate_home_one` says,
+            // because the override's legs run on the answer's future.
+            if let SceneCall::EstateTeleportHomeOne { prey, kick } = call {
+                if !estate_gate.can_issue_estate_command(agent) {
+                    return SceneAnswer::Ready(Ok(SceneReply::Applied));
+                }
+                let handler = estate_handler.clone();
+                let simulation = simulation.clone();
+                return SceneAnswer::wait(async move {
+                    if let Some(handler) = handler {
+                        handler.raise_home_one(&simulation, prey, kick).await;
+                    }
+                    Ok(SceneReply::Applied)
+                });
+            }
+            // Q726: `teleporthomeallusers` (11223–11228) raises the override's
+            // all-users form (EstateModule.cs 281–312) — every root of this
+            // region sent home and the estate's other regions asked — awaited as
+            // the one user's is. The gate at 11224 is the region's.
+            if let SceneCall::EstateTeleportHomeAll = call {
+                if !estate_gate.can_issue_estate_command(agent) {
+                    return SceneAnswer::Ready(Ok(SceneReply::Applied));
+                }
+                let handler = estate_handler.clone();
+                return SceneAnswer::wait(async move {
+                    if let Some(handler) = handler {
+                        handler.raise_home_all().await;
+                    }
+                    Ok(SceneReply::Applied)
+                });
             }
             // Q374a: only the arrival seat reads the address, so an `Arrive`
             // consults the board and rides into `scene_call_with_address`, which
@@ -852,6 +934,9 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                         }
                         CircuitStop::Disable | CircuitStop::Shutdown => {
                             tracing::info!("ferroan-region: circuit replaced by a new login")
+                        }
+                        CircuitStop::Kick(_) => {
+                            tracing::info!("ferroan-region: estate command kicked the agent")
                         }
                     }
                     if let Some(tx) = close_tx.take() {

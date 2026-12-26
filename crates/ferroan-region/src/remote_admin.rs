@@ -1517,6 +1517,13 @@ impl RemoteAdmin {
             // back whatever door it reaches. [`Refusal`] is not in this reply:
             // 334–335 answer the same three members either way.
             let cancelled = crate::region_lifecycle::cancel(kind);
+            // Q726: the viewer's restart ladder is a separate object from the
+            // schedule above, but the pin's `AbortRestart` (`RestartModule.cs`
+            // 285–298) stops the one `m_CountdownTimer` whatever armed it, so an
+            // operator cancel stands a viewer-scheduled countdown down too.
+            // `abort` is a no-op when no ladder is armed, as the pin's abort of
+            // a timer that is not standing is.
+            crate::estate_restart::abort();
             tracing::info!(
                 target: "ferroan::remote-admin",
                 cancelled,

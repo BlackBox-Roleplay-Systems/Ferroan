@@ -219,6 +219,17 @@ pub struct RegionConfig {
     /// `IgnoreEstatePaymentAccessControl`, the same shape for
     /// `DenyAnonymous` (EstateSettings.cs 156-159, 308).
     pub estate_ignore_anonymous: bool,
+    /// `AllowRegionRestartFromClient` under `[EstateManagement]`, as
+    /// `EstateManagementModule.Initialise` reads it (EstateManagementModule.cs
+    /// 59, 84-96): the field starts true, and with the section present the key
+    /// reads through `GetBoolean("AllowRegionRestartFromClient", true)`, so an
+    /// absent key is true and only `false` turns the viewer's `restart` off;
+    /// without the section the field keeps its initializer, true.
+    /// `HandleEstateRestartSimRequest` (758-762) sends
+    /// `Region restart has been disabled on this simulator.` and returns when it
+    /// is false. A value other than true or false stops startup, as the other
+    /// `[EstateManagement]` booleans here are.
+    pub allow_region_restart_from_client: bool,
     /// `DefaultDwellModule.Initialise` (`DwellModule.cs` 52-63): the `[Dwell]`
     /// section's `DwellModule` key. Without the section the module keeps its
     /// `m_Enabled` field initializer false (40) and answers no
@@ -922,6 +933,7 @@ impl RegionConfig {
             Some(Uuid::nil()),
         )?;
         let (estate_ignore_minors, estate_ignore_anonymous) = estate_access_ignores(server)?;
+        let allow_region_restart_from_client = allow_region_restart_from_client(server)?;
         let dwell_module = dwell_module_enabled(server);
         let product_name = regions.get(name, "RegionType").unwrap_or("");
         if product_name.len() > 4096 {
@@ -1002,6 +1014,7 @@ impl RegionConfig {
             estate_owner,
             estate_ignore_minors,
             estate_ignore_anonymous,
+            allow_region_restart_from_client,
             dwell_module,
             staff_permissions,
             propagate_permissions,
@@ -2296,6 +2309,34 @@ fn estate_ignore_key(config: &Config, key: &'static str) -> Result<bool, RegionC
             "true" => Ok(true),
             "false" => Ok(false),
             _ => Err(value("EstateManagement", key, "expected true or false")),
+        },
+    }
+}
+
+/// `[EstateManagement] AllowRegionRestartFromClient`, as
+/// `EstateManagementModule.Initialise` reads it (EstateManagementModule.cs
+/// 59, 84-96). Unlike the two ignore keys above, the field's initializer and
+/// the `GetBoolean` default are both true, so the key is true without the
+/// section as well as with it and an absent key; only an explicit `false` in a
+/// present section turns the viewer's `restart` off. The section is read under
+/// its own name only, as the pin's `source.Configs["EstateManagement"]` does.
+fn allow_region_restart_from_client(config: &Config) -> Result<bool, RegionConfigError> {
+    if !config
+        .section_names()
+        .any(|name| name == "EstateManagement")
+    {
+        return Ok(true);
+    }
+    match nonempty(config, "EstateManagement", "AllowRegionRestartFromClient") {
+        None => Ok(true),
+        Some(text) => match text.to_ascii_lowercase().as_str() {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            _ => Err(value(
+                "EstateManagement",
+                "AllowRegionRestartFromClient",
+                "expected true or false",
+            )),
         },
     }
 }

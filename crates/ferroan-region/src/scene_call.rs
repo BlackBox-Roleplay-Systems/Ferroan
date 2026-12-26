@@ -255,6 +255,17 @@ pub(super) fn scene_call_with_address(
             // there is no gate to ask and no staff state to ask it with.
             SceneAnswer::Ready(Err(SceneRefused))
         }
+        SceneCall::EstateRestart(_)
+        | SceneCall::EstateTeleportHomeOne { .. }
+        | SceneCall::EstateTeleportHomeAll => {
+            // Q726's three estate commands keep the match exhaustive the same
+            // way: the login-scene closure routes `restart` to the restart
+            // worker's schedule and the two home raises to
+            // `ferroan_region::estate`'s home methods, each behind the pin's
+            // `CanIssueEstateCommand` gate; an arm reached directly has no gate
+            // to ask and no staff state to ask it with, so it refuses.
+            SceneAnswer::Ready(Err(SceneRefused))
+        }
         SceneCall::Read => answered(frame.presence(agent), |stored| {
             Ok(stored.map_or(SceneReply::Missing, pose_reply))
         }),

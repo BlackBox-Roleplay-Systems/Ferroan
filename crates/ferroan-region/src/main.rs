@@ -2259,6 +2259,14 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         ferroan_client::agent_alert(self.viewer, &text, modal),
                     ));
                 }
+                // `RestartModule.DoOneNotice`'s countdown notice (Q726): the
+                // `SendAlertMessage` whose one `AlertInfo` block carries this
+                // region's name and the seconds to the next rung.
+                ferroan_scene::AvatarPacket::RestartNotice { sim_name, seconds } => {
+                    out.push(ferroan_client::AvatarPacket::Alert(
+                        ferroan_client::restart_notice(&sim_name, seconds),
+                    ));
+                }
                 ferroan_scene::AvatarPacket::SimStats(stats) => {
                     out.push(ferroan_client::AvatarPacket::SimStats(stats));
                 }
@@ -4568,6 +4576,173 @@ mod tests {
             alerts.is_empty(),
             "the gate's silent return answered with {alerts:?}"
         );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q726: the (260) `restart` packet on a region whose `[EstateManagement]`
+    /// refuses client restarts. The dispatch arm's estate gate (LLClientView.cs
+    /// 11127) admits the owner the `[Estates]` default names, and
+    /// `HandleEstateRestartSimRequest` (EstateManagementModule.cs 758–785) then
+    /// answers the disabled branch at 762: `Region restart has been disabled on
+    /// this simulator.` to `remoteClient`, the requesting root alone, and not to
+    /// every root as the all-roots notices do (docs/found/Q726.md). The alert is
+    /// the `AlertMessage` `SendAlertMessage` writes (LLClientView.cs
+    /// 3210–3223), read here by `recv_alert`. The delay never builds a ladder:
+    /// restarts are off, so the arm answers before the countdown runs.
+    #[tokio::test]
+    async fn a_260_restart_packet_when_the_region_disables_restarts_alerts_the_owner_alone() {
+        use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+            "[EstateManagement]\nAllowRegionRestartFromClient=false\n".to_owned(),
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"restart".to_vec();
+        // A positive delay: restarts are disabled, so the arm answers the alert
+        // and no ladder is built (762).
+        message.param_list.push(ParamList {
+            parameter: b"120".to_vec(),
+        });
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&socket, &message, 3).await;
+
+        let (text, _reliable, _zerocoded, _info, _id) = recv_alert(&socket).await;
+        assert_eq!(text, "Region restart has been disabled on this simulator.");
+        harness.finish().await.unwrap();
+    }
+
+    /// Q726: the gate is the `restart` case's first statement (LLClientView.cs
+    /// 11127) and its failure is the pin's silent return at 11129 — a stranger's
+    /// packet posts nothing, alerts nothing, and `HandleEstateRestartSimRequest`
+    /// never runs, so even on a region that disables restarts the stranger is not
+    /// told. The window is the path the admitted owner took in the test above, so
+    /// a stray alert would arrive well inside it.
+    #[tokio::test]
+    async fn a_strangers_restart_packet_alerts_nothing_when_restarts_are_disabled() {
+        use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+            "[EstateManagement]\nAllowRegionRestartFromClient=false\n".to_owned(),
+        )
+        .await;
+        let stranger = harness.admit_other().await;
+        let socket = open(&harness, stranger).await;
+        movement(&socket, stranger, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"restart".to_vec();
+        message.param_list.push(ParamList {
+            parameter: b"120".to_vec(),
+        });
+        message.agent_data.agent_id = stranger.agent_id;
+        message.agent_data.session_id = stranger.session_id;
+        send(&socket, &message, 3).await;
+
+        let mut alerts = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == ferroan_protocol::msgs::AlertMessage::ID {
+                    alerts.push(packet.id);
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(
+            alerts.is_empty(),
+            "the gate's silent return answered with {alerts:?}"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q726: the (260) `kickestate` packet raises the `EstateModule` override
+    /// (EstateModule.cs 239–279) with the override's `kick` set. The owner is the
+    /// estate owner, so the gate (LLClientView.cs 11321) admits it; the prey is a
+    /// second seated avatar and a root presence of this region (258), so the
+    /// override kicks it with the pin's own text (260–261) and returns without
+    /// posting the estate connector (274). The kick sends that session's own
+    /// `CircuitStop::Kick`, which the circuit forwards as the `KickUser` the
+    /// prey's socket reads — the same packet the region's shutdown sends, carrying
+    /// the estate's reason. The recognizer reads the prey from the first block
+    /// (LLClientView.cs 11319–11327).
+    #[tokio::test]
+    async fn a_260_kickestate_packet_kicks_the_prey_the_owner_names() {
+        use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let owner_socket = open(&harness, owner).await;
+        movement(&owner_socket, owner, 2).await;
+        wait_arrival(&owner_socket).await;
+        let prey = harness.admit_other().await;
+        let prey_socket = open(&harness, prey).await;
+        movement(&prey_socket, prey, 2).await;
+        wait_arrival(&prey_socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"kickestate".to_vec();
+        // The override reads the prey from the first block, as the pin's case
+        // does; the recognizer parses it as a UUID.
+        message.param_list.push(ParamList {
+            parameter: prey.agent_id.to_string().into_bytes(),
+        });
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&owner_socket, &message, 3).await;
+
+        let mut buf = [0u8; 4096];
+        let reason = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let len = prey_socket.recv(&mut buf).await.unwrap();
+                let packet = parse_packet(&buf[..len]).unwrap();
+                if packet.id == KickUser::ID {
+                    return packet.decode::<KickUser>().unwrap().user_info.reason;
+                }
+            }
+        })
+        .await
+        .expect("the owner's kickestate reaches the prey as a KickUser");
+        // The pin's own text (EstateModule.cs 260–261), the circuit's
+        // null-terminated form of it.
+        let kicked = String::from_utf8_lossy(&reason);
+        assert_eq!(kicked.trim_end_matches('\0'), "You have been kicked out");
         harness.finish().await.unwrap();
     }
 
@@ -12874,6 +13049,7 @@ mod tests {
                 estate_handler,
                 None,
                 None,
+                state.clone(),
             ));
             let tasks = vec![
                 mock.abort_handle(),
