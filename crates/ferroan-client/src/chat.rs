@@ -2478,8 +2478,11 @@ mod tests {
         // nothing here delivers a listen any more. What is checked is the
         // recording's own consistency, read off every field: each row names a
         // listener the section declared and carries a uuid, a speaker name and a
-        // posted text. The rows are replayed against the pin in the frame's own
-        // listen test, through a script that registers for real.
+        // posted text. Nothing else compares them. The chain they were the pin's
+        // answer for is `ferroan-scripting`'s and its own cases pin it, and the
+        // frame's production route is replayed against
+        // `fixtures/script-oracle/listens.txt`, a different recording, in
+        // `crates/ferroan-scene/src/frame/tests/listen_delivery_replay.rs`.
         for section in &rec.sections {
             for heard in &section.heard {
                 let declared = section
@@ -3770,8 +3773,11 @@ mod tests {
     /// these fourteen scripts answer is therefore the packet family alone, and
     /// the `heard` family is checked here for the recording's own consistency —
     /// the row names a listener the section declares, on that listener's channel,
-    /// carrying a uuid and a posted text — and replayed against the pin in the
-    /// frame's own listen test, where a real script registers for real.
+    /// carrying a uuid and a posted text — and by nothing else. The chain those
+    /// rows were the pin's answer for is `ferroan-scripting`'s and its own cases
+    /// pin it; the frame's production route is replayed against
+    /// `fixtures/script-oracle/listens.txt`, a different recording, in
+    /// `crates/ferroan-scene/src/frame/tests/listen_delivery_replay.rs`.
     #[test]
     fn the_region_say_owner_say_recording_matches_the_phlox_run() {
         let text = include_str!("../../../fixtures/script-oracle/region-say-owner-say.txt");
@@ -4201,9 +4207,11 @@ mod tests {
             // half of these lines, and Q836 moved that half out of this crate, so
             // what is checked here is the recording's own consistency: every row
             // names a listener this section declared, on that listener's channel,
-            // carrying a uuid, a speaker name and a posted text. The rows are
-            // replayed against the pin in the frame's listen test, through a
-            // script that registers for real.
+            // carrying a uuid, a speaker name and a posted text. The cut section
+            // goes one step further and ties each of its rows to the cut beside
+            // it, for its length and its text. The frame's own production route
+            // is replayed against `fixtures/script-oracle/listens.txt` and not
+            // against this file.
             for heard in &section.heard {
                 let declared = alive.iter().find(|held| held.name == heard.listener);
                 let Some(declared) = declared else {
