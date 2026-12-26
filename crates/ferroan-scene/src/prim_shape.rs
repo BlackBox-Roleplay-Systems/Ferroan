@@ -1417,8 +1417,8 @@ mod tests {
         // A negative cut wraps through `(ushort)` rather than clamping.
         let block =
             set_primitive_block_shape_params(&base, 0, [-0.02, 0.0, 0.0], 0.0, [0.0, 0.0, 0.0]);
-        // cut.Y - cut.X = 0 - -0.02 = 0.02, which is not below 0.02, so the
-        // start stays negative: 50000 * -0.02 = -1000 -> 64536.
+        // Both components clamp to 0, so 8810's repair does run and sets
+        // `cut.X` to -0.02; `50000 * -0.02` is -1000 in f32, and the cast wraps.
         assert_eq!(block.profile_begin, 64536);
         assert_eq!(block.profile_end, 50000);
     }
