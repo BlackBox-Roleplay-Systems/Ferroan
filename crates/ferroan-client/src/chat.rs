@@ -256,6 +256,17 @@ impl ChatAudience {
         self.0.keys().copied().collect()
     }
 
+    /// The name one seated agent carries, for a line the frame runs through the
+    /// region's listens (Q836). The pin's `DeliverSceneChat` reads the speaker's
+    /// name off `chat.Sender.Name` when the message carries none
+    /// (`PhloxEngine.cs` 1057-1072 at Pin10), and a viewer chat's message
+    /// carries none: `HandleChatFromViewer` sets the sender and leaves `From`
+    /// unset (`LLClientView.cs` 9073-9082 at Pin10). The seat's name is that
+    /// name — the arrival's first and last, which `attach_chat` recorded.
+    pub fn name(&self, agent: Uuid) -> Option<&str> {
+        self.0.get(&agent).map(|seat| seat.name.as_str())
+    }
+
     /// Deliver one viewer chat line. The caller has already checked the circuit identity.
     /// `places` are the scene poses. An agent with no pose is not in the scene.
     pub(crate) fn publish(

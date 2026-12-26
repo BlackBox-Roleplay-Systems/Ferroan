@@ -1108,7 +1108,10 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
                 .map_or(SceneReply::Missing, |position| {
                     SceneReply::Pose(stored_pose(position))
                 })),
-            SceneCall::Places(ids) => {
+            // Q836's viewer chat answers the poses this stub holds; its listen
+            // half is the frame's and not a scene's, so the stub answers the
+            // same map either way.
+            SceneCall::Places(ids) | SceneCall::ViewerChat(_, ids) => {
                 let places = ids
                     .into_iter()
                     .filter_map(|id| poses.get(&id).copied().map(|position| (id, position)))

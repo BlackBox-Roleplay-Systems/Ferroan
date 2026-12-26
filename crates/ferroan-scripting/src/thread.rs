@@ -681,7 +681,6 @@ impl fmt::Display for ThreadError {
 
 impl Error for ThreadError {}
 
-
 /// The registration factory for the damage and health row's two `RunAsync`
 /// calls (Q474): the region frame installs one on the script thread at
 /// startup, and every region start builds `llDamage`'s and `llSetHealth`'s
