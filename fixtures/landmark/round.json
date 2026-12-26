@@ -1,0 +1,2553 @@
+{
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "runtime": ".NET 10.0.15",
+  "method": "Measured by running the pinned OpenSim.Framework at the revision in the pin field on the runtime in the runtime field, not by reading the C#. Every decode row builds an AssetBase carrying the recorded bytes and calls the pin\u0027s own AssetLandmark(AssetBase) constructor, whose private InternData() (Source/OpenSim.Framework/AssetLandmark.cs 64-113) does the walk, and records Version, RegionID, Position, RegionHandle and Gatekeeper, or the FormatException\u0027s type and message; inputBytes is the asset\u0027s raw bytes in hex and decodedText is what Util.UTF8.GetString (Util.cs 253, Encoding.UTF8) makes of them, with every code point above U\u002B007E spelled \u003CU\u002BXXXX\u003E so the fixture stays ASCII. The scalar rows call float.TryParse with NumberStyles.Float and CultureInfo.InvariantCulture for the first half and the two-argument float.TryParse for the second, and also invoke the pin\u0027s own private static AssetLandmark.TryParseScalar (AssetLandmark.cs 121-125) by reflection, so the recorded verdict is the pin\u0027s method and not a copy of it. The culture is the pin\u0027s and is set before every measurement: Culture.SetCurrentCulture() and Culture.SetDefaultCurrentCulture() (Culture.cs 99-107) are the two statements ProcessSetupService.Apply (Source/OpenSim.Server.Base/Hosting/ProcessSetupService.cs 31-35) runs, and ProcessSetupOptions defaults both of their guards to true (ProcessSetupOptions.cs 18-19, read at the pin, not run here because Apply also rewrites the HTTP defaults and the thread pool). The recorded culture names therefore do not depend on the runner\u0027s locale; the de-DE world is the culture the pin\u0027s own AssetLandmarkTests.APositionWrittenInTheInvariantCultureIsReadInAnyCulture sets. ANSWER, MEASURED: TryParseScalar\u0027s current-culture half IS reachable at the pin and is NOT a no-op, so the expectation that forcing en-US makes it inert is falsified by this recording. Culture.SetCurrentCulture() does force en-US and the second half does run under it, but the two halves ask for different styles: the first asks for NumberStyles.Float, the two-argument float.TryParse for NumberStyles.Float | NumberStyles.AllowThousands. Where they differ, the scalar rows show which half supplied the value. Under the pin\u0027s en-US the two halves disagree on four of the 22 texts, and TryParseScalar short-circuits on the first, so its verdict is the invariant answer everywhere except the two comma-separated texts, which the second half supplies at the wrong magnitude. \u00221,000\u0022 is refused by the first half and read as 1000 by the second, so a landmark line local_pos 1,000 2 3 decodes with X=1000 rather than being refused. \u002210,5\u0022 is refused by the first half and read as 105 by the second under the pin\u0027s en-US, and as 10.5 under de-DE: .NET strips the group separator without checking NumberGroupSizes, which en-US declares as [3] while the group here is a single digit, so a legacy comma-decimal position is silently rescaled by ten instead of being refused, and the same bytes decode to different positions in different cultures. \u0022Infinity\u0022 and \u0022-Infinity\u0022 are read by the first half and refused by the second, because CultureInfo(\u0022en-US\u0022, false).NumberFormat.PositiveInfinitySymbol is the U\u002B221E sign rather than the word, so a port that keeps only the current-culture half loses them; \u0022NaN\u0022 is read by both. \u00221e39\u0022 is read by the first half as \u002BInfinity rather than overflowing, so an out-of-range local_pos decodes to Infinity and does not throw. The de-DE world is recorded because it is the culture the pin\u0027s own test sets and because it is the only one of the three in which \u002210,5\u0022 means 10.5. The CompareRegionHandles rows call the seven-argument overload (ulong, Vector3, int, int, int, int, out Vector3) at Util.cs 484-496, the one EntityTransferModule.RequestTeleportLandmark 1660 calls with GridRegion\u0027s int RegionLocX, RegionLocY, RegionSizeX and RegionSizeY; all three overloads\u0027 signatures are read off the compiled assembly so the recording shows which ones exist. The three rows under sourceText are SOURCE-TEXT recordings, kind \u0022source-text\u0022, not behavioural ones: neither call site can be run here (llTeleportAgent needs a script host and a TaskInventory, RequestTeleportLandmark a scene, a grid service and an IClientAPI), so the oracle reads the three pinned .cs files the build copied beside it, requires its marker to occur exactly once, and records the verbatim source line, its 1-based line number, a SHA-256 of the whole file and the sentence composed from the string literals on that line. A pin move that rewrites a sentence, or moves it, changes a recorded byte and fails verify.",
+  "utf8": {
+    "webName": "utf-8",
+    "invalidBytesDecodeThrew": false,
+    "invalidBytesDecoded": "A\u003CU\u002BFFFD\u003E(\u003CU\u002BFFFD\u003EB",
+    "note": "Util.UTF8 is the public static Encoding field at Source/OpenSim.Framework/Util.cs 253, initialised to Encoding.UTF8. AssetLandmark.InternData 66 reads the asset through it, so invalid bytes reach the walk as U\u002BFFFD and never as an exception; the invalid-utf8 decode rows record what the walk then reads, and each row\u0027s decodedText spells the substitution out."
+  },
+  "culture": {
+    "processSetup": "Culture.SetCurrentCulture() and Culture.SetDefaultCurrentCulture() (Source/OpenSim.Framework/Culture.cs 99-107), the two statements ProcessSetupService.Apply (Source/OpenSim.Server.Base/Hosting/ProcessSetupService.cs 31-35) runs; ProcessSetupOptions.SetCurrentCulture and .SetDefaultCurrentCulture both default to true (Source/OpenSim.Server.Base/Hosting/ProcessSetupOptions.cs 18-19).",
+    "formatProvider": "en-US",
+    "currentCultureIsThePinCulture": true,
+    "worlds": [
+      {
+        "name": "pin-forced",
+        "currentCulture": "en-US",
+        "defaultThreadCurrentCulture": "en-US",
+        "decimalSeparator": ".",
+        "groupSeparator": ",",
+        "commaDecimalSecondHalf": {
+          "ok": true,
+          "bits": "42d20000"
+        },
+        "groupedSecondHalf": {
+          "ok": true,
+          "bits": "447a0000"
+        }
+      },
+      {
+        "name": "pin-forced-new-thread",
+        "currentCulture": "en-US",
+        "defaultThreadCurrentCulture": "en-US",
+        "decimalSeparator": ".",
+        "groupSeparator": ",",
+        "commaDecimalSecondHalf": {
+          "ok": true,
+          "bits": "42d20000"
+        },
+        "groupedSecondHalf": {
+          "ok": true,
+          "bits": "447a0000"
+        }
+      },
+      {
+        "name": "de-de",
+        "currentCulture": "de-DE",
+        "defaultThreadCurrentCulture": "en-US",
+        "decimalSeparator": ",",
+        "groupSeparator": ".",
+        "commaDecimalSecondHalf": {
+          "ok": true,
+          "bits": "41280000"
+        },
+        "groupedSecondHalf": {
+          "ok": true,
+          "bits": "3f800000"
+        }
+      }
+    ]
+  },
+  "decode": [
+    {
+      "name": "simulator-written",
+      "origin": "InventoryAccessModule.GenerateLandmark 309-312; pin test ALandmarkWrittenByThisSimulatorIsRead 43-52",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f73203132382e352036342e32352032322e37350a726567696f6e5f68616e646c6520313039393531313632383033323030300a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 128.5 64.25 22.75\nregion_handle 1099511628032000\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "43008000",
+        "42808000",
+        "41b60000"
+      ],
+      "position": "128.5,64.25,22.75",
+      "regionHandle": "1099511628032000",
+      "regionHandleBits": "0003e8000003e800",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "hypergrid-written",
+      "origin": "HGInventoryAccessModule.GenerateLandmark 278-282; pin test AHypergridLandmarkIsReadWithItsGatekeeper 54-63",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031302e352032302033302e3132350a726567696f6e5f68616e646c6520313039393531313632383033323030300a676174656b656570657220687474703a2f2f677269642e6578616d706c653a383030320a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 10.5 20 30.125\nregion_handle 1099511628032000\ngatekeeper http://grid.example:8002\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "41280000",
+        "41a00000",
+        "41f10000"
+      ],
+      "position": "10.5,20,30.125",
+      "regionHandle": "1099511628032000",
+      "regionHandleBits": "0003e8000003e800",
+      "gatekeeper": "http://grid.example:8002",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "viewer-minimum-no-region-handle",
+      "origin": "pin test AShortOrReorderedLandmarkIsRead InlineData[0] 65-78",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031203220330a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "region-handle-line-with-no-value",
+      "origin": "pin test AShortOrReorderedLandmarkIsRead InlineData[1] 65-78",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031203220330a726567696f6e5f68616e646c650a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3\nregion_handle\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "region-handle-trailing-space",
+      "origin": "pin test AShortOrReorderedLandmarkIsRead InlineData[2] 65-78",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031203220330a726567696f6e5f68616e646c65200a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3\nregion_handle \n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "crlf-line-endings-and-extra-spaces",
+      "origin": "pin test AShortOrReorderedLandmarkIsRead InlineData[3] 65-78",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320d0a726567696f6e5f6964202036613564326331652d306633622d346137642d396538632d316232613363346435653666200d0a6c6f63616c5f706f7320203120202032202033200d0a726567696f6e5f68616e646c6520313039393531313632383033323030300d0a",
+      "decodedText": "Landmark version 2\r\nregion_id  6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f \r\nlocal_pos  1   2  3 \r\nregion_handle 1099511628032000\r\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "1099511628032000",
+      "regionHandleBits": "0003e8000003e800",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "reordered-gatekeeper-before-region-id",
+      "origin": "pin test AShortOrReorderedLandmarkIsRead InlineData[4] 65-78",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a676174656b656570657220687474703a2f2f677269642e6578616d706c653a383030320a6c6f63616c5f706f732031203220330a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a726567696f6e5f68616e646c6520313039393531313632383033323030300a",
+      "decodedText": "Landmark version 2\ngatekeeper http://grid.example:8002\nlocal_pos 1 2 3\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nregion_handle 1099511628032000\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "1099511628032000",
+      "regionHandleBits": "0003e8000003e800",
+      "gatekeeper": "http://grid.example:8002",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "refused-empty-text",
+      "origin": "pin test ALandmarkWithoutRegionOrPositionIsRefused InlineData[0] 80-93",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "",
+      "decodedText": "",
+      "outcome": "throw",
+      "version": null,
+      "regionId": null,
+      "positionBits": null,
+      "position": null,
+      "regionHandle": null,
+      "regionHandleBits": null,
+      "gatekeeper": null,
+      "errorType": "FormatException",
+      "errorMessage": "landmark has no valid region_id"
+    },
+    {
+      "name": "refused-not-a-landmark",
+      "origin": "pin test ALandmarkWithoutRegionOrPositionIsRefused InlineData[1] 80-93",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "6e6f742061206c616e646d61726b",
+      "decodedText": "not a landmark",
+      "outcome": "throw",
+      "version": null,
+      "regionId": null,
+      "positionBits": null,
+      "position": null,
+      "regionHandle": null,
+      "regionHandleBits": null,
+      "gatekeeper": null,
+      "errorType": "FormatException",
+      "errorMessage": "landmark has no valid region_id"
+    },
+    {
+      "name": "refused-version-line-only",
+      "origin": "pin test ALandmarkWithoutRegionOrPositionIsRefused InlineData[2] 80-93",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e2032",
+      "decodedText": "Landmark version 2",
+      "outcome": "throw",
+      "version": null,
+      "regionId": null,
+      "positionBits": null,
+      "position": null,
+      "regionHandle": null,
+      "regionHandleBits": null,
+      "gatekeeper": null,
+      "errorType": "FormatException",
+      "errorMessage": "landmark has no valid region_id"
+    },
+    {
+      "name": "refused-version-line-only-with-a-newline",
+      "origin": "pin test ALandmarkWithoutRegionOrPositionIsRefused InlineData[3] 80-93",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a",
+      "decodedText": "Landmark version 2\n",
+      "outcome": "throw",
+      "version": null,
+      "regionId": null,
+      "positionBits": null,
+      "position": null,
+      "regionHandle": null,
+      "regionHandleBits": null,
+      "gatekeeper": null,
+      "errorType": "FormatException",
+      "errorMessage": "landmark has no valid region_id"
+    },
+    {
+      "name": "refused-region-id-with-no-value",
+      "origin": "pin test ALandmarkWithoutRegionOrPositionIsRefused InlineData[4] 80-93",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69640a6c6f63616c5f706f732031203220330a",
+      "decodedText": "Landmark version 2\nregion_id\nlocal_pos 1 2 3\n",
+      "outcome": "throw",
+      "version": null,
+      "regionId": null,
+      "positionBits": null,
+      "position": null,
+      "regionHandle": null,
+      "regionHandleBits": null,
+      "gatekeeper": null,
+      "errorType": "FormatException",
+      "errorMessage": "landmark has no valid region_id"
+    },
+    {
+      "name": "refused-region-id-that-is-not-a-uuid",
+      "origin": "pin test ALandmarkWithoutRegionOrPositionIsRefused InlineData[5] 80-93",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f696420313233340a6c6f63616c5f706f732031203220330a",
+      "decodedText": "Landmark version 2\nregion_id 1234\nlocal_pos 1 2 3\n",
+      "outcome": "throw",
+      "version": null,
+      "regionId": null,
+      "positionBits": null,
+      "position": null,
+      "regionHandle": null,
+      "regionHandleBits": null,
+      "gatekeeper": null,
+      "errorType": "FormatException",
+      "errorMessage": "landmark has no valid region_id"
+    },
+    {
+      "name": "refused-no-local-pos",
+      "origin": "pin test ALandmarkWithoutRegionOrPositionIsRefused InlineData[6] 80-93",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\n",
+      "outcome": "throw",
+      "version": null,
+      "regionId": null,
+      "positionBits": null,
+      "position": null,
+      "regionHandle": null,
+      "regionHandleBits": null,
+      "gatekeeper": null,
+      "errorType": "FormatException",
+      "errorMessage": "landmark has no valid local_pos"
+    },
+    {
+      "name": "refused-local-pos-with-no-value",
+      "origin": "pin test ALandmarkWithoutRegionOrPositionIsRefused InlineData[7] 80-93",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f730a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos\n",
+      "outcome": "throw",
+      "version": null,
+      "regionId": null,
+      "positionBits": null,
+      "position": null,
+      "regionHandle": null,
+      "regionHandleBits": null,
+      "gatekeeper": null,
+      "errorType": "FormatException",
+      "errorMessage": "landmark has no valid local_pos"
+    },
+    {
+      "name": "refused-local-pos-with-two-scalars",
+      "origin": "pin test ALandmarkWithoutRegionOrPositionIsRefused InlineData[8] 80-93",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f73203120320a726567696f6e5f68616e646c6520313039393531313632383033323030300a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2\nregion_handle 1099511628032000\n",
+      "outcome": "throw",
+      "version": null,
+      "regionId": null,
+      "positionBits": null,
+      "position": null,
+      "regionHandle": null,
+      "regionHandleBits": null,
+      "gatekeeper": null,
+      "errorType": "FormatException",
+      "errorMessage": "landmark has no valid local_pos"
+    },
+    {
+      "name": "key-glued-to-its-value",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "726567696f6e5f696436613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031203220330a",
+      "decodedText": "region_id6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3\n",
+      "outcome": "throw",
+      "version": null,
+      "regionId": null,
+      "positionBits": null,
+      "position": null,
+      "regionHandle": null,
+      "regionHandleBits": null,
+      "gatekeeper": null,
+      "errorType": "FormatException",
+      "errorMessage": "landmark has no valid region_id"
+    },
+    {
+      "name": "repeated-region-id-last-invalid",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a726567696f6e5f696420313233340a6c6f63616c5f706f732031203220330a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nregion_id 1234\nlocal_pos 1 2 3\n",
+      "outcome": "throw",
+      "version": null,
+      "regionId": null,
+      "positionBits": null,
+      "position": null,
+      "regionHandle": null,
+      "regionHandleBits": null,
+      "gatekeeper": null,
+      "errorType": "FormatException",
+      "errorMessage": "landmark has no valid region_id"
+    },
+    {
+      "name": "repeated-region-id-last-valid",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f696420313233340a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031203220330a",
+      "decodedText": "Landmark version 2\nregion_id 1234\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "all-nil-region-id",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642030303030303030302d303030302d303030302d303030302d3030303030303030303030300a6c6f63616c5f706f732031203220330a",
+      "decodedText": "Landmark version 2\nregion_id 00000000-0000-0000-0000-000000000000\nlocal_pos 1 2 3\n",
+      "outcome": "throw",
+      "version": null,
+      "regionId": null,
+      "positionBits": null,
+      "position": null,
+      "regionHandle": null,
+      "regionHandleBits": null,
+      "gatekeeper": null,
+      "errorType": "FormatException",
+      "errorMessage": "landmark has no valid region_id"
+    },
+    {
+      "name": "nil-region-id-then-valid",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642030303030303030302d303030302d303030302d303030302d3030303030303030303030300a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031203220330a",
+      "decodedText": "Landmark version 2\nregion_id 00000000-0000-0000-0000-000000000000\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "region-id-upper-case-key",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a524547494f4e5f49442036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031203220330a",
+      "decodedText": "Landmark version 2\nREGION_ID 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3\n",
+      "outcome": "throw",
+      "version": null,
+      "regionId": null,
+      "positionBits": null,
+      "position": null,
+      "regionHandle": null,
+      "regionHandleBits": null,
+      "gatekeeper": null,
+      "errorType": "FormatException",
+      "errorMessage": "landmark has no valid region_id"
+    },
+    {
+      "name": "local-pos-five-scalars",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f73203120322033203420350a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3 4 5\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "local-pos-two-scalars-then-a-good-one",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f73203120320a6c6f63616c5f706f732034203520360a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2\nlocal_pos 4 5 6\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "40800000",
+        "40a00000",
+        "40c00000"
+      ],
+      "position": "4,5,6",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "local-pos-partial-then-a-good-one",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f7320312061626320330a6c6f63616c5f706f732034203520360a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 abc 3\nlocal_pos 4 5 6\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "40800000",
+        "40a00000",
+        "40c00000"
+      ],
+      "position": "4,5,6",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "local-pos-good-then-invalid",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031203220330a6c6f63616c5f706f732034206162630a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3\nlocal_pos 4 abc\n",
+      "outcome": "throw",
+      "version": null,
+      "regionId": null,
+      "positionBits": null,
+      "position": null,
+      "regionHandle": null,
+      "regionHandleBits": null,
+      "gatekeeper": null,
+      "errorType": "FormatException",
+      "errorMessage": "landmark has no valid local_pos"
+    },
+    {
+      "name": "tab-separated-keys-and-scalars",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69640936613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f730931093209330a726567696f6e5f68616e646c6509313039393531313632383033323030300a",
+      "decodedText": "Landmark version 2\nregion_id\t6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos\t1\t2\t3\nregion_handle\t1099511628032000\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "1099511628032000",
+      "regionHandleBits": "0003e8000003e800",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "landmark-version-with-no-number",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e0a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031203220330a",
+      "decodedText": "Landmark version\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3\n",
+      "outcome": "read",
+      "version": 0,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "landmark-version-2x",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e2032780a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031203220330a",
+      "decodedText": "Landmark version 2x\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3\n",
+      "outcome": "read",
+      "version": 0,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "landmark-version-with-trailing-text",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20322065787472610a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031203220330a",
+      "decodedText": "Landmark version 2 extra\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3\n",
+      "outcome": "read",
+      "version": 0,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "landmark-key-without-the-version-word",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031203220330a",
+      "decodedText": "Landmark 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3\n",
+      "outcome": "read",
+      "version": 0,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "landmark-version-negative",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e202d330a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031203220330a",
+      "decodedText": "Landmark version -3\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3\n",
+      "outcome": "read",
+      "version": -3,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "landmark-version-with-a-plus",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e202b320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031203220330a",
+      "decodedText": "Landmark version \u002B2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "landmark-version-past-int",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e2039393939393939393939393939390a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031203220330a",
+      "decodedText": "Landmark version 99999999999999\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3\n",
+      "outcome": "read",
+      "version": 0,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "region-handle-overflow-past-ulong",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031203220330a726567696f6e5f68616e646c652031383434363734343037333730393535313631360a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3\nregion_handle 18446744073709551616\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "region-handle-ulong-max",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031203220330a726567696f6e5f68616e646c652031383434363734343037333730393535313631350a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3\nregion_handle 18446744073709551615\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "18446744073709551615",
+      "regionHandleBits": "ffffffffffffffff",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "region-handle-leading-plus",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031203220330a726567696f6e5f68616e646c65202b313039393531313632383033323030300a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3\nregion_handle \u002B1099511628032000\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "1099511628032000",
+      "regionHandleBits": "0003e8000003e800",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "region-handle-negative",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031203220330a726567696f6e5f68616e646c65202d310a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3\nregion_handle -1\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "region-handle-thousands-separated",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031203220330a726567696f6e5f68616e646c6520312c3039392c3531312c3632382c3033322c3030300a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3\nregion_handle 1,099,511,628,032,000\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "region-handle-repeated-last-invalid",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031203220330a726567696f6e5f68616e646c6520313039393531313632383033323030300a726567696f6e5f68616e646c652031383434363734343037333730393535313631360a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3\nregion_handle 1099511628032000\nregion_handle 18446744073709551616\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "unknown-key-ignored",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031203220330a666f6f206261720a62617a0a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3\nfoo bar\nbaz\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "blank-and-separator-only-lines",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "0a2020200a090a4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031203220330a",
+      "decodedText": "\n   \n\t\nLandmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "no-trailing-newline",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031203220330a726567696f6e5f68616e646c652031303939353131363238303332303030",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3\nregion_handle 1099511628032000",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "1099511628032000",
+      "regionHandleBits": "0003e8000003e800",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "carriage-return-only-line-endings",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320d726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660d6c6f63616c5f706f732031203220330d",
+      "decodedText": "Landmark version 2\rregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\rlocal_pos 1 2 3\r",
+      "outcome": "throw",
+      "version": null,
+      "regionId": null,
+      "positionBits": null,
+      "position": null,
+      "regionHandle": null,
+      "regionHandleBits": null,
+      "gatekeeper": null,
+      "errorType": "FormatException",
+      "errorMessage": "landmark has no valid region_id"
+    },
+    {
+      "name": "gatekeeper-with-inner-spaces",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031203220330a676174656b656570657220687474703a2f2f677269642e6578616d706c653a38303032202f206120706174680a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3\ngatekeeper http://grid.example:8002 / a path\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "http://grid.example:8002 / a path",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "gatekeeper-repeated-last-wins",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031203220330a676174656b656570657220687474703a2f2f66697273742e6578616d706c650a676174656b656570657220687474703a2f2f677269642e6578616d706c653a383030320a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3\ngatekeeper http://first.example\ngatekeeper http://grid.example:8002\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "http://grid.example:8002",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "gatekeeper-line-with-no-value",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031203220330a676174656b65657065720a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3\ngatekeeper\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "local-pos-negative-and-fractional",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f73202d312e35202d322e3235202d332e3132350a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos -1.5 -2.25 -3.125\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "bfc00000",
+        "c0100000",
+        "c0480000"
+      ],
+      "position": "-1.5,-2.25,-3.125",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "local-pos-exponents",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f7320316532203145322031652b320a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1e2 1E2 1e\u002B2\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "42c80000",
+        "42c80000",
+        "42c80000"
+      ],
+      "position": "100,100,100",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "local-pos-group-separated-x",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f7320312c303030203220330a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1,000 2 3\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "447a0000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1000,2,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "local-pos-nan",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f73204e614e203220330a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos NaN 2 3\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "ffc00000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "NaN,2,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "local-pos-infinities",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f7320496e66696e697479202d496e66696e69747920330a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos Infinity -Infinity 3\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "7f800000",
+        "ff800000",
+        "40400000"
+      ],
+      "position": "Infinity,-Infinity,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "local-pos-f32-overflow",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031653339203220330a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1e39 2 3\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "7f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "Infinity,2,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "local-pos-f32-underflow",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732037652d3430203220330a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 7e-40 2 3\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "00079f51",
+        "40000000",
+        "40400000"
+      ],
+      "position": "7E-40,2,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "local-pos-negative-zero",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f73202d30203220330a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos -0 2 3\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "80000000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "-0,2,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "legacy-comma-decimal-under-the-pin-culture",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031302c352032302c32352033300a726567696f6e5f68616e646c6520313039393531313632383033323030300a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 10,5 20,25 30\nregion_handle 1099511628032000\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "42d20000",
+        "44fd2000",
+        "41f00000"
+      ],
+      "position": "105,2025,30",
+      "regionHandle": "1099511628032000",
+      "regionHandleBits": "0003e8000003e800",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "legacy-comma-decimal-under-de-de",
+      "origin": "adversarial (Q482e)",
+      "world": "de-de",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031302c352032302c32352033300a726567696f6e5f68616e646c6520313039393531313632383033323030300a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 10,5 20,25 30\nregion_handle 1099511628032000\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "41280000",
+        "41a20000",
+        "41f00000"
+      ],
+      "position": "10.5,20.25,30",
+      "regionHandle": "1099511628032000",
+      "regionHandleBits": "0003e8000003e800",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "invalid-utf8-in-an-ignored-line",
+      "origin": "adversarial (Q482e); invalid bytes",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f69642036613564326331652d306633622d346137642d396538632d3162326133633464356536660a6c6f63616c5f706f732031203220330a6e6f746520c328207461696c0a",
+      "decodedText": "Landmark version 2\nregion_id 6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f\nlocal_pos 1 2 3\nnote \u003CU\u002BFFFD\u003E( tail\n",
+      "outcome": "read",
+      "version": 2,
+      "regionId": "6a5d2c1e-0f3b-4a7d-9e8c-1b2a3c4d5e6f",
+      "positionBits": [
+        "3f800000",
+        "40000000",
+        "40400000"
+      ],
+      "position": "1,2,3",
+      "regionHandle": "0",
+      "regionHandleBits": "0000000000000000",
+      "gatekeeper": "",
+      "errorType": null,
+      "errorMessage": null
+    },
+    {
+      "name": "invalid-utf8-in-the-region-id-line",
+      "origin": "adversarial (Q482e); invalid bytes",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "4c616e646d61726b2076657273696f6e20320a726567696f6e5f696420c3280a6c6f63616c5f706f732031203220330a",
+      "decodedText": "Landmark version 2\nregion_id \u003CU\u002BFFFD\u003E(\nlocal_pos 1 2 3\n",
+      "outcome": "throw",
+      "version": null,
+      "regionId": null,
+      "positionBits": null,
+      "position": null,
+      "regionHandle": null,
+      "regionHandleBits": null,
+      "gatekeeper": null,
+      "errorType": "FormatException",
+      "errorMessage": "landmark has no valid region_id"
+    },
+    {
+      "name": "invalid-utf8-alone",
+      "origin": "adversarial (Q482e); invalid bytes",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "c3",
+      "decodedText": "\u003CU\u002BFFFD\u003E",
+      "outcome": "throw",
+      "version": null,
+      "regionId": null,
+      "positionBits": null,
+      "position": null,
+      "regionHandle": null,
+      "regionHandleBits": null,
+      "gatekeeper": null,
+      "errorType": "FormatException",
+      "errorMessage": "landmark has no valid region_id"
+    },
+    {
+      "name": "invalid-utf8-lone-continuation",
+      "origin": "adversarial (Q482e); invalid bytes",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "ff4142",
+      "decodedText": "\u003CU\u002BFFFD\u003EAB",
+      "outcome": "throw",
+      "version": null,
+      "regionId": null,
+      "positionBits": null,
+      "position": null,
+      "regionHandle": null,
+      "regionHandleBits": null,
+      "gatekeeper": null,
+      "errorType": "FormatException",
+      "errorMessage": "landmark has no valid region_id"
+    },
+    {
+      "name": "empty-data",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "bytes",
+      "inputBytes": "",
+      "decodedText": "",
+      "outcome": "throw",
+      "version": null,
+      "regionId": null,
+      "positionBits": null,
+      "position": null,
+      "regionHandle": null,
+      "regionHandleBits": null,
+      "gatekeeper": null,
+      "errorType": "FormatException",
+      "errorMessage": "landmark has no valid region_id"
+    },
+    {
+      "name": "null-data",
+      "origin": "adversarial (Q482e)",
+      "world": "pin-forced",
+      "dataKind": "null",
+      "inputBytes": "",
+      "decodedText": "",
+      "outcome": "throw",
+      "version": null,
+      "regionId": null,
+      "positionBits": null,
+      "position": null,
+      "regionHandle": null,
+      "regionHandleBits": null,
+      "gatekeeper": null,
+      "errorType": "FormatException",
+      "errorMessage": "landmark has no valid region_id"
+    }
+  ],
+  "scalars": [
+    {
+      "text": "10",
+      "invariantFirstHalf": {
+        "ok": true,
+        "bits": "41200000"
+      },
+      "pinForced": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "41200000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "41200000"
+        }
+      },
+      "deDe": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "41200000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "41200000"
+        }
+      }
+    },
+    {
+      "text": "10.5",
+      "invariantFirstHalf": {
+        "ok": true,
+        "bits": "41280000"
+      },
+      "pinForced": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "41280000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "41280000"
+        }
+      },
+      "deDe": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "42d20000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "41280000"
+        }
+      }
+    },
+    {
+      "text": "10,5",
+      "invariantFirstHalf": {
+        "ok": false,
+        "bits": "00000000"
+      },
+      "pinForced": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "42d20000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "42d20000"
+        }
+      },
+      "deDe": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "41280000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "41280000"
+        }
+      }
+    },
+    {
+      "text": ".5",
+      "invariantFirstHalf": {
+        "ok": true,
+        "bits": "3f000000"
+      },
+      "pinForced": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "3f000000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "3f000000"
+        }
+      },
+      "deDe": {
+        "secondHalf": {
+          "ok": false,
+          "bits": "00000000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "3f000000"
+        }
+      }
+    },
+    {
+      "text": "5.",
+      "invariantFirstHalf": {
+        "ok": true,
+        "bits": "40a00000"
+      },
+      "pinForced": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "40a00000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "40a00000"
+        }
+      },
+      "deDe": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "40a00000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "40a00000"
+        }
+      }
+    },
+    {
+      "text": "\u002B3",
+      "invariantFirstHalf": {
+        "ok": true,
+        "bits": "40400000"
+      },
+      "pinForced": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "40400000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "40400000"
+        }
+      },
+      "deDe": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "40400000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "40400000"
+        }
+      }
+    },
+    {
+      "text": "-0",
+      "invariantFirstHalf": {
+        "ok": true,
+        "bits": "80000000"
+      },
+      "pinForced": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "80000000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "80000000"
+        }
+      },
+      "deDe": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "80000000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "80000000"
+        }
+      }
+    },
+    {
+      "text": "1e5",
+      "invariantFirstHalf": {
+        "ok": true,
+        "bits": "47c35000"
+      },
+      "pinForced": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "47c35000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "47c35000"
+        }
+      },
+      "deDe": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "47c35000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "47c35000"
+        }
+      }
+    },
+    {
+      "text": "1E5",
+      "invariantFirstHalf": {
+        "ok": true,
+        "bits": "47c35000"
+      },
+      "pinForced": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "47c35000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "47c35000"
+        }
+      },
+      "deDe": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "47c35000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "47c35000"
+        }
+      }
+    },
+    {
+      "text": "1e\u002B5",
+      "invariantFirstHalf": {
+        "ok": true,
+        "bits": "47c35000"
+      },
+      "pinForced": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "47c35000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "47c35000"
+        }
+      },
+      "deDe": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "47c35000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "47c35000"
+        }
+      }
+    },
+    {
+      "text": " 7 ",
+      "invariantFirstHalf": {
+        "ok": true,
+        "bits": "40e00000"
+      },
+      "pinForced": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "40e00000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "40e00000"
+        }
+      },
+      "deDe": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "40e00000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "40e00000"
+        }
+      }
+    },
+    {
+      "text": "",
+      "invariantFirstHalf": {
+        "ok": false,
+        "bits": "00000000"
+      },
+      "pinForced": {
+        "secondHalf": {
+          "ok": false,
+          "bits": "00000000"
+        },
+        "tryParseScalar": {
+          "ok": false,
+          "bits": "00000000"
+        }
+      },
+      "deDe": {
+        "secondHalf": {
+          "ok": false,
+          "bits": "00000000"
+        },
+        "tryParseScalar": {
+          "ok": false,
+          "bits": "00000000"
+        }
+      }
+    },
+    {
+      "text": "NaN",
+      "invariantFirstHalf": {
+        "ok": true,
+        "bits": "ffc00000"
+      },
+      "pinForced": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "ffc00000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "ffc00000"
+        }
+      },
+      "deDe": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "ffc00000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "ffc00000"
+        }
+      }
+    },
+    {
+      "text": "Infinity",
+      "invariantFirstHalf": {
+        "ok": true,
+        "bits": "7f800000"
+      },
+      "pinForced": {
+        "secondHalf": {
+          "ok": false,
+          "bits": "00000000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "7f800000"
+        }
+      },
+      "deDe": {
+        "secondHalf": {
+          "ok": false,
+          "bits": "00000000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "7f800000"
+        }
+      }
+    },
+    {
+      "text": "-Infinity",
+      "invariantFirstHalf": {
+        "ok": true,
+        "bits": "ff800000"
+      },
+      "pinForced": {
+        "secondHalf": {
+          "ok": false,
+          "bits": "00000000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "ff800000"
+        }
+      },
+      "deDe": {
+        "secondHalf": {
+          "ok": false,
+          "bits": "00000000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "ff800000"
+        }
+      }
+    },
+    {
+      "text": "0x10",
+      "invariantFirstHalf": {
+        "ok": false,
+        "bits": "00000000"
+      },
+      "pinForced": {
+        "secondHalf": {
+          "ok": false,
+          "bits": "00000000"
+        },
+        "tryParseScalar": {
+          "ok": false,
+          "bits": "00000000"
+        }
+      },
+      "deDe": {
+        "secondHalf": {
+          "ok": false,
+          "bits": "00000000"
+        },
+        "tryParseScalar": {
+          "ok": false,
+          "bits": "00000000"
+        }
+      }
+    },
+    {
+      "text": "1d",
+      "invariantFirstHalf": {
+        "ok": false,
+        "bits": "00000000"
+      },
+      "pinForced": {
+        "secondHalf": {
+          "ok": false,
+          "bits": "00000000"
+        },
+        "tryParseScalar": {
+          "ok": false,
+          "bits": "00000000"
+        }
+      },
+      "deDe": {
+        "secondHalf": {
+          "ok": false,
+          "bits": "00000000"
+        },
+        "tryParseScalar": {
+          "ok": false,
+          "bits": "00000000"
+        }
+      }
+    },
+    {
+      "text": "1,000",
+      "invariantFirstHalf": {
+        "ok": false,
+        "bits": "00000000"
+      },
+      "pinForced": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "447a0000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "447a0000"
+        }
+      },
+      "deDe": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "3f800000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "3f800000"
+        }
+      }
+    },
+    {
+      "text": "3.4028235e38",
+      "invariantFirstHalf": {
+        "ok": true,
+        "bits": "7f7fffff"
+      },
+      "pinForced": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "7f7fffff"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "7f7fffff"
+        }
+      },
+      "deDe": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "7f800000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "7f7fffff"
+        }
+      }
+    },
+    {
+      "text": "1e39",
+      "invariantFirstHalf": {
+        "ok": true,
+        "bits": "7f800000"
+      },
+      "pinForced": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "7f800000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "7f800000"
+        }
+      },
+      "deDe": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "7f800000"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "7f800000"
+        }
+      }
+    },
+    {
+      "text": "inf",
+      "invariantFirstHalf": {
+        "ok": false,
+        "bits": "00000000"
+      },
+      "pinForced": {
+        "secondHalf": {
+          "ok": false,
+          "bits": "00000000"
+        },
+        "tryParseScalar": {
+          "ok": false,
+          "bits": "00000000"
+        }
+      },
+      "deDe": {
+        "secondHalf": {
+          "ok": false,
+          "bits": "00000000"
+        },
+        "tryParseScalar": {
+          "ok": false,
+          "bits": "00000000"
+        }
+      }
+    },
+    {
+      "text": "7e-40",
+      "invariantFirstHalf": {
+        "ok": true,
+        "bits": "00079f51"
+      },
+      "pinForced": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "00079f51"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "00079f51"
+        }
+      },
+      "deDe": {
+        "secondHalf": {
+          "ok": true,
+          "bits": "00079f51"
+        },
+        "tryParseScalar": {
+          "ok": true,
+          "bits": "00079f51"
+        }
+      }
+    }
+  ],
+  "compareRegionHandles": {
+    "overloadTheLandmarkLegCalls": "EntityTransferModule.RequestTeleportLandmark 1660 and HGEntityTransferModule 573 and 618 call the seven-argument overload at Source/OpenSim.Framework/Util.cs 484-496 with GridRegion\u0027s int RegionLocX, RegionLocY, RegionSizeX and RegionSizeY; EntityTransferModule 654 calls the RegionInfo overload at 455-467 for the non-landmark path. The three signatures below are read off the compiled OpenSim.Framework, in parameter-count then signature order.",
+    "overloads": [
+      {
+        "parameters": 4,
+        "signature": "Boolean CompareRegionHandles(System.UInt64 handle, OpenMetaverse.Vector3 handleOffset, OpenSim.Framework.RegionInfo region, out OpenMetaverse.Vector3\u0026 regionOffset)"
+      },
+      {
+        "parameters": 6,
+        "signature": "Boolean CompareRegionHandles(System.UInt64 handle, OpenMetaverse.Vector3 handleOffset, System.UInt64 regionhandle, System.Int32 regionSizeX, System.Int32 regionSizeY, out OpenMetaverse.Vector3\u0026 regionOffset)"
+      },
+      {
+        "parameters": 7,
+        "signature": "Boolean CompareRegionHandles(System.UInt64 handle, OpenMetaverse.Vector3 handleOffset, System.Int32 regionX, System.Int32 regionY, System.Int32 regionSizeX, System.Int32 regionSizeY, out OpenMetaverse.Vector3\u0026 regionOffset)"
+      }
+    ],
+    "cases": [
+      {
+        "name": "identity-the-region-s-own-handle",
+        "handle": "1099511628032000",
+        "handleBits": "0003e8000003e800",
+        "handleOffsetBits": [
+          "43008000",
+          "42808000",
+          "41b60000"
+        ],
+        "handleOffset": "128.5,64.25,22.75",
+        "regionX": 256000,
+        "regionY": 256000,
+        "regionSizeX": 256,
+        "regionSizeY": 256,
+        "returned": true,
+        "regionOffsetBits": [
+          "43008000",
+          "42808000",
+          "41b60000"
+        ],
+        "regionOffset": "128.5,64.25,22.75"
+      },
+      {
+        "name": "zero-offset-at-the-corner",
+        "handle": "1099511628032000",
+        "handleBits": "0003e8000003e800",
+        "handleOffsetBits": [
+          "00000000",
+          "00000000",
+          "00000000"
+        ],
+        "handleOffset": "0,0,0",
+        "regionX": 256000,
+        "regionY": 256000,
+        "regionSizeX": 256,
+        "regionSizeY": 256,
+        "returned": true,
+        "regionOffsetBits": [
+          "00000000",
+          "00000000",
+          "00000000"
+        ],
+        "regionOffset": "0,0,0"
+      },
+      {
+        "name": "just-inside-the-upper-edge",
+        "handle": "1099511628032000",
+        "handleBits": "0003e8000003e800",
+        "handleOffsetBits": [
+          "437f8000",
+          "437f4000",
+          "3f800000"
+        ],
+        "handleOffset": "255.5,255.25,1",
+        "regionX": 256000,
+        "regionY": 256000,
+        "regionSizeX": 256,
+        "regionSizeY": 256,
+        "returned": true,
+        "regionOffsetBits": [
+          "437f8000",
+          "437f4000",
+          "3f800000"
+        ],
+        "regionOffset": "255.5,255.25,1"
+      },
+      {
+        "name": "exclusive-upper-edge-x",
+        "handle": "1099511628032000",
+        "handleBits": "0003e8000003e800",
+        "handleOffsetBits": [
+          "43800000",
+          "00000000",
+          "00000000"
+        ],
+        "handleOffset": "256,0,0",
+        "regionX": 256000,
+        "regionY": 256000,
+        "regionSizeX": 256,
+        "regionSizeY": 256,
+        "returned": false,
+        "regionOffsetBits": [
+          "00000000",
+          "00000000",
+          "00000000"
+        ],
+        "regionOffset": "0,0,0"
+      },
+      {
+        "name": "exclusive-upper-edge-y",
+        "handle": "1099511628032000",
+        "handleBits": "0003e8000003e800",
+        "handleOffsetBits": [
+          "00000000",
+          "43800000",
+          "00000000"
+        ],
+        "handleOffset": "0,256,0",
+        "regionX": 256000,
+        "regionY": 256000,
+        "regionSizeX": 256,
+        "regionSizeY": 256,
+        "returned": false,
+        "regionOffsetBits": [
+          "00000000",
+          "00000000",
+          "00000000"
+        ],
+        "regionOffset": "0,0,0"
+      },
+      {
+        "name": "outside-one-metre-past-x",
+        "handle": "1099511628032000",
+        "handleBits": "0003e8000003e800",
+        "handleOffsetBits": [
+          "43808000",
+          "00000000",
+          "00000000"
+        ],
+        "handleOffset": "257,0,0",
+        "regionX": 256000,
+        "regionY": 256000,
+        "regionSizeX": 256,
+        "regionSizeY": 256,
+        "returned": false,
+        "regionOffsetBits": [
+          "00000000",
+          "00000000",
+          "00000000"
+        ],
+        "regionOffset": "0,0,0"
+      },
+      {
+        "name": "outside-negative-x",
+        "handle": "1099511628032000",
+        "handleBits": "0003e8000003e800",
+        "handleOffsetBits": [
+          "bf800000",
+          "00000000",
+          "00000000"
+        ],
+        "handleOffset": "-1,0,0",
+        "regionX": 256000,
+        "regionY": 256000,
+        "regionSizeX": 256,
+        "regionSizeY": 256,
+        "returned": false,
+        "regionOffsetBits": [
+          "00000000",
+          "00000000",
+          "00000000"
+        ],
+        "regionOffset": "0,0,0"
+      },
+      {
+        "name": "outside-negative-y",
+        "handle": "1099511628032000",
+        "handleBits": "0003e8000003e800",
+        "handleOffsetBits": [
+          "00000000",
+          "bf800000",
+          "00000000"
+        ],
+        "handleOffset": "0,-1,0",
+        "regionX": 256000,
+        "regionY": 256000,
+        "regionSizeX": 256,
+        "regionSizeY": 256,
+        "returned": false,
+        "regionOffsetBits": [
+          "00000000",
+          "00000000",
+          "00000000"
+        ],
+        "regionOffset": "0,0,0"
+      },
+      {
+        "name": "handle-zero-region-zero",
+        "handle": "0",
+        "handleBits": "0000000000000000",
+        "handleOffsetBits": [
+          "41280000",
+          "41a20000",
+          "41f00000"
+        ],
+        "handleOffset": "10.5,20.25,30",
+        "regionX": 0,
+        "regionY": 0,
+        "regionSizeX": 256,
+        "regionSizeY": 256,
+        "returned": true,
+        "regionOffsetBits": [
+          "41280000",
+          "41a20000",
+          "41f00000"
+        ],
+        "regionOffset": "10.5,20.25,30"
+      },
+      {
+        "name": "one-grid-slot-north-negative-raw-difference",
+        "handle": "1099511628032000",
+        "handleBits": "0003e8000003e800",
+        "handleOffsetBits": [
+          "00000000",
+          "43960000",
+          "40a00000"
+        ],
+        "handleOffset": "0,300,5",
+        "regionX": 256000,
+        "regionY": 256256,
+        "regionSizeX": 256,
+        "regionSizeY": 256,
+        "returned": true,
+        "regionOffsetBits": [
+          "00000000",
+          "42300000",
+          "40a00000"
+        ],
+        "regionOffset": "0,44,5"
+      },
+      {
+        "name": "one-grid-slot-north-without-an-offset",
+        "handle": "1099511628032000",
+        "handleBits": "0003e8000003e800",
+        "handleOffsetBits": [
+          "00000000",
+          "00000000",
+          "00000000"
+        ],
+        "handleOffset": "0,0,0",
+        "regionX": 256000,
+        "regionY": 256256,
+        "regionSizeX": 256,
+        "regionSizeY": 256,
+        "returned": false,
+        "regionOffsetBits": [
+          "00000000",
+          "00000000",
+          "00000000"
+        ],
+        "regionOffset": "0,0,0"
+      },
+      {
+        "name": "negative-difference-corrected-by-the-offset",
+        "handle": "0",
+        "handleBits": "0000000000000000",
+        "handleOffsetBits": [
+          "447a0000",
+          "00000000",
+          "00000000"
+        ],
+        "handleOffset": "1000,0,0",
+        "regionX": 1000,
+        "regionY": 0,
+        "regionSizeX": 256,
+        "regionSizeY": 256,
+        "returned": true,
+        "regionOffsetBits": [
+          "00000000",
+          "00000000",
+          "00000000"
+        ],
+        "regionOffset": "0,0,0"
+      },
+      {
+        "name": "negative-difference-that-falls-short",
+        "handle": "0",
+        "handleBits": "0000000000000000",
+        "handleOffsetBits": [
+          "4479c000",
+          "00000000",
+          "00000000"
+        ],
+        "handleOffset": "999,0,0",
+        "regionX": 1000,
+        "regionY": 0,
+        "regionSizeX": 256,
+        "regionSizeY": 256,
+        "returned": false,
+        "regionOffsetBits": [
+          "00000000",
+          "00000000",
+          "00000000"
+        ],
+        "regionOffset": "0,0,0"
+      },
+      {
+        "name": "negative-region-x",
+        "handle": "1099511628032000",
+        "handleBits": "0003e8000003e800",
+        "handleOffsetBits": [
+          "00000000",
+          "00000000",
+          "00000000"
+        ],
+        "handleOffset": "0,0,0",
+        "regionX": -128,
+        "regionY": 0,
+        "regionSizeX": 256,
+        "regionSizeY": 256,
+        "returned": false,
+        "regionOffsetBits": [
+          "00000000",
+          "00000000",
+          "00000000"
+        ],
+        "regionOffset": "0,0,0"
+      },
+      {
+        "name": "negative-region-x-and-y",
+        "handle": "1099511628032000",
+        "handleBits": "0003e8000003e800",
+        "handleOffsetBits": [
+          "00000000",
+          "00000000",
+          "00000000"
+        ],
+        "handleOffset": "0,0,0",
+        "regionX": -256,
+        "regionY": -256,
+        "regionSizeX": 256,
+        "regionSizeY": 256,
+        "returned": false,
+        "regionOffsetBits": [
+          "00000000",
+          "00000000",
+          "00000000"
+        ],
+        "regionOffset": "0,0,0"
+      },
+      {
+        "name": "region-size-x-zero",
+        "handle": "1099511628032000",
+        "handleBits": "0003e8000003e800",
+        "handleOffsetBits": [
+          "00000000",
+          "00000000",
+          "00000000"
+        ],
+        "handleOffset": "0,0,0",
+        "regionX": 256000,
+        "regionY": 256000,
+        "regionSizeX": 0,
+        "regionSizeY": 256,
+        "returned": false,
+        "regionOffsetBits": [
+          "00000000",
+          "00000000",
+          "00000000"
+        ],
+        "regionOffset": "0,0,0"
+      },
+      {
+        "name": "region-size-y-zero",
+        "handle": "1099511628032000",
+        "handleBits": "0003e8000003e800",
+        "handleOffsetBits": [
+          "00000000",
+          "00000000",
+          "00000000"
+        ],
+        "handleOffset": "0,0,0",
+        "regionX": 256000,
+        "regionY": 256000,
+        "regionSizeX": 256,
+        "regionSizeY": 0,
+        "returned": false,
+        "regionOffsetBits": [
+          "00000000",
+          "00000000",
+          "00000000"
+        ],
+        "regionOffset": "0,0,0"
+      },
+      {
+        "name": "uint-max-x-against-int-max",
+        "handle": "18446744069414584320",
+        "handleBits": "ffffffff00000000",
+        "handleOffsetBits": [
+          "00000000",
+          "00000000",
+          "00000000"
+        ],
+        "handleOffset": "0,0,0",
+        "regionX": 2147483647,
+        "regionY": 0,
+        "regionSizeX": 256,
+        "regionSizeY": 256,
+        "returned": false,
+        "regionOffsetBits": [
+          "00000000",
+          "00000000",
+          "00000000"
+        ],
+        "regionOffset": "0,0,0"
+      },
+      {
+        "name": "uint-max-x-with-a-region-at-the-same-word",
+        "handle": "18446744069414584320",
+        "handleBits": "ffffffff00000000",
+        "handleOffsetBits": [
+          "00000000",
+          "00000000",
+          "00000000"
+        ],
+        "handleOffset": "0,0,0",
+        "regionX": -1,
+        "regionY": 0,
+        "regionSizeX": 256,
+        "regionSizeY": 256,
+        "returned": false,
+        "regionOffsetBits": [
+          "00000000",
+          "00000000",
+          "00000000"
+        ],
+        "regionOffset": "0,0,0"
+      },
+      {
+        "name": "double-sum-inside-where-a-float-sum-would-refuse",
+        "handle": "1099511628032000",
+        "handleBits": "0003e8000003e800",
+        "handleOffsetBits": [
+          "3f7fffff",
+          "00000000",
+          "00000000"
+        ],
+        "handleOffset": "0.99999994,0,0",
+        "regionX": 255745,
+        "regionY": 256000,
+        "regionSizeX": 256,
+        "regionSizeY": 256,
+        "returned": true,
+        "regionOffsetBits": [
+          "43800000",
+          "00000000",
+          "00000000"
+        ],
+        "regionOffset": "256,0,0"
+      }
+    ],
+    "roundTrips": [
+      {
+        "name": "zero",
+        "x": 0,
+        "y": 0,
+        "handle": "0",
+        "handleBits": "0000000000000000",
+        "backToX": 0,
+        "backToY": 0,
+        "roundTripped": true
+      },
+      {
+        "name": "the-handle-the-pin-s-tests-use",
+        "x": 256000,
+        "y": 256000,
+        "handle": "1099511628032000",
+        "handleBits": "0003e8000003e800",
+        "backToX": 256000,
+        "backToY": 256000,
+        "roundTripped": true
+      },
+      {
+        "name": "two-grid-slots-apart",
+        "x": 256000,
+        "y": 256256,
+        "handle": "1099511628032256",
+        "handleBits": "0003e8000003e900",
+        "backToX": 256000,
+        "backToY": 256256,
+        "roundTripped": true
+      },
+      {
+        "name": "one",
+        "x": 1,
+        "y": 2,
+        "handle": "4294967298",
+        "handleBits": "0000000100000002",
+        "backToX": 1,
+        "backToY": 2,
+        "roundTripped": true
+      },
+      {
+        "name": "uint-max-x",
+        "x": 4294967295,
+        "y": 0,
+        "handle": "18446744069414584320",
+        "handleBits": "ffffffff00000000",
+        "backToX": 4294967295,
+        "backToY": 0,
+        "roundTripped": true
+      },
+      {
+        "name": "uint-max-y",
+        "x": 0,
+        "y": 4294967295,
+        "handle": "4294967295",
+        "handleBits": "00000000ffffffff",
+        "backToX": 0,
+        "backToY": 4294967295,
+        "roundTripped": true
+      },
+      {
+        "name": "both-words-uint-max",
+        "x": 4294967295,
+        "y": 4294967295,
+        "handle": "18446744073709551615",
+        "handleBits": "ffffffffffffffff",
+        "backToX": 4294967295,
+        "backToY": 4294967295,
+        "roundTripped": true
+      },
+      {
+        "name": "the-grid-mask-boundary",
+        "x": 16777215,
+        "y": 255,
+        "handle": "72057589742960895",
+        "handleBits": "00ffffff000000ff",
+        "backToX": 16777215,
+        "backToY": 255,
+        "roundTripped": true
+      }
+    ]
+  },
+  "sourceText": [
+    {
+      "name": "llTeleportAgent-miss",
+      "kind": "source-text",
+      "file": "Source/Phlox.ScriptEngine/LSLSystemAPI.cs",
+      "line": 4630,
+      "sourceLine": "                ShoutError(\u0022llTeleportAgent: Could not find landmark \u0027\u0022 \u002B landmark \u002B \u0022\u0027 in the object\u0027s inventory.\u0022);",
+      "fileSha256": "589001e9b8db98475269a32d620cb378c1e8c01a2fd84b5679df7ddaaeb7fb59",
+      "stringLiterals": [
+        "llTeleportAgent: Could not find landmark \u0027",
+        "\u0027 in the object\u0027s inventory."
+      ],
+      "landmark": "My Landmark",
+      "sentence": "llTeleportAgent: Could not find landmark \u0027My Landmark\u0027 in the object\u0027s inventory.",
+      "note": "The miss sentence llTeleportAgent shouts on DEBUG_CHANNEL when the argument is not empty and the prim\u0027s inventory has no such item, or the item is not a landmark, or the asset\u0027s data is empty (LSLSystemAPI.cs 4618-4632). Read out of the pinned source text, not executed: llTeleportAgent needs a script host, a TaskInventory and a World, none of which an oracle can stand up. The recorded sentence is composed from the two string literals on that line with the argument interpolated, which is what the concatenation at 4630 does."
+    },
+    {
+      "name": "landmark-region-not-found",
+      "kind": "source-text",
+      "file": "Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/EntityTransferModule.cs",
+      "line": 1656,
+      "sourceLine": "            remoteClient.SendTeleportFailed(\u0022Landmark region not found\u0022);",
+      "fileSha256": "1776e74bb7a9ccb4977f41820cdf5604f919a7c360ddc46abfc4954fdfd1d581",
+      "stringLiterals": [
+        "Landmark region not found"
+      ],
+      "landmark": null,
+      "sentence": "Landmark region not found",
+      "note": "The refusal RequestTeleportLandmark sends when GridService.GetRegionByUUID (UUID.Zero, lm.RegionID) answers null (EntityTransferModule.cs 1652-1658). Read out of the pinned source text, not executed: the method needs a scene, a ScenePresence, a grid service and an IClientAPI."
+    },
+    {
+      "name": "landmark-region-not-found-hypergrid",
+      "kind": "source-text",
+      "file": "Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/HGEntityTransferModule.cs",
+      "line": 568,
+      "sourceLine": "                remoteClient.SendTeleportFailed(\u0022Landmark region not found\u0022);",
+      "fileSha256": "cacd050babe4a49792deebf0621d8e003a4b8db8e7893ae59080ef0c8fe4df53",
+      "stringLiterals": [
+        "Landmark region not found"
+      ],
+      "landmark": null,
+      "sentence": "Landmark region not found",
+      "note": "The same sentence on the hypergrid leg, at HGEntityTransferModule.cs 568. It is recorded because a port of the landmark door has to answer it twice, once per entity-transfer module."
+    }
+  ]
+}

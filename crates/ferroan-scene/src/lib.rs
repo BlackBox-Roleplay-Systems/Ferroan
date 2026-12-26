@@ -138,6 +138,7 @@ pub mod inventory_transfer;
 pub mod item_delete;
 mod keyframe;
 pub mod land_id;
+pub mod landmark_asset;
 pub mod light_share;
 mod link;
 pub mod linkset_store;
