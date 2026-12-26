@@ -1339,9 +1339,10 @@ fn ll_un_sit_stands_nobody_on_the_calls_that_name_no_sitter() {
 /// like any other.
 ///
 /// The sit path behind the gate — the -2, -1 and 0 codes at 21216-21250 — is
-/// unreachable in a region that carries no experience system, so no item of one
-/// has an `ExperienceID`, and this row records the gate rather than carrying
-/// dead branches for it. These assertions are the handlers' own codes read off
+/// unreachable while the script host registers no experience adapter
+/// (21799-21805), so the `experience_id` the store carries on the item is never
+/// read here, and this row records the gate rather than carrying dead branches
+/// for it. These assertions are the handlers' own codes read off
 /// the pin; they are not a capture of it, and the recording stays pending.
 #[test]
 fn ll_sit_on_link_answers_the_gate_s_codes() {

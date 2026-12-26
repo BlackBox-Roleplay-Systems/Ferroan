@@ -240,12 +240,23 @@ impl Scene {
     /// `GetScriptExperienceId` (21814-21823) returns `UUID.Zero` unless the
     /// adapter is present *and* the script's own inventory item carries a
     /// non-zero `ExperienceID`, which `PhloxExperienceAdapter.GetScriptExperience`
-    /// (`PhloxExperienceAdapter.cs` 230-237) reads with a Zero fallback. A region
-    /// whose NGC experience module is present therefore still answers -3 for
-    /// every script no experience was bound to, exactly as one without the module
-    /// does, and Ferroan carries no experience system, so no item of its has an
-    /// `ExperienceID`. A parseable id answers -3 and the sit path behind it (the
-    /// -2, -1 and 0 codes) is unreachable here; this row records that rather than
+    /// (`PhloxExperienceAdapter.cs` 230-237) reads off the item with a Zero
+    /// fallback. What is missing here is that seam and not the field: the adapter
+    /// is built per call from the region's `IExperienceService` or
+    /// `IExperienceModule` (`GetExperienceAdapter` 21799-21805, with
+    /// `IsAvailable` at `PhloxExperienceAdapter.cs` 48), and this script host
+    /// registers neither, so `GetExperienceModule` is null,
+    /// `GetScriptExperienceId` answers Zero at 21822 and the gate refuses at
+    /// 21833 — for every script this host can run, with the region's module
+    /// present or not. The region side is not what is absent: Ferroan's
+    /// `InventoryItem` carries an `experience_id` column
+    /// (`crates/ferroan-scene/src/objects.rs`), and the region ports the
+    /// experience module's caps
+    /// (`crates/ferroan-region/src/experience_caps.rs`), but nothing on this path
+    /// reads either, the host having no adapter to read them with. A parseable id
+    /// answers -3 and the sit path behind it (the -2, -1 and 0 codes) is
+    /// unreachable here; a later row that wires the host to the module reads the
+    /// stored id and continues into it, so this row records that rather than
     /// carrying dead branches for it. An id the grammar refuses is distinguished
     /// from the zero key by [`crate::omv_uuid_parsed`]: the refusal is the pin's
     /// -1, the zero key a parseable id the gate refuses at 21831 and answers -3.
@@ -272,7 +283,8 @@ impl Scene {
         }
         // The gate refuses a script no experience was bound to (21833, through
         // GetScriptExperienceId 21814-21823), and every script here is one: the
-        // region carries no experience system, so no item has an ExperienceID.
+        // host registers no experience adapter (21799-21805), so the ExperienceID
+        // the inventory item stores is never read on this path.
         SceneAnswer::Value(SceneValue::Int(-3))
     }
 

@@ -67,7 +67,7 @@ the pipeline the seat came from — `Scene::clear_seat` for the viewer's record 
 seat its own pipeline holds, so neither leaves a seat reference behind; nothing
 here stands anyone a third way.
 
-`llSitOnLink` (21196-21252) is the row's recorded divergence. The pin's codes in
+`llSitOnLink` (21196-21252) is the row's recorded gate. The pin's codes in
 its order are -1 for a null host or an id that does not parse, -3
 (`XP_ERROR_NOT_EXPERIENCE`) when `HasExperiencePermission` (21829-21844)
 refuses, then the sit path's -2 already seated, -1 no part, -2 occupied and 0
@@ -77,13 +77,21 @@ null adapter (21836). The second is what decides it here, and it does not depend
 on the adapter — `GetScriptExperienceId` (21814-21823) returns `UUID.Zero` unless
 the adapter is present *and* the script's own inventory item carries a non-zero
 `ExperienceID`, which `PhloxExperienceAdapter.GetScriptExperience`
-(`PhloxExperienceAdapter.cs` 230-237) reads with a Zero fallback. A region whose
-NGC experience module is present therefore answers -3 for every script no
-experience was bound to, exactly as one without the module does, and Ferroan
-carries no experience system, so no item of its has one: a parseable id answers
--3, and an id the grammar refuses — distinguished from the zero key by
-`omv_uuid_parsed` — answers -1. The sit path behind the gate is unreachable here,
-so the row records the gate rather than carrying dead branches for it. The pin's
+(`PhloxExperienceAdapter.cs` 230-237) reads off the item with a Zero fallback.
+What this host is missing is that seam and not the field: the adapter is built
+per call from the region's `IExperienceService` or `IExperienceModule`
+(`GetExperienceAdapter` 21799-21805, with `IsAvailable` at
+`PhloxExperienceAdapter.cs` 48) and the script host registers neither, so
+`GetExperienceModule` is null and the item's id is never read — for every script,
+with the region's module present or not. The region side does carry both:
+Ferroan's `InventoryItem` has an `experience_id` column
+(`crates/ferroan-scene/src/objects.rs`) and the region ports the experience
+module's caps (`crates/ferroan-region/src/experience_caps.rs`), and nothing on
+this path reads either. So a parseable id answers -3, and an id the grammar
+refuses — distinguished from the zero key by `omv_uuid_parsed` — answers -1. The
+sit path behind the gate is unreachable here, and a later row that wires the host
+to the module reads the stored id and continues into it; this row records the
+gate rather than carrying dead branches for it. The pin's
 YEngine side carries a second `llSitOnLink` (`LSL_Api.cs` 19214-19269) on SL's
 `SIT_*` codes (`LSL_Constants.cs` 1092-1099, with `SIT_OK` 1318), where the same
 script answers -1 and a region with no experience module answers 0; the row

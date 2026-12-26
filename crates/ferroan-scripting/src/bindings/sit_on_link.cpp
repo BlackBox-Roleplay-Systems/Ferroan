@@ -17,11 +17,13 @@
 // `GetScriptExperienceId` (21814-21823) reads the script's own inventory item's
 // `ExperienceID` (`PhloxExperienceAdapter.cs` 230-237) and answers Zero when no
 // experience was bound, so a region carrying the NGC experience module answers
-// -3 all the same. Ferroan carries no experience system, so every script here is
-// that script and a parseable id answers -3. The YEngine side of the pin carries
-// a second `llSitOnLink` (`LSL_Api.cs` 19214-19269) on SL's `SIT_*` codes, where
-// the same script answers -1 and a region with no experience module answers 0;
-// this row follows the Phlox body, the engine the script oracle runs. The
+// -3 all the same. What this script host registers is no adapter at all
+// (`GetExperienceAdapter` 21799-21805), so the `ExperienceID` the inventory item
+// stores is never read on this path and a parseable id answers -3. The YEngine
+// side of the pin carries a second `llSitOnLink` (`LSL_Api.cs` 19214-19269) on
+// SL's `SIT_*` codes, where the same script answers -1 and a region with no
+// experience module answers 0; this row follows the Phlox body, the engine the
+// script oracle runs. The
 // key crosses through `scene_key`'s buffer form. The frame thread answers this
 // call (D39): the handler in crates/ferroan-scene/src/frame/scene_sit_target.rs
 // carries the gate and the codes; the sit path behind it is Q198/Q199a/Q199b's
