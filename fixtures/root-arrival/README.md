@@ -1,16 +1,27 @@
 # Root-arrival service reporting
 
-These requests, replies and the two online observations were captured from
+These requests, replies and the online observations were captured from
 Tranquillity Pin10 (`7dbaf74dd6d4c520d31875b7e37a31fade29323a`) on the local
 test grid, with the Jolt physics module selected, so the region placed the
 avatar through `JoltScene.CreateAvatar` and reported the centre it created the
-character at. One run holds both logins.
+character at. One run holds both logins. The file carries one pair of
+observations per physics regime, so it is made from two runs and not from one
+(Q833):
 
 ```sh
 cargo xtask live build
 cargo xtask live --port-base <a free base> run login grid --physics jolt
-cargo xtask live root-arrival-fixtures <the run's grid capture directory>
+cargo xtask live --port-base <a free base> run login grid --physics basicphysics
+cargo xtask live root-arrival-fixtures <the Jolt run's grid capture directory> \
+    <the BasicPhysics run's grid capture directory>
 ```
+
+Each directory's regime is read out of its own `home/config/RegionServer.ini`,
+the key the harness wrote, and not taken from the command line: an extractor
+that took it on trust could label a Jolt run's observations as a no-module
+run's, after which the gate would compare a Ferroan run against numbers no C#
+region produced. Two directories that selected the same regime are refused, and
+so is one directory alone.
 
 `PresenceDetector.DoOnMakeRootAgent` calls `ReportAgent(session, region)`.
 `ActivityDetector.DoOnMakeRootAgent` calls `SetLastPosition(user, region,
@@ -21,18 +32,23 @@ records Presence first (record 36), then GridUser (record 38). Form field order,
 percent escaping, response status, content type and XML bytes are retained.
 The test agent/region and generated session UUIDs use the same placeholders as
 [the earlier region login fixtures](../region-login/README.md). The two
-exchanges are the **first** login's: the relog appends another `setposition` to
-the live capture, and the extractor selects the first leg's out of it.
+exchanges are the **first** login's, taken from the first directory: the relog
+appends another `setposition` to the live capture, and the extractor selects the
+first leg's out of it.
 
 The online probe queries Robust before logging out and while continuing to
 drive the bot's circuit. It requires the current user/session, Presence RegionID,
 GridUser Online/LastRegionID, and exact horizontal coordinates on the received
 arrival. A C# login run logs in twice, and the second login arrives at the row
-the first one's logout left, so the run holds two observations and the fixture
-carries both: `online` for the first and `online_second` for the second. Each
-leg is compared with its own and not with the other's, on all three axes, with
-no tolerance added. Two independent runs of the same scenario extracted this
-file byte for byte.
+the first one's logout left, so each run holds two observations and the fixture
+carries both legs of both regimes: `online` and `online_second` for the run that
+selected Jolt — the fixture's original names, which the blocks the earlier rows
+recorded were read under — and `online_basic` and `online_second_basic` for the
+run that selected BasicPhysics. Each leg is compared with its own and not with
+the other's, in its own regime and not in another's, on all three axes, with no
+tolerance added. The Jolt blocks and the `services` block below were measured in
+six independent C# runs of the same scenario and agree in all six, and the
+BasicPhysics pair in two.
 
 ## What is read
 
@@ -51,6 +67,17 @@ file byte for byte.
   in, so a position a hair off a cell corner reads the blend and not the cell.
   Both legs' look-at and handle equal the first leg's, and on both the stored
   row equals that leg's own observed arrival.
+- `online_basic.last_position` and `online_basic.arrival_position`, both
+  `[128.0, 128.0, 25.96000099182129]`, and `online_second_basic`'s, both
+  `[128.0, 128.0, 27.100000381469727]` — the same region without the module,
+  where `CreateAvatar` answers `PhysicsActor.Null` and `ArrivalCentreZ` gives
+  the asked Z (1216-1217). Ferroan's own non-Jolt runs read the second of these
+  two bit for bit. A C# run that selected no module at all reads
+  `[128.0, 128.0, 26.0340576171875]` on its second leg, which neither Ferroan
+  run reproduces; that is recorded in [docs/found/Q833.md](../../docs/found/Q833.md)
+  and not compared, because a Ferroan region's ini carries `physics = Jolt` and
+  nothing else, so a Ferroan run that selected no module and one that selected
+  BasicPhysics are one region reading one ini.
 - `services.griduser-setposition` — the form the region posted, whose `Position`
   carries the first centre as `26.06`, its f32 spelling.
 
@@ -60,14 +87,11 @@ matching position/handle/look in that leg's UDP capture; it rejects ambiguous
 HTTP pairings.
 
 Rust checks the same online state and compares the captured C# region, handle,
-look and — on a run that selected Jolt, the regime this capture was taken in —
-all three coordinates of the stored row, exactly and with no tolerance. A run
-that selected no physics module compares no coordinate: the lateral pair above
-is the Jolt character's settle offset, which neither side produces without the
-module, and its Z is the asked Z on both sides, so all three of the fixture's
-numbers are outside what this capture describes. The HTTP form comparison in
-`xtask/src/grid_capture.rs` still retains every field and the exact field
-ordering while waiving Z, which is pending P2.0e and is a different row; the
-fixture form tests use the captured position to prove exact C# serialization.
-No passwords, live session identities or raw captures are committed. Firestorm
-remains pending.
+look and all three coordinates of the stored row against the block its own leg
+and its own regime select, exactly and with no tolerance. A regime the fixture
+holds no pair for is refused by name rather than waived. The HTTP form
+comparison in `xtask/src/grid_capture.rs` still retains every field and the
+exact field ordering while waiving Z, which is pending P2.0e and is a different
+row; the fixture form tests use the captured position to prove exact C#
+serialization. No passwords, live session identities or raw captures are
+committed. Firestorm remains pending.
