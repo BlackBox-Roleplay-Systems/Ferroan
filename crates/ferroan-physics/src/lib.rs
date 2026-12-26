@@ -325,7 +325,7 @@ pub use targets::{
     MIN_HOVER_DAMPING_VELOCITY, SCRIPT_HOVER_DAMPING, STEP_SECONDS, height_above, hover,
     move_to_velocity,
 };
-pub use terrain::{GroundMapError, GroundSpan, TerrainOwner, pad_heightfield};
+pub use terrain::{GroundMapError, GroundSpan, TerrainOwner, pad_heightfield, terrain_height_at};
 pub use terrain_probe::{
     MAX_PROBE_TOKEN_BYTES, TerrainProbeBackend, TerrainProbeFilter, TerrainProbeHeightmap,
     TerrainProbeHit, TerrainProbeScene, terrain_command_lines,

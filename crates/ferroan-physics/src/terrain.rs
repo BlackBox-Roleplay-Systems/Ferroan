@@ -89,6 +89,79 @@ pub fn pad_heightfield(width: i32, height: i32, samples: &[f32]) -> Option<Vec<f
     Some(field)
 }
 
+/// `TerrainHeightAt`'s blend of the four samples around a position
+/// (`JoltScene.cs` 281 at Pin10, 209 at Pin9), the one place that arithmetic's
+/// order lives. Every reader of a cooked or an uncooked field goes through it,
+/// so the arrival centre, the vehicle hover and the load-time unbury cannot
+/// disagree about a rounding: the products are summed left to right, each
+/// product left to right, in f32.
+pub(crate) fn blend(h00: f32, h10: f32, h01: f32, h11: f32, fx: f32, fy: f32) -> f32 {
+    h00 * (1.0 - fx) * (1.0 - fy) + h10 * fx * (1.0 - fy) + h01 * (1.0 - fx) * fy + h11 * fx * fy
+}
+
+/// The position the pin clamps to, and the cell and fraction it leaves:
+/// `Math.Clamp(x, 0f, m - 1.001f)` and `x0 = (int)x, fx = x - x0`
+/// (`JoltScene.cs` 273-276 at Pin10). `m` is the cooked side, the longer side
+/// of the map plus one. A coordinate that is not finite stays one: C#'s
+/// `Math.Clamp` compares and returns the value it was given, and a cast of NaN
+/// to an integer is zero, so the blend stays NaN and a caller that cannot use
+/// NaN refuses it first, as `ArrivalCentreZ` does (`JoltScene.cs` 1216-1217).
+pub(crate) fn clamp_and_split(value: f32, m: usize) -> (usize, f32) {
+    let limit = m as f32 - 1.001;
+    let value = value.clamp(0.0, limit);
+    let whole = value as usize;
+    (whole, value - whole as f32)
+}
+
+/// `TerrainHeightAt` (`JoltScene.cs` 269-282 at Pin10, 195-210 at Pin9) read
+/// over the region's own row-major map, without cooking it first.
+///
+/// `width` and `height` are the region sizes in metres and `samples` holds at
+/// least `height * width` floats in order `y * width + x` — the row
+/// [`pad_heightfield`] is given, and what a region's heightmap carries. The
+/// cooked field is `max(width, height) + 1` on a side and duplicates the last
+/// real sample along its far row and column, so a reader over the source clamps
+/// each of the four sample indices to the last real one instead. That is the
+/// same number without the allocation, and the test in this module proves it
+/// against [`pad_heightfield`] and [`GroundSpan::height_at`] bit for bit on a
+/// slope, at an edge, on a square map and on a non-square one.
+///
+/// A map with no samples, or a side with no cell on it, reads 0 — the pin's
+/// `f == null || m < 2` arm (`JoltScene.cs` 271-272), which is also what leaves
+/// `CreateAvatar`'s `terrainZ` at NaN when the region has no field
+/// (1180-1188). No new bound enters here: every index the read takes is
+/// bounded by `samples.len()`, and a side past [`REGION_EDGE_M`] is refused as
+/// `terrain.edge` where the map is built, not where it is read.
+pub fn terrain_height_at(width: i32, height: i32, samples: &[f32], x: f32, y: f32) -> f32 {
+    let (Ok(width), Ok(height)) = (usize::try_from(width), usize::try_from(height)) else {
+        return 0.0;
+    };
+    if width < 1 || height < 1 {
+        return 0.0;
+    }
+    let Some(need) = width.checked_mul(height) else {
+        return 0.0;
+    };
+    if samples.len() < need {
+        return 0.0;
+    }
+    let m = width.max(height) + 1;
+    let (x0, fx) = clamp_and_split(x, m);
+    let (y0, fy) = clamp_and_split(y, m);
+    // The cooked field's far row and column hold the last real sample, so an
+    // index past either side reads that one.
+    let at =
+        |column: usize, row: usize| samples[row.min(height - 1) * width + column.min(width - 1)];
+    blend(
+        at(x0, y0),
+        at(x0 + 1, y0),
+        at(x0, y0 + 1),
+        at(x0 + 1, y0 + 1),
+        fx,
+        fy,
+    )
+}
+
 /// Ground supplied to a target controller. Clones share the padded region map.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroundSpan(Option<std::sync::Arc<Heightfield>>);
@@ -173,19 +246,11 @@ impl GroundSpan {
     pub(crate) fn height_at(&self, x: f32, y: f32, flat: f32) -> f32 {
         let Some(field) = &self.0 else { return flat };
         let m = field.stride;
-        let edge = m as f32 - 1.001;
-        let x = x.clamp(0.0, edge);
-        let y = y.clamp(0.0, edge);
-        let x0 = x as usize;
-        let y0 = y as usize;
-        let fx = x - x0 as f32;
-        let fy = y - y0 as f32;
+        let (x0, fx) = clamp_and_split(x, m);
+        let (y0, fy) = clamp_and_split(y, m);
         let i = y0 * m + x0;
         let f = &field.samples;
-        f[i] * (1.0 - fx) * (1.0 - fy)
-            + f[i + 1] * fx * (1.0 - fy)
-            + f[i + m] * (1.0 - fx) * fy
-            + f[i + m + 1] * fx * fy
+        blend(f[i], f[i + 1], f[i + m], f[i + m + 1], fx, fy)
     }
 }
 
@@ -301,6 +366,161 @@ mod tests {
         assert_eq!(ground.height_at(0.25, 0.5, 0.0), 6.0);
         assert_eq!(ground.height_at(1.5, 2.0, 0.0), 26.0);
         assert_eq!(ground.height_at(-1.0, 0.5, 0.0), 4.0);
+    }
+
+    /// `TerrainHeightAt` transcribed a second time, from the C# at
+    /// `JoltScene.cs` 269-282 (Pin10) over the square `SetTerrain` cooks. The
+    /// duplication is the point: an expected height that the reader under test
+    /// also produces cannot see a changed blend order, a changed clamp or a
+    /// swapped corner, and this one can. Every map the tests below cook is well
+    /// inside [`REGION_EDGE_M`], so the clamp leaves the truncated coordinate at
+    /// `m - 2` and the four indices stay inside the square.
+    fn pin_transcribed(field: &[f32], m: usize, x: f32, y: f32) -> f32 {
+        let limit = m as f32 - 1.001;
+        let clamp = |value: f32| -> f32 {
+            if value < 0.0 {
+                0.0
+            } else if value > limit {
+                limit
+            } else {
+                value
+            }
+        };
+        let x = clamp(x);
+        let y = clamp(y);
+        let x0 = x as usize;
+        let y0 = y as usize;
+        let fx = x - x0 as f32;
+        let fy = y - y0 as f32;
+        let h00 = field[y0 * m + x0];
+        let h10 = field[y0 * m + x0 + 1];
+        let h01 = field[(y0 + 1) * m + x0];
+        let h11 = field[(y0 + 1) * m + x0 + 1];
+        h00 * (1.0 - fx) * (1.0 - fy)
+            + h10 * fx * (1.0 - fy)
+            + h01 * (1.0 - fx) * fy
+            + h11 * fx * fy
+    }
+
+    /// The two readers of `TerrainHeightAt` are one number.
+    /// [`terrain_height_at`] reads the region's own row-major map,
+    /// [`GroundSpan::height_at`] reads the square [`pad_heightfield`] cooks, and
+    /// [`pin_transcribed`] is the C# over that square. On a slope, at the far
+    /// edge, outside the map and on a non-square map — where the cooked field's
+    /// far row *and* its far column each duplicate a real sample — all three
+    /// agree bit for bit, which is what lets the scene read the arrival terrain
+    /// off the map it holds and the worker read the collision surface off the
+    /// field it cooked and still stand on one ground.
+    #[test]
+    fn the_uncooked_read_is_the_cooked_read_and_the_pins_on_a_slope_and_at_an_edge() {
+        for (width, height) in [(5i32, 5i32), (5i32, 3i32), (3i32, 5i32)] {
+            let cells: Vec<f32> = (0..(width * height) as usize)
+                .map(|i| {
+                    1.0 + (i % width as usize) as f32 * 0.3 + (i / width as usize) as f32 * 0.11
+                })
+                .collect();
+            let m = width.max(height) as usize + 1;
+            let cooked = pad_heightfield(width, height, &cells).expect("pad");
+            assert_eq!(cooked.len(), m * m, "the cooked field is a square");
+            let span = super::GroundSpan::from_heightmap(width, height, &cells).expect("span");
+            let last = (width - 1) as f32;
+            let top = (height - 1) as f32;
+            let positions = [
+                (0.0, 0.0),
+                (0.1, 0.2),
+                (1.3, 2.7),
+                (last * 0.7, top * 0.3),
+                (last, top),
+                (last + 0.5, top + 0.5),
+                (m as f32 - 1.001, 0.0),
+                (0.0, m as f32 - 1.001),
+                (64.0, -64.0),
+                (-0.5, 7.0),
+            ];
+            for (x, y) in positions {
+                let read = super::terrain_height_at(width, height, &cells, x, y);
+                assert_eq!(
+                    read.to_bits(),
+                    span.height_at(x, y, 0.0).to_bits(),
+                    "the uncooked read and the cooked one disagree at {x} {y} on {width}x{height}"
+                );
+                assert_eq!(
+                    read.to_bits(),
+                    pin_transcribed(&cooked, m, x, y).to_bits(),
+                    "the read and the pin's own method disagree at {x} {y} on {width}x{height}"
+                );
+            }
+            // A coordinate that is not finite stays one through C#'s clamp and
+            // its cast of NaN, and the blend carries it. `ArrivalCentreZ`
+            // refuses a non-finite terrain height and answers the asked Z
+            // (`JoltScene.cs` 1216-1217), which is what makes carrying it
+            // faithful rather than a NaN on the wire.
+            for read in [
+                super::terrain_height_at(width, height, &cells, f32::NAN, 0.0),
+                span.height_at(f32::NAN, 0.0, 0.0),
+                pin_transcribed(&cooked, m, f32::NAN, 0.0),
+            ] {
+                assert!(read.is_nan(), "a NaN coordinate stays NaN");
+            }
+        }
+    }
+
+    /// The pin's `f == null || m < 2` arm (`JoltScene.cs` 271-272). No samples to
+    /// read, a map shorter than its own size, or a side with no cell on it each
+    /// read 0 and refuse nothing: a region has no field only before its first
+    /// `SetTerrain`, and `CreateAvatar` turns that 0 into a seat and a NaN
+    /// `terrainZ` into the asked Z.
+    #[test]
+    fn a_read_over_no_field_answers_zero_as_the_pins_null_arm_does() {
+        let cells = [1.0f32, 2.0, 3.0, 4.0];
+        assert_eq!(
+            super::terrain_height_at(2, 2, &cells, 0.5, 0.5),
+            2.5,
+            "the interior of a two-by-two map is the mean of its four samples"
+        );
+        assert_eq!(
+            super::terrain_height_at(2, 2, &[], 0.5, 0.5),
+            0.0,
+            "no samples"
+        );
+        assert_eq!(
+            super::terrain_height_at(2, 2, &cells[..2], 0.5, 0.5),
+            0.0,
+            "a map shorter than its own size"
+        );
+        assert_eq!(
+            super::terrain_height_at(0, 2, &cells, 0.5, 0.5),
+            0.0,
+            "a side with no cell on it"
+        );
+        assert_eq!(super::terrain_height_at(0, 0, &cells, 0.5, 0.5), 0.0);
+        assert_eq!(
+            super::terrain_height_at(-3, 2, &cells, 0.5, 0.5),
+            0.0,
+            "a negative side"
+        );
+    }
+
+    /// Q833's fault, in miniature. A position a fraction of a millimetre off a
+    /// cell corner blends the four samples around it, while the integer cell the
+    /// stand-in steps against reads that cell alone. The two answers are not the
+    /// same number and the difference is small — two ULP of the centre on the
+    /// generated island — so only a bit-exact comparison sees it, and a live
+    /// login's second observation is where it shows.
+    #[test]
+    fn a_position_off_a_corner_is_not_the_cell_it_falls_in() {
+        let cells: Vec<f32> = (0..16)
+            .map(|i| (i % 4) as f32 * 0.5 + (i / 4) as f32 * 0.25)
+            .collect();
+        let off = 1.0f32 + 1.0e-4;
+        let read = super::terrain_height_at(4, 4, &cells, off, off);
+        // The cell the position falls in, `y * width + x` at (1, 1).
+        let cell = cells[4 + 1];
+        assert_ne!(read.to_bits(), cell.to_bits(), "the blend is not the cell");
+        assert!(
+            (read - cell).abs() < 1.0e-3,
+            "the blend read {read} against the cell's {cell}"
+        );
     }
 
     /// `from_field`'s two refusals. [`GroundSpan::from_heightmap`] makes the
