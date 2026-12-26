@@ -19,8 +19,8 @@
 //! restore's completion form, `restore_script_async`, the shape the frame's
 //! restart arm rides so a parked drive cannot deadlock the loop that owes it
 //! an answer. The tests at the file's end cover both halves' answers: the
-//! free loop, the stopped thread, the bound that runs out, and the restore
-//! that returns while the loop is parked.
+//! free loop, the stopped thread, the bound that runs out with the save
+//! answering after it, and the restore that returns while the loop is parked.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -615,7 +615,10 @@ fn a_bounded_save_answers_when_the_command_loop_is_free() {
             assert!(!entries[0].state.is_empty(), "the payload is not empty");
         }
         BoundedSave::Refused(error) => panic!("the free loop refused the save: {error}"),
-        BoundedSave::Expired => panic!("the free loop crossed a 30 s bound"),
+        BoundedSave::SavedAfterBound(entries) => panic!(
+            "the free loop crossed a 30 s bound and answered {} entries after it",
+            entries.len()
+        ),
     }
 
     thread.stop().unwrap();
@@ -632,22 +635,30 @@ fn a_bounded_save_of_a_stopped_thread_is_refused() {
     match thread.save_scripts_within(Duration::from_secs(30)) {
         BoundedSave::Refused(_) => {}
         BoundedSave::Saved(entries) => panic!("a stopped thread saved {} entries", entries.len()),
-        BoundedSave::Expired => panic!("a stopped thread crossed the bound instead of refusing"),
+        BoundedSave::SavedAfterBound(entries) => panic!(
+            "a stopped thread crossed the bound and answered {} entries after it",
+            entries.len()
+        ),
     }
 }
 
 /// The bound runs out when a script still inside an execute call holds the
-/// command loop (Q802's expiry): the save stands in the queue behind the
-/// drive, the script's one `llGetTime` scene call blocks the drive until the
-/// test releases it, and `save_scripts_within` answers `Expired` — carrying
-/// nothing new, the entries an earlier save left stand. The release lets the
-/// drive finish, the start's completion runs on the worker, and the thread
-/// stops cleanly; the expired save's own reply rides a channel the wait has
-/// already dropped.
+/// command loop, and the save answers anyway once that drive returns (Q802's
+/// crossing): the save stands in the queue behind the drive, the script's one
+/// `llGetTime` scene call blocks the drive until the test releases it, and
+/// `save_scripts_within` reports the crossing on `script.save-bound` and keeps
+/// its reply — so the payloads the loop writes when the drive finishes are the
+/// ones the caller gets, and not a save that carried nothing.
+///
+/// The save runs on its own thread because it now waits past its bound: with
+/// the drive parked, a caller on this thread would block until the release.
+/// The first assertion is the crossing itself — nothing answered while the
+/// drive stood in the bridge — and the second is what the dropped reply used
+/// to lose: the held session's own payload, arriving after the bound.
 #[test]
-fn a_bounded_save_that_crosses_its_bound_expires() {
+fn a_save_that_crossed_its_bound_answers_when_the_drive_in_flight_returns() {
     let (gate_tx, gate_rx) = mpsc::sync_channel::<()>(1);
-    let mut thread = ScriptThread::start().unwrap();
+    let mut thread = Arc::new(ScriptThread::start().unwrap());
     thread
         .set_scene_bridge(Arc::new(BlockingBridge {
             gate: Mutex::new(Some(gate_rx)),
@@ -681,25 +692,57 @@ fn a_bounded_save_that_crosses_its_bound_expires() {
         )
         .unwrap();
 
-    match thread.save_scripts_within(Duration::from_millis(200)) {
-        BoundedSave::Expired => {}
-        BoundedSave::Saved(entries) => panic!(
-            "the save answered {} entries while its drive was still in flight",
-            entries.len()
-        ),
-        BoundedSave::Refused(error) => {
-            panic!("the parked loop refused the save instead of expiring: {error}")
-        }
-    }
+    // The save, from its own thread, with a bound far shorter than the wait
+    // the parked drive costs.
+    let (answer_tx, answer_rx) = mpsc::channel();
+    let saver = {
+        let thread = Arc::clone(&thread);
+        std::thread::spawn(move || {
+            let _ = answer_tx.send(thread.save_scripts_within(Duration::from_millis(200)));
+        })
+    };
 
-    // Release the bridge: the drive finishes and the start's completion runs
-    // on the worker, ahead of the expired save still queued behind it.
+    // The bound ran out and the drive is still in flight, so the save is still
+    // waiting on a reply the loop has not come to.
+    assert!(
+        answer_rx
+            .recv_timeout(Duration::from_millis(1_000))
+            .is_err(),
+        "the save answered while its drive was still in flight"
+    );
+
+    // Release the bridge: the drive finishes, the start's completion runs on
+    // the worker, and the command loop takes the save queued behind it and
+    // answers it.
     gate_tx.send(()).unwrap();
     done_rx
         .recv_timeout(WAIT)
         .expect("the start's completion ran once the drive finished")
         .expect("the start ran");
 
+    match answer_rx.recv_timeout(WAIT) {
+        Ok(BoundedSave::SavedAfterBound(entries)) => {
+            assert_eq!(
+                entries.len(),
+                1,
+                "the save that crossed its bound carried the held session"
+            );
+            assert_eq!(entries[0].item, item);
+            assert_eq!(entries[0].asset, asset(21));
+            assert!(!entries[0].state.is_empty(), "the payload is not empty");
+        }
+        Ok(BoundedSave::Saved(entries)) => panic!(
+            "the save answered {} entries inside its 200 ms bound, with the drive still in flight",
+            entries.len()
+        ),
+        Ok(BoundedSave::Refused(error)) => {
+            panic!("the parked loop refused the save instead of answering it late: {error}")
+        }
+        Err(error) => panic!("the save never answered once its drive returned: {error}"),
+    }
+
+    saver.join().unwrap();
+    let thread = Arc::get_mut(&mut thread).expect("the saver thread let the thread go");
     thread.stop().unwrap();
 }
 
@@ -804,15 +847,15 @@ fn an_async_restore_returns_while_the_command_loop_is_parked() {
 /// What a region restart's restore seats, read where the frame reads it
 /// (Q802).
 ///
-/// The arm's `if let Some(routing)` guard (`thread.rs` 8024) does two things,
+/// The arm's `if let Some(routing)` guard (`thread.rs` 8044) does two things,
 /// and this test carries two observations rather than one because the two
 /// are observed by different means: the seat by what the script survives,
 /// the mark by the accessor the frame's own run-time calls go through.
 ///
 /// The service bodies. `llGetNextEmail`'s body is registered
-/// unconditionally (`email_registrations`, `thread.rs` 6913-6915, boxing
+/// unconditionally (`email_registrations`, `thread.rs` 6933-6935, boxing
 /// `None` when the session carries no ask), and the lane's no-body fault
-/// closes the session (`thread.rs` 6928-6929) — so with the seat call removed
+/// closes the session (`thread.rs` 6948-6949) — so with the seat call removed
 /// the script dies at the call, the session is retired, and the say after it
 /// never arrives; that is where `wait_finished` below surfaces it, as a held
 /// session that is no longer held. The thread boxes no service source here,
@@ -823,9 +866,9 @@ fn an_async_restore_returns_while_the_command_loop_is_parked() {
 ///
 /// The run-time mark. `SharedRuntime::runtime_s` answers `None` when no mark
 /// is held (`runtime.rs` 467-472), and the `Command::Restore` arm's only mark
-/// is the one inside the guard (`thread.rs` 8034) — the other two publish
+/// is the one inside the guard (`thread.rs` 8054) — the other two publish
 /// sites belong to `Command::RegionStart` and `Command::RegionStartDocument`
-/// (`thread.rs` 7195 and 7478). So a routed restore answers `Some` and an
+/// (`thread.rs` 7215 and 7498). So a routed restore answers `Some` and an
 /// unrouted one `None`. That pair, and not a script's `llGetTime`, is the
 /// observation: the frame answers that call from the mark on its own thread
 /// (`bindings/get_time.cpp` 11-16), so a thread-level bridge that answers
