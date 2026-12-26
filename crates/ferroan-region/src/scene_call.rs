@@ -560,6 +560,16 @@ pub(super) fn scene_call_with_address(
             // and answers with no group if it is reached directly.
             SceneAnswer::Ready(Ok(SceneReply::Missing))
         }
+        SceneCall::GroupChat(_) => {
+            // Q753: the same routing. A group chat session's four dialogs are
+            // answered by the module over the caps registry's event queues and
+            // carry no reply, so reaching the frame means no module was
+            // installed — which is the shipped configuration, `[Groups]
+            // MessagingModule` unset. The pin raises `OnInstantMessage` with no
+            // handler in that case and the viewer is given nothing, so the
+            // answer is the post's own: accepted, nothing to read back.
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        }
         SceneCall::SetRegionInfo(_) => {
             // The login-scene closure routes this call to the region's write
             // queue before it reaches the frame; the arm keeps the match
