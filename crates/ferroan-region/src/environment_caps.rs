@@ -500,15 +500,14 @@ impl EnvironmentCaps {
         // the query first and never consults the flag. An unbound gate refuses
         // this arm with the 501 `bind_gate` documents, and the parcel arm serves.
         let estate = match query {
-            EnvironmentCapsQuery::Parsed {
-                parcel,
-                track: _,
-            } if parcel == REGION_PARCEL => match self.gate.get() {
-                Some(gate) => gate.can_issue_estate_command(exchange.agent_id),
-                None => {
-                    return status(StatusCode::NOT_IMPLEMENTED, Vec::new());
+            EnvironmentCapsQuery::Parsed { parcel, track: _ } if parcel == REGION_PARCEL => {
+                match self.gate.get() {
+                    Some(gate) => gate.can_issue_estate_command(exchange.agent_id),
+                    None => {
+                        return status(StatusCode::NOT_IMPLEMENTED, Vec::new());
+                    }
                 }
-            },
+            }
             _ => true,
         };
         let pending = match frame.environment_caps_write(exchange.agent_id, query, estate) {
@@ -593,7 +592,12 @@ impl EnvironmentCaps {
                 // and the same default when one does not, so the difference is
                 // only that 587's `Clone()` makes a copy of the default and the
                 // getter would hand over the live one.
-                runtime.environment.lock().await.region_environment().cloned()
+                runtime
+                    .environment
+                    .lock()
+                    .await
+                    .region_environment()
+                    .cloned()
             } else {
                 cell
             };
@@ -608,7 +612,10 @@ impl EnvironmentCaps {
                     match held.default_environment() {
                         Some(default) => default.clone_via_osd(),
                         None => {
-                            return status(StatusCode::OK, ext_failure_body(&threw_ext(&self.name)));
+                            return status(
+                                StatusCode::OK,
+                                ext_failure_body(&threw_ext(&self.name)),
+                            );
                         }
                     }
                 }
@@ -1012,7 +1019,9 @@ fn threw_region(name: &str) -> String {
 
 /// 772's `String.Format`, on `m_scene.Name`.
 fn wrong_format(name: &str) -> String {
-    format!("Environment settings for region {name} were not in the expected format, settings not saved.")
+    format!(
+        "Environment settings for region {name} were not in the expected format, settings not saved."
+    )
 }
 
 /// 524-546: the two query values `SetExtEnvironmentSettings` reads and the
@@ -1538,7 +1547,10 @@ mod tests {
             store,
             TEST_REGION.to_string(),
         ));
-        caps.bind(registry(VIEWER), Arc::new(tokio::sync::Mutex::new(environment)));
+        caps.bind(
+            registry(VIEWER),
+            Arc::new(tokio::sync::Mutex::new(environment)),
+        );
         caps.bind_gate(gate);
         caps.bind_assets(None);
         caps
@@ -1762,7 +1774,13 @@ mod tests {
         for method in ["PUT", "POST"] {
             let before = slot(&caps).await.to_osd();
             let answer = caps
-                .handle(request(EXT_ENVIRONMENT_CAP, method, "", VIEWER, body.clone()))
+                .handle(request(
+                    EXT_ENVIRONMENT_CAP,
+                    method,
+                    "",
+                    VIEWER,
+                    body.clone(),
+                ))
                 .await;
             assert_eq!(
                 answer.status,
@@ -1868,11 +1886,7 @@ mod tests {
             StatusCode::OK,
             "POST: 806 answers 200, not the 405 the review found"
         );
-        assert_eq!(
-            answer.body,
-            pin_region_outcome(true, None),
-            "POST: 796-806"
-        );
+        assert_eq!(answer.body, pin_region_outcome(true, None), "POST: 796-806");
         assert_stored(
             &before,
             &slot(&caps).await,
@@ -1920,9 +1934,7 @@ mod tests {
             .wait()
             .await
             .expect("the frame answered");
-        let environment = facts
-            .parcel_environment
-            .expect("the cell the write stored");
+        let environment = facts.parcel_environment.expect("the cell the write stored");
         assert_stored(
             &cell_tree("single"),
             &environment,
@@ -1946,7 +1958,8 @@ mod tests {
         let hold = seated(&frame, VIEWER).await;
         let caps = wired(frame, Some(store_in(&dir)), gate_for(VIEWER), environment);
         let body = b"<llsd><map><key>environment</key><map><key>day_asset</key><string>\
-                      00000000-0000-0000-0000-000000000000</string></map></map></llsd>".to_vec();
+                      00000000-0000-0000-0000-000000000000</string></map></map></llsd>"
+            .to_vec();
         let answer = caps
             .handle(request(EXT_ENVIRONMENT_CAP, "PUT", "", VIEWER, body))
             .await;
@@ -1982,7 +1995,13 @@ mod tests {
         let cases: &[(Uuid, &str, &str, Vec<u8>, &str)] = &[
             (STRANGER, "PUT", "", body.clone(), COULD_NOT_LOCATE),
             (VIEWER, "PUT", "parcelid=zz", body.clone(), FAILED_TO_DECODE),
-            (VIEWER, "PUT", "trackno=0", body.clone(), TRACK_NOT_SUPPORTED),
+            (
+                VIEWER,
+                "PUT",
+                "trackno=0",
+                body.clone(),
+                TRACK_NOT_SUPPORTED,
+            ),
             (VIEWER, "PUT", "parcelid=99", body.clone(), NO_PARCEL),
             (VIEWER, "PUT", "parcelid=1", body.clone(), NO_PARCEL_RIGHT),
             (
@@ -2003,7 +2022,13 @@ mod tests {
         ];
         for (agent, method, query, body, message) in cases {
             let answer = caps
-                .handle(request(EXT_ENVIRONMENT_CAP, method, query, *agent, body.clone()))
+                .handle(request(
+                    EXT_ENVIRONMENT_CAP,
+                    method,
+                    query,
+                    *agent,
+                    body.clone(),
+                ))
                 .await;
             assert_eq!(
                 answer.status,
@@ -2190,7 +2215,11 @@ mod tests {
     #[tokio::test]
     async fn an_unwired_region_answers_501_on_every_verb() {
         let frame = frame_with(None, false).await;
-        let unbound = Arc::new(EnvironmentCaps::new(Some(frame), None, TEST_REGION.to_string()));
+        let unbound = Arc::new(EnvironmentCaps::new(
+            Some(frame),
+            None,
+            TEST_REGION.to_string(),
+        ));
         let bare = Arc::new(EnvironmentCaps::new(None, None, TEST_REGION.to_string()));
         for caps in [bare, unbound] {
             for (name, method) in [
@@ -2342,7 +2371,11 @@ mod tests {
         let (_dir, environment) = loaded_cell_module().await;
         let frame = frame_with(None, true).await;
         let hold = seated(&frame, VIEWER).await;
-        let caps = Arc::new(EnvironmentCaps::new(Some(Arc::clone(&frame)), None, TEST_REGION.to_string()));
+        let caps = Arc::new(EnvironmentCaps::new(
+            Some(Arc::clone(&frame)),
+            None,
+            TEST_REGION.to_string(),
+        ));
         caps.bind(
             registry(VIEWER),
             Arc::new(tokio::sync::Mutex::new(environment)),
@@ -2376,7 +2409,11 @@ mod tests {
         let frame = frame_with(Some(map), true).await;
         let (_dir, environment) = loaded_cell_module().await;
         let hold = seated(&frame, VIEWER).await;
-        let caps = Arc::new(EnvironmentCaps::new(Some(Arc::clone(&frame)), None, TEST_REGION.to_string()));
+        let caps = Arc::new(EnvironmentCaps::new(
+            Some(Arc::clone(&frame)),
+            None,
+            TEST_REGION.to_string(),
+        ));
         caps.bind(
             registry(VIEWER),
             Arc::new(tokio::sync::Mutex::new(environment)),
@@ -2636,7 +2673,11 @@ mod tests {
         let frame = frame_with(Some(cover(&text)), true).await;
         let (_dir, _store, environment) = seeded_store().await;
         let hold = seated(&frame, VIEWER).await;
-        let caps = Arc::new(EnvironmentCaps::new(Some(Arc::clone(&frame)), None, TEST_REGION.to_string()));
+        let caps = Arc::new(EnvironmentCaps::new(
+            Some(Arc::clone(&frame)),
+            None,
+            TEST_REGION.to_string(),
+        ));
         caps.bind(
             registry(VIEWER),
             Arc::new(tokio::sync::Mutex::new(environment)),
@@ -2693,7 +2734,11 @@ mod tests {
         let frame = frame_with(Some(cover(&text)), true).await;
         let (_dir, _store, environment) = seeded_store().await;
         let hold = seated(&frame, VIEWER).await;
-        let caps = Arc::new(EnvironmentCaps::new(Some(Arc::clone(&frame)), None, TEST_REGION.to_string()));
+        let caps = Arc::new(EnvironmentCaps::new(
+            Some(Arc::clone(&frame)),
+            None,
+            TEST_REGION.to_string(),
+        ));
         caps.bind(
             registry(VIEWER),
             Arc::new(tokio::sync::Mutex::new(environment)),
