@@ -46,7 +46,13 @@ use ferroan_scripting::{
 /// presence that is not there and a child agent (`LSLSystemAPI.cs`
 /// 20126-20127 and 20129-20130): `-1f`, the one value no health can hold, so
 /// a script can tell the three apart from a presence it read.
-const HEALTH_UNRESOLVED: f32 = -1.0;
+///
+/// Q532's `osGetHealth` answers the same `-1f` for an id it cannot parse, for
+/// the zero id and for a presence that is not there (`LSLSystemAPI.cs`
+/// 11868-11870), and carries no child-agent test where `llGetHealth` has one, so
+/// this row's module imports the value rather than naming a second `-1.0` beside
+/// it.
+pub(super) const HEALTH_UNRESOLVED: f32 = -1.0;
 
 /// The clamp `llSetDamage` and `llSetHealth` both run: `Math.Clamp(value, 0f,
 /// 100f)` — `LSLSystemAPI.cs` 6712 writing `SceneObjectGroup.Damage`, and
@@ -54,7 +60,12 @@ const HEALTH_UNRESOLVED: f32 = -1.0;
 /// float overload, which compares with the operators and so keeps a signed
 /// zero (`-0.0` is neither below `0.0` nor above it and survives) and lets a
 /// NaN through both tests, because NaN compares false against everything.
-fn math_clamp(value: f32, min: f32, max: f32) -> f32 {
+///
+/// Q532's `osSetHealth` runs the same overload with a low bound of **1** instead
+/// of 0 (`LSLSystemAPI.cs` 13312, `Math.Clamp(health, 1f, 100f)`), so its module
+/// imports this function and passes its own bounds rather than writing a second
+/// clamp whose only difference is one of the two numbers.
+pub(super) fn math_clamp(value: f32, min: f32, max: f32) -> f32 {
     if value < min {
         min
     } else if value > max {
@@ -347,7 +358,16 @@ impl Scene {
     /// answers with, and a swap would put this batch's scripts in front of a
     /// second damage landing during the wait, which the single-threaded door
     /// could not see and this one now can.
-    fn raise_damage_worn(
+    ///
+    /// Q532's `osCauseDamage` and `osSetHealth` reach the door from the frame as
+    /// scene calls rather than from the lane, and this is the one place both rows
+    /// raise a batch from, so the function is `pub(super)` and their module calls
+    /// it rather than writing a second raise. The caller they hand it is the
+    /// script thread's own id, the thread `PhloxEngine.cs` 1877's `canWait`
+    /// reads false for — that line's `WorkerThreadId` is "the script thread",
+    /// `PhloxExecutionScheduler.cs` 1305-1307 — so the batch lands without the
+    /// wait; `frame/scene_ossl_health.rs` records what follows from that.
+    pub(super) fn raise_damage_worn(
         &mut self,
         agent: Uuid,
         batch: DamageBatch,
