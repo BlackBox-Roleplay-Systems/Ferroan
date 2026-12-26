@@ -1344,6 +1344,18 @@ fn main() -> ExitCode {
             &repo_root().join("fixtures/wind"),
             "verify",
         ),
+        ["landmark", "generate"] => fixture_oracle::run(
+            "landmark",
+            "LandmarkOracle.csproj",
+            &repo_root().join("fixtures/landmark"),
+            "generate",
+        ),
+        ["landmark", "verify"] => fixture_oracle::run(
+            "landmark",
+            "LandmarkOracle.csproj",
+            &repo_root().join("fixtures/landmark"),
+            "verify",
+        ),
         ["sound", "generate"] => fixture_oracle::run(
             "sound",
             "SoundOracle.csproj",
