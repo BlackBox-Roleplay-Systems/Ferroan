@@ -7,9 +7,10 @@
 //! Every expectation is the pin's own, under `install` in
 //! `fixtures/oar-parcels/parcels.json`, recorded by `tools/oar-parcels-oracle`
 //! running `LandChannel.Clear` (`ArchiveReadRequest.cs` 1012,
-//! `LandManagementModule.cs` 874-897) and
-//! `TriggerIncomingLandDataFromStorage` (1905-1984) over a second region seeded
-//! with the parcels the first held, at the revision the fixture names.
+//! `LandManagementModule.cs` 874-897) and the handler
+//! `TriggerIncomingLandDataFromStorage` raises there,
+//! `EventManagerOnIncomingLandDataFromStorage` (1905-1984), over a second region
+//! seeded with the parcels the first held, at the revision the fixture names.
 //!
 //! The map an install leaves is
 //! `crate::parcels::oar::tests::every_install_matches_pin8`'s: the grid, every
@@ -380,8 +381,8 @@ fn cell_at(grid: &[Value], width: usize, x: usize, y: usize) -> i32 {
 
 /// Q221: a replacing load clears the parcels the region held and installs the
 /// archive's, and both of the pin's events reach the writer — one removal per
-/// parcel `Clear` collected (890-895) and one store per parcel
-/// `TriggerIncomingLandDataFromStorage` added (1976-1978), the removals first.
+/// parcel `Clear` removed (890-895) and one store per parcel the handler
+/// added (1974-1978), the removals first.
 ///
 /// `replace-over-held` and `merge` are the same archive over the same held
 /// parcels with the two merge flags apart, so this pair is what separates
@@ -523,7 +524,7 @@ async fn a_merging_load_keeps_the_old_parcels() {
 }
 
 /// Q221, the order `Clear` keeps and the parcel join does not.
-/// `CreateDefaultParcel` (887) ends in `AddLandObject`'s
+/// `CreateDefaultParcel` (888) ends in `AddLandObject`'s
 /// `TriggerLandObjectAdded` (825), which `Scene.cs` 953 stores, so the default
 /// parcel `Clear` sets up is written **before** the removal loop at 890-895
 /// runs; `setupDefaultParcel` is true exactly when the archive held no land
@@ -849,11 +850,11 @@ fn assert_restored(got: &Parcel, pin: &Value) {
     // The sale and auction group, because the row's columns carry them and the
     // archive's own parcel does: `local` arrives for sale with an auction id and
     // an authorised buyer, and nothing on the load path touches any of it —
-    // `IncomingLandObjectFromStorage` (1985-1991) hands the `LandData` to
-    // `AddLandObject` whole, and the clearing at 1744, 1766 and 1789 belongs to
-    // the buy, reclaim and deed paths and not to this one. `every_install_
-    // matches_pin8` compares every field the oracle records, these five of them
-    // in the map; what is here is the store round trip.
+    // `IncomingLandObjectFromStorage` (1986-1992) hands the `LandData` to
+    // `AddLandObject` whole, and the clearing at 1744, 1766 and 1794 belongs to
+    // the god force-owner, abandon and reclaim handlers and not to this one.
+    // `every_install_matches_pin8` compares every field the oracle records,
+    // these five of them in the map; what is here is the store round trip.
     assert_eq!(
         got.auction,
         u32::try_from(number(pin, "auctionId")).expect("an auction id fits"),
@@ -945,7 +946,7 @@ async fn the_rows_a_restart_reads_back_are_the_parcels_the_pin_installed() {
         .expect("the pool opens");
 
     // The rows the region held before the load: the parcels `Clear` collected
-    // (884-886) and removed, stored the way a running region would have stored
+    // (876-882) and removed, stored the way a running region would have stored
     // them. Without these the removals would delete nothing and the test would
     // not witness one.
     for parcel in &held {

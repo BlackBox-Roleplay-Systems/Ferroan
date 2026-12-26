@@ -91,9 +91,11 @@ struct Clear {
 }
 
 /// What the pin's land channel holds after a load installed it:
-/// `LandChannel.Clear` (874-897) and `TriggerIncomingLandDataFromStorage`
-/// (1905-1984) over the load's answer. `null` is the answer for a load that
-/// never reached `Clear` — an empty file list (886-890) or a throw before it —
+/// `LandChannel.Clear` (`LandManagementModule.cs` 874-897) and the handler
+/// `TriggerIncomingLandDataFromStorage` raises there,
+/// `EventManagerOnIncomingLandDataFromStorage` (1905-1984), over the load's
+/// answer. `null` is the answer for a load that never reached `Clear` — an
+/// empty file list (`ArchiveReadRequest.cs` 886-890) or a throw before it —
 /// and is itself the witness that such a load leaves the region's parcels
 /// alone.
 #[derive(Deserialize)]
@@ -107,10 +109,10 @@ struct Install {
     /// `added:<global id>` or `removed:<global id>`. The order is the
     /// behaviour: `Clear` (874-897) fires the default parcel it sets up at 888
     /// as an add — through `AddLandObject` at 825, which `Scene.cs` 953 stores
-    /// — and only then the removals at 894, while
-    /// `TriggerIncomingLandDataFromStorage` fires its own adds at 1977. Two
-    /// lists cannot show which ran first, and the rows either order writes are
-    /// the same, so the sequence is the whole witness.
+    /// — and only then the removals at 894, while the handler
+    /// `EventManagerOnIncomingLandDataFromStorage` fires its own adds at
+    /// 1974-1978. Two lists cannot show which ran first, and the rows either
+    /// order writes are the same, so the sequence is the whole witness.
     events: Vec<String>,
     parcels: Vec<Value>,
     /// `m_landIDList` run-length encoded, row by row from the south west.
@@ -510,9 +512,10 @@ async fn every_install_matches_pin8() {
         let (result, _) = run_case(&fixture, &case.input).await;
         let start = starting_map(&fixture, &case.input);
         let Some(want) = case.expected.install.as_ref() else {
-            // Pin8 never reached Clear: an empty file list (886-890) or a throw
-            // before it. Ferroan's load does all its fallible work before it
-            // answers, so nothing is installed either.
+            // Pin8 never reached Clear: an empty file list
+            // (`ArchiveReadRequest.cs` 886-890) or a throw before it. Ferroan's
+            // load does all its fallible work before it answers, so nothing is
+            // installed either.
             assert!(
                 matches!(result, Err(_) | Ok(ParcelLoad::Unchanged)),
                 "{name}: Pin8 never reached Clear and Ferroan installed"
@@ -548,10 +551,10 @@ async fn every_install_matches_pin8() {
             "{name}: an archive parcel carries the claim sentinel"
         );
         // The land events, in the order the pin fired them. `Clear` collects
-        // the old parcels (884-886), resets the grid, sets up the default
+        // the old parcels (876-882), resets the grid (885), sets up the default
         // parcel when the archive held none (887-888) and only then fires every
-        // removal (890-895); `TriggerIncomingLandDataFromStorage` fires the adds
-        // at 1976-1978, in local id order, once the clear is over.
+        // removal (890-895); the handler fires the adds at 1974-1978, in local
+        // id order, once the clear is over.
         let mut events: Vec<String> = Vec::new();
         let added = if *setup_default {
             // The parcel `Clear` set up is the leading fill's: it covers every

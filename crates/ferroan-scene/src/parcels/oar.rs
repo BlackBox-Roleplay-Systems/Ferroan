@@ -376,15 +376,16 @@ async fn load_within<L: OwnerLookups, F: AsRef<[u8]>>(
 /// The order is the pin's. `Clear` (`LandManagementModule.cs` 874-897) resets
 /// the grid through `ResetSimLandObjects` (291-306) and, when no archive parcel
 /// was loaded, creates the default whole-region parcel (`CreateDefaultParcel`,
-/// 312-326) before it fires every old parcel's removal;
-/// `TriggerIncomingLandDataFromStorage` (1905-1984) then adds the archive's
+/// 312-325) before it fires every old parcel's removal;
+/// `EventManagerOnIncomingLandDataFromStorage` (1905-1984), the handler
+/// `TriggerIncomingLandDataFromStorage` raises at 1028, then adds the archive's
 /// parcels and the merge's kept ones in that order, runs its auto-extend and
 /// auto-create loop over whatever cells are left, fires each added parcel and
-/// ends with the simwide recount. [`ParcelMap::insert`] is `AddLandObject`'s
-/// grid half and its overlap refusal, `ParcelMap::fill_unclaimed` is the
-/// auto-extend and auto-create loop with the recount
-/// `FinalizeLandPrimCountUpdate` (1157-1193) ends with, and `estate_land` is
-/// the `LandData` constructor the two generated parcels get.
+/// ends with the simwide recount (1980). [`ParcelMap::insert`] is
+/// `AddLandObject`'s grid half and its overlap refusal,
+/// `ParcelMap::fill_unclaimed` is the auto-extend and auto-create loop with the
+/// recount `FinalizeLandPrimCountUpdate` (1157-1193) ends with, and
+/// `estate_land` is the `LandData` constructor the two generated parcels get.
 ///
 /// The local ids restart at one and run in install order — the archive's first,
 /// then the merge's kept ones, then any generated remainder — because

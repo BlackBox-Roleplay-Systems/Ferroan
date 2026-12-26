@@ -367,13 +367,13 @@ static class Program
     /// the pin's own <c>LandManagementModule</c> over a second region seeded with
     /// the parcels the first held. <c>null</c> is the answer for a load that
     /// never reached <c>LandChannel.Clear</c> — its file list was empty
-    /// (886-890) or it threw first — and is itself the witness that such a load
-    /// leaves the region's parcels alone.
+    /// (<c>ArchiveReadRequest.cs</c> 886-890) or it threw first — and is itself
+    /// the witness that such a load leaves the region's parcels alone.
     /// </summary>
     /// <param name="held">
     /// The old parcels, as the first region's land channel handed them to
     /// <c>AllParcels</c> (906) — copies taken before the load ran, because a
-    /// merge rewrites an old parcel's <c>Bitmap</c> in place (963-964) and the
+    /// merge rewrites an old parcel's <c>Bitmap</c> in place (964-965) and the
     /// region a load meets is the one it found. Seeding the second region
     /// through <c>AddLandObject</c> (739-828) gives it local ids and grid cells
     /// of its own, and refuses a parcel that overlaps one already seeded, which
@@ -447,11 +447,11 @@ static class Program
         // `CreateDefaultParcel` (888), whose `AddLandObject` fires
         // `TriggerLandObjectAdded` (825) — which Scene.cs 953 stores — and only
         // then fires `TriggerLandObjectRemoved` for every old parcel (894);
-        // `TriggerIncomingLandDataFromStorage` fires its own adds at 1977, after
-        // the clear is over. Two lists cannot show which ran first, and the
-        // database sees the same rows either way, so the sequence is the only
-        // witness. Each entry is `added:<global id>` or `removed:<global id>`,
-        // the id spelled by `Named`.
+        // `EventManagerOnIncomingLandDataFromStorage` fires its own adds at
+        // 1974-1978, after the clear is over. Two lists cannot show which ran
+        // first, and the database sees the same rows either way, so the sequence
+        // is the only witness. Each entry is `added:<global id>` or
+        // `removed:<global id>`, the id spelled by `Named`.
         //
         // A parcel AddLandObject refuses for overlapping an older one arrives as
         // a gap: 1914 adds whatever the call returned and 1976 fires only for a
@@ -554,7 +554,7 @@ static class Program
             ?? throw new InvalidOperationException("LoadParcels not found");
 
         // The region's parcels as the load found them. A merge rewrites an old
-        // parcel's Bitmap in place (963-964), and the install leg seeds a second
+        // parcel's Bitmap in place (964-965), and the install leg seeds a second
         // region from these copies: what Clear removes is what the region held
         // before the load, not what the load left of it.
         var held = existing.Select(parcel => parcel.LandData.Copy()).ToList();
