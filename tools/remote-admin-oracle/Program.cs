@@ -4299,6 +4299,54 @@ static class Program
         return node;
     }
 
+    /// <summary>
+    /// The 16 m patches the scene's channel carries as tainted, read the way
+    /// the pin's own terrain check reads them: every bit of
+    /// <c>Heightmap.GetTerrainData().GetTaints()</c>
+    /// (TerrainData.cs 213-215, whose array is
+    /// <c>m_taintSizeX * m_taintSizeY</c> long at 478), plus the
+    /// <c>TaitedCount()</c> the check's <c>IsTainted()</c> and the tick's flag
+    /// are guarded by (TerrainTaintsArray.cs 74-77). Every file loader writes
+    /// its samples through <c>TerrainChannel</c>'s indexer
+    /// (TerrainChannel.cs 143-155), which drops a non-finite value and
+    /// otherwise reaches <c>TerrainData</c>'s indexer (105-109) — that taints
+    /// the patch only when the stored cell differs, over a
+    /// <c>ClearLand(0f)</c> base (238-242) written straight to the heightfield
+    /// with the bits left clear, so "differs" is exactly "is not zero". The
+    /// patch index is <c>x / 16 + (y / 16) * m_taintSizeX</c> (TerrainData.cs
+    /// 108-109). What the bits are for: the next check sends each tainted patch
+    /// to the connected viewers and raises the save flag (TerrainModule.cs
+    /// 907-942), and the next tick stores the live terrain row (949-971).
+    /// Null when the scene has no channel.
+    ///
+    /// A direction-A reading only, and not part of <c>ChannelNode</c>: the
+    /// recording's channel node is read off the live frame map, whose taints
+    /// the frame's terrain check has spent by the time a replay reads them.
+    /// This one is read the moment the call returns, with no frame loop behind
+    /// it, so it is what the loaders left. <c>count</c> and the length of
+    /// <c>patches</c> are both recorded because they are read separately on
+    /// the pin's side, and a drift between them is its own finding.
+    /// </summary>
+    static JsonNode TaintedPatches(Scene scene)
+    {
+        ITerrainChannel channel = scene.Heightmap;
+        if (channel is null)
+            return null;
+        TerrainTaintsArray taints = channel.GetTerrainData().GetTaints();
+        var patches = new JsonArray();
+        for (var bit = 0; bit < taints.Length; bit++)
+        {
+            if (taints.Get(bit))
+                patches.Add(bit);
+        }
+        return new JsonObject
+        {
+            ["length"] = taints.Length,
+            ["count"] = taints.TaitedCount(),
+            ["patches"] = patches,
+        };
+    }
+
     /// <summary>The scene's groups in recording order: name, then root uuid, both ordinal.</summary>
     static IEnumerable<SceneObjectGroup> SortedGroups(Scene scene) => scene
         .GetSceneObjectGroups()
@@ -4626,7 +4674,8 @@ static class Program
     /// <c>InvokeXmlRpcMethod</c> against a kitted host — a SceneHelpers scene
     /// carrying the pinned TerrainModule — loading the file the Rust side
     /// wrote. One JSON object on stdout: the reply's bytes and members, the
-    /// channel the scene holds afterwards, and the log lines the pin wrote.
+    /// channel the scene holds afterwards, the 16 m patches its taints mark,
+    /// and the log lines the pin wrote.
     /// </summary>
     static int LoadHeightmapMode(string file, string revision)
     {
@@ -4680,6 +4729,7 @@ static class Program
                 ["reply_hex"] = Convert.ToHexStringLower(bytes),
                 ["reply_members"] = Members(reply),
                 ["channel"] = ChannelNode(scene),
+                ["tainted_patches"] = TaintedPatches(scene),
                 ["logs"] = LogNode(logs),
             };
             Console.SetOut(realOut);

@@ -4,10 +4,11 @@
 //! The remote-admin suite's verify leg: the fixture oracle re-runs its
 //! recording against the pinned checkout, then the Rust replay runs with
 //! `FERROAN_REMOTE_ADMIN_ORACLE` pointing at the oracle's artifacts — the
-//! three direction-A tests load the heightmap and XML documents Ferroan
-//! wrote with the pin itself. A standalone `cargo test` without the
-//! variable skips those three readings with a note; the verify leg fails
-//! when the artifacts directory is missing.
+//! direction-A tests load the heightmap and XML documents Ferroan wrote with
+//! the pin itself, and one of them reads a sparse heightmap file's taints off
+//! the channel the pin installed. A standalone `cargo test` without the
+//! variable skips those readings with a note; the verify leg fails when the
+//! artifacts directory is missing.
 
 use std::process::{Command, ExitCode};
 
