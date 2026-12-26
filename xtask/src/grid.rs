@@ -2052,13 +2052,12 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             .map(|url| (url, CONSOLE_USER, estate.as_str()));
         run_bot(
         scenario,
-        spec.physics.is_basic(),
         &bot_login_uri,
         &estate,
         &chat,
         &home_log,
         ferroan,
-        (&presence_probe_uri, &griduser_probe, &root, ferroan, login_probe::LoginLeg::First),
+        (&presence_probe_uri, &griduser_probe, &root, ferroan, login_probe::LoginLeg::First, spec.physics),
         std::sync::Arc::clone(&ledger),
         status.as_ref().map(|(region, metrics)| (region.as_str(), metrics.as_str())),
         Some(meter.after_login()),
@@ -2079,7 +2078,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                     }
                     report.lines.push_str("\nmetrics: root agents 0 after logout");
                 }
-                let second = run_bot(scenario, spec.physics.is_basic(), &bot_login_uri, &estate, &chat, &home_log, true, (&presence_probe_uri, &griduser_probe, &root, true, login_probe::LoginLeg::Second), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
+                let second = run_bot(scenario, &bot_login_uri, &estate, &chat, &home_log, true, (&presence_probe_uri, &griduser_probe, &root, true, login_probe::LoginLeg::Second, spec.physics), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
                 report.http.extend(second.http);
                 report.lines.push_str("\nlogout state: GridUser offline, Presence empty; second login and logout pass");
             }
@@ -2095,7 +2094,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                         .map_err(|_| "estate owner id is not a uuid".to_string())?;
                     avatars_capture::wait_for_owner_appearance(&root.join("capture-udp.cap"), owner)?;
                 }
-                let second = run_bot(scenario, spec.physics.is_basic(), &bot_login_uri, &estate, &chat, &home_log, false, (&presence_probe_uri, &griduser_probe, &root, false, login_probe::LoginLeg::Second), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
+                let second = run_bot(scenario, &bot_login_uri, &estate, &chat, &home_log, false, (&presence_probe_uri, &griduser_probe, &root, false, login_probe::LoginLeg::Second, spec.physics), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
                 report.http.extend(second.http);
                 login_capture::snapshot_second_login(&root)?;
                 report.lines.push_str("\nsecond login: pass");
@@ -2882,20 +2881,31 @@ fn rust_avatar_port(uri: Option<&str>) -> Result<u16, String> {
 #[allow(clippy::too_many_arguments)]
 fn run_bot(
     scenario: &str,
-    basic_physics: bool,
     login_uri: &str,
     estate: &str,
     chat: &str,
     region_log: &Path,
     strict_logout: bool,
-    online: (&str, &str, &Path, bool, login_probe::LoginLeg),
+    // The physics selection travels inside the `online` tuple, because the
+    // arrival comparison reads it to decide which axes the fixture's numbers
+    // govern, and the hop's landing height reads it to decide which module the
+    // neighbour region ran. It is one fact and not two, so `run_bot` takes it
+    // once.
+    online: (
+        &str,
+        &str,
+        &Path,
+        bool,
+        login_probe::LoginLeg,
+        crate::live_args::Physics,
+    ),
     ledger: std::sync::Arc<ferroan_bot::session_ledger::SessionLedger>,
     status: Option<(&str, &str)>,
     after_login: Option<ferroan_bot::scenario::AfterLogin>,
     stored_visual_params: Option<&[u8]>,
     console: Option<(&str, &str, &str)>,
 ) -> Result<BotReport, String> {
-    let (private_uri, griduser_uri, directory, ferroan, leg) = online;
+    let (private_uri, griduser_uri, directory, ferroan, leg, physics) = online;
     let neighbour_id = uuid::Uuid::parse_str(NEIGHBOUR_UUID)
         .map_err(|_| "the neighbour uuid is not a uuid".to_string())?;
     let mut harness = live::harness(
@@ -2931,7 +2941,7 @@ fn run_bot(
     // Pin9 BasicPhysicsScene.Simulate adds the avatar box height to the
     // 25 m PinHeadIsland peak. Under ubODE, five Pin9 hop pairs stored
     // resting centres of 26.032139–26.032417 m at the same destination.
-    let hop_landing_z = if basic_physics {
+    let hop_landing_z = if physics.is_basic() {
         25.0 + login_capture::NEIGHBOUR_AVATAR_HEIGHT + login_capture::NEIGHBOUR_PHYSICS_BOX_ADJUST
     } else {
         26.032
@@ -3098,6 +3108,7 @@ fn run_bot(
                         ferroan,
                         arrival,
                         leg,
+                        physics,
                     )
                     .await?;
                     if let Some((region, metrics)) = status {

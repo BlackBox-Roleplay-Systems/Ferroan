@@ -5,6 +5,10 @@
 //! Presence/GridUser HTTP services at Tranquillity f67db54399c027fd74e5aefcb2193905b4dc1646.
 //! Requests contain only committed fixture identities. Responses retain status,
 //! content type and parsed JSON; only the test region name/UUID are folded.
+//! The root-arrival baseline is the exception: Q833 regenerated it at Pin10
+//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a` with the Jolt module selected and
+//! both logins of one run held, so [`compare_arrival`] reads a Jolt region's
+//! numbers and compares the vertical axis only on a run that selected Jolt too.
 
 use ferroan_http::{Field, FieldMap};
 use serde_json::{Value, json};
@@ -89,6 +93,7 @@ pub async fn online(
     ferroan: bool,
     arrival: ferroan_bot::scenario::RootArrival,
     leg: LoginLeg,
+    physics: crate::live_args::Physics,
 ) -> Result<String, String> {
     let deadline = tokio::time::Instant::now() + SERVICE_DEADLINE;
     loop {
@@ -131,29 +136,25 @@ pub async fn online(
                             leg.label()
                         )
                     })?;
-                    for key in [
-                        "online",
-                        "presence_region",
-                        "last_region",
-                        "last_look_at",
-                        "arrival_look_at",
-                        "arrival_handle",
-                    ] {
-                        if observation[key] != expected[key] {
-                            return Err(format!("root-arrival {key} differs from C#"));
-                        }
-                    }
-                    for axis in 0..2 {
-                        if observation["last_position"][axis] != expected["last_position"][axis] {
-                            return Err(format!(
-                                "root-arrival {} login XY differs from C#",
-                                leg.label()
-                            ));
-                        }
-                    }
+                    let jolt = physics == crate::live_args::Physics::Jolt;
+                    compare_arrival(&observation, expected, leg, jolt)?;
+                    let compared = if jolt {
+                        format!(
+                            "the {} login's stored row matches C# on all three axes",
+                            leg.label()
+                        )
+                    } else {
+                        format!(
+                            "the {} login's stored row matches C# on XY, this run selecting no physics module while the fixture is the Jolt capture",
+                            leg.label()
+                        )
+                    };
+                    return Ok(format!(
+                        "root arrival: Presence and GridUser match the current circuit and region; stored look is zero; {compared}"
+                    ));
                 }
                 return Ok(format!(
-                    "root arrival: Presence and GridUser match the current circuit and region; stored look is zero ({})",
+                    "root arrival: Presence and GridUser match the current circuit and region; stored look is zero; the {} login's stored row is C#'s own and is written as this run's baseline, not compared with a fixture",
                     leg.label()
                 ));
             }
@@ -163,6 +164,60 @@ pub async fn online(
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// How many axes of the stored row a Ferroan observation is compared with the
+/// fixture on: three on a run that selected Jolt, which is the regime the
+/// fixture was captured in, and the lateral two otherwise.
+///
+/// Q833 widened this from two, and the vertical axis is gated on the selection
+/// and not on a tolerance. Without the module the pin never cooks a terrain
+/// field — `JoltScene.Initialise` self-selects only on `physics == "Jolt"`, and
+/// `SetTerrain` returns before assigning `_terrainField` when the backend is
+/// null — so `CreateAvatar` leaves `terrainZ` at NaN and `ArrivalCentreZ`
+/// answers the asked Z (`JoltScene.cs` 1180-1188, 1216-1217). A run without the
+/// module answers that number on both sides, and comparing it with a Jolt
+/// capture would compare unlike with unlike, which is the rule
+/// `docs/found/Q830.md` states for the two legs. On every axis of every regime
+/// the comparison itself is exact.
+fn arrival_axes(jolt: bool) -> usize {
+    if jolt { 3 } else { 2 }
+}
+
+/// One Ferroan login's observation against the fixture block holding **that**
+/// leg's C# observation.
+///
+/// The block is named by the leg and not taken as the first one: the second
+/// login arrives at the row the first one's logout left, so its stored row
+/// differs from the first leg's laterally and vertically, and reading the first
+/// block for the second reddens a run that agrees with C# exactly.
+fn compare_arrival(
+    observation: &Value,
+    expected: &Value,
+    leg: LoginLeg,
+    jolt: bool,
+) -> Result<(), String> {
+    for key in [
+        "online",
+        "presence_region",
+        "last_region",
+        "last_look_at",
+        "arrival_look_at",
+        "arrival_handle",
+    ] {
+        if observation[key] != expected[key] {
+            return Err(format!("root-arrival {key} differs from C#"));
+        }
+    }
+    for axis in 0..arrival_axes(jolt) {
+        if observation["last_position"][axis] != expected["last_position"][axis] {
+            return Err(format!(
+                "root-arrival {} login position axis {axis} differs from C#",
+                leg.label()
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn online_matches(
@@ -1861,6 +1916,48 @@ mod tests {
             fixture["online"]["revision"],
             fixture["online_second"]["revision"]
         );
+    }
+
+    /// Q833: the comparison a Ferroan login makes, offline over the committed
+    /// fixture. The two that pass are each leg's own observation read against
+    /// its own block; every refusal below is a wrong implementation, and each
+    /// names the axis or the key it reddens on.
+    #[test]
+    fn the_two_legs_are_read_against_their_own_blocks_and_a_jolt_run_on_three_axes() {
+        let fixture: Value =
+            serde_json::from_slice(include_bytes!("../../fixtures/root-arrival/exchanges.json"))
+                .unwrap();
+        let first = fixture["online"].clone();
+        let second = fixture["online_second"].clone();
+        assert_eq!(LoginLeg::First.block(), "online");
+        assert_eq!(LoginLeg::Second.block(), "online_second");
+        compare_arrival(&first, &first, LoginLeg::First, true).unwrap();
+        compare_arrival(&second, &second, LoginLeg::Second, true).unwrap();
+        // The second leg read against the first reddens, which is the defect the
+        // leg marker exists to remove: the two rows differ laterally and
+        // vertically, so one block read for the other refuses an agreeing run.
+        let error = compare_arrival(&second, &first, LoginLeg::Second, true).unwrap_err();
+        assert!(error.contains("second login position axis 0"), "{error}");
+        let error = compare_arrival(&first, &second, LoginLeg::First, true).unwrap_err();
+        assert!(error.contains("first login position axis 0"), "{error}");
+        // The vertical axis is compared on a run that selected Jolt and not on
+        // one that did not: the fixture is the Jolt capture, and a run without
+        // the module answers the asked Z on both sides.
+        let mut flat = second.clone();
+        flat["last_position"][2] = json!(26.0);
+        let error = compare_arrival(&flat, &second, LoginLeg::Second, true).unwrap_err();
+        assert!(error.contains("second login position axis 2"), "{error}");
+        compare_arrival(&flat, &second, LoginLeg::Second, false).unwrap();
+        // The lateral axes are compared on both, and a key outside the position
+        // is compared before any axis is.
+        let mut lateral = second.clone();
+        lateral["last_position"][0] = json!(128.0);
+        let error = compare_arrival(&lateral, &second, LoginLeg::Second, false).unwrap_err();
+        assert!(error.contains("second login position axis 0"), "{error}");
+        let mut handle = second.clone();
+        handle["arrival_handle"] = json!(0);
+        let error = compare_arrival(&handle, &second, LoginLeg::Second, false).unwrap_err();
+        assert!(error.contains("arrival_handle differs from C#"), "{error}");
     }
 
     #[test]
