@@ -50,6 +50,12 @@ serde = { version = "1", features = ["derive"] }
 sha2 = "0.10.9"
 uuid = { version = "1.27.0", features = ["serde"] }
 ferroan-capture = { path = "../ferroan-capture" }
+# Q511b: the crate's carry read-back, which `frame/tests/local_teleport_replay`
+# reads off a real placed character to witness the local teleport's momentum
+# leg. A dev-dependency and not a plain one, so the feature is on for this
+# crate's tests and clippy and off for every ordinary consumer - the region
+# binary included. `ferroan-physics`'s own `[features]` note carries the reason.
+ferroan-physics = { path = "../ferroan-physics", features = ["test-support"] }
 ferroan-testkit = { path = "../ferroan-testkit" }
 tokio = { version = "1", features = ["macros", "rt"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "registry", "std"] }

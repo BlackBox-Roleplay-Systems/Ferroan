@@ -73,6 +73,7 @@
 
 use crate::arrival::{land_at_complete, land_at_initial, string_to_bytes};
 use crate::chat::{ChatSeat, DEBUG_CHANNEL, RegionChat, ViewerBound};
+use crate::cross_attachment::CrossAttachment;
 use crate::datagram_log::DatagramLog;
 use crate::entity_feed::{
     AvatarPacket, EntityFeed, QUEUE_EMPTY_BELOW, QUEUE_EMPTY_INTERVAL, QUEUE_EMPTY_MS, agent_alert,
@@ -1108,6 +1109,9 @@ pub struct ParcelQuery {
 pub struct SceneDeparture {
     pub flying: bool,
     pub pose: HopPose,
+    /// The attachments worn at departure (`CopyAttachments` 315), carried
+    /// out as the returning `UpdateAgent`'s `attach_objects`.
+    pub attachments: Vec<CrossAttachment>,
 }
 
 /// The agent's active group as `GroupsModule.SendDataUpdate` copies it for
@@ -2241,6 +2245,27 @@ impl State {
                 // it: `OutPacket` on the `Task` category (13127), 160 marked
                 // `Trusted Unencoded` (3646).
                 AvatarPacket::SetFollowCamProperties(packet) => encode_payload(packet.as_ref())?,
+                // `SendViewerTime` (Q569e) sets both header fields by hand over
+                // a packet class the template marks `Trusted Unencoded`
+                // (`message_template.msg` 3406): `Header.Reliable = false`
+                // (`LLClientView.cs` 3362) and `Header.Zerocoded = true`
+                // (3363), then `OutPacket(viewertime,
+                // ThrottleOutPacketType.Task)` (3364). So this arm overrides
+                // both of `encode_payload`'s two rules — the template's
+                // `Unencoded` would answer plain coding and its `Trusted` a
+                // reliable packet — and the override is the pin's own and not a
+                // guess: the flag byte carries `MSG_RELIABLE` and the zero-code
+                // bit and nothing else decides either. An unreliable packet
+                // takes no retry slot, so `send_payload` skips both the
+                // reliable-room check and the unacked insert, and the task
+                // bucket drips it as the pin's `Task` category does. The packet
+                // carries no AgentData, so there is no session to stamp.
+                AvatarPacket::ViewerTime(packet) => {
+                    let mut payload = encode_payload(packet.as_ref())?;
+                    payload.coding = Coding::Zero;
+                    payload.reliable = false;
+                    payload
+                }
             };
             // The pin writes the dwell reply on the land category
             // (`OutPacket(pd, ThrottleOutPacketType.Land)`,
@@ -5547,6 +5572,7 @@ impl State {
             client_ip: to.ip().to_string(),
             pose: HopPose::default(),
             throttle: self.throttle.clone(),
+            attachments: Vec::new(),
         };
         self.in_transit = true;
         self.bake = None;
@@ -5562,6 +5588,7 @@ impl State {
                     hop_request.flags |= IS_FLYING;
                 }
                 hop_request.pose = departure.pose;
+                hop_request.attachments = departure.attachments;
             }
             hop.start(hop_request, out).await;
         });
@@ -8405,6 +8432,7 @@ mod tests {
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                     flying: false,
                     pose: crate::source_hop::HopPose::default(),
+                    attachments: Vec::new(),
                 })),
                 SceneCall::Arrive(pose, _) => {
                     let position = *poses.entry(agent).or_insert(pose.position);
