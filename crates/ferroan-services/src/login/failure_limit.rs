@@ -880,6 +880,13 @@ mod tests {
         matches!(verdict, Verdict::Paused { .. })
     }
 
+    /// A held key as hex, so an assertion can compare it against a literal
+    /// written out in the test and not against a value the code under test
+    /// produced.
+    fn hex(key: &NameKey) -> String {
+        key.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
     #[test]
     fn the_defaults_are_the_ones_the_brief_proposed() {
         let settings = FailureLimitSettings::read(&Config::default()).unwrap();
@@ -1292,9 +1299,11 @@ mod tests {
         assert_eq!(held.len(), 1, "an oversized name was not counted");
         assert_eq!(held[0].0, address);
         // The key carries the digest of the whole name and none of its 200 000
-        // bytes, for both names.
-        assert_eq!(held[0].1, name_key(&long));
-        assert_eq!(held[0].2, name_key("Lovelace"));
+        // bytes, for both names. The two literals are the first sixteen bytes
+        // of the SHA-256 of each name, so the assertion is against a value the
+        // code under test did not produce.
+        assert_eq!(hex(&held[0].1), "c25c7914f6f4ac2d269fe84a2db1421f");
+        assert_eq!(hex(&held[0].2), "5d7dc772fa49e131ada65f8a203e944a");
         drop(tables);
 
         // The second failure starts the pause, so the digest lost neither the
