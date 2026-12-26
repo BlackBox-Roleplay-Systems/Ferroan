@@ -2165,17 +2165,17 @@ fn landmark_leg_frame() -> TerrainFrame {
     edits_group_frame(vec![landmark_leg_part()], false, false)
 }
 
+/// What the teleport door recorded: every `(agent, spec)` the frame queued, in
+/// the order it queued them.
+type TeleportDoorRecording =
+    Arc<std::sync::Mutex<Vec<(Uuid, crate::server_teleport::ServerTeleport)>>>;
+
 /// The leg's frame with Q482c's teleport door installed and recording what the
 /// frame queued, so the answer leg's destination is read off the door and not
 /// off the scene's own presence map. `seated` logs the agent in; the unseated
 /// frame is the avatar who left, since Ferroan holds no deleted-presence state
 /// and a departure removes the presence (Q615).
-fn landmark_leg_door(
-    seated: bool,
-) -> (
-    TerrainFrame,
-    Arc<std::sync::Mutex<Vec<(Uuid, crate::server_teleport::ServerTeleport)>>>,
-) {
+fn landmark_leg_door(seated: bool) -> (TerrainFrame, TeleportDoorRecording) {
     let frame = landmark_leg_frame();
     if seated {
         login(
@@ -2267,7 +2267,7 @@ fn landmark_leg_heard(rx: &std::sync::mpsc::Receiver<RegionNote>, budget: Durati
 /// whatever the leg answered; [`wait_frames`] is the other half of the same
 /// proof, and the miss cases above get it from [`landmark_leg_heard`]'s poll.
 fn landmark_leg_delivered(
-    seen: &Arc<std::sync::Mutex<Vec<(Uuid, crate::server_teleport::ServerTeleport)>>>,
+    seen: &TeleportDoorRecording,
     budget: Duration,
 ) -> Vec<(Uuid, crate::server_teleport::ServerTeleport)> {
     let deadline = std::time::Instant::now() + budget;

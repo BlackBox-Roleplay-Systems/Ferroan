@@ -116,7 +116,10 @@ fn source_row<'a>(round: &'a Value, name: &str) -> &'a Value {
 /// the empty asset and the null one, because `InternData` 66 replaces a null
 /// `Data` with `string.Empty` before the walk.
 fn unhex(text: &str) -> Vec<u8> {
-    assert!(text.len() % 2 == 0, "the recorded hex carries a half byte");
+    assert!(
+        text.len().is_multiple_of(2),
+        "the recorded hex carries a half byte"
+    );
     (0..text.len() / 2)
         .map(|byte| u8::from_str_radix(&text[byte * 2..byte * 2 + 2], 16).expect("a hex byte pair"))
         .collect()
