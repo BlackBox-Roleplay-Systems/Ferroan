@@ -1442,6 +1442,43 @@ mod tests {
         assert_eq!(message.omitted_trailing_blocks, 0);
     }
 
+    /// Q726: `restart_notice` is the `RestartModule.DoOneNotice` countdown
+    /// notice. The LLSD XML grammar is `ferroan-llsd`'s and tested there; this
+    /// pins the notice's own assembly — both message fields carry
+    /// `RegionRestartSeconds`, the one `AlertInfo` block is filled, and its
+    /// `ExtraParams` are the `{NAME, SECONDS}` document in the pin's insertion
+    /// order, NAME before SECONDS, each field cut at the same 255-byte bound
+    /// every other `StringToBytes256` field takes. A capture of a real
+    /// `RegionRestartSeconds` packet to compare the bytes against is pending
+    /// (AGENTS.md §7); none exists at the pin.
+    #[test]
+    fn the_restart_notice_fills_the_alert_and_its_llsd_extra_params() {
+        let notice = restart_notice("Test Region", 120);
+        // Both message fields carry the id, NUL-terminated like every field.
+        assert_eq!(notice.alert_data.message, b"RegionRestartSeconds\0");
+        assert_eq!(notice.alert_info.len(), 1, "the one filled AlertInfo block");
+        assert_eq!(notice.alert_info[0].message, b"RegionRestartSeconds\0");
+        // The ExtraParams are the LLSD XML of {NAME, SECONDS}, NAME first.
+        let xml = String::from_utf8_lossy(&notice.alert_info[0].extra_params);
+        let name_at = xml.find("<key>NAME</key>").expect("the NAME key is written");
+        let seconds_at = xml
+            .find("<key>SECONDS</key>")
+            .expect("the SECONDS key is written");
+        assert!(
+            name_at < seconds_at,
+            "NAME is added before SECONDS, as the pin's two osd.Add calls place them"
+        );
+        assert!(xml.contains("<string>Test Region</string>"), "{xml}");
+        assert!(xml.contains("<integer>120</integer>"), "{xml}");
+        // The whole ExtraParams field obeys the 255-byte bound, so a region
+        // name long enough to overflow the XML truncates it at 254 bytes plus
+        // the terminator, exactly as `alert_message`'s content field does.
+        let long = restart_notice(&"r".repeat(300), 5);
+        let long_xml = &long.alert_info[0].extra_params;
+        assert_eq!(long_xml.len(), 255, "the bound cuts the XML at 254 bytes + NUL");
+        assert_eq!(long_xml[254], 0, "the terminator closes the cut field");
+    }
+
     /// Q73: the alert the rez sends is the pinned capture's packet shape.
     /// `fixtures/oracle/packet/AgentAlertMessage.bin` (OpenMetaverse oracle,
     /// Pin10 template) fixes the message number and framing — `ff ff 00 87`,
