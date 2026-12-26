@@ -2407,7 +2407,10 @@ mod tests {
         // is skipped and the walk continues, because TryParseSingle throws
         // nothing (unlike the covenant walk's constructor at 11142).
         assert_eq!(
-            restart(&message(method, &[b"60", b"not a number", b"300", b"1,500"])),
+            restart(&message(
+                method,
+                &[b"60", b"not a number", b"300", b"1,500"]
+            )),
             Some(vec![60, 300]),
             "the refused blocks are skipped, not a stop"
         );
@@ -2429,10 +2432,7 @@ mod tests {
         assert_eq!(restart(&message(method, &[b"+NaN"])), Some(vec![]));
         assert_eq!(restart(&message(method, &[b"-NaN"])), Some(vec![]));
         // The walk continues past a dropped block, as it does past a refused one.
-        assert_eq!(
-            restart(&message(method, &[b"NaN", b"60"])),
-            Some(vec![60])
-        );
+        assert_eq!(restart(&message(method, &[b"NaN", b"60"])), Some(vec![60]));
         // A finite magnitude past the range still saturates: only non-finite is
         // dropped. 3e9 fits an f32 but not an i32, so `as i32` gives i32::MAX,
         // which the week cap (`estate.restart-countdown`) then refuses.
@@ -2471,8 +2471,16 @@ mod tests {
         // constructs from the body alone.
         for tail in [" garbage", "\t", "\0", "x", "{", "}", "\r\n"] {
             let text = format!("{id_text}{tail}");
-            assert_eq!(uuid_try_parse(&text), None, "{tail:?} after the body must refuse");
-            assert_eq!(omv_uuid_ctor(&text), Some(parsed), "{tail:?} is the ctor's tail");
+            assert_eq!(
+                uuid_try_parse(&text),
+                None,
+                "{tail:?} after the body must refuse"
+            );
+            assert_eq!(
+                omv_uuid_ctor(&text),
+                Some(parsed),
+                "{tail:?} is the ctor's tail"
+            );
         }
         // A body one character short, and a non-hex body, refuse for both.
         assert_eq!(uuid_try_parse("b8d3965a-ad78-bf43-699b-bff8eca6c97"), None);
@@ -2495,9 +2503,15 @@ mod tests {
         // nothing; so does the constructor-ignored tail TryParse refuses.
         assert_eq!(teleport_home_user(&message(method, &[])), None);
         assert_eq!(teleport_home_user(&message(method, &[prey])), None);
-        assert_eq!(teleport_home_user(&message(method, &[b"invoice", b"not a uuid"])), None);
         assert_eq!(
-            teleport_home_user(&message(method, &[b"invoice", b"b8d3965a-ad78-bf43-699b-bff8eca6c975 x"])),
+            teleport_home_user(&message(method, &[b"invoice", b"not a uuid"])),
+            None
+        );
+        assert_eq!(
+            teleport_home_user(&message(
+                method,
+                &[b"invoice", b"b8d3965a-ad78-bf43-699b-bff8eca6c975 x"]
+            )),
             None
         );
         // One trailing NUL on the name drops; another estate method is not this.
@@ -2527,7 +2541,10 @@ mod tests {
         assert_eq!(kick_estate(&message(method, &[])), None);
         assert_eq!(kick_estate(&message(method, &[b"not a uuid"])), None);
         assert_eq!(
-            kick_estate(&message(method, &[b"b8d3965a-ad78-bf43-699b-bff8eca6c975 x"])),
+            kick_estate(&message(
+                method,
+                &[b"b8d3965a-ad78-bf43-699b-bff8eca6c975 x"]
+            )),
             None
         );
         assert_eq!(kick_estate(&message(b"kickestate\0", &[prey])), Some(id));
@@ -2560,14 +2577,8 @@ mod tests {
             b"teleporthomeallusers\0\0",
             &[]
         )));
-        assert!(!teleport_home_all_users(&message(
-            b"teleporthomeuser",
-            &[]
-        )));
-        assert!(!teleport_home_all_users(&message(
-            b"kickestate",
-            &[]
-        )));
+        assert!(!teleport_home_all_users(&message(b"teleporthomeuser", &[])));
+        assert!(!teleport_home_all_users(&message(b"kickestate", &[])));
         assert!(!teleport_home_all_users(&message(
             b"TeleportHomeAllUsers",
             &[]

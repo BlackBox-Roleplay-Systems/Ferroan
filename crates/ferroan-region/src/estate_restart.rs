@@ -234,10 +234,7 @@ impl Ladder {
                 notify: None,
                 step: Step::Restart,
             },
-            Draw::Rung {
-                seconds,
-                interval,
-            } => {
+            Draw::Rung { seconds, interval } => {
                 self.armed = true;
                 Outcome {
                     notify: None,
@@ -308,10 +305,7 @@ impl Ladder {
                 notify: None,
                 step: Step::Restart,
             },
-            Draw::Rung {
-                seconds,
-                interval,
-            } => {
+            Draw::Rung { seconds, interval } => {
                 // 248–255's SkipDelayOnEmptyRegion short-circuit is deferred
                 // (docs/found/Q726.md); 257 arms the next rung.
                 self.armed = true;
@@ -612,7 +606,9 @@ async fn send_notify(frame: &Option<Arc<TerrainFrame>>, message: &str) {
     match frame.estate_alert(message.to_owned()) {
         Ok(pending) => {
             if let Err(error) = pending.wait().await {
-                tracing::warn!("ferroan-region: the restart delay notice was not delivered: {error}");
+                tracing::warn!(
+                    "ferroan-region: the restart delay notice was not delivered: {error}"
+                );
             }
         }
         Err(error) => {
@@ -718,7 +714,12 @@ mod tests {
         ladder.schedule(120);
         let outcome = ladder.delay();
         assert_eq!(outcome.notify.as_deref(), Some(DELAY_MESSAGE));
-        assert_eq!(outcome.step, Step::Wait { interval: secs(3480) });
+        assert_eq!(
+            outcome.step,
+            Step::Wait {
+                interval: secs(3480)
+            }
+        );
         assert!(ladder.armed);
         // The pristine ladder resumes: the head is 120 again, with 90 next.
         assert_eq!(
@@ -738,7 +739,12 @@ mod tests {
         let mut ladder = Ladder::new();
         ladder.schedule(120);
         for _ in 0..MAX_DELAYS {
-            assert_eq!(ladder.delay().step, Step::Wait { interval: secs(3480) });
+            assert_eq!(
+                ladder.delay().step,
+                Step::Wait {
+                    interval: secs(3480)
+                }
+            );
         }
         assert_eq!(ladder.delay().step, Step::Idle);
     }

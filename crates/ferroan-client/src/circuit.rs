@@ -5183,9 +5183,12 @@ impl State {
         let Some(scene) = self.login_scene.clone() else {
             return Ok(());
         };
-        let _ = scene(expect.agent_id, SceneCall::EstateTeleportHomeOne { prey, kick })
-            .reply()
-            .await;
+        let _ = scene(
+            expect.agent_id,
+            SceneCall::EstateTeleportHomeOne { prey, kick },
+        )
+        .reply()
+        .await;
         Ok(())
     }
 

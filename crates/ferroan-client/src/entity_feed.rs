@@ -57,7 +57,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ferroan_llsd::{to_xml_spaced, Llsd};
+use ferroan_llsd::{Llsd, to_xml_spaced};
 use ferroan_protocol::msgs::improved_terse_object_update::{ObjectData, RegionData};
 use ferroan_protocol::msgs::{
     AgentAlertMessage, AlertMessage, AvatarAnimation, AvatarAppearance, AvatarSitResponse,
@@ -1460,7 +1460,9 @@ mod tests {
         assert_eq!(notice.alert_info[0].message, b"RegionRestartSeconds\0");
         // The ExtraParams are the LLSD XML of {NAME, SECONDS}, NAME first.
         let xml = String::from_utf8_lossy(&notice.alert_info[0].extra_params);
-        let name_at = xml.find("<key>NAME</key>").expect("the NAME key is written");
+        let name_at = xml
+            .find("<key>NAME</key>")
+            .expect("the NAME key is written");
         let seconds_at = xml
             .find("<key>SECONDS</key>")
             .expect("the SECONDS key is written");
@@ -1475,7 +1477,11 @@ mod tests {
         // the terminator, exactly as `alert_message`'s content field does.
         let long = restart_notice(&"r".repeat(300), 5);
         let long_xml = &long.alert_info[0].extra_params;
-        assert_eq!(long_xml.len(), 255, "the bound cuts the XML at 254 bytes + NUL");
+        assert_eq!(
+            long_xml.len(),
+            255,
+            "the bound cuts the XML at 254 bytes + NUL"
+        );
         assert_eq!(long_xml[254], 0, "the terminator closes the cut field");
     }
 
