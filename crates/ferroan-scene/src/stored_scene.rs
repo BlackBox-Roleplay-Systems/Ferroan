@@ -17209,3 +17209,258 @@ mod local_prim_cap_tests {
         );
     }
 }
+
+/// Q841: the store's record side — the two doors that record a script's end,
+/// the list the frame's drain reads, and the bound on it.
+///
+/// These tests say only what the store does: that a door records, what it
+/// records, and what the bound refuses. Every one of them calls the inner
+/// function, so every one of them proves nothing about the route a viewer's
+/// message takes to reach it; that witness is
+/// `crates/ferroan-region/tests/script_ends_with_object.rs`, which drives
+/// `DeRezDelete` and `DeRezTake` over a frame with a live script thread and
+/// reads the thread's own record back. What is held here is the half that run
+/// cannot see: the ordering of a batch, the rows a door does not record, and
+/// the 65th end's refusal.
+#[cfg(test)]
+mod script_end_tests {
+    use super::*;
+
+    /// The LSL row and the notecard row a scene here holds, each with the
+    /// run's own id in the 0x841 block.
+    fn script_row(item: Uuid, name: &str) -> InventoryItem {
+        let mut row = crate::xml::blank_item(0);
+        row.item_id = item;
+        row.inv_type = crate::INV_TYPE_LSL;
+        row.asset_type = ASSET_TYPE_LSL_TEXT;
+        row.name = name.to_owned();
+        row
+    }
+
+    fn note_row(item: Uuid, name: &str) -> InventoryItem {
+        let mut row = crate::xml::blank_item(0);
+        row.item_id = item;
+        row.name = name.to_owned();
+        row
+    }
+
+    /// One admitted part holding an LSL row and a notecard row, with the
+    /// sequential local ids from 10 the link tests use.
+    fn scene_with_rows() -> (StoredScene, u32, Uuid, Uuid) {
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(1);
+        let script = Uuid::from_u128(0x841_0201);
+        let note = Uuid::from_u128(0x841_0202);
+        root.items.push(script_row(script, "script"));
+        root.items.push(note_row(note, "note"));
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let local = scene.groups[0].parts[0].local_id;
+        (scene, local, script, note)
+    }
+
+    /// One admitted part holding a notecard row only.
+    fn scene_without_scripts() -> (StoredScene, u32) {
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(1);
+        let note = Uuid::from_u128(0x841_0203);
+        root.items.push(note_row(note, "note"));
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let local = scene.groups[0].parts[0].local_id;
+        (scene, local)
+    }
+
+    /// The group's door: a departure records every LSL row the group holds,
+    /// each against the part that holds it, and records nothing for a group
+    /// with no script.
+    #[test]
+    fn a_departure_records_the_groups_script_rows() {
+        let (scene, local, script, _note) = scene_with_rows();
+        assert!(scene.remove_group(local), "the group leaves");
+        assert_eq!(
+            scene.take_script_ends(),
+            vec![(local, script)],
+            "the LSL row's end is recorded against its own part"
+        );
+
+        let (quiet, quiet_local) = scene_without_scripts();
+        assert!(quiet.remove_group(quiet_local), "the group leaves");
+        assert!(
+            quiet.take_script_ends().is_empty(),
+            "a group with no script records no end"
+        );
+    }
+
+    /// A group that does not leave records nothing: a child id, an unknown id
+    /// and a second call all answer false, as the pin raises no
+    /// `OnRemoveScript` for one.
+    #[test]
+    fn a_group_that_does_not_leave_records_nothing() {
+        let (scene, local, script, _note) = scene_with_rows();
+        assert!(scene.remove_group(local));
+        assert_eq!(scene.take_script_ends(), vec![(local, script)]);
+        assert!(
+            !scene.remove_group(local),
+            "a second call on the same root answers false"
+        );
+        assert!(
+            scene.take_script_ends().is_empty(),
+            "the second call records nothing"
+        );
+        assert!(
+            !scene.remove_group(u32::MAX),
+            "an unknown id answers false"
+        );
+        assert!(scene.take_script_ends().is_empty());
+    }
+
+    /// The contents' door: the rows that leave a prim's contents record their
+    /// ends, and only the LSL ones do.
+    #[test]
+    fn a_row_leaving_a_contents_records_only_its_script_end() {
+        let (scene, local, script, note) = scene_with_rows();
+
+        assert_eq!(
+            scene.remove_task_items(local, &[note]),
+            1,
+            "the notecard leaves"
+        );
+        assert!(
+            scene.take_script_ends().is_empty(),
+            "a notecard leaving records no script end"
+        );
+
+        assert_eq!(
+            scene.remove_task_items(local, &[script]),
+            1,
+            "the LSL row leaves"
+        );
+        assert_eq!(
+            scene.take_script_ends(),
+            vec![(local, script)],
+            "the LSL row's end is recorded"
+        );
+
+        assert_eq!(
+            scene.remove_task_items(local, &[Uuid::from_u128(0x841_0299)]),
+            0,
+            "an id the part does not hold is skipped"
+        );
+        assert!(scene.take_script_ends().is_empty());
+    }
+
+    /// The replacement's door: an exclusive add records the script row it
+    /// removes, whether the copy lands or the add aborts at its own gate.
+    #[test]
+    fn an_exclusive_add_records_the_replaced_script() {
+        let (scene, local, script, _note) = scene_with_rows();
+        let replacement = script_row(Uuid::from_u128(0x841_0204), "script");
+        let _answer = scene.add_task_item(local, replacement);
+        assert_eq!(
+            scene.take_script_ends(),
+            vec![(local, script)],
+            "the replaced row's end is recorded before the add's gates run"
+        );
+    }
+
+    /// An exclusive add over a row that is not a script records nothing.
+    #[test]
+    fn an_exclusive_add_over_a_not_the_script_records_nothing() {
+        let (scene, local, _script, _note) = scene_with_rows();
+        let replacement = note_row(Uuid::from_u128(0x841_0205), "note");
+        let _answer = scene.add_task_item(local, replacement);
+        assert!(
+            scene.take_script_ends().is_empty(),
+            "replacing a notecard ends no script"
+        );
+    }
+
+    /// The drain side: `take_script_ends` hands the batch over once and empties
+    /// the list, and `push_script_ends` — the frame's answer to a full command
+    /// queue — puts the batch back at the front, so the end is retried and not
+    /// lost and not reordered behind a later departure.
+    #[test]
+    fn the_batch_is_handed_over_once_and_put_back_at_the_front() {
+        let (scene, local, script, _note) = scene_with_rows();
+        let held = Uuid::from_u128(0x841_0206);
+        let later = Uuid::from_u128(0x841_0207);
+        scene.remove_task_items(local, &[script]);
+        scene.record_script_ends(std::iter::once((local, held)));
+        let first = scene.take_script_ends();
+        assert_eq!(
+            first,
+            vec![(local, script), (local, held)],
+            "the batch is in the order the ends were recorded"
+        );
+        assert!(
+            scene.take_script_ends().is_empty(),
+            "the list is empty after the drain"
+        );
+
+        // A later end, recorded while the first batch is held by the frame.
+        scene.record_script_ends(std::iter::once((local, later)));
+        scene.push_script_ends(first);
+        assert_eq!(
+            scene.take_script_ends(),
+            vec![(local, script), (local, held), (local, later)],
+            "the put-back batch leads the later end, each in its own order"
+        );
+    }
+
+    /// The bound: the list holds [`MAX_PENDING_SCRIPT_ENDS`] ends and refuses
+    /// what is left of a batch past it, reporting
+    /// [`ferroan_diag::SCRIPT_EXIT_PENDING`]. The bound is a capacity against a
+    /// script thread that has stopped taking commands, so what it guards is
+    /// that the list cannot grow without limit; the readout is the region's
+    /// answer to an operator who reaches it.
+    #[test]
+    fn the_pending_list_is_bounded() {
+        let (scene, local, _script, _note) = scene_with_rows();
+        let ends: Vec<ScriptEnd> = (0..(MAX_PENDING_SCRIPT_ENDS as u128 + 6))
+            .map(|index| (local, Uuid::from_u128(0x841_1000 + index)))
+            .collect();
+        scene.record_script_ends(ends.clone().into_iter());
+        let drained = scene.take_script_ends();
+        assert_eq!(
+            drained.len(),
+            MAX_PENDING_SCRIPT_ENDS,
+            "the list holds the bound and no more"
+        );
+        assert_eq!(
+            drained,
+            ends.into_iter().take(MAX_PENDING_SCRIPT_ENDS).collect::<Vec<_>>(),
+            "the bound keeps the first ends and drops the rest of the batch"
+        );
+    }
+}
