@@ -834,6 +834,26 @@ fn convert_to_u32(value: &Value) -> Result<u32, String> {
     }
 }
 
+/// `Int32.Parse(string)`, one argument: the text [`dotnet_int_digits`] measured
+/// and the two recorded refusals, at the `Int32` range.
+///
+/// The remote admin's two delayed methods stringify a member and parse it this
+/// way — `XmlRpcShutdownMethod` 575 and `XmlRpcRestartMethod` 318 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a` — and a third read, the restart's
+/// `alerts` sum at 310, uses `Convert.ToInt32` on each entry and so is
+/// [`convert_to_i32`]'s string arm. The two agree on every text: the
+/// one-argument `Int32.Parse` carries `NumberStyles.Integer` and the current
+/// culture, which is what [`convert_to_i32`]'s string arm reads, and both name
+/// `Int32` in the overflow text. They differ only on a value that is not text,
+/// and neither method is handed one — both call `.ToString()` first, so a
+/// `<nil/>` member faults on the null reference rather than reaching a parse.
+pub(crate) fn parse_int32_text(text: &str) -> Result<i32, String> {
+    let (negative, digits) = dotnet_int_digits(text)?;
+    let magnitude: i128 = digits.parse().map_err(|_| overflow("Int32"))?;
+    let value = if negative { -magnitude } else { magnitude };
+    i32::try_from(value).map_err(|_| overflow("Int32"))
+}
+
 /// `Convert.ToInt32` (767): the same shape, at the `Int32` range.
 fn convert_to_i32(value: &Value) -> Result<i32, String> {
     match value {
