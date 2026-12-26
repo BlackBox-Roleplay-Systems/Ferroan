@@ -362,7 +362,9 @@ const ORACLE_HOST_CONTENTION_EXIT: i32 = 3;
 /// not at fault. Every other code keeps the runner's existing reading.
 fn host_contention_note(code: Option<i32>) -> Option<&'static str> {
     if code == Some(ORACLE_HOST_CONTENTION_EXIT) {
-        Some("oracle: exit code 3 is the oracle's host-contention code — a fixed port or the host lock is held by another program on this host; the run recorded nothing, so this is not a difference to the recording and the fixtures are not at fault")
+        Some(
+            "oracle: exit code 3 is the oracle's host-contention code — a fixed port or the host lock is held by another program on this host; the run recorded nothing, so this is not a difference to the recording and the fixtures are not at fault",
+        )
     } else {
         None
     }
@@ -436,7 +438,9 @@ fn dotnet(
             // Only the run action carries the C# tool's exit codes; a build
             // failure is an MSBuild failure and keeps the runner's existing
             // reading (Q840).
-            if action == "run" && let Some(note) = host_contention_note(status.code()) {
+            if action == "run"
+                && let Some(note) = host_contention_note(status.code())
+            {
                 eprintln!("{note}");
             }
             false
