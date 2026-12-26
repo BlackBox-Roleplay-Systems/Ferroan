@@ -156,7 +156,7 @@ impl Side {
     /// The item's start: rezzed and run, as the harness does with the item's
     /// Running flag ticked, then settled so the first drive has run.
     fn start(thread: &ScriptThread, source: &str, tag: u128) -> Side {
-        Side::start_on(&thread, source, tag, true)
+        Side::start_on(thread, source, tag, true)
     }
 
     /// The same start on a parcel that does not allow scripts. `region_start`'s
@@ -164,7 +164,7 @@ impl Side {
     /// queued and the owner's flag is born on, which is the pair the capture's
     /// `parcel-paused` scenario records beside its `local-disable Parcel`.
     fn start_paused(thread: &ScriptThread, source: &str, tag: u128) -> Side {
-        Side::start_on(&thread, source, tag, false)
+        Side::start_on(thread, source, tag, false)
     }
 
     fn start_on(thread: &ScriptThread, source: &str, tag: u128, run: bool) -> Side {
