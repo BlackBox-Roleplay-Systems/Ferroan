@@ -125,6 +125,11 @@ pub(super) async fn dispatch_circuits(
         groups.clone(),
         caps.clone(),
     );
+    // The places a session packet may hold in flight, one region's worth. The
+    // module's two connector calls are async here and the circuit posts the
+    // packet fire-and-forget, so its work rides a spawned task and this is
+    // what bounds those tasks (`group_chat_post`).
+    let group_chat_posts = Arc::new(Semaphore::new(MAX_GROUP_CHAT_POSTS));
     if let Some(frame) = terrain.as_ref() {
         let frame = Arc::clone(frame);
         // The (260) write's gate and capacity, copied out before `staff` and
@@ -171,17 +176,15 @@ pub(super) async fn dispatch_circuits(
             // (18). The pin raises `OnInstantMessage` from
             // `HandlerImprovedInstantMessage` (`LLClientView.cs` 9126-9149) and
             // `GroupsMessagingModule.OnInstantMessage` (649-725) answers with
-            // two event-queue elements and no packet at all, so this is a post
-            // with no answer: `SceneReply::Applied`, which is what a post with
-            // no answer is. The outcome the module reached is read off the
+            // two event-queue elements and no packet at all. The circuit posts
+            // this fire-and-forget and drops the answer it is handed, so the
+            // module's two async connector calls ride a spawned task: a
+            // `Waiting` answer here would be cancelled unpolled and the module
+            // would never run. The outcome the module reached is read off the
             // agent's queue and off its session state, not off the answer — the
             // pin gives the viewer no answer to read either.
             if let SceneCall::GroupChat(packet) = call {
-                let group_chat = group_chat.clone();
-                return SceneAnswer::wait(async move {
-                    let _outcome = group_chat.on_instant_message(agent, &packet).await;
-                    Ok(SceneReply::Applied)
-                });
+                return group_chat_post(&group_chat, &group_chat_posts, agent, packet);
             }
             if let SceneCall::ParcelGodMark { local_id } = call {
                 return god_mark_post(Arc::clone(&frame), &mark_services, agent, local_id);

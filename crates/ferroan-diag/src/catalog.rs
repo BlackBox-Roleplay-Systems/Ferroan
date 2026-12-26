@@ -790,6 +790,14 @@ pub const REGION_GROUP_CHAT_SESSIONS: &str = "region.group-chat-sessions";
 /// region. An agent over the bound is not tracked, so a later `SessionSend`
 /// to them re-invites instead of delivering; this is reported once.
 pub const REGION_GROUP_CHAT_MEMBERS: &str = "region.group-chat-members";
+/// Group chat session packets one region holds in flight (Q753). The pin runs
+/// `GroupsMessagingModule.OnInstantMessage` (649-725) on the client's async
+/// job queue, whose two connector calls are synchronous there, and bounds the
+/// queue at 5000 jobs per client (`JobEngine.cs` 66, 182-216). Ferroan's two
+/// calls are async, so the packet rides a spawned task and this bounds the
+/// tasks. A packet past the bound is dropped with this reported: the viewer
+/// gets no answer from the pin either, so nothing it can read changes.
+pub const REGION_GROUP_CHAT_POSTS: &str = "region.group-chat-posts";
 /// Remote-load starts the frame's queue holds (`region.remote-load-jobs`,
 /// Q452). One job is one admitted `llRemoteLoadScriptPin` start whose copied
 /// item has landed; the pin rez's on the calling run itself
