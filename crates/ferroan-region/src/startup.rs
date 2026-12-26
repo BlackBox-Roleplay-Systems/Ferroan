@@ -134,6 +134,7 @@ pub(super) async fn serve(
         estate_change_info_caps,
         media,
         experience_caps,
+        environment_caps,
     ) = stage_caps(&config, &terrain).await?;
     let (
         mut simulation,
@@ -174,6 +175,33 @@ pub(super) async fn serve(
         &object_backup,
     )
     .await?;
+    // Q569f: the environment cap's two handles. The stage above built the
+    // simulation the module lives in and installed it on the frame, so this is
+    // the first point both the light-share walk's registry and the replies'
+    // `regionID` exist; until it runs the cap answers 501, and the listener
+    // does not serve until after. The registry is the same one the chain above
+    // was built from and the module the same `Arc` the frame holds.
+    environment_caps.bind(caps.clone(), simulation.environment());
+    // Q569f: the two handles the setters read that the gets and the delete do
+    // not. The estate gate is the region's own and the same one the estate row's
+    // cap binds in `stage_estate`, because both setters ask
+    // `CanIssueEstateCommand` (554, 729) and the pin asks the scene's
+    // permissions module; the asset service is `SetExtEnvironmentSettings` 593's
+    // day-environment fetch, which the pin takes from `m_scene.AssetService`
+    // (`RegionLoaded` 137-142, where a null one disables the whole module). It
+    // is built here rather than shared with the stages above because those build
+    // one inside an `if let Some(frame)` and this cap outlives all of them; the
+    // builder, the redirect policy and the timeout are the ones every other site
+    // in this file uses, and an unset `asset_server_uri` answers `None`, which
+    // is the pin's null service and leaves the day-asset arm's 501 to say so.
+    environment_caps.bind_gate(simulation.staff_gate());
+    let environment_assets = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30))
+        .build()
+        .ok()
+        .and_then(|http| AssetClient::new(&config.asset_server_uri, http));
+    environment_caps.bind_assets(environment_assets);
     // Q690: attach the region's stop. `kick` is left out because the sender that
     // flips the circuits watch ends `stage_circuits`'s dispatch task and with it
     // the process, and the remote-admin listener is what answers the call that
@@ -806,7 +834,7 @@ async fn stage_listeners(
 }
 
 /// The cap registry: the fetch and bake caps, the parcel,
-/// region-info, estate-access, inventory and experience caps, the
+/// region-info, estate-access, inventory, experience and environment caps, the
 /// media cap and the registry that composes them.
 #[allow(clippy::needless_borrow)]
 async fn stage_caps(
@@ -823,6 +851,7 @@ async fn stage_caps(
         Arc<ferroan_region::estate_change_info::EstateChangeInfoCaps>,
         Arc<ferroan_region::object_media::ObjectMedia>,
         Arc<ferroan_region::experience_caps::ExperienceCaps>,
+        Arc<ferroan_region::environment_caps::EnvironmentCaps>,
     ),
     RunError,
 > {
@@ -901,6 +930,20 @@ async fn stage_caps(
         config.experience.clone(),
         config.groups.clone(),
     ));
+    // EnvironmentModule.OnRegisterCaps (352-369) registers the two environment
+    // names on the region's own event, and every handler goes through the frame
+    // the same way the media capability's does, so this sits before it. The
+    // delete's and the setters' row write and viewer walk need the object store,
+    // which is the region's own and the same one the terrain and estate writers
+    // open per job. The name is the region's own and what the pin's three
+    // failure messages interpolate: `caps.RegionName` at 662 and `m_scene.Name`
+    // at 769-771, 790 and 802, the two being one string here as
+    // `docs/found/Q569f.md` records.
+    let environment_caps = Arc::new(ferroan_region::environment_caps::EnvironmentCaps::new(
+        terrain.clone(),
+        config.object_store.clone(),
+        config.name.clone(),
+    ));
     // The media capability reads the scene, so it is tried last: its two names
     // are disjoint from the inventory, asset and upload names above.
     let media = Arc::new(ferroan_region::object_media::ObjectMedia::new());
@@ -934,7 +977,7 @@ async fn stage_caps(
                     ),
                     experience_caps.service(),
                 ),
-                media.service(),
+                ferroan_region::viewer_bakes::compose(environment_caps.service(), media.service()),
             ),
         )),
     )?;
@@ -954,6 +997,7 @@ async fn stage_caps(
         estate_change_info_caps,
         media,
         experience_caps,
+        environment_caps,
     ))
 }
 
@@ -1736,11 +1780,15 @@ async fn stage_workers(
         }
         // Both halves install before logins are enabled, as the parcel and
         // give sinks do; the hub itself is built beside the drives above, so
-        // the estate handler's attach shares it (Q663).
+        // the estate handler's attach shares it (Q663). The landmark source
+        // joined the same call in Q482e: `ServerTeleport::Landmark` reads the
+        // destination region through it before the circuit reduces the
+        // landmark's position (`EntityTransferModule.cs` 1652, 1660).
         circuit.install_server_teleport(
             teleport_hub.clone(),
             Arc::new(ferroan_region::grid::GridHomeSource::new(&config)),
             Arc::new(ferroan_region::grid::GridNameSource::new(&config)),
+            Arc::new(ferroan_region::grid::GridLandmarkSource::new(&config)),
         );
         let sink_hub = teleport_hub.clone();
         let installed = frame

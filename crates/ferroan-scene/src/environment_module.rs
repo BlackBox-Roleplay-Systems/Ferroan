@@ -234,6 +234,22 @@ impl EnvironmentModule {
         self.enabled
     }
 
+    /// `regionID` (53), from `AddRegion` 115 — `scene.RegionInfo.RegionID`.
+    ///
+    /// The cap handlers name it on every reply: `DeleteExtEnvironmentSettings`
+    /// 442, `GetExtEnvironmentSettings` 483, 490 and 497 and
+    /// `GetEnvironmentSettings` 703 and 710 all read the module's own field,
+    /// and `StoreOnRegion` 228 and 238 key the stored row by it. A disabled
+    /// module never reaches `AddRegion`'s assignment (108-116 returns on
+    /// `!Enabled`), so the uuid is the one `RegionConfig` read for the region —
+    /// the same value `AddRegion` would have been given — and the grant that
+    /// admits these handlers is made under the same `Enabled` gate
+    /// (`crates/ferroan-region/src/caps_policy.rs`), so no reply can name a
+    /// region the module never joined.
+    pub fn region_id(&self) -> Uuid {
+        self.region
+    }
+
     /// `scene.RegionEnvironment`: the stored row, `None` when the store held
     /// no usable document (201, 195).
     pub fn region_environment(&self) -> Option<&ViewerEnvironment> {
