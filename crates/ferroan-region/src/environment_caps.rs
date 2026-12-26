@@ -49,7 +49,7 @@
 //     (Start 53-61, AddMap 81-84, AddEndMap 86-89, AddArray 97-100,
 //      AddEndArray 102-105, AddElem(string, bool) 434-444,
 //      AddElem(string, UUID) 656-670, AddElem(string, string) 672-686 and
-//      EscapeToXML 764-791)
+//      EscapeToXML 764-792)
 //   Source/OpenSim.Framework.Servers.HttpServer/SimpleStreamHandler.cs
 //     (Handle 76-104: the `catch` that answers a throw with a 500)
 //   OpenSim-NGC/OpenSim-Tranquillity
@@ -1100,10 +1100,14 @@ fn as_text(value: &Llsd) -> Option<&str> {
     }
 }
 
-/// `EscapeToXML` (`LLSDxmlEncode.cs` 764-791): the five substitutions and
-/// nothing else. There is no `'` case and a backslash is written `&apos;`,
-/// which is not what that entity names; the pin's own bytes carry it and a
-/// viewer reading `fail_reason` reads them back, so this does not correct it.
+/// `EscapeToXML` (`LLSDxmlEncode.cs` 764-792): the five substitutions and
+/// nothing else. There is no `'` case, and 784's is `case '\\'`, written
+/// `&apos;`, which is not what that entity names, so the three messages that
+/// interpolate the region name put `&apos;` on the wire where a backslash was
+/// and a viewer reads back an apostrophe. The port writes the bytes the pin
+/// writes and does not correct it. No recording witnesses the arm: the eight
+/// strings above and the recorded region name carry neither character, and
+/// `fixtures/environment-caps/cases.txt` holds no `apos`.
 fn push_escaped(out: &mut String, text: &str) {
     for c in text.chars() {
         match c {
