@@ -2803,7 +2803,9 @@ impl RemoteAdmin {
 }
 
 /// `CheckRegionParams` (2460–2473): at least one usable region parameter, or the
-/// one throw in this file whose failure carries a member into the reply.
+/// one throw in this file whose failure carries a member into the reply. The
+/// heightmap and scene-XML bodies (Q734) call here as well, so every body that
+/// takes the pair shares one member and one message.
 ///
 /// The fold is the one [`optional_string`] carries — an absent key, a `<nil/>`
 /// member and an empty string alike fail
@@ -3869,26 +3871,6 @@ fn accepted_throw(message: impl Into<String>) -> Throw {
         members: vec![("accepted".to_owned(), Value::Boolean(true))],
         message: message.into(),
     }
-}
-
-/// `CheckRegionParams` (2460–2473): neither region parameter present and
-/// non-empty answers the throw with `accepted` false already set (2470). The
-/// count body (Q691) carries the fold inline; the four P5.77a bodies call
-/// here so all five share one member and one message.
-fn check_region_params(members: &[(String, Value)]) -> Result<(), Throw> {
-    let has_id = optional_string(members, "region_id")
-        .map_err(Throw::from)?
-        .is_some();
-    let has_name = optional_string(members, "region_name")
-        .map_err(Throw::from)?
-        .is_some();
-    if has_id || has_name {
-        return Ok(());
-    }
-    Err(Throw {
-        members: vec![("accepted".to_owned(), Value::Boolean(false))],
-        message: "no region_name or region_id given".to_owned(),
-    })
 }
 
 /// The `(string)requestData["xml_version"]` read (1850–1854 and 1902–1906):
@@ -6270,6 +6252,7 @@ mod p577a_rules {
             id: Uuid::parse_str(REGION_ID).expect("an id"),
             name: REGION_NAME.to_owned(),
             frame: Some(frame),
+            stop: Arc::new(StopSlot::new()),
         })
     }
 

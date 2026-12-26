@@ -69,7 +69,7 @@ use uuid::Uuid;
 
 use axum::response::IntoResponse;
 use ferroan_region::config::RemoteAdminSettings;
-use ferroan_region::remote_admin::{AdminRegion, RemoteAdmin, Reply};
+use ferroan_region::remote_admin::{AdminRegion, RemoteAdmin, Reply, StopSlot};
 use ferroan_scene::{Heightmap, HeightmapInstall, InitialTerrain, SceneXmlFormat, TerrainFrame};
 
 /// The recording, next to the other remote-admin fixtures.
@@ -921,6 +921,7 @@ async fn run_case(
         id: Uuid::parse_str(if bare { BARE_ID } else { KITTED_ID }).expect("the region id"),
         name: (if bare { BARE_REGION } else { KITTED_REGION }).to_owned(),
         frame: frame.clone(),
+        stop: Arc::new(StopSlot::new()),
     };
     let admin = RemoteAdmin::new(&settings())
         .expect("the admin builds")
@@ -1267,6 +1268,7 @@ async fn ferroan_saved_documents(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
         id: Uuid::parse_str(KITTED_ID).expect("the region id"),
         name: KITTED_REGION.to_owned(),
         frame: Some(Arc::clone(&frame)),
+        stop: Arc::new(StopSlot::new()),
     };
     let admin = RemoteAdmin::new(&settings())
         .expect("the admin builds")
@@ -1411,6 +1413,7 @@ async fn the_pin_taints_the_patches_the_sparse_file_touches() {
             id: Uuid::parse_str(KITTED_ID).expect("the region id"),
             name: KITTED_REGION.to_owned(),
             frame: Some(Arc::clone(&frame)),
+            stop: Arc::new(StopSlot::new()),
         };
         let admin = RemoteAdmin::new(&settings())
             .expect("the admin builds")
@@ -1437,7 +1440,8 @@ async fn the_pin_taints_the_patches_the_sparse_file_touches() {
             );
         }
         assert_eq!(
-            installed_cells[1], 0.0, "a cell that is not a sample stayed flat"
+            installed_cells[1], 0.0,
+            "a cell that is not a sample stayed flat"
         );
 
         let reading = run_oracle(
