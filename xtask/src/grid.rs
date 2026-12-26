@@ -4609,10 +4609,23 @@ fn start_region_with(
     }
     // Q153a: the C# region must have logged the module's load, the physics
     // value and - past the meshing test, which has no success line of its own -
-    // the library the harness overlaid. A Ferroan region runs the stand-in and
-    // logs none of it, so it is not checked.
+    // the library the harness overlaid. A Ferroan region runs neither module and
+    // logs none of it, so it is not checked; what it does log, and what is
+    // checked below, is which owner of the pose it resolved.
     if spec.physics.is_jolt() && !spec.ferroan {
         live::require_jolt_physics(&log, cwd, region.name, &window)?;
+    }
+    // Q830: the pose owner is Ferroan's own decision, made once when the scene
+    // opens from the region's ini, and the only run that can witness it is a
+    // Ferroan one. A Ferroan run with physics on and without the line fails.
+    if spec.ferroan && (spec.physics.is_jolt() || spec.physics.is_basic()) {
+        live::require_pose_owner(
+            &log,
+            cwd,
+            region.name,
+            &window,
+            live::expected_pose_owner(spec.physics),
+        )?;
     }
     live::require_listen(proc.listen_pid, region.http_bind, region.http_port)?;
     live::require_udp(proc.listen_pid, region.udp_bind, region.http_port)?;

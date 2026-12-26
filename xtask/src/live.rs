@@ -2541,6 +2541,81 @@ pub(crate) fn require_jolt_physics(
     }
 }
 
+/// The two lines a Ferroan region can log at start, naming which owner of the
+/// pose it resolved (Q830). `ferroan-scene`'s `PoseOwner::log_resolved` writes
+/// one of them and nothing else, and only for a frame opened from the region's
+/// own ini, so a run whose log carries neither never made the decision.
+const POSE_OWNER_CHARACTERS: &str = "[POSE OWNER] characters";
+const POSE_OWNER_STAND_IN: &str = "[POSE OWNER] stand-in";
+
+/// Which owner a Ferroan region with physics on has to have named.
+///
+/// The harness writes `[Startup] physics = Jolt` for a Jolt run and no such key
+/// for a `basicphysics` run (`Physics::ferroan_startup_lines`), and
+/// `PoseOwner::resolve` reads that key and nothing else, so the two runs resolve
+/// to two different owners and each answer is checkable against the log. A run
+/// with no physics flag is not checked at all: it asks the ini no question, and
+/// the stand-in is what D38 says it is.
+pub(crate) fn expected_pose_owner(physics: crate::live_args::Physics) -> &'static str {
+    if physics.is_jolt() {
+        POSE_OWNER_CHARACTERS
+    } else {
+        POSE_OWNER_STAND_IN
+    }
+}
+
+/// A Ferroan region's log names the owner of the pose it resolved, and names the
+/// one this run's ini resolves to.
+///
+/// Exactly one of the two phrases, and it is the expected one. Two would mean a
+/// start reported two answers to one question, which is the fault
+/// `PoseOwner::resolve`'s "resolved once" comment exists to prevent; none would
+/// mean the decision was never logged, which is the fault this check is for.
+pub(crate) fn pose_owner_log_ok(text: &str, owner: &str) -> bool {
+    let mut named = None;
+    for line in [POSE_OWNER_CHARACTERS, POSE_OWNER_STAND_IN] {
+        if text.contains(line) {
+            if named.is_some() {
+                return false;
+            }
+            named = Some(line);
+        }
+    }
+    named == Some(owner)
+}
+
+/// The pose-owner witness for one start. For a Ferroan region the text is the
+/// region's own `region.log`, which the spawn truncates (`fs::File::create`), so
+/// it carries this start alone; [`RegionLogWindow`] is still taken and passed
+/// because the same read also covers a C# Serilog file beside it, and because a
+/// caller that hands this a retained file gets the window's scoping for free.
+pub(crate) fn require_pose_owner(
+    log: &Path,
+    cwd: &Path,
+    region: &str,
+    window: &RegionLogWindow,
+    owner: &str,
+) -> Result<(), String> {
+    let text = physics_log_text(log, cwd, window)?;
+    if pose_owner_log_ok(&text, owner) {
+        Ok(())
+    } else {
+        let found = [POSE_OWNER_CHARACTERS, POSE_OWNER_STAND_IN]
+            .iter()
+            .filter(|line| text.contains(*line))
+            .map(|line| *line)
+            .collect::<Vec<_>>();
+        Err(format!(
+            "a Ferroan run with physics did not log the owner of the pose it resolved for {region}: this start's log names {} and `{owner}` is what its ini resolves to",
+            match found.len() {
+                0 => "neither owner".to_string(),
+                1 => format!("only `{}`", found[0]),
+                _ => "both owners".to_string(),
+            }
+        ))
+    }
+}
+
 /// The evidence text for one start: the harness's own capture, then the bytes
 /// each region Serilog file in [`physics_log_dirs`] gained since
 /// [`snapshot_region_logs`] measured it.
@@ -3528,6 +3603,80 @@ mod tests {
             "the same folder read whole still carries the replaced file's success"
         );
         dir.assert_removed();
+    }
+
+    /// The source that writes the two phrases, read at compile time so a rename
+    /// on the region's side reddens here and not only in a live run. The harness
+    /// and the region are separate crates and the phrases are their contract, so
+    /// each side naming the other's words in a comment is not a binding.
+    const POSE_OWNER_SOURCE: &str =
+        include_str!("../../crates/ferroan-scene/src/frame/character.rs");
+
+    #[test]
+    fn the_pose_owner_witness_is_the_line_the_region_writes() {
+        for line in [POSE_OWNER_CHARACTERS, POSE_OWNER_STAND_IN] {
+            assert!(
+                POSE_OWNER_SOURCE.contains(line),
+                "the region's `PoseOwner::log_resolved` no longer writes `{line}`, so \
+                 every Ferroan run with physics would fail this check"
+            );
+        }
+        assert_eq!(
+            POSE_OWNER_SOURCE.matches("[POSE OWNER]").count(),
+            2,
+            "the region writes one owner line per arm and no other; a third arm would \
+             need a third phrase here"
+        );
+    }
+
+    #[test]
+    fn the_pose_owner_check_reads_one_line_and_refuses_the_rest() {
+        let characters = format!("ferroan-scene: {POSE_OWNER_CHARACTERS} - the region ini's [Startup] physics is Jolt\n");
+        let stand_in = format!("ferroan-scene: {POSE_OWNER_STAND_IN} - the region ini's [Startup] physics is absent or not Jolt\n");
+        assert!(
+            pose_owner_log_ok(&characters, POSE_OWNER_CHARACTERS),
+            "the line a Jolt region writes is the witness for that run"
+        );
+        assert!(
+            pose_owner_log_ok(&stand_in, POSE_OWNER_STAND_IN),
+            "the line a run with no physics key writes is the witness for that run"
+        );
+        assert!(
+            !pose_owner_log_ok(&characters, POSE_OWNER_STAND_IN),
+            "a run whose ini does not name Jolt cannot be satisfied by the characters line"
+        );
+        assert!(
+            !pose_owner_log_ok(&stand_in, POSE_OWNER_CHARACTERS),
+            "a run whose ini names Jolt cannot be satisfied by the stand-in line"
+        );
+        assert!(
+            !pose_owner_log_ok("INITIALIZATION COMPLETE FOR home - LOGINS ENABLED\n", POSE_OWNER_STAND_IN),
+            "a region that logged no owner at all made no decision this check can read"
+        );
+        assert!(
+            !pose_owner_log_ok(
+                &format!("{characters}{stand_in}"),
+                POSE_OWNER_CHARACTERS
+            ),
+            "two lines are two answers to one question, and neither is the witness"
+        );
+        // The mapping the run's own flag decides, read back off the same enum the
+        // ini builder reads, so a harness that wrote one key and checked the other
+        // cannot pass.
+        assert_eq!(
+            expected_pose_owner(crate::live_args::Physics::Jolt),
+            POSE_OWNER_CHARACTERS
+        );
+        assert_eq!(
+            expected_pose_owner(crate::live_args::Physics::Basic),
+            POSE_OWNER_STAND_IN
+        );
+        assert_eq!(
+            expected_pose_owner(crate::live_args::Physics::Shipped),
+            POSE_OWNER_STAND_IN,
+            "an unchecked run still resolves to the stand-in, so the constant says what \
+             the region would log rather than what the harness asks for"
+        );
     }
 
     #[test]

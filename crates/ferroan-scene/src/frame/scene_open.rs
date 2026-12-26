@@ -355,6 +355,10 @@ impl TerrainFrame {
         // frame thread below and D39 keeps it there, so the handle's copy is the
         // only way a test can read what this door decided.
         let pose_owner = character::PoseOwner::resolve(region_ini, &frame_physics.config);
+        // Q830: the line the harness reads back. Here and not inside `resolve`,
+        // because `resolve` is also what every rig calls and a rig's frame must
+        // not write a region's readout.
+        pose_owner.log_resolved(region_ini);
         let scene = Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
