@@ -25,6 +25,28 @@
     <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(USERPROFILE)' != ''">$(USERPROFILE)/Git/reference</FerroanRef>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- The Q734 subcommands (`load-heightmap`, `load-xml`) run the pin's real
+         bodies against files the Rust side wrote, so a reading is only evidence
+         at a revision. The xtask runner does not pass the operator's root: it
+         checks the pin out under <repo>/.scratch/oracle-sources
+         (xtask/src/oracle_reference.rs) and passes that prepared clone as
+         -p:FerroanRef, so an equality guard against FERROAN_REF would refuse
+         the very build the runner sets up. The binding that guard would have
+         given is therefore carried into the assembly as metadata and Program.cs
+         checks all three itself, the way tools/oar-save-oracle does: the
+         metadata root, the pin docs/REFERENCES.md records for
+         OpenSim-Tranquillity, and that checkout's own HEAD. On a manual
+         `dotnet run` with FERROAN_REF naming another checkout the run fails
+         instead of witnessing a file at a revision it was not built at. -->
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>FerroanRef</_Parameter1>
+      <_Parameter2>$(FerroanRef)</_Parameter2>
+    </AssemblyAttribute>
+    <!-- The pins come from docs/REFERENCES.md (D157). -->
+    <Compile Include="$(MSBuildThisFileDirectory)../oracle-pins/ReferencePins.cs" />
+  </ItemGroup>
+
   <Target Name="RequireFerroanRef" BeforeTargets="Restore;Build">
     <Error Condition="'$(FerroanRef)' != '' AND !$([System.IO.Path]::IsPathFullyQualified('$(FerroanRef)'))"
            Text="The remote-admin reference root must be an absolute path; pass -p:FerroanRef=/abs/path or set FERROAN_REMOTE_ADMIN_REF or FERROAN_REF. Got $(FerroanRef)." />

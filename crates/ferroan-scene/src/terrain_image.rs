@@ -255,10 +255,10 @@ pub fn is_gif_name(filename: &str) -> bool {
 ///
 /// The channel the pin builds starts at zero, because `TerrainChannel(w, h)`
 /// reaches `TerrainData(int, int, int)`, which calls `ClearLand(0f)`
-/// (`TerrainData.cs` 496); every cell is then overwritten, so the base never
-/// shows. Ferroan's [`Heightmap`] starts untainted where the pin's channel
-/// comes out tainted, the difference [`crate::height`]'s `taint_patch`
-/// documents and [`crate::raw32::load_raw32`] shares.
+/// (`TerrainData.cs` 496); every cell is then overwritten through the
+/// channel's indexer, so the base never shows. A stored cell that is not that
+/// zero taints its 16 m patch, and [`Heightmap::from_loader_cells`] carries
+/// those taints, as [`crate::raw32::load_raw32`] does.
 pub fn load_terrain_image(bytes: &[u8]) -> Result<Heightmap, TerrainError> {
     if bytes.len() > IMAGE_BYTES {
         refuse(
@@ -295,7 +295,7 @@ pub fn load_terrain_image(bytes: &[u8]) -> Result<Heightmap, TerrainError> {
             cells[y * width_us + x] = brightness * LOAD_SCALE;
         }
     }
-    Ok(Heightmap::from_cells(width, height, cells))
+    Ok(Heightmap::from_loader_cells(width, height, cells))
 }
 
 /// `0.299f`, `0.587f` and `0.114f` of `GenericSystemDrawing.LoadBitmap` 124,
@@ -1073,6 +1073,27 @@ mod tests {
 
     fn input(name: &str) -> Vec<u8> {
         std::fs::read(fixture(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
+    }
+
+    /// The taints an image load leaves on the channel it returns:
+    /// `GenericSystemDrawing.LoadBitmap` writes every pixel through the
+    /// channel's indexer, so a brightness that is not the `ClearLand(0f)`
+    /// base taints its 16 m patch. The count is the pin's rule recomputed from
+    /// the decoded cells. The recording's body is 16 by 16, so it folds to one
+    /// patch and this reads the count and not the fold; `crate::raw32` and
+    /// `crate::height`'s own tests carry the fold.
+    #[test]
+    fn an_image_load_taints_the_patches_its_non_black_pixels_touched() {
+        let map = load_terrain_image(&input("alpha-body.png"))
+            .unwrap_or_else(|error| panic!("the load: {error}"));
+        let expected = crate::height::tainted_patches_from_cells(&map);
+        assert!(
+            expected > 0,
+            "the recording's body has a pixel the base is not"
+        );
+        assert_eq!(map.tainted_patches(), expected);
+        let patches = (map.width() / 16) as usize * (map.height() / 16) as usize;
+        assert_eq!(patches, 1, "the body folds to the one patch this reads");
     }
 
     fn sha256_hex(bytes: &[u8]) -> String {
