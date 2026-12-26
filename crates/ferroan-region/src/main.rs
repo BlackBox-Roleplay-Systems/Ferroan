@@ -8624,17 +8624,21 @@ mod tests {
              item, the window the row names and Q460's grid install shares"
         );
         assert!(
-            squashed.contains("environment_module,services,))"),
+            squashed.contains("environment_module,services,email_egress,))"),
             "the stage hands the strong holder back as the fifth element of its \
-             tuple; dropping it there leaves nothing for the driver to hold"
+             tuple and the mail worker's end as the sixth; dropping either there \
+             leaves nothing for the driver to hold"
         );
         let driver_squashed: String = driver.chars().filter(|c| !c.is_whitespace()).collect();
         assert!(
-            driver_squashed.contains("environment_module,_services)=stage_environment("),
+            driver_squashed
+                .contains("environment_module,_services,_email_egress,)=stage_environment("),
             "the driver binds the fifth element as the named `_services`, which \
-             holds the `Arc` the installed doors upgrade weakly for the run; `_` \
-             there drops it at the `let` and the doors answer the pin's \
-             missing-store returns from then on (D240)"
+             holds the `Arc` the installed doors upgrade weakly for the run, and \
+             the sixth as the named `_email_egress`, whose drop ends the mail \
+             worker; `_` in either place drops it at the `let` and the doors \
+             answer the pin's missing-store returns from then on (D240), while \
+             the mail worker outlives the region"
         );
     }
 
