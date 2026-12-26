@@ -1371,8 +1371,15 @@ enum GroupRequest {
         request_id: Uuid,
         titles: Vec<SceneGroupTitle>,
     },
-    /// `GroupProfileRequest` (351).
-    Profile(SceneGroupProfile),
+    /// `GroupProfileRequest` (351): the group the request asked for and the
+    /// profile the region answered with. The id rides the answer because the
+    /// rewind a sent 352 runs compares it with the id the stamp holds
+    /// (`LLClientView.cs` 11937), and a reply that arrives after a newer
+    /// request for another group must not move that group's stamp.
+    Profile {
+        group: Uuid,
+        profile: SceneGroupProfile,
+    },
 }
 
 /// Why the region stopped a live circuit. Ordinary logout is not one of these:
@@ -7758,14 +7765,17 @@ async fn serve_socket_reporting(
                     }) => {
                         state.send_group_titles(&expect, group, request_id, titles)?;
                     }
-                    Some(GroupRequest::Profile(profile)) => {
+                    Some(GroupRequest::Profile { group, profile }) => {
                         // The pin rewinds the quiet window only after a reply
-                        // actually went out (`LLClientView.cs` 11937-11938). A
-                        // group with no row answers [`SceneReply::Missing`],
-                        // which posts nothing and never reaches this arm, so it
-                        // keeps the full ten seconds from the request.
-                        state.send_group_profile(&expect, profile)?;
-                        state.rewind_group_profile_quiet();
+                        // actually went out (`LLClientView.cs` 11935-11938), and
+                        // only while the reply's group is still the one the stamp
+                        // holds. A group with no row answers
+                        // [`SceneReply::Missing`], which posts nothing and never
+                        // reaches this arm, so it keeps the full ten seconds from
+                        // its request.
+                        if state.send_group_profile(&expect, profile)? {
+                            state.rewind_group_profile_quiet(group);
+                        }
                     }
                     None => group_request_rx = None,
                 }
@@ -8267,6 +8277,7 @@ impl ChatIo {
 mod tests {
     use std::collections::HashMap;
     use std::net::SocketAddr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -8304,6 +8315,16 @@ mod tests {
         let mut bytes = Vec::new();
         build_packet(message, seq, reliable, false, &[], &mut bytes);
         sock.send_to(&bytes, to).await.unwrap();
+    }
+
+    /// Waits out `at` measured from `asked` rather than from the call before
+    /// it, so a test that spends seconds on one circuit's arithmetic reads each
+    /// step as an offset from the first packet it sent.
+    async fn sleep_until(asked: Instant, at: Duration) {
+        let left = at.saturating_sub(asked.elapsed());
+        if !left.is_zero() {
+            tokio::time::sleep(left).await;
+        }
     }
 
     async fn recv(
@@ -9591,7 +9612,9 @@ mod tests {
     /// (`LLClientView.cs` 11892-11893) and the hold covers one id (11889); the
     /// rewind runs after a reply actually went out (11937-11938), which is why a
     /// group with no row keeps the full ten from its request and is the case the
-    /// next test holds.
+    /// next test holds. This scene answers at once, so the request and the reply
+    /// share an instant and the two instants the rewind can be taken from agree;
+    /// the test after it delays the reply and so separates them.
     #[tokio::test]
     async fn an_answered_group_profile_is_quiet_from_its_reply_not_its_request() {
         use ferroan_protocol::msgs::{GroupProfileReply, GroupProfileRequest};
@@ -9675,6 +9698,212 @@ mod tests {
         logout.agent_data.agent_id = agent.agent_id;
         logout.agent_data.session_id = agent.session_id;
         send(&sock, addr, 4, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
+    /// The rewind's own basis, which the test above cannot reach: a scene that
+    /// answers at once puts the request instant and the reply instant in the
+    /// same place, so the two windows the rewind could be taken from agree. This
+    /// one answers four seconds after its request — a groups call runs until the
+    /// 30 s call timeout, and the pin's `Util.GetTimeStampMS()` at
+    /// `LLClientView.cs` 11937 reads the clock when the reply is sent — and
+    /// re-asks at five. Three seconds from the reply is seven from the request,
+    /// so the repeat is dropped; three seconds from the request closed at three,
+    /// and the refusal the pin gives would become an answer.
+    ///
+    /// The first 352 is what keeps this from passing on a scene that never
+    /// replies: with no reply at all the request's own stamp drops the repeat
+    /// too.
+    #[tokio::test]
+    async fn a_group_profile_answered_seconds_after_its_request_is_quiet_from_its_reply() {
+        use ferroan_protocol::msgs::{GroupProfileReply, GroupProfileRequest};
+        let east = Uuid::from_u128(0x0f);
+        // The scene answers the first profile it is asked for four seconds
+        // later — that reply is the one the rewind is taken from — and any
+        // later one at once, so a repeat that is answered at all turns up
+        // inside a short drain rather than a four-second one.
+        let answered_first = AtomicUsize::new(0);
+        let server = CircuitServer::bind().await.unwrap();
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            let SceneCall::GroupProfile(group) = call else {
+                return super::SceneAnswer::Ready(Ok(SceneReply::Missing));
+            };
+            let reply = SceneReply::GroupProfile(super::SceneGroupProfile {
+                group_id: group,
+                name: "East".to_string(),
+                charter: "A charter".to_string(),
+                show_in_list: true,
+                member_title: "Member".to_string(),
+                powers_mask: 33554440,
+                insignia_id: Uuid::from_u128(0xbb),
+                founder_id: Uuid::from_u128(0xcc),
+                membership_fee: 0,
+                open_enrollment: false,
+                money: 0,
+                membership_count: 12,
+                roles_count: 3,
+                allow_publish: true,
+                mature_publish: false,
+                owner_role: Uuid::from_u128(0xdd),
+            });
+            let delay = if answered_first.fetch_add(1, Ordering::SeqCst) == 0 {
+                Duration::from_secs(4)
+            } else {
+                Duration::from_secs(0)
+            };
+            super::SceneAnswer::wait(async move {
+                tokio::time::sleep(delay).await;
+                Ok(reply)
+            })
+        }));
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+        let mut request = GroupProfileRequest::default();
+        request.agent_data.agent_id = agent.agent_id;
+        request.agent_data.session_id = agent.session_id;
+        request.group_data.group_id = east;
+        let asked = Instant::now();
+        send(&sock, addr, 2, &request, true).await;
+        // The reply is four seconds out, so the drain opens after it and reads
+        // it rather than waiting for it.
+        sleep_until(asked, Duration::from_millis(4200)).await;
+        let first = drain(&sock, &mut buf, Duration::from_millis(800), |packet| {
+            (packet.id == GroupProfileReply::ID)
+                .then(|| packet.decode::<GroupProfileReply>().unwrap())
+        })
+        .await;
+        assert_eq!(first.len(), 1, "the late reply is answered");
+        assert_eq!(first[0].group_data.name, b"East\0");
+        // The drain above ran to five seconds from the request: inside the three
+        // the reply's rewind leaves, outside the three the request's would.
+        send(&sock, addr, 3, &request, true).await;
+        let again = drain(&sock, &mut buf, Duration::from_millis(1200), |packet| {
+            (packet.id == GroupProfileReply::ID)
+                .then(|| packet.decode::<GroupProfileReply>().unwrap())
+        })
+        .await;
+        assert!(
+            again.is_empty(),
+            "five seconds on the answered group is dropped, which only a rewind \
+             taken from the reply's own instant allows; taken from the request \
+             the window had closed at three and the repeat would be answered"
+        );
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 4, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
+    /// The guard the pin's `grpID.Equals` at `LLClientView.cs` 11937 puts on the
+    /// rewind, and which no single-group test can reach: a late reply must not
+    /// move the stamp another group's request wrote. East is asked first and
+    /// answered two seconds later; west is asked at eight tenths of a second and
+    /// answered at one and two tenths, so the stamp holds west when east's reply
+    /// lands. West is re-asked at three seconds, past the seven a second rewind
+    /// would have left on west's stamp and inside the three its own reply left.
+    /// The pin answers nothing; a rewind that runs without comparing the reply's
+    /// id answers it.
+    ///
+    /// The two 352s this waits for are what keeps it from passing on a scene
+    /// that never replies — with no reply at all west's own request stamp would
+    /// drop the repeat as well.
+    #[tokio::test]
+    async fn a_late_profile_reply_does_not_rewind_another_groups_quiet_stamp() {
+        use ferroan_protocol::msgs::{GroupProfileReply, GroupProfileRequest};
+        let east = Uuid::from_u128(0x10);
+        let west = Uuid::from_u128(0x11);
+        let server = CircuitServer::bind().await.unwrap();
+        // The two delays are the test's clock: west answers in four tenths of a
+        // second of its own request and east in two of its own, so east's reply
+        // is the late one and lands while the stamp still holds west.
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            let SceneCall::GroupProfile(group) = call else {
+                return super::SceneAnswer::Ready(Ok(SceneReply::Missing));
+            };
+            let delay = if group == east {
+                Duration::from_secs(2)
+            } else if group == west {
+                Duration::from_millis(400)
+            } else {
+                return super::SceneAnswer::Ready(Ok(SceneReply::Missing));
+            };
+            let reply = SceneReply::GroupProfile(super::SceneGroupProfile {
+                group_id: group,
+                name: if group == east { "East" } else { "West" }.to_string(),
+                charter: "A charter".to_string(),
+                show_in_list: true,
+                member_title: "Member".to_string(),
+                powers_mask: 33554440,
+                insignia_id: Uuid::from_u128(0xbb),
+                founder_id: Uuid::from_u128(0xcc),
+                membership_fee: 0,
+                open_enrollment: false,
+                money: 0,
+                membership_count: 12,
+                roles_count: 3,
+                allow_publish: true,
+                mature_publish: false,
+                owner_role: Uuid::from_u128(0xdd),
+            });
+            super::SceneAnswer::wait(async move {
+                tokio::time::sleep(delay).await;
+                Ok(reply)
+            })
+        }));
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+        let mut request = GroupProfileRequest::default();
+        request.agent_data.agent_id = agent.agent_id;
+        request.agent_data.session_id = agent.session_id;
+        request.group_data.group_id = east;
+        let asked = Instant::now();
+        send(&sock, addr, 2, &request, true).await;
+        request.group_data.group_id = west;
+        sleep_until(asked, Duration::from_millis(800)).await;
+        send(&sock, addr, 3, &request, true).await;
+        // Both replies are in by here, west at 1.2 s from the first request and
+        // east at 2.0 s, so the late one has landed on a stamp that holds west.
+        sleep_until(asked, Duration::from_millis(2200)).await;
+        let both = drain(&sock, &mut buf, Duration::from_millis(600), |packet| {
+            (packet.id == GroupProfileReply::ID)
+                .then(|| packet.decode::<GroupProfileReply>().unwrap())
+        })
+        .await;
+        assert_eq!(both.len(), 2, "both groups are answered before the repeat");
+        // Three seconds from the first request, which the drain above reached.
+        send(&sock, addr, 4, &request, true).await;
+        let again = drain(&sock, &mut buf, Duration::from_millis(1200), |packet| {
+            (packet.id == GroupProfileReply::ID)
+                .then(|| packet.decode::<GroupProfileReply>().unwrap())
+        })
+        .await;
+        assert!(
+            again.is_empty(),
+            "the repeat of west inside the three its own reply left is dropped; \
+             east's late reply moved that stamp seven seconds further back, and \
+             the pin's id comparison keeps it there"
+        );
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 5, &logout, true).await;
         assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
         task.await.unwrap().unwrap();
     }

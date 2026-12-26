@@ -186,10 +186,10 @@ impl State {
     /// The rule's own shape is the pin's: a request for the group the last one
     /// asked for, inside ten seconds of its stamp, answers nothing; anything
     /// else stamps first and goes on. A zero group id stamps too, and a reply
-    /// that was sent rewinds the stamp by seven seconds, leaving three from the
-    /// reply rather than ten from the request (11937-11938). A zero group
-    /// returns before the rewind, so a group that does not exist keeps the full
-    /// window from the request.
+    /// that was sent rewinds the stamp by seven seconds from the instant it was
+    /// sent, leaving three from the reply rather than ten from the request
+    /// (11937-11938). A zero group returns before the rewind, so a group that
+    /// does not exist keeps the full window from the request.
     pub(super) fn request_group_profile(
         &mut self,
         expect: &CircuitExpect,
@@ -206,7 +206,9 @@ impl State {
             expect,
             SceneCall::GroupProfile(group),
             move |result| match result {
-                Ok(SceneReply::GroupProfile(profile)) => Some(GroupRequest::Profile(profile)),
+                Ok(SceneReply::GroupProfile(profile)) => {
+                    Some(GroupRequest::Profile { group, profile })
+                }
                 _ => None,
             },
         )
@@ -216,13 +218,27 @@ impl State {
     /// (`LLClientView.cs` 11937-11938): `lastGroupProfileRequestTS =
     /// Util.GetTimeStampMS() - 7000`, which leaves three seconds of the ten
     /// from the reply rather than ten from the request.
-    pub(super) fn rewind_group_profile_quiet(&mut self) {
-        let (id, at) = self.last_group_profile_request;
+    ///
+    /// Both halves of that line are the rule. The stamp is taken from *now*,
+    /// the instant the reply is sent, and not from the request the reply
+    /// answers: a groups call runs until the 30 s timeout, and a reply that
+    /// arrives seconds after its request would otherwise leave no quiet time at
+    /// all, so the repeat the pin still drops would be answered. And the rewind
+    /// runs only while `group` is still the id the stamp holds — the pin's
+    /// `grpID.Equals(c.lastGroupProfileRequestID)` — so a late reply for a group
+    /// a newer request has replaced leaves that request's stamp alone.
+    pub(super) fn rewind_group_profile_quiet(&mut self, group: Uuid) {
+        if group != self.last_group_profile_request.0 {
+            return;
+        }
+        let now = Instant::now();
         // A stamp younger than the rewind would put the window in the past, and
-        // the stamp was taken when this circuit read the request, so the only
-        // way to get there is a clock that went backwards. The refusal keeps the
-        // stamp the request wrote, which is the longer window and the safer one.
-        self.last_group_profile_request = (id, at.checked_sub(GROUP_PROFILE_REWIND).unwrap_or(at));
+        // the stamp is taken from now, so the only way to get there is a
+        // monotonic clock younger than the rewind, which a running host never
+        // is. The refusal keeps the stamp at now, which is the longer window and
+        // the safer one.
+        self.last_group_profile_request =
+            (group, now.checked_sub(GROUP_PROFILE_REWIND).unwrap_or(now));
     }
 
     /// The membership half of `LLClientView.SendAgentGroupDataUpdate`
@@ -330,11 +346,16 @@ impl State {
     /// 11903-11904: a group with no row answers [`SceneReply::Missing`], which
     /// posts nothing and is never rewound, so the request keeps the full ten
     /// seconds its own stamp wrote.
+    ///
+    /// The answer says whether the 352 was queued. The pin rewinds only after
+    /// `OutPacket` (11935-11938), so a profile too large to queue has not gone
+    /// out and must not shorten the window; the caller reads this rather than
+    /// rewinding on every answer.
     pub(super) fn send_group_profile(
         &mut self,
         expect: &CircuitExpect,
         profile: SceneGroupProfile,
-    ) -> Result<(), CircuitError> {
+    ) -> Result<bool, CircuitError> {
         let mut reply = GroupProfileReply::default();
         reply.agent_data.agent_id = expect.agent_id;
         reply.group_data = group_profile_reply::GroupData {
@@ -355,11 +376,12 @@ impl State {
             mature_publish: profile.mature_publish,
             owner_role: profile.owner_role,
         };
-        if let Err(error) = self.enqueue_task(&reply)
-            && !matches!(error, CircuitError::TooLarge)
-        {
-            return Err(error);
-        }
-        Ok(())
+        let queued = match self.enqueue_task(&reply) {
+            Ok(()) => true,
+            // The packet did not leave, so the pin's rewind never runs.
+            Err(CircuitError::TooLarge) => false,
+            Err(error) => return Err(error),
+        };
+        Ok(queued)
     }
 }
