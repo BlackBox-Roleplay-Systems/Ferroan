@@ -15492,4 +15492,49 @@ seen = 1
             );
         }
     }
+
+    /// The boundary sample crosses from the drive and folds (Q509b). Neither
+    /// the recording nor the runtime tests witness this fold: the fixture's
+    /// second handler is drain-delivered, which is what its `sp_drop` line
+    /// measures, and the runtime tests reach
+    /// [`SharedRuntime::sample_memory_peak`](crate::runtime::SharedRuntime::sample_memory_peak)
+    /// directly, leaving the entry the drive calls undriven. So the entry is
+    /// driven here. The flag goes on through its own entry at a low reading, a
+    /// higher one arrives through the boundary entry, and a lower one after it
+    /// leaves the peak standing; drop the boundary entry's fold and the figure
+    /// answered is the flag's own reading.
+    #[test]
+    fn the_boundary_sample_entry_folds_the_drives_reading() {
+        let runtime = crate::runtime::SharedRuntime::new(std::time::Instant::now());
+        let session = SessionId::Item(Uuid::from_u128(0x509f));
+        let bridge: Arc<dyn SceneBridge> = Arc::new(RenderShoutBridge);
+        // As in the flag test above: the entry reads the drive's session and
+        // the thread's runtime, so both are installed for the length of the
+        // run and the drive's guard restores what the thread ran under before.
+        crate::scene::install_accounting(&runtime);
+        runtime.mark(session, 0);
+        let _context = crate::scene::drive_context(
+            Some(&bridge),
+            Some(SceneOwner::Part(Uuid::nil())),
+            session,
+            None,
+        )
+        .expect("the bridge and the owner are both present");
+        // SAFETY: the two entries take plain integers, keep nothing past the
+        // call and cross no pointer; this test's thread is the one that
+        // installed the drive and the runtime they read, and the guard above
+        // outlives all three calls.
+        unsafe {
+            ferroan_script_profiler(1, 100);
+            ferroan_sample_memory_peak(4_000);
+            ferroan_sample_memory_peak(500);
+        }
+        // The reader folds only while profiling is on and raises nothing at 0,
+        // so the figure it answers is the peak the two boundary samples left.
+        assert_eq!(
+            runtime.memory_peak(session, 0),
+            Some(4_000),
+            "the boundary sample the drive takes at a handler start folds into the peak"
+        );
+    }
 }

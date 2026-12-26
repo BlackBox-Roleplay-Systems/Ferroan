@@ -1469,7 +1469,7 @@ mod tests {
         assert_eq!(
             runtime.memory_peak(id, 11_000),
             Some(11_000),
-            "disabling folds the call's own reading in first"
+            "disabling keeps the peak the last handler raised"
         );
         runtime.sample_memory_peak(id, 50_000);
         assert_eq!(
@@ -1490,6 +1490,28 @@ mod tests {
         // And on while already on: no reset, the peak only rises.
         runtime.note_profiler_call(id, true, 3_000);
         assert_eq!(runtime.memory_peak(id, 3_000), Some(3_000));
+    }
+
+    /// The disabling call's own fold runs before its flag write (Q509b), and
+    /// `turning_profiling_on_resets_the_peak_and_turning_it_off_keeps_it`
+    /// cannot see that: its peak already stands at the reading the call
+    /// carries, so an order that cleared the flag first and then folded would
+    /// answer the same figure there. Here nothing raises the peak before the
+    /// call, so the two orders answer differently.
+    #[test]
+    fn a_disabling_call_folds_its_own_reading_above_an_older_peak() {
+        let (runtime, id) = marked_runtime();
+        runtime.note_profiler_call(id, true, 1_000);
+        assert_eq!(runtime.memory_peak(id, 1_000), Some(1_000));
+        runtime.note_profiler_call(id, false, 11_000);
+        // The reader folds only while the flag is set, so with the call above
+        // having turned it off the figure it answers is the peak the disabling
+        // call left, and the 0 raises nothing either way.
+        assert_eq!(
+            runtime.memory_peak(id, 0),
+            Some(11_000),
+            "the disabling call folds its own reading with the old flag still set"
+        );
     }
 
     /// Q772's scene-call memory sample does not fold the peak (Q509b). The row
