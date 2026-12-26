@@ -147,7 +147,7 @@ The pin's `LLClientView` static handler dictionary (`LLClientView.cs` 8487–875
 | ParcelDwellRequest | `LLClientView.cs:11006` | `circuit.rs:3571` | does — the arm posts `SceneCall::ParcelDwellRequest` | — |
 | EstateOwnerMessage | `LLClientView.cs:11017` | `circuit.rs:4713` | partly — 15 of the pin's 24 cases; see the estate table | P5.19 (Q726), P5.21 (Q742), P5.16d (Q720) |
 | EstateCovenantRequest | `LLClientView.cs:11358` | `circuit.rs:4899` | does — the arm posts `SceneCall::EstateCovenantRequest` | — |
-| RequestGodlikePowers | `LLClientView.cs:11368` | — | nothing — dropped; `staff.rs:70–86` defers the toggle to a GodController row that does not exist; `main.rs:19104`: 'that packet is not ported' | no row |
+| RequestGodlikePowers | `LLClientView.cs:11368` | — | nothing — dropped; `staff.rs:70–86` defers the toggle to a GodController row that does not exist; `main.rs:19131` at the merged tip (`19104` at `a242fe86e4`): 'that packet is not ported' | no row |
 | GodKickUser | `LLClientView.cs:11417` | — | nothing — dropped; god and admin family | no row |
 | MoneyBalanceRequest | `LLClientView.cs:11426` | `circuit.rs:4674` | does — the arm posts `SceneCall::MoneyBalance` | — |
 | EconomyDataRequest | `LLClientView.cs:11432` | `circuit.rs:4669` | does — the arm posts `SceneCall::EconomyDataRequest` | — |
