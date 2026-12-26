@@ -1850,6 +1850,12 @@ pub const SCRIPT_REGEX_KILL_BYTES: &str = "script.regex-kill-bytes";
 pub const SCRIPT_LISTEDIT_HEAP_BYTES: &str = "script.listedit-heap-bytes";
 pub const SCRIPT_REGION_PUMP_PASSES: &str = "script.region-pump-passes";
 pub const SCRIPT_REGION_PUMP_DRIVES: &str = "script.region-pump-drives";
+/// Milliseconds the pin's `ll` teleport bucket locks a script out of all three
+/// of its teleport functions once the bucket is empty (Q482d):
+/// `SlTeleportLockoutMs`, `LSLSystemAPI.cs` 4383 at Pin10. The refusal reports
+/// the lockout it arms as the configured value and the milliseconds of it
+/// still running when the call was refused as the observed one.
+pub const SCRIPT_TELEPORT_THROTTLE_LOCKOUT: &str = "script.teleport-throttle-lockout";
 
 /// Entries in the source list one `llListSort` or `llSortListStrided` call sorts.
 pub const SCRIPT_SORT_ITEMS: &str = "script.sort-items";
