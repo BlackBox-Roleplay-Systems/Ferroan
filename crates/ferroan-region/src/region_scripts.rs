@@ -1756,11 +1756,7 @@ mod tests {
         // back. The frame answered `Stopped` or `MissingAsset` above would have
         // panicked, so a silence here is a delivery that never happened.
         let mut heard = Vec::new();
-        loop {
-            let note = match nrx.recv_timeout(std::time::Duration::from_secs(20)) {
-                Ok(note) => note,
-                Err(_) => break,
-            };
+        while let Ok(note) = nrx.recv_timeout(std::time::Duration::from_secs(20)) {
             if let RegionNote::Says(says) = note {
                 heard.extend(says);
             }

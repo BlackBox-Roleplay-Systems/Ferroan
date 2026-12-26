@@ -131,7 +131,7 @@ fn listens_sha256(bytes: &[u8]) -> String {
 
 fn listens_hex(at: &str, text: &str) -> String {
     assert!(
-        text.len() % 2 == 0,
+        text.len().is_multiple_of(2),
         "the {at} row's {text} is not hex pairs"
     );
     let bytes: Vec<u8> = (0..text.len() / 2)

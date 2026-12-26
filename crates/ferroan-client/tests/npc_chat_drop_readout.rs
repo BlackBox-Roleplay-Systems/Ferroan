@@ -17,6 +17,9 @@
 //! measured through the region's own NPC door and not through
 //! `ferroan_client::deliver_npc_chat`, which now serves the viewers only.
 
+// Integration tests are a test crate; the production lints stay on the library.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use ferroan_scene::TerrainFrame;
 use ferroan_scene::npc::{NpcAppearance, NpcChatVerdict, NpcCreate};
 use uuid::Uuid;

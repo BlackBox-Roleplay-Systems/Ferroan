@@ -545,7 +545,7 @@ pub fn deliver_object_chat(
     places: &HashMap<Uuid, [f32; 3]>,
     chat: &ferroan_scene::chat::ScriptChat,
 ) -> Option<ChatFromSimulator> {
-    let packet = match chat.viewers {
+    match chat.viewers {
         // The chat module's broadcast: channel 0 and DEBUG_CHANNEL alone, under
         // its range caps and its owner-only rule.
         ferroan_scene::chat::ChatViewers::Audience
@@ -568,8 +568,7 @@ pub fn deliver_object_chat(
         ferroan_scene::chat::ChatViewers::Audience | ferroan_scene::chat::ChatViewers::Nobody => {
             None
         }
-    };
-    packet
+    }
 }
 
 /// Deliver one NPC chat line to the viewers (Q630; Q836 moved the listen half
