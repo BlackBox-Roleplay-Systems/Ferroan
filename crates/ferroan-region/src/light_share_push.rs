@@ -44,7 +44,9 @@
 
 //! Q569d's region seam (P5.80d): the dispatch the light-share push group
 //! reaches through, the three completions the environment module's store
-//! halves name, and the handshake's `SentTPBR` latch.
+//! halves name, and the handshake's `SentTPBR` latch. Q569e (P5.80e) adds
+//! [`viewer_delivery`], the same two closures installed once for the frame
+//! thread's per-tick viewer-time delivery instead of closed over per walk.
 //!
 //! The pin runs `WindlightRefresh` inline on the module's own thread and
 //! reads three things it owns: the caps (`m_scene.CapsModule`), the event
@@ -86,6 +88,7 @@ use ferroan_scene::{
     light_share::{
         RefreshReport, RefreshSpec, RegionLightShareData, ViewerCapsBits, ViewerCapsState,
     },
+    viewer_time::ViewerDelivery,
 };
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -145,6 +148,25 @@ pub fn refresh_sink(caps: CapsRegistry) -> Arc<dyn Fn(Uuid, i32) -> bool + Send 
         caps.enqueue_for(agent, windlight_refresh_event(interpolate))
             .is_ok()
     })
+}
+
+/// Q569e's installed wiring: the same two answers [`viewer_caps`] and
+/// [`refresh_sink`] give the light-share walk per call, bundled once for the
+/// frame thread to hold for the region's lifetime.
+///
+/// The pin builds nothing per tick — `UpdateClientsSunTime` (941-984) reads
+/// `client.GetViewerCaps()` and `m_eventQueue` off the module's own fields — so
+/// this is the shape Ferroan's crate split needs and not a divergence from it.
+/// It is installed once and not closed over per call because the delivery runs
+/// every 2.5 s for as long as the region does, where the walk runs once per
+/// store; [`TerrainFrame::set_viewer_delivery`] is the door.
+pub fn viewer_delivery(caps: &CapsRegistry) -> ViewerDelivery {
+    let word_caps = caps.clone();
+    let sink_caps = caps.clone();
+    ViewerDelivery {
+        caps: Arc::new(move |agent| viewer_caps(&word_caps, agent)),
+        event_sink: refresh_sink(sink_caps),
+    }
 }
 
 /// One light-share refresh through the region's own sources: the walk

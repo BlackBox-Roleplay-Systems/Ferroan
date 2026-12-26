@@ -1,0 +1,619 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "cases": [
+    {
+      "input": {
+        "name": "no-land",
+        "actorOwnsLand": false,
+        "landHasGroup": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "userLevel": 0,
+        "actorIsEstateOwner": false,
+        "actorIsEstateManager": false,
+        "noPermissionsModule": false,
+        "noGridUserService": false,
+        "emptySceneList": false,
+        "telehub": "none",
+        "position": "off",
+        "account": "resident",
+        "writeSucceeds": true
+      },
+      "expected": {
+        "alerts": [
+          "Set Home request failed."
+        ],
+        "writes": [],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "no-grid-user-service",
+        "actorOwnsLand": false,
+        "landHasGroup": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "userLevel": 0,
+        "actorIsEstateOwner": false,
+        "actorIsEstateManager": false,
+        "noPermissionsModule": false,
+        "noGridUserService": true,
+        "emptySceneList": false,
+        "telehub": "none",
+        "position": "on",
+        "account": "resident",
+        "writeSucceeds": true
+      },
+      "expected": {
+        "alerts": [
+          "Set Home request failed."
+        ],
+        "writes": [],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "not-allowed-no-arm",
+        "actorOwnsLand": false,
+        "landHasGroup": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "userLevel": 0,
+        "actorIsEstateOwner": false,
+        "actorIsEstateManager": false,
+        "noPermissionsModule": false,
+        "noGridUserService": false,
+        "emptySceneList": false,
+        "telehub": "none",
+        "position": "on",
+        "account": "resident",
+        "writeSucceeds": true
+      },
+      "expected": {
+        "alerts": [
+          "You are not allowed to set your home location in this parcel."
+        ],
+        "writes": [],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "not-allowed-stranger",
+        "actorOwnsLand": false,
+        "landHasGroup": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "userLevel": 0,
+        "actorIsEstateOwner": false,
+        "actorIsEstateManager": false,
+        "noPermissionsModule": false,
+        "noGridUserService": false,
+        "emptySceneList": false,
+        "telehub": "none",
+        "position": "on",
+        "account": "missing",
+        "writeSucceeds": true
+      },
+      "expected": {
+        "alerts": [
+          "You are not allowed to set your home location in this parcel."
+        ],
+        "writes": [],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "not-allowed-stranger-at-telehub",
+        "actorOwnsLand": false,
+        "landHasGroup": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "userLevel": 0,
+        "actorIsEstateOwner": false,
+        "actorIsEstateManager": false,
+        "noPermissionsModule": false,
+        "noGridUserService": false,
+        "emptySceneList": false,
+        "telehub": "here",
+        "position": "on",
+        "account": "missing",
+        "writeSucceeds": true
+      },
+      "expected": {
+        "alerts": [
+          "You are not allowed to set your home location in this parcel."
+        ],
+        "writes": [],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "allow-owner",
+        "actorOwnsLand": true,
+        "landHasGroup": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "userLevel": 0,
+        "actorIsEstateOwner": false,
+        "actorIsEstateManager": false,
+        "noPermissionsModule": false,
+        "noGridUserService": false,
+        "emptySceneList": false,
+        "telehub": "none",
+        "position": "on",
+        "account": "resident",
+        "writeSucceeds": true
+      },
+      "expected": {
+        "alerts": [
+          "Home position set."
+        ],
+        "writes": [
+          {
+            "userID": "00000000-0000-4000-8000-000000000001",
+            "homeID": "00000000-0000-4000-8000-0000000000a1",
+            "position": [
+              32,
+              40,
+              22
+            ],
+            "lookAt": [
+              64,
+              72,
+              1.57
+            ]
+          }
+        ],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "allow-administrator",
+        "actorOwnsLand": false,
+        "landHasGroup": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "userLevel": 200,
+        "actorIsEstateOwner": false,
+        "actorIsEstateManager": false,
+        "noPermissionsModule": false,
+        "noGridUserService": false,
+        "emptySceneList": false,
+        "telehub": "none",
+        "position": "on",
+        "account": "resident",
+        "writeSucceeds": true
+      },
+      "expected": {
+        "alerts": [
+          "Home position set."
+        ],
+        "writes": [
+          {
+            "userID": "00000000-0000-4000-8000-000000000001",
+            "homeID": "00000000-0000-4000-8000-0000000000a1",
+            "position": [
+              32,
+              40,
+              22
+            ],
+            "lookAt": [
+              64,
+              72,
+              1.57
+            ]
+          }
+        ],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "allow-god-without-a-permissions-module",
+        "actorOwnsLand": false,
+        "landHasGroup": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "userLevel": 0,
+        "actorIsEstateOwner": false,
+        "actorIsEstateManager": false,
+        "noPermissionsModule": true,
+        "noGridUserService": false,
+        "emptySceneList": false,
+        "telehub": "none",
+        "position": "on",
+        "account": "resident",
+        "writeSucceeds": true
+      },
+      "expected": {
+        "alerts": [
+          "Home position set."
+        ],
+        "writes": [
+          {
+            "userID": "00000000-0000-4000-8000-000000000001",
+            "homeID": "00000000-0000-4000-8000-0000000000a1",
+            "position": [
+              32,
+              40,
+              22
+            ],
+            "lookAt": [
+              64,
+              72,
+              1.57
+            ]
+          }
+        ],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "allow-estate-owner-as-administrator",
+        "actorOwnsLand": false,
+        "landHasGroup": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "userLevel": 0,
+        "actorIsEstateOwner": true,
+        "actorIsEstateManager": false,
+        "noPermissionsModule": false,
+        "noGridUserService": false,
+        "emptySceneList": false,
+        "telehub": "none",
+        "position": "on",
+        "account": "resident",
+        "writeSucceeds": true,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": true,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "expected": {
+        "alerts": [
+          "Home position set."
+        ],
+        "writes": [
+          {
+            "userID": "00000000-0000-4000-8000-000000000001",
+            "homeID": "00000000-0000-4000-8000-0000000000a1",
+            "position": [
+              32,
+              40,
+              22
+            ],
+            "lookAt": [
+              64,
+              72,
+              1.57
+            ]
+          }
+        ],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "allow-estate-manager-as-administrator",
+        "actorOwnsLand": false,
+        "landHasGroup": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "userLevel": 0,
+        "actorIsEstateOwner": false,
+        "actorIsEstateManager": true,
+        "noPermissionsModule": false,
+        "noGridUserService": false,
+        "emptySceneList": false,
+        "telehub": "none",
+        "position": "on",
+        "account": "resident",
+        "writeSucceeds": true,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": true,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "expected": {
+        "alerts": [
+          "Home position set."
+        ],
+        "writes": [
+          {
+            "userID": "00000000-0000-4000-8000-000000000001",
+            "homeID": "00000000-0000-4000-8000-0000000000a1",
+            "position": [
+              32,
+              40,
+              22
+            ],
+            "lookAt": [
+              64,
+              72,
+              1.57
+            ]
+          }
+        ],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "allow-group-power",
+        "actorOwnsLand": false,
+        "landHasGroup": true,
+        "actorIsGroupMember": true,
+        "powers": 268435456,
+        "userLevel": 0,
+        "actorIsEstateOwner": false,
+        "actorIsEstateManager": false,
+        "noPermissionsModule": false,
+        "noGridUserService": false,
+        "emptySceneList": false,
+        "telehub": "none",
+        "position": "on",
+        "account": "resident",
+        "writeSucceeds": true
+      },
+      "expected": {
+        "alerts": [
+          "Home position set."
+        ],
+        "writes": [
+          {
+            "userID": "00000000-0000-4000-8000-000000000001",
+            "homeID": "00000000-0000-4000-8000-0000000000a1",
+            "position": [
+              32,
+              40,
+              22
+            ],
+            "lookAt": [
+              64,
+              72,
+              1.57
+            ]
+          }
+        ],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "allow-telehub-here",
+        "actorOwnsLand": false,
+        "landHasGroup": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "userLevel": 0,
+        "actorIsEstateOwner": false,
+        "actorIsEstateManager": false,
+        "noPermissionsModule": false,
+        "noGridUserService": false,
+        "emptySceneList": false,
+        "telehub": "here",
+        "position": "on",
+        "account": "resident",
+        "writeSucceeds": true
+      },
+      "expected": {
+        "alerts": [
+          "Home position set."
+        ],
+        "writes": [
+          {
+            "userID": "00000000-0000-4000-8000-000000000001",
+            "homeID": "00000000-0000-4000-8000-0000000000a1",
+            "position": [
+              32,
+              40,
+              22
+            ],
+            "lookAt": [
+              64,
+              72,
+              1.57
+            ]
+          }
+        ],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "nonlocal-account",
+        "actorOwnsLand": true,
+        "landHasGroup": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "userLevel": 0,
+        "actorIsEstateOwner": false,
+        "actorIsEstateManager": false,
+        "noPermissionsModule": false,
+        "noGridUserService": false,
+        "emptySceneList": false,
+        "telehub": "none",
+        "position": "on",
+        "account": "nonlocal",
+        "writeSucceeds": true
+      },
+      "expected": {
+        "alerts": [
+          "Home position set."
+        ],
+        "writes": [
+          {
+            "userID": "00000000-0000-4000-8000-000000000001",
+            "homeID": "00000000-0000-4000-8000-0000000000a1",
+            "position": [
+              32,
+              40,
+              22
+            ],
+            "lookAt": [
+              64,
+              72,
+              1.57
+            ]
+          }
+        ],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "write-failed",
+        "actorOwnsLand": true,
+        "landHasGroup": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "userLevel": 0,
+        "actorIsEstateOwner": false,
+        "actorIsEstateManager": false,
+        "noPermissionsModule": false,
+        "noGridUserService": false,
+        "emptySceneList": false,
+        "telehub": "none",
+        "position": "on",
+        "account": "resident",
+        "writeSucceeds": false
+      },
+      "expected": {
+        "alerts": [
+          "Set Home request failed."
+        ],
+        "writes": [
+          {
+            "userID": "00000000-0000-4000-8000-000000000001",
+            "homeID": "00000000-0000-4000-8000-0000000000a1",
+            "position": [
+              32,
+              40,
+              22
+            ],
+            "lookAt": [
+              64,
+              72,
+              1.57
+            ]
+          }
+        ],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "home-position-set",
+        "actorOwnsLand": true,
+        "landHasGroup": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "userLevel": 0,
+        "actorIsEstateOwner": false,
+        "actorIsEstateManager": false,
+        "noPermissionsModule": false,
+        "noGridUserService": false,
+        "emptySceneList": false,
+        "telehub": "none",
+        "position": "on",
+        "account": "resident",
+        "writeSucceeds": true
+      },
+      "expected": {
+        "alerts": [
+          "Home position set."
+        ],
+        "writes": [
+          {
+            "userID": "00000000-0000-4000-8000-000000000001",
+            "homeID": "00000000-0000-4000-8000-0000000000a1",
+            "position": [
+              32,
+              40,
+              22
+            ],
+            "lookAt": [
+              64,
+              72,
+              1.57
+            ]
+          }
+        ],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "user-lookup-empty-scene-list",
+        "actorOwnsLand": true,
+        "landHasGroup": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "userLevel": 0,
+        "actorIsEstateOwner": false,
+        "actorIsEstateManager": false,
+        "noPermissionsModule": false,
+        "noGridUserService": false,
+        "emptySceneList": true,
+        "telehub": "none",
+        "position": "on",
+        "account": "resident",
+        "writeSucceeds": true
+      },
+      "expected": {
+        "alerts": [
+          "Set Home request failed. (User Lookup)"
+        ],
+        "writes": [],
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "hg-visitor-account-name",
+        "actorOwnsLand": true,
+        "landHasGroup": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "userLevel": 0,
+        "actorIsEstateOwner": false,
+        "actorIsEstateManager": false,
+        "noPermissionsModule": false,
+        "noGridUserService": false,
+        "emptySceneList": false,
+        "telehub": "none",
+        "position": "on",
+        "account": "hg-name",
+        "writeSucceeds": true
+      },
+      "expected": {
+        "alerts": [
+          "Set Home request failed. (HG visitor)"
+        ],
+        "writes": [],
+        "thrown": null
+      }
+    }
+  ]
+}
