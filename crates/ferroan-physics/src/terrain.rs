@@ -92,20 +92,21 @@ pub fn pad_heightfield(width: i32, height: i32, samples: &[f32]) -> Option<Vec<f
 /// `TerrainHeightAt`'s blend of the four samples around a position
 /// (`JoltScene.cs` 281 at Pin10, 209 at Pin9), the one place that arithmetic's
 /// order lives. Every reader of a cooked or an uncooked field goes through it,
-/// so the arrival centre, the vehicle hover and the load-time unbury cannot
-/// disagree about a rounding: the products are summed left to right, each
-/// product left to right, in f32.
+/// so the arrival centre, the vehicle hover and the terrain-edit re-ground
+/// cannot disagree about a rounding: the products are summed left to right,
+/// each product left to right, in f32.
 pub(crate) fn blend(h00: f32, h10: f32, h01: f32, h11: f32, fx: f32, fy: f32) -> f32 {
     h00 * (1.0 - fx) * (1.0 - fy) + h10 * fx * (1.0 - fy) + h01 * (1.0 - fx) * fy + h11 * fx * fy
 }
 
 /// The position the pin clamps to, and the cell and fraction it leaves:
 /// `Math.Clamp(x, 0f, m - 1.001f)` and `x0 = (int)x, fx = x - x0`
-/// (`JoltScene.cs` 273-276 at Pin10). `m` is the cooked side, the longer side
+/// (`JoltScene.cs` 275-278 at Pin10, 203-206 at Pin9). `m` is the cooked side, the longer side
 /// of the map plus one. A coordinate that is not finite stays one: C#'s
 /// `Math.Clamp` compares and returns the value it was given, and a cast of NaN
 /// to an integer is zero, so the blend stays NaN and a caller that cannot use
-/// NaN refuses it first, as `ArrivalCentreZ` does (`JoltScene.cs` 1216-1217).
+/// NaN refuses it first, as `ArrivalCentreZ` does (`JoltScene.cs` 1216-1217 at
+/// Pin10, 1117-1118 at Pin9).
 pub(crate) fn clamp_and_split(value: f32, m: usize) -> (usize, f32) {
     let limit = m as f32 - 1.001;
     let value = value.clamp(0.0, limit);
@@ -113,7 +114,7 @@ pub(crate) fn clamp_and_split(value: f32, m: usize) -> (usize, f32) {
     (whole, value - whole as f32)
 }
 
-/// `TerrainHeightAt` (`JoltScene.cs` 269-282 at Pin10, 195-210 at Pin9) read
+/// `TerrainHeightAt` (`JoltScene.cs` 269-282 at Pin10, 197-210 at Pin9) read
 /// over the region's own row-major map, without cooking it first.
 ///
 /// `width` and `height` are the region sizes in metres and `samples` holds at
@@ -127,9 +128,10 @@ pub(crate) fn clamp_and_split(value: f32, m: usize) -> (usize, f32) {
 /// slope, at an edge, on a square map and on a non-square one.
 ///
 /// A map with no samples, or a side with no cell on it, reads 0 — the pin's
-/// `f == null || m < 2` arm (`JoltScene.cs` 271-272), which is also what leaves
-/// `CreateAvatar`'s `terrainZ` at NaN when the region has no field
-/// (1180-1188). No new bound enters here: every index the read takes is
+/// `f == null || m < 2` arm (`JoltScene.cs` 273-274 at Pin10, 201-202 at
+/// Pin9), which is also what leaves `CreateAvatar`'s `terrainZ` at NaN when the
+/// region has no field (`JoltScene.cs` 1180-1188 at Pin10). No new bound enters
+/// here: every index the read takes is
 /// bounded by `samples.len()`, and a side past [`REGION_EDGE_M`] is refused as
 /// `terrain.edge` where the map is built, not where it is read.
 pub fn terrain_height_at(width: i32, height: i32, samples: &[f32], x: f32, y: f32) -> f32 {
@@ -453,8 +455,8 @@ mod tests {
             // A coordinate that is not finite stays one through C#'s clamp and
             // its cast of NaN, and the blend carries it. `ArrivalCentreZ`
             // refuses a non-finite terrain height and answers the asked Z
-            // (`JoltScene.cs` 1216-1217), which is what makes carrying it
-            // faithful rather than a NaN on the wire.
+            // (`JoltScene.cs` 1216-1217 at Pin10, 1117-1118 at Pin9), which is
+            // what makes carrying it faithful rather than a NaN on the wire.
             for read in [
                 super::terrain_height_at(width, height, &cells, f32::NAN, 0.0),
                 span.height_at(f32::NAN, 0.0, 0.0),
@@ -465,7 +467,8 @@ mod tests {
         }
     }
 
-    /// The pin's `f == null || m < 2` arm (`JoltScene.cs` 271-272). No samples to
+    /// The pin's `f == null || m < 2` arm (`JoltScene.cs` 273-274 at Pin10,
+    /// 201-202 at Pin9). No samples to
     /// read, a map shorter than its own size, or a side with no cell on it each
     /// read 0 and refuse nothing: a region has no field only before its first
     /// `SetTerrain`, and `CreateAvatar` turns that 0 into a seat and a NaN
