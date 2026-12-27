@@ -3804,15 +3804,24 @@ fn region_continue_inner(
 /// for this drive and cleared once it is, as [`region_continue`] holds
 /// them. A drive that faults reports the says it made before the fault with
 /// it ([`RegionFault`]), and a kill reports itself as one.
+///
+/// `start_event` is the pin's own distinction between the two deliveries that
+/// reach a handler (Q509b): `true` when the event was popped against a script
+/// the scheduler holds idle, which is the `StartEvent` that folds the profiler
+/// peak, and `false` when it was queued against a running or sleeping script
+/// and is delivered by one of the two `DoEvent` drains, which fold nothing. The
+/// caller decides it from the queue the event came out of — [`super::thread`]'s
+/// held window is that queue — and the drive reads it at its entry.
 pub(crate) fn region_post(
     session: &mut RegionSession,
     kind: i32,
     arg: i32,
     clock: crate::stats::RegionClock,
     facts: Option<GateFacts>,
+    start_event: bool,
 ) -> Result<(RegionStart, RegionDrive), RegionFault> {
     set_drive_facts(facts);
-    let result = region_post_inner(session, kind, arg, clock);
+    let result = region_post_inner(session, kind, arg, clock, start_event);
     set_drive_facts(None);
     result
 }
@@ -3822,6 +3831,7 @@ fn region_post_inner(
     kind: i32,
     arg: i32,
     clock: crate::stats::RegionClock,
+    start_event: bool,
 ) -> Result<(RegionStart, RegionDrive), RegionFault> {
     let mut says = says_buffer();
     let mut says_len = 0usize;
@@ -3860,8 +3870,9 @@ fn region_post_inner(
     // SAFETY:
     // Ownership: `raw` is the handle `region_open` returned and this value
     // still owns; the call does not free it. `says` and `err` are ours, and
-    // the shim copies the record into `says`. `kind` and `arg` are passed
-    // by value: the shim copies the argument into the session's own fields.
+    // the shim copies the record into `says`. `kind`, `arg` and `start_event`
+    // are passed by value: the shim copies the argument into the session's own
+    // fields, and `start_event` into the flag the drive reads at its entry.
     // Lifetime: the shim keeps `says`, `err` and the integer outs for the
     // call only, and does not keep the record: the host context points into
     // the session itself, never into anything the caller owns.
@@ -3882,6 +3893,7 @@ fn region_post_inner(
             arg,
             clock.sim_fps,
             clock.time_dilation,
+            i32::from(start_event),
             says.as_mut_ptr(),
             says.len(),
             &mut says_len,
@@ -6261,6 +6273,7 @@ unsafe extern "C" {
         arg: i32,
         sim_fps: f32,
         time_dilation: f32,
+        start_event: i32,
         says: *mut u8,
         says_cap: usize,
         says_len: *mut usize,

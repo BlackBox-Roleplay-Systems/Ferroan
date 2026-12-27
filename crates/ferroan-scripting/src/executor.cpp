@@ -376,10 +376,12 @@ int32_t ferroan_get_sp_max_memory(int32_t used);
 /// deliver (1545, 2204) — which is every handler of the load's start burst
 /// but its first, and every handler but the first of a state change.
 /// `drive_region_start` calls this at a handler start the pin reaches with the
-/// script Waiting: the drive's first start while no handler is in flight, and
-/// the first handler of a state change, which `StateChangePrep` leaves Waiting
-/// (RuntimeState.cs 529). Not at a resume, and not at a start a drain
-/// delivers. `used` is
+/// script Waiting: the drive's first start, which needs no handler in flight
+/// *and* a posted delivery the host made from the scheduler's own pop rather
+/// than from the session's held window, and the first handler of a state
+/// change, which `StateChangePrep` leaves Waiting (RuntimeState.cs 529). Not
+/// at a resume, and not at a start a drain delivers — which includes a drain
+/// that begins a drive of its own, where nothing is in flight either. `used` is
 /// `Script::getUsedMemory` read at that instant, the same counter
 /// `ll.GetUsedMemory` answers; the fold is Rust's, on the session's runtime
 /// mark, and the entry keeps nothing.
@@ -12686,6 +12688,18 @@ struct RegionSession {
     int posted_event = Luau::LSLEvent::None;
     int32_t posted_arg = 0;
     bool posted_owed = false;
+    // Which of the pin's two handler-start deliveries the posted event above
+    // is (Q509b). `region_post` is the only writer and `drive_region_start`
+    // the only reader, which takes the value and puts the default back the way
+    // `reset_pending` below is taken: the host delivers an event it queued
+    // against a running or sleeping session through the same shim as one the
+    // scheduler delivered to an idle script, and the pin tells the two apart
+    // by which queue the event was in. A post it pops against `Waiting` reaches
+    // `StartEvent` and folds the profiler peak (3138-3147); an event it
+    // `QueueEvent`'d against `Running` or `Sleeping` (1866-1868) is delivered
+    // by `TransitionToWait`'s drain (1542-1545) or `DeliverNextQueuedEvent`
+    // (2203-2204), both of which call `DoEvent` and fold nothing.
+    bool posted_start_event = true;
     bool ran_state_entry = false;
     bool ran_changed = false;
     // The start sequence ran to its end.
@@ -13381,18 +13395,29 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
     // The flag is this drive's own and moves the way the pin's run state does.
     // It is not latched for the drive from the head or the posted event it was
     // entered with, because the pin's rule is the run state at the pop and not
-    // which drive the handler happens to share:
+    // which drive the handler happens to share. Neither is it read off
+    // `isHandlerActive()` alone: that answers whether a handler is in flight
+    // *now*, and a drain that begins a drive of its own has none in flight and
+    // is still a drain. The pin keeps the two apart by which queue the event
+    // was in, so the host carries that distinction across the boundary as
+    // `posted_start_event` and the flag reads all three:
     //
     //   * true at entry while the pin would find `Waiting` and this drive's
-    //     first pick is the queue's pop. Two things make it false instead. A
-    //     handler in flight: a drive handed a head while one is, the pin having
-    //     queued that event against `Running` or `Sleeping` (1866-1868) and
-    //     delivering it from a drain. And a reset the previous drive ran: the
+    //     first pick is the queue's pop. Three things make it false instead.
+    //     A handler in flight: a drive handed a head while one is, the pin
+    //     having queued that event against `Running` or `Sleeping` (1866-1868)
+    //     and delivering it from a drain. A reset the previous drive ran: the
     //     shim's arm reloaded the default state and left the fresh
     //     `state_entry` pending, and the pin's `Reset` set `Running`
     //     (RuntimeState.cs 413) with that event posted into the pending queue
     //     (`PhloxExecutionScheduler.cs` 859-885), so its pop queues and
-    //     `DeliverNextQueuedEvent` delivers it unsampled.
+    //     `DeliverNextQueuedEvent` delivers it unsampled. And a posted
+    //     delivery the host makes out of the session's held window — the
+    //     window's drain behind an idle drive, and the minimum-delay wake that
+    //     releases it: both are the pin's `QueueEvent`, and both are delivered
+    //     by a `DoEvent` drain rather than by the pop that found `Waiting`.
+    //     Only a post the scheduler delivers to a script it already holds idle
+    //     is that pop, and that one carries `posted_start_event`.
     //   * consumed by the start that samples, because `DoEvent` sets
     //     `Running`, so the next start of this drive is a drain's.
     //   * re-armed when a handler completes with a state change, below: the
@@ -13405,7 +13430,13 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
     //     through `TransitionToWait`, whose drain samples nothing.
     const bool reset_pending = session.reset_pending;
     session.reset_pending = false;
-    bool start_event_pending = !script->isHandlerActive() && !reset_pending;
+    // The delivery's own kind, taken and put back as `reset_pending` above is:
+    // `region_post` writes it before every drive it makes and the other three
+    // entries into this one never do, so they read the default.
+    const bool posted_start_event = session.posted_start_event;
+    session.posted_start_event = true;
+    bool start_event_pending =
+        !script->isHandlerActive() && !reset_pending && posted_start_event;
     // Whether a head delivered a CHANGED this drive (Q507): the Changed arm
     // then pushes the head's mask, where a start-posted changed pushes
     // `session.change`. Set once at the delivery and read once by the arm —
@@ -16784,6 +16815,7 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
 
 extern "C" int ferroan_executor_region_post(FerroanRegion *handle, int32_t kind, int32_t arg,
                                             float sim_fps, float time_dilation,
+                                            int32_t start_event,
                                             uint8_t *says, size_t says_cap, size_t *says_len,
                                             int *truncated, int *trunc_says, int *trunc_bytes,
                                             size_t *trunc_observed, int *queued_state_entry,
@@ -16850,6 +16882,11 @@ extern "C" int ferroan_executor_region_post(FerroanRegion *handle, int32_t kind,
         session->posted_event = event;
         session->posted_arg = arg;
         session->posted_owed = true;
+        // Which of the pin's two deliveries this is (Q509b): the host decides
+        // it from the queue the event came out of, and the drive reads it at
+        // its entry. Any nonzero reads as the pin's `StartEvent` pop, the way
+        // the other flags in this record are read.
+        session->posted_start_event = start_event != 0;
         session->record.sim_fps = sim_fps;
         session->record.time_dilation = time_dilation;
         session->record.begin_drive();
