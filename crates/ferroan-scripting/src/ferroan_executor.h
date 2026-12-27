@@ -550,6 +550,20 @@ typedef struct FerroanRegion FerroanRegion;
 #define FERROAN_URL_STATUS_BYTES 32
 #define FERROAN_URL_BODY_BYTES 1024
 
+/*
+ * The caps on one inbound http_request post (Q844a). The bridge's three are
+ * the module's answer to a call; these are the region's listener's answer to
+ * a client, and the body's is the URL module's own inbound cap
+ * (lsl_http.rs's BODY_BYTE_CAP, reported under lsl-http.body-bytes), reused
+ * here so the boundary refuses what the module would have refused first. The
+ * two texts are the request id's and the method's, both short: the pin posts
+ * `requestID.ToString()` and `request.HttpMethod` whole
+ * (UrlModule.cs 807 at Pin10 7dbaf74dd6) and bounds neither, the id being a
+ * UUID's 36 characters and the method the parser read off the request line.
+ */
+#define FERROAN_URL_POST_KEY_BYTES 64
+#define FERROAN_URL_POST_BODY_BYTES 16384
+
 typedef struct FerroanUrlBridge {
     void *user;
     /*
@@ -973,6 +987,30 @@ int ferroan_executor_region_post(FerroanRegion *region, int32_t kind, int32_t ar
  * Pin10 `7dbaf74dd6`), and an event with no handler is dropped, not queued.
  */
 int ferroan_executor_region_handles(FerroanRegion *region, int32_t kind);
+
+/*
+ * One inbound http_request the region's URL listener took off the wire
+ * (Q844a): the post the pin's `HttpRequestHandler` makes when a client
+ * reaches an open URL — `url.engine.PostScriptEvent(url.itemID,
+ * "http_request", new Object[] { requestID.ToString(), request.HttpMethod,
+ * requestBody })` (`UrlModule.cs` 807 at Pin10 `7dbaf74dd6`). The three
+ * bytes are the request's own id, its method and its body, none of them
+ * NUL-terminated, and they queue on the session's URL events exactly as the
+ * grant and the denial a call posts do (`url_event_push`), so the next drive
+ * delivers the event to the handler and the queue's depth and drop count are
+ * the ones `script.url-events` already reports.
+ *
+ * The script thread is the caller and owns the session, as it is of every
+ * region entry: the entry refuses a call made off the session's owning
+ * thread rather than queueing onto a record a drive is reading. Returns 0
+ * when the post queued, or 1 with the reason in `err` — a null handle or
+ * argument, a length past the caps above, a closed session, or another
+ * thread. An over-full queue is not a refusal here: the post is dropped and
+ * counted, as the call's posts are.
+ */
+int ferroan_executor_url_post(FerroanRegion *region, const uint8_t *id, size_t id_len,
+                              const uint8_t *method, size_t method_len, const uint8_t *body,
+                              size_t body_len, char *err, size_t err_cap);
 
 /* Frees the kept region start. A null pointer does nothing. */
 void ferroan_executor_region_close(FerroanRegion *region);

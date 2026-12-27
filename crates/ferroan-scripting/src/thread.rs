@@ -120,13 +120,13 @@ use std::time::{Duration, Instant};
 
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_CHUNK_BYTES, SCRIPT_COMMAND_QUEUE, SCRIPT_DATASERVER_POST,
-    SCRIPT_HTTP_RESPONSE_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_LINKSET_DATA_POST,
-    SCRIPT_LISTEN_TEXT_BYTES, SCRIPT_MIN_DELAY_EVENTS, SCRIPT_OBJECT_POST_DETECT,
-    SCRIPT_PERMS_SESSIONS, SCRIPT_POSTED_EVENTS, SCRIPT_REGION_HELD, SCRIPT_REGION_PUMP_DRIVES,
-    SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES, SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED,
-    SCRIPT_RUN_QUEUE, SCRIPT_SAVE_BOUND, SCRIPT_SCENE_KEY_BYTES, SCRIPT_SLEEP_HEAP,
-    SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES,
-    SCRIPT_THREAD_MAILBOX, drop_bound, hit, refuse,
+    SCRIPT_HTTP_REQUEST_POST, SCRIPT_HTTP_RESPONSE_POST, SCRIPT_LINK_MESSAGE_POST,
+    SCRIPT_LINKSET_DATA_POST, SCRIPT_LISTEN_TEXT_BYTES, SCRIPT_MIN_DELAY_EVENTS,
+    SCRIPT_OBJECT_POST_DETECT, SCRIPT_PERMS_SESSIONS, SCRIPT_POSTED_EVENTS, SCRIPT_REGION_HELD,
+    SCRIPT_REGION_PUMP_DRIVES, SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES,
+    SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED, SCRIPT_RUN_QUEUE, SCRIPT_SAVE_BOUND,
+    SCRIPT_SCENE_KEY_BYTES, SCRIPT_SLEEP_HEAP, SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH,
+    SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_THREAD_MAILBOX, drop_bound, hit, refuse,
 };
 use uuid::Uuid;
 
@@ -137,11 +137,12 @@ use crate::detect::DetectVars;
 use crate::detect::DetectRecord;
 use crate::events::{
     ControlPost, DamageEventKind, DamagePost, DataserverPost, EVENT_QUEUE_DEPTH, EventQueue,
-    HttpResponsePost, LinkMessagePost, LinksetDataPost, ListenPost, ObjectEvent, ObjectPost,
-    ObjectTouchRoute, POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES,
-    POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS, POST_HTTP_BODY_BYTES, POST_KEY_BYTES,
-    POST_LINK_TEXT_BYTES, POST_LINKSET_BYTES, POST_LISTEN_NAME_BYTES, POST_MESSAGE_BYTES, PostRef,
-    Posted, PostedEvent, PostedQueue, RemoteDataPost, SessionPost, TargetEvent, TargetPost,
+    HttpRequestPost, HttpResponsePost, LinkMessagePost, LinksetDataPost, ListenPost, ObjectEvent,
+    ObjectPost, ObjectTouchRoute, POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES,
+    POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS, POST_HTTP_BODY_BYTES,
+    POST_HTTP_REQUEST_BODY_BYTES, POST_KEY_BYTES, POST_LINK_TEXT_BYTES, POST_LINKSET_BYTES,
+    POST_LISTEN_NAME_BYTES, POST_MESSAGE_BYTES, PostRef, Posted, PostedEvent, PostedQueue,
+    RemoteDataPost, SessionPost, TargetEvent, TargetPost,
 };
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HeadOutcome, HostSay, HostScriptRun, MemoryFault,
@@ -973,6 +974,19 @@ enum Command {
     PostHttpResponse {
         item: Uuid,
         post: HttpResponsePost,
+    },
+    /// Post one inbound `http_request` event to the held region-start session
+    /// `item` (Q844a): the region's URL listener posts one to the script that
+    /// asked for the URL when a client reaches it, through here, so the post
+    /// queues on the session's URL events and the next drive delivers it. Like
+    /// `PostHttpResponse` this carries no reply and is never blocked on, and an
+    /// item the thread does not hold is dropped, as the pin's
+    /// `PostScriptEvent` answers false for a gone item (`UrlModule.cs` 807 at
+    /// Pin10 `7dbaf74dd6` — the engine looks the item up and posts nothing when
+    /// it is not there).
+    PostHttpRequest {
+        item: Uuid,
+        post: HttpRequestPost,
     },
     /// Post one touch or collision object event to the held region-start
     /// session `item` (Q272's stimulus seam): the command runs the pin's
@@ -5900,6 +5914,67 @@ impl ScriptThread {
         self.submit(Command::PostHttpResponse { item, post })
     }
 
+    /// Post one inbound `http_request` event to the held region-start session
+    /// `item` (Q844a): the region's URL listener posts the request's id, its
+    /// method and its body to the script that asked for the URL, as the pin's
+    /// `HttpRequestHandler` posts them through
+    /// `url.engine.PostScriptEvent(url.itemID, "http_request", …)`
+    /// (`UrlModule.cs` 807 at Pin10 `7dbaf74dd6`). The post does not ride the
+    /// session's posted queue: it queues on the engine's own URL events, the
+    /// queue the grant and the denial already ride, so the two producers of the
+    /// one event share its depth and its drop count (`script.url-events`) and
+    /// the next drive delivers whichever is there first.
+    ///
+    /// Like [`ScriptThread::post_http_response`] this never waits: the listener
+    /// runs on a tokio task while the script thread may sit inside a call, and
+    /// a wait for admission would hold the client's connection for it. An item
+    /// the thread does not hold is dropped on the command loop.
+    ///
+    /// The caps are Ferroan's own bounds on outside input, not the pin's: the
+    /// request id and the method at most [`POST_KEY_BYTES`] bytes each — the id
+    /// is the poll service's `UUID.Random()` text, 36 characters, and the method
+    /// is the short text the server read off the request line — and the body at
+    /// most [`POST_HTTP_REQUEST_BODY_BYTES`], the URL module's own inbound cap
+    /// reused, refused before the command queues and reported under
+    /// `script.http-request-post-bytes`. The readout's observed value is the
+    /// byte length that would have been copied. The same three numbers are the
+    /// shim's boundary caps, so a post that reaches it is always within them.
+    pub fn post_http_request(
+        &self,
+        item: Uuid,
+        post: HttpRequestPost,
+    ) -> Result<(), ScheduleError> {
+        for (name, len, cap) in [
+            (
+                "http-request id",
+                u64::try_from(post.request_id.len()).unwrap_or(u64::MAX),
+                count(POST_KEY_BYTES),
+            ),
+            (
+                "http-request method",
+                u64::try_from(post.method.len()).unwrap_or(u64::MAX),
+                count(POST_KEY_BYTES),
+            ),
+            (
+                "http-request body",
+                u64::try_from(post.body.len()).unwrap_or(u64::MAX),
+                count(POST_HTTP_REQUEST_BODY_BYTES),
+            ),
+        ] {
+            if len > cap {
+                refuse(
+                    SCRIPT_HTTP_REQUEST_POST,
+                    Kind::Hard,
+                    cap,
+                    len,
+                    "http-request-post",
+                );
+                return Err(ScheduleError::Engine(format!("{name} exceeds the cap")));
+            }
+        }
+        self.submit(Command::PostHttpRequest { item, post })
+    }
+
     /// Post one touch or collision object event to the held region-start
     /// session `item` (Q272's stimulus seam): the region's grab path posts
     /// the three touch kinds — a grab update as `touch` with
@@ -8499,6 +8574,39 @@ fn script_main(
                     let queued = held.posted.push(SessionPost::HttpResponse(post));
                     if queued {
                         let _ = region_host.enqueue(held.held_id);
+                    }
+                }
+            }
+            Command::PostHttpRequest { item, post } => {
+                // The pin's handler posts through the engine's own queue
+                // (`UrlModule.cs` 807 at Pin10 `7dbaf74dd6`), which posts
+                // nothing when the item is gone: a script removed between the
+                // listener's hit and the post loses the event with no readout,
+                // and this does the same. The event queues on the engine's URL
+                // events and not on the session's posted queue, so its depth
+                // and its drop count are the engine's own — `script.url-events`
+                // already reports both, for the grant and the denial as well —
+                // and what this command owes is the wake, so the next drive
+                // delivers it. An engine refusal is the caller's or the
+                // boundary's, not the script's, and it is logged: the client's
+                // connection then waits for the listener's own bound and
+                // answers the timeout, as the pin's hang does, with a readout
+                // naming why.
+                if let Some(held) = started.get_mut(&item) {
+                    match executor::url_post(
+                        &held.session,
+                        &post.request_id,
+                        &post.method,
+                        &post.body,
+                    ) {
+                        Ok(()) => {
+                            let _ = region_host.enqueue(held.held_id);
+                        }
+                        Err(error) => {
+                            log::warn!(
+                                "ferroan-scripting: an inbound http_request did not reach the session: {error}"
+                            );
+                        }
                     }
                 }
             }

@@ -3988,6 +3988,65 @@ pub(crate) fn region_handles(session: &RegionSession, kind: i32) -> Result<bool,
     }
 }
 
+/// One inbound `http_request` the region's URL listener took off the wire
+/// (Q844a): the post the pin's `HttpRequestHandler` makes when a client
+/// reaches an open URL (`UrlModule.cs` 807 at Pin10 `7dbaf74dd6`), queued on
+/// the session's URL events exactly as the grant and the denial a call posts
+/// are, so the next drive delivers it.
+///
+/// The script thread is the caller and owns the session, as it is of every
+/// region entry; the shim refuses a call made off the owning thread rather
+/// than queueing onto a record a drive is reading. An over-full queue is not
+/// an error here: the shim drops the post and counts it, and the drive's
+/// `url_dropped` readout reports the count under `script.url-events`.
+pub(crate) fn url_post(
+    session: &RegionSession,
+    id: &[u8],
+    method: &[u8],
+    body: &[u8],
+) -> Result<(), ExecError> {
+    let mut err = [0 as c_char; 256];
+    // SAFETY:
+    // Ownership: `raw` is the handle `region_open` returned and this value
+    // still owns; the call neither frees it nor keeps it. The three byte
+    // slices are the caller's for the length of the call and the shim copies
+    // the two texts into bounded strings before it queues them.
+    // Lifetime: the error slot is this function's own 256-byte buffer and
+    // the text is read before it returns; nothing the shim writes outlives
+    // the call.
+    // Threading: the script thread is the caller and owns the session, which
+    // is what the shim's owner-thread check reads; the queued event is read
+    // only by a later drive on this same thread.
+    // Bounds: the lengths are the caller's slice lengths and the shim refuses
+    // one past `FERROAN_URL_POST_KEY_BYTES` or `FERROAN_URL_POST_BODY_BYTES`
+    // before it reads a byte, and `err_cap` is the buffer's own length.
+    let answer = unsafe {
+        ferroan_executor_url_post(
+            session.raw,
+            id.as_ptr(),
+            id.len(),
+            method.as_ptr(),
+            method.len(),
+            body.as_ptr(),
+            body.len(),
+            err.as_mut_ptr(),
+            err.len(),
+        )
+    };
+    if answer == 0 {
+        return Ok(());
+    }
+    // SAFETY: the shim returned 1, which its contract states only with the
+    // refusal's NUL-terminated text written inside `err_cap` above, so the
+    // pointer names valid bytes of this function's own buffer for the read.
+    let text = unsafe {
+        std::ffi::CStr::from_ptr(err.as_ptr())
+            .to_str()
+            .unwrap_or("the shim refused the inbound http_request post")
+    };
+    Err(ExecError::Engine(text.to_owned()))
+}
+
 /// Test-only injection seam (Q630a): write `seconds` as the session's
 /// engine sleep without the host-glue mark, the shape the engine's
 /// slowness punishment has at the engine's `getSleep()`. Under the drive's
@@ -6415,6 +6474,17 @@ unsafe extern "C" {
         url_dropped: *mut u64,
     ) -> c_int;
     fn ferroan_executor_region_handles(region: *mut FerroanRegion, kind: i32) -> c_int;
+    fn ferroan_executor_url_post(
+        region: *mut FerroanRegion,
+        id: *const u8,
+        id_len: usize,
+        method: *const u8,
+        method_len: usize,
+        body: *const u8,
+        body_len: usize,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
     fn ferroan_executor_region_close(region: *mut FerroanRegion);
 
     fn ferroan_executor_region_event_handlers(region: *const FerroanRegion) -> u64;

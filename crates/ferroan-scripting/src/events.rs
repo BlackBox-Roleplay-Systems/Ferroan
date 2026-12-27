@@ -821,6 +821,45 @@ pub struct HttpResponsePost {
 /// configured value named in it.
 pub const POST_HTTP_BODY_BYTES: usize = 16_384;
 
+/// An inbound `http_request` event's three values (Q844a), in the order the
+/// pin's handler posts them (`UrlModule.cs` 807 at Pin10
+/// `7dbaf74dd6`: `url.engine.PostScriptEvent(url.itemID, "http_request", new
+/// Object[] { requestID.ToString(), request.HttpMethod, requestBody })`). The
+/// request id is the poll service's own per-request `UUID.Random()`
+/// (`PollServiceHttpRequest.cs` 54), not the URL's code, and the body is the
+/// request's bytes read off the `InputStream` (794-802) as text — the pin
+/// hands the handler a `string`, so the bytes cross as UTF-8 text here too.
+///
+/// This is not a [`SessionPost`] kind and does not ride [`PostedQueue`]: the
+/// post goes to the engine's own URL events, the queue the grant and the
+/// denial a URL call answers already ride (`executor.cpp`'s `url_events`,
+/// delivered as the one `http_request` event), so one event's two producers
+/// share its depth and its drop count. [`ScriptThread::post_http_request`]
+/// (`thread.rs`) carries it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpRequestPost {
+    /// The request's own id as its text, at most [`POST_KEY_BYTES`] bytes:
+    /// every posting path carries the 36-character UUID spelling.
+    pub request_id: Vec<u8>,
+    /// The request's method text (`request.HttpMethod`), at most
+    /// [`POST_KEY_BYTES`] bytes. Ferroan's own bound, not the pin's: the pin
+    /// posts the parser's text whole, and the parser reads it off the request
+    /// line, so the only ceiling is the server's request-line limit.
+    pub method: Vec<u8>,
+    /// The request's body, at most [`POST_HTTP_REQUEST_BODY_BYTES`] bytes.
+    pub body: Vec<u8>,
+}
+
+/// The cap on a posted inbound `http_request` event's body bytes
+/// (Q844a). Ferroan's own bound, not the pin's, and the module's number
+/// reused: the inbound body is read under the URL module's own cap before the
+/// post is built (`lsl_http.rs`'s `BODY_BYTE_CAP`, reported under
+/// `lsl-http.body-bytes`), so 16,384 is that cap, the shape
+/// [`POST_HTTP_BODY_BYTES`] takes from the outbound module's. A body past it
+/// is refused before the command queues and reported under
+/// `script.http-request-post-bytes`.
+pub const POST_HTTP_REQUEST_BODY_BYTES: usize = 16_384;
+
 /// The two damage events one posted damage post carries (Q474): the pin's
 /// `PhloxEngine` raises `on_damage` before the amounts land and
 /// `final_damage` after them, to every script on every worn attachment

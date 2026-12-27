@@ -16856,6 +16856,53 @@ extern "C" int ferroan_executor_region_handles(FerroanRegion *handle, int32_t ki
     return (session->script->getEventHandlers() & bit) != 0 ? 1 : 0;
 }
 
+// The inbound http_request post the region's URL listener makes (Q844a). The
+// pin's handler posts it from the poll service's request path, which runs on
+// the engine's own thread as the scheduler's queue does; Ferroan's listener
+// runs on a tokio task and reaches the session through the script thread's
+// command loop, so this is that loop's call and the owner-thread check is the
+// one `url_record` makes for the bridge — refused here rather than marked bad,
+// because a post from the wrong thread is the caller's mistake and not the
+// script's fault, and the pin's `PostScriptEvent` has no failure path to
+// reproduce.
+extern "C" int ferroan_executor_url_post(FerroanRegion *handle, const uint8_t *id, size_t id_len,
+                                         const uint8_t *method, size_t method_len,
+                                         const uint8_t *body, size_t body_len, char *err,
+                                         size_t err_cap) {
+    if (handle == nullptr || id == nullptr || method == nullptr || body == nullptr ||
+        id_len == 0 || method_len == 0 || id_len > FERROAN_URL_POST_KEY_BYTES ||
+        method_len > FERROAN_URL_POST_KEY_BYTES || body_len > FERROAN_URL_POST_BODY_BYTES) {
+        write_cstr(err, err_cap, "the inbound http_request post is not valid");
+        return 1;
+    }
+    auto *session = reinterpret_cast<RegionSession *>(handle);
+    if (session->script == nullptr) {
+        write_cstr(err, err_cap, "the session is closed");
+        return 1;
+    }
+    if (std::this_thread::get_id() != session->record.owner) {
+        write_cstr(err, err_cap, "the inbound http_request post ran off the script thread");
+        return 1;
+    }
+    // The two texts are not NUL-terminated at the boundary, and
+    // `PendingUrlEvent`'s two string fields are built from `const char *`, so
+    // they are copied into bounded strings first — the lengths are the caps
+    // above, so the copy cannot run past the caller's buffers. The bytes are
+    // ASCII by construction on the only path that reaches here: the request id
+    // is the listener's own `UUID.Random()` text, 36 characters as at the pin
+    // (`PollServiceHttpRequest.cs` 54), and the method is the word the request
+    // line carried, which hyper has already parsed as an HTTP token before the
+    // route sees it.
+    const std::string id_text(reinterpret_cast<const char *>(id), id_len);
+    const std::string method_text(reinterpret_cast<const char *>(method), method_len);
+    // The queue's own depth rule answers the post, as it does the grant and
+    // the denial: over `kUrlEvents` the post is dropped and `url_dropped`
+    // counts it, and the drive's readout reports the count.
+    url_event_push(session->record, id_text.c_str(), method_text.c_str(),
+                   reinterpret_cast<const char *>(body), body_len);
+    return 0;
+}
+
 extern "C" int ferroan_executor_set_ossl_denial(const char *text, size_t len) {
     if (len > FERROAN_EXECUTOR_OSSL_DENIAL_BYTES || (len > 0 && text == nullptr)) {
         return 1;
