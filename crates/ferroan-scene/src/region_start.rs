@@ -408,13 +408,18 @@ impl RegionScriptOutcome {
 ///
 /// `url` is the session's URL bridge, which the frame boxes from the region's
 /// source over the seat the pin's `RequestURL` reads off the
-/// script's host (Q844a). `None` is the pin's no-module path: a region that
-/// installed no source — the module off, or its `[Network]` gate refused — a
-/// source that refused the seat, and a session with no root, whose group the
-/// pin would charge the URL to. The session then answers the missing-module
-/// returns (`UrlModule.cs` 227-231, 286-351) for `llRequestURL` and
-/// `llRequestSecureURL`, an empty free count and a `llReleaseURL` that removes
-/// nothing.
+/// script's host (Q844a). Only two answers are `None`, and both are the
+/// region's: one that installed no source — `UrlModule::new` refusing the
+/// configured host, shard or user-agent text, or the total, against its bounds
+/// — and one whose source refused the seat. Neither is a session with no root,
+/// which carries the nil group and still gets its bridge, as
+/// `frame::scene_url_source`'s `url_bridge` says why; and neither is a module
+/// the `[Network]` gate left off, which installs and denies every grant with
+/// the pin's own error text (`UrlModule.cs` 227-231) rather than being absent.
+/// Where `url` is `None` the session answers the pin's missing-module returns
+/// — `UUID.Zero` from `llRequestURL` and `llRequestSecureURL` and 0 from
+/// `llGetFreeURLs` (`LSLSystemAPI.cs` 15396, 15405, 15420), and a
+/// `llReleaseURL` that removes nothing, the null-conditional at 15414.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn decide_async(
     thread: &ScriptThread,

@@ -40,9 +40,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, EngineLayout, HostSay, HttpRequestPost, POST_HTTP_REQUEST_BODY_BYTES,
-    POST_KEY_BYTES, RanEvent, RegionNote, RegionSink, ScheduleError, ScriptThread, StartRouting,
-    UrlHost, UrlRequestAnswer,
+    CHANGED_REGION_START, EngineLayout, HostSay, HttpRequestPost, RanEvent, RegionNote, RegionSink,
+    ScheduleError, ScriptThread, StartRouting, UrlHost, UrlRequestAnswer,
 };
 use uuid::Uuid;
 
@@ -58,6 +57,14 @@ const URL_BODY_CAP: u64 = 1024;
 /// observed value (the length plus the terminator) is unmistakable.
 const OVER_LONG_BODY_BYTES: usize = 2000;
 const OVER_LONG_OBSERVED: u64 = (OVER_LONG_BODY_BYTES as u64) + 1;
+/// The three caps of `script.http-request-post-bytes`, as that row states them:
+/// the request id and the method at the scene-call key cap's 64, and the body
+/// under the URL module's own inbound 16,384. The over-cap inputs are built from
+/// these literals and not from the engine's own constants, so a bound that
+/// moved reddens this file instead of moving with it.
+const POST_ID_CAP: usize = 64;
+const POST_METHOD_CAP: usize = 64;
+const POST_BODY_CAP: usize = 16_384;
 
 /// A bridge host with one fixed answer: the key and the status word the
 /// pin's module grants, and the body this file's bound presses on.
@@ -891,16 +898,19 @@ fn an_inbound_post_reaches_the_handler_with_its_three_arguments() {
 }
 
 /// The three caps (Q844a): an inbound post is outside input the region has not
-/// read yet, so the id and the method are bounded at `POST_KEY_BYTES` and the
-/// body at the URL module's own inbound cap, each refused before the command
-/// queues and reported under `script.http-request-post-bytes` with the byte
-/// length that would have been copied. The last section is the pin's silent
-/// drop: a post whose item the thread does not hold reaches no session and
-/// answers nothing, which is what `UrlModule.cs` 806 does when the script was
-/// removed between the listener's hit and the post.
+/// read yet, so the id and the method are bounded at 64 bytes and the body at
+/// 16,384, each refused before the command queues and reported under
+/// `script.http-request-post-bytes` with the byte length that would have been
+/// copied. The last section is the pin's silent drop: a post whose item the
+/// thread does not hold reaches no session and answers nothing, which is what
+/// `UrlModule.cs` 806 does when the script was removed between the listener's
+/// hit and the post.
 ///
-/// The caps are read absolutely, as the rest of this file reads them: a test
-/// that read the constants would pass with a changed bound.
+/// The caps are read absolutely, as the rest of this file reads them: the
+/// over-cap inputs come from the literals at the top of this file and not from
+/// the engine's own constants, so a changed bound reddens here, and the last
+/// section's post carries each text at its cap rather than under it, so the
+/// boundary is witnessed from both sides and not only from above.
 #[test]
 fn an_inbound_post_over_its_caps_is_refused_before_it_queues() {
     let mut thread = ScriptThread::start().expect("the script thread starts");
@@ -912,7 +922,7 @@ fn an_inbound_post_over_its_caps_is_refused_before_it_queues() {
         .post_http_request(
             item,
             HttpRequestPost {
-                request_id: vec![b'a'; POST_KEY_BYTES + 1],
+                request_id: vec![b'a'; POST_ID_CAP + 1],
                 method: b"GET".to_vec(),
                 body: b"body".to_vec(),
             },
@@ -929,7 +939,7 @@ fn an_inbound_post_over_its_caps_is_refused_before_it_queues() {
             item,
             HttpRequestPost {
                 request_id: b"37333733-0000-4000-8000-000000000008".to_vec(),
-                method: vec![b'a'; POST_KEY_BYTES + 1],
+                method: vec![b'a'; POST_METHOD_CAP + 1],
                 body: b"body".to_vec(),
             },
         )
@@ -946,7 +956,7 @@ fn an_inbound_post_over_its_caps_is_refused_before_it_queues() {
             HttpRequestPost {
                 request_id: b"37333733-0000-4000-8000-000000000008".to_vec(),
                 method: b"GET".to_vec(),
-                body: vec![b'a'; POST_HTTP_REQUEST_BODY_BYTES + 1],
+                body: vec![b'a'; POST_BODY_CAP + 1],
             },
         )
         .expect_err("a body one byte past the cap was admitted");
@@ -963,17 +973,21 @@ fn an_inbound_post_over_its_caps_is_refused_before_it_queues() {
     );
 
     // The item is one the thread holds no session for, so the command is
-    // dropped on its loop and nothing reaches a script.
+    // dropped on its loop and nothing reaches a script. The three texts are
+    // each exactly **at** its cap and not under it, which is what makes the
+    // pair of sections pin the row's three figures: over-cap is refused above,
+    // at-cap is admitted here, and a bound that moved would have to move both
+    // ends together to stay green.
     thread
         .post_http_request(
             item,
             HttpRequestPost {
-                request_id: b"37333733-0000-4000-8000-000000000009".to_vec(),
-                method: b"GET".to_vec(),
-                body: b"hello".to_vec(),
+                request_id: vec![b'3'; POST_ID_CAP],
+                method: vec![b'G'; POST_METHOD_CAP],
+                body: vec![b'h'; POST_BODY_CAP],
             },
         )
-        .expect("the post under every cap was admitted");
+        .expect("the post at every cap was admitted");
     let mut reached = false;
     while let Ok(note) = notes.recv_timeout(SETTLE) {
         if !matches!(note, RegionNote::Ran(_)) {
