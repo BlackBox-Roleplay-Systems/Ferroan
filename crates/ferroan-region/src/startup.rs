@@ -106,9 +106,17 @@ pub(super) async fn serve(
     // installed doors' weak references upgrade. Holding it to the end of the
     // run is the use: the frame closes, the thread's source and the doors go
     // with it, and an abandoned lane worker's upgrade then answers the pin's
-    // missing-store returns (D240).
-    let (scripts_disabled, mut start_chat, mut object_backup, environment_module, _services) =
-        stage_environment(&mut config, &terrain, &region_settings, store).await?;
+    // missing-store returns (D240). The sixth is Q370b's outbound mail worker's
+    // end, held for the same reason: it is dropped after `stage_shutdown` has run
+    // the region's close, and its drop is what ends that one worker.
+    let (
+        scripts_disabled,
+        mut start_chat,
+        mut object_backup,
+        environment_module,
+        _services,
+        _email_egress,
+    ) = stage_environment(&mut config, &terrain, &region_settings, store).await?;
     // Q690: the region's runtime stop, which `admin_delete_region` and
     // `admin_close_region` run. The slot is built here and the handle installed
     // after `stage_workers`, which is the stage that yields the simulation the
@@ -134,6 +142,7 @@ pub(super) async fn serve(
         estate_change_info_caps,
         media,
         experience_caps,
+        environment_caps,
     ) = stage_caps(&config, &terrain).await?;
     let (
         mut simulation,
@@ -174,6 +183,33 @@ pub(super) async fn serve(
         &object_backup,
     )
     .await?;
+    // Q569f: the environment cap's two handles. The stage above built the
+    // simulation the module lives in and installed it on the frame, so this is
+    // the first point both the light-share walk's registry and the replies'
+    // `regionID` exist; until it runs the cap answers 501, and the listener
+    // does not serve until after. The registry is the same one the chain above
+    // was built from and the module the same `Arc` the frame holds.
+    environment_caps.bind(caps.clone(), simulation.environment());
+    // Q569f: the two handles the setters read that the gets and the delete do
+    // not. The estate gate is the region's own and the same one the estate row's
+    // cap binds in `stage_estate`, because both setters ask
+    // `CanIssueEstateCommand` (554, 729) and the pin asks the scene's
+    // permissions module; the asset service is `SetExtEnvironmentSettings` 593's
+    // day-environment fetch, which the pin takes from `m_scene.AssetService`
+    // (`RegionLoaded` 137-142, where a null one disables the whole module). It
+    // is built here rather than shared with the stages above because those build
+    // one inside an `if let Some(frame)` and this cap outlives all of them; the
+    // builder, the redirect policy and the timeout are the ones every other site
+    // in this file uses, and an unset `asset_server_uri` answers `None`, which
+    // is the pin's null service and leaves the day-asset arm's 501 to say so.
+    environment_caps.bind_gate(simulation.staff_gate());
+    let environment_assets = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30))
+        .build()
+        .ok()
+        .and_then(|http| AssetClient::new(&config.asset_server_uri, http));
+    environment_caps.bind_assets(environment_assets);
     // Q690: attach the region's stop. `kick` is left out because the sender that
     // flips the circuits watch ends `stage_circuits`'s dispatch task and with it
     // the process, and the remote-admin listener is what answers the call that
@@ -394,6 +430,14 @@ async fn stage_config(
     // does not migrate (Q33a): a fresh groups.db stops the start here, and a
     // C#-migrated file opens as at the pin (`docs/found/Q747.md`).
     config.resolve_groups().await?;
+    // Q370b: the second half of the `[SMTP]` read — the pin's `Initialise`
+    // resolves `SMTP_SERVER_HOSTNAME` inside its constructor
+    // (`GridInfo.cs` 263-271), so the read cannot finish until the host
+    // resolves or fails. A failure logs and returns (156-161), leaving
+    // `m_Enabled` at its false initial: 213 is the only place it is set. It
+    // runs before the terrain, as the pin's module loader initialises before
+    // the region loads.
+    config.resolve_email().await;
     let terrain = load_terrain(&config).await?;
     // `AttachmentsModule.RegionLoaded`'s console half (Q571b): the four
     // commands register only past the gate (111–121 returns before the
@@ -446,6 +490,9 @@ async fn stage_environment(
         // installed source reaches weakly (D240). The caller holds it for
         // the region's run; nothing reads it.
         Arc<ferroan_region::service_door::RegionServices>,
+        // Q370b: the outbound mail worker's end. The caller holds it for the
+        // region's run and nothing reads it; its drop ends the worker.
+        Option<EmailEgress>,
     ),
     RunError,
 > {
@@ -460,6 +507,16 @@ async fn stage_environment(
     // defaults ("Ferroan <workspace version>", Q435's answer 5). An install
     // failure warns, as the region info model's does: the functions then
     // answer the fresh-region state and the default neighbour reply.
+    // Q370b: the email module, built before the services so the door can be
+    // installed with it. The pin's `AddRegion` returns before
+    // `scene.RegisterModuleInterface<IEmailModule>(this)` when `m_Enabled` is
+    // false (`EmailModule.cs` 216-219), so a region whose `[SMTP]` section left
+    // the module off holds none and `llEmail` and `llGetNextEmail` answer the
+    // missing-module returns they already do (`LSLSystemAPI.cs` 15438-15449,
+    // 15456) — which is every shipped region's answer until an operator turns
+    // the section on.
+    let now = ferroan_region::service_door::region_clock();
+    let email = start_email(config, &now);
     // Q445: the region's services behind one door per session — D240's seat,
     // which this fills. The connector the walk's sessions' key-value bodies
     // reach is the config's, resolved at stage_config; a region whose config
@@ -469,10 +526,13 @@ async fn stage_environment(
     // services weakly, so an abandoned lane worker keeps nothing past the
     // shutdown (D240's rule), and this is what keeps the store reachable
     // until the frame closes.
-    let services = Arc::new(
-        ferroan_region::service_door::RegionServices::new()
-            .with_experience(config.experience.clone(), tokio::runtime::Handle::current()),
-    );
+    let mut services = ferroan_region::service_door::RegionServices::new()
+        .with_experience(config.experience.clone(), tokio::runtime::Handle::current());
+    if let Some(installed) = &email {
+        services = services.with_email(Arc::clone(&installed.module), now.clone());
+    }
+    let email_egress = email.map(|installed| installed.egress);
+    let services = Arc::new(services);
     if let Some(frame) = &terrain {
         let geo = simulator_geo(&config);
         match frame.set_simulator_geo(geo) {
@@ -611,7 +671,75 @@ async fn stage_environment(
         object_backup,
         environment_module,
         services,
+        email_egress,
     ))
+}
+
+/// The region's outbound mail worker, ended when this is dropped (Q370b).
+///
+/// The notify wakes the worker out of its select and the abort ends it between
+/// awaits, the ending every other drive here takes in `stage_shutdown`; this one
+/// is not threaded through that stage because the region's close has already run
+/// by the time the caller's scope ends. Mail still held at that point is dropped
+/// and counted under `email.egress-queue`, and the count is the worker's own: it
+/// rides on a guard inside its future, so the abort — which drops that future
+/// without polling it again — cannot skip it. The pin has no outbound queue to
+/// lose it from — its `SendEmail` sends inline and its `Close()` is empty
+/// (`EmailModule.cs` 242-244) — and `docs/found/Q370b.md` records the difference.
+struct EmailEgress {
+    task: tokio::task::JoinHandle<()>,
+    shutdown: Arc<tokio::sync::Notify>,
+}
+
+impl Drop for EmailEgress {
+    fn drop(&mut self) {
+        self.shutdown.notify_waiters();
+        self.task.abort();
+    }
+}
+
+/// What [`start_email`] installed (Q370b).
+struct EmailStartup {
+    module: Arc<Mutex<ferroan_region::email::EmailModule>>,
+    egress: EmailEgress,
+}
+
+/// Q370b: build the region's email module over its `[SMTP]` read and start its
+/// one transport worker. `None` — and so nothing installed on the services —
+/// when the read left the module off, which is the pin's `AddRegion` returning
+/// before it claims the interface slot (`EmailModule.cs` 216-219).
+fn start_email(
+    config: &RegionConfig,
+    now: &ferroan_region::service_door::Now,
+) -> Option<EmailStartup> {
+    if !config.email.config.enabled {
+        return None;
+    }
+    let mut settings = config.email.clone();
+    // 204: the reading the queue expiry and the three hourly throttles are based
+    // on. The read itself carries no clock, so the region's is installed here,
+    // once, as the pin's `Initialise` takes its own `now`.
+    settings.config.start = now();
+    let (egress, rx) = ferroan_region::smtp::Egress::new(settings.transport);
+    // `with_egress` answers `None` for a sender its strict parse refuses. That
+    // read already refused one and left the module off, so the branch above has
+    // returned; the `?` is the disagreement's own answer, silent because the gate
+    // has already written the reason.
+    let mut module = ferroan_region::email::EmailModule::with_egress(settings.config, egress)?;
+    let shutdown = Arc::new(tokio::sync::Notify::new());
+    let Some(task) = module.spawn_egress(rx, Arc::clone(&shutdown)) else {
+        // `with_egress` installed one, so this cannot happen; a worker that never
+        // started would leave every mail queued and dropped at the bound.
+        tracing::warn!("ferroan-region: the email transport did not start");
+        return None;
+    };
+    // `AddRegion`'s own line (231), written where the pin writes it: once the
+    // interface is claimed.
+    tracing::info!("[EMAIL]: Activated DefaultEmailModule");
+    Some(EmailStartup {
+        module: Arc::new(Mutex::new(module)),
+        egress: EmailEgress { task, shutdown },
+    })
 }
 
 /// The shutdown watch, the meters, the circuit and the HTTP
@@ -806,7 +934,7 @@ async fn stage_listeners(
 }
 
 /// The cap registry: the fetch and bake caps, the parcel,
-/// region-info, estate-access, inventory and experience caps, the
+/// region-info, estate-access, inventory, experience and environment caps, the
 /// media cap and the registry that composes them.
 #[allow(clippy::needless_borrow)]
 async fn stage_caps(
@@ -823,6 +951,7 @@ async fn stage_caps(
         Arc<ferroan_region::estate_change_info::EstateChangeInfoCaps>,
         Arc<ferroan_region::object_media::ObjectMedia>,
         Arc<ferroan_region::experience_caps::ExperienceCaps>,
+        Arc<ferroan_region::environment_caps::EnvironmentCaps>,
     ),
     RunError,
 > {
@@ -901,6 +1030,20 @@ async fn stage_caps(
         config.experience.clone(),
         config.groups.clone(),
     ));
+    // EnvironmentModule.OnRegisterCaps (352-369) registers the two environment
+    // names on the region's own event, and every handler goes through the frame
+    // the same way the media capability's does, so this sits before it. The
+    // delete's and the setters' row write and viewer walk need the object store,
+    // which is the region's own and the same one the terrain and estate writers
+    // open per job. The name is the region's own and what the pin's three
+    // failure messages interpolate: `caps.RegionName` at 662 and `m_scene.Name`
+    // at 769-771, 790 and 802, the two being one string here as
+    // `docs/found/Q569f.md` records.
+    let environment_caps = Arc::new(ferroan_region::environment_caps::EnvironmentCaps::new(
+        terrain.clone(),
+        config.object_store.clone(),
+        config.name.clone(),
+    ));
     // The media capability reads the scene, so it is tried last: its two names
     // are disjoint from the inventory, asset and upload names above.
     let media = Arc::new(ferroan_region::object_media::ObjectMedia::new());
@@ -934,7 +1077,7 @@ async fn stage_caps(
                     ),
                     experience_caps.service(),
                 ),
-                media.service(),
+                ferroan_region::viewer_bakes::compose(environment_caps.service(), media.service()),
             ),
         )),
     )?;
@@ -954,6 +1097,7 @@ async fn stage_caps(
         estate_change_info_caps,
         media,
         experience_caps,
+        environment_caps,
     ))
 }
 
@@ -1736,11 +1880,15 @@ async fn stage_workers(
         }
         // Both halves install before logins are enabled, as the parcel and
         // give sinks do; the hub itself is built beside the drives above, so
-        // the estate handler's attach shares it (Q663).
+        // the estate handler's attach shares it (Q663). The landmark source
+        // joined the same call in Q482e: `ServerTeleport::Landmark` reads the
+        // destination region through it before the circuit reduces the
+        // landmark's position (`EntityTransferModule.cs` 1652, 1660).
         circuit.install_server_teleport(
             teleport_hub.clone(),
             Arc::new(ferroan_region::grid::GridHomeSource::new(&config)),
             Arc::new(ferroan_region::grid::GridNameSource::new(&config)),
+            Arc::new(ferroan_region::grid::GridLandmarkSource::new(&config)),
         );
         let sink_hub = teleport_hub.clone();
         let installed = frame
@@ -3148,9 +3296,14 @@ async fn stage_shutdown(
 
 #[cfg(test)]
 mod tests {
-    use super::{end_of_stop, wait_for_an_end};
+    use super::{EmailStartup, RegionConfig, end_of_stop, start_email, wait_for_an_end};
+    use ferroan_region::email::SendRequest;
     use ferroan_region::region_restart::RegionEnd;
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+    use std::time::Duration;
     use tokio::sync::watch;
+    use uuid::Uuid;
 
     /// A shutdown task that has run to completion, so its arm of the nested
     /// select is ready when the select is entered and the pick below is the
@@ -3452,6 +3605,203 @@ mod tests {
             closure.contains("AuthClient::new(&config.authentication_server_uri)"),
             "`auth` is not built from `[AuthenticationService] AuthenticationServerURI`, \
              so the client posts somewhere the configuration does not name"
+        );
+    }
+
+    /// Answers the one host these cases configure, so the gate's DNS half needs no
+    /// resolver on the host — the shape `config.rs`'s own fixture uses.
+    struct LoopbackDns;
+
+    impl ferroan_services::grid::DnsResolver for LoopbackDns {
+        fn lookup<'a>(
+            &'a self,
+            host: &'a str,
+        ) -> ferroan_services::grid::DnsFuture<'a, Option<std::net::IpAddr>> {
+            Box::pin(async move {
+                if host.eq_ignore_ascii_case("127.0.0.1") {
+                    Ok(Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)))
+                } else {
+                    Ok(None)
+                }
+            })
+        }
+    }
+
+    /// One region over the shipped defaults with an `[SMTP]` section the caller
+    /// chooses. The shape is the one `config.rs`'s and `currency.rs`'s own tests
+    /// build.
+    fn smtp_region_config(smtp: &str) -> RegionConfig {
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:9000\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:9000\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:9000\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [Startup]\nemailmodule = DefaultEmailModule\n{smtp}"
+        ))
+        .expect("the fixture ini parses");
+        let regions = ferroan_config::Config::parse(
+            "[Fixture Region]\nRegionUUID=00000000-0000-0000-0000-000000000002\n\
+             Location=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .expect("the fixture regions parse");
+        RegionConfig::from_configs(&server, &regions).expect("the region config builds")
+    }
+
+    /// The read [`RegionConfig::from_configs`] leaves pending, settled the way
+    /// `stage_config` settles it before this module's own stage runs.
+    async fn settled(mut config: RegionConfig) -> RegionConfig {
+        ferroan_region::config::settle_email_host(&mut config.email, &config.server, &LoopbackDns)
+            .await;
+        config
+    }
+
+    /// Q370b: the `[SMTP]` read builds the region's email module and its one
+    /// transport worker, and a read that left the module off builds neither.
+    ///
+    /// The mail goes to a receiver on 127.0.0.1 inside this test and the address
+    /// is under `example.com`, as every mail check in this repository is, so no
+    /// test here sends to a real mail server. What the connection witnesses is the
+    /// chain `stage_environment` installs and no other test in the crate walks:
+    /// ini to read, read to module, module to queue, queue to the transport task,
+    /// and that task to the host and port the configuration named. The door's own
+    /// answers are `service_door.rs`'s; what was missing is that this stage calls
+    /// the read at all and puts what comes back on the services.
+    #[tokio::test]
+    async fn the_smtp_read_builds_the_module_and_a_live_worker_or_nothing() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        let port = listener.local_addr().expect("the bound port").port();
+        let (arrived, reached) = tokio::sync::oneshot::channel::<bool>();
+        let acceptor = tokio::spawn(async move {
+            // Accept and close at once. The witness is that the worker opened the
+            // connection the read configured; a greeting would only make it wait.
+            let opened = listener.accept().await.is_ok();
+            let _ = arrived.send(opened);
+        });
+
+        let on = settled(smtp_region_config(&format!(
+            "[SMTP]\nenabled = true\nenableEmailToSMTP = true\n\
+             SMTP_SERVER_HOSTNAME = 127.0.0.1\nSMTP_SERVER_PORT = {port}\n\
+             SMTP_SERVER_FROM = sender@example.com\n"
+        )))
+        .await;
+        assert!(
+            on.email.config.enabled,
+            "the read left the module off, so nothing below witnesses the install"
+        );
+        let now = ferroan_region::service_door::region_clock();
+        let EmailStartup { module, egress } =
+            start_email(&on, &now).expect("an enabled [SMTP] section installs the module");
+        assert!(
+            !egress.task.is_finished(),
+            "the section built the module but its transport worker was not running"
+        );
+        // What `stage_environment` does with it: the door holds the module, so a
+        // script's `RequestModuleInterface<IEmailModule>()` finds one.
+        let services = ferroan_region::service_door::RegionServices::new()
+            .with_email(Arc::clone(&module), now.clone());
+        assert!(
+            services.has_email(),
+            "the module `start_email` built never reached the services"
+        );
+
+        let answer = module
+            .lock()
+            .expect("the module's own lock")
+            .send(SendRequest {
+                object_id: Uuid::nil(),
+                owner_id: Uuid::nil(),
+                address: "receiver@example.com",
+                subject: "hello",
+                body: "world",
+                name: "Prim",
+                position: "128, 64, 100",
+                region: "Ferroan Test",
+                present: true,
+                now: 1000.0,
+                unix_time: 0,
+                local: &BTreeSet::new(),
+            });
+        assert_eq!(
+            answer,
+            Ok("smtp"),
+            "the module refused a mail the read configured it to send"
+        );
+
+        let opened = tokio::time::timeout(Duration::from_secs(20), reached)
+            .await
+            .expect("the worker never opened the connection the read configured")
+            .expect("the receiver ended without answering");
+        assert!(opened, "the connection the worker opened failed");
+
+        // The two things `EmailEgress::drop` does, in the order it does them, and
+        // the worker gone for both. A worker that outlived the region would be one
+        // transport task per region past its close.
+        egress.shutdown.notify_waiters();
+        egress.task.abort();
+        for _ in 0..1000 {
+            if egress.task.is_finished() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            egress.task.is_finished(),
+            "the notify and abort did not end the worker"
+        );
+        acceptor.abort();
+        drop(egress);
+
+        // A read that left the module off builds nothing, which is the pin's
+        // `AddRegion` returning before it claims the interface slot
+        // (`EmailModule.cs` 216-219).
+        let no_section = settled(smtp_region_config("[SMTP]\nenabled = false\n")).await;
+        assert!(
+            start_email(&no_section, &now).is_none(),
+            "a section whose `enabled` is false installed a module"
+        );
+        let unresolvable = settled(smtp_region_config(
+            "[SMTP]\nenabled = true\nSMTP_SERVER_HOSTNAME = no.such.host.invalid.test\n",
+        ))
+        .await;
+        assert!(
+            !unresolvable.email.config.enabled,
+            "a hostname nothing resolved left the module on"
+        );
+        assert!(
+            start_email(&unresolvable, &now).is_none(),
+            "a read the DNS gate refused installed a module"
+        );
+
+        // `enableEmailToSMTP = false` is not one of them: the pin's else branch at
+        // 184-188 runs before 190 and `m_Enabled` is set at 213 either way, so the
+        // module is installed and holds no SMTP transport. The keys 163-182 would
+        // have read are carried at values that throw, which is what
+        // `smtp-disabled-with-post-gate-keys` records.
+        let smtp_off = settled(smtp_region_config(
+            "[SMTP]\nenabled = true\nenableEmailToSMTP = false\n\
+             SMTP_SERVER_HOSTNAME = 127.0.0.1\nSMTP_SERVER_PORT = abc\n\
+             SMTP_SERVER_FROM = not an address\nSMTP_VerifyCertChain = false\n",
+        ))
+        .await;
+        assert!(
+            smtp_off.email.config.enabled && !smtp_off.email.config.smtp,
+            "enableEmailToSMTP false did not leave the module on with SMTP off"
+        );
+        assert!(
+            start_email(&smtp_off, &now).is_some(),
+            "a region with SMTP turned off installed no module, which is the \
+             pin's `m_Enabled` at 213 running outside the SMTP branch"
+        );
+        assert_eq!(
+            smtp_off.email.ssl_policy_mask,
+            // `~SslPolicyErrors.None`, the mask 186 stores and the one
+            // `config.rs`'s `POLICY_ALL_MASK` names.
+            Some(-1),
+            "the section-off path replaced the mask 186 stores"
         );
     }
 }

@@ -4128,6 +4128,20 @@ void register_iw(lua_State *L) {
     // trampolines are in the generated include above.
     scene_set(L, "MakeNotecard", iw_make_notecard);
     scene_set(L, "RemoteLoadScriptPin", iw_remote_load_script_pin);
+    // Q562's five of P4.G27.6's nine agent queries — the active group, the
+    // link sitter, the agent list, the appearance parameter and the plus-user
+    // flag — on Q375's, Q558's and Q561's convention: each marker names the
+    // `iw` table outright and its `lsl` already carries the prefix, so the
+    // generated `register_scene(L, "iw")` carries the full name the patched LSL
+    // compiler imports and this function carries the cut name an SLua script
+    // calls. The frame's scene handlers answer all five (D39); the trampolines
+    // are in the generated include above. The row's other four calls reach a
+    // service or an asset and are not bound here.
+    scene_set(L, "ActiveGroup", iw_active_group);
+    scene_set(L, "AvatarOnLink", iw_avatar_on_link);
+    scene_set(L, "GetAgentList", iw_get_agent_list);
+    scene_set(L, "GetAppearanceParam", iw_get_appearance_param);
+    scene_set(L, "IsPlusUser", iw_is_plus_user);
     lua_setglobal(L, "iw");
 }
 
@@ -10594,7 +10608,8 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     // their full names (D167): Q530's six inertia calls, Q531's four
     // engine-identity and volume detect calls (P4.G18.2), Q546's three
     // creation stamps and `osGetPSTWallclock`, Q535's six inventory-name
-    // getters (P4.G19.1) and Q536's eight link inventory calls (P4.G19.2).
+    // getters (P4.G19.1), Q536's eight link inventory calls (P4.G19.2) and
+    // Q541's eight forced link and count calls (P4.G21.2).
     // They replace the placeholders `register_ossl` wrote the way the pure
     // ones do, and a script the region did not start on a part is refused by
     // the Rust entry with its own text, so the registration is the same here
@@ -12502,7 +12517,8 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     // their full names (D167): Q530's six inertia calls, Q531's four
     // engine-identity and volume detect calls (P4.G18.2), Q546's three
     // creation stamps and `osGetPSTWallclock`, Q535's six inventory-name
-    // getters (P4.G19.1) and Q536's eight link inventory calls (P4.G19.2).
+    // getters (P4.G19.1), Q536's eight link inventory calls (P4.G19.2) and
+    // Q541's eight forced link and count calls (P4.G21.2).
     // They replace the placeholders `register_ossl` wrote the way the pure
     // ones do, and a script the region did not start on a part is refused by
     // the Rust entry with its own text, so the registration is the same here
@@ -18172,7 +18188,8 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     // their full names (D167): Q530's six inertia calls, Q531's four
     // engine-identity and volume detect calls (P4.G18.2), Q546's three
     // creation stamps and `osGetPSTWallclock`, Q535's six inventory-name
-    // getters (P4.G19.1) and Q536's eight link inventory calls (P4.G19.2).
+    // getters (P4.G19.1), Q536's eight link inventory calls (P4.G19.2) and
+    // Q541's eight forced link and count calls (P4.G21.2).
     // They replace the placeholders `register_ossl` wrote the way the pure
     // ones do, and a script the region did not start on a part is refused by
     // the Rust entry with its own text, so the registration is the same here

@@ -239,8 +239,8 @@ pub fn parity_fixtures(directory: &Path) -> std::process::ExitCode {
     live::finish(login_probe::generate(directory))
 }
 
-pub fn root_arrival_fixtures(directory: &Path) -> std::process::ExitCode {
-    live::finish(login_probe::generate_root_arrival(directory))
+pub fn root_arrival_fixtures(directory: &Path, second: Option<&Path>) -> std::process::ExitCode {
+    live::finish(login_probe::generate_root_arrival(directory, second))
 }
 
 fn run_inner(spec: &crate::live_args::RunSpec) -> Result<String, String> {
@@ -2052,13 +2052,12 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             .map(|url| (url, CONSOLE_USER, estate.as_str()));
         run_bot(
         scenario,
-        spec.physics.is_basic(),
         &bot_login_uri,
         &estate,
         &chat,
         &home_log,
         ferroan,
-        (&presence_probe_uri, &griduser_probe, &root, ferroan),
+        (&presence_probe_uri, &griduser_probe, &root, ferroan, login_probe::LoginLeg::First, spec.physics),
         std::sync::Arc::clone(&ledger),
         status.as_ref().map(|(region, metrics)| (region.as_str(), metrics.as_str())),
         Some(meter.after_login()),
@@ -2079,17 +2078,46 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                     }
                     report.lines.push_str("\nmetrics: root agents 0 after logout");
                 }
-                let second = run_bot(scenario, spec.physics.is_basic(), &bot_login_uri, &estate, &chat, &home_log, true, (&presence_probe_uri, &griduser_probe, &root, true), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
+                // Q833: this arm logs in twice too, and the live online file holds
+                // only the last leg to write it. Both legs' observations are
+                // copied out here so that what the stand-in answered on the first
+                // login survives the run and can be committed as the capture the
+                // gate reads for the pair it holds. The Ferroan arm copies the
+                // online file alone: its proxy carries no private capture to cut,
+                // which is why the C# arm's `snapshot_first_login` is not used.
+                login_capture::snapshot_online_leg(&root, "first")?;
+                let second = run_bot(scenario, &bot_login_uri, &estate, &chat, &home_log, true, (&presence_probe_uri, &griduser_probe, &root, true, login_probe::LoginLeg::Second, spec.physics), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
+                login_capture::snapshot_online_leg(&root, "second")?;
                 report.http.extend(second.http);
+                // Q833: the second leg's own arrival line is what witnesses that
+                // this login was read against the fixture's second block and on
+                // which axes, so it travels into the report instead of being
+                // discarded with the rest of the leg's text. The summary under it
+                // is unchanged.
+                if row.observe_login {
+                    let arrival = second.lines.lines()
+                        .find(|line| line.starts_with("root arrival:"))
+                        .ok_or("the second login's report carries no root-arrival line")?;
+                    report.lines.push('\n');
+                    report.lines.push_str(arrival);
+                }
                 report.lines.push_str("\nlogout state: GridUser offline, Presence empty; second login and logout pass");
             }
-            if !ferroan && rust_avatar && row.compare == ferroan_bot::register::Compare::Login {
+            // Q833: the C# arm logs in twice too, so that a Ferroan run's
+            // second login — which arrives at the row the first one's logout
+            // left — is compared with a C# second login and not with a C#
+            // first one. Both legs' observations are snapshotted here, because
+            // the live online file holds only the last one to write it.
+            if !ferroan && row.compare == ferroan_bot::register::Compare::Login {
                 login_capture::snapshot_first_login(&root)?;
-                let owner = uuid::Uuid::parse_str(live::ESTATE_OWNER)
-                    .map_err(|_| "estate owner id is not a uuid".to_string())?;
-                avatars_capture::wait_for_owner_appearance(&root.join("capture-udp.cap"), owner)?;
-                let second = run_bot(scenario, spec.physics.is_basic(), &bot_login_uri, &estate, &chat, &home_log, false, (&presence_probe_uri, &griduser_probe, &root, false), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
+                if rust_avatar {
+                    let owner = uuid::Uuid::parse_str(live::ESTATE_OWNER)
+                        .map_err(|_| "estate owner id is not a uuid".to_string())?;
+                    avatars_capture::wait_for_owner_appearance(&root.join("capture-udp.cap"), owner)?;
+                }
+                let second = run_bot(scenario, &bot_login_uri, &estate, &chat, &home_log, false, (&presence_probe_uri, &griduser_probe, &root, false, login_probe::LoginLeg::Second, spec.physics), std::sync::Arc::clone(&ledger), None, Some(meter.after_login()), stored_appearance.as_deref(), console)?;
                 report.http.extend(second.http);
+                login_capture::snapshot_second_login(&root)?;
                 report.lines.push_str("\nsecond login: pass");
             }
             let line = runtime.block_on(login_probe::probe(&format!("http://{ADVERTISED}:{home_port}"), &root, ferroan))?;
@@ -2267,21 +2295,16 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             // the run does capture are compared instead, and the line says
             // so, because a reader must not take the capture check for
             // having run.
-            let online = if rust_avatar {
-                root.join("root-arrival-online-first.json")
-            } else {
-                root.join("root-arrival-online.json")
-            };
-            let line = login_probe::verify_rust_login_position(&online)?;
+            let line = login_probe::verify_rust_login_position(
+                &root.join("root-arrival-online-first.json"),
+            )?;
             report.lines.push('\n');
             report.lines.push_str(&line);
-        } else if rust_avatar {
-            login_probe::verify_csharp_login_files(
-                &root.join("root-arrival-online-first.json"),
-                &root.join("proxy-robust-private-first.cap"),
-            )?;
         } else {
-            login_probe::verify_csharp_login_position(&root)?;
+            // Q833: every C# login run now keeps the first login's pair of
+            // files, so this reads the same two whichever avatar ran it, and
+            // reads the login the fixture is about rather than the relog.
+            login_probe::verify_csharp_first_login(&root)?;
         }
     }
     if compare == ferroan_bot::register::Compare::ParcelTiming {
@@ -2531,7 +2554,10 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             let path = root.join("capture-udp.cap");
             let digest = avatars_capture::login_appearance_line(&path, owner)?;
             if let Some(stored) = stored_appearance.as_deref() {
-                let circuits = if rust_avatar { 2 } else { 1 };
+                // Q833: the count is the run's login count and not the
+                // avatar flag, so both arms of the second-login gate above
+                // ask the proof for what they just performed.
+                let circuits = login_circuits(*row, ferroan);
                 let bodies =
                     avatars_capture::prove_owner_appearance(&path, owner, stored, circuits)?;
                 let recorded = bodies
@@ -2849,6 +2875,21 @@ fn scrape_one(name: &str, port: u16, marker: &str) -> Result<String, String> {
     Ok(format!("metrics scrape: {name} pass"))
 }
 
+/// How many login circuits a run performs, and so how many the estate
+/// owner's appearance proof expects to find in the capture. The home region
+/// logs in once; a second login follows whenever the row carries the login
+/// probe and the arm can take a second one — the Ferroan arm always, and the
+/// C# arm on a `Compare::Login` row, which is the only row that carries the
+/// probe. Q833 widened the C# arm's second login, and the proof's count read
+/// the `--rust avatar` flag and not the run, so a plain C# login run refused
+/// the two circuits it had just been told to produce.
+#[cfg(target_os = "linux")]
+fn login_circuits(row: ferroan_bot::register::Scenario, ferroan: bool) -> usize {
+    let second =
+        row.login_probe && (ferroan || row.compare == ferroan_bot::register::Compare::Login);
+    1 + usize::from(second)
+}
+
 #[cfg(target_os = "linux")]
 fn rust_avatar_port(uri: Option<&str>) -> Result<u16, String> {
     let uri = uri.ok_or("the rust avatar service has no URI")?;
@@ -2861,20 +2902,31 @@ fn rust_avatar_port(uri: Option<&str>) -> Result<u16, String> {
 #[allow(clippy::too_many_arguments)]
 fn run_bot(
     scenario: &str,
-    basic_physics: bool,
     login_uri: &str,
     estate: &str,
     chat: &str,
     region_log: &Path,
     strict_logout: bool,
-    online: (&str, &str, &Path, bool),
+    // The physics selection travels inside the `online` tuple, because the
+    // arrival comparison reads it to decide which axes the fixture's numbers
+    // govern, and the hop's landing height reads it to decide which module the
+    // neighbour region ran. It is one fact and not two, so `run_bot` takes it
+    // once.
+    online: (
+        &str,
+        &str,
+        &Path,
+        bool,
+        login_probe::LoginLeg,
+        crate::live_args::Physics,
+    ),
     ledger: std::sync::Arc<ferroan_bot::session_ledger::SessionLedger>,
     status: Option<(&str, &str)>,
     after_login: Option<ferroan_bot::scenario::AfterLogin>,
     stored_visual_params: Option<&[u8]>,
     console: Option<(&str, &str, &str)>,
 ) -> Result<BotReport, String> {
-    let (private_uri, griduser_uri, directory, ferroan) = online;
+    let (private_uri, griduser_uri, directory, ferroan, leg, physics) = online;
     let neighbour_id = uuid::Uuid::parse_str(NEIGHBOUR_UUID)
         .map_err(|_| "the neighbour uuid is not a uuid".to_string())?;
     let mut harness = live::harness(
@@ -2910,7 +2962,7 @@ fn run_bot(
     // Pin9 BasicPhysicsScene.Simulate adds the avatar box height to the
     // 25 m PinHeadIsland peak. Under ubODE, five Pin9 hop pairs stored
     // resting centres of 26.032139–26.032417 m at the same destination.
-    let hop_landing_z = if basic_physics {
+    let hop_landing_z = if physics.is_basic() {
         25.0 + login_capture::NEIGHBOUR_AVATAR_HEIGHT + login_capture::NEIGHBOUR_PHYSICS_BOX_ADJUST
     } else {
         26.032
@@ -3070,9 +3122,16 @@ fn run_bot(
                 ))
             } else if ferroan_bot::register::get(scenario).is_some_and(|row| row.observe_login) {
                 ferroan_bot::scenario::run_login_observed(harness_ref, |arrival| async move {
-                    let mut line =
-                        login_probe::online(private_uri, griduser_uri, directory, ferroan, arrival)
-                            .await?;
+                    let mut line = login_probe::online(
+                        private_uri,
+                        griduser_uri,
+                        directory,
+                        ferroan,
+                        arrival,
+                        leg,
+                        physics,
+                    )
+                    .await?;
                     if let Some((region, metrics)) = status {
                         line.push('\n');
                         line.push_str(&status_while_online(region, metrics).await?);
@@ -6791,5 +6850,40 @@ mod tests {
         assert!(contains_secret(b"create user secret", "secret"));
         assert!(!contains_secret(b"create user", ""));
         assert!(!contains_secret(b"create user", "secret"));
+    }
+
+    /// Q833: the appearance proof's circuit count is the run's login count.
+    /// The row that carries the login probe is the `login` row, which is a
+    /// `Compare::Login` row, so it logs in twice on either arm; a row without
+    /// the probe logs in once on either arm. A count read from `--rust avatar`
+    /// reddens here on the second pair.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_login_circuit_count_follows_the_runs_logins_and_not_the_avatar_flag() {
+        let row = |name: &str| {
+            *ferroan_bot::register::SCENARIOS
+                .iter()
+                .find(|scenario| scenario.name == name)
+                .expect("the scenario list carries the row")
+        };
+        let login = row("login");
+        assert!(login.login_probe, "the login row carries the probe");
+        assert_eq!(
+            login.compare,
+            ferroan_bot::register::Compare::Login,
+            "the login row is the login comparison"
+        );
+        assert_eq!(login_circuits(login, true), 2);
+        assert_eq!(login_circuits(login, false), 2);
+
+        let walk = row("walk");
+        assert!(!walk.login_probe);
+        assert_ne!(
+            walk.compare,
+            ferroan_bot::register::Compare::Login,
+            "the walk row is not the login comparison"
+        );
+        assert_eq!(login_circuits(walk, true), 1);
+        assert_eq!(login_circuits(walk, false), 1);
     }
 }
