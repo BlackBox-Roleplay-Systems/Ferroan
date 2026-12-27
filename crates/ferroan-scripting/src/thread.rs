@@ -978,12 +978,14 @@ enum Command {
     /// Post one inbound `http_request` event to the held region-start session
     /// `item` (Q844a): the region's URL listener posts one to the script that
     /// asked for the URL when a client reaches it, through here, so the post
-    /// queues on the session's URL events and the next drive delivers it. Like
-    /// `PostHttpResponse` this carries no reply and is never blocked on, and an
-    /// item the thread does not hold is dropped, as the pin's
-    /// `PostScriptEvent` answers false for a gone item (`UrlModule.cs` 807 at
-    /// Pin10 `7dbaf74dd6` — the engine looks the item up and posts nothing when
-    /// it is not there).
+    /// rides the session's posted queue, its depth and its drop count are the
+    /// posted queue's `script.event-queue`, and the next drive delivers it as
+    /// the `FERROAN_HEAD_HTTP_REQUEST` head kind. The engine's URL events carry
+    /// only the grant and the denial a call answers. Like `PostHttpResponse`
+    /// this carries no reply and is never blocked on, and an item the thread
+    /// does not hold is dropped, as the pin's `PostScriptEvent` answers false
+    /// for a gone item (`UrlModule.cs` 807 at Pin10 `7dbaf74dd6` — the engine
+    /// looks the item up and posts nothing when it is not there).
     PostHttpRequest {
         item: Uuid,
         post: HttpRequestPost,
