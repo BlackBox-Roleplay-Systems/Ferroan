@@ -1047,12 +1047,13 @@ fn element_type_name(value: &ListValue) -> &'static str {
 /// Measured. An integer carries. A float carries and rounds half to even —
 /// 0.5 → 0, 1.5 → 2, 2.5 → 2, 3.5 → 4, −0.5 → 0 and −2.5 → −2 — which is the
 /// rounding [`get_code`](crate::prim_params::get_code) already ports. A string
-/// carries when it is an integer literal under `NumberStyles.Integer`, and
-/// throws `FormatException` otherwise: `" 12 "`, `"+12"`, `"12\n"` and
+/// carries when it is an integer literal and nothing else, and throws
+/// `FormatException` otherwise: `" 12 "`, `"+12"`, `"12\n"`, `"  12"` and
 /// `"00012"` carry, while `"12.7"`, `"1e3"`, `"0x10"`, `"NaN"`, `"Infinity"`,
-/// `"1,000"`, the full-width digits and `""` all throw. A float outside the
-/// range or not finite, and a string of digits outside it, throw
-/// `OverflowException`. The null carries zero, which
+/// `"1,000"`, the full-width digits and `""` all throw, and so does an inner
+/// separator — `"1 2"` and `"12\t3"` throw, the white being allowed at the ends
+/// only. A float outside the range or not finite, and a string of digits outside
+/// it, throw `OverflowException`. The null carries zero, which
 /// `Convert.ToInt32((object)null)` answers. A key, a vector, a rotation or a
 /// list throws `InvalidCastException`, none of them being `IConvertible`.
 ///
@@ -1061,6 +1062,32 @@ fn element_type_name(value: &ListValue) -> &'static str {
 /// `Convert.ToInt32` refuses. The two disagree because the getter reader at
 /// 9044 catches and the setter's `case PRIM_TYPE` does not; docs/found/Q502.md
 /// records the divergence rather than folding one into the other.
+///
+/// One more divergence is recorded and not fixed, the way Q362 recorded NBSP for
+/// the shared grammar: the string arm's trim is Rust's `str::trim` and not
+/// .NET's. Measured at runtime 10.0.15 under en-US, what `Convert.ToInt32`
+/// carries is `[white]* [sign]? digits [white]* [NUL]*` with white only at
+/// U+0009 through U+000D and U+0020: `"  12"`, `"\t\r\n 12 \t\r\n"`, `"+12\0"`
+/// and `"12 \0"` answer 12, while `"12\0 "`, `"12\0\t"`, `"12\0\0 "`,
+/// `" 12 \0 "` and `"12\t3"` throw, a NUL before the digits throws, and the nine
+/// code points U+0085, U+00A0, U+1680, U+2000, U+2005, U+2028, U+202F, U+205F and
+/// U+3000 throw at either end — so `"\u{a0}12"` carries here and throws at the
+/// pin while `"12\0"` throws here and carries there. `Convert.ToDouble` answers
+/// every row the same, and the pin reads both out of this one case: 8398 and
+/// 8408 take `Convert.ToInt32` and 8410 takes `(float)Convert.ToDouble`, which is
+/// [`type_double`]'s. That is why the arm stays. The grammar is
+/// [`try_parse_double`]'s as much as this one's and its `parse_number` begins
+/// `let t = text.trim();`, so fixing this arm alone would leave the two
+/// conversions of one pin case trimming unlike where the pin trims alike, and the
+/// change that settles both is that grammar's — `llListSort`'s comparator's, and
+/// Q362's recorded decision. The crate ports this rule three times and only one
+/// is exact: `strict_int_parse` in `ferroan-scripting`'s `json.rs`, private,
+/// whose `is_parse_whitespace` is the six characters, beside `parse_number`'s
+/// `trim` and `convert_to_int32`'s `is_dotnet_white`, which is
+/// `char::is_whitespace`. Calling the exact one from here means making a private
+/// function of another crate public and teaching it the two exceptions this arm
+/// tells apart. And no recording line carries a Unicode space or a NUL in a list
+/// element, nor does any LSL path this row delivers put one there.
 fn type_int(value: &ListValue) -> Result<i32, String> {
     match value {
         ListValue::Int(i) => Ok(*i),
