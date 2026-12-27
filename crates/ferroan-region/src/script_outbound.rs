@@ -125,6 +125,7 @@
 //! while the module runs it, and a re-entrant call would deadlock the worker
 //! against the door's own drop (`script_http_door.rs`'s rule).
 
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::net::SocketAddr;
 use std::net::ToSocketAddrs;
@@ -155,6 +156,7 @@ use crate::script_http::ClientSettings;
 use crate::script_http::Connect;
 use crate::script_http::HttpConfig;
 use crate::script_http::ScriptHttp;
+use crate::script_http::read_cap;
 use crate::script_http_door::HttpWire;
 use crate::script_http_door::HttpWireResult;
 use crate::script_http_door::ScriptHttpRequestDoor;
@@ -602,8 +604,16 @@ struct WireTransport {
 }
 
 impl WireTransport {
-    /// The pin's `SendRequest` for one wire: judge, then connect to the address
-    /// judged, then read the answer within the pin's buffer.
+    /// The pin's `SendRequest` for one wire: judge the whole answer set, then
+    /// connect to the addresses the filter allowed, then read the answer within
+    /// the prefix the script configured.
+    ///
+    /// The module lock is taken **once**, for the two gates and the settings, and
+    /// never across a lookup: every name this needs is resolved in [`Self::snapshot`]
+    /// and [`Self::clock_and_due`] before or after it. The frame loop's
+    /// `outbound_allowed` waits on that same lock for its own pre-check, so a
+    /// `getaddrinfo` inside it would put the network back on the frame loop, which
+    /// is the one thing this row exists to keep off.
     fn run(&mut self, wire: HttpWire) -> HttpWireResult {
         if self.stop.load(Ordering::Acquire) {
             return wire_failure();
@@ -616,75 +626,142 @@ impl WireTransport {
             // does not invent one.
             return wire_failure();
         };
-        // The lookup runs **outside** the module lock, so the lock never spans a
-        // blocking call. `connect` judges the address the lookup answers and takes
-        // its `&Dns` under the lock, while the frame loop's `outbound_allowed`
-        // waits on that same lock for its own pre-check — so a `getaddrinfo`
-        // inside it would put the network back on the frame loop, which is the one
-        // thing this row exists to keep off. The answers are therefore taken here
-        // and handed in through a `Dns` whose resolver answers that one name and
-        // nothing else: the operator's map is kept and still answers first, and
-        // every other name answers empty without a lookup. `connect`'s two
-        // judgements then agree on one set of answers, which is what the pin's
-        // second judgement is for anyway.
-        //
-        // The lookup is under [`DNS_WAIT`] and not bare, and it has to be: this
-        // call sits **above** the client `fetch` builds, so `RequestsTimeOut` —
-        // which bounds the request and nothing before it — does not reach it. A
-        // name the host cannot answer inside the wait answers empty here, which
-        // is the pin's lookup failure and reads as `Connect::Proxy`/`None` below,
-        // the 499 a transport failure gives.
-        let answers = self.dns.lookup(&parts.host).unwrap_or_default();
+        let (due, hosts) = self.clock_and_due();
+        let snapshot = self.snapshot(&parts.host, due, &hosts);
         let host = parts.host.clone();
+        // The `Dns` the gates and the refresh are judged on: the operator's map is
+        // kept and still answers first, the resolver answers the names
+        // [`Self::snapshot`] resolved and nothing else, and every other name
+        // answers empty without a lookup. Both gates therefore agree on one set of
+        // answers, which is what the pin's second judgement is for anyway, and
+        // neither can reach the host's resolver from under the lock.
         let judged = self.dns.clone().with_resolver(Arc::new(move |name: &str| {
-            if name == host {
-                answers.clone()
-            } else {
-                Vec::new()
-            }
+            snapshot.get(name).cloned().unwrap_or_default()
         }));
-        let (verdict, settings) = {
+        let (refused, verdict, settings) = {
             let mut module = self
                 .module
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            module.set_now(now_seconds());
             (
+                // The pin's first gate, `CheckAllowed` over the whole answer set
+                // (`OutboundUrlFilter.cs` 432-465), which `LSLSystemAPI.cs` 15071
+                // runs before the request is started at all: a name with one
+                // permitted and one refused IPv4 answer is refused there and never
+                // reaches a socket, while `ConnectToAllowedAddress`'s own walk
+                // would skip the refused answer and connect to the permitted one.
+                // `Some(true)` is the lookup failure the pin's catch allows
+                // (445-449) and `None` a text the parse does not judge, which
+                // cannot reach here: the URL parsed above.
+                matches!(module.check_allowed(&wire.url, &judged), Some(false)),
                 module.connect(&wire.url, None, None, &judged),
                 module.settings(),
             )
         };
-        let address = match verdict {
-            Some(Connect::Address(ip)) => ip,
-            // The filter's refusal, with the pin's own text
-            // (`OutboundUrlFilter.cs` 601: "Request to {0} disallowed by
-            // filter"), which the module's `apply_exception` completes as the
-            // pin's `finally` does. No socket is opened.
+        if refused {
+            // The refusal's own sentence (`OutboundUrlFilter.cs` 601: "Request to
+            // {0} disallowed by filter"), which the module's `apply_exception`
+            // completes as the pin's `finally` does. No socket is opened. The pin
+            // gives this at the script's call rather than as an event, which is the
+            // shape `docs/found/Q843.md` records as deferred.
+            return HttpWireResult::Failure {
+                status_code: None,
+                message: format!("Request to {host} disallowed by filter"),
+            };
+        }
+        let addresses = match verdict {
+            Some(Connect::Addresses(addresses)) => addresses,
+            // The connect step's own refusal, unreachable behind the gate above:
+            // a whole set the gate allowed has an allowed IPv4 answer, and the
+            // walk cannot then find none. Kept as the step's own shape.
             Some(Connect::Refused(message)) => {
                 return HttpWireResult::Failure {
                     status_code: None,
                     message,
                 };
             }
-            // `Connect::Proxy` is the pin's proxy arm, which no region sets (the
-            // module doc). `None` is a name the resolver could not answer, which
-            // the pin raises as the resolver's own `HttpRequestException` and its
-            // catch completes as 499 with the empty text.
+            // `Connect::Proxy` is the pin's proxy arm, which no region sets yet (the
+            // module doc and FIX 7's proxy route). `None` is a name the resolver
+            // could not answer, which the pin raises as the resolver's own
+            // `HttpRequestException` and its catch completes as 499 with the empty
+            // text.
             Some(Connect::Proxy) | None => return wire_failure(),
         };
-        self.fetch(&parts.host, parts.port, address, settings, &wire)
+        self.fetch(&host, parts.port, &addresses, settings, &wire)
+    }
+
+    /// The module's clock, and the two questions the resolution below has to
+    /// answer: whether the operator's exception hostnames are due to be resolved
+    /// again, and which they are.
+    ///
+    /// Nothing here can block. It is the one place [`WireTransport`] takes the
+    /// module lock outside the gates, and it takes it to read the filter's own
+    /// deadline rather than to keep one beside it.
+    fn clock_and_due(&mut self) -> (bool, Vec<String>) {
+        let mut module = self
+            .module
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        module.set_now(now_seconds());
+        (
+            module.exception_refresh_due(),
+            module.exception_hosts(),
+        )
+    }
+
+    /// The answers the two gates and the refresh are judged on, taken **outside**
+    /// the module lock: the request's own host, and — when the operator's exception
+    /// list carries a hostname and the refresh that will use them is due — each of
+    /// those hostnames.
+    ///
+    /// The exception hostnames are here because `Filter::refresh` resolves them
+    /// through the [`Dns`] it is handed (`OutboundUrlFilter.cs` 394-401), and the
+    /// [`Dns`] handed under the lock is this snapshot. A refresh triggered by one
+    /// request would otherwise find every exception hostname unanswered, keep the
+    /// addresses the region started with and write the next deadline, so the
+    /// operator's exceptions would name the old addresses for the life of the
+    /// region and the replacement would never be reached.
+    ///
+    /// The batch shares one moment, [`DNS_WAIT`], and a name whose turn comes after
+    /// it is not asked for: the refresh keeps the addresses it holds for that name,
+    /// which is what the pin does when a lookup fails (400-403), and the next
+    /// request asks again. Without the shared moment the batch would cost
+    /// [`DNS_WAIT`] per exception hostname, and the list is bounded by
+    /// `ferroan_outbound::FILTER_ENTRY_CAP` entries rather than by a count this row
+    /// chooses. Every question is itself under [`DNS_WAIT`] on the shared resolver
+    /// thread, so the batch costs at most one moment plus the one question that was
+    /// already running when it passed.
+    fn snapshot(&self, host: &str, due: bool, hosts: &[String]) -> BTreeMap<String, Vec<IpAnswer>> {
+        let deadline = Instant::now() + DNS_WAIT;
+        let mut snapshot = BTreeMap::new();
+        snapshot.insert(host.to_owned(), self.dns.lookup(host).unwrap_or_default());
+        if !due {
+            return snapshot;
+        }
+        for name in hosts {
+            if Instant::now() >= deadline {
+                break;
+            }
+            snapshot.insert(name.clone(), self.dns.lookup(name).unwrap_or_default());
+        }
+        snapshot
     }
 
     /// The request itself: the pin's two clients with `AllowAutoRedirect =
     /// false`, `AutomaticDecompression = None`, `UseCookies = false`,
     /// `ConnectionClose = true`, `ExpectContinue = false`, `Timeout` and
     /// `MaxResponseContentBufferSize = 2 * HttpBodyMaxLenMAX`
-    /// (`HttpRequestModule.cs` 139-215), over a socket pinned to `address`.
+    /// (`HttpRequestModule.cs` 139-215), over a socket pinned to the addresses the
+    /// filter allowed.
+    ///
+    /// `addresses` is never empty: [`Connect::Addresses`] carries at least one, and
+    /// an empty list would leave `reqwest` to resolve the name itself, which is the
+    /// one thing the pin's connect step never lets happen.
     fn fetch(
         &self,
         host: &str,
         port: u16,
-        address: u32,
+        addresses: &[u32],
         settings: ClientSettings,
         wire: &HttpWire,
     ) -> HttpWireResult {
@@ -707,14 +784,30 @@ impl WireTransport {
             // the one that matches.
             builder = builder.danger_accept_invalid_certs(true);
         }
-        // The connect callback's verdict, pinned: the client can reach the one
-        // address the filter judged and no other, so a name whose answers change
-        // between the judgement and the connect cannot move the connection. The
-        // port comes from the URL, as reqwest documents.
-        builder = builder.resolve_to_addrs(
-            &host.to_ascii_lowercase(),
-            &[SocketAddr::from((std::net::Ipv4Addr::from(address), port))],
-        );
+        if addresses.is_empty() {
+            return wire_failure();
+        }
+        // The connect callback's verdict, pinned: the client can reach the
+        // addresses the filter allowed and no other, in the resolver's order, so a
+        // name whose answers change between the judgement and the connect cannot
+        // move the connection. The port comes from the URL, as reqwest documents.
+        //
+        // Every allowed address goes in and not only the first. The pin walks them
+        // in order at `OutboundUrlFilter.cs` 588-604 and returns the first
+        // connection that opens, so a service whose first address is closed and
+        // whose second serves is reached there and has to be reached here. The
+        // client's pool walks the list the same way (`hyper-util` 0.1.21's
+        // `ConnectingTcpRemote::connect`, which tries each address in order and
+        // keeps only the first error), and it walks it for the **connection**
+        // alone: the request is sent once, over the stream that connected. That is
+        // the pin's own limit — `ConnectToAllowedAddress` retries the connect step
+        // and nothing above it, so a request that reached a server and then failed
+        // is not retried on the next address.
+        let sockets: Vec<SocketAddr> = addresses
+            .iter()
+            .map(|address| SocketAddr::from((std::net::Ipv4Addr::from(*address), port)))
+            .collect();
+        builder = builder.resolve_to_addrs(&host.to_ascii_lowercase(), &sockets);
         let client = match builder.build() {
             Ok(client) => client,
             Err(_) => return wire_failure(),
@@ -749,6 +842,39 @@ impl WireTransport {
             .block_on(async move { builder_request.send().await })
         {
             Ok(response) => response,
+            // The pin's connect step throws `HttpRequestException("Connection
+            // failed", lastError)` (`OutboundUrlFilter.cs` 607) when every
+            // permitted answer failed to connect, and `SocketsHttpHandler`
+            // surfaces it to `Send`'s caller as `"{message} ({host}:{port})"`.
+            // `HttpRequestModule.cs` 684-688 then reports `Unwrap(e).Message`, and
+            // `Unwrap` (OutboundUrlFilter.cs 48-50) picks the inner exception only
+            // when it is a filter refusal, so a connection failure reaches the
+            // script as the wrapped text with the 499 a null `StatusCode` gives.
+            // Measured at the pinned .NET: a refused loopback port answers
+            // `Connection failed (127.0.0.1:<port>)`, and a filter refusal thrown
+            // from the same callback answers the bare sentence, because there
+            // `Unwrap` finds the refusal itself.
+            //
+            // A timeout is not this. `HttpClient.Timeout` — which `RequestsTimeOut`
+            // sets and which covers the connect — raises a `TaskCanceledException`,
+            // not an `HttpRequestException`, so it falls to the bare catch below and
+            // the response carries no text; `reqwest` reports a connect timeout
+            // through both predicates, so the timeout is excluded first.
+            //
+            // A failed TLS handshake is classified by `reqwest` as a connect error
+            // and so carries this sentence, where the pin would carry the
+            // handshake's own text; `docs/found/Q843.md` records that.
+            Err(error) if !error.is_timeout() && error.is_connect() => {
+                return HttpWireResult::Failure {
+                    status_code: None,
+                    message: format!("Connection failed ({host}:{port})"),
+                };
+            }
+            // Anything else is the pin's bare catch (690-693): a timeout the
+            // handler's own `Timeout` raises is a `TaskCanceledException`, which
+            // is not an `HttpRequestException`, so `Status` is left where it was —
+            // unset, before the send — and the `finally`'s zero arm completes it as
+            // 499 with the empty text.
             Err(_) => return wire_failure(),
         };
         let status = i32::from(response.status().as_u16());
@@ -760,22 +886,34 @@ impl WireTransport {
         let content_length = response
             .content_length()
             .and_then(|len| i64::try_from(len).ok());
-        // `MaxResponseContentBufferSize`. A body past it throws in the pin's
-        // reader and the module's bare catch (689-692) completes that as 499
-        // with the empty text, so a body past the buffer is the failure below and
-        // not a truncation. The cap is the configured one and not a Ferroan
-        // bound, so it reports no limit id.
-        let cap = usize::try_from(settings.response_buffer.max(0)).unwrap_or(0);
+        // The pin's read (`HttpRequestModule.cs` 646-680). `ResponseHeadersRead`
+        // returns with the headers and the body unread, `Status` is set at 651
+        // **before** a byte is read, and 664 gives the reader
+        // `maxBytes = (len < 0 || len > HttpBodyMaxLen) ? HttpBodyMaxLen : len` —
+        // the script's own configured prefix and no more, whatever the stream
+        // holds. So a 65,536-byte reply to a request whose `HttpBodyMaxLen` is
+        // the default 2048 is answered 201 with 2,048 bytes at the pin. Reading to
+        // the end of the stream instead, and refusing past
+        // `MaxResponseContentBufferSize` (172, 210), answered 499 with nothing:
+        // the buffer is the handler's ceiling on a body the reader was never going
+        // to ask for, and it is not this read's bound.
+        //
+        // `settings.response_buffer` is still the port of that ceiling and is left
+        // on the settings the module reports; nothing here reads it, because the
+        // read stops at the prefix the script configured and the ceiling can only
+        // be crossed by a prefix the walk clamped past it, which 386-393 does not.
+        let cap = read_cap(content_length, wire.max_len);
         let mut body = Vec::new();
-        loop {
+        while body.len() < cap {
             match self.runtime.block_on(response.chunk()) {
                 Ok(None) => break,
-                Err(_) => return wire_failure(),
+                // The status is the pin's by now (651) and the bare catch leaves
+                // `ResponseBody` null, so a read that fails mid-body keeps the
+                // status and the bytes already read and answers no more.
+                Err(_) => break,
                 Ok(Some(chunk)) => {
-                    if body.len().saturating_add(chunk.len()) > cap {
-                        return wire_failure();
-                    }
-                    body.extend_from_slice(&chunk);
+                    let room = cap - body.len();
+                    body.extend_from_slice(&chunk[..chunk.len().min(room)]);
                 }
             }
         }
@@ -1484,13 +1622,18 @@ mod tests {
         );
     }
 
-    /// The wire's name lookup runs outside the module lock, witnessed on the
-    /// source. `connect` takes its `&Dns` under that lock and the frame loop's
+    /// The wire's name lookups run outside the module lock, witnessed on the
+    /// source. Both gates take their `&Dns` under that lock and the frame loop's
     /// `outbound_allowed` waits on the same lock for its own pre-check, so a
     /// blocking lookup held inside it puts the network back on the frame loop by
     /// contention rather than by call. No end-to-end case can see it: a test's
     /// resolver answers a table entry in no time at all, and the stall needs a
     /// real name and a real `getaddrinfo` to be visible.
+    ///
+    /// The lock is taken once, for the two gates and the settings, and everything
+    /// that can block is in the two helpers the wire delegates to: the clock,
+    /// which takes the lock and looks up nothing, and the snapshot, which looks
+    /// up everything and takes no lock.
     #[test]
     fn the_wire_resolves_the_host_outside_the_module_lock() {
         let source = include_str!("script_outbound.rs");
@@ -1500,25 +1643,78 @@ mod tests {
         let close = below.find("\n    }\n").expect("run's close");
         let run = code(&below[..close]);
 
-        let lookup = run
-            .find("self.dns.lookup(")
-            .expect("the host lookup is gone");
+        assert_eq!(
+            run.matches(".lock()").count(),
+            1,
+            "the wire takes the module lock more than once, for the gates and the \
+             settings it reads under it: {run}"
+        );
         let lock = run.find(".lock()").expect("the module lock is gone");
         assert!(
-            lookup < lock,
-            "the name lookup runs inside the module lock, which the frame loop waits \
-             on for the pre-check, so a blocking `getaddrinfo` puts the network back \
-             on the frame loop"
+            !run[lock..].contains(".lookup("),
+            "a name is looked up inside the module lock, which the frame loop waits \
+             on for the pre-check, so a blocking `getaddrinfo` puts the network \
+             back on the frame loop: {run}"
         );
         assert!(
             run.contains("module.connect(&wire.url,None,None,&judged)"),
-            "`connect` is handed the wire's own lookup under the lock rather than \
-             the answers taken outside it, so it resolves there"
+            "`connect` is not handed the `Dns` the wire resolved outside the lock, \
+             so it resolves there"
+        );
+        assert!(
+            run.contains("matches!(module.check_allowed(&wire.url,&judged),Some(false))"),
+            "the wire does not run the pin's first gate over the whole answer set, \
+             so a name with one permitted and one refused IPv4 answer is connected \
+             to the permitted one (`OutboundUrlFilter.cs` 432-465, `LSLSystemAPI.cs` \
+             15071)"
         );
         assert!(
             run.contains(".with_resolver(Arc::new(move|name:&str|"),
-            "the `Dns` handed under the lock still carries the host's resolver, so \
-             `connect`'s refresh looks a name up for real inside the lock"
+            "the `Dns` handed under the lock does not carry the resolved answers \
+             through a resolver of its own, so a gate refreshes by looking a name \
+             up for real inside the lock"
+        );
+        assert!(
+            run.contains("self.clock_and_due()") && run.contains("self.snapshot(&parts.host,due,&hosts)"),
+            "the wire does not take its clock and its answers outside the lock: {run}"
+        );
+
+        let (_, below) = source
+            .split_once("fn clock_and_due(&mut self)")
+            .expect("clock_and_due");
+        let close = below.find("\n    }\n").expect("clock_and_due's close");
+        let clock = code(&below[..close]);
+        assert!(
+            !clock.contains(".lookup("),
+            "the clock reads the filter's deadline and looks a name up: {clock}"
+        );
+        assert!(
+            clock.contains("module.set_now(now_seconds())")
+                && clock.contains("module.exception_refresh_due()")
+                && clock.contains("module.exception_hosts()"),
+            "the clock does not set the module's clock and ask which exception \
+             hostnames are due: {clock}"
+        );
+
+        let (_, below) = source
+            .split_once("fn snapshot(&self, host: &str, due: bool, hosts: &[String])")
+            .expect("snapshot");
+        let close = below.find("\n    }\n").expect("snapshot's close");
+        let snapshot = code(&below[..close]);
+        assert!(
+            !snapshot.contains(".lock()"),
+            "the snapshot takes the module lock across its lookups: {snapshot}"
+        );
+        assert!(
+            snapshot.contains("self.dns.lookup(host)") && snapshot.contains("self.dns.lookup(name)"),
+            "the snapshot does not resolve the request's own host and the \
+             exception hostnames the refresh will use: {snapshot}"
+        );
+        assert!(
+            snapshot.contains("Instant::now()>=deadline"),
+            "the snapshot does not share one moment across the exception hostnames, \
+             so the batch costs the wait per name and the list is bounded by the \
+             operator's entry cap rather than by a count this row chooses: {snapshot}"
         );
     }
 
@@ -1550,21 +1746,20 @@ mod tests {
         }
     }
 
-    /// The connect-time filter, reached directly — the guard at the socket over a
-    /// name that resolves into a refused range, which no end-to-end case can
-    /// witness.
+    /// The wire's own filter, reached directly — the gate over a name that
+    /// resolves into a refused range, which no end-to-end case can witness.
     ///
-    /// A script asking a refused address is answered by the module's early
-    /// `check_allowed` before the door's worker calls the wire at all, so a
-    /// refusal read from a script does not prove the guard at the socket ran.
-    /// This test is the caller that goes straight to the wire the door holds, and
-    /// it reads the answer's *text*: a refusal carries the pin's own sentence
+    /// A script asking a refused address is answered by the frame loop's
+    /// `outbound_allowed` before the door's worker calls the wire at all, so a
+    /// refusal read from a script does not prove the wire's own gate ran. This
+    /// test is the caller that goes straight to the wire the door holds, and it
+    /// reads the answer's *text*: a refusal carries the pin's own sentence
     /// (`OutboundUrlFilter.cs` 601), where a transport that had tried a
     /// connection and failed would answer the empty text of the pin's bare catch
     /// (`HttpRequestModule.cs` 689-692). The two readings differ, so this is a
     /// witness and not a restatement of the module's decision.
     #[test]
-    fn the_wire_refuses_a_blocked_address_at_the_socket() {
+    fn the_wire_refuses_a_blocked_address_before_the_socket() {
         let mut dns = Dns::default();
         // The brief's case: a name resolving to an address inside a range the
         // default list refuses (`10.0.0.0/8`). The literal never reaches the

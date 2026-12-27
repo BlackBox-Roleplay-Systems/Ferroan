@@ -163,8 +163,21 @@ impl World {
             .connect(step["url"].as_str().unwrap(), via, via_port, &self.dns)
             .unwrap()
         {
-            Connect::Address(ip) => {
-                format!("connect={}", ferroan_region::script_http::format_v4(ip))
+            // The fixture's witness is the **first** address the filter allowed,
+            // which is what `tools/script-http-oracle/Program.cs` 224-232 prints
+            // and what `fixtures/script-http/literals.json` carries. The rest of
+            // the list is the connect step's own sequence
+            // (`OutboundUrlFilter.cs` 588-604), which no fixture case has: every
+            // case here carries at most one allowed answer.
+            Connect::Addresses(addresses) => {
+                let ip = addresses
+                    .first()
+                    .copied()
+                    .expect("an allowed verdict carries an address");
+                format!(
+                    "connect={}",
+                    ferroan_region::script_http::format_v4(ip)
+                )
             }
             Connect::Proxy => "connect=proxy".to_owned(),
             Connect::Refused(message) => format!("connect=refused:{message}"),

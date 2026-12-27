@@ -53,14 +53,26 @@
 //! * `close` ends both doors: the region's stop takes them off the frame, and a
 //!   script then answers the pin's null-module case on both.
 //!
-//! Two things this file does not witness, and the rows that own them. The
-//! connect-time filter's own verdict over a name resolving into a refused range
-//! is witnessed in `src/script_outbound.rs`'s
-//! `the_wire_refuses_a_blocked_address_at_the_socket`, because an end-to-end run
-//! cannot reach it: the module's early `check_allowed` answers a refused address
-//! before the door's worker calls the wire at all, so the two guards agree on
-//! every case a script can construct and only a caller that goes straight to the
-//! wire can tell them apart. And `llSendRemoteData`'s outbound **wire** is still
+//! Five further runs reach the **transport** the door's worker calls rather than a
+//! script, because what each of them is about stands above the socket a script
+//! cannot see or is answered by the door's own pre-check first: a reply past the
+//! prefix the script configured keeps its status; a connection that never opens
+//! carries the pin's sentence; a service whose first permitted address is closed
+//! is reached on the second; a name with one refused answer is refused whole
+//! before a socket, with the refused server recording no connection; and a
+//! configured exception hostname is resolved again when its refresh is due. See
+//! `transport` below for why those five do not go through a script, and what they
+//! still witness.
+//!
+//! Two things no **script-driven** run in this file witnesses, and the rows that
+//! own them. The connect-time filter's own verdict over a name resolving into a
+//! refused range cannot be read from a script: the module's early `check_allowed`
+//! answers a refused address before the door's worker calls the wire at all, so
+//! the two guards agree on every case a script can construct. The callers that go
+//! straight to the wire and tell them apart are
+//! `src/script_outbound.rs`'s `the_wire_refuses_a_blocked_address_before_the_socket`
+//! and the `a_name_with_one_refused_answer_is_refused_whole_before_the_socket`
+//! run below. And `llSendRemoteData`'s outbound **wire** is still
 //! not installed — `RemoteDataDoor::send` is synchronous and runs on the frame
 //! thread, so widening it is Q568's transport row (`docs/found/Q568.md`); what
 //! the run above witnesses is the region's answer until that row lands, which is
@@ -82,6 +94,7 @@ use std::net::TcpStream;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
@@ -92,8 +105,13 @@ use ferroan_config::Config;
 use ferroan_outbound::Dns;
 use ferroan_outbound::IpAnswer;
 use ferroan_outbound::Resolver;
+use ferroan_region::script_http::ScriptHttp;
+use ferroan_region::script_http_door::HttpWire;
+use ferroan_region::script_http_door::HttpWireResult;
 use ferroan_region::script_outbound::ScriptOutboundDoors;
 use ferroan_region::script_outbound::now_seconds;
+use ferroan_region::script_outbound::read;
+use ferroan_region::script_outbound::wire;
 use ferroan_region::xmlrpc::XmlRpcReply;
 use ferroan_region::xmlrpc::parse_call;
 use ferroan_scene::notecard::ASSET_TYPE_LSL_TEXT;
@@ -168,6 +186,34 @@ const BLOCKED_ADDRESS: [u8; 4] = [10, 0, 0, 5];
 /// resolving the list with one makes the list carry an address for it.
 const HOST_DENY_NAME: &str = "deny-by-name.example";
 
+/// The three names the transport runs below answer, and the address beside
+/// theirs that nothing serves.
+///
+/// A name resolving to [`CLOSED_ADDRESS`] and to the loopback a server bound, in
+/// that order, is the service whose first address is closed; one carrying a
+/// refused answer beside an allowed one is the case the pin's whole-set gate
+/// refuses; and one the operator's exception list carries as a hostname is the
+/// case whose address can go stale under the region.
+const TWO_ADDRESS_NAME: &str = "two-address.example";
+const MIXED_ANSWER_NAME: &str = "mixed-answer.example";
+const STALE_EXCEPTION_NAME: &str = "stale-exception.example";
+
+/// A second loopback address. The whole `127.0.0.0/8` is the loopback interface,
+/// so a connection to it is refused and not routed anywhere, and no server in
+/// this file ever binds it.
+const CLOSED_ADDRESS: [u8; 4] = [127, 0, 0, 2];
+
+/// The pin's per-request `HttpBodyMaxLen` (`HttpRequestModule.cs` 573): what a
+/// script that passes no `HttpBodyMaxLen` parameter leaves the request at, and
+/// what the transport's read is bounded by when the reply is longer.
+const BODY_MAX_DEFAULT: i32 = 2048;
+
+/// The long reply: thirty-two times the default prefix, and so past the handler's
+/// own `MaxResponseContentBufferSize` (`2 * HttpBodyMaxLenMAX`, 172 and 210) as
+/// well, which is the figure a transport reading to the end of the stream would
+/// have refused against.
+const LONG_BODY: usize = 65_536;
+
 /// The two destinations an outbound send asks for. Neither is in the table the
 /// install is given, which is the shape the module's own gate lets through: a
 /// lookup that fails is the one its catch allows (`OutboundUrlFilter.cs`
@@ -187,7 +233,9 @@ const SEND_ASSET: u128 = 0x843_0029;
 struct Status {
     code: u16,
     reason: &'static str,
-    body: &'static str,
+    /// Owned rather than `&'static` because one run answers a body the size of
+    /// the pin's own default prefix and more, which a literal cannot carry.
+    body: String,
 }
 
 /// A loopback HTTP server this file starts: a `TcpListener` on an ephemeral port
@@ -224,7 +272,7 @@ impl Server {
             status: Arc::new(Mutex::new(Status {
                 code: 200,
                 reason: "OK",
-                body: "ok",
+                body: "ok".to_owned(),
             })),
             redirect_to: Arc::new(Mutex::new(None)),
             joiner: Mutex::new(None),
@@ -281,7 +329,7 @@ impl Server {
                     }
                 } else {
                     let held = status.lock().unwrap().clone();
-                    (held.code, held.reason, String::new(), held.body.to_owned())
+                    (held.code, held.reason, String::new(), held.body)
                 };
                 let _ = write_reply(&mut stream, &reply);
                 let _ = stream.shutdown(Shutdown::Both);
@@ -359,9 +407,22 @@ fn write_reply(
 /// filter runs the pin's own default list — the one the brief names — with only
 /// the test's own loopback port excepted.
 fn config_for(allowed: &Server, xmlrpc_port: i32) -> Config {
+    config_expecting(allowed.port, xmlrpc_port)
+}
+
+/// The same ini with the excepted endpoint written out, for the runs whose
+/// endpoint is not a server this file bound — a port nothing listens on, and a
+/// second loopback address beside the one a server bound.
+fn config_expecting(port: u16, xmlrpc_port: i32) -> Config {
+    config_expecting_endpoints(&[format!("127.0.0.1:{port}")], xmlrpc_port)
+}
+
+/// The ini over an explicit except list, `|`-separated the way the pin's own
+/// list is (`OutboundUrlFilter.cs` parses the key's text into entries).
+fn config_expecting_endpoints(endpoints: &[String], xmlrpc_port: i32) -> Config {
     Config::parse(&format!(
         "[Network]\n\
-         OutboundDisallowForUserScriptsExcept = 127.0.0.1:{port}\n\
+         OutboundDisallowForUserScriptsExcept = {}\n\
          [ScriptsHttpRequestModule]\n\
          PrimRequestsPerSec = 1000\n\
          PrimRequestsBurst = 50\n\
@@ -370,7 +431,7 @@ fn config_for(allowed: &Server, xmlrpc_port: i32) -> Config {
          RequestsTimeOut = 10000\n\
          [XMLRPC]\n\
          XmlRpcPort = {xmlrpc}\n",
-        port = allowed.port,
+        endpoints.join("|"),
         xmlrpc = xmlrpc_port,
     ))
     .expect("parses")
@@ -634,7 +695,7 @@ fn an_installed_region_answers_a_script_that_asks_a_server() {
     server.with_status(Status {
         code: 201,
         reason: "Created",
-        body: "created-ok",
+        body: "created-ok".to_owned(),
     });
     server.serve();
     let frame = frame_for((ASK_PART, ASK_ITEM, ASK_ASSET));
@@ -705,7 +766,7 @@ fn a_name_that_resolves_to_an_excepted_address_reaches_the_socket() {
     server.with_status(Status {
         code: 201,
         reason: "Created",
-        body: "created-ok",
+        body: "created-ok".to_owned(),
     });
     server.serve();
     let frame = frame_for((NAME_PART, NAME_ITEM, NAME_ASSET));
@@ -1326,6 +1387,385 @@ fn close_ends_both_doors() {
         server.hits().is_empty(),
         "a closed region still reached the wire: {:?}",
         server.hits()
+    );
+}
+
+// ── The production transport, reached directly ───────────────────────────────
+
+/// The closure [`wire`] hands the door's worker, held so a run can call it more
+/// than once and so the runtime inside it outlives every call.
+struct Transport {
+    call: Box<dyn FnMut(HttpWire) -> HttpWireResult + Send>,
+}
+
+impl Transport {
+    /// One request, the way the door's worker calls it.
+    fn ask(&mut self, wire: HttpWire) -> HttpWireResult {
+        (self.call)(wire)
+    }
+}
+
+/// A plain GET with no headers and no body, bounded by the pin's default prefix.
+/// The shape the door's worker assembles for a request whose parameter list
+/// carried neither a header nor a body.
+fn get_wire(url: &str) -> HttpWire {
+    HttpWire {
+        url: url.to_owned(),
+        method: "GET".to_owned(),
+        request_headers: Vec::new(),
+        content_headers: Vec::new(),
+        body: String::new(),
+        max_len: BODY_MAX_DEFAULT,
+        verify: true,
+    }
+}
+
+/// The production transport over one configuration and one name lookup, built
+/// the way [`ScriptOutboundDoors::install`] builds it — [`read`] into a
+/// `ScriptHttp`, the resolver attached to the `Dns`, and [`wire`] over both — and
+/// called from this thread.
+///
+/// These runs reach the transport rather than a script for two reasons, and both
+/// are about what stands *above* it. The door's own pre-check runs on the frame
+/// loop over a `Dns` with no resolver, so it answers a refused name before the
+/// worker is ever called — `the_filter_refuses_a_blocked_address_and_a_blocked_name`
+/// above is that pre-check, and a second run witnessing it through the wire would
+/// prove the pre-check twice and the wire not at all. And the exception-refresh
+/// run needs a module whose clock is **stale at install**, which is how a
+/// one-minute refresh becomes due on a test's first request; `install` takes the
+/// region's own `now_seconds()` for that.
+///
+/// What is witnessed is still the production path's own code: [`wire`] is the one
+/// `install` hands the worker, and nothing here replaces it with a transport of
+/// the test's own.
+///
+/// `now` is the clock the filter's exception refresh is timed from, the parameter
+/// [`ScriptOutboundDoors::install`] takes and a run passes `0` to make a refresh
+/// due.
+fn transport(config: &Config, dns: Dns, resolver: Option<Resolver>, now: i64) -> Transport {
+    let resolved = match resolver {
+        Some(resolver) => dns.with_resolver(resolver),
+        None => dns,
+    };
+    let outbound = read(config, now).expect("the region's configuration reads");
+    let module = Arc::new(Mutex::new(
+        ScriptHttp::new(outbound.http, &resolved).expect("builds the module"),
+    ));
+    Transport {
+        call: Box::new(
+            wire(
+                Arc::clone(&module),
+                resolved,
+                Arc::new(AtomicBool::new(false)),
+            )
+            .expect("starts the runtime"),
+        ),
+    }
+}
+
+/// A loopback port nothing listens on: bound to read an ephemeral one and
+/// released again, then checked to be refused before the run uses it, so a port
+/// another process took in between cannot turn the run into a connection that
+/// opens.
+fn closed_port() -> u16 {
+    for _ in 0..16 {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("binds a loopback port");
+        let port = listener.local_addr().expect("reads its own port").port();
+        drop(listener);
+        if TcpStream::connect(("127.0.0.1", port)).is_err() {
+            return port;
+        }
+    }
+    panic!("every ephemeral loopback port this host offered was listening");
+}
+
+/// A reply past the prefix the script configured keeps its status and gives the
+/// prefix, and is not a failure (`HttpRequestModule.cs` 646-680).
+///
+/// `Send` is called with `ResponseHeadersRead`, so the status is set at 651
+/// **before** a byte is read, and 664 gives the reader
+/// `maxBytes = (len < 0 || len > HttpBodyMaxLen) ? HttpBodyMaxLen : len` — the
+/// script's own prefix and no more, whatever the stream holds. A transport that
+/// read to the end of the stream and refused past the handler's
+/// `MaxResponseContentBufferSize` answered this run 499 with nothing, which is
+/// the defect: the buffer is the handler's ceiling on a body the reader was never
+/// going to ask for.
+#[test]
+fn a_reply_past_the_script_s_prefix_keeps_its_status() {
+    let server = Server::new();
+    server.with_status(Status {
+        code: 201,
+        reason: "Created",
+        body: "x".repeat(LONG_BODY),
+    });
+    server.serve();
+    let mut transport = transport(&config_for(&server, 0), test_dns(), None, now_seconds());
+    let answer = transport.ask(get_wire(&format!(
+        "http://127.0.0.1:{}/status",
+        server.port
+    )));
+    match answer {
+        HttpWireResult::Response {
+            status,
+            body,
+            content_length,
+            ..
+        } => {
+            assert_eq!(
+                status, 201,
+                "the status the pin sets at 651 before it reads a byte did not survive \
+                 a body past the prefix"
+            );
+            assert_eq!(
+                content_length,
+                Some(LONG_BODY as i64),
+                "the reply's own length is what the transport reports, and the cap is \
+                 computed from it"
+            );
+            assert_eq!(
+                body.len(),
+                BODY_MAX_DEFAULT as usize,
+                "the read stopped at the prefix the script configured, not at the end \
+                 of the stream"
+            );
+            assert!(
+                body.chars().all(|character| character == 'x'),
+                "the prefix is the reply's own first bytes"
+            );
+        }
+        other => panic!(
+            "the transport answered {other:?} for a reply the pin reads as 201 with \
+             its prefix"
+        ),
+    }
+    assert_eq!(
+        server.hits(),
+        vec!["/status".to_owned()],
+        "the server did not see the one request"
+    );
+}
+
+/// A connection that never opens carries the pin's own sentence and not the
+/// empty text of its bare catch (`OutboundUrlFilter.cs` 607, `HttpRequestModule.cs`
+/// 684-688).
+///
+/// The connect step throws `HttpRequestException("Connection failed", lastError)`
+/// when every permitted answer failed, and .NET surfaces it to the caller as
+/// `"{message} ({host}:{port})"`, which the module reports at 687 — measured at
+/// the pinned .NET, where a filter refusal thrown from the same callback instead
+/// answers the bare sentence because `Unwrap` finds the refusal itself. A
+/// transport that dropped the send error answered this run the empty string, so
+/// the script could not tell a refused connection from a server that answered
+/// nothing.
+#[test]
+fn a_connection_that_never_opens_carries_the_pin_s_sentence() {
+    let port = closed_port();
+    let mut transport = transport(&config_expecting(port, 0), test_dns(), None, now_seconds());
+    let answer = transport.ask(get_wire(&format!("http://127.0.0.1:{port}/status")));
+    match answer {
+        HttpWireResult::Failure {
+            status_code: None,
+            message,
+        } => assert_eq!(
+            message,
+            format!("Connection failed (127.0.0.1:{port})"),
+            "the connection failure did not carry the pin's sentence with the target \
+             it names"
+        ),
+        other => panic!(
+            "the transport answered {other:?} for a port nothing listens on, so the \
+             send error was dropped or read as something else"
+        ),
+    }
+}
+
+/// A service whose first permitted address is closed and whose second serves is
+/// reached on the second (`OutboundUrlFilter.cs` 588-604).
+///
+/// `ConnectToAllowedAddress` walks the answers in the resolver's order, skips the
+/// ones `IsAddressAllowed` refuses, and returns the first connection that opens,
+/// keeping only the last socket error to name when none does. A transport that
+/// carried one address and not the list answered this run the empty string: the
+/// operator's service was unreachable whenever its first address was down.
+#[test]
+fn a_service_whose_first_address_is_closed_is_reached_on_the_second() {
+    let server = Server::new();
+    server.with_status(Status {
+        code: 201,
+        reason: "Created",
+        body: "created-ok".to_owned(),
+    });
+    server.serve();
+    let mut dns = Dns::default();
+    // The closed address first: the order is the resolver's, and the run is about
+    // the walk reaching past it.
+    dns.insert(
+        TWO_ADDRESS_NAME,
+        vec![
+            IpAnswer::V4(u32::from(std::net::Ipv4Addr::from(CLOSED_ADDRESS))),
+            IpAnswer::V4(u32::from(std::net::Ipv4Addr::LOCALHOST)),
+        ],
+    );
+    // Both answers have to be excepted, or the whole-set gate refuses the name
+    // and the run witnesses the gate rather than the walk.
+    let config = config_expecting_endpoints(
+        &[
+            format!("127.0.0.2:{}", server.port),
+            format!("127.0.0.1:{}", server.port),
+        ],
+        0,
+    );
+    let mut transport = transport(&config, dns, None, now_seconds());
+    let answer = transport.ask(get_wire(&format!(
+        "http://{TWO_ADDRESS_NAME}:{port}/status",
+        port = server.port
+    )));
+    match answer {
+        HttpWireResult::Response { status, body, .. } => {
+            assert_eq!(status, 201, "the second address did not serve");
+            assert_eq!(body, "created-ok", "the body is not the server's own");
+        }
+        other => panic!(
+            "the transport answered {other:?} for a name whose second permitted \
+             address serves, so only the first answer reached the socket"
+        ),
+    }
+    assert_eq!(
+        server.hits(),
+        vec!["/status".to_owned()],
+        "the server did not see the request the walk reached"
+    );
+}
+
+/// A name with one permitted and one refused IPv4 answer is refused **whole**,
+/// before a socket, and the refused server records no connection
+/// (`OutboundUrlFilter.cs` 432-465, `LSLSystemAPI.cs` 15071).
+///
+/// `CheckAllowed` returns false as soon as any IPv4 answer is disallowed, and the
+/// script's call returns before the request is started at all; only
+/// `ConnectToAllowedAddress`'s own walk skips a refused answer. A transport that
+/// ran the walk alone connected to the permitted address and answered this run
+/// 200 with a body from a server the operator's list did not allow the name to
+/// reach.
+#[test]
+fn a_name_with_one_refused_answer_is_refused_whole_before_the_socket() {
+    let server = Server::new();
+    server.serve();
+    let mut dns = Dns::default();
+    dns.insert(
+        MIXED_ANSWER_NAME,
+        vec![
+            // Inside `10.0.0.0/8`, which the pin's default list refuses.
+            IpAnswer::V4(u32::from(std::net::Ipv4Addr::from(BLOCKED_ADDRESS))),
+            // The loopback `config_for` excepts, so the walk alone would connect.
+            IpAnswer::V4(u32::from(std::net::Ipv4Addr::LOCALHOST)),
+        ],
+    );
+    let mut transport = transport(&config_for(&server, 0), dns, None, now_seconds());
+    let answer = transport.ask(get_wire(&format!(
+        "http://{MIXED_ANSWER_NAME}:{port}/status",
+        port = server.port
+    )));
+    match answer {
+        HttpWireResult::Failure {
+            status_code: None,
+            message,
+        } => assert_eq!(
+            message,
+            format!("Request to {MIXED_ANSWER_NAME} disallowed by filter"),
+            "the refusal is not the filter's own sentence"
+        ),
+        other => panic!(
+            "the transport answered {other:?} for a name whose answer set the operator's \
+             list refuses whole, so the connect walk ran without the gate above it"
+        ),
+    }
+    assert!(
+        server.hits().is_empty(),
+        "a name with one refused answer opened a socket: {:?}",
+        server.hits()
+    );
+}
+
+/// A configured exception hostname is resolved again when its refresh is due, and
+/// the addresses it holds are the ones the region would connect to
+/// (`OutboundUrlFilter.cs` 394-401).
+///
+/// `RefreshHostExceptions` resolves **each** hostname the operator's exception
+/// list carries, not the request's host, and replaces the held addresses when the
+/// answer differs. A refresh triggered by a request that resolved only its own
+/// host would therefore find every exception hostname unanswered, keep the
+/// addresses the region started with and write the next deadline: the operator's
+/// exceptions would name the old addresses for the life of the region and the
+/// replacement would never be reached. This run installs a module whose clock is
+/// stale, so the one-minute refresh is due on the first request, and a resolver
+/// that answers the name with the address it held at install and then with a
+/// different one.
+#[test]
+fn an_exception_hostname_is_resolved_again_when_the_refresh_is_due() {
+    let server = Server::new();
+    server.serve();
+    let config = Config::parse(&format!(
+        "[Network]\n\
+         OutboundDisallowForUserScriptsExcept = {name}:{port}\n\
+         OutboundDisallowForUserScriptsExceptRefreshMinutes = 1\n\
+         [ScriptsHttpRequestModule]\n\
+         PrimRequestsPerSec = 1000\n\
+         PrimRequestsBurst = 50\n\
+         PrimOwnerRequestsPerSec = 1000\n\
+         PrimOwnerRequestsBurst = 50\n\
+         RequestsTimeOut = 10000\n\
+         [XMLRPC]\n\
+         XmlRpcPort = 0\n",
+        name = STALE_EXCEPTION_NAME,
+        port = server.port,
+    ))
+    .expect("parses");
+    let answers = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&answers);
+    let resolver: Resolver = Arc::new(move |host: &str| {
+        if host != STALE_EXCEPTION_NAME {
+            return Vec::new();
+        }
+        let call = seen.fetch_add(1, Ordering::SeqCst);
+        if call == 0 {
+            // The address the name answered when the region started: inside the
+            // range the default list refuses, so a module holding it refuses the
+            // request to the loopback this run asks for.
+            vec![IpAnswer::V4(u32::from(std::net::Ipv4Addr::new(10, 9, 9, 9)))]
+        } else {
+            // The address it answers now, which is the one the server bound.
+            vec![IpAnswer::V4(u32::from(std::net::Ipv4Addr::LOCALHOST))]
+        }
+    });
+    // `0`: the region started at the epoch, so the refresh is due on the first
+    // request however long the test has run.
+    let mut transport = transport(&config, Dns::default(), Some(resolver), 0);
+    let answer = transport.ask(get_wire(&format!(
+        "http://127.0.0.1:{port}/status",
+        port = server.port
+    )));
+    match answer {
+        HttpWireResult::Response { status, .. } => assert_eq!(
+            status, 200,
+            "the exception hostname kept the address the region started with, so the \
+             operator's replacement was never reached"
+        ),
+        other => panic!(
+            "the transport answered {other:?} for a request the refreshed exception \
+             list allows"
+        ),
+    }
+    assert_eq!(
+        server.hits(),
+        vec!["/status".to_owned()],
+        "the server did not see the request the refreshed exception allows"
+    );
+    assert!(
+        answers.load(Ordering::SeqCst) >= 2,
+        "the exception hostname was resolved {} time(s): once at install and not \
+         again at the refresh, which is the staleness this run is about",
+        answers.load(Ordering::SeqCst)
     );
 }
 

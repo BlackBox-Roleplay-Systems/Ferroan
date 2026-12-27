@@ -910,26 +910,76 @@ impl Filter {
         })
     }
 
+    /// Whether a refresh at `now_ticks` would do its work: the interval is set,
+    /// at least one exception hostname is held, and the deadline has passed. This
+    /// is the pin's `HostExceptionRefreshDue` (`OutboundUrlFilter.cs` 419-423) and
+    /// it is the one place the deadline is read, so a caller that resolves the
+    /// exception hostnames outside the filter cannot ask for a name the refresh
+    /// that will use them is not due to look at.
+    #[must_use]
+    pub fn refresh_due(&self, now_ticks: i64) -> bool {
+        self.refresh_ticks > 0 && !self.hosts.is_empty() && now_ticks >= self.next_refresh
+    }
+
+    /// The hostnames the operator's exception list carries, in list order.
+    ///
+    /// [`Filter::refresh`] resolves each of them through the [`Dns`] it is given,
+    /// and a caller that resolves outside the filter — the region's wire worker,
+    /// which is off the frame loop and must not hold the module lock across a
+    /// lookup — has to know which names to ask for.
+    #[must_use]
+    pub fn exception_hosts(&self) -> Vec<String> {
+        self.hosts.iter().map(|held| held.host.clone()).collect()
+    }
+
+    /// `RefreshHostExceptions` (`OutboundUrlFilter.cs` 379-419): resolve every
+    /// hostname the exception list carries, keep the addresses a hostname's last
+    /// good answer gave when this one fails or does not change, and write the next
+    /// deadline.
+    ///
+    /// The deadline is written only when this caller could have done the pin's
+    /// work. The pin resolves through `m_resolver` and then writes it (394-401,
+    /// 415-416), so a refresh that resolved nothing still spends the interval —
+    /// but every one of the pin's callers can resolve. A Ferroan caller that
+    /// cannot is the region's frame loop, which answers the script thread's scene
+    /// calls and so gets the operator's map alone ([`Dns::has_resolver`] false):
+    /// writing the deadline there would keep the addresses the region started
+    /// with for the life of the region, which is the staleness Q843 removes, and
+    /// it would leave the caller that *can* resolve to find the interval spent.
+    /// The pin has the same answer for a caller that must not repeat a refresh —
+    /// "when a refresh is already running the caller does not wait for it or
+    /// repeat it: it is judged on the addresses held until now" (376-378,
+    /// 385-386) — and so does this: it judges on the held addresses and leaves the
+    /// deadline for a caller that can resolve. A [`Dns`] carrying a resolver
+    /// always spends the interval, answered or not, as the pin does.
     pub fn refresh(&mut self, now_ticks: i64, dns: &Dns) {
-        if self.refresh_ticks <= 0 || self.hosts.is_empty() || now_ticks < self.next_refresh {
+        if !self.refresh_due(now_ticks) {
             return;
         }
         let current = self.hosts.clone();
         let mut next = Vec::with_capacity(current.len());
+        let mut answered = false;
         for held in current {
             match lookup_v4(dns, &held.host) {
-                Some(addresses) if describe(&addresses) != describe(&held.addresses) => {
-                    next.push(HostEx {
-                        host: held.host,
-                        port: held.port,
-                        addresses,
-                    });
+                Some(addresses) => {
+                    answered = true;
+                    if describe(&addresses) != describe(&held.addresses) {
+                        next.push(HostEx {
+                            host: held.host,
+                            port: held.port,
+                            addresses,
+                        });
+                    } else {
+                        next.push(held);
+                    }
                 }
-                _ => next.push(held),
+                None => next.push(held),
             }
         }
         self.hosts = next;
-        self.next_refresh = now_ticks.saturating_add(self.refresh_ticks);
+        if dns.has_resolver() || answered {
+            self.next_refresh = now_ticks.saturating_add(self.refresh_ticks);
+        }
     }
 
     pub fn address_allowed(&self, answer: IpAnswer, port: u16) -> bool {

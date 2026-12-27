@@ -128,8 +128,22 @@ pub struct StartWho {
 /// Where a connect callback would go.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Connect {
-    Address(u32),
+    /// Every answer the filter allows, in the resolver's order, and never empty.
+    ///
+    /// `ConnectToAllowedAddress` (`OutboundUrlFilter.cs` 588-604) walks the
+    /// answers in that order, skips the ones `IsAddressAllowed` refuses, and
+    /// returns the first connection that opens, keeping only the last socket error
+    /// to name inside the `HttpRequestException` it throws when none does. A
+    /// service whose first address is closed and whose second serves is reached at
+    /// the pin, so the whole list has to travel to the socket and not only the
+    /// first of it.
+    Addresses(Vec<u32>),
+    /// No answer is allowed: the refusal the pin throws at
+    /// `OutboundUrlFilter.cs` 604, carrying the sentence it carries.
     Refused(String),
+    /// The request goes to a proxy rather than to its own target
+    /// (`GoesToTarget`, `OutboundUrlFilter.cs` 499-509), so there is no target
+    /// address to judge and the connect step connects to the proxy by name.
     Proxy,
 }
 
@@ -385,6 +399,14 @@ impl ScriptHttp {
         )
     }
 
+    /// The connect step's verdict over one answer set: `ConnectToAllowedAddress`
+    /// (`OutboundUrlFilter.cs` 572-608) with the resolution done, which walks the
+    /// answers in order, skips the ones [`Filter::address_allowed`] refuses and
+    /// hands the caller **every** address it allows, so the socket can try them in
+    /// the resolver's order as the pin does.
+    ///
+    /// `None` is the lookup failing, which the pin raises as the resolver's own
+    /// exception rather than as a filter verdict.
     pub fn connect(
         &mut self,
         url: &str,
@@ -402,18 +424,42 @@ impl ScriptHttp {
         let now = self.now_seconds.saturating_mul(TICKS_PER_SECOND);
         self.filter.refresh(now, dns);
         let answers = dns.lookup(&parts.host).ok()?;
+        let mut addresses = Vec::new();
         for answer in answers {
             if !self.filter.address_allowed(answer, parts.port) {
                 continue;
             }
+            // `IsAddressAllowed` answers false for anything that is not IPv4 or
+            // IPv4-mapped IPv6 (`OutboundUrlFilter.cs` 326-330), so an answer that
+            // reaches here always has the IPv4 address the pin would connect to.
             if let Some(ip) = as_v4(answer) {
-                return Some(Connect::Address(ip));
+                addresses.push(ip);
             }
         }
-        Some(Connect::Refused(format!(
-            "Request to {} disallowed by filter",
-            parts.host
-        )))
+        if addresses.is_empty() {
+            return Some(Connect::Refused(format!(
+                "Request to {} disallowed by filter",
+                parts.host
+            )));
+        }
+        Some(Connect::Addresses(addresses))
+    }
+
+    /// Whether the operator's exception hostnames are due to be resolved again:
+    /// [`Filter::refresh_due`] at the module's clock. A caller that resolves them
+    /// outside the module lock asks this first, so it asks for a name only when
+    /// the refresh that will use it is due.
+    #[must_use]
+    pub fn exception_refresh_due(&self) -> bool {
+        self.filter
+            .refresh_due(self.now_seconds.saturating_mul(TICKS_PER_SECOND))
+    }
+
+    /// The hostnames the operator's exception list carries. See
+    /// [`Filter::exception_hosts`].
+    #[must_use]
+    pub fn exception_hosts(&self) -> Vec<String> {
+        self.filter.exception_hosts()
     }
 
     /// `CheckThrottle`. The first sight of an owner uses the prim burst.
@@ -1041,13 +1087,23 @@ fn is_content_header(name: &str) -> bool {
         .any(|header| header.eq_ignore_ascii_case(name))
 }
 
-/// Response bytes the pin would keep, with CR removed.
-pub fn read_body(bytes: &[u8], content_length: Option<i64>, max_len: i32) -> String {
-    let max_bytes = match content_length {
+/// How many response bytes the pin's reader asks for. `SendRequest` at
+/// `HttpRequestModule.cs` 664 computes `maxBytes = (len < 0 || len >
+/// HttpBodyMaxLen) ? HttpBodyMaxLen : len`, where `len` is the
+/// `Content-Length` header and `HttpBodyMaxLen` the per-request cap the walk
+/// clamped at 386-393; the reader then takes at most `maxBytes` and the module
+/// hands the script exactly what it took. The wire's read and this module's cut
+/// are that one figure, computed here so the two cannot drift apart.
+pub fn read_cap(content_length: Option<i64>, max_len: i32) -> usize {
+    match content_length {
         Some(len) if len >= 0 && len <= i64::from(max_len) => len as usize,
         _ => max_len.max(0) as usize,
-    };
-    let n = bytes.len().min(max_bytes);
+    }
+}
+
+/// Response bytes the pin would keep, with CR removed.
+pub fn read_body(bytes: &[u8], content_length: Option<i64>, max_len: i32) -> String {
+    let n = bytes.len().min(read_cap(content_length, max_len));
     String::from_utf8_lossy(&bytes[..n]).replace('\r', "")
 }
 
