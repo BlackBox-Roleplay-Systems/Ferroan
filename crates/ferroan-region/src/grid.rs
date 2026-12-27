@@ -900,10 +900,13 @@ impl GridClient {
     /// RegionID from (`IGridService.cs` 328-329) — without resolving the
     /// region's endpoint, which the create flow never contacts. A reply with no
     /// `result` map, a `uuid` cell that is not a string and a `uuid` the
-    /// constructor refuses are all the connector's null (285-289); a `result`
-    /// map with no `uuid` is a region whose RegionID the constructor leaves at
-    /// `UUID.Zero` (`IGridService.cs` 258, 328), so that answers `Some(nil)`
-    /// and the caller's home falls back rather than reading a miss.
+    /// constructor refuses are all the connector's null (285-289); the refusal
+    /// is [`ferroan_services::groups::omv_uuid_ctor`]'s and not
+    /// `Uuid::parse_str`'s, which reads a braced and a `urn:uuid:` cell the
+    /// constructor throws on, as `parse_range_row` already refuses it; a
+    /// `result` map with no `uuid` is a region whose RegionID the constructor
+    /// leaves at `UUID.Zero` (`IGridService.cs` 258, 328), so that answers
+    /// `Some(nil)` and the caller's home falls back rather than reading a miss.
     pub async fn region_id_by_position(
         &self,
         scope: Uuid,
@@ -925,7 +928,7 @@ impl GridClient {
         };
         match region.get("uuid") {
             None => Ok(Some(Uuid::nil())),
-            Some(Field::Str(text)) => Ok(Uuid::parse_str(text).ok()),
+            Some(Field::Str(text)) => Ok(ferroan_services::groups::omv_uuid_ctor(text).ok()),
             Some(_) => Ok(None),
         }
     }
@@ -938,7 +941,10 @@ impl GridClient {
     /// (`IGridService.cs` 328-329). An empty reply, a reply with no values and
     /// a transport failure are all the connector's empty list (509-522); a
     /// `uuid` the constructor refuses throws out of the walk and the catch
-    /// answers the empty list too. A map with no `uuid` is a region left at
+    /// answers the empty list too, the refusal being
+    /// [`ferroan_services::groups::omv_uuid_ctor`]'s and not
+    /// `Uuid::parse_str`'s, which reads a braced and a `urn:uuid:` cell the
+    /// constructor throws on. A map with no `uuid` is a region left at
     /// `UUID.Zero` (`IGridService.cs` 258), so its id is `nil` and the caller's
     /// home falls back.
     pub async fn default_region_ids(&self, scope: Uuid) -> Result<Vec<Uuid>, GridError> {
@@ -956,10 +962,10 @@ impl GridClient {
             };
             match region.get("uuid") {
                 None => ids.push(Uuid::nil()),
-                Some(Field::Str(text)) => match Uuid::parse_str(text) {
+                Some(Field::Str(text)) => match ferroan_services::groups::omv_uuid_ctor(text) {
                     Ok(id) => ids.push(id),
                     // The constructor throws; the connector's catch answers [].
-                    Err(_) => return Ok(Vec::new()),
+                    Err(()) => return Ok(Vec::new()),
                 },
                 Some(_) => return Ok(Vec::new()),
             }
