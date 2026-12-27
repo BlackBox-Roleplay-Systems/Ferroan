@@ -26,10 +26,15 @@
 //! three calls go over the frame's own request channel in the shape the
 //! generated arm hands the bridge, so a binding, an arm, a handler or a bridge
 //! that answers differently fails. The `held`, `state`, `listen` and
-//! `held-count` lines are what the manager holds and delivers, and no Ferroan
-//! path reads them back — the chat wiring that would deliver a line to a
-//! listen is P4.F3.1 (Q364) — so they replay through [`ListenManager`] itself,
-//! the manager the frame's handlers own, with the registrations the calls made.
+//! `held-count` lines are what the manager holds and delivers, and a handle, a
+//! cap count and a stored filter are not what any chat carries: Q836 (P4.F3.3a)
+//! put the match on the frame's thread and replays the other recording through
+//! that route in `listen_delivery_replay.rs` — `listens`, whose own script
+//! speaks one of its `chat` rows and whose ten others cross the frame's say
+//! door, and whose five `listen` rows are then read off what the listener said
+//! back, that file carrying no `heard` row
+//! — so these replay through [`ListenManager`] itself, the manager the frame's
+//! handlers own, with the registrations the calls made.
 //!
 //! Every expected value is the recording's, not the C# lines the plan cites.
 //! Every line of the file is parsed strictly against the sixteen families below
@@ -697,7 +702,7 @@ fn the_listen_calls_answer_through_the_frame() {
 /// The pin's `llListen` key rule at `LSLSystemAPI.cs` 5327-5328: `UUID
 /// filterKey = UUID.Zero; UUID.TryParse(id, out filterKey);` — a key text the
 /// parse refuses leaves the zero key, and the zero key is the wildcard
-/// (`listens.rs` 879-880's `entry.key.is_nil()`), so the registration hears
+/// (`listens.rs` 951-952's `entry.key.is_nil()`), so the registration hears
 /// every speaker. The engine renders `NULL_KEY` as the all-zeros text, which
 /// parses into that zero key, and both the empty text an LSL script can pass
 /// and a text no parse accepts answer `None` from `uuid_try_parse`, which this
