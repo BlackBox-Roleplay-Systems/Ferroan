@@ -286,7 +286,9 @@ fn granted_row(item: u128) -> crate::InventoryItem {
 fn rooted_holder(scene: &mut Scene, agent: u128, item: u128, controls: u32) {
     let mut avatar = Avatar::new(Uuid::from_u128(agent), pose_at([128.0, 128.0, 22.0]), false);
     avatar.body.new_actor();
-    avatar.controls.register(controls, 1, 0, Uuid::from_u128(PART), Uuid::from_u128(item));
+    avatar
+        .controls
+        .register(controls, 1, 0, Uuid::from_u128(PART), Uuid::from_u128(item));
     scene.presences.insert(Uuid::from_u128(agent), avatar);
 }
 

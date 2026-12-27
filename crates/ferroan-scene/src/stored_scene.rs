@@ -3396,12 +3396,10 @@ impl StoredScene {
     /// (`SceneObjectSerializer.cs` 557, 569), so a row that carries one and not
     /// the other answers one walk and not the other.
     pub(crate) fn group_script_items(&self, local_id: u32) -> Vec<Uuid> {
-        self.group_rows(local_id, |item| {
-            item.asset_type == ASSET_TYPE_LSL_TEXT
-        })
-        .into_iter()
-        .map(|item| item.1)
-        .collect()
+        self.group_rows(local_id, |item| item.asset_type == ASSET_TYPE_LSL_TEXT)
+            .into_iter()
+            .map(|item| item.1)
+            .collect()
     }
 
     /// The script rows a departing group ends, carrying the local id of the part
@@ -17972,7 +17970,10 @@ mod script_end_tests {
         let older = bound(0x841_4000);
         scene.record_script_ends(older.clone().into_iter());
         let batch = scene.take_script_ends();
-        assert_eq!(batch, older, "the frame holds a full figure's worth of ends");
+        assert_eq!(
+            batch, older,
+            "the frame holds a full figure's worth of ends"
+        );
 
         // A full figure's worth recorded by another door while the batch is out,
         // so the list is past the figure when the post comes back refused.

@@ -206,12 +206,16 @@ fn the_delete_arm_matches_the_pins_recording_of_a_removed_item() {
     assert_eq!(store.len(), 1, "row-before-remove: the saved row stands");
 
     assert_eq!(
-        scene.objects.remove_task_items(part, &[Uuid::from_u128(ITEM)]),
+        scene
+            .objects
+            .remove_task_items(part, &[Uuid::from_u128(ITEM)]),
         1,
         "the item left the prim's contents, the pin's RemoveInventoryItem"
     );
     assert!(
-        scene.objects.item_left_its_prim(part, Uuid::from_u128(ITEM)),
+        scene
+            .objects
+            .item_left_its_prim(part, Uuid::from_u128(ITEM)),
         "the prim is here and no longer holds the row, the pin's ItemLeftItsPrim"
     );
     drain_script_ends(&mut scene);
@@ -242,7 +246,9 @@ fn the_save_arm_leaves_the_row_of_a_group_that_left() {
         "the group leaves the scene, the pin's DeleteSceneObject"
     );
     assert!(
-        !scene.objects.item_left_its_prim(part, Uuid::from_u128(DEPARTING_ITEM)),
+        !scene
+            .objects
+            .item_left_its_prim(part, Uuid::from_u128(DEPARTING_ITEM)),
         "a part the store no longer holds answers none, so the item did not leave \
          a prim the scene keeps"
     );
@@ -254,9 +260,7 @@ fn the_save_arm_leaves_the_row_of_a_group_that_left() {
         "the save arm leaves the row where the pin's save would read it"
     );
     assert!(
-        store
-            .take(Uuid::from_u128(DEPARTING_ITEM))
-            .is_some(),
+        store.take(Uuid::from_u128(DEPARTING_ITEM)).is_some(),
         "and the entry is the one the group left, not another's"
     );
 }
