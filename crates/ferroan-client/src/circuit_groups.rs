@@ -1,0 +1,829 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The circuit's groups bridge (Q758, row P5.24a): the four group requests a
+//! viewer posts — the (368) activate, the (237) names, the (375) titles and the
+//! (351) profile — each one spawned off the circuit's own loop and answered on a
+//! bounded channel the serve loop reads, the packets those answers turn into,
+//! and the one caps event the (368)'s membership rows leave as while the viewing
+//! agent's event queue is open. C# registers all four async (`LLClientView.cs`
+//! 8534 and 8680-8683) and runs them on the client's `m_asyncPacketProcess` job
+//! queue, so the loop keeps answering pings, resends, ACKs and `AgentUpdate`s
+//! while the group service is asked; this file is that half of the shape, and
+//! [`super::State::request_agent_data_update`] — Q745's (386) bridge — is the
+//! one it copies.
+//!
+//! Q758 moved these out of `circuit.rs` and edited no body, so a feature that
+//! adds one of them lands here and not in `circuit.rs`, which is busy: the
+//! declaration, the packet arms in the decode chain and the serve loop's select
+//! arm are the whole of its edit there. Every item is `pub(super)`, which is the
+//! visibility a private member of `circuit` had before the move — the circuit
+//! module and its descendants, and no one outside the crate. The bounds are
+//! `client.group-requests` ([`MAX_GROUP_REQUESTS`] and [`MAX_GROUP_NAMES`],
+//! [docs/limits/client.group-requests.md](../../../../docs/limits/client.group-requests.md)
+//! and
+//! [docs/limits/client.group-names.md](../../../../docs/limits/client.group-names.md)),
+//! and the profile's quiet window is [`GROUP_PROFILE_QUIET`] and [`GROUP_PROFILE_REWIND`].
+
+use super::*;
+
+use crate::event_queue::EventQueueError;
+use ferroan_llsd::Llsd;
+
+/// The `AgentGroupDataUpdate` event
+/// `EventQueueGetHandlers.GroupMembershipData`
+/// (`EventQueueGetHandlers.cs` 307-349 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) enqueues, and
+/// [`State::send_group_memberships`] queues for a viewer whose caps event queue
+/// is open. `LLClientView.SendAgentGroupDataUpdate` (4216-4247) asks the scene
+/// for `IEventQueue` (4221) and hands the rows to this handler while that is not
+/// null (4224), sending no packet; the 389 is its `else` (4228-4246). The
+/// handler's body carries the packet's six row fields *and* a `NewGroupData`
+/// list of `ListInProfile` (338-344), the one field the packet's `GroupData`
+/// block has no room for.
+///
+/// The element order is the pin's: `AgentData` holding the one agent map
+/// (311-313), then `GroupData` (323-336) and `NewGroupData` (338-345), one
+/// `ListInProfile` map per row in row order (334). Rows with no members take the
+/// zero-length branch (315-318), which writes both lists as an empty
+/// `AddEmptyArray` — `<array />` under the builder form
+/// `ferroan_llsd::to_xml_builder` serialises through, `<array></array>` under
+/// the serializers.
+///
+/// Two elements are not the packet's. `GroupPowers` is the pin's C# `ulong`, and
+/// its `AddElem` overload writes `<binary>` over eight big-endian bytes rather
+/// than an integer — measured at `UtopiaSkye.OpenMetaverse.StructuredData` 1.2.9,
+/// the assembly the handlers bind to (`Directory.Build.props` 32) — which is the
+/// bytes `Llsd::Binary` writes under that form. And `GroupName` is the row's
+/// whole name: the packet branch cuts it through `Util.StringToBytes256` (4239),
+/// while this handler hands the string to `AddElem` uncut (332).
+pub(super) fn agent_group_data_update_event(agent: Uuid, rows: &[SceneGroupMembership]) -> Llsd {
+    let mut agent_data = Llsd::new_map();
+    agent_data.insert("AgentID", agent);
+    let mut group_data = Vec::with_capacity(rows.len());
+    let mut new_group_data = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut group = Llsd::new_map();
+        group.insert("GroupID", row.group_id);
+        group.insert("GroupPowers", row.group_powers.to_be_bytes().to_vec());
+        group.insert("AcceptNotices", row.accept_notices);
+        group.insert("GroupInsigniaID", row.group_insignia_id);
+        group.insert("Contribution", row.contribution);
+        group.insert("GroupName", row.group_name.as_str());
+        group_data.push(group);
+        let mut profile = Llsd::new_map();
+        profile.insert("ListInProfile", row.list_in_profile);
+        new_group_data.push(profile);
+    }
+    let mut body = Llsd::new_map();
+    body.insert("AgentData", vec![agent_data]);
+    body.insert("GroupData", group_data);
+    body.insert("NewGroupData", new_group_data);
+    let mut event = Llsd::new_map();
+    event.insert("message", "AgentGroupDataUpdate");
+    event.insert("body", body);
+    event
+}
+
+impl State {
+    /// One group request bridge (Q758), the [`Self::request_agent_data_update`]
+    /// shape for the 368, 237, 375 and 351: a spawned task that never touches
+    /// this circuit's loop, the in-flight count against [`MAX_GROUP_REQUESTS`],
+    /// and the finished answer back on the bounded channel the serve loop reads.
+    /// C# registers all four async (`LLClientView.cs` 8534 and 8680-8683) and
+    /// runs them on the client's `m_asyncPacketProcess` job queue, so the loop
+    /// keeps answering pings, resends, ACKs and `AgentUpdate`s while the group
+    /// service is asked. The same-agent check the three packets with an
+    /// `AgentData` block need already ran: `valid_packet_ids` is generated from
+    /// the template for every message whose block carries both ids, as it is for
+    /// these, and a 237 carries no ids at all and the pin checks none
+    /// (`LLClientView.cs` 8967-8981 reads the module and the presence, not the
+    /// packet's agent).
+    ///
+    /// `answer` turns the region's reply into the packets the serve loop queues;
+    /// a [`SceneReply::Missing`] — the shipped configuration's unregistered
+    /// groups module — maps to no answer at all and sends nothing.
+    fn request_group(
+        &mut self,
+        expect: &CircuitExpect,
+        call: SceneCall,
+        answer: impl FnOnce(SceneResult) -> Option<GroupRequest> + Send + 'static,
+    ) -> Result<(), CircuitError> {
+        let Some(scene) = self.login_scene.clone() else {
+            return Ok(());
+        };
+        let Some(group) = self.group_requests.clone() else {
+            return Ok(());
+        };
+        let waiting = group.inflight.fetch_add(1, Ordering::AcqRel);
+        if waiting >= MAX_GROUP_REQUESTS {
+            group.inflight.fetch_sub(1, Ordering::AcqRel);
+            ferroan_diag::drop_bound(
+                ferroan_diag::CLIENT_GROUP_REQUESTS,
+                Kind::Hard,
+                MAX_GROUP_REQUESTS as u64,
+                waiting as u64 + 1,
+                "groups",
+            );
+            return Ok(());
+        }
+        let agent = expect.agent_id;
+        tokio::spawn(async move {
+            // A closed circuit is not answered for; its serve loop has gone.
+            if !group.tx.is_closed()
+                && let Some(request) = answer(scene(agent, call).reply().await)
+            {
+                match group.tx.try_send(request) {
+                    Ok(()) => {}
+                    // The serve loop has stopped draining the channel.
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        ferroan_diag::drop_bound(
+                            ferroan_diag::CLIENT_GROUP_REQUESTS,
+                            Kind::Hard,
+                            MAX_GROUP_REQUESTS as u64,
+                            MAX_GROUP_REQUESTS as u64 + 1,
+                            "groups",
+                        );
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => {}
+                }
+            }
+            group.inflight.fetch_sub(1, Ordering::AcqRel);
+        });
+        Ok(())
+    }
+
+    /// `HandleActivateGroup` (`LLClientView.cs` 11806-11813): the module-null
+    /// return is the region's, which answers [`SceneReply::Missing`] when no
+    /// connector is registered, and the packet's own `GroupID` is all the
+    /// handler reads. The bridge runs off this loop, as the registration at
+    /// 8680 does.
+    pub(super) fn request_group_activate(
+        &mut self,
+        expect: &CircuitExpect,
+        request: &ActivateGroup,
+    ) -> Result<(), CircuitError> {
+        self.request_group(
+            expect,
+            SceneCall::ActivateGroup(request.agent_data.group_id),
+            |result| match result {
+                Ok(SceneReply::GroupUpdate(update)) => Some(GroupRequest::Activate(update)),
+                _ => None,
+            },
+        )
+    }
+
+    /// `HandleUUIDGroupNameRequest` (`LLClientView.cs` 8967-8981): one event
+    /// per `UUIDNameBlock` entry, and no bound on the count at the pin. Past
+    /// [`MAX_GROUP_NAMES`] the whole request is refused with a readout and no
+    /// 238 goes out, rather than a prefix being answered: a viewer that asks for
+    /// more than the bound gets nothing it can mistake for a complete answer.
+    pub(super) fn request_group_names(
+        &mut self,
+        expect: &CircuitExpect,
+        request: &UUIDGroupNameRequest,
+    ) -> Result<(), CircuitError> {
+        let ids: Vec<Uuid> = request
+            .uuid_name_block
+            .iter()
+            .map(|block| block.id)
+            .collect();
+        if ids.len() > MAX_GROUP_NAMES {
+            ferroan_diag::refuse(
+                ferroan_diag::CLIENT_GROUP_NAMES,
+                Kind::Hard,
+                MAX_GROUP_NAMES as u64,
+                ids.len() as u64,
+                "groups",
+            );
+            return Ok(());
+        }
+        if ids.is_empty() {
+            // The pin's `foreach` fires nothing for no blocks, and an event
+            // with no block would post nothing either.
+            return Ok(());
+        }
+        self.request_group(expect, SceneCall::GroupNames(ids), |result| match result {
+            Ok(SceneReply::GroupNames(names)) => Some(GroupRequest::Names(names)),
+            _ => None,
+        })
+    }
+
+    /// `HandleGroupTitlesRequest` (`LLClientView.cs` 11846-11876): the reply
+    /// echoes the packet's own `AgentID`, `GroupID` and `RequestID`, and the
+    /// title list comes from the module. The two ids ride the answer so the
+    /// serve loop needs no per-request state.
+    pub(super) fn request_group_titles(
+        &mut self,
+        expect: &CircuitExpect,
+        request: &GroupTitlesRequest,
+    ) -> Result<(), CircuitError> {
+        let group = request.agent_data.group_id;
+        let request_id = request.agent_data.request_id;
+        self.request_group(
+            expect,
+            SceneCall::GroupTitles(group),
+            move |result| match result {
+                Ok(SceneReply::GroupTitles(titles)) => Some(GroupRequest::Titles {
+                    group,
+                    request_id,
+                    titles,
+                }),
+                _ => None,
+            },
+        )
+    }
+
+    /// `HandleGroupProfileRequest` (`LLClientView.cs` 11881-11939): the
+    /// ten-second rule is this circuit's own state, read and written here
+    /// before the bridge is spawned, as the pin reads and writes it in its
+    /// handler. The two writes sit together with no await between them, so
+    /// unlike the pin's job queue — which can run two of a client's handlers on
+    /// two threads — a second request for the same group inside the window is
+    /// always suppressed.
+    ///
+    /// The rule's own shape is the pin's: a request for the group the last one
+    /// asked for, inside ten seconds of its stamp, answers nothing; anything
+    /// else stamps first and goes on. A zero group id stamps too, and a reply
+    /// that was sent rewinds the stamp by seven seconds from the instant it was
+    /// sent, leaving three from the reply rather than ten from the request
+    /// (11937-11938). A zero group returns before the rewind, so a group that
+    /// does not exist keeps the full window from the request.
+    pub(super) fn request_group_profile(
+        &mut self,
+        expect: &CircuitExpect,
+        request: &GroupProfileRequest,
+    ) -> Result<(), CircuitError> {
+        let group = request.group_data.group_id;
+        let now = Instant::now();
+        let (last_id, last_at) = self.last_group_profile_request;
+        if group == last_id && now.duration_since(last_at) < GROUP_PROFILE_QUIET {
+            return Ok(());
+        }
+        self.last_group_profile_request = (group, now);
+        self.request_group(
+            expect,
+            SceneCall::GroupProfile(group),
+            move |result| match result {
+                Ok(SceneReply::GroupProfile(profile)) => {
+                    Some(GroupRequest::Profile { group, profile })
+                }
+                _ => None,
+            },
+        )
+    }
+
+    /// The stamp rewind `HandleGroupProfileRequest` runs after a sent reply
+    /// (`LLClientView.cs` 11937-11938): `lastGroupProfileRequestTS =
+    /// Util.GetTimeStampMS() - 7000`, which leaves three seconds of the ten
+    /// from the reply rather than ten from the request.
+    ///
+    /// Both halves of that line are the rule. The stamp is taken from *now*,
+    /// the instant the reply is sent, and not from the request the reply
+    /// answers: a groups call runs until the 30 s timeout, and a reply that
+    /// arrives seconds after its request would otherwise leave no quiet time at
+    /// all, so the repeat the pin still drops would be answered. And the rewind
+    /// runs only while `group` is still the id the stamp holds — the pin's
+    /// `grpID.Equals(c.lastGroupProfileRequestID)` — so a late reply for a group
+    /// a newer request has replaced leaves that request's stamp alone.
+    pub(super) fn rewind_group_profile_quiet(&mut self, group: Uuid) {
+        if group != self.last_group_profile_request.0 {
+            return;
+        }
+        let now = Instant::now();
+        // A stamp younger than the rewind would put the window in the past, and
+        // the stamp is taken from now, so the only way to get there is a
+        // monotonic clock younger than the rewind, which a running host never
+        // is. The refusal keeps the stamp at now, which is the longer window and
+        // the safer one.
+        self.last_group_profile_request =
+            (group, now.checked_sub(GROUP_PROFILE_REWIND).unwrap_or(now));
+    }
+
+    /// The membership half of `LLClientView.SendAgentGroupDataUpdate`
+    /// (4216-4247), in the order the pin takes its two branches.
+    ///
+    /// The pin asks the scene for `IEventQueue` (4221) and, while that is not
+    /// null, hands the rows to `GroupMembershipData` (4224) and sends no packet:
+    /// the viewer's own caps queue delivers the
+    /// [`agent_group_data_update_event`] on its next poll. The 389 is the `else`
+    /// (4228-4246) — the path a region with no event-queue module takes — and
+    /// the template marks it `UDPDeprecated`. Its `GroupData` block carries no
+    /// `ListInProfile`, so a viewer that only ever sees the packet never learns
+    /// which of its groups list in its profile.
+    ///
+    /// The region's caps registry stands in for the module. A circuit the region
+    /// has not given one takes the 389, as the pin's null `IEventQueue` does. A
+    /// circuit that has one asks `CapsRegistry::enqueue_for` for the viewing
+    /// agent, which answers `EventQueueError::Closed` for a viewer whose seed was
+    /// never fetched or whose queue has closed, and that viewer takes the 389
+    /// too. The pin sends nothing there: its `Enqueue` finds no queue, logs a
+    /// warning and returns (`EventQueueGetModule.cs` 236-248), and its caller
+    /// discards the answer (348). `docs/found/Q758.md` records the difference. A
+    /// queue that refuses the event for size or depth has already reported it
+    /// through its own limit ids and the rows are dropped, where the pin's
+    /// unbounded queue never has to choose.
+    ///
+    /// The 387 goes out first, from [`Self::send_agent_data_update`], and the
+    /// frame post between the two happens in the select arm that receives the
+    /// answer.
+    pub(super) fn send_group_memberships(
+        &mut self,
+        expect: &CircuitExpect,
+        memberships: Vec<SceneGroupMembership>,
+    ) -> Result<(), CircuitError> {
+        if let Some(caps) = self.caps.as_ref() {
+            let event = agent_group_data_update_event(expect.agent_id, &memberships);
+            match caps.enqueue_for(expect.agent_id, event) {
+                // The event is the viewer's, and the 389 does not go beside it.
+                Ok(()) => return Ok(()),
+                // Refused for size or depth, which the queue reported through
+                // its own limit ids on the way out.
+                Err(EventQueueError::Full) | Err(EventQueueError::EventLimit) => return Ok(()),
+                // The viewer's queue is not open, so the 389 is the path this
+                // circuit still has.
+                Err(EventQueueError::Closed) => {}
+            }
+        }
+        let mut reply = AgentGroupDataUpdate::default();
+        reply.agent_data.agent_id = expect.agent_id;
+        for row in memberships {
+            reply.group_data.push(agent_group_data_update::GroupData {
+                group_id: row.group_id,
+                group_powers: row.group_powers,
+                accept_notices: row.accept_notices,
+                group_insignia_id: row.group_insignia_id,
+                contribution: row.contribution,
+                // `Util.StringToBytes256` at 4239.
+                group_name: string_to_bytes(&row.group_name, 255),
+            });
+        }
+        if let Err(error) = self.enqueue_task(&reply)
+            && !matches!(error, CircuitError::TooLarge)
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// `LLClientView.SendGroupNameReply` (3595-3610): one 238 per group, each
+    /// carrying the one `UUIDNameBlock` the pin builds and its name through
+    /// `Util.StringToBytes256`. Packet 238 has no `AgentData`, so the circuit's
+    /// own ids are not read.
+    pub(super) fn send_group_names(
+        &mut self,
+        names: Vec<(Uuid, String)>,
+    ) -> Result<(), CircuitError> {
+        for (id, name) in names {
+            let mut reply = UUIDGroupNameReply::default();
+            reply
+                .uuid_name_block
+                .push(uuid_group_name_reply::UUIDNameBlock {
+                    id,
+                    group_name: string_to_bytes(&name, 255),
+                });
+            if let Err(error) = self.enqueue_task(&reply)
+                && !matches!(error, CircuitError::TooLarge)
+            {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    /// `LLClientView.HandleGroupTitlesRequest` (11846-11876): one 376 carrying
+    /// every title, the packet's own `AgentID` and `GroupID` and the
+    /// `RequestID` it echoes, and each title through `Util.StringToBytes256`.
+    /// A non-member's empty list still answers a packet, with no `GroupData`
+    /// block, as the pin's does.
+    pub(super) fn send_group_titles(
+        &mut self,
+        expect: &CircuitExpect,
+        group: Uuid,
+        request_id: Uuid,
+        titles: Vec<SceneGroupTitle>,
+    ) -> Result<(), CircuitError> {
+        let mut reply = GroupTitlesReply::default();
+        reply.agent_data.agent_id = expect.agent_id;
+        reply.agent_data.group_id = group;
+        reply.agent_data.request_id = request_id;
+        for title in titles {
+            reply.group_data.push(group_titles_reply::GroupData {
+                title: string_to_bytes(&title.title, 255),
+                role_id: title.role_id,
+                selected: title.selected,
+            });
+        }
+        if let Err(error) = self.enqueue_task(&reply)
+            && !matches!(error, CircuitError::TooLarge)
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// `LLClientView.HandleGroupProfileRequest`'s send (11901-11938): the 352,
+    /// each string cut to the pin's own length — `Name` and `MemberTitle`
+    /// through `StringToBytes256`, `Charter` through `StringToBytes1024`. The
+    /// god's open-enrolment override (11923-11933) is the region's, which holds
+    /// the staff gate, and so is the "don't send broken data" return at
+    /// 11903-11904: a group with no row answers [`SceneReply::Missing`], which
+    /// posts nothing and is never rewound, so the request keeps the full ten
+    /// seconds its own stamp wrote.
+    ///
+    /// The answer says whether the 352 was queued. The pin rewinds only after
+    /// `OutPacket` (11935-11938), so a profile too large to queue has not gone
+    /// out and must not shorten the window; the caller reads this rather than
+    /// rewinding on every answer.
+    pub(super) fn send_group_profile(
+        &mut self,
+        expect: &CircuitExpect,
+        profile: SceneGroupProfile,
+    ) -> Result<bool, CircuitError> {
+        let mut reply = GroupProfileReply::default();
+        reply.agent_data.agent_id = expect.agent_id;
+        reply.group_data = group_profile_reply::GroupData {
+            group_id: profile.group_id,
+            name: string_to_bytes(&profile.name, 255),
+            charter: string_to_bytes(&profile.charter, 1024),
+            show_in_list: profile.show_in_list,
+            member_title: string_to_bytes(&profile.member_title, 255),
+            powers_mask: profile.powers_mask,
+            insignia_id: profile.insignia_id,
+            founder_id: profile.founder_id,
+            membership_fee: profile.membership_fee,
+            open_enrollment: profile.open_enrollment,
+            money: profile.money,
+            group_membership_count: profile.membership_count,
+            group_roles_count: profile.roles_count,
+            allow_publish: profile.allow_publish,
+            mature_publish: profile.mature_publish,
+            owner_role: profile.owner_role,
+        };
+        let queued = match self.enqueue_task(&reply) {
+            Ok(()) => true,
+            // The packet did not leave, so the pin's rewind never runs.
+            Err(CircuitError::TooLarge) => false,
+            Err(error) => return Err(error),
+        };
+        Ok(queued)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::caps::CapsRegistry;
+    use ferroan_llsd::to_xml_builder;
+    use ferroan_protocol::{MsgId, msgs::AgentGroupDataUpdate};
+
+    /// The five cases `tools/group-event-oracle` records and the rows each one
+    /// carries. The seed store is `fixtures/group-memberships/
+    /// active-membership.json`, so the recording and the membership rows the
+    /// circuit sends describe one set of groups: the non-member's zero-length
+    /// branch (315-318), the member's two seeded rows, and the three shapes the
+    /// seeded rows do not reach — powers past 32 bits, a name carrying markup,
+    /// and a name that is empty.
+    fn recorded_cases() -> Vec<(&'static str, Uuid, Vec<SceneGroupMembership>)> {
+        let member = Uuid::from_u128(0x01);
+        let nonmember = Uuid::from_u128(0x03);
+        let east = Uuid::from_u128(0x0a);
+        let west = Uuid::from_u128(0x0b);
+        let insignia = Uuid::from_u128(0x0c);
+        vec![
+            ("no-rows", nonmember, Vec::new()),
+            (
+                "seeded-rows",
+                member,
+                vec![
+                    row(east, 33554440, true, Uuid::nil(), 0, "East", true),
+                    row(west, 0, true, Uuid::nil(), 0, "West", true),
+                ],
+            ),
+            (
+                "wide-powers",
+                member,
+                vec![row(
+                    east,
+                    0x1_0000_0000,
+                    true,
+                    insignia,
+                    42,
+                    "Test Group",
+                    true,
+                )],
+            ),
+            (
+                "markup-name",
+                member,
+                vec![row(
+                    west,
+                    7,
+                    false,
+                    insignia,
+                    -42,
+                    "A & B <c> \"d\" 'e'",
+                    false,
+                )],
+            ),
+            (
+                "empty-name",
+                member,
+                vec![row(west, 0, false, Uuid::nil(), 0, "", false)],
+            ),
+        ]
+    }
+
+    /// The member's two seeded rows, which the `seeded-rows` case records and
+    /// the routing tests below send.
+    fn seeded_rows() -> Vec<SceneGroupMembership> {
+        vec![
+            row(
+                Uuid::from_u128(0x0a),
+                33554440,
+                true,
+                Uuid::nil(),
+                0,
+                "East",
+                true,
+            ),
+            row(Uuid::from_u128(0x0b), 0, true, Uuid::nil(), 0, "West", true),
+        ]
+    }
+
+    fn row(
+        group_id: Uuid,
+        group_powers: u64,
+        accept_notices: bool,
+        group_insignia_id: Uuid,
+        contribution: i32,
+        group_name: &str,
+        list_in_profile: bool,
+    ) -> SceneGroupMembership {
+        SceneGroupMembership {
+            group_id,
+            group_name: group_name.to_owned(),
+            group_powers,
+            accept_notices,
+            group_insignia_id,
+            contribution,
+            list_in_profile,
+        }
+    }
+
+    /// The recording `tools/group-event-oracle` wrote from the
+    /// `UtopiaSkye.OpenMetaverse.StructuredData` 1.2.9 assembly (1.2.0.0) the
+    /// pin's `Directory.Build.props` 32 binds: each case's rows in canonical
+    /// form and the exact bytes `EventQueueGetHandlers.GroupMembershipData`
+    /// (307-349) enqueued for them.
+    fn group_events_recording() -> Vec<(String, String, Vec<u8>)> {
+        let recording = include_str!("../../../fixtures/group-events/events.txt");
+        assert!(
+            recording.starts_with("env structured-data=1.2.0.0\n"),
+            "the recording is not the 1.2.9 assembly's"
+        );
+        recording
+            .lines()
+            .filter_map(|line| line.strip_prefix("case "))
+            .map(|rest| {
+                let (name, fields) = rest
+                    .split_once(" in=")
+                    .expect("case line without an input field");
+                let (input, out_hex) = fields
+                    .split_once(" out=")
+                    .unwrap_or_else(|| panic!("case {name} without an output field: {fields}"));
+                let out = if out_hex == "-" {
+                    Vec::new()
+                } else {
+                    unhex(name, out_hex)
+                };
+                (name.to_owned(), input.to_owned(), out)
+            })
+            .collect()
+    }
+
+    /// One case's recorded bytes, with the case's own rows checked against the
+    /// rows the caller means to send, so no case answers for a different one.
+    fn recorded_bytes(name: &str, input: &str) -> Vec<u8> {
+        let (_, recorded_input, out) = group_events_recording()
+            .into_iter()
+            .find(|(case, _, _)| case == name)
+            .unwrap_or_else(|| panic!("the recording carries no case {name}"));
+        assert_eq!(
+            recorded_input, input,
+            "case {name}'s recorded input is not the test's"
+        );
+        out
+    }
+
+    fn unhex(name: &str, hex: &str) -> Vec<u8> {
+        assert_eq!(
+            hex.len() % 2,
+            0,
+            "case {name}'s recorded output is not whole bytes"
+        );
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| {
+                u8::from_str_radix(&hex[i..i + 2], 16)
+                    .unwrap_or_else(|error| panic!("case {name}: bad hex {hex}: {error}"))
+            })
+            .collect()
+    }
+
+    /// The canonical input form the oracle writes: the agent's 32 hex digits,
+    /// then one `|`-separated row of seven comma-separated fields — group,
+    /// powers, accept notices, insignia, contribution, the name's UTF-8 hex
+    /// (`-` when the name is empty), list in profile.
+    fn canonical(agent: Uuid, rows: &[SceneGroupMembership]) -> String {
+        let mut text = hex32(agent);
+        for row in rows {
+            text.push('|');
+            text.push_str(&hex32(row.group_id));
+            text.push(',');
+            text.push_str(&row.group_powers.to_string());
+            text.push(',');
+            text.push_str(if row.accept_notices { "1" } else { "0" });
+            text.push(',');
+            text.push_str(&hex32(row.group_insignia_id));
+            text.push(',');
+            text.push_str(&row.contribution.to_string());
+            text.push(',');
+            let name = row.group_name.as_bytes();
+            if name.is_empty() {
+                text.push('-');
+            } else {
+                for byte in name {
+                    text.push_str(&format!("{byte:02X}"));
+                }
+            }
+            text.push(',');
+            text.push_str(if row.list_in_profile { "1" } else { "0" });
+        }
+        text
+    }
+
+    fn hex32(value: Uuid) -> String {
+        let mut text = String::with_capacity(32);
+        for byte in value.as_bytes() {
+            text.push_str(&format!("{byte:02X}"));
+        }
+        text
+    }
+
+    /// FIX 1's evidence: the element ferroan queues for a viewer whose caps
+    /// event queue is open is the element the pin's handler enqueued, byte for
+    /// byte. `to_xml_builder`'s wrapper comes off the way the event queue takes
+    /// it (`EventQueue::enqueue`, `event_queue.rs`), because the queue
+    /// stores the element and not the document.
+    #[test]
+    fn the_membership_event_is_the_recorded_event() {
+        let recording = group_events_recording();
+        let cases = recorded_cases();
+        assert_eq!(
+            recording
+                .iter()
+                .map(|(name, _, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            cases.iter().map(|(name, _, _)| *name).collect::<Vec<_>>(),
+            "the recording and the test's cases are not the same list"
+        );
+        for (name, agent, rows) in &cases {
+            let (_, input, out) = recording
+                .iter()
+                .find(|(case, _, _)| case == name)
+                .unwrap_or_else(|| panic!("the recording carries no case {name}"));
+            assert_eq!(
+                input,
+                &canonical(*agent, rows),
+                "case {name}'s recorded input is not the rows this test feeds"
+            );
+            let document = to_xml_builder(&agent_group_data_update_event(*agent, rows));
+            assert!(
+                document.starts_with(b"<llsd>") && document.ends_with(b"</llsd>"),
+                "case {name}'s document carries no wrapper to strip"
+            );
+            assert_eq!(
+                &document[6..document.len() - 7],
+                out.as_slice(),
+                "case {name}'s event is not the bytes the handler enqueued"
+            );
+        }
+    }
+
+    fn state(agent: Uuid) -> super::super::State {
+        let mut state = super::super::State::new(
+            crate::HandshakeConfig::for_region(Uuid::nil()),
+            crate::ArrivalConfig::default(),
+        );
+        state.viewer_agent = agent;
+        state
+    }
+
+    fn expect(agent: Uuid) -> CircuitExpect {
+        CircuitExpect {
+            agent_id: agent,
+            session_id: Uuid::from_u128(0x51),
+            circuit_code: 1,
+            region_id: Uuid::nil(),
+        }
+    }
+
+    /// `LLClientView.SendAgentGroupDataUpdate` (4221-4225): the region's
+    /// registry installed and the viewer's seed fetched, so the scene's
+    /// `IEventQueue` is not null and the rows leave as the event. The 389 does
+    /// not go beside it — the pin's `else` (4228-4246) never runs.
+    ///
+    /// The registry goes on the state the way the serve loop puts it there, from
+    /// the circuit's own copy (`CircuitServer::set_caps_registry` is the
+    /// installer and `an_open_viewer_queue_takes_the_membership_rows_as_the_event`
+    /// in `circuit.rs` witnesses that whole route).
+    #[tokio::test]
+    async fn the_membership_rows_leave_as_the_event_when_the_viewers_queue_is_open() {
+        let agent = Uuid::from_u128(0x01);
+        let mut state = state(agent);
+        let caps = CapsRegistry::new("http://127.0.0.1:9").unwrap();
+        caps.register_agent(&format!("/CAPS/{agent}0000/"), agent)
+            .unwrap();
+        state.caps = Some(caps.clone());
+
+        let rows = seeded_rows();
+        state
+            .send_group_memberships(&expect(agent), rows.clone())
+            .unwrap();
+
+        assert!(
+            state.pending_task.is_empty(),
+            "the 389 went out beside the event the handler would have enqueued"
+        );
+        let queued = caps.queued_events(agent).unwrap();
+        assert_eq!(
+            queued.len(),
+            1,
+            "the event did not reach the viewer's queue"
+        );
+        assert_eq!(
+            queued[0],
+            recorded_bytes("seeded-rows", &canonical(agent, &rows)),
+            "the queued event is not the one the handler enqueued"
+        );
+    }
+
+    /// [`CapsRegistry::enqueue_for`] (`caps.rs`) answers `Closed` for a
+    /// viewer whose seed was never fetched. The registry is installed and holds
+    /// another agent's queue, so this viewer has no event queue of its own and
+    /// the 389 is the path this circuit still has.
+    #[tokio::test]
+    async fn the_membership_rows_leave_as_the_389_when_the_viewers_queue_is_not_open() {
+        let agent = Uuid::from_u128(0x01);
+        let other = Uuid::from_u128(0x02);
+        let mut state = state(agent);
+        let caps = CapsRegistry::new("http://127.0.0.1:9").unwrap();
+        caps.register_agent(&format!("/CAPS/{other}0000/"), other)
+            .unwrap();
+        state.caps = Some(caps.clone());
+
+        state
+            .send_group_memberships(&expect(agent), seeded_rows())
+            .unwrap();
+
+        assert!(
+            matches!(caps.queued_events(agent), Err(EventQueueError::Closed)),
+            "an event went to a queue the viewer does not hold"
+        );
+        let packet = decode_rows(&state);
+        assert_eq!(packet.agent_data.agent_id, agent);
+        assert_eq!(packet.group_data.len(), 2);
+        assert_eq!(packet.group_data[0].group_powers, 33554440);
+        assert_eq!(packet.group_data[1].group_powers, 0);
+    }
+
+    /// A circuit the region has not given a registry keeps the pin's `else`
+    /// (4228-4246) for every viewer, the path a region with no event-queue
+    /// module takes: `RequestModuleInterface<IEventQueue>()` is null at 4221.
+    #[tokio::test]
+    async fn the_membership_rows_leave_as_the_389_when_the_region_gave_no_registry() {
+        let agent = Uuid::from_u128(0x01);
+        let mut state = state(agent);
+        state
+            .send_group_memberships(&expect(agent), seeded_rows())
+            .unwrap();
+        let packet = decode_rows(&state);
+        assert_eq!(packet.agent_data.agent_id, agent);
+        assert_eq!(packet.group_data.len(), 2);
+        assert_eq!(packet.group_data[0].group_id, Uuid::from_u128(0x0a));
+    }
+
+    /// The one 389 the two fallbacks send, decoded. Its `GroupData` block
+    /// carries the six fields (4235-4240) and no `ListInProfile`, which is the
+    /// field the event's `NewGroupData` list carries and the packet has no room
+    /// for.
+    fn decode_rows(state: &super::super::State) -> AgentGroupDataUpdate {
+        assert_eq!(state.pending_task.len(), 1, "more than one packet went out");
+        let payload = &state.pending_task[0];
+        let (id, len) = MsgId::decode(&payload.bytes).unwrap();
+        assert_eq!(id, AgentGroupDataUpdate::ID);
+        AgentGroupDataUpdate::decode(&payload.bytes[len..]).unwrap()
+    }
+}

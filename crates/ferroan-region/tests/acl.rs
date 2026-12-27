@@ -46,7 +46,7 @@ use std::sync::{Arc, Mutex};
 use ferroan_db::{Backend, Pool};
 use ferroan_region::config::RemoteAdminSettings;
 use ferroan_region::create_region::{CreateContext, SceneRegistry};
-use ferroan_region::grid::GridUserClient;
+use ferroan_region::grid::{GridClient, GridUserClient};
 use ferroan_region::map_upload::MapImageService;
 use ferroan_region::remote_admin::{AdminRegion, AdminServices, RemoteAdmin, Reply, StopSlot};
 use ferroan_scene::{EstateInfo, StoredEstate, TerrainFrame};
@@ -713,6 +713,13 @@ fn services(scope: Uuid, accounts_uri: String, map_image: MapImageService) -> Ad
         grid_user: GridUserClient::new(IDLE),
         auth: None,
         map_image,
+        // The grid, inventory and region P5.76a3 (Q694c) adds. None of the seven
+        // P5.77b bodies reads them — `create_user.rs` is the only reader of all
+        // three — so this construction carries the idle client, no inventory
+        // service and the nil region and moves no recorded reply.
+        grid: GridClient::from_base(IDLE),
+        inventory: None,
+        region_id: Uuid::nil(),
     }
 }
 
