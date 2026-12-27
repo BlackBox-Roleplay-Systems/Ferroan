@@ -2677,25 +2677,6 @@ pub(crate) enum Request {
         accounts: Option<Arc<dyn AccountNames>>,
         reply: oneshot::Sender<()>,
     },
-    /// One owner identity's answer, posted by the region's owner-name worker
-    /// with the job it took (Q368). The frame sends the text box that job
-    /// deferred when the answer carries a pair, and sends nothing when it does
-    /// not. No answer: the worker does not wait on the send, as
-    /// [`Self::account_resolved`] does not.
-    OwnerNameFetched {
-        job: OwnerNameJob,
-        answer: Option<(String, String)>,
-    },
-    /// The region's owner-identity reach (Q368), installed before the region's
-    /// scripts start: the pin's `SceneObjectGroup.GetOwnerName` (6973-6998 at
-    /// Pin10), whose two legs are `IGroupsModule.GetGroupRecord` for a
-    /// group-owned root and `UserManagementModule.GetUserName` over
-    /// `IUserAccountService.GetUserAccount` otherwise. `None` answers the pin's
-    /// false branch, which is what a region with neither service gets there too.
-    OwnerNames {
-        names: Option<Arc<dyn OwnerNames>>,
-        reply: oneshot::Sender<()>,
-    },
     /// `Scene.AddNewAgent(npcAvatar, PresenceType.Npc)`: seat an NPC root
     /// presence with no viewer circuit (Q627). P5.41's `CreateNPC` drives it.
     /// The answer is `None` when the NPC module is off, which is the
@@ -3804,6 +3785,25 @@ pub(crate) enum Request {
     /// [`Self::GiveDone`] is not answered.
     OffRegionUndelivered {
         giver: Uuid,
+    },
+    /// One owner identity's answer, posted by the region's owner-name worker
+    /// with the job it took (Q368). The frame sends the text box that job
+    /// deferred when the answer carries a pair, and sends nothing when it does
+    /// not. No answer: the worker does not wait on the send, as
+    /// [`Self::account_resolved`] does not.
+    OwnerNameFetched {
+        job: OwnerNameJob,
+        answer: Option<(String, String)>,
+    },
+    /// The region's owner-identity reach (Q368), installed before the region's
+    /// scripts start: the pin's `SceneObjectGroup.GetOwnerName` (6973-6998 at
+    /// Pin10), whose two legs are `IGroupsModule.GetGroupRecord` for a
+    /// group-owned root and `UserManagementModule.GetUserName` over
+    /// `IUserAccountService.GetUserAccount` otherwise. `None` answers the pin's
+    /// false branch, which is what a region with neither service gets there too.
+    OwnerNames {
+        names: Option<Arc<dyn OwnerNames>>,
+        reply: oneshot::Sender<()>,
     },
     /// `ParcelAccessListRequest` (Q651). The answer follows the two queued
     /// `ParcelAccessListReply` packets.
@@ -11065,23 +11065,12 @@ fn answer(
         Request::AccountFetched { job, answer } => {
             scene.account_resolved(job, answer);
         }
-        Request::OwnerNameFetched { job, answer } => {
-            scene.deliver_text_box_owner_name(job, answer);
-        }
         Request::AccountNames { accounts, reply } => {
             // Q484b: the region's user-account reach, installed before the
             // region's scripts start. A region with none keeps the field `None`,
             // which is the pin's null `World.UserAccountService` and answers
             // "no account" on every leg that would have read it.
             scene.account_names = accounts;
-            let _ = reply.send(());
-        }
-        Request::OwnerNames { names, reply } => {
-            // Q368: the region's owner-identity reach, installed before the
-            // region's scripts start. A region with none keeps the field `None`,
-            // which is the pin's false branch at `DialogModule.cs` 172 and
-            // answers no text box.
-            scene.owner_names = names;
             let _ = reply.send(());
         }
         Request::AddNpc { agent, pose, reply } => {
@@ -12369,6 +12358,17 @@ fn answer(
                 &giver,
                 AvatarPacket::Alert(inventory_transfer::OFF_REGION_SAVED.to_owned()),
             );
+        }
+        Request::OwnerNameFetched { job, answer } => {
+            scene.deliver_text_box_owner_name(job, answer);
+        }
+        Request::OwnerNames { names, reply } => {
+            // Q368: the region's owner-identity reach, installed before the
+            // region's scripts start. A region with none keeps the field `None`,
+            // which is the pin's false branch at `DialogModule.cs` 172 and
+            // answers no text box.
+            scene.owner_names = names;
+            let _ = reply.send(());
         }
         Request::ParcelAccessList {
             agent,
