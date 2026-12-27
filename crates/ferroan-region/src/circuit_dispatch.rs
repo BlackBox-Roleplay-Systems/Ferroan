@@ -124,6 +124,23 @@ pub(super) async fn dispatch_circuits(
     // drops the deed packet unless the module is registered. The flag rides
     // every later serve; the shipped config leaves it off.
     circuit.set_groups_module(groups.registered());
+    // GroupsMessagingModule (P5.23c, Q753): a group chat session's four dialogs
+    // are answered here and not by the frame, for the same reason the 386 above
+    // is — the module reads the groups connector and writes the caps registry's
+    // event queues, and neither is the frame's. The gate is
+    // `[Groups] MessagingModule` (83-127), which the shipped region leaves
+    // unset, so `active()` answers false and the arm below posts nothing. The
+    // caps handle is copied out here because the terrain block below moves it.
+    let group_chat = ferroan_region::group_chat::GroupChat::new(
+        config.group_chat.clone(),
+        groups.clone(),
+        caps.clone(),
+    );
+    // The places a session packet may hold in flight, one region's worth. The
+    // module's two connector calls are async here and the circuit posts the
+    // packet fire-and-forget, so its work rides a spawned task and this is
+    // what bounds those tasks (`group_chat_post`).
+    let group_chat_posts = Arc::new(Semaphore::new(MAX_GROUP_CHAT_POSTS));
     // The arrival walk's book and its inventory client (Q571e1). Built here and
     // not inside the frame block below because the login-scene closure is
     // `move`, and because `config` moves into the dispatch context further
@@ -183,6 +200,21 @@ pub(super) async fn dispatch_circuits(
         circuit.set_login_scene(Arc::new(move |agent, call| {
             if let SceneCall::AgentDataUpdateRequest = call {
                 return agent_data_update(groups.clone(), Arc::clone(&grid_names), agent);
+            }
+            // Q753: a group chat session's four dialogs — `SessionAdd` (13),
+            // `SessionGroupStart` (15), `SessionSend` (17) and `SessionDrop`
+            // (18). The pin raises `OnInstantMessage` from
+            // `HandlerImprovedInstantMessage` (`LLClientView.cs` 9126-9149) and
+            // `GroupsMessagingModule.OnInstantMessage` (649-725) answers with
+            // two event-queue elements and no packet at all. The circuit posts
+            // this fire-and-forget and drops the answer it is handed, so the
+            // module's two async connector calls ride a spawned task: a
+            // `Waiting` answer here would be cancelled unpolled and the module
+            // would never run. The outcome the module reached is read off the
+            // agent's queue and off its session state, not off the answer — the
+            // pin gives the viewer no answer to read either.
+            if let SceneCall::GroupChat(packet) = call {
+                return group_chat_post(&group_chat, &group_chat_posts, agent, packet);
             }
             if let SceneCall::ParcelGodMark { local_id } = call {
                 return god_mark_post(Arc::clone(&frame), &mark_services, agent, local_id);
@@ -260,6 +292,19 @@ pub(super) async fn dispatch_circuits(
             // viewer's file name rides the post for the frame to echo back.
             if let SceneCall::RequestTerrain(client_filename) = call {
                 return request_terrain(&frame, estate_gate.clone(), agent, client_filename);
+            }
+            // Q738: `terrain`/`upload filename` joins the same routed calls
+            // and takes the same gate. The pin reads both parameters inside the
+            // one `CanIssueEstateCommand(agentId, false)` ask at
+            // `LLClientView.cs` 11236 — `upload filename` is a case of the
+            // switch at 11241, and `HandleUploadTerrain`
+            // (`EstateManagementModule.cs` 1826-1856) runs no gate of its own,
+            // unlike the bake's `TerrainModule.cs` 1551 — so the rights check
+            // is the download's, word for word, and a failure is the pin's
+            // silent return at 11262: no alert, no `RequestXfer`, and the
+            // connection lives.
+            if let SceneCall::UploadTerrain(client_filename) = call {
+                return upload_terrain(&frame, estate_gate.clone(), agent, client_filename);
             }
             if let SceneCall::SetRegionDebug(debug) = call {
                 return set_region_debug(&frame, &estate_gate, scene_commands, agent, debug);
