@@ -824,10 +824,15 @@ pub(crate) fn prim_vector(value: &ListValue) -> Option<[f32; 3]> {
 /// of this row that pattern guards, the other being `PRIM_COLLISION_SOUND`
 /// (8291), which this row does not port.
 ///
-/// The text and the key are one arm here: an LSL key is a string in the
-/// engine's marshalling, and Ferroan never constructs
-/// [`ListValue::Key`], so a key arrives as text and [`element_to_string`]
-/// renders either the same way.
+/// The text and the key are one arm here, and not because a key cannot reach
+/// it. The inventory lists answer [`ListValue::Key`] for the ids they hand a
+/// script, the scene encoder carries that shape back across as a key element,
+/// and a script can put the list it holds into a setter, so the arm is live.
+/// The two agree because Ferroan builds those keys from the dashed text of the
+/// id: [`element_to_string`](crate::prim_params::element_to_string) renders a
+/// key as the dashed UUID where its bytes are sixteen and their lossy text
+/// otherwise, while text carries its own bytes, so a key built from dashed text
+/// comes back as the text it was built from.
 pub(crate) fn prim_text(value: &ListValue) -> Option<String> {
     match value {
         ListValue::Text(_) | ListValue::Key(_) => crate::prim_params::element_to_string(value),
@@ -2247,9 +2252,10 @@ mod tests {
     fn prim_text_takes_the_text_and_the_key_and_refuses_the_tostring_shapes() {
         let key = Uuid::from_u128(0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10);
         let dashed = key.to_string();
-        // An LSL key is a string in the engine's marshalling, and Ferroan never
-        // constructs `ListValue::Key`, so a key arrives as text and both arms
-        // render the same way.
+        // A key reaches this arm and not only as text: the inventory lists
+        // answer `ListValue::Key`, the encoder carries that shape back across,
+        // and a script can put the list it holds into a setter. These bytes are
+        // the sixteen of a UUID, which renders dashed.
         assert_eq!(
             prim_text(&ListValue::Key(key.as_bytes().to_vec())),
             Some(dashed)
