@@ -12938,8 +12938,9 @@ fn answer(
             // a pool work item while its load goes straight to the scheduler, and
             // nothing here pins Ferroan's against it. D39 is why Ferroan cannot
             // take the pin's shape either — starting a script is I/O. The clone is
-            // bounded by the asset's own ceiling and by `REGION_REZ_SCRIPT_SEEDS`,
-            // the bound the walk reports.
+            // bounded by the object asset's own byte ceiling, which the plan
+            // enforced before it read the group; `REGION_REZ_SCRIPT_SEEDS` caps
+            // what the worker's walk starts, not what crosses this channel.
             let hand_off = script_rez::RezScriptStart {
                 scripts: answer.scripts.clone(),
                 start_parameter: answer.start_parameter,
