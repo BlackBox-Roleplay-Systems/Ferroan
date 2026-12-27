@@ -20259,6 +20259,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
     /// builds); this is the same refusal at Ferroan's eight, and a bound no
     /// test reads is a bound nobody sees fail.
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn the_god_mark_bound_refuses_past_the_cap_and_reports_it() {
         // The fifth of the five readers, and the only one of them that is
         // async; it holds the guard across synchronous statements only, which is
