@@ -121,6 +121,7 @@ use ferroan_scripting::{
     RemoteDataPost,
     RezError,
     RezRouting,
+    SavedLifecycle,
     SavedScript,
     SceneAnswer,
     SceneBridge,
@@ -4071,6 +4072,12 @@ pub(crate) enum Request {
         item: RegionScriptItem,
         source: Vec<u8>,
         state: Vec<u8>,
+        /// The saved row's lifecycle figure (Q799): the enable the owner left
+        /// the script with and the reason the engine gave it. The engine's
+        /// payload holds neither, and the pin saves both into its row, so a
+        /// restart reads them back instead of running `state_entry` again for
+        /// a script the owner stopped or the engine killed.
+        lifecycle: SavedLifecycle,
         parcel_allows: bool,
         sink: RegionSink,
         layout: EngineLayout,
@@ -12557,6 +12564,7 @@ fn answer(
             item,
             source,
             state,
+            lifecycle,
             parcel_allows,
             sink,
             layout,
@@ -12570,6 +12578,7 @@ fn answer(
                 item,
                 &source,
                 &state,
+                lifecycle,
                 parcel_allows,
                 sink,
                 layout,

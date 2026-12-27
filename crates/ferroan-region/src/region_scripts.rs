@@ -657,7 +657,9 @@ pub async fn start_loaded_scripts(
                             }
                         };
                         let state = match saved {
-                            Some(entry) if entry.asset == item.asset_id => Some(entry.state),
+                            Some(entry) if entry.asset == item.asset_id => {
+                                Some((entry.state, entry.lifecycle))
+                            }
                             Some(entry) => {
                                 tracing::warn!(
                                     "ferroan-region: region start: item {}'s saved state was written under asset {}, which the stored item no longer carries; the script starts fresh",
@@ -670,10 +672,11 @@ pub async fn start_loaded_scripts(
                         };
                         let sink = chat.sink(part.uuid, item.item_id);
                         let started = match state {
-                            Some(state) => frame.restore_region_script(
+                            Some((state, lifecycle)) => frame.restore_region_script(
                                 offer,
                                 &asset.data,
                                 &state,
+                                lifecycle,
                                 true,
                                 sink,
                                 engines.clone(),
@@ -1411,6 +1414,7 @@ mod tests {
             item: item_id,
             asset: old_asset,
             state: b"the payload the stop wrote under the old asset".to_vec(),
+            lifecycle: ferroan_scripting::SavedLifecycle::fresh(),
         }]);
         frame
             .set_script_store(Arc::clone(&store))
@@ -1475,11 +1479,13 @@ mod tests {
                 item: gone_item,
                 asset,
                 state: b"gone".to_vec(),
+                lifecycle: ferroan_scripting::SavedLifecycle::fresh(),
             },
             ferroan_scripting::SavedScript {
                 item: foreign_item,
                 asset,
                 state: b"foreign".to_vec(),
+                lifecycle: ferroan_scripting::SavedLifecycle::fresh(),
             },
         ]);
         frame
@@ -1537,6 +1543,7 @@ mod tests {
             item: stopped_item,
             asset,
             state: b"the payload the stop left for the stopped item".to_vec(),
+            lifecycle: ferroan_scripting::SavedLifecycle::fresh(),
         }]);
         frame
             .set_script_store(Arc::clone(&store))

@@ -507,6 +507,57 @@ pub struct SavedScript {
     /// The engine's saved-thread payload, at most
     /// [`STATE_BYTES`](crate::STATE_BYTES) bytes.
     pub state: Vec<u8>,
+    /// The owner's flag and the engine's reason, the two figures the pin's
+    /// saved state carries and the engine's own payload does not (Q799).
+    pub lifecycle: SavedLifecycle,
+}
+
+/// The two lifecycle figures a saved script carries beside the engine's
+/// payload (Q799).
+///
+/// The pin writes them into the saved row on purpose. `StateManager`
+/// serialises `RuntimeState.Enabled` and `RuntimeState.TerminatedReason`
+/// with the rest of the script's state (`SerializedRuntimeState.cs` 224 and
+/// 310 for the flag, tag 26 for the reason, `RuntimeState.cs` 342), and a
+/// stop calls `ScriptChanged` so the row lands (`PhloxExecutionScheduler.cs`
+/// 2072, "a stopped script never runs again to get itself saved"). A crash
+/// saves the same way, and the comment above it names the re-run this is for:
+/// the region database does not store the item's Running flag
+/// (`PhloxExecutionScheduler.cs` 3457-3468, 483-489), so without the saved
+/// state "the next start discards the row and runs `state_entry` again"
+/// (3464-3468).
+///
+/// Ferroan's [`SavedScript::state`] is the engine's own `serializeState`
+/// payload, which holds neither figure, so both ride beside it. They are the
+/// two things the pin's restore reads back: the flag decides whether the
+/// restored script runs at all (`PhloxExecutionScheduler.cs` 478-489 —
+/// "restored STOPPED … no run until reset or Running is ticked"), and a
+/// reason makes the script terminated, so a restore of it holds stopped until
+/// a reset clears it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedLifecycle {
+    /// The owner's Running flag the session was held with,
+    /// [`RegionHeld::general_enable`], `RuntimeState.GeneralEnable`.
+    pub general_enable: bool,
+    /// The engine's reason the session was held under,
+    /// [`RegionHeld::terminated`], `RuntimeState.TerminatedReason`. The
+    /// engine cuts the kill message at its own 512-byte buffer
+    /// (`script.regex-kill-bytes`), so this string is no longer than what
+    /// [`ScriptThread::region_lifecycle`] already answers.
+    pub terminated: Option<String>,
+}
+
+impl SavedLifecycle {
+    /// The figure a script that was never stopped or killed carries: born
+    /// enabled (`RuntimeState.cs` 392, the constructor's own assignment) and
+    /// not terminated. A restore with no saved row passes this, which is what
+    /// a restore before Q799 always built.
+    pub fn fresh() -> Self {
+        Self {
+            general_enable: true,
+            terminated: None,
+        }
+    }
 }
 
 /// The routing a region's restart hands [`ScriptThread::restore_script`]
@@ -936,12 +987,13 @@ enum Command {
     /// Restore one saved script as a held session, driven by the scheduler
     /// from where its payload left it. `asset` is the script asset's UUID
     /// the pin's kill shout carries, as the region start's is (Q336). The
-    /// body carries the source and the payload; the caller copies them only
-    /// after the queue admits it.
+    /// body carries the source, the payload and the saved lifecycle the row
+    /// was written with (Q799); the caller copies them only after the queue
+    /// admits it.
     Restore {
         item: Uuid,
         asset: Uuid,
-        body: Receiver<(Vec<u8>, Vec<u8>)>,
+        body: Receiver<(Vec<u8>, Vec<u8>, SavedLifecycle)>,
         sink: RegionSink,
         /// The routing a region's restart carries for the session (Q802):
         /// the part, the gate facts and the local id the session seats its
@@ -6964,14 +7016,21 @@ impl ScriptThread {
     /// keeps no owner and its scene calls are refused, as the routing-less
     /// restore always has. Host state stays P4.27b either way: a restored
     /// session's timer, queue, listens and touch sequence open fresh.
+    /// `lifecycle` is the row's own lifecycle figure (Q799) — the enable the
+    /// owner left it with and the reason the engine gave it — and the session
+    /// is born with it, so a restart does not run a script the owner had
+    /// stopped or the engine had killed. [`SavedLifecycle::fresh`] is what a
+    /// restore with no saved row passes.
     /// Q432c made the restore asynchronous for the frame's restart (Q802),
     /// so this synchronous form rides the same completion and waits for it.
+    #[allow(clippy::too_many_arguments)]
     pub fn restore_script(
         &self,
         item: Uuid,
         asset: Uuid,
         source: &[u8],
         state: &[u8],
+        lifecycle: SavedLifecycle,
         sink: RegionSink,
         routing: Option<RestoreRouting>,
     ) -> Result<RegionStart, ScheduleError> {
@@ -6981,6 +7040,7 @@ impl ScriptThread {
             asset,
             source,
             state,
+            lifecycle,
             sink,
             routing,
             Box::new(move |result| {
@@ -7006,6 +7066,7 @@ impl ScriptThread {
         asset: Uuid,
         source: &[u8],
         state: &[u8],
+        lifecycle: SavedLifecycle,
         sink: RegionSink,
         routing: Option<RestoreRouting>,
         done: Box<dyn FnOnce(Result<RegionStart, ScheduleError>) + Send>,
@@ -7028,7 +7089,10 @@ impl ScriptThread {
         // ([`Self::region_start_async`]'s note). Return the error rather
         // than swallowing it, so the frame answers its own hold with the
         // refusal instead of leaving the reply to be dropped.
-        if body_tx.send((source.to_vec(), state.to_vec())).is_err() {
+        if body_tx
+            .send((source.to_vec(), state.to_vec(), lifecycle))
+            .is_err()
+        {
             return Err(ScheduleError::Closed);
         }
         Ok(())
@@ -8788,6 +8852,18 @@ fn script_main(
                             item,
                             asset: held.asset,
                             state: buf.clone(),
+                            // Q799: the pin writes the enable and the reason
+                            // into the saved row beside the engine's payload,
+                            // and a stop saves on purpose — "a stopped script
+                            // never runs again to get itself saved"
+                            // (`PhloxExecutionScheduler.cs` 2072) — so a
+                            // restart reads them back rather than running
+                            // `state_entry` again (3457-3469). Both figures
+                            // ride here, the payload holding neither.
+                            lifecycle: SavedLifecycle {
+                                general_enable: held.general_enable,
+                                terminated: held.terminated.clone(),
+                            },
                         }),
                         Err(error) => {
                             failure = Some(from_exec(error));
@@ -8820,7 +8896,7 @@ fn script_main(
                 done,
             } => {
                 let result = match body.recv() {
-                    Ok((source, state)) => {
+                    Ok((source, state, lifecycle)) => {
                         if started.contains_key(&item) {
                             Err(ScheduleError::Engine(
                                 "the item is already held on the script thread".to_owned(),
@@ -8868,41 +8944,73 @@ fn script_main(
                                         );
                                         runtime.mark(SessionId::Item(item), runtime.now_ms());
                                     }
-                                    // The scheduler drives the restored
-                                    // session from where its payload left
-                                    // it: a sleep parks on the heap, work
-                                    // left goes on the run queue, and a
-                                    // finished script stays held. Nothing is
-                                    // posted yet: the payload carries no host
-                                    // state, so the queue the session opens
-                                    // with is empty and no head is pending.
-                                    schedule_held(
-                                        &mut region_host,
-                                        held_id,
-                                        false,
-                                        &state,
-                                        runtime.now_ms(),
-                                        false,
-                                    );
+                                    // Q799: the enable the row was saved with
+                                    // decides whether the restored session is
+                                    // scheduled at all. The pin restores a
+                                    // stopped row frozen — "nothing goes on the
+                                    // run queue or the sleep heap and its timer
+                                    // is not armed. Its RunState, frame and
+                                    // timer's time left are kept for
+                                    // StartAfterStop"
+                                    // (`PhloxExecutionScheduler.cs` 440-445) —
+                                    // gating both arms on `ScriptState.Enabled`
+                                    // (449-465). Ferroan's payload carries no
+                                    // RunState of its own, so the gate is the
+                                    // saved enable and a stopped row leaves the
+                                    // session off every list. A terminated row
+                                    // is saved stopped (`close_faulted` writes
+                                    // both figures together), and the drive's
+                                    // own head guard would skip it in any case.
+                                    let enabled = lifecycle.general_enable;
+                                    if enabled {
+                                        // The scheduler drives the restored
+                                        // session from where its payload left
+                                        // it: a sleep parks on the heap, work
+                                        // left goes on the run queue, and a
+                                        // finished script stays held. Nothing is
+                                        // posted yet: the payload carries no host
+                                        // state, so the queue the session opens
+                                        // with is empty and no head is pending.
+                                        schedule_held(
+                                            &mut region_host,
+                                            held_id,
+                                            false,
+                                            &state,
+                                            runtime.now_ms(),
+                                            false,
+                                        );
+                                    } else {
+                                        region_host.forget(held_id);
+                                    }
                                     started.insert(
                                         item,
                                         RegionHeld {
                                             session,
                                             held_id,
                                             paused: false,
-                                            // Q799: a restored session is born
-                                            // enabled. What survives a restart
-                                            // of a script the owner stopped is
-                                            // the enable the stop's save wrote
-                                            // into the script state, not the
-                                            // item's flag — the database never
-                                            // stores it
+                                            // Q799: the session is born with the
+                                            // row's own lifecycle figure, so a
+                                            // restart does not run a script the
+                                            // owner had stopped or the engine
+                                            // had killed. What survives is that
+                                            // figure, not the item's flag — the
+                                            // region database never stores the
+                                            // flag
                                             // (`PhloxExecutionScheduler.cs`
-                                            // 483-489) — and carrying that
-                                            // saved enable out of the payload
-                                            // is Q802's (#1099).
-                                            general_enable: true,
-                                            terminated: None,
+                                            // 483-489), which is why the pin
+                                            // saves the enable into the script
+                                            // state on a stop (2072) and on a
+                                            // crash (3469) and reads it back
+                                            // here (440-465). The pin's other
+                                            // half of the read is
+                                            // `SetItemRunningFlag(false)` (483),
+                                            // which pushes the viewer's checkbox
+                                            // off to agree: Ferroan's script
+                                            // thread has no door to the item's
+                                            // flag, so the checkbox still reads
+                                            // running until that door exists.
+                                            general_enable: enabled,
+                                            terminated: lifecycle.terminated,
                                             pending_enable: None,
                                             enable_seq: 0,
                                             asset,
