@@ -1336,10 +1336,12 @@ impl ScriptOutboundDoors {
     /// answers is outside the request's timeout and would hold the join for as
     /// long as the resolver takes.
     ///
-    /// This is stricter than the pin's `Close()`, which is empty
-    /// (`HttpRequestModule.cs` 250-253) and leaves the job engine's threads to
-    /// the process; the difference is recorded in
-    /// [docs/found/Q843.md](../../../docs/found/Q843.md).
+    /// This is stricter than the pin's `Close()`, which stops the job engine
+    /// when the last scene goes (`HttpRequestModule.cs` 243-261, `Stop` at 252)
+    /// and does not join it: `Stop` cancels and disposes without joining a
+    /// thread (`JobEngine.cs` 96-128), so that worker finishes the job it is on
+    /// before it leaves the loop (`JobEngine.cs` 218-261). `script_http_door.rs`
+    /// records the difference and the drop that carries the join.
     pub async fn close(&mut self) {
         if let Some(frame) = self.frame.as_ref() {
             for removal in [

@@ -139,7 +139,7 @@ pub enum Connect {
     /// first of it.
     Addresses(Vec<u32>),
     /// No answer is allowed: the refusal the pin throws at
-    /// `OutboundUrlFilter.cs` 604, carrying the sentence it carries.
+    /// `OutboundUrlFilter.cs` 605, carrying the sentence it carries.
     Refused(String),
     /// The request goes to a proxy rather than to its own target
     /// (`GoesToTarget`, `OutboundUrlFilter.cs` 499-509), so there is no target

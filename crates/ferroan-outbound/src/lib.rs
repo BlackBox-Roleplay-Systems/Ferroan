@@ -924,7 +924,7 @@ impl Filter {
 
     /// Whether a refresh at `now_ticks` would do its work: the interval is set,
     /// at least one exception hostname is held, and the deadline has passed. This
-    /// is the pin's `HostExceptionRefreshDue` (`OutboundUrlFilter.cs` 419-423) and
+    /// is the pin's `HostExceptionRefreshDue` (`OutboundUrlFilter.cs` 421-424) and
     /// it is the one place the deadline is read, so a caller that resolves the
     /// exception hostnames outside the filter cannot ask for a name the refresh
     /// that will use them is not due to look at.
