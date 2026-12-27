@@ -41,7 +41,7 @@ use super::*;
 
 use ferroan_scripting::{
     LaneAnswer, LaneArg, LaneFault, LaneKind, LaneOutcome, LaneRegistration, ServiceHost,
-    TransferLaneFactory,
+    StatsError, TransferLaneFactory,
 };
 
 /// The pin's answer codes (`LSLSystemAPI.cs` 10330-10331 at Pin10): the row's
@@ -736,10 +736,17 @@ impl Scene {
         // 10650: the delete, with the group's script ends (Q841).
         self.delete_without_trash(root);
         super::script_ends::drain_script_ends(self);
-        if self.objects.script_end_held(item) {
-            // The post was refused and the ends are back in the store for
-            // a later frame. The session is still held, so the value waits
-            // with it — and the entry says so, because the delete has run.
+        // The answer waits behind that teardown, and waits again while either
+        // post is refused: the ends' own refusal puts them back on the store's
+        // list for a later frame, and a full command queue leaves the answer's
+        // own post refused beside them. The entry says the delete has run
+        // either way, which is what the frame loop's retry reads.
+        let refused = self.objects.script_end_held(item)
+            || matches!(
+                self.answer_after_teardown(&reply, TRANSFER_OK),
+                TeardownAnswer::Backlog
+            );
+        if refused {
             self.pending_transfers.insert(
                 call,
                 PendingTransfer {
@@ -750,9 +757,7 @@ impl Scene {
                     reply,
                 },
             );
-            return;
         }
-        let _ = reply.send(TRANSFER_OK);
     }
 
     /// The frame loop's retry for a TAKE whose teardown the script thread's
@@ -760,11 +765,11 @@ impl Scene {
     /// delete has run is the retry's: the loop's own drain runs ahead of this
     /// on every iteration, so such an entry is still here only while the store
     /// holds the caller's end, and once the post is accepted the value goes
-    /// out — and once the thread has stopped it goes out with it, the session
-    /// ending with the region and nothing able to run after it. An entry the
-    /// verdict has not reached is a call still parked on the region's copy
-    /// worker, and answering it here would publish the result before its copy
-    /// ran.
+    /// out **behind it** — and once the thread has stopped it goes out with it,
+    /// the session ending with the region and nothing able to run after it. An
+    /// entry the verdict has not reached is a call still parked on the region's
+    /// copy worker, and answering it here would publish the result before its
+    /// copy ran.
     pub(super) fn publish_deferred_transfers(&mut self) {
         if self.pending_transfers.is_empty() {
             return;
@@ -776,11 +781,80 @@ impl Scene {
             .map(|(call, _)| *call)
             .collect();
         for call in ready {
-            if let Some(pending) = self.pending_transfers.remove(&call) {
-                let _ = pending.reply.send(TRANSFER_OK);
+            let Some(pending) = self.pending_transfers.remove(&call) else {
+                continue;
+            };
+            // The verdict's own door, so a retry answers behind the ends that
+            // frame posted rather than beside them, and a refused post leaves
+            // the entry for the next iteration's retry instead of going out.
+            if matches!(
+                self.answer_after_teardown(&pending.reply, TRANSFER_OK),
+                TeardownAnswer::Backlog
+            ) {
+                self.pending_transfers.insert(call, pending);
             }
         }
     }
+
+    /// Publish a parked call's answer **behind** the teardown its delete
+    /// queued (Q451's review FIX D).
+    ///
+    /// The pin kills the session inside the delete (`Scene.cs` 2938-2939 at
+    /// Pin10 `7dbaf74dd6`), so the statement after the call never runs, and the
+    /// recording of that block carries no say at all after it. Ferroan's delete
+    /// records the caller's script ends and
+    /// [`super::script_ends::drain_script_ends`] posts them, but a post only
+    /// queues: the thread retires the session when it **handles** the command,
+    /// and an answer published from this thread reaches the lane's queue while
+    /// the teardown still waits its turn. The thread's own pass order then
+    /// applies the answer first — its lane step runs ahead of its command
+    /// drain — so the return is guarded against a session the thread has not
+    /// retired yet, and a deleted script resumes into the statement after its
+    /// own call.
+    ///
+    /// The answer therefore rides the thread's one command channel behind the
+    /// ends rather than going out from here
+    /// ([`ferroan_scripting::ScriptThread::lane_answer`]), and the order is the
+    /// channel's and not a timing: by the time that command runs the session is
+    /// gone, so the lane's return is a late one and its guard drops it. The
+    /// post takes one [`script.command-queue`](../../../docs/limits/script.command-queue.md)
+    /// slot beside the end's own, which the queue's bound already reports, and
+    /// no bound of its own — the register the parked call sits in is bounded by
+    /// [`script.region-held`](../../../docs/limits/script.region-held.md).
+    fn answer_after_teardown(&self, reply: &Sender<i32>, value: i32) -> TeardownAnswer {
+        let Some(thread) = self.script_clock.thread.as_ref() else {
+            // No thread: no session was ever held on it, so nothing is left
+            // able to run after the answer and it goes out as it always did.
+            let _ = reply.send(value);
+            return TeardownAnswer::Sent;
+        };
+        match thread.lane_answer(reply.clone(), value) {
+            Ok(()) => TeardownAnswer::Queued,
+            Err(StatsError::Backlog) => TeardownAnswer::Backlog,
+            Err(StatsError::Closed) => {
+                // The thread has stopped: the region is closing, the sessions
+                // go with it and nothing can run after the answer either.
+                let _ = reply.send(value);
+                TeardownAnswer::Sent
+            }
+        }
+    }
+}
+
+/// What publishing a parked call's answer behind its teardown did
+/// (Q451's review FIX D).
+pub(super) enum TeardownAnswer {
+    /// The thread's command channel took it. The answer runs behind every
+    /// command queued ahead of it — the object's script ends above all — so the
+    /// session is retired before the lane can apply it, and the lane's own
+    /// return for it is the late answer the guard drops.
+    Queued,
+    /// The queue was full. The caller keeps the entry for a later frame, as it
+    /// does an end the same queue refused.
+    Backlog,
+    /// No thread, or it has stopped: the answer went straight out, the region
+    /// closing and the sessions going with it.
+    Sent,
 }
 
 // ── The expiry clock a region restart opens with (Q451) ────────────────────

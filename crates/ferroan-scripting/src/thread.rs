@@ -1293,6 +1293,26 @@ enum Command {
     EndScripts {
         items: Vec<Uuid>,
     },
+    /// Publish a lane's answer from this thread's own command loop, behind
+    /// every command queued ahead of it (Q451's review FIX D).
+    ///
+    /// The frame posts this straight after the [`Command::EndScripts`] a
+    /// deleted object's scripts need, and the channel's order is the whole
+    /// point. An answer published from the frame thread instead reaches the
+    /// lane's queue while the teardown still waits its turn, and this thread's
+    /// own pass order applies it first — [`lane_step`] runs ahead of the
+    /// command drain — so the return is guarded against a session the thread
+    /// has not retired yet and a deleted script resumes into the statement
+    /// after its own call. Here `end_session` has run by the time the reply is
+    /// fed, so the lane's return is a late one and the guard drops it.
+    ///
+    /// No reply and no completion of its own: the send is the whole command,
+    /// and a receiver gone with its session drops it as the pin's
+    /// `PostScriptEvent` drops one.
+    LaneAnswer {
+        reply: Sender<i32>,
+        value: i32,
+    },
     /// One region frame: fold the measured time and store the frame's
     /// dilation, and its sim FPS when it carries one. The frame does not
     /// wait for it.
@@ -6691,6 +6711,21 @@ impl ScriptThread {
         })
     }
 
+    /// Publish a lane's answer behind every command already queued
+    /// (Q451's review FIX D).
+    ///
+    /// The frame calls this for the parked `llTransferOwnership` whose delete
+    /// has just recorded the caller's script ends, straight after
+    /// [`Self::end_scripts`] has posted them, so the answer cannot reach the
+    /// lane's queue before the thread has retired the session — see
+    /// [`Command::LaneAnswer`]. The post is the command channel's
+    /// non-blocking send and the frame never waits: a full queue comes back as
+    /// [`StatsError::Backlog`] and the caller keeps the answer for a later
+    /// frame, as it does an end. An empty value is answered like any other.
+    pub fn lane_answer(&self, reply: Sender<i32>, value: i32) -> Result<(), StatsError> {
+        self.submit_stats(Command::LaneAnswer { reply, value })
+    }
+
     /// Puts `gate` in front of every `os*` name the scripts on this thread
     /// call from now on (Q418, D167, Q345). While `AllowOSFunctions` is false
     /// ([`OsslGate::check`] refuses), a call of an `os*` name that no row has
@@ -9150,6 +9185,13 @@ fn script_main(
                 for item in items {
                     end_session(&mut lane, &mut started, &mut region_host, &runtime, item);
                 }
+            }
+            Command::LaneAnswer { reply, value } => {
+                // Behind every `EndScripts` queued ahead of it, so the session
+                // this answers for is already retired and the lane's own return
+                // is the late one the guard drops (Q451's review FIX D). A
+                // receiver gone with its session drops the value here too.
+                let _ = reply.send(value);
             }
             Command::RezStartParam { id, reply } => {
                 let _ = reply.send(rez_starts.get(&id).copied());

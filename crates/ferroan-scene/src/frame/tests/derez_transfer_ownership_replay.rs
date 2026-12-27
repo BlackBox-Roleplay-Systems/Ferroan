@@ -151,13 +151,15 @@
 //! `Scene.cs` 2466-2487, 6024); two parked calls on one root answering their
 //! own verdicts, so a COPY's success leaves the host for a TAKE's failure
 //! (10642-10650); the flags-0 leg deeding the object to the recipient's own active
-//! group, an NPC's rather than nil (3981 over 3928); and a successful TAKE
-//! holding its 0 while the deleted object's script end still waits for the
-//! thread's command queue, so the continuation cannot run the statement
-//! after its own deletion (`Scene.cs` 2938-2939).
+//! group, an NPC's rather than nil (3981 over 3928); a successful TAKE holding
+//! its 0 while the deleted object's script end still waits for the thread's
+//! command queue, so the continuation cannot run the statement after its own
+//! deletion (`Scene.cs` 2938-2939); and the same TAKE's retry answered through
+//! that thread's own command loop, behind the end its delete recorded and
+//! refused with it while the queue is full.
 
 use super::*;
-use ferroan_scripting::{DEBUG_CHANNEL, RegionNote, RunState, SceneArgs};
+use ferroan_scripting::{DEBUG_CHANNEL, RegionNote, RunState, SceneArgs, StartRouting, StatsError};
 use std::sync::Mutex;
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
@@ -2700,10 +2702,12 @@ fn the_flags_zero_leg_deeds_the_object_to_the_recipients_own_group() {
 /// value waits with it — [`Scene::publish_deferred_transfers`] is the frame
 /// loop's retry.
 ///
-/// The refusal itself cannot be raised from here: the queue is the script
-/// thread's private one and its only full state is a held command the scene
-/// crates cannot post, so this witness is the retry's own half — the value held
-/// while the end is in the store, and answered once the drain has it out.
+/// The refusal raised here is the store's own: this scene holds no script
+/// thread, so `Scene::answer_after_teardown` takes its no-thread branch and the
+/// answer goes out with no teardown behind it at all. The queue's refusal is
+/// the witness below, which runs a real thread and a real session and reaches
+/// the full state the way the frame itself does — by posting ends until the
+/// queue refuses one.
 #[test]
 fn a_successful_take_holds_its_answer_while_the_teardown_waits_for_the_queue() {
     let mut scene = bare_scene();
@@ -2753,4 +2757,153 @@ fn a_successful_take_holds_its_answer_while_the_teardown_waits_for_the_queue() {
         scene.pending_transfers.is_empty(),
         "the answered transfer stayed parked"
     );
+}
+
+/// The item the queue's filler ends name: one the region never held, so the
+/// thread retires nothing and a filler spends a command slot and no more.
+const DTO_FILLER_ITEM: u128 = 0x451_0000_0000_0000_01FE;
+
+/// Back the script thread's command queue up until a post of its own is
+/// refused — the one full state the scene crates can reach, and the way the
+/// frame reaches it, since the frame's own post to that queue is
+/// `ScriptThread::end_scripts` and it never waits.
+///
+/// The bound is a producer's rather than the queue's depth: the thread drains
+/// commands as they are posted, so the number of accepted fills varies with the
+/// host and the loop posts until the queue itself says no.
+fn dto_backlog_queue(script: &ScriptThread) {
+    let filler = Uuid::from_u128(DTO_FILLER_ITEM);
+    for _ in 0..1024 {
+        match script.end_scripts(&[filler]) {
+            Ok(()) => {}
+            Err(StatsError::Backlog) => return,
+            Err(other) => panic!("the command queue refused the filler end as {other:?}"),
+        }
+    }
+    panic!("the command queue never refused a post, so it is not the depth it reports");
+}
+
+/// A successful TAKE whose retry's own post the script thread's command queue
+/// refuses (Q451's review FIX D). The answer rides that thread's channel behind
+/// the end the delete recorded, so the thread retires the session before the
+/// value reaches the lane, and the pin's recording of the block
+/// (`derez-transfer-ownership.txt:69-74`, which carries no `said` line at all)
+/// shows the statement after the call never running. A value
+/// published from the frame thread instead reaches the lane's queue while the
+/// teardown still waits its turn, and this thread's pass order — its lane step
+/// runs ahead of its command drain — applies that return against a session it
+/// has not retired yet, so the deleted script resumes into the statement after
+/// its own call.
+///
+/// This is the queue retry's own half, and it runs a real thread with a real
+/// held session: the frame's drain posts the end while the queue still has
+/// room, the queue is then backed up, and the retry's post is refused for sure
+/// rather than by a timing. The witness below the store's own refusal, which
+/// holds no thread and so answers with no teardown behind it at all.
+#[test]
+fn a_successful_take_holds_its_answer_while_the_queues_own_post_is_refused() {
+    let mut scene = bare_scene();
+    let item = Uuid::from_u128(DTO_ITEM);
+    /// The identifier the parked TAKE is held under.
+    const CALL: u64 = 8;
+    /// The root its delete took. The retry reads the store and the register
+    /// alone, so no stored group has to answer for it.
+    const ROOT: u32 = 8;
+    /// A script whose handler says nothing: the session is here for the thread
+    /// to hold and retire, not for its output.
+    const QUIET: &str = "default {\n    state_entry()\n    {\n    }\n}\n";
+
+    let script = Arc::new(ScriptThread::start().expect("the script thread started"));
+    let start = script
+        .region_start(
+            item,
+            Uuid::nil(),
+            QUIET.as_bytes(),
+            REGION_START_ARRIVAL.change,
+            true,
+            Box::new(|_: RegionNote| {}) as RegionSink,
+            StartRouting {
+                object: Uuid::from_u128(DTO_HOST_PART),
+                flags: 0,
+                layout: shipped_layout(),
+            },
+            None,
+        )
+        .expect("the region start was accepted");
+    assert!(
+        start.queued_state_entry,
+        "the start queued no state_entry, so the session below is not the one the frame's request would hold"
+    );
+    scene.script_clock.thread = Some(Arc::clone(&script));
+    assert!(
+        script
+            .session_state(item)
+            .expect("the thread answered")
+            .is_some(),
+        "the start held no session for the deleting script"
+    );
+
+    // The frame's drain posts the end while the queue still has room, so the
+    // store holds nothing and the retry reads the call as ready. This is the
+    // post `drain_script_ends` makes; the scene holds no stored group to record
+    // one from, and the thread is what retires the session either way.
+    script
+        .end_scripts(&[item])
+        .expect("the command queue took the end");
+
+    // Now back the queue up, which is the state the retry's own post meets.
+    dto_backlog_queue(&script);
+
+    let (tx, rx) = mpsc::channel();
+    scene.pending_transfers.insert(
+        CALL,
+        PendingTransfer {
+            root: ROOT,
+            item,
+            take: true,
+            deleted: true,
+            reply: tx,
+        },
+    );
+
+    scene.publish_deferred_transfers();
+    assert!(
+        rx.try_recv().is_err(),
+        "the retry published the parked TAKE's answer from the frame thread while the thread's command queue was full, so the value could reach the lane ahead of the end the delete recorded and the deleted script resume"
+    );
+    assert!(
+        scene.pending_transfers.contains_key(&CALL),
+        "the transfer whose answer the queue refused left the frame's register of parked transfers"
+    );
+
+    // The queue drains on the thread's own loop and a later frame's retry then
+    // answers, behind the end already posted and ahead of nothing the session
+    // still needs.
+    let until = Instant::now() + DTO_WAIT;
+    let answered = loop {
+        scene.publish_deferred_transfers();
+        if let Ok(value) = rx.try_recv() {
+            break value;
+        }
+        assert!(
+            Instant::now() < until,
+            "the retry never answered the parked TAKE once the queue had drained"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!(answered, DTO_ANSWER_OK);
+    assert!(
+        scene.pending_transfers.is_empty(),
+        "the answered transfer stayed parked"
+    );
+    assert!(
+        script
+            .session_state(item)
+            .expect("the thread answered")
+            .is_none(),
+        "the answer reached the lane while the session its delete ended was still held, so the deleted script could resume into the statement after its own call"
+    );
+    // `ScriptThread`'s own `Drop` stops the thread when this scope ends and the
+    // scene's handle and this one have both gone.
+    drop(scene);
 }
