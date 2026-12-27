@@ -1912,8 +1912,7 @@ mod tests {
             tape.recv(&update(&ids, blocks));
         }
         assert!(
-            tape
-                .records
+            tape.records
                 .iter()
                 .all(|record| record.bytes.len() <= ferroan_protocol::packet::MAX_DATAGRAM),
             "a synthetic datagram past MAX_DATAGRAM would be skipped by the walk"
