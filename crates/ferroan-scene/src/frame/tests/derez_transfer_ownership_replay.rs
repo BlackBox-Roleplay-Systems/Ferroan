@@ -142,7 +142,10 @@
 //! 21688, 10628); MAKE_TEMP starting the object's 60-second lifetime on the
 //! first transition to the bit alone and the sweep the clock reached deleting
 //! an expired unoccupied box (`SceneObjectPart.cs` 2158-2169, `Scene.cs`
-//! 6024); the flags-0 leg deeding the object to the recipient's own active
+//! 6024); the frame loop's own frame running that sweep on its 180th frame and
+//! on no other (`Scene.cs` 1857, 391), the expired unoccupied box leaving
+//! there, a box whose clock has not run out and one a sitter sits on staying;
+//! the flags-0 leg deeding the object to the recipient's own active
 //! group, an NPC's rather than nil (3981 over 3928); and a successful TAKE
 //! holding its 0 while the deleted object's script end still waits for the
 //! thread's command queue, so the continuation cannot run the statement
@@ -183,6 +186,10 @@ const DTO_STRANGER_BOX: u128 = 0x4524;
 /// The NPC the flags-0 leg deeds to in the side tests below: the one agent the
 /// frame holds an active group for, a viewer's answered on the client side.
 const DTO_NPC: u128 = 0x4525;
+/// The two further boxes the sweep's own gate test seeds: one whose 60-second
+/// clock has not run out and one it has, with a sitter on it.
+const DTO_HELD_BOX: u128 = 0x4526;
+const DTO_SEATED_BOX: u128 = 0x4527;
 
 /// The scripted prim's LSL item — this replay's own key, over the pinned
 /// ones: the recording never prints an item id.
@@ -2176,6 +2183,158 @@ fn make_temp_starts_the_lifetime_once_and_the_sweep_deletes_what_expired() {
     assert!(
         scene.objects.local_id_of_uuid(host).is_some(),
         "the sweep took the host with it: only the temporary box's clock ran"
+    );
+}
+
+/// The sweep's own gate, on the frame loop's own count. `Scene.Update` counts
+/// the frame and then tests it, running `CleanTempObjects` every
+/// `TEMP_CLEAN_EVERY_FRAMES`-th frame (`Scene.cs` 1857, 391, 6010-6030 at
+/// Pin10 `7dbaf74dd6`), the pin handing it to the thread pool behind
+/// `m_cleaningTemps` (1859-1861) where the frame thread runs it outright.
+///
+/// The test above calls `Scene::clean_temp_objects` by hand, so the gate and
+/// its cadence were the one wiring no case reached: a region no test drives
+/// through the loop would sweep its temporary objects on no schedule at all,
+/// and deleting the call from the loop's frame — or moving its 180 — would
+/// leave every test green. This one drives that frame and reads three boxes
+/// out of the region, each marked temporary through the derez call the way the
+/// test above marks its own: the expired and unoccupied one leaves on the
+/// gate's own multiple and on no other frame, the one whose clock has not run
+/// out stays, and the expired one a sitter sits on stays (6024's
+/// `GetSittingAvatarsCount() == 0`).
+#[test]
+fn the_frame_ticks_sweep_the_temporary_objects_on_their_own_cadence() {
+    let interest = crate::culling::settings(true, false, 5000.0, 32.0);
+    let mut scene = object_scene(
+        vec![
+            dto_group(vec![dto_blank_part(
+                DTO_HOST_PART,
+                DTO_OWNER,
+                "own-box",
+                DTO_AT_HOST,
+                DTO_OWNER,
+                DTO_MASKS_ALL,
+            )]),
+            dto_group(vec![dto_blank_part(
+                DTO_TEMP_BOX,
+                DTO_OWNER,
+                "temp-box",
+                DTO_AT_STRIDE_0,
+                DTO_HOST_PART,
+                DTO_MASKS_ALL,
+            )]),
+            dto_group(vec![dto_blank_part(
+                DTO_HELD_BOX,
+                DTO_OWNER,
+                "held-box",
+                DTO_AT_STRIDE_1,
+                DTO_HOST_PART,
+                DTO_MASKS_ALL,
+            )]),
+            dto_group(vec![dto_blank_part(
+                DTO_SEATED_BOX,
+                DTO_OWNER,
+                "seated-box",
+                DTO_AT_STRIDE_2,
+                DTO_HOST_PART,
+                DTO_MASKS_ALL,
+            )]),
+        ],
+        interest,
+    );
+    let temp = Uuid::from_u128(DTO_TEMP_BOX);
+    let held = Uuid::from_u128(DTO_HELD_BOX);
+    let seated = Uuid::from_u128(DTO_SEATED_BOX);
+    let make_temp = |scene: &mut Scene, key: u128, what: &str| {
+        assert_eq!(
+            dto_int(
+                &scene.scene_derez_object_flags(&dto_text_call(
+                    SCENE_DEREF_OBJECT_FLAGS,
+                    DTO_HOST_PART,
+                    DTO_ITEM,
+                    vec![dto_key_bytes(key)],
+                    vec![DTO_DEREF_MAKE_TEMP],
+                )),
+                what
+            ),
+            1,
+            "the MAKE_TEMP flag did not mark {what} temporary"
+        );
+    };
+    make_temp(&mut scene, DTO_TEMP_BOX, "the expired box");
+    make_temp(&mut scene, DTO_HELD_BOX, "the waiting box");
+    make_temp(&mut scene, DTO_SEATED_BOX, "the seated box");
+
+    // A sitter on the seated box, through the door the NPC sit writes: the
+    // body's own seat, which `npc_sitters_of_group` reads.
+    let sitter = Uuid::from_u128(DTO_TARGET);
+    arrive_in(&mut scene, sitter, DTO_AT_STRIDE_2);
+    let seated_root = scene
+        .objects
+        .local_id_of_uuid(seated)
+        .expect("the seated box entered the scene");
+    scene
+        .presences
+        .get_mut(&sitter)
+        .expect("the arrival")
+        .body
+        .set_sit(crate::motion::SitSeat {
+            part: seated,
+            group_local_id: seated_root,
+            offset: [0.0, 0.0, 0.0],
+        });
+    assert!(
+        !scene.npc_sitters_of_group(seated_root).is_empty(),
+        "the sitter is not on the seated box, so its stay witnesses nothing"
+    );
+
+    // Both expired clocks, back-dated past the pin's 60 seconds: the sweep
+    // reads `Instant::now()` on the gate's frame, so the deadline has to be
+    // behind it already.
+    let past = Instant::now()
+        .checked_sub(DTO_TEMP_LIFETIME * 2)
+        .expect("the instant is earlier than the pin's lifetime");
+    let temp_root = scene
+        .objects
+        .local_id_of_uuid(temp)
+        .expect("the temporary box entered the scene");
+    scene.temp_expiry.insert(temp_root, past);
+    scene.temp_expiry.insert(seated_root, past);
+
+    let mut frames = 0;
+    let mut left_on: Option<u64> = None;
+    for _ in 0..TEMP_CLEAN_EVERY_FRAMES {
+        frames = tick(&mut scene, None, frames);
+        if left_on.is_none() && scene.objects.local_id_of_uuid(temp).is_none() {
+            left_on = Some(frames);
+        }
+    }
+    assert_eq!(
+        left_on,
+        Some(TEMP_CLEAN_EVERY_FRAMES),
+        "an expired temporary box left the region on a frame other than the \
+         sweep's own gate, so the loop's frame does not run it on the pin's \
+         cadence (Scene.cs 1857, 6010-6030)"
+    );
+    assert!(
+        scene.objects.local_id_of_uuid(held).is_some(),
+        "the sweep deleted a temporary box whose 60-second clock had not run \
+         out, so the gate's own deadline is not the sweep's"
+    );
+    assert!(
+        scene.objects.local_id_of_uuid(seated).is_some(),
+        "the sweep deleted a temporary box a sitter sits on (Scene.cs 6024)"
+    );
+    assert!(
+        !scene.temp_expiry.contains_key(&temp_root),
+        "the swept box's entry stayed on the frame's clock"
+    );
+    assert!(
+        scene
+            .objects
+            .local_id_of_uuid(Uuid::from_u128(DTO_HOST_PART))
+            .is_some(),
+        "the sweep took a box that is not temporary with it"
     );
 }
 
