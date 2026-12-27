@@ -8226,7 +8226,7 @@ pub unsafe extern "C" fn ferroan_scene_call(
     let args = unsafe { &*args };
     // The pause slot belongs to the call in flight: a previous call on this
     // thread left nothing in it, and the arm below sets it only for a
-    // `ValueDelayed` answer this call reads back below.
+    // `ValueDelayed` answer or a shouted refusal this call reads back below.
     SCENE_PAUSE.with(|slot| *slot.borrow_mut() = None);
     // The thread's host context: the bridge the region frame installed and
     // the part the driven session belongs to. A script the region did not
@@ -8286,7 +8286,20 @@ pub unsafe extern "C" fn ferroan_scene_call(
             }
             status
         }
-        Err(status) => status,
+        Err(status) => {
+            // A throw the frame answered with a diagnostic it had already
+            // spoken inside the call carries that shout into the slot, and the
+            // shim speaks it before it raises the kill (Q502's review). A
+            // refusal with nothing spoken before it leaves the slot empty and
+            // [`write_scene_pause`] writes nothing into it, so the gate's kill,
+            // the decode's refusal and every plain `Failed` are unchanged. The
+            // null test is the one [`encode_scene_result`] makes above: a slot
+            // this entry was never given is not one to write a block into.
+            if status == SCENE_THROW && !result.is_null() {
+                write_scene_pause(result);
+            }
+            status
+        }
     }
 }
 
@@ -8376,6 +8389,24 @@ fn scene_arm(
         }
         SceneAnswer::Failed(text) => {
             write_err(err, err_cap, &text);
+            Err(SCENE_THROW)
+        }
+        // A refusal the frame gave after the pin had already spoken inside the
+        // call: the shout goes to the thread's slot the way
+        // [`SceneAnswer::ValueDelayed`]'s does, and [`ferroan_scene_call`]
+        // writes the slot into the result on this status so the shim speaks it
+        // before it raises the kill. The order is the pin's — the projector's
+        // missing texture speaks at 7701 through 662 and `case PRIM_TYPE`'s
+        // conversion throws at 8398 — and the sleep stays zero, because the
+        // kill suspends nothing.
+        SceneAnswer::FailedShouted { shout, message } => {
+            SCENE_PAUSE.with(|slot| {
+                *slot.borrow_mut() = Some(ScenePause {
+                    sleep_ms: 0,
+                    shout: Some(shout.into_bytes()),
+                });
+            });
+            write_err(err, err_cap, &message);
             Err(SCENE_THROW)
         }
     }
@@ -8629,9 +8660,11 @@ fn encode_scene_result(
 /// block — written the way [`write_scene_text`] writes a text answer's, and
 /// freed by the shim with [`ferroan_scene_free_result`] after it spoke the
 /// shout. The slot the thread's arm set is taken here, so a second read of
-/// it finds nothing. The result slot is the one [`encode_scene_result`]
-/// just wrote a value status into: it checked the null itself, and a null
-/// slot answered [`SCENE_INTERNAL`], outside the range this runs for.
+/// it finds nothing. It runs for a value status, whose slot
+/// [`encode_scene_result`] just wrote and checked the null of, and for the
+/// throw a shouted refusal answers, whose caller tests the slot for null
+/// before this runs; the two share the empty-slot return, so a refusal with
+/// nothing spoken writes nothing.
 fn write_scene_pause(result: *mut FerroanSceneResult) {
     let Some(pause) = SCENE_PAUSE.with(|slot| slot.borrow_mut().take()) else {
         return;

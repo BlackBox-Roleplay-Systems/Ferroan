@@ -7173,7 +7173,17 @@ impl StoredScene {
         if effect.child_shape && local_id != root {
             runtime.rezzed.insert(root, viewer_cache::utc_ticks());
         }
-        self.stamp_changed(&mut runtime, root, window);
+        // `HasGroupChanged`, and the one appearance write that never sets it.
+        // `PRIM_TYPE` case 7's curve survives the sculpt helper's 8942 `return`
+        // (`LSLSystemAPI.cs` 8481), and the helper's `UpdateShape` — the only
+        // writer of the flag (`SceneObjectPart.cs` 5239) — does not run, so the
+        // group stays clean: the part above keeps the byte and its cached update
+        // block keeps the curve, and the root stays out of `dirty` for the next
+        // `collect_backup` to take. Every other edit here reaches a part setter
+        // that sets it, which is what `AppearanceEdit::marks_group` reads.
+        if edit.marks_group() {
+            self.stamp_changed(&mut runtime, root, window);
+        }
         effect
     }
 
@@ -12186,6 +12196,7 @@ mod appearance_tests {
             kind: 0x20,
             in_use: true,
             data: vec![0; 16],
+            floats: None,
         }
     }
 
@@ -16837,6 +16848,7 @@ mod animation_tests {
             kind: 0x20,
             in_use: true,
             data: vec![0; 16],
+            floats: None,
         };
         let effect = scene.apply_appearance(root_id, &edit);
         assert!(effect.stored, "the edit did not land: {effect:?}");
