@@ -970,16 +970,21 @@ pub(crate) const BOT_PROFILE_BYTES: usize = 1024;
 /// two at the pin; a Rust `chars().count()` would count it one.
 pub(crate) const PROFILE_ABOUT_CHARACTERS: usize = 255;
 
-/// The bound's two ties, compile-time so neither can lapse silently, beside
+/// The bound's three ties, compile-time so none can lapse silently, beside
 /// Q630's chat tie above. The first is the value the limit's own file documents;
-/// the second is the arithmetic that file is justified by — the pin's cut leaves
-/// at most 255 code units (`NPCAvatar.cs` 101–111) and one code unit carries at
-/// most three UTF-8 bytes, so at most 765. A bound under that refuses a text the
-/// pin's own setter keeps whole, which is the divergence this row would then be
-/// introducing rather than bounding.
+/// the second is the pin's cut itself, `NPCAvatar.cs` 101–111 taking
+/// `value.Substring(0, 255)` behind a `value.Length > 255` — a tie and not a
+/// test's expected value, because every cut assertion in the suite reads this
+/// constant and a wrong one therefore cannot go red; the third is the arithmetic
+/// the limit's file is justified by — the pin's cut leaves at most 255 code units
+/// and one code unit carries at most three UTF-8 bytes, so at most 765. A bound
+/// under that refuses a text the pin's own setter keeps whole, which is the
+/// divergence this row would then be introducing rather than bounding.
 const _: () = assert!(
-    BOT_PROFILE_BYTES == 1024 && BOT_PROFILE_BYTES >= 3 * PROFILE_ABOUT_CHARACTERS,
-    "BOT_PROFILE_BYTES must stay the documented 1024 and not below the pin's 765"
+    BOT_PROFILE_BYTES == 1024
+        && PROFILE_ABOUT_CHARACTERS == 255
+        && BOT_PROFILE_BYTES >= 3 * PROFILE_ABOUT_CHARACTERS,
+    "BOT_PROFILE_BYTES must stay 1024, the cut the pin's 255 and the bound not below 765"
 );
 
 /// The route the two profile doors report under (Q637). One bound and one route
