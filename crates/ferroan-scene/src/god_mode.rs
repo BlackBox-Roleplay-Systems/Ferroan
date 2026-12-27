@@ -29,6 +29,8 @@
 //      CanBeGod 156-159, UpdateGodLevels 161-198 and RequestGodMode
 //      213-222)
 // at Pin10 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
 
 //! `GodController`'s mutable god levels (Q858).
 //!
