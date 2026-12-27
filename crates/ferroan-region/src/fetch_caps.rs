@@ -1340,31 +1340,34 @@ impl FetchCaps {
         let Some(mut item) = found.filter(|item| item.owner == pending.agent_id) else {
             return save_error("Failed to update inventory item asset", pending.item_id);
         };
-        // The switch at 337 reads the item's `InvType`, and the two arms this
-        // part serves are the two the offer's type check let through. A
-        // notecard refusal sends `SendAgentAlertMessage("Insufficient
+        // The switch at 337 reads the item's `InvType` and has **no default**:
+        // an item whose inventory type is neither notecard nor script falls
+        // straight through to the store, with no permission check and no
+        // alert. Its `AssetType` matched the cap at the offer, because
+        // `ItemAssetType` (145-155) reads the asset type alone, and the
+        // recording's `an-inconsistent-item` case is exactly that — the pin
+        // admits the offer and stores the replacement
+        // (`InventoryAccessModule.cs` 337, 412, `cases.json` 3581). No viewer
+        // sends one, since the pin's own inventory service restores an item's
+        // `InvType` and `AssetType` from what is already stored
+        // (`XInventoryService.cs` 677-704).
+        //
+        // The two arms this part serves check behind `m_bypassPermissions`
+        // (`PermissionsModule.cs` 1446 and 2086), which `permissions_bypass`
+        // carries. A notecard refusal sends `SendAgentAlertMessage("Insufficient
         // permissions to edit notecard", false)` and returns `UUID.Zero`
         // (341-345); a script's sends the same with "script" (352-356). The
         // two successes send `SendAlertMessage("Notecard updated")` and
         // `SendAlertMessage("Script updated")` (347 and 358), which Ferroan
         // has no public door for and so does not send;
-        // `docs/found/Q857.md` records both. Both checks sit behind
-        // `m_bypassPermissions` (`PermissionsModule.cs` 1446 and 2086), which
-        // `permissions_bypass` carries.
-        if !matches!(item.inv_type, SAVE_INV_NOTECARD | SAVE_INV_LSL) {
-            // 337 switches on `InvType` and has no default, so the pin stores
-            // an item whose inventory type is neither notecard nor script:
-            // its `AssetType` matched the cap at the offer, because
-            // `ItemAssetType` (145-155) reads the asset type alone, and the
-            // recording's `an-inconsistent-item` case is exactly that.
-            // Ferroan refuses instead of storing an asset of an inventory type
-            // the cap never offered. No viewer sends one, since the pin's own
-            // inventory service restores an item's `InvType` and `AssetType`
-            // from what is already stored (`XInventoryService.cs` 677-704).
-            // `docs/found/Q857.md` records the divergence.
-            return save_error("Failed to update inventory item asset", pending.item_id);
-        }
-        if !self.permissions_bypass && !can_edit_item(&item) {
+        // `docs/found/Q857.md` records both. The switch's four other arms —
+        // AnimationSet (361), Gesture (379), Settings (390) and Material
+        // (401) — belong to the row's second part and, like the pin's default,
+        // fall through.
+        if matches!(item.inv_type, SAVE_INV_NOTECARD | SAVE_INV_LSL)
+            && !self.permissions_bypass
+            && !can_edit_item(&item)
+        {
             return save_error("Failed to update inventory item asset", pending.item_id);
         }
         // 412-416: `CreateAsset` takes the item's own name and description,
@@ -5102,10 +5105,15 @@ mod tests {
         );
     }
 
-    /// The save's own refusals (`InventoryAccessModule.cs` 324-420 through
-    /// `UpdateItemAsset.cs` 442-448). Each answers the one error the pin
-    /// writes when `OnUpLoad` returned `UUID.Zero`, with the item's id as its
-    /// identifier, and each consumes the path.
+    /// The save's own refusals, and only those three: no item (326-331), an
+    /// item the agent does not own (333-334), and an item whose arm of the
+    /// switch at 337 refuses it behind `m_bypassPermissions` (341-345 for a
+    /// notecard, 352-356 for a script). Each answers the one error the pin
+    /// writes when `OnUpLoad` returned `UUID.Zero` (`UpdateItemAsset.cs`
+    /// 442-448), with the item's id as its identifier, and each consumes the
+    /// path. A fourth gate the offer runs — the item's asset type — is not
+    /// re-run here; `a_save_stores_an_item_whose_type_is_neither_caps_own`
+    /// covers it.
     #[tokio::test]
     async fn a_save_refuses_what_the_item_is_not() {
         let loopback = std::net::IpAddr::from([127, 0, 0, 1]);
@@ -5123,28 +5131,10 @@ mod tests {
                 "the item is another agent's by the save",
             ),
             (
-                vec![SaveItem::Notecard, SaveItem::WrongType],
-                true,
-                true,
-                "the item's type changed between the two reads",
-            ),
-            (
                 vec![SaveItem::NoEdit, SaveItem::NoEdit],
                 true,
                 true,
                 "the agent may not edit it",
-            ),
-            (
-                vec![SaveItem::Notecard, SaveItem::Notecard],
-                false,
-                true,
-                "the store refuses",
-            ),
-            (
-                vec![SaveItem::Notecard, SaveItem::Notecard],
-                true,
-                false,
-                "the write refuses",
             ),
         ];
         for (items, store, update, why) in cases {
@@ -5184,6 +5174,67 @@ mod tests {
                 "{why}: the path is consumed"
             );
         }
+    }
+
+    /// A save whose item is of a type neither cap offers by the second read
+    /// (`InventoryAccessModule.cs` 326-334 and the defaultless switch at 337).
+    /// The asset-type gate runs at the offer alone: `ItemAssetType`
+    /// (`UpdateItemAsset.cs` 145-155) is called from `UpdateInventoryItemAsset`
+    /// (51-140) and nowhere else, and `CapsUpdateInventoryItemAsset` re-reads
+    /// the item at the save without re-checking its type. An item whose
+    /// inventory type is neither notecard nor script therefore falls straight
+    /// through the switch to 412, with no permission check and no alert, and
+    /// the save stores it. What it stores carries the item's **own** asset type,
+    /// which is what 412 passes to `CreateAsset` — not the cap's. The recording's
+    /// `an-inconsistent-item` case is this shape with the two type fields
+    /// disagreeing (`cases.json` 3581); no viewer sends one, since the pin's own
+    /// inventory service restores both from what is already stored
+    /// (`XInventoryService.cs` 677-704).
+    #[tokio::test]
+    async fn a_save_stores_an_item_whose_type_is_neither_caps_own() {
+        let loopback = std::net::IpAddr::from([127, 0, 0, 1]);
+        let rig = save_rig_with(
+            vec![
+                SaveAnswer::Kind(SaveItem::Notecard),
+                SaveAnswer::Kind(SaveItem::WrongType),
+            ],
+            true,
+            true,
+            false,
+        )
+        .await;
+        let path = offered_save(&rig, "UpdateNotecardAgentInventory", Some(loopback)).await;
+        let answer = rig
+            .caps
+            .handle(save_exchange(
+                save_agent(),
+                "",
+                &path,
+                b"bytes".to_vec(),
+                Some(loopback),
+            ))
+            .await;
+        assert_eq!(answer.status, StatusCode::OK);
+        let reply = from_xml(&answer.body).unwrap();
+        assert_eq!(
+            reply.get("state").as_str(),
+            "complete",
+            "the switch has no default, so an item of another type is stored"
+        );
+        assert_eq!(
+            reply.get("new_inventory_item").as_uuid(),
+            save_item_id(),
+            "and the item it stored for is the one the cap named"
+        );
+        assert_eq!(
+            rig.mock.stored_asset().type_code,
+            6,
+            "412 passes the item's own asset type, not the cap's 7"
+        );
+        assert!(
+            rig.caps.save.lock().unwrap().is_empty(),
+            "the path is consumed"
+        );
     }
 
     /// `m_bypassPermissions` (`PermissionsModule.cs` 1446 and 2086): while
@@ -5541,14 +5592,16 @@ mod tests {
     /// Pin10, and writes what they answered. Nothing below is produced by
     /// Ferroan's own encoder, so nothing here proves Ferroan to itself.
     ///
-    /// The four divergences `docs/found/Q857.md` records are asserted here
-    /// rather than skipped: `an-inconsistent-item`, whose inventory type the
-    /// pin's defaultless switch stores; `absent-presence`, whose scene presence
-    /// Ferroan's caps handlers cannot reach (D6); `at-the-bound` and
+    /// The three divergences `docs/found/Q857.md` records are asserted here
+    /// rather than skipped: `absent-presence`, whose scene presence Ferroan's
+    /// caps handlers cannot reach (D6); `at-the-bound` and
     /// `one-byte-over-the-bound`, whose bodies are past the caps listener's own
     /// eight-mebibyte bound and so never reach this cap's ten-million-byte one;
-    /// and the viewer alerts, asserted as the set Ferroan does not send. A
-    /// fifth difference has no witness: `Scene.StoreScriptCompileTarget`
+    /// and the viewer alerts, asserted as the set Ferroan does not send.
+    /// `an-inconsistent-item` was a fourth until the defaultless switch at 337
+    /// was ported as one: an item whose inventory type is neither notecard nor
+    /// script now stores here too. A fifth difference has no witness:
+    /// `Scene.StoreScriptCompileTarget`
     /// (`Scene.Inventory.cs` 720-731) keeps the editor's compile target in the
     /// item's flags, Ferroan reads the field and drops it, and both recorded
     /// script cases — one carrying `target` "mono", one none — record flags 0
@@ -5740,20 +5793,6 @@ mod tests {
                     "{name}: the transport's refusal carries no body"
                 ),
                 Some(recorded) => match name {
-                    "an-inconsistent-item" => {
-                        // The pin's `switch` (337) has no default, so it stores
-                        // an item whose inventory type is neither notecard nor
-                        // script, because the offer admitted it on the asset type
-                        // alone. Ferroan refuses it.
-                        assert_eq!(
-                            String::from_utf8_lossy(&body),
-                            format!(
-                                "<llsd><map><key>message</key><string>Failed to update inventory item asset</string><key>identifier</key><uuid>{}</uuid></map></llsd>",
-                                row.as_ref().expect("an item").id
-                            ),
-                            "{name}: Ferroan refuses what the pin stored"
-                        );
-                    }
                     "absent-presence" => {
                         // `Scene.CapsUpdateItemAsset` (743-750) answers a zero id
                         // when there is no presence; Ferroan's caps handlers have
@@ -5891,10 +5930,6 @@ mod tests {
                 (None, 1) => assert!(
                     name == "absent-presence",
                     "{name}: Ferroan stored where the pin refused"
-                ),
-                (Some(_), 0) => assert!(
-                    name == "an-inconsistent-item",
-                    "{name}: Ferroan stored nothing where the pin did"
                 ),
                 (.., count) => panic!("{name}: {count} asset documents for one save"),
             }
