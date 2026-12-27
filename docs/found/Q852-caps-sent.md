@@ -144,7 +144,7 @@ Three tables: the caps the pin's client-stack modules register (77 names, one ro
 | JoinGroupReply | `SendJoinGroupReply` (LLClientView.cs:4250) | — | nothing — dropped | P5.27 (Q761) |
 | KillObject | `SendKillObject` (LLClientView.cs:2374) | `entity_feed.rs` `AvatarPacket::Kill` | does | — |
 | LandStatReply | `SendLandStatReply` (LLClientView.cs:3611) | — | nothing — dropped | P5.21 (Q742) |
-| LayerData | `SendWindData` (LLClientView.cs:1900), called per client from `WindModule.WindUpdate` (`WindModule.cs:674`) | `wind.rs:715` `wind_update` (the version-deduped cache over `compress::wind_layer_data`) → `frame.rs:21165` `send_wind`, on the frame's own tick (`frame/run.rs:807`) → `circuit.rs:2664` `take_wind`, which `drain_wind` sends reliable and zero-coded | does | P5.81 (Q570) DONE (#638) |
+| LayerData | `SendWindData` (LLClientView.cs:1900), called per client from `WindModule.WindUpdate` (`WindModule.cs:674`) | `wind.rs` `wind_update` (the version-deduped cache over `compress::wind_layer_data`) → `frame.rs` `send_wind`, on the frame's own tick → `circuit.rs` `take_wind`, which `drain_wind` sends reliable and zero-coded | does | P5.81 (Q570) DONE (#638) |
 | LeaveGroupReply | `SendLeaveGroupReply` (LLClientView.cs:4275) | — | nothing — dropped | P5.27 (Q761) |
 | LoadURL | `SendLoadURL` (LLClientView.cs:3246) | — | nothing — dropped | P4.F3.4 (Q367) |
 | MoneyBalanceReply | `SendMoneyBalance` (LLClientView.cs:2320) | `entity_feed.rs` `AvatarPacket::MoneyBalanceReply` | does | — |
