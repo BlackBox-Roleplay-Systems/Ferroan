@@ -30119,6 +30119,35 @@ mod tests {
         }
     }
 
+    /// Q842b1 (P4.20d2a): the dispatch now runs on every heartbeat, and in a
+    /// region with nothing that wants events that costs nothing. Terrain alone is
+    /// that region — no prim and no presence — so the ring stays empty, the
+    /// tracker resolves no id, the dispatch accumulates no set and posts nothing:
+    /// [`Physics::collision_deliveries`] drains zero deliveries over twelve
+    /// heartbeats. The cost the pin's `ReportStep` placement
+    /// (`JoltScene.cs` 3076 at Pin9) brings with it is therefore not paid by a
+    /// region that holds no body to tell, and the frame's drain returns before
+    /// its loop.
+    #[test]
+    fn a_region_with_nothing_to_tell_posts_no_delivery() {
+        let _hold = hold_jolt();
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse("[Jolt]\nPhysicsStepRate = 0").unwrap();
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics.set_scene_terrain(&level_map(25.0)).unwrap();
+        let mut deliveries = Vec::new();
+        for _ in 0..12 {
+            physics.heartbeat(f64::from(dt)).unwrap();
+            assert_eq!(
+                physics.collision_deliveries(&mut deliveries),
+                0,
+                "a region of terrain alone delivered {}",
+                deliveries.len()
+            );
+        }
+        assert!(deliveries.is_empty());
+    }
+
     /// The frame path delivers reports: the worker's heartbeat steps the
     /// region scene and `scene_contacts` drains what the callbacks built. A
     /// wood box over the level map, created without a watcher: every report
@@ -30846,7 +30875,7 @@ mod tests {
             // The production caller's own three steps, one heartbeat at a time:
             // drain the ring, map every report through `dispatch_form`, and hand
             // the scene's avatars and those reports to one `ActorSets`.
-            // `thread.rs`'s `dispatch_avatar_planes` is the same three steps on
+            // `thread.rs`'s `dispatch_collisions` is the same three steps on
             // the worker's `Engine`; this runs them over a `RegionScene` directly
             // so the welded compound is the only support in the frame.
             let mut sets = crate::ActorSets::new();
@@ -69311,7 +69340,7 @@ mod tests {
     /// Q842a (P4.20d1): the frame's actor list resolves a prim, and the four
     /// user words on a body report are the only thing that resolves it.
     ///
-    /// This makes the two calls `thread.rs`'s `dispatch_avatar_planes` makes, in
+    /// This makes the two calls `thread.rs`'s `dispatch_collisions` makes, in
     /// its order, and reads what the second returns:
     /// [`crate::thread::contact_reports`], which is the drain and the
     /// conversion into the dispatch's own form, and
@@ -69621,7 +69650,7 @@ mod tests {
     /// every collision slice, so the ring fills with continuing reports and the
     /// frame's id set grows with the region rather than staying at the avatars.
     ///
-    /// The four phases are the sequence `thread.rs`'s `dispatch_avatar_planes`
+    /// The four phases are the sequence `thread.rs`'s `dispatch_collisions`
     /// runs, cut where this row separates it: the step, then
     /// [`crate::thread::contact_reports`], which is that function's own drain,
     /// then the two halves of [`crate::thread::dispatch_frame`] timed apart,

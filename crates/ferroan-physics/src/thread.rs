@@ -106,17 +106,19 @@ pub const REQUEST_QUEUE: usize = 256;
 ///
 /// One heartbeat's worth is what the bound has to hold, because the frame drains
 /// once per tick and the two are one to one: a post that is refused here is a
-/// delivery the frame would not have read this tick either. The rate the tracker
-/// sets is what makes the number small. `CollisionFrameTracker.MinRepeatSeconds`
-/// (0.13 s, `CollisionFrameTracker.cs` 45) opens only for the prim path, so a
-/// resting prim is delivered at most every 0.13 s — about one heartbeat in
-/// 1.43 at the 11 Hz frame time. The 300 resting boxes `docs/found/Q842.md`
-/// measures therefore ask for about 210 deliveries per heartbeat, and this depth
-/// is eight times that and covers a region with roughly 2,900 prims resting on
-/// another. The whole prim cap does not fit: 10,000 prims all in contact ask for
-/// about 7,000, and a region that fills the post drops the newest delivery and is
-/// counted under `physics.collision-deliveries`, the same rule the contact ring
-/// behind this one states.
+/// delivery the frame would not have read this tick either. One heartbeat's worth
+/// is one delivery per resting contacting prim, and that is a measured rate and
+/// not a guess: the P4.20d1 row of TASKS.md records 300 resting wood boxes asking
+/// for 72 000 deliveries over 240 beats, which is exactly one per box per beat,
+/// because `should_deliver_to_part` throttles an object contact to
+/// `CollisionFrameTracker.MinRepeatSeconds` (0.13 s, `CollisionFrameTracker.cs`
+/// 45) but returns a ground-only set every heartbeat and every one of those boxes
+/// rests on terrain. So this depth covers a region of some 2 000 resting prims and
+/// the whole 10 000-prim cap does not fit: a region that fills the post drops the
+/// newest delivery and is counted under `physics.collision-deliveries`, the same
+/// rule the contact ring behind this one states. The pin has no leg to fill — its
+/// `DispatchContacts` reaches the part door synchronously — so the drop is
+/// Ferroan's own and the price of the frame and the worker being two threads.
 pub const COLLISION_DELIVERIES: usize = 2048;
 
 std::thread_local! {
