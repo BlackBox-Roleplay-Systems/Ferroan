@@ -246,23 +246,67 @@ fn unreached(section: &str, line: &str) -> Option<&'static str> {
     }
 }
 
+/// One frame call the engine half reached on the bridge, recorded by
+/// [`ListenBridge`] as it lands: a release with the manager's count as it
+/// found the item and left it, or a permission end with the call's owner and
+/// item. The shim's own listen count cannot witness either — it reads 0
+/// through a release whether or not the reset reached the bridge — so Q850's
+/// review FIX reads the manager and this record instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BridgeCall {
+    Release {
+        item: Option<Uuid>,
+        found: usize,
+        left: usize,
+    },
+    End {
+        owner: SceneOwner,
+        item: Option<Uuid>,
+    },
+}
+
 /// The scene-call bridge the recording's scripts' `llListen` rides (Q366), as
 /// `reset_run.rs`'s: a real [`ListenManager`], so the session's `active_listens`
-/// rides the path the frame's own handlers take and not a stand-in's.
-struct ListenBridge(Mutex<ListenManager>);
+/// rides the path the frame's own handlers take and not a stand-in's. Every
+/// frame call the reset reaches is recorded as it lands (Q850's review FIX):
+/// the releases carry the count the manager held as found and left — one item
+/// per run, so the whole-manager count is the item's — and the permission ends
+/// carry the owner and item the call arrived with.
+struct ListenBridge {
+    listens: Mutex<ListenManager>,
+    calls: Mutex<Vec<BridgeCall>>,
+}
 
 impl ListenBridge {
     fn new() -> Arc<Self> {
-        Arc::new(Self(Mutex::new(
-            ListenManager::new(ListenLimits::default()),
-        )))
+        Arc::new(Self {
+            listens: Mutex::new(ListenManager::new(ListenLimits::default())),
+            calls: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// The registrations the manager holds — the frame's side of a reset,
+    /// which the shim's `active_listens` zeroes through the release whether
+    /// or not the reset reached the bridge.
+    fn listen_count(&self) -> usize {
+        self.listens
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .listen_count()
+    }
+
+    fn calls(&self) -> Vec<BridgeCall> {
+        self.calls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 }
 
 impl SceneBridge for ListenBridge {
     fn call(&self, call: SceneCall) -> SceneAnswer {
         let mut listens = self
-            .0
+            .listens
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let (Some(item), Some(channel)) = (call.item, call.args.ints.first()) else {
@@ -286,20 +330,37 @@ impl SceneBridge for ListenBridge {
     }
 
     /// The release the reset makes at a script end the pin releases on (Q366's
-    /// review FIX), over the manager this bridge answers `llListen` from.
+    /// review FIX), over the manager this bridge answers `llListen` from, and
+    /// recorded as it lands with the count it found and left (Q850's review
+    /// FIX).
     fn release_listens(&self, item: Option<Uuid>, forget: bool) {
-        let Some(item) = item else {
-            return;
-        };
         let mut listens = self
-            .0
+            .listens
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if forget {
-            listens.forget(item);
-        } else {
-            listens.remove_all(item);
+        let found = listens.listen_count();
+        match item {
+            Some(item) if forget => listens.forget(item),
+            Some(item) => listens.remove_all(item),
+            None => {}
         }
+        let left = listens.listen_count();
+        self.calls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(BridgeCall::Release { item, found, left });
+    }
+
+    /// The permission end the reset reaches beside the release (Q850's review
+    /// FIX), recorded with the owner and item the call carries. The trait's
+    /// default is the no-op a reset without the drive's context answers — this
+    /// override stands in for the frame's own end call, and the record is what
+    /// tells the two apart.
+    fn end_permissions(&self, owner: SceneOwner, item: Option<Uuid>) {
+        self.calls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(BridgeCall::End { owner, item });
     }
 }
 
@@ -309,6 +370,10 @@ impl SceneBridge for ListenBridge {
 /// are collected by a bounded pump-and-drain wait.
 struct Run {
     thread: ScriptThread,
+    /// The bridge the thread answers scene calls through, held so the witness
+    /// reads the frame's side of a reset: the manager's registrations and the
+    /// calls the reset reached on the bridge (Q850's review FIX).
+    bridge: Arc<ListenBridge>,
     notes: Receiver<RegionNote>,
     item: Uuid,
     now: u64,
@@ -337,7 +402,9 @@ impl Run {
         let item = Uuid::from_u128(tag);
         let asset = Uuid::from_u128(tag.wrapping_add(0x0850_0000));
         thread.set_region_clock(Some(T0)).unwrap();
-        thread.set_scene_bridge(ListenBridge::new()).unwrap();
+        let bridge = ListenBridge::new();
+        let dyn_bridge: Arc<dyn SceneBridge> = bridge.clone();
+        thread.set_scene_bridge(dyn_bridge).unwrap();
         thread
             .region_start(
                 item,
@@ -352,6 +419,7 @@ impl Run {
             .unwrap();
         let mut run = Run {
             thread,
+            bridge,
             notes: rx,
             item,
             now: T0,
@@ -747,9 +815,10 @@ fn the_idle_section_matches_the_recording() {
 }
 
 /// A full event queue (the recording's `full-queue`): 64 `touch_start` posts —
-/// the pin's `MAX_EVENT_QUEUE_DEPTH` (`PhloxExecutionScheduler.cs` 75, checked
-/// at 1828), which is also [`ferroan_scripting::events::EVENT_RETAIN`]'s floor
-/// and the ordinary post's own gate — waiting behind a handler that sleeps. The
+/// the pin's `MAX_EVENT_QUEUE_DEPTH` of 64 (`PhloxExecutionScheduler.cs` 75
+/// defines it, 1828 compares against it), which is also
+/// [`ferroan_scripting::events::EVENT_RETAIN`]'s floor and the ordinary post's
+/// own gate — waiting behind a handler that sleeps. The
 /// reset empties the window with all 64 as dropped completions, runs none of
 /// them, and does not wake the handler whose frame it destroyed.
 #[test]
@@ -1150,9 +1219,9 @@ fn the_engine_half_is_what_a_skipped_reset_loses() {
 /// reset of an item the thread holds no session for is not an error and changes
 /// nothing — `false`, the same answer every held-session command gives for an id
 /// it does not hold — while the session it does hold answers `true` and is
-/// reset. The pin's `ResetNow` returns the same bool (`RuntimeState.cs` 410),
-/// and the region's caller reads it to tell a script that was there from one
-/// that was not.
+/// reset. The pin's `ResetNow` returns the same bool
+/// (`PhloxExecutionScheduler.cs` 841), and the region's caller reads it to
+/// tell a script that was there from one that was not.
 #[test]
 fn a_reset_answers_false_for_an_item_the_thread_holds_no_session_for() {
     let mut run = Run::start(&script("busy"), 0x0850_0007);
@@ -1171,5 +1240,134 @@ fn a_reset_answers_false_for_an_item_the_thread_holds_no_session_for() {
         run.entries(),
         2,
         "the held session's reset did not run its fresh state_entry"
+    );
+}
+
+/// The witness script the shim's counter cannot satisfy (Q850's review FIX),
+/// inline because the recording hashes the fixture's scripts. The default state
+/// listens with the recording's empty filter and says the handle it got;
+/// `state witnessed` listens on the same channel with a filter the default
+/// state does not repeat, so a reset whose release never lands leaves that
+/// registration in the manager and the fresh state's own listen stacks a second
+/// registration beside it — `ListenManager::add` hands a handle back only to a
+/// registration with an equal filter, so the stack takes handle 2 — while a
+/// release that landed leaves the manager empty and the fresh listen the only
+/// registration, at the handle the release freed: handle 1.
+const WITNESS_LSL: &str = "\
+integer gCount;
+integer gHandle;
+default {
+    state_entry() {
+        gHandle = llListen(7, \"\", NULL_KEY, \"\");
+        llSay(0, \"entry g \" + (string)gCount + \" handle \" + (string)gHandle);
+    }
+    listen(integer c, string n, key k, string m) {
+        if (m == \"d:witness\") {
+            state witnessed;
+        }
+    }
+}
+state witnessed {
+    state_entry() {
+        gHandle = llListen(7, \"stale-filter\", NULL_KEY, \"\");
+        llSay(0, \"witnessed g \" + (string)gCount + \" handle \" + (string)gHandle);
+    }
+}
+";
+
+/// The frame's side of an outside reset (Q850's review FIX): the reset reaches
+/// the bridge's release and permission end as it does inside a drive, and the
+/// listen whose filter the fresh state does not repeat is gone from the manager
+/// before the fresh `state_entry` runs. The five sections cannot see this: they
+/// read the shim's `active_listens`, which `run_session_reset` zeroes through
+/// the release whether or not the reset reached the frame — and their scripts
+/// re-listen with an equal filter, which `ListenManager::add` would answer with
+/// the stale registration's handle even if the release never landed. This test
+/// reads the manager and the recorded calls instead, and the handle the fresh
+/// `state_entry` says is the ordering proof: the loop rounds again while the
+/// session is runnable, so the say is read after the round that ran it, and a
+/// release that never landed would have stacked handle 2 under the witnessed
+/// registration.
+#[test]
+fn an_outside_reset_releases_the_listen_the_fresh_state_does_not_repeat() {
+    let mut run = Run::start(WITNESS_LSL, 0x0850_0008);
+
+    run.pump();
+    assert_eq!(
+        run.said.last().map(String::as_str),
+        Some("entry g 0 handle 1"),
+        "the witness script never started with its listen at handle 1"
+    );
+    assert_eq!(
+        run.bridge.listen_count(),
+        1,
+        "the start registered no listen on the bridge's manager"
+    );
+
+    // The witnessed state: the state change released the default state's
+    // listen inside its own drive — the call the reset now shares — and the
+    // witnessed state's own listen took the freed handle, with the filter the
+    // fresh default state does not repeat.
+    run.drive("d:witness");
+    run.pump();
+    assert_eq!(
+        run.said.last().map(String::as_str),
+        Some("witnessed g 0 handle 1"),
+        "the state change never ran the witnessed state's listen"
+    );
+    assert_eq!(
+        run.bridge.listen_count(),
+        1,
+        "the witnessed state left {} listens on the manager",
+        run.bridge.listen_count()
+    );
+    let before = run.bridge.calls();
+    assert_eq!(
+        before.last(),
+        Some(&BridgeCall::Release {
+            item: Some(run.item),
+            found: 1,
+            left: 0
+        }),
+        "the state change's release did not land on the bridge: {before:?}"
+    );
+
+    assert!(
+        run.reset(),
+        "the door answered false for a session the thread holds"
+    );
+
+    // The reset's own two frame calls, in the pin's order: the release, with
+    // the witnessed registration found and the manager left empty, and the
+    // permission end beside it — the shim's count reads 0 through both
+    // whether or not either landed, so the record is the witness.
+    let mut expected = before;
+    expected.push(BridgeCall::Release {
+        item: Some(run.item),
+        found: 1,
+        left: 0,
+    });
+    expected.push(BridgeCall::End {
+        owner: SceneOwner::Part(Uuid::nil()),
+        item: Some(run.item),
+    });
+    assert_eq!(
+        run.bridge.calls(),
+        expected,
+        "the outside reset did not reach the bridge's release and end in the pin's order"
+    );
+
+    // Nothing stacked: the fresh state's listen is the manager's only
+    // registration for the item, at the handle the release freed — the say
+    // carries it, the shim's count cannot.
+    assert_eq!(
+        run.bridge.listen_count(),
+        1,
+        "the fresh state's listen stacked a second registration beside the witnessed one"
+    );
+    assert_eq!(
+        run.said.last().map(String::as_str),
+        Some("entry g 0 handle 1"),
+        "the fresh state_entry did not find the release's freed handle"
     );
 }

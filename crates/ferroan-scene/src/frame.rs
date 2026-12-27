@@ -3406,6 +3406,16 @@ pub(crate) enum Request {
         door: Option<Arc<dyn InstantMessageDoor>>,
         reply: oneshot::Sender<()>,
     },
+    /// One viewer's instant-message packet (Q847), posted by the region's
+    /// instant-message worker for a recipient this frame holds a presence for:
+    /// `sp.ControllingClient.SendInstantMessage(im)`
+    /// (`MessageTransferModule.cs` 168 and 177 at Pin10). No answer, as
+    /// [`Self::GiveAlert`] has none — the worker does not wait on the delivery,
+    /// and the pin's own callback is empty (`LSLSystemAPI.cs` 1710).
+    InstantMessageSend {
+        to: Uuid,
+        message: Box<ferroan_protocol::msgs::ImprovedInstantMessage>,
+    },
     /// Parsed interest settings. Culling is on only when the ini asks for it
     /// and the viewer object cache is off.
     Interest {
@@ -6089,11 +6099,12 @@ impl TerrainFrame {
 
     /// Install the instant-message door `llInstantMessage`'s scene-call handler
     /// reaches the region's transfer module through (Q369). `None` removes it.
-    /// Nothing installs one until a row mounts the module and the transport that
-    /// puts its message on the wire — P4.30 (Q331) ports the in-memory decision
-    /// core and leaves both pending — and the scene then runs the pin's
-    /// null-module case on every call (`LSLSystemAPI.cs` 1684-1685 at Pin10),
-    /// which is the shipped region's behavior.
+    /// Q847 (P4.F3.5a) installs one over the in-region recipient, in
+    /// `crates/ferroan-region/src/instant_message_door.rs`; the pin's hypergrid
+    /// and offline arms are not installed and P4.30 (Q331) ports the decision
+    /// core they run through. With no door the scene runs the pin's null-module
+    /// case on every call (`LSLSystemAPI.cs` 1684-1685 at Pin10), which is what
+    /// Q369 shipped.
     pub fn set_instant_message_door(
         &self,
         door: Option<Arc<dyn InstantMessageDoor>>,
@@ -6101,6 +6112,25 @@ impl TerrainFrame {
         let (reply, answer) = pending();
         self.request(Request::InstantMessageDoor { door, reply })?;
         Ok(answer)
+    }
+
+    /// `sp.ControllingClient.SendInstantMessage(im)` (Q847) for one agent:
+    /// [`crate::instant_message::viewer_message`] built the packet, and this puts it on
+    /// that agent's circuit. A recipient with no viewer takes no packet, which
+    /// is what the frame's own send does for every packet and what the pin's
+    /// `GetScenePresence` gate at `MessageTransferModule.cs` 152-160 decides
+    /// before it gets there.
+    ///
+    /// The post answers nothing and the caller does not wait on it, so this is
+    /// for the region's instant-message worker and not for a scene-call handler:
+    /// a handler runs inside the loop that would answer, and the worker is the
+    /// thread that asks.
+    pub fn send_instant_message(
+        &self,
+        to: Uuid,
+        message: Box<ferroan_protocol::msgs::ImprovedInstantMessage>,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::InstantMessageSend { to, message })
     }
 
     /// Install the door the give's off-region branch hands a stored copy's
@@ -11860,6 +11890,9 @@ fn answer(
         Request::InstantMessageDoor { door, reply } => {
             scene.instant_message = door;
             let _ = reply.send(());
+        }
+        Request::InstantMessageSend { to, message } => {
+            scene.send(&to, AvatarPacket::InstantMessage(message));
         }
         Request::Interest { settings, reply } => {
             scene.interest = settings;
