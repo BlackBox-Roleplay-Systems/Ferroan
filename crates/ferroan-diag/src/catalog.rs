@@ -1082,6 +1082,22 @@ pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
 /// rezzed the group on the ground by then, so what the dropped job leaves behind
 /// is the store's inventory row, for its own sweep, and not a lost object.
 pub const REGION_ITEM_DELETE_JOBS: &str = "region.item-delete-jobs";
+/// Attachment copies whose inventory add the frame has not heard back about
+/// (`region.attach-copy-waits`, Q512). One entry is one scripted wear's
+/// take-copy job, keyed by the item id the wear named for it, and carries the
+/// ground drop's pending delete while the copy is in flight. The pin's wear
+/// copy is synchronous — `AttachmentsModule.AddSceneObjectAsNewAttachmentInInv`
+/// 1198–1205 takes the item out of `CopyToInventory`'s own returned list and
+/// only then writes `FromItemID`, so `DetachSingleAttachmentToGround`'s
+/// `DeleteItems` at 891 always runs after the add — while Ferroan's copy rides
+/// to the region's worker (`crates/ferroan-region/src/take_drive.rs`) and the
+/// drop's delete rides to a second one
+/// (`crates/ferroan-region/src/item_delete.rs`), so the two can cross. The
+/// frame holds the delete until the copy's own reply says the item is in, and
+/// this bound holds the number of copies it can hold one for. A wear past the
+/// bound admits no copy and publishes no item id, which the pin's own 844–846
+/// guard reads as a temporary attachment the drop refuses, and reports here.
+pub const REGION_ATTACH_COPY_WAITS: &str = "region.attach-copy-waits";
 /// Inventory saves of worn attachments the frame has accepted and the region's
 /// save worker has not taken yet (`region.attachment-save-jobs`, Q571h). One
 /// job is one worn attachment leaving the scene. Three ways an avatar leaves

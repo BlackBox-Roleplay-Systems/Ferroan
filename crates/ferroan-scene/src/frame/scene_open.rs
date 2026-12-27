@@ -523,6 +523,7 @@ impl TerrainFrame {
             take_tx: take_tx.clone(),
             _take_hold: None,
             take_waiting: Arc::clone(&take_waiting),
+            attach_copy_waits: HashMap::new(),
             buy_tx,
             _buy_hold: None,
             buy_waiting: Arc::clone(&buy_waiting),

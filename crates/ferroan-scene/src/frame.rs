@@ -2941,6 +2941,17 @@ pub(crate) enum Request {
         agent: Uuid,
         reply: oneshot::Sender<crate::attachments::AttachmentWalk>,
     },
+    /// The region's copy worker's notice that a take-copy job which named this
+    /// item made no item at all — its XML would not serialize, which stops the
+    /// job as C#'s throw does (`InventoryAccessModule.cs` 123–146) — so no
+    /// [`Request::InventoryCreateUpdate`] reply will come for it. The frame
+    /// releases the wear's hold on the item's ground drop, which would otherwise
+    /// wait for an answer that cannot arrive (Q512). No answer: the worker does
+    /// not wait on the delivery, as [`Self::inventory_create_update`] does not.
+    AttachmentCopyUnmade {
+        agent: Uuid,
+        item: Uuid,
+    },
     /// The installed module's active state, read back after
     /// [`Request::AttachmentsConfig`] (Q571b): the region's console
     /// registrations and the gate's warning read it.
@@ -5349,6 +5360,19 @@ pub const REZ_REQUESTS: usize = 64;
 /// the prims stay.
 pub const TAKE_JOBS: usize = 16;
 
+/// Attachment copies the frame has named an item for and the region's copy
+/// worker has not answered yet (`region.attach-copy-waits`, Q512). One entry is
+/// one admitted wear copy holding a ground drop's pending delete: the pin's wear
+/// copy is synchronous (`AttachmentsModule.cs` 1198–1205) so its drop always
+/// deletes after the add, while Ferroan's copy and its delete ride to two
+/// workers that can cross. The depth is the take queue's own bound plus the job
+/// the worker holds — the take channel is sized [`TAKE_JOBS`] and the worker
+/// runs one job at a time — and a reply the frame has not drained yet still
+/// occupies its entry. A wear past the bound admits no copy and publishes no
+/// item id, which the pin's own 844–846 nil guard reads as a temporary
+/// attachment and refuses the drop of, and reports here.
+pub const ATTACH_COPY_WAITS: usize = TAKE_JOBS + 1;
+
 /// Buy jobs the frame has accepted and the region's buy worker has not taken
 /// yet (`region.buy-jobs`). One job is one admitted Copy or Contents block;
 /// C#'s `BuyObject` runs on the packet's own handler thread with no queue, so
@@ -6019,6 +6043,15 @@ impl TerrainFrame {
         item: crate::create_update::CreateUpdateItem,
     ) -> Result<(), TerrainError> {
         self.request(Request::InventoryCreateUpdate { deleter, item })
+    }
+
+    /// The region's copy worker's notice that a take-copy job which named this
+    /// item made no item, so no reply will come to release the frame's hold on a
+    /// ground drop of it (Q512). The worker posts one only for a job that named
+    /// an item; a stopped frame refuses the post, as
+    /// [`Self::inventory_create_update`] does.
+    pub fn attachment_copy_unmade(&self, agent: Uuid, item: Uuid) -> Result<(), TerrainError> {
+        self.request(Request::AttachmentCopyUnmade { agent, item })
     }
 
     /// `UpdateClientWithLoadedNodes`' gate for one agent (Q683): the
@@ -11402,6 +11435,13 @@ fn answer(
             // fetch at 495 is the region's, so the answer is the plan.
             let _ = reply.send(scene.rez_attachments(agent));
         }
+        Request::AttachmentCopyUnmade { agent, item } => {
+            // Q512: the job made no item, so no reply will come to release the
+            // wear's hold on a ground drop of it. The held delete is not posted
+            // here: the pin's 891 deletes the row 1205 already named, and with no
+            // item there is no row to delete.
+            scene.attach_copy_unmade(agent, item);
+        }
         Request::AttachmentsActive { reply } => {
             // The registration equals the gate's verdict after installation
             // (`installed` sets both halves together), and the answer the
@@ -12127,7 +12167,14 @@ fn answer(
             let _ = reply.send(());
         }
         Request::InventoryCreateUpdate { deleter, item } => {
+            // The packet first, as the pin sends it: 623–640's reply goes out
+            // inside the wear's own copy, before any drop can run.
             scene.deliver_create_update(deleter, &item);
+            // Q512: the row is in now, so a ground drop this frame held behind
+            // the wear's copy posts its 891–892 here — the delete to the service
+            // and the viewer's packet behind it, the pin's own order. An id the
+            // frame never armed is every other copy's reply and passes.
+            scene.attach_copy_answered(item.item_id);
         }
         Request::Invulnerable {
             agent,
@@ -39332,6 +39379,7 @@ mod tests {
             take_tx,
             _take_hold: Some(take_rx),
             take_waiting: Arc::new(AtomicUsize::new(0)),
+            attach_copy_waits: HashMap::new(),
             buy_tx,
             _buy_hold: Some(buy_rx),
             buy_waiting: Arc::new(AtomicUsize::new(0)),
@@ -64423,6 +64471,7 @@ mod tests {
             take_tx,
             _take_hold: Some(take_rx),
             take_waiting: Arc::new(AtomicUsize::new(0)),
+            attach_copy_waits: HashMap::new(),
             buy_tx,
             _buy_hold: Some(buy_rx),
             buy_waiting: Arc::new(AtomicUsize::new(0)),

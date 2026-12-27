@@ -925,9 +925,9 @@ fn a_temp_group_at_the_point_is_not_lifted() {
 /// needed no copy, so both arms below use this shape and differ in nothing but
 /// the item id. The masks are set here and not in [`attach_group`] because
 /// twenty-odd cases read that fixture's plain part. `pub(super)` because Q512's
-/// `attach_copy_handoff` wears the same shape through the same door, and a case
-/// that rebuilt the masks would be reading its own copy of them and not this
-/// fixture's.
+/// `attach_copy_handoff` wears and drops the same shape through the same two
+/// doors, and a case that rebuilt the masks would be reading its own copy of
+/// them and not this fixture's.
 pub(super) fn copyable_group(uuid_tail: u128, from_item: Uuid) -> crate::ObjectGroup {
     use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
     let mut group = attach_group(uuid_tail, from_item);

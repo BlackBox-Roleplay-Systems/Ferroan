@@ -896,6 +896,16 @@ pub(super) struct Scene {
     /// copies any group; [`crate::take::TakeInbox`] frees one as the worker
     /// takes the job.
     pub(super) take_waiting: Arc<AtomicUsize>,
+    /// Attachment copies the frame named an item for and the region's copy
+    /// worker has not answered yet (Q512), keyed by that item id, each holding
+    /// the wearer and the ground drop's delete while it waits. The pin's wear
+    /// copy is synchronous — `AttachmentsModule.cs` 1198–1205 takes the item
+    /// out of `CopyToInventory`'s returned list before it writes `FromItemID`,
+    /// so the drop's `DeleteItems` at 891 always runs after the add — while
+    /// Ferroan's copy and delete ride to two workers, so the frame holds the
+    /// delete until the copy's own reply says the row is in. Bounded by
+    /// [`ATTACH_COPY_WAITS`].
+    pub(super) attach_copy_waits: HashMap<Uuid, AttachCopyWait>,
     /// Admitted Copy and Contents buy jobs bound for the region's buy worker.
     pub(super) buy_tx: tokio::sync::mpsc::Sender<crate::buy::BuyJob>,
     /// Keeps the buy channel open when no region task has taken the
@@ -1299,6 +1309,23 @@ impl Drop for TakeSlot {
             waiting.fetch_sub(1, Ordering::AcqRel);
         }
     }
+}
+
+/// One attachment copy the frame named an item for and the region's copy worker
+/// has not answered yet (Q512). The frame publishes the wear's item id as the
+/// pin's 1205 does and holds the ground drop's delete here until the copy's own
+/// reply says the inventory row is in, because the pin's copy is synchronous
+/// (`AttachmentsModule.cs` 1198–1205) and its `DeleteItems` at 891 therefore
+/// always follows its add, while Ferroan's two workers can cross. The entry
+/// leaves on that reply, or on the copy worker's notice that the job made no
+/// item and so will make no reply.
+pub(super) struct AttachCopyWait {
+    /// The wearer: the copy fills their inventory and their drop asked for the
+    /// delete, so both halves of the hand-off name them.
+    pub(super) agent: Uuid,
+    /// True once a ground drop has asked for this item's delete while the copy
+    /// was in flight, so the reply posts the delete instead of dropping it.
+    pub(super) drop_asked: bool,
 }
 
 /// One `region.buy-jobs` slot, the [`TakeSlot`] pattern for the buy queue.
