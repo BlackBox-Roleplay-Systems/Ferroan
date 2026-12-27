@@ -17,15 +17,25 @@
 //   src/libraries/Common/src/System/Net/IPv4AddressHelper.Common.cs (IsValid,
 //     IsValidCanonical, ParseNonCanonical)
 // The C# source is not copied.
+// Q521's `UriKind.Absolute` arm (`absolute_uri_accepts`) walks the same files
+// through the same `ParseScheme` and `PrivateParseMinimal` helpers with the two
+// `RelativeOrAbsolute` fallbacks removed, and its answers were measured on
+// v10.0.15 for Linux — the runtime this host's SDK 10.0.114 carries — over the
+// twenty-two texts `LandObject.SetMusicUrl` and `SetMediaUrl` reach.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! Whether `new Uri(text, UriKind.RelativeOrAbsolute)` accepts a string.
+//! Whether `new Uri(text, kind)` accepts a string, under either `UriKind`.
 //!
-//! OpenMetaverse builds an `OSDUri` with that constructor when it reads a
-//! URI from XML (`XmlLLSD.cs` 755), binary (`BinaryLLSD.cs` 295) or notation
-//! (`NotationLLSD.cs` 297) LLSD. A string the constructor throws on fails the
-//! whole read. Only the accept or reject decision is followed here, on
+//! OpenMetaverse builds an `OSDUri` with the `RelativeOrAbsolute` constructor
+//! when it reads a URI from XML (`XmlLLSD.cs` 755), binary (`BinaryLLSD.cs`
+//! 295) or notation (`NotationLLSD.cs` 297) LLSD. A string the constructor
+//! throws on fails the whole read. The `Absolute` constructor is the other
+//! caller this module answers: the pin's `LandObject.SetMusicUrl` and
+//! `SetMediaUrl` wrap `new(url, UriKind.Absolute)` in a `try` and return
+//! before the write and the land update when it throws, so for those two
+//! setters the decision is whether the parcel stores the text (Q521).
+//! Only the accept or reject decision is followed for either kind, on
 //! Linux (Unix path rules) with the default switches. Everything .NET does
 //! only to build the canonical form is left out, and the stored text stays
 //! the input.
@@ -232,6 +242,37 @@ pub(crate) fn uri_accepts_within(text: &str, budget: &mut Budget) -> Result<bool
 /// UTF-16 units of a .NET string a reader already holds.
 pub(crate) fn uri_accepts_units(s: &[u16]) -> bool {
     accepts(s)
+}
+
+/// Whether `new Uri(text, UriKind.Absolute)` returns rather than throws on
+/// .NET 10.0.15 for Linux, outside any budget.
+///
+/// The pin's `LandObject.SetMediaUrl` (2022-2041) and `SetMusicUrl`
+/// (2047-2066) at Pin10 `7dbaf74dd6` each run
+/// `try { Uri dummy = new(url, UriKind.Absolute); LandData.<Field> = url; }`
+/// and on the catch log and `return`, so the decision is whether the parcel
+/// stores the text at all (Q521).
+#[must_use]
+pub fn absolute_uri_accepts(text: &str) -> bool {
+    let s: Vec<u16> = text.encode_utf16().collect();
+    accepts_absolute(&s)
+}
+
+/// `CreateThis` and `InitializeUri` for `UriKind.Absolute`: the same scheme
+/// and authority walk with the two `RelativeOrAbsolute` fallbacks removed.
+/// An empty string is `EmptyUriString` and a scheme error throws where the
+/// other kind makes a relative URI, and an implicit file path is left to
+/// `PrivateParseMinimal` instead of returning relative — so a rooted path
+/// (`/unix/path`, `c:\win`) is accepted as a file URI and an unrooted one
+/// (`x`, `EventQueueGet`) throws `MustRootedPath`.
+fn accepts_absolute(s: &[u16]) -> bool {
+    let mut flags = UriFlags::default();
+    let (syntax, idx) = match parse_scheme(s, &mut flags) {
+        Ok(found) => found,
+        Err(_) => return false,
+    };
+    let has_unicode = has_unicode_or_escaped_unreserved(s);
+    parse_minimal(s, &mut flags, syntax, idx, has_unicode) == ParsingError::None
 }
 
 /// `CreateThis` and `InitializeUri` for `UriKind.RelativeOrAbsolute`.
@@ -1139,12 +1180,184 @@ mod tests {
         }
     }
 
+    /// Each case and its result come from `new Uri(s, UriKind.Absolute)` on
+    /// .NET 10.0.15 for Linux (the scratch probe), run beside the
+    /// `RelativeOrAbsolute` verdict on the same 86 texts so the two kinds'
+    /// difference is measured and not argued: 43 are accepted under both, 24
+    /// are refused under both, and 19 — the blanks, the scheme-less texts and
+    /// the two-letter scheme — are the relative URIs `Absolute` throws on.
+    /// The three length rows sit in `scheme_length_and_long_strings`.
+    #[test]
+    fn matches_the_dotnet_absolute_constructor() {
+        use super::absolute_uri_accepts;
+        let accepted = [
+            "https://example.test/path?q=1",
+            "http://x:65535/",
+            "c:\\win",
+            "/unix/path",
+            "\\\\server\\share",
+            "http://[::1]/",
+            "http://256.1.1.1/",
+            "foo://../x",
+            "mailto:a@b.c",
+            "file:///etc",
+            "http://_\u{fc}/",
+            "http://\u{200e}/",
+            "secondlife:///app/agent/1/about",
+            "hop://grid.test:8002/Region/1/2/3",
+            "http://example.test/stream",
+            "https://example.test/a?b=1",
+            "HTTP://EXAMPLE.TEST/",
+            "ftp://x/y",
+            "file:///etc/passwd",
+            "//host/x",
+            "/absolute/path",
+            "C:\\temp\\x",
+            "a:/x",
+            "abc:def",
+            "urn:x",
+            "tag:x",
+            "net:x",
+            "wais:x",
+            "sips:x",
+            "news:x",
+            "udp:x",
+            "data:text/plain,x",
+            "view-source:http://x/",
+            "xyzzy:x",
+            "http://2130706433/x",
+            "http://0x7f.0.0.1/",
+            "http://[::1]:8080/x",
+            "http://x:0/y",
+            "http://user:pass@example.test/x",
+            "http://-a.test",
+            "http://999999999/",
+        ];
+        let refused = [
+            "http:x",
+            "",
+            "EventQueueGet",
+            " x ",
+            "%41:x",
+            "https://:example.test/x",
+            "http://x:65536/",
+            "http://x:8a/",
+            "http://",
+            "a:b",
+            "c:win",
+            "http://[1::2::3]/",
+            "foo://.../x",
+            "foo://x\\y",
+            "http://x\\y",
+            "mailto:a@b:99999",
+            "file://a b/x",
+            "http://_\u{20ac}/",
+            "http://\u{fffe}/",
+            "\\\\\u{200e}\\x",
+            // The seven blanks `LandObject.SetMusicUrl` empties the field on
+            // before the constructor ever runs, and the scheme-less texts
+            // below: `RelativeOrAbsolute` answers each with a relative URI,
+            // `Absolute` throws.
+            "   ",
+            "\t",
+            "\n",
+            "\r\n ",
+            "\u{a0}",
+            "\u{2000}",
+            "\u{3000}",
+            "not a url",
+            "a:b/c",
+            "://x",
+            "http:///x",
+            "http://user@/x",
+            "http://@/x",
+            "http://a..b",
+            "//",
+            "\\",
+            "x",
+            ":",
+            "::",
+            "http://example.test:99999/x",
+            "http://example.test:abc/x",
+            "http://exa mple.test/x",
+        ];
+        for text in accepted {
+            assert!(absolute_uri_accepts(text), "{text:?}");
+        }
+        for text in refused {
+            assert!(!absolute_uri_accepts(text), "{text:?}");
+        }
+    }
+
     #[test]
     fn scheme_length_and_long_strings() {
         // A 1,024-character scheme is allowed and 1,025 is too long. A long
-        // path has no limit.
+        // path has no limit. Both kinds measure the same three.
         assert!(uri_accepts(&format!("{}:x", "a".repeat(1024))));
         assert!(!uri_accepts(&format!("{}:x", "a".repeat(1025))));
         assert!(uri_accepts(&format!("http://x/{}", "b".repeat(70_000))));
+        assert!(super::absolute_uri_accepts(&format!("{}:x", "a".repeat(1024))));
+        assert!(!super::absolute_uri_accepts(&format!("{}:x", "a".repeat(1025))));
+        assert!(super::absolute_uri_accepts(&format!(
+            "http://x/{}",
+            "b".repeat(70_000)
+        )));
+    }
+
+    /// The twenty-two texts Q521's parcel setters carry, measured on both sides
+    /// the same day: this crate's answer above and .NET 10.0.114 for Linux
+    /// through `new Uri(text, UriKind.Absolute)`, the constructor
+    /// `LandObject.SetMusicUrl` and `SetMediaUrl` run at Pin10 `7dbaf74dd6`.
+    /// Every row agrees, and the four blanks are the ones the scene's own
+    /// whitespace arm takes before the constructor is reached — the pin's
+    /// `String.IsNullOrWhiteSpace` test at 2049 and 2024 answers true for them
+    /// and `Absolute` throws on all four.
+    ///
+    /// Two rows are the scheme-less texts the implicit-file path accepts and a
+    /// third is the pair the `RelativeOrAbsolute` kind also accepts while a
+    /// scheme-less text with a colon does not: `"//oracle.invalid/x"` becomes
+    /// `file://oracle.invalid/x` and `"/absolute/path"` becomes
+    /// `file:///absolute/path`, while `"not a url"`, `"a:b/c"` and
+    /// `"oracle.invalid/q521"` all throw. The last accepted row is the one with
+    /// a space in its path and the one wrapped in tabs and spaces: .NET trims
+    /// the ends and accepts both, and the pin stores the text as written rather
+    /// than the `Uri` it built, so the recording carries the tabs back.
+    #[test]
+    fn matches_the_dotnet_absolute_constructor_on_the_q521_corpus() {
+        use super::absolute_uri_accepts;
+        let long = format!("http://oracle.invalid/{}", "a".repeat(240));
+        let accepted = [
+            "http://oracle.invalid/q521-music",
+            "https://oracle.invalid:8443/stream?a=1#b",
+            "HTTP://ORACLE.INVALID/UPPER",
+            "http://user:pass@oracle.invalid/x",
+            "http://[::1]:8080/x",
+            "file:///etc/passwd",
+            "http://oracle.invalid/\u{e9}",
+            "http://oracle.invalid/path with space",
+            "\thttp://oracle.invalid\t",
+            " http://oracle.invalid/q521-music ",
+            "//oracle.invalid/x",
+            "/absolute/path",
+            long.as_str(),
+        ];
+        let refused = [
+            "",
+            "   ",
+            "\t",
+            "\r\n ",
+            "not a url",
+            "http://",
+            "a:b/c",
+            "oracle.invalid/q521",
+            "http://exa mple.test/x",
+        ];
+        for text in accepted {
+            assert!(absolute_uri_accepts(text), "{text:?} is accepted by the pin");
+        }
+        for text in refused {
+            assert!(!absolute_uri_accepts(text), "{text:?} is refused by the pin");
+        }
+        assert_eq!(accepted.len() + refused.len(), 22);
     }
 }
