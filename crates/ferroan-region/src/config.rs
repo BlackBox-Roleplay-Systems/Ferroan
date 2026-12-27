@@ -2391,8 +2391,11 @@ pub async fn settle_email_host(
 }
 
 /// `DefaultTotalUrls` (`UrlModule.cs` 102), the total 166-168 assign when
-/// `[LL-Functions]` is absent or the key is not there, and [`UrlConfig::total_urls`]'s
-/// field initial.
+/// `[LL-Functions]` is absent or the key is not there. It is **not** the field
+/// initial: `TotalUrls` at 107 is an auto-property with no initializer, so a
+/// module whose gate refused carries 0 — which is what `url.txt`'s two disabled
+/// rows record (`module disabled host - total 0`) and what `Url.cs`'s
+/// `RequireUrlModuleDisabled` asserts beside `ExternalHostNameForLSL == null`.
 const URL_DEFAULT_TOTAL: i32 = 15_000;
 
 /// The three texts `Initialise` writes to `m_ErrorStr` before it returns
@@ -2423,8 +2426,11 @@ pub struct UrlSettings {
     /// `error` are the pin's `m_enabled` (87) and `m_ErrorStr` (88), `host` its
     /// `ExternalHostNameForLSL` property (97), `http_port` and `https_port` its
     /// two port fields (89-90) and `shard`/`user_agent` its two strings (94-95).
-    /// A refused gate leaves every one of them at its field initial but
-    /// `error`.
+    /// A gate that refused leaves `error` set and the reads 126-133 already
+    /// made — `shard`, `user_agent` and `http_port` — with `total_urls` at 0,
+    /// which is what 107's uninitialized auto-property leaves it and what
+    /// `url.txt`'s two disabled rows record. A refused `[Network]` section
+    /// leaves every one at its initial but `error`.
     pub config: UrlConfig,
     /// `ExternalHostNameForLSL` as the pin's property holds it (129): `None` for
     /// the property's own null, which is what an absent key leaves, and `Some`
@@ -2440,7 +2446,7 @@ pub struct UrlSettings {
     /// [`RegionConfig::resolve_url`] is what runs the gate. A gate that refused
     /// never reads it, and a region whose host does not resolve starts disabled
     /// with a bad total in the file, exactly as the pin does. `None` is an absent
-    /// key or an absent section, which 168 answers with the field initial.
+    /// key or an absent section, which 168 answers with `URL_DEFAULT_TOTAL`.
     pub pending_read: Option<String>,
 }
 
@@ -2467,8 +2473,15 @@ pub fn url_settings(server: &Config, http_port: u16) -> Result<UrlSettings, Regi
         host: String::new(),
         http_port: u32::from(http_port),
         https_port: 0,
-        total_urls: URL_DEFAULT_TOTAL,
-        shard: String::new(),
+        // 107: `TotalUrls` is an auto-property with no initializer, so a module
+        // whose gate refused carries 0 and not `URL_DEFAULT_TOTAL`, which 166-168
+        // assign only past the gate. `settle_url_host` runs that assignment.
+        total_urls: 0,
+        // 94's initializer, which 126's `GetString` default keeps when the key is
+        // absent and which a refused `[Network]` section never reaches: the pin's
+        // module carries "OpenSim" there and Ferroan's must too, because the
+        // `X-SecondLife-Shard` header 660-661 writes is read from it.
+        shard: "OpenSim".to_owned(),
         user_agent: String::new(),
     };
     // 121-143: no `[Network]` section sets the first error text and returns
@@ -2554,15 +2567,15 @@ pub async fn settle_url_host(
     settings.config.enabled = true;
     settings.config.error = String::new();
     // 163-168, after the gate as the pin reads it. An absent section or key
-    // leaves `URL_DEFAULT_TOTAL`, which is the field initial 102 sets; a stored
-    // text that is not a signed 32-bit integer throws out of `GetInt` with no
-    // `catch` around it, so it stops the region here. `UrlModule::new` refuses a
-    // total above `lsl_http::URL_CAP` on its own, so a large one is caught where
-    // the module is built rather than here.
-    match settings.pending_read.take() {
-        None => {}
+    // takes 168's `DefaultTotalUrls`; a stored text that is not a signed 32-bit
+    // integer throws out of `GetInt` with no `catch` around it, so it stops the
+    // region here. `UrlModule::new` refuses a total above `lsl_http::URL_CAP` on
+    // its own, so a large one is caught where the module is built rather than
+    // here, and 0 — a gate that refused, which never reaches this — is under it.
+    settings.config.total_urls = match settings.pending_read.take() {
+        None => URL_DEFAULT_TOTAL,
         Some(text) => match text.parse::<i32>() {
-            Ok(total) => settings.config.total_urls = total,
+            Ok(total) => total,
             Err(_) => {
                 return Err(value(
                     "LL-Functions",
@@ -2571,7 +2584,7 @@ pub async fn settle_url_host(
                 ));
             }
         },
-    }
+    };
     Ok(())
 }
 
@@ -8264,6 +8277,178 @@ mod tests {
         assert!(
             got == want || (got - want).abs() <= 64.0 * f64::EPSILON * worst,
             "{id}: {field} is {got:?}, the pin recorded {want:?}"
+        );
+    }
+
+    /// Q844a: the `[Network]` read [`url_settings`] and [`settle_url_host`] make,
+    /// against the literals `fixtures/script-oracle/url.txt` records for the pin's
+    /// own `UrlModule.Initialise` (`UrlModule.cs` 119-169 at Pin10
+    /// `7dbaf74dd6`). The oracle builds its ini inside
+    /// `tools/script-oracle/Sets/Url.cs` and writes no case file, so the five
+    /// sections below are the fixture's five sections rewritten as ini and every
+    /// figure asserted is one the fixture prints: `module disabled host - total 0`
+    /// at 15 and 29, `module enabled host localhost http <http-port> https
+    /// <https-port> total 1000` at 43, `total 1` at 61 and `module enabled host
+    /// localhost http <http-port> total 1000` at 77. The two denial reasons at 24
+    /// and 38 are the first two of the three texts [`url_settings`] writes, and
+    /// 89's `said event URL_REQUEST_DENIED <code2> []` is the empty reason an
+    /// enabled module with no HTTPS server answers.
+    ///
+    /// The host is `127.0.0.1` and not the fixture's `localhost` because
+    /// [`FixtureDns`] answers the one and not the other. What is under test is the
+    /// gate's verdict and not the resolution: `localhost` resolving is what the
+    /// pin's run witnessed at 43, and `127.0.0.1` is the literal-address arm of
+    /// `Util.GetHostFromDNS` (`Util.cs` 1783-1789) that [`settle_url_host`]'s
+    /// resolver already mirrors.
+    #[tokio::test]
+    async fn url_settings_match_the_script_oracle_url_fixture() {
+        let parse = |text: &str| {
+            Config::parse(text).unwrap_or_else(|error| panic!("the ini parses: {error}"))
+        };
+
+        // `network-missing` (14-27): no `[Network]` section, so 124's else runs
+        // and 140-142 return before any read. `shard` keeps 94's initializer and
+        // `total_urls` keeps 107's uninitialized 0.
+        let mut settings = url_settings(&parse("[GridService]\nGridServerURI=x\n"), 9000)
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(
+            !settings.config.enabled,
+            "network-missing: the module is off"
+        );
+        assert_eq!(
+            settings.config.error,
+            "[Network] configuration missing, HTTP listener for LSL disabled"
+        );
+        assert_eq!(
+            settings.config.host, "",
+            "network-missing: the fixture's `host -`"
+        );
+        assert_eq!(settings.config.total_urls, 0, "network-missing: total 0");
+        assert_eq!(settings.config.shard, "OpenSim", "network-missing: 94");
+        settle_url_host(&mut settings, &FixtureDns)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(
+            !settings.config.enabled,
+            "network-missing: the gate never ran, so nothing enables it"
+        );
+
+        // `host-unset` (28-41): the section is there and the key is not, so 129
+        // stores null and 145-149 refuse. 126-127 have already run, so `shard` and
+        // `http_port` carry what they were read as.
+        let mut settings = url_settings(&parse("[Network]\nshard=OpenSim\n"), 9000)
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(!settings.config.enabled, "host-unset: the module is off");
+        assert_eq!(
+            settings.config.error,
+            "ExternalHostNameForLSL not defined in configuration, HTTP listener for LSL disabled"
+        );
+        assert_eq!(
+            settings.config.host, "",
+            "host-unset: the fixture's `host -`"
+        );
+        assert_eq!(settings.config.total_urls, 0, "host-unset: total 0");
+        assert_eq!(settings.config.http_port, 9000, "host-unset: 133 ran");
+        settle_url_host(&mut settings, &FixtureDns)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(!settings.config.enabled, "host-unset: still off");
+
+        // `enabled` (42-59), `at-cap` (60-75) and `secure-off` (76-91): the gate
+        // passes, 160-161 turn the module on and clear the text, and 163-168 read
+        // the total. `https_port` is 0 in all three and not the fixture's
+        // `<https-port>` in the first two: Ferroan refuses a TLS listener at
+        // startup and `url_settings` does not read `https_listener`, so the
+        // module answers a secure URL request with a denial carrying the empty
+        // error text — which is exactly what `secure-off`'s 89 records, and what
+        // every Ferroan region answers.
+        for (id, total, https_listener) in [
+            ("enabled", "1000", true),
+            ("at-cap", "1", true),
+            ("secure-off", "1000", false),
+        ] {
+            let ini = format!(
+                "[Network]\nExternalHostNameForLSL=127.0.0.1\nhttps_listener={https_listener}\n\
+                 [LL-Functions]\nmax_external_urls_per_simulator={total}\n"
+            );
+            let mut settings =
+                url_settings(&parse(&ini), 9000).unwrap_or_else(|error| panic!("{id}: {error}"));
+            settle_url_host(&mut settings, &FixtureDns)
+                .await
+                .unwrap_or_else(|error| panic!("{id}: {error}"));
+            assert!(settings.config.enabled, "{id}: the module is on");
+            assert_eq!(settings.config.error, "", "{id}: 161 clears the text");
+            assert_eq!(
+                settings.config.host, "127.0.0.1",
+                "{id}: 129 stores the text whether or not it resolves"
+            );
+            assert_eq!(settings.config.http_port, 9000, "{id}: 133");
+            assert_eq!(
+                settings.config.https_port, 0,
+                "{id}: `https_listener` is not read"
+            );
+            assert_eq!(
+                settings.config.total_urls,
+                total
+                    .parse::<i32>()
+                    .expect("the fixture's total is a number"),
+                "{id}: the fixture's total"
+            );
+        }
+
+        // 168: the gate passed and `[LL-Functions]` is absent, so the default. No
+        // fixture section prints it — all five set the key or refuse at the gate —
+        // and 102's constant is the figure.
+        let mut settings = url_settings(
+            &parse("[Network]\nExternalHostNameForLSL=127.0.0.1\n"),
+            9000,
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        settle_url_host(&mut settings, &FixtureDns)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(settings.config.enabled, "168: the gate passed");
+        assert_eq!(settings.config.total_urls, 15_000, "168's DefaultTotalUrls");
+
+        // 152-158: the host does not resolve. The third text, the module off and
+        // the total left at 0, because 163-168 never run. No fixture section
+        // covers it — the oracle's `localhost` always resolved — so the text is
+        // the pin's own and the two figures are 87's and 107's initials.
+        let mut settings = url_settings(
+            &parse("[Network]\nExternalHostNameForLSL=no-such-host.invalid\n"),
+            9000,
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        settle_url_host(&mut settings, &FixtureDns)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(!settings.config.enabled, "152-158: the module is off");
+        assert_eq!(
+            settings.config.error,
+            "Could not resolve ExternalHostNameForLSL, HTTP listener for LSL disabled"
+        );
+        assert_eq!(settings.config.total_urls, 0, "163-168 never ran");
+
+        // 166: a total that is not a signed 32-bit integer throws out of `GetInt`
+        // with no `catch` around it, and the loader calls `Initialise` outside the
+        // `catch` that wraps only `CreateInstance`
+        // (`RegionModulesControllerPlugin.cs` 173-184), so the region does not
+        // start. The gate has passed by then, which is why this refuses after
+        // `settle_url_host` and not in `url_settings`.
+        let mut settings = url_settings(
+            &parse(
+                "[Network]\nExternalHostNameForLSL=127.0.0.1\n\
+                 [LL-Functions]\nmax_external_urls_per_simulator=not a number\n",
+            ),
+            9000,
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        let error = settle_url_host(&mut settings, &FixtureDns)
+            .await
+            .expect_err("a total that is not a number stops the region");
+        assert!(
+            matches!(error, RegionConfigError::Value { key, .. } if key == "max_external_urls_per_simulator"),
+            "{error:?}"
         );
     }
 
