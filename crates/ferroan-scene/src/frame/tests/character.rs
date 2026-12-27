@@ -3217,3 +3217,141 @@ async fn the_door_hands_open_scene_the_ini_it_was_given() {
         "the same config through the door every rig uses keeps D38's stand-in"
     );
 }
+
+/// Q842c: the line the region logs is the decision's own name, so it is the
+/// live harness's witness that a `--physics jolt` run reached a Ferroan region
+/// and not a greeting. Three doors are told apart here and the harness's check
+/// is what the first one earns: the region's ini on `Jolt` logs it, the rig door
+/// hands the same config that already carries `physics = Jolt` and logs nothing,
+/// and a region whose ini asked for anything other than the exact value logs
+/// nothing either, because [`PoseOwner::resolve`] is the only reader of the key
+/// and the line is derived from its answer rather than from a second reading.
+///
+/// The bytes the harness holds are a literal in `xtask/src/live.rs`, and the
+/// tie between the two trees is `ferroan_jolt_selection_matches_the_region`
+/// there, which reads this constant out of `frame/character.rs` at compile
+/// time, so a reword of either copy reddens that test instead of the next live
+/// run. This one imports the constant and requires the emitted bytes to carry
+/// it, so a reword keeps it green; what it catches is a line that stops being
+/// emitted at all, or one emitted on a door that is not the region's.
+#[tokio::test]
+async fn the_jolt_line_is_what_the_harness_reads() {
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    use crate::frame::character::JOLT_SELECTION_LINE;
+    use crate::{PhysicsScaleLimits, TerrainFrame};
+
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Captured {
+        type Writer = Captured;
+
+        fn make_writer(&'a self) -> Captured {
+            Captured(Arc::clone(&self.0))
+        }
+    }
+
+    /// What `door` emitted while it opened one frame from `ini`.
+    fn emitted(door: Door, ini: &str) -> String {
+        let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(Captured(Arc::clone(&lines)))
+            .finish();
+        let config = Config::parse(ini).expect("the ini parses");
+        ferroan_testkit::log_capture::with_default(subscriber, || {
+            let opened = match door {
+                Door::RegionIni => TerrainFrame::with_region_ini(
+                    None,
+                    None,
+                    Arc::default(),
+                    None,
+                    PhysicsScaleLimits::default(),
+                    true,
+                    true,
+                    String::new(),
+                    config,
+                ),
+                Door::Rig => TerrainFrame::with_object_settings(
+                    None,
+                    None,
+                    Arc::default(),
+                    None,
+                    PhysicsScaleLimits::default(),
+                    true,
+                    true,
+                    String::new(),
+                    config,
+                ),
+            };
+            assert!(opened.is_ok(), "the {door} door opens");
+        });
+        String::from_utf8(lines.lock().expect("the lines").clone()).expect("UTF-8")
+    }
+
+    #[derive(Clone, Copy)]
+    enum Door {
+        RegionIni,
+        Rig,
+    }
+
+    impl std::fmt::Display for Door {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str(match self {
+                Self::RegionIni => "region ini",
+                Self::Rig => "rig",
+            })
+        }
+    }
+
+    // The bytes the harness writes for `--physics jolt`: `Physics::ferroan_startup_lines`
+    // yields one indented key and no `[Jolt]` section, so the region's ini carries
+    // the value and nothing around it.
+    let jolt = emitted(Door::RegionIni, "[Startup]\n    physics = Jolt\n");
+    assert!(
+        jolt.contains(JOLT_SELECTION_LINE),
+        "the region's ini selected Jolt and the log carries no witness: {jolt}"
+    );
+
+    // The same config through the door every rig uses. `default_jolt_config`
+    // already carries `physics = Jolt`, so a line here would mean the door was
+    // read rather than the config, and every row that steps the stand-in would
+    // be claiming a region it never opened.
+    let rig = emitted(
+        Door::Rig,
+        "[Startup]\n    physics = Jolt\n    meshing = Meshmerizer\n",
+    );
+    assert!(
+        !rig.contains(JOLT_SELECTION_LINE),
+        "a rig's door logged the region's witness: {rig}"
+    );
+
+    // A near-miss value. D110 makes it a warning and leaves the stand-in, so the
+    // witness must stay quiet: a harness that read this as Jolt would be green
+    // on a region that never left the stand-in.
+    let near_miss = emitted(Door::RegionIni, "[Startup]\n    physics = jolt\n");
+    assert!(
+        !near_miss.contains(JOLT_SELECTION_LINE),
+        "a near-miss value logged the witness: {near_miss}"
+    );
+    let absent = emitted(Door::RegionIni, "[Startup]\n");
+    assert!(
+        !absent.contains(JOLT_SELECTION_LINE),
+        "an ini with no physics key logged the witness: {absent}"
+    );
+}
