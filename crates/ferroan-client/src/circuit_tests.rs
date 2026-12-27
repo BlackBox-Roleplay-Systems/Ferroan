@@ -1095,6 +1095,12 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             // answers them on the event queue, not with a scene reply.
             | SceneCall::GroupChat(_)
             | SceneCall::EstateChangeInfo(_)
+            // Q726's estate commands answer `Applied` too: the restart is the
+            // pin's void delegate, and the home and kick raises answer Applied
+            // whether the gate refused or the raise ran.
+            | SceneCall::EstateRestart(_)
+            | SceneCall::EstateTeleportHomeOne { .. }
+            | SceneCall::EstateTeleportHomeAll
             // Q743's telehub is a post with no answer either: the (260) word's
             // reply is a `TelehubInfo` packet the region sends to the viewer, and
             // the circuit's answer is `Applied` whatever the command did
@@ -1110,13 +1116,26 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
                 Ok(SceneReply::Pose(stored_pose(position)))
             }
             SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
+            // The four groups-module requests (Q758). This scene records poses
+            // and holds no group row, so it answers the way the region's own
+            // bridge answers with the groups module off: no record, no reply.
+            SceneCall::ActivateGroup(_)
+            | SceneCall::GroupNames(_)
+            | SceneCall::GroupTitles(_)
+            | SceneCall::GroupProfile(_) => Ok(SceneReply::Missing),
+            // The circuit posts the title it took off the activate's answer to
+            // the frame (Q758), and a post with no answer reads as `Applied`.
+            SceneCall::GroupTitle(_) => Ok(SceneReply::Applied),
             SceneCall::Read => Ok(poses
                 .get(&agent)
                 .copied()
                 .map_or(SceneReply::Missing, |position| {
                     SceneReply::Pose(stored_pose(position))
                 })),
-            SceneCall::Places(ids) => {
+            // Q836's viewer chat answers the poses this stub holds; its listen
+            // half is the frame's and not a scene's, so the stub answers the
+            // same map either way.
+            SceneCall::Places(ids) | SceneCall::ViewerChat(_, ids) => {
                 let places = ids
                     .into_iter()
                     .filter_map(|id| poses.get(&id).copied().map(|position| (id, position)))
@@ -5751,6 +5770,7 @@ async fn a_full_inbox_does_not_starve_a_stop() {
                 names: None,
                 world_map: None,
                 groups_module: false,
+                caps: None,
                 teleport_hub: None,
                 home: None,
                 name: None,
@@ -11995,8 +12015,18 @@ async fn a_refused_always_run_is_sent_again_by_maintenance() {
     assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
 }
 
+/// Every channel asks the scene, because the pin raises the script engine's
+/// event before it returns on a channel the avatars do not hear:
+/// `ChatModule.OnChatFromClient` triggers at 164 and returns at 167, at Pin10.
+/// So a listen on a private channel is served, the count grows on every channel
+/// and not on channel 0 alone. The viewer fan-out keeps the gate of its own
+/// inside `ChatAudience::publish`, which
+/// `typing_has_no_distance_cap_and_other_channels_are_dropped` in `chat.rs`
+/// pins on that function — not the typed-chat cases, which pin
+/// `deliver_object_chat`. The case below pins the same gate on this path, with
+/// a seat that holds a pose. Q836 (P4.F3.3a) removed the circuit's gate.
 #[tokio::test]
-async fn chat_on_another_channel_does_not_ask_the_scene() {
+async fn every_chat_channel_asks_the_scene_so_a_script_hears_it() {
     let expect = identity(Uuid::from_u128(1));
     let mut state = State::new(captured_config(), ArrivalConfig::default());
     state.peer = Some(peer());
@@ -12009,7 +12039,7 @@ async fn chat_on_another_channel_does_not_ask_the_scene() {
         Ok(SceneReply::Places(HashMap::new())).into()
     }));
     let io = FakeIo::default();
-    for (channel, sequence, expected_calls) in [(5, 4, 0), (0, 5, 1), (i32::MAX, 6, 2)] {
+    for (channel, sequence, expected_calls) in [(5, 4, 1), (0, 5, 2), (i32::MAX, 6, 3)] {
         let mut message = ChatFromViewer::default();
         message.agent_data.agent_id = expect.agent_id;
         message.agent_data.session_id = expect.session_id;
@@ -12027,11 +12057,82 @@ async fn chat_on_another_channel_does_not_ask_the_scene() {
             )
             .await
             .unwrap();
+        let asked = calls.load(std::sync::atomic::Ordering::Relaxed);
         assert_eq!(
-            calls.load(std::sync::atomic::Ordering::Relaxed),
-            expected_calls
+            asked, expected_calls,
+            "the scene was asked {asked} times after the chat on channel {channel}"
         );
     }
+}
+
+/// The seat here holds a pose, so the fan-out is live on this path and the
+/// channel gate inside `ChatAudience::publish` is the only thing that can
+/// silence the private line: channel 5 asks the scene and tells the seat
+/// nothing, and channel 0 asks it again and the seat hears the say. That is the
+/// pin's own order and not two rules — `ChatModule.OnChatFromClient` triggers
+/// the engine at 164 and returns at 167 before `DeliverChatToAvatars` serves
+/// the presences at 185 — and the fan-out the seat's queue stands in for is
+/// `TrySendChatMessage` (418-462 at Pin10), whose range test the speaker's own
+/// zero distance passes, so the speaker hears its channel-0 line.
+#[tokio::test]
+async fn a_seated_viewer_hears_channel_zero_and_nothing_on_a_private_channel() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let chat = RegionChat::new();
+    state.chat = Some(chat.seat(expect.agent_id, "Test User".into()));
+    let speaker = expect.agent_id;
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    state.login_scene = Some(Arc::new(move |_agent, _call| {
+        counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // The speaker's own pose, so a line that reaches `publish`'s fan-out is
+        // delivered and the silence on the private channel is the gate's.
+        Ok(SceneReply::Places(HashMap::from([(speaker, [0.0; 3])]))).into()
+    }));
+    let io = FakeIo::default();
+    let speak = |channel: i32, sequence: u32| {
+        let mut message = ChatFromViewer::default();
+        message.agent_data.agent_id = expect.agent_id;
+        message.agent_data.session_id = expect.session_id;
+        message.chat_data.channel = channel;
+        // Say, at the pin's own number (`ChatTypeEnum.cs` 30-42: Say 1).
+        message.chat_data.type_ = 1;
+        message.chat_data.message = ferroan_protocol::str_field("hello");
+        wire(&message, sequence, &[])
+    };
+
+    // A private channel: the scene is asked, and no seat is told.
+    let bytes = speak(5, 4);
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::Relaxed),
+        1,
+        "a private channel still asks the scene, so a listen on it is served"
+    );
+    assert!(
+        matches!(
+            state.chat.as_mut().unwrap().rx.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ),
+        "a private channel reaches no seat"
+    );
+
+    // Channel 0 through the same seat and the same pose: the say arrives, so
+    // the silence above is the gate's and not a missing pose or a dead path.
+    let bytes = speak(0, 5);
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+    let crate::chat::ViewerBound::Chat(said) = state.chat.as_mut().unwrap().rx.try_recv().unwrap()
+    else {
+        panic!("channel 0 queued something other than a chat");
+    };
+    assert_eq!(said.chat_data.source_id, expect.agent_id);
+    assert_eq!(said.chat_data.chat_type, 1);
+    assert_eq!(
+        ferroan_protocol::field_str(&said.chat_data.message),
+        "hello"
+    );
 }
 
 #[tokio::test]
@@ -15284,6 +15385,76 @@ async fn the_instant_message_leaves_reliable_and_unencoded() {
         ferroan_protocol::packet::HEADER_SIZE + payload_len,
         "the header over the message number and the body"
     );
+}
+
+/// Q847: the packet the region's instant-message door builds is the packet the
+/// pin sent, byte for byte.
+///
+/// The two tests above pin `im_payload`'s coding against the same capture and
+/// compare only its flag byte, because they build an `ImprovedInstantMessage`
+/// themselves. This one builds the message the way the door does — an
+/// [`OutboundMessage`] of the fields `llInstantMessage` hands the transfer
+/// module, through [`viewer_message`], which is `LLClientView.SendInstantMessage`'s
+/// own field choices (`LLClientView.cs` 1167-1256 at Pin10) — and compares the
+/// whole datagram. So what is pinned here is the mapping and not the encoder:
+/// the agent block's session id is `UUID.Zero` whatever the session id is (1183,
+/// under the pin's own `// sessionID zero?? TO check`), `MessageBlock.ID` is the
+/// session id the body set (1196-1200, `// this is odd`), the estate block is
+/// the four zero bytes 1248-1251 writes under its `// EstateBlock does not seem
+/// in use TODO`, and the name and the message leave through the same
+/// `Util.osUTF8Getbytes` cut the give's offer packet uses, NUL terminator
+/// included and under their own one-byte and two-byte lengths.
+///
+/// Every field is the capture's own, read back out of it, so the comparison is
+/// against bytes a C# server wrote and not against this side's arithmetic. One
+/// field is not: `fixtures/trailing/manifest.json` names the redaction, and it
+/// replaced the agent block's session id — which the server writes as zero —
+/// with `Uuid::from_u128(2)` so a reader could see the field at all. The
+/// capture's bytes at 26..42 are therefore undone to zero here, which is the
+/// value 1183 dictates and the only window the redaction changed inside the
+/// packet's own choices. The other four replaced ids are copied back unchanged,
+/// and the message id needs no undo because the session id this test feeds is
+/// the capture's own, so 1199-1200's `else` arm — the arm `llInstantMessage`
+/// always takes, 1692 setting `imSessionID = m_host.UUID.Guid` — writes it back.
+#[test]
+fn the_captured_csharp_instant_message_is_the_packet_the_door_builds() {
+    let captured_bytes = TRAILING_INSTANT_MESSAGE;
+    let packet = parse_packet(captured_bytes).unwrap();
+    let captured = packet
+        .decode::<ferroan_protocol::msgs::ImprovedInstantMessage>()
+        .unwrap();
+    // The manifest's `session at 26 to 2`: `LLClientView.cs` 1183 writes
+    // `UUID.Zero.ToBytes(data, 26)`, so the server's own byte there is zero.
+    let mut expected = captured_bytes.to_vec();
+    assert_eq!(
+        &expected[26..42],
+        &Uuid::from_u128(2).as_bytes()[..],
+        "the capture's session field is the redaction's, not the server's"
+    );
+    expected[26..42].copy_from_slice(&[0; 16]);
+
+    let outbound = ferroan_scene::instant_message::OutboundMessage {
+        from_agent_id: captured.agent_data.agent_id,
+        from_agent_name: message_str(&captured.message_block.from_agent_name),
+        to_agent_id: captured.message_block.to_agent_id,
+        dialog: captured.message_block.dialog,
+        from_group: captured.message_block.from_group,
+        message: message_str(&captured.message_block.message),
+        im_session_id: captured.message_block.id,
+        offline: captured.message_block.offline,
+        position: captured.message_block.position.into(),
+        binary_bucket: captured.message_block.binary_bucket.clone(),
+        parent_estate_id: captured.message_block.parent_estate_id,
+        region_id: captured.message_block.region_id,
+        timestamp: captured.message_block.timestamp,
+    };
+    let payload = im_payload(&ferroan_scene::instant_message::viewer_message(&outbound)).unwrap();
+    // `super::wire`, not this module's own `wire` of the same name: the local
+    // one goes through `build_packet`, which follows the template and would set
+    // the zero coding Q625's test above is about.
+    let datagram = super::wire(&payload, packet.sequence, true, false);
+
+    assert_eq!(datagram, expected, "the door's packet, byte for byte");
 }
 
 /// Q625, the other half of the same packet: the arm of `take_avatar_packets` that

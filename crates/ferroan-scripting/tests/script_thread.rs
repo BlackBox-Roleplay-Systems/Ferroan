@@ -42,11 +42,13 @@ fn crate_is_a_member_and_does_not_vendor_the_engine() {
     // the region binary already links the engine through the frame, so the
     // dependency names the trait and adds no second native linkage), and
     // `tools/script-link` proves a downstream binary links. The client
-    // library names it in production for the listen wiring
-    // (`deliver_script_say` takes a `ListenRouter`, P4.7), and the region's
-    // start-say delivery calls that function, so it names the router's type
-    // too. Cargo resolves target-specific, renamed, workspace and
-    // table-form declarations before it reports the package name and kind.
+    // library names it in production for the chat wiring
+    // (`deliver_script_say` takes a chat type from it and hands the line to the
+    // frame's say door; the frame, not the client, runs the region's one listen
+    // store over that line, on the frame's own thread, P4.7 and Q836), and the
+    // region's start-say delivery calls that function. Cargo resolves
+    // target-specific, renamed, workspace and table-form declarations before it
+    // reports the package name and kind.
     let metadata = std::process::Command::new(env!("CARGO"))
         .args(["metadata", "--no-deps", "--locked", "--format-version", "1"])
         .current_dir(manifest)

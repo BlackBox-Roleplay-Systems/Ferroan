@@ -88,9 +88,46 @@ pub struct ScriptChat {
     pub viewers: ChatViewers,
     /// `llRegionSayTo`'s destination key, nil for every other chat (Q365).
     /// `PhloxListenManager.DeliverChat` takes it as `destId`
-    /// (`LSLSystemAPI.cs` 1661-1662 at Pin10) and only a destination that
+    /// (`LSLSystemAPI.cs` 1662-1663 at Pin10) and only a destination that
     /// matches hears an addressed chat (`DestIdMatches` 589-596).
     pub destination: Uuid,
+}
+
+/// One `ChatFromViewer` line, raised for the region's listens before the
+/// avatars are served (Q836, P4.F3.3a).
+///
+/// The pin's `HandleChatFromViewer` (`LLClientView.cs` 9066-9084 at Pin10)
+/// builds an `OSChatMessage` from the packet's channel, type and message with
+/// the scene agent's absolute position and the client as its sender, and
+/// raises `OnChatFromClient`. `ChatModule.OnChatFromClient` (160-187) hands
+/// that line to the script engine first — `scene.EventManager.TriggerOnChatFromClient`
+/// at 164, ahead of the `Channel != 0 && Channel != DEBUG_CHANNEL` return at
+/// 167 — and only then serves the avatars at 185, so a script hears an
+/// avatar's words on every channel while the viewer packet goes out on channel
+/// 0 and `DEBUG_CHANNEL` alone. `PhloxEngine.OnChatFromClient` (1048) passes
+/// it to `DeliverSceneChat` (1057-1072), which takes the speaker's key from
+/// the sender's agent id and the name from the sender when the message carries
+/// neither, and gives `UUID.Zero` as the destination.
+///
+/// The four fields are what the packet and the seat carry. The position is
+/// not one of them: the pin reads it off the scene agent when it builds the
+/// message and `PhloxListenManager.DeliverChat` re-reads it for a ranged chat
+/// (`PhloxListenManager.cs` 511-521), so the frame supplies it from the
+/// presence it holds, as every other delivery here does.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewerChat {
+    /// The speaking avatar's UUID, the pin's `chat.Sender.AgentId`.
+    pub speaker: Uuid,
+    /// The speaker's name, the pin's `chat.Sender.Name`: the first and last
+    /// name the arrival recorded for this circuit.
+    pub name: String,
+    /// The `ChatTypeEnum` value the packet carries, passed on raw as the pin
+    /// passes `chat.Type`. A type no range answers reaches no listen.
+    pub kind: u8,
+    /// The channel the packet carries, on every value of it.
+    pub channel: i32,
+    /// The message, as the packet's variable field reads it.
+    pub message: String,
 }
 
 /// Where one computed chat line's viewer packet goes, as the pin's three

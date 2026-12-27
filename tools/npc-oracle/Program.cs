@@ -79,6 +79,8 @@ static class NpcOracle
     const string NavigationDigestFile = "navigation-digest.txt";
     const string MovementFile = "movement.txt";
     const string MovementDigestFile = "movement-digest.txt";
+    const string BotActionsFile = "bot-actions.txt";
+    const string BotActionsDigestFile = "bot-actions-digest.txt";
 
     static int Main(string[] args)
     {
@@ -119,11 +121,21 @@ static class NpcOracle
         string say = RenderSay(revision);
         string navigation = RenderNavigation(revision);
         string movement = RenderMovement(revision);
+        string botActions = RenderBotActions(revision);
         string scratch = directory + ".partial";
         if (Directory.Exists(scratch))
             Directory.Delete(scratch, true);
         Directory.CreateDirectory(scratch);
-        WriteAll(scratch, config, create, moveSitStand, session, say, navigation, movement);
+        WriteAll(
+            scratch,
+            config,
+            create,
+            moveSitStand,
+            session,
+            say,
+            navigation,
+            movement,
+            botActions);
         Publish(scratch, directory);
         Directory.Delete(scratch, true);
         Console.WriteLine(
@@ -132,8 +144,9 @@ static class NpcOracle
             + MoveSitStandScenarios().Count + " move, sit and stand scenarios, "
             + SessionScenarios().Count + " bot session scenarios, "
             + SayScenarios().Count + " say, shout and whisper scenarios, "
-            + NavigationScenarios().Count + " navigation and follow scenarios and "
-            + MovementScenarios().Count + " wander, pause, speed and teleport scenarios");
+            + NavigationScenarios().Count + " navigation and follow scenarios, "
+            + MovementScenarios().Count + " wander, pause, speed and teleport scenarios and "
+            + BotActionsScenarios().Count + " chat, instant message, sit, stand and touch scenarios");
     }
 
     static void Verify(string directory, string revision)
@@ -160,15 +173,23 @@ static class NpcOracle
             MovementDigestFile,
             ReadMovement(directory),
             RenderMovement(revision));
+        Compare(
+            directory,
+            BotActionsFile,
+            BotActionsDigestFile,
+            ReadBotActions(directory),
+            RenderBotActions(revision));
         Console.WriteLine(
             "verify: " + Variants().Count + " NPC configuration variants, "
             + CreateScenarios().Count + " create and delete scenarios, "
             + MoveSitStandScenarios().Count + " move, sit and stand scenarios, "
             + SessionScenarios().Count + " bot session scenarios, "
             + SayScenarios().Count + " say, shout and whisper scenarios, "
-            + NavigationScenarios().Count + " navigation and follow scenarios and "
+            + NavigationScenarios().Count + " navigation and follow scenarios, "
             + MovementScenarios().Count
-            + " wander, pause, speed and teleport scenarios match the pin");
+            + " wander, pause, speed and teleport scenarios and "
+            + BotActionsScenarios().Count
+            + " chat, instant message, sit, stand and touch scenarios match the pin");
     }
 
     /// <summary>
@@ -204,7 +225,8 @@ static class NpcOracle
         string session,
         string say,
         string navigation,
-        string movement)
+        string movement,
+        string botActions)
     {
         File.WriteAllText(Path.Combine(directory, ConfigFile), config);
         File.WriteAllText(Path.Combine(directory, DigestFile), Sha256Line(config));
@@ -220,6 +242,8 @@ static class NpcOracle
         File.WriteAllText(Path.Combine(directory, NavigationDigestFile), Sha256Line(navigation));
         File.WriteAllText(Path.Combine(directory, MovementFile), movement);
         File.WriteAllText(Path.Combine(directory, MovementDigestFile), Sha256Line(movement));
+        File.WriteAllText(Path.Combine(directory, BotActionsFile), botActions);
+        File.WriteAllText(Path.Combine(directory, BotActionsDigestFile), Sha256Line(botActions));
     }
 
     static string Sha256Line(string text)
@@ -263,6 +287,11 @@ static class NpcOracle
         return File.ReadAllText(Path.Combine(directory, MovementFile));
     }
 
+    static string ReadBotActions(string directory)
+    {
+        return File.ReadAllText(Path.Combine(directory, BotActionsFile));
+    }
+
     static void Publish(string scratch, string directory)
     {
         Directory.CreateDirectory(directory);
@@ -283,6 +312,8 @@ static class NpcOracle
                 NavigationDigestFile,
                 MovementFile,
                 MovementDigestFile,
+                BotActionsFile,
+                BotActionsDigestFile,
             }
         )
         {
@@ -5110,6 +5141,1141 @@ static class NpcOracle
         text.Append("sender BotManager.WanderWithin BotManager.PauseBotMovement BotManager.ResumeBotMovement BotManager.SetBotSpeed BotManager.SetBotRotation BotManager.SetBotNavigationPoints BotManager.StartFollowingAvatar BotManager.NavPollTick NPCModule.MoveToTarget NPCModule.StopMoveToTarget\n");
         text.Append("module-section [NPC]\n");
         foreach ((string id, Action<CreateRun> run) in MovementScenarios())
+        {
+            var verdicts = new CreateRun();
+            run(verdicts);
+            text.Append("scenario ").Append(id).Append('\n');
+            foreach (string line in verdicts.Lines)
+                text.Append(line).Append('\n');
+        }
+        return text.ToString();
+    }
+
+    // --- Q636 (P5.47): bot chat, instant message, sit, stand and touch -------
+
+    /// <summary>
+    /// The module's record for one bot, as the pinned `GetNPC` (406-415) hands
+    /// it back, or null. The five doors reach the avatar through that same
+    /// dictionary, so a scenario reads the calls they leave through the handle
+    /// the pin used — and holds that handle before a remove, because
+    /// `RemoveBot` (567) deletes the record while the list it filled stays
+    /// readable.
+    /// </summary>
+    static NPCAvatar BotAvatar(BotWorld world, UUID botId)
+        => world.Npc.GetNPC(botId, world.Scene) as NPCAvatar;
+
+    /// <summary>
+    /// The verdict lines every Q636 scenario records: the three gates read — the
+    /// session's record (`GetBot`, 267-274, through `GetBotWithPermission`,
+    /// 276-282), the module's dictionary (`NPCModule.cs` 303, 318, 333, 353,
+    /// 368, 387) and the scene's presence list (`TryGetScenePresence`, 336, 371)
+    /// — and the five counters the doubled world carries. All five doors are
+    /// void (1411, 1449, 1470, 1479, 1488), so these counters and the per-door
+    /// lines are the whole of what a recording can say about one order.
+    /// <paramref name="held"/> is the presence and the avatar the scenario held
+    /// before it changed anything, so a count survives a remove.
+    /// </summary>
+    static void AppendBotActionVerdicts(
+        CreateRun run, BotWorld world, UUID botId, NPCAvatar held, ScenePresence presence)
+    {
+        run.Flag("record_present", BotDataOf(world.Bots, botId) != null);
+        run.Flag("is_bot", world.Bots.IsBot(botId));
+        run.Flag("module_record_present", world.Npc.GetNPC(botId, world.Scene) is not null);
+        run.Flag("presence_present", world.Scene.GetScenePresence(botId) != null);
+        run.Num("chat_calls", held?.Chats.Count ?? 0);
+        run.Num("broadcast_calls", world.Scene.Events.ChatBroadcast.Count);
+        run.Num("im_calls", world.Scene.Events.InstantMessages.Count);
+        run.Num("sit_calls", presence?.SitCalls ?? 0);
+        run.Num("stand_calls", presence?.StandUpCalls ?? 0);
+        run.Num("touch_calls", held?.Touches.Count ?? 0);
+    }
+
+    /// <summary>
+    /// The chat calls one order left, under <c>chat</c>: the channel, the type
+    /// and the text the module handed the avatar (`NPCModule.cs` 305, 320, 355),
+    /// read through the same list the Q630 fixture reads. `BotChat` passes the
+    /// four-argument overload (1422, 1425, 1428), so the channel is always the
+    /// one the order carried and never the three-argument default.
+    /// </summary>
+    static void AppendBotChatVerdicts(CreateRun run, NPCAvatar avatar)
+    {
+        List<NpcChatCall> chats = avatar?.Chats ?? new List<NpcChatCall>();
+        for (int index = 0; index < chats.Count; index++)
+        {
+            NpcChatCall call = chats[index];
+            run.Num($"chat{index}_channel", call.Channel);
+            run.Set($"chat{index}_kind", call.Kind.ToString());
+            run.Set($"chat{index}_text", Escape(call.Text));
+            run.Num($"chat{index}_text_bytes", Encoding.UTF8.GetByteCount(call.Text));
+        }
+    }
+
+    /// <summary>
+    /// The broadcasts one order raised on the doubled scene's event manager
+    /// (1444), under <c>broadcast</c>: the type, the channel, the text, the
+    /// sender the pin left null, the name `GetBotName` (582-588) supplied and
+    /// the position `GetBotSP` (317-321) supplied. The two position lines are
+    /// the pair that tells the branch apart: with a presence the message carries
+    /// the presence's pose (1443), without one it carries none and the name is
+    /// empty (587).
+    /// </summary>
+    static void AppendBotBroadcastVerdicts(CreateRun run, BotWorld world, UUID botId)
+    {
+        List<OSChatMessage> broadcasts = world.Scene.Events.ChatBroadcast;
+        ScenePresence presence = world.Scene.GetScenePresence(botId);
+        for (int index = 0; index < broadcasts.Count; index++)
+        {
+            OSChatMessage message = broadcasts[index];
+            run.Num($"broadcast{index}_type", (int)message.Type);
+            run.Set($"broadcast{index}_kind", message.Type.ToString());
+            run.Num($"broadcast{index}_channel", message.Channel);
+            run.Set($"broadcast{index}_message", Escape(message.Message));
+            run.Flag($"broadcast{index}_sender_null", message.Sender is null);
+            run.Flag($"broadcast{index}_sender_uuid_matches_bot", message.SenderUUID == botId);
+            run.Set($"broadcast{index}_from", Escape(message.From));
+            run.Flag($"broadcast{index}_from_matches_presence_name",
+                presence != null && message.From == presence.Name);
+            run.Flag($"broadcast{index}_from_is_empty", message.From.Length == 0);
+            run.Flag($"broadcast{index}_position_zero", message.Position == Vector3.Zero);
+            run.Flag($"broadcast{index}_position_is_the_presence_pose",
+                presence != null && message.Position == presence.AbsolutePosition);
+        }
+    }
+
+    /// <summary>
+    /// The instant message one order raised (1463), under <c>im</c>. The
+    /// constructor's twelve arguments (1457-1461) are recorded as the doubled
+    /// message keeps them; the three writes the doubled scene cannot answer —
+    /// `ParentEstateID` and `RegionID` off `scene.RegionInfo` (96-100) and the
+    /// timestamp off `Util.UnixTimeSinceEpoch()` (102-103) — are not, and
+    /// `BotStubs.cs` names them. The session id is drawn per call (1460), so
+    /// `im_session_ids_distinct` is a relation and never a value.
+    /// </summary>
+    static void AppendBotInstantMessageVerdicts(CreateRun run, BotWorld world, UUID botId, UUID target)
+    {
+        List<GridInstantMessage> messages = world.Scene.Events.InstantMessages;
+        ScenePresence presence = world.Scene.GetScenePresence(botId);
+        for (int index = 0; index < messages.Count; index++)
+        {
+            GridInstantMessage im = messages[index];
+            run.Flag($"im{index}_from_agent_matches_bot", im.FromAgentID == botId);
+            run.Set($"im{index}_from_agent_name", Escape(im.FromAgentName));
+            run.Flag($"im{index}_name_is_the_presence_name",
+                presence != null && im.FromAgentName == presence.Name);
+            run.Flag($"im{index}_name_is_empty", im.FromAgentName.Length == 0);
+            run.Flag($"im{index}_to_agent_matches_target", im.ToAgentID == target);
+            run.Flag($"im{index}_to_agent_is_zero", im.ToAgentID == UUID.Zero);
+            run.Num($"im{index}_dialog", im.Dialog);
+            run.Flag($"im{index}_dialog_is_message_from_agent",
+                im.Dialog == (byte)InstantMessageDialog.MessageFromAgent);
+            run.Flag($"im{index}_from_group", im.FromGroup);
+            run.Set($"im{index}_message", Escape(im.Message));
+            run.Flag($"im{index}_offline", im.Offline);
+            run.Flag($"im{index}_position_zero", im.Position == Vector3.Zero);
+            run.Num($"im{index}_bucket_bytes", im.BinaryBucket?.Length ?? -1);
+            run.Flag($"im{index}_add_timestamp", im.AddTimestamp);
+            run.Flag($"im{index}_session_id_nonzero", im.ImSessionID != UUID.Zero);
+        }
+        if (messages.Count >= 2)
+        {
+            run.Flag("im_session_ids_distinct", messages[0].ImSessionID != messages[1].ImSessionID);
+            run.Flag("im_names_agree",
+                messages[0].FromAgentName == messages[1].FromAgentName);
+        }
+    }
+
+    /// <summary>
+    /// The sit one order took, under <c>sit</c>: the four arguments the pinned
+    /// module handed the presence (338) — the module's own record as the avatar,
+    /// the bot's id, the part the order named and a zero offset — and the
+    /// presence's own counters, which is what the two-stage gate (333 then 336)
+    /// decides.
+    /// </summary>
+    static void AppendBotSitVerdicts(CreateRun run, ScenePresence presence, NPCAvatar avatar, UUID botId, UUID part)
+    {
+        if (presence is null || presence.LastSitAvatar is null)
+            return;
+        run.Flag("sit_avatar_is_the_module_record", ReferenceEquals(presence.LastSitAvatar, avatar));
+        run.Flag("sit_agent_matches_bot", presence.LastSitAgentId == botId);
+        run.Flag("sit_part_matches_order", presence.LastSitPartId == part);
+        run.Flag("sit_offset_zero", presence.LastSitOffset == Vector3.Zero);
+        run.Num("sit_offset_x", (int)presence.LastSitOffset.X);
+        run.Num("sit_offset_y", (int)presence.LastSitOffset.Y);
+        run.Num("sit_offset_z", (int)presence.LastSitOffset.Z);
+    }
+
+    /// <summary>
+    /// The touch one order recorded, under <c>touch</c>: the part the module
+    /// passed the avatar (388) and the answer the avatar's own method gave,
+    /// which is what `Touch` returns (388) and what the door then drops. The
+    /// part's script mask, the root fallback and the grab events are
+    /// `NPCAvatar.cs` 170-194, which is not compiled here, so they are cited and
+    /// not recorded.
+    /// </summary>
+    static void AppendBotTouchVerdicts(CreateRun run, NPCAvatar avatar, UUID part)
+    {
+        List<NpcTouchCall> touches = avatar?.Touches ?? new List<NpcTouchCall>();
+        for (int index = 0; index < touches.Count; index++)
+        {
+            run.Flag($"touch{index}_part_matches_order", touches[index].ObjectID == part);
+            run.Flag($"touch{index}_answer", touches[index].Answer);
+        }
+    }
+
+    /// <summary>
+    /// A bot and its owner in a fresh doubled region: the owner seated the way a
+    /// viewer login seats one, because `CreateBot` clones the owner's appearance
+    /// (507-514), and one admitted bot through the `bot*` door.
+    /// </summary>
+    static (BotWorld World, UUID Bot, UUID Owner, NPCAvatar Avatar, ScenePresence Presence)
+        BotActionsScene(string first = "Probe", string last = "Bot")
+    {
+        var world = NewBotWorld();
+        UUID owner = UUID.Random();
+        SeatOwner(world.Scene, owner, "owner-look");
+        UUID bot = CreateOne(world, owner);
+        return (world, bot, owner, BotAvatar(world, bot), world.Scene.GetScenePresence(bot));
+    }
+
+    /// <summary>
+    /// The Q636 scenarios. Each runs one of the five pinned `BotManager` doors
+    /// over the doubled region and records what it decided. The five doors share
+    /// one gate (`GetBotWithPermission`, 276-282, over `CheckPermissions`,
+    /// 451-467 and its private half 482-486), so the gate scenarios are repeated
+    /// per door on purpose: a port that lifted the gate into one helper and
+    /// dropped it from the touch would pass a shared gate test and fail its own.
+    ///
+    /// The touch is the one door with no scene read (1488-1493), which is why
+    /// `touch-without-presence` answers where `sit-without-presence` and
+    /// `stand-without-presence` do not: the module's own two-stage gate
+    /// (333-336, 368-371) is the scene's, and the avatar's dictionary is not.
+    /// </summary>
+    static List<(string Id, Action<CreateRun> Run)> BotActionsScenarios() => new()
+    {
+        // --- chat: BotManager.BotChat 1411-1447 -------------------------------
+
+        // The Say case (1424-1426) over the four-argument `NPCModule.Say`
+        // (299-312). The five counters say the chat door left the instant
+        // messages, the sit, the stand and the touch alone.
+        ("chat-say-owner", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.BotChat(bot, 0, "hello", ChatTypeEnum.Say, owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotChatVerdicts(run, avatar);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The Whisper (1421-1423) and Shout (1427-1429) cases, each with a
+        // channel the pin passes through whatever it is (305, 320, 355).
+        ("chat-whisper-owner", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.BotChat(bot, 3, "quiet", ChatTypeEnum.Whisper, owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotChatVerdicts(run, avatar);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("chat-shout-owner", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.BotChat(bot, 7, "loud", ChatTypeEnum.Shout, owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotChatVerdicts(run, avatar);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // A negative channel reaches the avatar unchanged: the switch does not
+        // test it (1419-1429) and neither does the module (305).
+        ("chat-negative-channel", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.BotChat(bot, -3, "hello", ChatTypeEnum.Say, owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotChatVerdicts(run, avatar);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The text is passed whole. Both halves of the line are recorded: the
+        // text as escaped and its UTF-8 byte length, so a port that trimmed,
+        // folded or re-encoded it fails on the length even where the escapes
+        // look alike.
+        ("chat-text-verbatim", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.BotChat(
+                    bot, 0, "  hello   world  ", ChatTypeEnum.Say, owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotChatVerdicts(run, avatar);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("chat-text-non-ascii", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.BotChat(bot, 0, "café ✓ — ü", ChatTypeEnum.Say, owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotChatVerdicts(run, avatar);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // An empty text still runs the module (303-307); the drop at
+        // `NPCAvatar.cs` 261-262 is the avatar's own and is not compiled here.
+        ("chat-empty-text", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.BotChat(bot, 0, "", ChatTypeEnum.Say, owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotChatVerdicts(run, avatar);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The gate's three refusals, one per door's caller. A stranger
+        // (`CheckPermissions`, 482-486) is refused with the record and the avatar
+        // both present, which is what makes the zero chat count evidence.
+        ("chat-stranger", run =>
+        {
+            var (world, bot, _, avatar, presence) = BotActionsScene();
+            try
+            {
+                UUID stranger = UUID.Random();
+                Probe(() => world.Bots.BotChat(bot, 0, "hello", ChatTypeEnum.Say, stranger));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotChatVerdicts(run, avatar);
+                run.Flag("caller_is_not_the_owner", stranger != world.Npc.GetOwner(bot));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // A nil caller passes (484): the pin treats UUID.Zero as "anyone".
+        ("chat-nil-caller", run =>
+        {
+            var (world, bot, _, avatar, presence) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.BotChat(bot, 0, "hello", ChatTypeEnum.Say, UUID.Zero));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotChatVerdicts(run, avatar);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The bot ordering itself passes (458-459), before the owner test.
+        ("chat-self-caller", run =>
+        {
+            var (world, bot, _, avatar, presence) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.BotChat(bot, 0, "hello", ChatTypeEnum.Say, bot));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotChatVerdicts(run, avatar);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // An id the session never held: `GetBot` (267-274) answers null and the
+        // gate stops at 279, before the module's dictionary is read.
+        ("chat-unknown-bot", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID ghost = UUID.Random();
+                Probe(() => world.Bots.BotChat(ghost, 0, "hello", ChatTypeEnum.Say, owner));
+                AppendBotActionVerdicts(run, world, ghost, BotAvatar(world, ghost), null);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The bot removed between the order and the frame: `RemoveBot` (558-574)
+        // drops the session record and deletes the module's, so the gate stops at
+        // 279 and the chat never reaches the avatar.
+        ("chat-after-remove", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.RemoveBot(bot, owner));
+                Probe(() => world.Bots.BotChat(bot, 0, "hello", ChatTypeEnum.Say, owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotChatVerdicts(run, avatar);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // `ChatTypeEnum.Broadcast` (255) has no case in the switch (1419-1446),
+        // which has no `default` either: the order runs, the gate passes and
+        // nothing is said. The broadcast route the avatar owns
+        // (`NPCAvatar.cs` 158-161) is not reached from this door.
+        ("chat-broadcast-has-no-case", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.BotChat(bot, 0, "hello", ChatTypeEnum.Broadcast, owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotChatVerdicts(run, avatar);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The other unlisted members take the same road: `DebugChannel` (6) and
+        // `Direct` (9) are neither of the four cases.
+        ("chat-other-types-have-no-case", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.BotChat(bot, 0, "hello", ChatTypeEnum.DebugChannel, owner));
+                Probe(() => world.Bots.BotChat(bot, 0, "hello", ChatTypeEnum.Direct, owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotChatVerdicts(run, avatar);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The typing branch (1430-1445) raises a broadcast and says nothing to
+        // the module: the chat counter stays at zero while the broadcast counter
+        // leaves one, and the sender is null because 1444 passes null.
+        ("chat-typing-start", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.BotChat(bot, 2, "typing", ChatTypeEnum.StartTyping, owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotChatVerdicts(run, avatar);
+                AppendBotBroadcastVerdicts(run, world, bot);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("chat-typing-stop", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.BotChat(bot, 2, "done", ChatTypeEnum.StopTyping, owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotChatVerdicts(run, avatar);
+                AppendBotBroadcastVerdicts(run, world, bot);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The same branch with the presence gone: `GetBotSP` (319) answers null,
+        // so 1442-1443 leaves the pose at its default and `GetBotName` (587)
+        // answers empty. The broadcast still runs, because the gate reads the
+        // session record and the scene, not the presence.
+        ("chat-typing-without-presence", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                world.Scene.RemoveClient(bot, false);
+                Probe(() => world.Bots.BotChat(bot, 2, "typing", ChatTypeEnum.StartTyping, owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotChatVerdicts(run, avatar);
+                AppendBotBroadcastVerdicts(run, world, bot);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // Two bots, two owners: each order is refused for the other's bot, which
+        // is what separates the per-bot gate from a session-wide one.
+        ("chat-owner-per-bot", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID otherOwner = UUID.Random();
+                SeatOwner(world.Scene, otherOwner, "other-look");
+                UUID second = CreateOne(world, otherOwner);
+                NPCAvatar firstAvatar = BotAvatar(world, bot);
+                NPCAvatar secondAvatar = BotAvatar(world, second);
+                Probe(() => world.Bots.BotChat(bot, 0, "mine", ChatTypeEnum.Say, owner));
+                Probe(() => world.Bots.BotChat(second, 0, "theirs", ChatTypeEnum.Say, otherOwner));
+                Probe(() => world.Bots.BotChat(bot, 0, "crossed", ChatTypeEnum.Say, otherOwner));
+                Probe(() => world.Bots.BotChat(second, 0, "crossed", ChatTypeEnum.Say, owner));
+                run.Num("first_chats", firstAvatar?.Chats.Count ?? 0);
+                run.Num("second_chats", secondAvatar?.Chats.Count ?? 0);
+                run.Set("first_text", Escape(firstAvatar?.Chats.Count > 0 ? firstAvatar.Chats[0].Text : ""));
+                run.Set("second_text", Escape(secondAvatar?.Chats.Count > 0 ? secondAvatar.Chats[0].Text : ""));
+                run.Flag("first_owner_is_the_first", world.Npc.GetOwner(bot) == owner);
+                run.Flag("second_owner_is_the_second", world.Npc.GetOwner(second) == otherOwner);
+                run.Num("bots_recorded", BotDataCount(world.Bots));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // --- instant message: BotManager.SendInstantMessageForBot 1449-1467 ---
+
+        // The twelve arguments 1457-1461 passes, and the trigger at 1463. The
+        // name is `GetBotName`'s (582-588), which reads the presence, so it is
+        // the presence's own name and not the record's.
+        ("im-owner", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                UUID target = UUID.Random();
+                Probe(() => world.Bots.SendInstantMessageForBot(bot, target, "hello", owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotInstantMessageVerdicts(run, world, bot, target);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The target is never looked up: an id nobody in the region holds is
+        // still sent to (1457-1463), and so is a nil one. Whether the receiver
+        // can route it is `InstantMessageModule.OnInstantMessage`'s question
+        // (141-190), which is not this door's.
+        ("im-target-absent", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                UUID absent = UUID.Random();
+                Probe(() => world.Bots.SendInstantMessageForBot(bot, absent, "hello", owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotInstantMessageVerdicts(run, world, bot, absent);
+                run.Flag("target_has_no_presence", world.Scene.GetScenePresence(absent) is null);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("im-target-nil", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.SendInstantMessageForBot(bot, UUID.Zero, "hello", owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotInstantMessageVerdicts(run, world, bot, UUID.Zero);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // Two orders, two drawn session ids (1460): the ids differ and the
+        // messages do, while the bot, the name and the dialog do not.
+        ("im-two-orders", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                UUID target = UUID.Random();
+                Probe(() => world.Bots.SendInstantMessageForBot(bot, target, "first", owner));
+                Probe(() => world.Bots.SendInstantMessageForBot(bot, target, "second", owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotInstantMessageVerdicts(run, world, bot, target);
+                run.Flag("im0_message_differs",
+                    world.Scene.Events.InstantMessages[0].Message
+                    != world.Scene.Events.InstantMessages[1].Message);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The text reaches the message whole, escapes and all.
+        ("im-text-non-ascii", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                UUID target = UUID.Random();
+                Probe(() => world.Bots.SendInstantMessageForBot(
+                    bot, target, "café ✓ — ü", owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotInstantMessageVerdicts(run, world, bot, target);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("im-stranger", run =>
+        {
+            var (world, bot, _, avatar, presence) = BotActionsScene();
+            try
+            {
+                UUID stranger = UUID.Random();
+                UUID target = UUID.Random();
+                Probe(() => world.Bots.SendInstantMessageForBot(bot, target, "hello", stranger));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotInstantMessageVerdicts(run, world, bot, target);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("im-nil-caller", run =>
+        {
+            var (world, bot, _, avatar, presence) = BotActionsScene();
+            try
+            {
+                UUID target = UUID.Random();
+                Probe(() => world.Bots.SendInstantMessageForBot(bot, target, "hello", UUID.Zero));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotInstantMessageVerdicts(run, world, bot, target);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("im-unknown-bot", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID ghost = UUID.Random();
+                Probe(() => world.Bots.SendInstantMessageForBot(ghost, UUID.Random(), "hello", owner));
+                AppendBotActionVerdicts(run, world, ghost, BotAvatar(world, ghost), null);
+                AppendBotInstantMessageVerdicts(run, world, ghost, UUID.Zero);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("im-after-remove", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                UUID target = UUID.Random();
+                Probe(() => world.Bots.RemoveBot(bot, owner));
+                Probe(() => world.Bots.SendInstantMessageForBot(bot, target, "hello", owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotInstantMessageVerdicts(run, world, bot, target);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The name the message carries is the presence's, and when the presence
+        // is gone it is empty (587) — the one field of the message a port can get
+        // wrong without changing any id. The message is still raised.
+        ("im-name-empty-without-presence", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                string withName = world.Bots.GetBotName(bot);
+                world.Scene.RemoveClient(bot, false);
+                UUID target = UUID.Random();
+                Probe(() => world.Bots.SendInstantMessageForBot(bot, target, "hello", owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotInstantMessageVerdicts(run, world, bot, target);
+                run.Flag("name_was_the_presence_before", withName.Length > 0);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // --- sit: BotManager.SitBotOnObject 1470-1477 -------------------------
+
+        // The module's `Sit` (329-346) over the seated bot: both of its tests
+        // pass (333, 336) and the presence takes the four arguments 338 hands it.
+        ("sit-owner", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                UUID part = UUID.Random();
+                Probe(() => world.Bots.SitBotOnObject(bot, part, owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotSitVerdicts(run, presence, avatar, bot, part);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The part is passed through whatever it is: the door does not look it up
+        // (1476) and neither does the module (329-346). The doubled scene holds no
+        // part at all here, which is the point — the sit still runs, and what the
+        // pin's scene then does with an unscripted part, a full one or a part in
+        // another parcel is `ScenePresence.HandleAgentRequestSit`'s, which is not
+        // compiled into this oracle.
+        ("sit-part-is-not-looked-up", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                UUID part = UUID.Random();
+                run.Num("scene_object_parts", world.Scene.ObjectParts.Count);
+                Probe(() => world.Bots.SitBotOnObject(bot, part, owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotSitVerdicts(run, presence, avatar, bot, part);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The module's second test failing while its first passes: the record is
+        // there, the presence is not, and the sit does not run (336).
+        ("sit-without-presence", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                UUID part = UUID.Random();
+                world.Scene.RemoveClient(bot, false);
+                Probe(() => world.Bots.SitBotOnObject(bot, part, owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotSitVerdicts(run, presence, avatar, bot, part);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("sit-stranger", run =>
+        {
+            var (world, bot, _, avatar, presence) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.SitBotOnObject(bot, UUID.Random(), UUID.Random()));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotSitVerdicts(run, presence, avatar, bot, UUID.Zero);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("sit-unknown-bot", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID ghost = UUID.Random();
+                Probe(() => world.Bots.SitBotOnObject(ghost, UUID.Random(), owner));
+                AppendBotActionVerdicts(run, world, ghost, BotAvatar(world, ghost), null);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("sit-after-remove", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.RemoveBot(bot, owner));
+                Probe(() => world.Bots.SitBotOnObject(bot, UUID.Random(), owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotSitVerdicts(run, presence, avatar, bot, UUID.Zero);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // --- stand: BotManager.StandBotUp 1479-1486 ---------------------------
+
+        // The module's `Stand` (364-381) over the seated bot: the same two tests
+        // (368, 371) and the presence's own `StandUp` (373).
+        ("stand-owner", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.StandBotUp(bot, owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // Seated, then stood: the two counters are each other's evidence, and
+        // neither the door nor the module tests the pose (1479-1486, 364-381), so
+        // the stand runs on a bot that was seated a moment before and on one that
+        // never was alike. What `ScenePresence.StandUp` does to an unseated
+        // presence is not compiled here.
+        ("stand-after-sit", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                UUID part = UUID.Random();
+                Probe(() => world.Bots.SitBotOnObject(bot, part, owner));
+                Probe(() => world.Bots.StandBotUp(bot, owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotSitVerdicts(run, presence, avatar, bot, part);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("stand-without-presence", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                world.Scene.RemoveClient(bot, false);
+                Probe(() => world.Bots.StandBotUp(bot, owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("stand-stranger", run =>
+        {
+            var (world, bot, _, avatar, presence) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.StandBotUp(bot, UUID.Random()));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("stand-unknown-bot", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID ghost = UUID.Random();
+                Probe(() => world.Bots.StandBotUp(ghost, owner));
+                AppendBotActionVerdicts(run, world, ghost, BotAvatar(world, ghost), null);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("stand-after-remove", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.RemoveBot(bot, owner));
+                Probe(() => world.Bots.StandBotUp(bot, owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // --- touch: BotManager.BotTouchObject 1488-1493 -----------------------
+
+        // The one door with no scene read: the gate is the session record and
+        // the permission (1490-1491) and nothing else, so the touch reaches the
+        // module (383-392) and the avatar (168-194, cited) with the part the
+        // order named.
+        ("touch-owner", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                UUID part = UUID.Random();
+                Probe(() => world.Bots.BotTouchObject(bot, part, owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotTouchVerdicts(run, avatar, part);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The answer the avatar's method gives is the module's answer (388) and
+        // the door drops it (1492), so the recording reads the module directly
+        // here: a stub that answers true makes the module answer true, and one
+        // that ignores the dictionary never reaches the avatar at all.
+        ("touch-answer-is-the-avatar-answer", run =>
+        {
+            var (world, bot, owner, avatar, _) = BotActionsScene();
+            try
+            {
+                UUID part = UUID.Random();
+                avatar.TouchAnswer = true;
+                bool answer = false;
+                Probe(() => answer = world.Npc.Touch(bot, part));
+                run.Flag("module_answer_is_the_avatar_answer", answer == avatar.TouchAnswer);
+                run.Num("touch_calls", avatar?.Touches.Count ?? 0);
+                AppendBotTouchVerdicts(run, avatar, part);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The same door with the presence gone. The sit and the stand both stop
+        // at the module's presence test; the touch does not, because it never
+        // reads the scene.
+        ("touch-without-presence", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                UUID part = UUID.Random();
+                world.Scene.RemoveClient(bot, false);
+                Probe(() => world.Bots.BotTouchObject(bot, part, owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotTouchVerdicts(run, avatar, part);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("touch-stranger", run =>
+        {
+            var (world, bot, _, avatar, presence) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.BotTouchObject(bot, UUID.Random(), UUID.Random()));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotTouchVerdicts(run, avatar, UUID.Zero);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("touch-nil-caller", run =>
+        {
+            var (world, bot, _, avatar, presence) = BotActionsScene();
+            try
+            {
+                UUID part = UUID.Random();
+                Probe(() => world.Bots.BotTouchObject(bot, part, UUID.Zero));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotTouchVerdicts(run, avatar, part);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("touch-unknown-bot", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID ghost = UUID.Random();
+                Probe(() => world.Bots.BotTouchObject(ghost, UUID.Random(), owner));
+                AppendBotActionVerdicts(run, world, ghost, BotAvatar(world, ghost), null);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("touch-after-remove", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.RemoveBot(bot, owner));
+                Probe(() => world.Bots.BotTouchObject(bot, UUID.Random(), owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotTouchVerdicts(run, avatar, UUID.Zero);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The module's own dictionary test failing: an id the module never held
+        // answers false (390) without reaching any avatar, which is the gate
+        // `touchable` in `npc.rs` coarsens and the grab delivery then answers.
+        ("touch-module-unknown-agent", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                UUID ghost = UUID.Random();
+                bool answer = true;
+                Probe(() => answer = world.Npc.Touch(ghost, UUID.Random()));
+                run.Flag("module_answer_is_false", !answer);
+                run.Num("avatar_touch_calls", avatar?.Touches.Count ?? 0);
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The five doors over one bot in one world: the counters are each other's
+        // evidence, because a port that wired the chat door to the touch or the
+        // sit to the stand would show here and nowhere else.
+        ("all-five-over-one-bot", run =>
+        {
+            var (world, bot, owner, avatar, presence) = BotActionsScene();
+            try
+            {
+                UUID part = UUID.Random();
+                UUID target = UUID.Random();
+                Probe(() => world.Bots.BotChat(bot, 0, "hello", ChatTypeEnum.Say, owner));
+                Probe(() => world.Bots.SendInstantMessageForBot(bot, target, "hello", owner));
+                Probe(() => world.Bots.SitBotOnObject(bot, part, owner));
+                Probe(() => world.Bots.StandBotUp(bot, owner));
+                Probe(() => world.Bots.BotTouchObject(bot, part, owner));
+                AppendBotActionVerdicts(run, world, bot, avatar, presence);
+                AppendBotChatVerdicts(run, avatar);
+                AppendBotInstantMessageVerdicts(run, world, bot, target);
+                AppendBotSitVerdicts(run, presence, avatar, bot, part);
+                AppendBotTouchVerdicts(run, avatar, part);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+    };
+
+    /// <summary>
+    /// The Q636 fixture's text: the stack, the doubled world, the senders, and
+    /// one block per scenario. The sender line names the five `BotManager` doors
+    /// and the six `NPCModule` methods they run; `BotManager.cs` and
+    /// `NPCModule.cs` are both compiled from the pin, and `NPCAvatar.cs`,
+    /// `ScenePresence.cs` and `Scene.cs` are not, so the block records what the
+    /// two compiled files decided and what they handed the doubles, and cites the
+    /// rest. docs/found/Q636.md names which is which.
+    /// </summary>
+    static string RenderBotActions(string revision)
+    {
+        var text = new StringBuilder();
+        text.Append("pin ").Append(revision).Append('\n');
+        text.Append("nini 0.9.2.16\n");
+        text.Append("openmetaverse 1.2.9\n");
+        text.Append("source Source/OpenSim.Region.OptionalModules/World/NPC/BotManager.cs\n");
+        text.Append("source Source/OpenSim.Region.Framework/Interfaces/IBotManager.cs\n");
+        text.Append("source Source/OpenSim.Region.OptionalModules/World/NPC/NPCModule.cs\n");
+        text.Append("source Source/OpenSim.Region.Framework/Interfaces/INPCModule.cs\n");
+        text.Append("source Source/OpenSim.Framework/ChatTypeEnum.cs\n");
+        text.Append("doubles Scene ScenePresence NPCAvatar AuthenticateHandler AvatarAppearance IAttachmentsModule IAvatarFactoryModule KillObserver CallLog PhysicsActor StubPhysicsActor SceneObjectPart SceneObjectGroup EntityIntersection scriptEvents EventManager MainConsole ICommandConsole BotPersistenceManager IScriptModule IAvatarService AvatarData StubAvatarService StubConsole ITerrainChannel StubTerrain GridInstantMessage OSChatMessage IScene\n");
+        text.Append("sender BotManager.BotChat BotManager.SendInstantMessageForBot BotManager.SitBotOnObject BotManager.StandBotUp BotManager.BotTouchObject NPCModule.Say NPCModule.Whisper NPCModule.Shout NPCModule.Sit NPCModule.Stand NPCModule.Touch\n");
+        text.Append("module-section [NPC]\n");
+        foreach ((string id, Action<CreateRun> run) in BotActionsScenarios())
         {
             var verdicts = new CreateRun();
             run(verdicts);

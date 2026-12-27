@@ -181,6 +181,14 @@ const ADMIN_MODIFY_REGION: &str = "admin_modify_region";
 /// `XmlRpcRegionQueryMethod` (1934–1961), registered as
 /// `admin_region_query` (130).
 const ADMIN_REGION_QUERY: &str = "admin_region_query";
+/// `XmlRpcCreateUserMethod` (1165–1230), registered as `admin_create_user`
+/// (144). P5.76a3 (Q694c), the second of the five user bodies; both this and
+/// [`ADMIN_CREATE_USER_EMAIL`] reach the one method, ported in
+/// [`crate::create_user`].
+const ADMIN_CREATE_USER: &str = "admin_create_user";
+/// `XmlRpcCreateUserMethod` (1165–1230), registered as
+/// `admin_create_user_email` (145); the email variant of [`ADMIN_CREATE_USER`].
+const ADMIN_CREATE_USER_EMAIL: &str = "admin_create_user_email";
 /// `XmlRpcUserExistsMethod` (1264–1301), registered as `admin_exists_user`
 /// (146). P5.76a1 (Q694a), the first of the five user bodies.
 const ADMIN_EXISTS_USER: &str = "admin_exists_user";
@@ -196,6 +204,28 @@ const ADMIN_LOAD_XML: &str = "admin_load_xml";
 /// `XmlRpcSaveXMLMethod` (1883–1932), registered as `admin_save_xml` (152).
 /// P5.77a (Q734).
 const ADMIN_SAVE_XML: &str = "admin_save_xml";
+/// `XmlRpcAccessListClear` (1977–1997), registered as `admin_acl_clear` (157).
+/// P5.77b (Q698).
+const ADMIN_ACL_CLEAR: &str = "admin_acl_clear";
+/// `XmlRpcAccessListAdd` (1999–2046), registered as `admin_acl_add` (158).
+/// P5.77b (Q698).
+const ADMIN_ACL_ADD: &str = "admin_acl_add";
+/// `XmlRpcAccessListRemove` (2048–2096), registered as `admin_acl_remove` (159).
+/// P5.77b (Q698).
+const ADMIN_ACL_REMOVE: &str = "admin_acl_remove";
+/// `XmlRpcAccessListList` (2098–2127), registered as `admin_acl_list` (160).
+/// P5.77b (Q698).
+const ADMIN_ACL_LIST: &str = "admin_acl_list";
+/// `XmlRpcEstateReload` (2129–2143), registered as `admin_estate_reload` (161).
+/// P5.77b (Q698).
+const ADMIN_ESTATE_RELOAD: &str = "admin_estate_reload";
+/// `XmlRpcRefreshSearch` (2310–2334), registered as `admin_refresh_search`
+/// (164). P5.77b (Q698) registers it with the answer this build gives; the
+/// search module itself is Phase 6.
+const ADMIN_REFRESH_SEARCH: &str = "admin_refresh_search";
+/// `XmlRpcRefreshMap` (2336–2363), registered as `admin_refresh_map` (165).
+/// P5.77b (Q698).
+const ADMIN_REFRESH_MAP: &str = "admin_refresh_map";
 
 /// `Constants.TeleportFlags.ViaLocation` (`Constants.cs` 122, `1 << 4`), the
 /// flag `XmlRpcTeleportAgentMethod` passes at 2258.
@@ -218,6 +248,13 @@ const NULL_REFERENCE: &str = "Object reference not set to an instance of an obje
 /// drift; `docs/found/Q734.md` records the bound as Ferroan's own.
 const MAX_SCENE_XML_BYTES: usize = ferroan_scene::MAX_OAR_OBJECT_XML_BYTES;
 
+/// `IndexOutOfRangeException`'s text on the runtime the oracle builds the pin
+/// with, which `XmlRpcAccessListAdd` 2021 and `XmlRpcAccessListRemove` 2071
+/// throw for a user name `Split()` leaves one word: `parts[1]` on an array of
+/// one. The text is the runtime's and not the pin's, so it moves with the pin's
+/// target framework and `acl.json` carries it rather than this constant being
+/// the only place it is written down.
+const INDEX_OUT_OF_RANGE: &str = "Index was outside the bounds of the array.";
 /// The region the P5.75b and P5.76 method bodies read (Q691, Q693).
 ///
 /// The pin reaches its scene through `m_application.SceneManager`
@@ -461,6 +498,33 @@ pub struct AdminServices {
     /// then throws its own `no authentication module loaded` (1560–1565) and
     /// `CreateUser` skips its password step without even a warning (2585).
     pub auth: Option<crate::authentication::AuthClient>,
+    /// `[GridService] GridServerURI`, behind [`crate::grid::GridClient`], which
+    /// posts `METHOD=get_region_by_position` for the home (1201–1202) and
+    /// `METHOD=get_default_regions` when the home is zero (2599). The pin reads
+    /// `Scene.GridService`, which `CreateUser` guards for null at 2597; a
+    /// Ferroan region always builds one from the configured URI, so that guard is
+    /// unreachable here and the call is always made (docs/found/Q694c.md).
+    pub grid: crate::grid::GridClient,
+    /// `[InventoryService] InventoryServerURI`, behind
+    /// [`crate::inventory::InventoryClient`], which posts `CreateUserInventory`
+    /// (2612). `None` when the key is empty, which is the scene `CreateUser`'s
+    /// read at 2568 fails on: `Scene.InventoryService` throws when no module
+    /// registered one (`Scene.cs` 636–652) rather than answering null, so the
+    /// guard at 2610 never runs and the create fails before the account lookup
+    /// at 2570 stores anything. [`crate::create_user`] carries that throw.
+    pub inventory: Option<crate::inventory::InventoryClient>,
+    /// `Scene.RegionInfo.RegionID` — `[RegionInfo] RegionID`, the region this
+    /// request was made to. `CreateUser` falls to it at 2603–2604 when the home
+    /// is zero and the grid's default regions are empty, so Teleport Home has a
+    /// region rather than none (2593–2595).
+    pub region_id: Uuid,
+    /// `[MapImageService]`, behind [`crate::map_upload::MapImageService`], which
+    /// is the pin's `MapImageServiceModule`: `XmlRpcRefreshMap` (2336–2363)
+    /// asks the scene for its `IMapImageUploadModule` and uploads through it,
+    /// and a scene holding none answers `success` false. `enabled` is that
+    /// module's `m_enabled` (124), and a listener built without services is a
+    /// scene holding none.
+    pub map_image: crate::map_upload::MapImageService,
 }
 
 /// Bytes in one remote-admin XML-RPC request body (`remote-admin.request-body`).
@@ -485,7 +549,11 @@ pub const SHIPPED_PASSWORD: &str = "unknown";
 pub const SERVER_ERROR_METHOD: i32 = -32601;
 
 /// The method `RemoteAdminPlugin.cs` 176–177 adds only when `enabled_methods`
-/// is not empty, and P5.77b gives its body.
+/// is not empty. P5.77b gives that registration rule and the logging rule for
+/// the command text, and no body: this build has no console door to run a
+/// command string through, so the name registers under the rule and the
+/// dispatch answers the not-implemented throw, which the catch at 232–239 turns
+/// into `success` false and an `error` beside it.
 pub const CONSOLE_COMMAND_METHOD: &str = "admin_console_command";
 
 /// The method `XmlRpcCreateRegionMethod` (696) answers, whose body P5.75 (Q689)
@@ -984,6 +1052,29 @@ impl RemoteAdmin {
             ADMIN_CLOSE_REGION => self.close_region(members).await,
             ADMIN_MODIFY_REGION => self.modify_region(members).await,
             ADMIN_REGION_QUERY => self.region_query(members).await,
+            // Q694c's (P5.76a3) two, the pin's registrations 144 and 145. Both
+            // names reach one method (`XmlRpcCreateUserMethod`), ported in
+            // `crate::create_user`, whose parameter checks push `accepted` false
+            // before they throw and whose catch pushes the zero avatar before it
+            // rethrows. Unlike the create body this takes no request lock: the
+            // pin's `m_requestLock` at 1172 guards a scene the create body does
+            // not hold here (docs/found/Q694c.md).
+            ADMIN_CREATE_USER | ADMIN_CREATE_USER_EMAIL => {
+                let mut thrown = Vec::new();
+                let rows = crate::create_user::admin_create_user(
+                    self.services.as_ref(),
+                    members,
+                    &mut thrown,
+                )
+                .await;
+                match rows {
+                    Ok(rows) => Ok(rows),
+                    Err(message) => Err(Throw {
+                        members: thrown,
+                        message,
+                    }),
+                }
+            }
             ADMIN_EXISTS_USER => self.user_exists(members).await,
             // Q692's two, the pin's registrations 131 and 133. They are methods
             // of this type rather than functions beside it because each reaches
@@ -995,6 +1086,23 @@ impl RemoteAdmin {
             ADMIN_RESTART => self.restart(members).await,
             ADMIN_LOAD_XML => self.load_xml(members).await,
             ADMIN_SAVE_XML => self.save_xml(members).await,
+            // Q698's seven, the pin's registrations 157–161 and 164–165. The
+            // four access-list bodies read and write the region's live estate
+            // model through the frame's own door and resolve the request's user
+            // names through the account service the region already posts to;
+            // the reload re-reads the store; the two refreshes ask the two
+            // modules the pin asks and answer what a scene holding neither
+            // answers. [`CONSOLE_COMMAND_METHOD`] is not among them: this row
+            // gives its registration rule and its logging rule, and this build
+            // has no console door to run a command string through, which
+            // `entries/remote-admin.md` records.
+            ADMIN_ACL_CLEAR => self.acl_clear(members).await,
+            ADMIN_ACL_ADD => self.acl_add(members).await,
+            ADMIN_ACL_REMOVE => self.acl_remove(members).await,
+            ADMIN_ACL_LIST => self.acl_list(members).await,
+            ADMIN_ESTATE_RELOAD => self.estate_reload(members).await,
+            ADMIN_REFRESH_SEARCH => self.refresh_search(members),
+            ADMIN_REFRESH_MAP => self.refresh_map(members),
             _ => Err(Throw::new(format!(
                 "method {name} is not implemented in this build"
             ))),
@@ -1503,9 +1611,8 @@ impl RemoteAdmin {
             // request's own branch and before 331's module test, so it runs
             // whether or not a module is there to abort. 331–337 then answer
             // `success` true and `rebooting` false and return, which is why 398's
-            // log does not run. The text the pin hands `AbortRestart` is the
-            // module's to log and Ferroan has no module, so it is not carried; a
-            // cancel that finds nothing standing still answers the same reply.
+            // log does not run. A cancel that finds nothing standing still answers
+            // the same reply.
             //
             // The kind is named because the pin's two waits are two objects and
             // only one of them is the countdown 333 aborts: the shutdown's timer
@@ -1517,6 +1624,19 @@ impl RemoteAdmin {
             // back whatever door it reaches. [`Refusal`] is not in this reply:
             // 334–335 answer the same three members either way.
             let cancelled = crate::region_lifecycle::cancel(kind);
+            // Q726: the pin's `AbortRestart` (`RestartModule.cs` 285–298) stops
+            // the one `m_CountdownTimer` (46) whatever armed it — 333's call
+            // reaches the same module 386 scheduled through and
+            // `EstateManagementModule.cs` 783 arms for the viewer — so an
+            // operator cancel stands a viewer-scheduled countdown down too, and
+            // 333's text is the notification 291–292 sends to every root client
+            // inside that same timer guard. Ferroan holds that timer as two
+            // objects, the ladder above and the one-shot cancelled here, so the
+            // guard reads both: the ladder answers for its own half and
+            // `cancelled` carries this one. A cancel that found neither standing
+            // stops nothing and tells nobody, as the pin's abort of a timer that
+            // is not standing is.
+            crate::estate_restart::abort(crate::estate_restart::ABORT_MESSAGE, cancelled);
             tracing::info!(
                 target: "ferroan::remote-admin",
                 cancelled,
@@ -1912,6 +2032,495 @@ impl RemoteAdmin {
             "UserExists: request complete"
         );
         Ok(data)
+    }
+
+    /// `XmlRpcAccessListClear` (1977–1997), registered as [`ADMIN_ACL_CLEAR`]:
+    /// the region's estate allow list becomes empty.
+    ///
+    /// 1984 sets `success` true **before** the two checks at 1986 and 1989, so
+    /// either throw reaches the catch at 232–239 with the member already written
+    /// and the catch overwrites it false; the two `?` below drop it, which is
+    /// the reply the pin answers either way. 1991 assigns
+    /// `EstateSettings.EstateAccess = new UUID[]{}` — the property's setter, not
+    /// one of `EstateSettings`'s own list methods — and 1993–1994 store the row
+    /// when `RegionInfo.Persistent` is set. A Ferroan region configuration
+    /// carries no such flag, so the store is Q723's admission, which admits
+    /// nothing for a region the store holds no row for; the divergence is the
+    /// one [docs/found/Q723.md](../../../docs/found/Q723.md) already records.
+    ///
+    /// The reply carries `success` and nothing else: this body writes no count
+    /// member, unlike the add's and the remove's.
+    async fn acl_clear(&self, members: &[(String, Value)]) -> Result<Vec<(String, Value)>, Throw> {
+        // 1979: the entry line, ahead of the checks.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Received Access List Clear Request"
+        );
+        check_region_params(members)?;
+        let (_, frame) = self.region_for(members).map_err(Throw::new)?;
+        // 1991, then 1993–1994 through the admission the door runs.
+        self.estate_access_edit(frame, ferroan_scene::EstateAccessEdit::Clear)
+            .await?;
+        // 1996: the completion line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Access List Clear Request complete"
+        );
+        Ok(vec![("success".to_owned(), Value::Boolean(true))])
+    }
+
+    /// `XmlRpcAccessListAdd` (1999–2046), registered as [`ADMIN_ACL_ADD`]: the
+    /// request's user names resolved to accounts, then the ids those accounts
+    /// hold appended to the estate allow list.
+    ///
+    /// 2013's `Contains` is the deserializer's key test, so a `<nil/>` member is
+    /// present: the cast at 2017 succeeds on a null and 2019's `.Values` is the
+    /// null reference. Each element is boxed as a string at 2019, and 2021's
+    /// `name.Split()` takes **no argument**, which parts the name at every
+    /// whitespace character and keeps the empty entries — not at the space alone
+    /// and not dropping them. `acl.json` witnesses both halves: a name whose two
+    /// halves a tab joins parts into two names and resolves, while `"First  Last"`
+    /// parts into `First`, an empty last name and `Last`, so the lookup goes out
+    /// with the empty half and misses; `" First"` parts into an empty first name
+    /// and `Last` and misses the same way. A name `Split` leaves one word leaves
+    /// `parts[1]` out of range at 2022. The pin's own mis-parse;
+    /// [docs/found/Q698.md](../../../docs/found/Q698.md) records it.
+    ///
+    /// 2023–2027 skip a null account — a miss and a failed call, the
+    /// connector's catch handing the pin a null there too
+    /// (`UserAccountServicesConnector.cs` 364–400). 2029–2037 copy the live
+    /// list, append the ids it does not hold and count the new ones, so a
+    /// repeated id counts once. None of `EstateSettings`'s rules runs on the
+    /// pin's route: no 500 cap, no zero-id skip and no ban row taken away
+    /// with the entry, the difference from the estate module's allow branch
+    /// and the reason this body reaches [`TerrainFrame::estate_access_edit`] and not
+    /// [`TerrainFrame::estate_access_delta`]. The cap alone this port carries onto
+    /// that door; D-Q698 records it.
+    ///
+    /// 2038–2040 assign the array and store the row **inside** 2013's
+    /// `Contains("users")`, which closes at 2041, so a request that names no
+    /// `users` member writes neither the list nor the store and the door below
+    /// is not run for it. `acl.json` records that on its own terms: "add with
+    /// no users member" carries no estate service call, while "add an empty
+    /// users struct" — present, so the branch runs — and "add a user who is on
+    /// the list already" — which moves nothing — each carry one.
+    ///
+    /// The reply carries `added` and **no `success`** (2043), which is the one
+    /// of the four access-list bodies that answers no `success` at all.
+    async fn acl_add(&self, members: &[(String, Value)]) -> Result<Vec<(String, Value)>, Throw> {
+        // 2001: the entry line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Received Access List Add Request"
+        );
+        check_region_params(members)?;
+        let (region, frame) = self.region_for(members).map_err(Throw::new)?;
+        let mut added = 0usize;
+        if let Some(users) = find(members, "users") {
+            let rows = match users {
+                Value::Struct(rows) => rows,
+                // 2017 on a `<nil/>`: the cast holds, and 2019's `.Values` is
+                // the null reference.
+                Value::Nil => return Err(Throw::new(NULL_REFERENCE.to_owned())),
+                other => {
+                    return Err(Throw::new(cast_fault(
+                        other,
+                        "System.Collections.Hashtable",
+                    )));
+                }
+            };
+            let mut ids = Vec::new();
+            for (_, value) in rows {
+                // 2019: `foreach (string name in users.Values)` boxes each
+                // element, and a `<nil/>` element is the null `Split` throws on.
+                let name = match value {
+                    Value::String(text) => text.clone(),
+                    Value::Nil => return Err(Throw::new(NULL_REFERENCE.to_owned())),
+                    other => return Err(Throw::new(cast_fault(other, "System.String"))),
+                };
+                // 2021: `name.Split()`, the whitespace split above — every
+                // whitespace character a part, the empty parts kept.
+                let mut parts = name.split(|c: char| c.is_whitespace());
+                let (Some(first), Some(last)) = (parts.next(), parts.next()) else {
+                    return Err(Throw::new(INDEX_OUT_OF_RANGE.to_owned()));
+                };
+                // 2015 and 2016: the scene's account service, read for every
+                // lookup, so a listener built without services is the null the
+                // first one throws on — and an empty `users` struct with no
+                // service answers `added` 0, as the pin's loop that never runs
+                // does.
+                let Some(services) = self.services.as_ref() else {
+                    return Err(Throw::new(NULL_REFERENCE.to_owned()));
+                };
+                // 2022: a miss and a failed call are both the null account 2023
+                // skips.
+                if let Ok(Some(principal)) = crate::grid::account_principal_by_name(
+                    &services.accounts_uri,
+                    services.scope_id,
+                    first,
+                    last,
+                )
+                .await
+                {
+                    ids.push(principal);
+                    // 2026: the pin's debug line, the name as the request spelled
+                    // it and the region's own name.
+                    tracing::debug!(
+                        target: "ferroan::remote-admin",
+                        "adding \"{name}\" to ACL for \"{}\"",
+                        region.name
+                    );
+                }
+            }
+            // 2029–2037: the live list, the appends and the count.
+            added = self
+                .estate_access_edit(frame, ferroan_scene::EstateAccessEdit::Add(ids))
+                .await?;
+        }
+        // 2043: `responseData["added"] = addedUsers;`, and no `success`.
+        let data = vec![("added".to_owned(), Value::Integer(added as i64))];
+        // 2045: the completion line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Access List Add Request complete"
+        );
+        Ok(data)
+    }
+
+    /// `XmlRpcAccessListRemove` (2048–2096), registered as [`ADMIN_ACL_REMOVE`]:
+    /// the request's user names resolved to accounts, then the ids those accounts
+    /// hold taken off the estate allow list.
+    ///
+    /// The shape is [`Self::acl_add`]'s down to the same whitespace `Split` at
+    /// 2071 and the same null-account skip at 2073–2076, and three things differ.
+    /// There is no per-account debug line. 2078–2086 removes through
+    /// `List.Remove`, which takes the **first** occurrence and is silent on a
+    /// miss, so an id the list holds once and the request names twice is removed
+    /// once and counted once, as `acl.json` records. And the reply carries
+    /// `removed` (2092) **and** `success` true (2093), in that order — the
+    /// ordinal sort hides it, and the pin's own member order does not. The
+    /// store guard is the same shape at 2062, closing at 2090 with 2088–2089
+    /// inside it, so a request naming no `users` stores nothing here either.
+    async fn acl_remove(&self, members: &[(String, Value)]) -> Result<Vec<(String, Value)>, Throw> {
+        // 2050: the entry line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Received Access List Remove Request"
+        );
+        check_region_params(members)?;
+        let (_, frame) = self.region_for(members).map_err(Throw::new)?;
+        let mut removed = 0usize;
+        if let Some(users) = find(members, "users") {
+            let rows = match users {
+                Value::Struct(rows) => rows,
+                Value::Nil => return Err(Throw::new(NULL_REFERENCE.to_owned())),
+                other => {
+                    return Err(Throw::new(cast_fault(
+                        other,
+                        "System.Collections.Hashtable",
+                    )));
+                }
+            };
+            let mut ids = Vec::new();
+            for (_, value) in rows {
+                let name = match value {
+                    Value::String(text) => text.clone(),
+                    Value::Nil => return Err(Throw::new(NULL_REFERENCE.to_owned())),
+                    other => return Err(Throw::new(cast_fault(other, "System.String"))),
+                };
+                // 2071: `name.Split()`, the whitespace split [`Self::acl_add`]
+                // records.
+                let mut parts = name.split(|c: char| c.is_whitespace());
+                let (Some(first), Some(last)) = (parts.next(), parts.next()) else {
+                    return Err(Throw::new(INDEX_OUT_OF_RANGE.to_owned()));
+                };
+                let Some(services) = self.services.as_ref() else {
+                    return Err(Throw::new(NULL_REFERENCE.to_owned()));
+                };
+                if let Ok(Some(principal)) = crate::grid::account_principal_by_name(
+                    &services.accounts_uri,
+                    services.scope_id,
+                    first,
+                    last,
+                )
+                .await
+                {
+                    ids.push(principal);
+                }
+            }
+            // 2078–2087: the live list, the removals and the count.
+            removed = self
+                .estate_access_edit(frame, ferroan_scene::EstateAccessEdit::Remove(ids))
+                .await?;
+        }
+        // 2092–2093: `removed`, then `success`.
+        let data = vec![
+            ("removed".to_owned(), Value::Integer(removed as i64)),
+            ("success".to_owned(), Value::Boolean(true)),
+        ];
+        // 2095: the completion line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Access List Remove Request complete"
+        );
+        Ok(data)
+    }
+
+    /// `XmlRpcAccessListList` (2098–2127), registered as [`ADMIN_ACL_LIST`]:
+    /// every id on the estate allow list, each with the account's two names.
+    ///
+    /// 2110 reads the live list and 2113–2121 read one account per id through
+    /// `GetUserAccount(scopeID, user)`, skipping the nulls — which is a miss, a
+    /// failed call the connector's catch answers null, and an id the account
+    /// service holds no account for. The entry is keyed by the id's own text and
+    /// carries `FirstName + " " + LastName` (2119), so an account whose two names
+    /// are both empty still answers a member holding one space.
+    ///
+    /// The reply carries `users` (2123) and `success` true (2124). The pin's
+    /// `Hashtable` enumerates in a per-process hash order, so the members go out
+    /// in ordinal key order as every reply here does.
+    async fn acl_list(&self, members: &[(String, Value)]) -> Result<Vec<(String, Value)>, Throw> {
+        // 2100: the entry line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Received Access List List Request"
+        );
+        check_region_params(members)?;
+        let (_, frame) = self.region_for(members).map_err(Throw::new)?;
+        let allowed = self.estate_allowed(frame).await?;
+        let mut users = Vec::new();
+        for id in &allowed {
+            // 2115 and 2116: the scene's scope and its account service, read per
+            // id, so a listener built without services is the null the first
+            // lookup throws on — and a region holding an empty list answers the
+            // empty `users` struct either way.
+            let Some(services) = self.services.as_ref() else {
+                return Err(Throw::new(NULL_REFERENCE.to_owned()));
+            };
+            // 2117–2120: a null account is skipped.
+            if let Ok(Some((first, last))) =
+                crate::grid::account_name(&services.accounts_uri, services.scope_id, *id).await
+            {
+                users.push((id.to_string(), Value::String(format!("{first} {last}"))));
+            }
+        }
+        // 2123–2124: `users`, then `success`.
+        let data = vec![
+            ("users".to_owned(), Value::Struct(ordinal(users))),
+            ("success".to_owned(), Value::Boolean(true)),
+        ];
+        // 2126: the completion line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Access List List Request complete"
+        );
+        Ok(data)
+    }
+
+    /// `XmlRpcEstateReload` (2129–2143), registered as [`ADMIN_ESTATE_RELOAD`]:
+    /// every scene's estate settings replaced by a fresh read of the store.
+    ///
+    /// 2134 comments the request struct out, so the body takes **no** region
+    /// parameter and runs no [`check_region_params`]: a request with neither
+    /// `region_id` nor `region_name` reloads like any other, and the only thing
+    /// the parameter checks reach is [`Self::check`]'s own cast of `Params[0]`.
+    /// `SceneManager.ForEachScene` (`SceneManager.cs` 519–524) walks the loaded
+    /// scenes, and a region process hosts one.
+    ///
+    /// Two of the pin's own gaps are reproduced rather than repaired. The
+    /// service is read inside the loop with no null guard, so a region with no
+    /// estate store answers the null-reference text — and a listener with no
+    /// scene never reaches the read and answers `success` true. And what the
+    /// read answers is assigned with no guard either. Every shipped
+    /// configuration names the in-process service (`Standalone.ini` 37–38, and
+    /// its three siblings, `[EstateDataStore] LocalServiceModule`), which
+    /// forwards to the configured store, and that store answers a default
+    /// `EstateSettings` when no row matches and `create` is false —
+    /// `SQLiteEstateData.DoLoad` 108–163 reads no row and creates nothing, and
+    /// wires `OnSave` at 111 whatever it read — so the access-list bodies' store
+    /// call would create the row. The connector that answers null on an empty
+    /// reply (`EstateDataConnector.cs` 174–204) is in the tree and no shipped
+    /// configuration names it. Ferroan's model is a value, not a reference: a
+    /// region the store holds no row for installs a fresh `EstateInfo`, which is
+    /// the default the pin installs, and admits no store write where the pin's
+    /// wired object would create one;
+    /// [docs/found/Q698.md](../../../docs/found/Q698.md) records the difference.
+    ///
+    /// The body is **not** `Scene.ReloadEstateData` (`Scene.cs` 6319–6332),
+    /// which the estate handler's `update_estate` action reaches: it logs on a
+    /// null load and clears every parcel environment when the override bit
+    /// flips, and 2137 calls neither. The assignment alone is
+    /// [`TerrainFrame::swap_estate`].
+    async fn estate_reload(
+        &self,
+        _members: &[(String, Value)],
+    ) -> Result<Vec<(String, Value)>, Throw> {
+        // 2131: the entry line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Received Estate Reload Request"
+        );
+        // 2136–2138: the loop over the manager's scenes. No scene is no
+        // iteration, and the store is never read.
+        let Some(region) = self
+            .region
+            .as_ref()
+            .and_then(|region| region.frame.as_ref().map(|frame| (region, frame)))
+        else {
+            tracing::info!(
+                target: "ferroan::remote-admin",
+                "Estate Reload Request complete"
+            );
+            return Ok(vec![("success".to_owned(), Value::Boolean(true))]);
+        };
+        let (region, frame) = region;
+        // 2137: `m_application.EstateDataService`, read inside the loop and
+        // unguarded. `None` is the null service
+        // [`crate::create_region::CreateContext::estate`] already records.
+        let Some(pool) = self
+            .create_context
+            .as_ref()
+            .and_then(|context| context.estate.as_ref())
+        else {
+            return Err(Throw::new(NULL_REFERENCE.to_owned()));
+        };
+        // 2137: `LoadEstateSettings(s.RegionInfo.RegionID, false)` — the second
+        // argument is `create`, and the pin passes false, so a region the store
+        // holds no row for answers null and nothing is created.
+        let loaded = ferroan_scene::load_estate(pool, region.id)
+            .await
+            .map_err(|error| {
+                Throw::new(format!("the region's estate could not be read: {error}"))
+            })?;
+        let (estate, base) = match loaded {
+            Some(row) => (ferroan_scene::EstateInfo::from_stored(&row), Some(row)),
+            // The pin assigns the null; see the doc above.
+            None => (ferroan_scene::EstateInfo::default(), None),
+        };
+        // 2137: the assignment, on the frame thread, and with it the row every
+        // later estate write overlays onto (Q723).
+        let pending = frame
+            .swap_estate(estate, base)
+            .map_err(|_| Throw::new(SCENE_NOT_RUNNING))?;
+        pending
+            .wait()
+            .await
+            .map_err(|_| Throw::new(SCENE_NOT_RUNNING))?;
+        // 2140: `responseData["success"] = true`.
+        let data = vec![("success".to_owned(), Value::Boolean(true))];
+        // 2142: the completion line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Estate Reload Request complete"
+        );
+        Ok(data)
+    }
+
+    /// `XmlRpcRefreshSearch` (2310–2334), registered as [`ADMIN_REFRESH_SEARCH`]:
+    /// the scene's search module asked to refresh.
+    ///
+    /// This build has no search module — Phase 6 owns it — so 2322's
+    /// `RequestModuleInterface<ISearchModule>()` answers null on every request
+    /// and the 2330 branch is the answer the body gives, which is also what
+    /// `acl.json` records for the pin's own fixture scene, a scene holding no
+    /// module for the same reason. P5.77b registers the name with that answer;
+    /// the refresh itself is not built here.
+    fn refresh_search(&self, members: &[(String, Value)]) -> Result<Vec<(String, Value)>, Throw> {
+        // 2312: the entry line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Received Refresh Search Request"
+        );
+        // 2317–2320: the two checks, which is all the region reaches.
+        check_region_params(members)?;
+        self.region_for(members).map_err(Throw::new)?;
+        // 2330: `responseData["success"] = false`.
+        let data = vec![("success".to_owned(), Value::Boolean(false))];
+        // 2333: the completion line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Refresh Search Request complete"
+        );
+        Ok(data)
+    }
+
+    /// `XmlRpcRefreshMap` (2336–2363), registered as [`ADMIN_REFRESH_MAP`]: the
+    /// scene's map image module asked to draw and post this region's tile.
+    ///
+    /// 2348–2360 ask for the module and, when the scene holds one, run
+    /// `UploadMapTile` through `Util.FireAndForget` and answer `success` true
+    /// (2355); a scene holding none answers `success` false (2359).
+    /// [`MapImageService::request`] is the same fire-and-forget — a permit on the
+    /// worker's own notify, which no caller waits for — and its
+    /// [`crate::map_upload::Trigger::Disabled`] is the module off, which
+    /// `MapImageServiceModule.AddRegion` (130–133) answers by registering no
+    /// interface at all.
+    ///
+    /// [`crate::map_upload::Trigger::Busy`] is Ferroan's own refusal and not the
+    /// pin's: `MapImageServiceModule.UploadMapTile` (194) has no guard, so a
+    /// request arriving while one draws starts a second upload and still answers
+    /// true, where this build's worker refuses the second draw and reports
+    /// `mapupload.busy`. The reply follows the pin, which tests only whether the
+    /// module is there.
+    fn refresh_map(&self, members: &[(String, Value)]) -> Result<Vec<(String, Value)>, Throw> {
+        // 2338: the entry line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Received Refresh Map Request"
+        );
+        check_region_params(members)?;
+        self.region_for(members).map_err(Throw::new)?;
+        // 2348–2354: the module, and the upload when the scene holds one.
+        let success = match self.services.as_ref() {
+            // A listener built without services is a scene holding no module.
+            None => false,
+            Some(services) => match services.map_image.request() {
+                crate::map_upload::Trigger::Disabled => false,
+                crate::map_upload::Trigger::Accepted | crate::map_upload::Trigger::Busy => true,
+            },
+        };
+        // 2355 or 2359: `success`, true or false.
+        let data = vec![("success".to_owned(), Value::Boolean(success))];
+        // 2362: the completion line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Refresh Map Request complete"
+        );
+        Ok(data)
+    }
+
+    /// The allow-list edit's frame door (P5.77b, Q698): the frame thread runs the
+    /// pin's one list operation over the live estate model, admits Q723's store
+    /// write and answers the count the pin's reply carries. A frame the region
+    /// has stopped answers [`SCENE_NOT_RUNNING`], Ferroan's own message in the
+    /// shape the pin's catch writes for a method that threw (232–239); the pin's
+    /// body runs beside the scene it writes and cannot meet this.
+    async fn estate_access_edit(
+        &self,
+        frame: &TerrainFrame,
+        edit: ferroan_scene::EstateAccessEdit,
+    ) -> Result<usize, Throw> {
+        let pending = frame
+            .estate_access_edit(edit)
+            .map_err(|_| Throw::new(SCENE_NOT_RUNNING))?;
+        pending
+            .wait()
+            .await
+            .map_err(|_| Throw::new(SCENE_NOT_RUNNING))
+    }
+
+    /// The live estate allow list (P5.77b, Q698), through the frame's own
+    /// request-shaped reading of `Scene.RegionInfo`. The same refusal as
+    /// [`Self::estate_access_edit`] for a frame the region has stopped.
+    async fn estate_allowed(&self, frame: &TerrainFrame) -> Result<Vec<Uuid>, Throw> {
+        let pending = frame
+            .region_info_state()
+            .map_err(|_| Throw::new(SCENE_NOT_RUNNING))?;
+        let (model, _) = pending
+            .wait()
+            .await
+            .map_err(|_| Throw::new(SCENE_NOT_RUNNING))?;
+        Ok(model.estate.allowed)
     }
 
     /// The checks the pin runs before the body, in its order, answering the
@@ -3428,8 +4037,10 @@ fn reset_land_request_log(group: Option<Uuid>, music: Option<&str>, flags: Optio
 ///
 /// 176–177 adds [`CONSOLE_COMMAND_METHOD`] whenever the key is not empty, and
 /// 181–194 then either registers every name in the table or only the named ones.
-/// An empty key therefore registers everything except the console command,
-/// which is what the pin's own comment (172–175) says and what the code does.
+/// An empty key therefore registers everything except the console command. The
+/// pin's comment at 172–175 says the name "won't be available If you just leave
+/// the option out", but an absent key reads `all` at 170 and so registers it:
+/// only a key present and empty leaves it out.
 pub fn registered_names(enabled_methods: &str) -> Vec<String> {
     let mut names: Vec<String> = METHOD_NAMES.iter().map(|name| (*name).to_owned()).collect();
     if !enabled_methods.is_empty() {
@@ -5010,6 +5621,15 @@ fn write_value(out: &mut String, value: &Value) {
                 write_element(out, item);
             }
             out.push_str("</data></array>");
+        }
+        Value::Struct(members) if members.is_empty() => {
+            // The same rule as the `<string />` arm above, measured against the
+            // pinned `xmlrpc.dll` through the serializer and `XmlTextWriter` the
+            // oracle drives: an element with nothing written inside it
+            // self-closes. `acl.json` records the two of them, both from
+            // `admin_acl_list`'s `users`, which is an empty `Hashtable` on every
+            // estate nobody has granted yet.
+            out.push_str("<struct />");
         }
         Value::Struct(members) => {
             out.push_str("<struct>");
@@ -6782,7 +7402,8 @@ mod p576_rules {
     /// The name pair's two rules, pinned where the code is: the pin compares the
     /// two parts with `StringComparison.CurrentCultureIgnoreCase`
     /// (`SceneGraph.cs` 1032–1033 at Pin10) and this row folds ASCII
-    /// (`remote_admin.rs` 1407). The divergence and the measurement behind it
+    /// (`remote_admin.rs` 3095, re-pointed by Q698 from the 1407 `docs/found/Q694b.md`
+    /// records as already wrong, and by the merge from 3050). The divergence and measurement
     /// are [D-Q693-the-agent-name-pair-folds-ascii-where-the-pin-reads-the-culture](../../../docs/decisions/D-Q693-the-agent-name-pair-folds-ascii-where-the-pin-reads-the-culture.md);
     /// this test holds this side of the two faces that measurement names, in the
     /// shape `the_two_symbol_faces_diverge_and_this_pins_what_ships` uses for the
@@ -7471,6 +8092,229 @@ mod p575c_rules {
             "{idle}"
         );
 
+        stopped(worker).await;
+    }
+
+    /// Packets off a seated viewer's feed that match `wanted`, polled to `window`.
+    /// The frame delivers on its own thread, so a walk's answer is not the
+    /// delivery, and `take_avatar_packets` removes what it hands over — every
+    /// poll's packets are kept and the predicate reads their union, as
+    /// [`alert_texts`] does. It answers on the first match and at the deadline
+    /// with whatever it has, so a round that expects a packet reddens on its
+    /// absence and a round that expects a silence reads an empty list.
+    async fn waited_for(
+        feed: &ferroan_scene::terse::ViewerFeed,
+        window: Duration,
+        wanted: fn(&AvatarPacket) -> bool,
+    ) -> Vec<AvatarPacket> {
+        let deadline = tokio::time::Instant::now() + window;
+        let mut found: Vec<AvatarPacket> = Vec::new();
+        loop {
+            found.extend(
+                feed.take_avatar_packets(usize::MAX)
+                    .into_iter()
+                    .filter(wanted),
+            );
+            if !found.is_empty() || tokio::time::Instant::now() >= deadline {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// 331–333's cancel over a countdown the *viewer* armed, which is the case
+    /// this row's review found silent. The pin has one `m_CountdownTimer` (46)
+    /// and `AbortRestart` notifies inside its 287 guard with the text 333 hands
+    /// it, through `SendNotificationToUsersInRegion` (`DialogModule.cs`
+    /// 189–195), so an operator cancel of a viewer-scheduled countdown tells
+    /// every root client `Region restart has been aborted\n` — and a cancel with
+    /// nothing standing tells nobody.
+    ///
+    /// The witness is the packet on the seated root's own feed and not the reply:
+    /// every assertion the cancel rounds above make reads the reply and the
+    /// lifecycle slot, so an `abort` that notified nobody would leave them green.
+    /// It is not a viewer socket either, for the second cancel's half: the alert
+    /// is reliable and retransmits until the viewer acknowledges it, so a socket
+    /// that never acks cannot tell a second cancel from the first's retransmission.
+    /// The socket half is
+    /// `an_operator_cancel_of_a_standing_countdown_reaches_every_root` in this
+    /// crate's binary rounds.
+    /// The countdown is armed through the entry point the dispatch arm calls and
+    /// the cancel goes through the real listener, so the door, the ladder and the
+    /// frame's all-roots walk are all on the path this reads.
+    #[tokio::test]
+    async fn an_operator_cancel_of_a_viewer_countdown_tells_once_and_twice_tells_nobody() {
+        let _hold = hold().await;
+        let worker = worker().await;
+        let (frame, feed) = seated_with_feed().await;
+        let admin = listener().with_region(region(Some(Arc::clone(&frame))));
+
+        // The viewer's own schedule, the way `circuit_dispatch`'s restart arm
+        // reaches it: a countdown whose first rung stands a thirty second timer.
+        crate::estate_restart::spawn(Some(Arc::clone(&frame)));
+        crate::estate_restart::schedule(120);
+        // The rung's notice is what makes the cancel below a cancel of a standing
+        // timer: `Ladder::schedule` sets `armed` before it posts, so a notice on
+        // the feed means 287's guard will find one.
+        let notices = waited_for(&feed, Duration::from_secs(20), |packet| {
+            matches!(packet, AvatarPacket::RestartNotice { .. })
+        })
+        .await;
+        assert!(
+            !notices.is_empty(),
+            "the countdown's first rung never reached the seated root, so the \
+             ladder was never armed and the cancel below proves nothing"
+        );
+
+        let cancel = format!("{}{}", name_member(), string_member("alerts", "-1"));
+        let answer = call(&admin, &request(ADMIN_RESTART, PASSWORD, &cancel)).await;
+        assert!(
+            answer.contains("<name>success</name><value><boolean>1</boolean>"),
+            "{answer}"
+        );
+        assert!(
+            answer.contains("<name>rebooting</name><value><boolean>0</boolean>"),
+            "{answer}"
+        );
+
+        let alerts = waited_for(&feed, Duration::from_secs(20), |packet| {
+            matches!(packet, AvatarPacket::AgentAlert(_))
+        })
+        .await;
+        let texts: Vec<String> = alerts
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::AgentAlert(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            vec![crate::estate_restart::ABORT_MESSAGE.to_owned()],
+            "333's text did not reach the seated root, so the cancel of a \
+             standing countdown notified nobody: {answer}"
+        );
+
+        // 287's guard on the second cancel: the countdown is down, so a cancel
+        // that finds no timer standing stops nothing and tells nobody.
+        let again = call(&admin, &request(ADMIN_RESTART, PASSWORD, &cancel)).await;
+        assert!(
+            again.contains("<name>success</name><value><boolean>1</boolean>"),
+            "{again}"
+        );
+        let quiet = waited_for(&feed, Duration::from_secs(2), |packet| {
+            matches!(packet, AvatarPacket::AgentAlert(_))
+        })
+        .await;
+        assert!(
+            quiet.is_empty(),
+            "a cancel with no timer standing told a root: {quiet:?}"
+        );
+
+        forget();
+        stopped(worker).await;
+    }
+
+    /// 331–333's cancel over a countdown the *admin* armed, which is the case
+    /// this row's independent review found silent. The pin's one `m_CountdownTimer`
+    /// (46) is armed by both doors — `RemoteAdminPlugin.cs` 386 asks the same
+    /// `IRestartModule` `EstateManagementModule.cs` 783 asks for the viewer — so
+    /// 287's guard finds a timer standing after an admin schedule and 291–292
+    /// sends 333's text to every root through `SendNotificationToUsersInRegion`
+    /// (`DialogModule.cs` 189–195). Ferroan's admin half is
+    /// [`crate::region_lifecycle`]'s one-shot and not a rung of this crate's
+    /// ladder, so the guard reads both halves and the flag the cancel arm
+    /// carries is the one this round exercises, the ladder standing idle.
+    ///
+    /// Both the schedule and the cancel go through the real listener and the
+    /// witness is the packet on the seated root's own feed: the reply carries
+    /// 334–335's three members whether or not anything was notified, so a cancel
+    /// that told nobody would leave every assertion read off it green. The
+    /// socket half of the same text is
+    /// `an_operator_cancel_of_a_standing_countdown_reaches_every_root` in this
+    /// crate's binary rounds, and the ladder's own half the round above.
+    #[tokio::test]
+    async fn the_cancel_of_an_admin_scheduled_restart_tells_every_root() {
+        let _hold = hold().await;
+        let worker = worker().await;
+        let (frame, feed) = seated_with_feed().await;
+        let admin = listener().with_region(region(Some(Arc::clone(&frame))));
+        // The ladder worker `startup.rs` installs for the life of the region:
+        // the cancel's abort is a command into its queue, and with no worker
+        // standing the command is dropped and the round would read a silence
+        // that is the queue's and not the guard's. The ladder itself stays
+        // idle, which is what makes the admin half the guard's whole weight.
+        crate::estate_restart::spawn(Some(Arc::clone(&frame)));
+
+        // 386's schedule through the admin door, and the slot's own readout as
+        // the witness that a countdown stands for the cancel below to find.
+        let scheduled = call(
+            &admin,
+            &request(
+                ADMIN_RESTART,
+                PASSWORD,
+                &format!("{}{}", name_member(), string_member("alerts", "120")),
+            ),
+        )
+        .await;
+        assert!(
+            scheduled.contains("<name>rebooting</name><value><boolean>1</boolean>"),
+            "{scheduled}"
+        );
+        assert_eq!(
+            pending().map(|(kind, _)| kind),
+            Some(Lifecycle::Restart),
+            "the admin schedule armed no countdown, so the cancel below proves \
+             nothing: {scheduled}"
+        );
+
+        let cancel = format!("{}{}", name_member(), string_member("alerts", "-1"));
+        let answer = call(&admin, &request(ADMIN_RESTART, PASSWORD, &cancel)).await;
+        assert!(
+            answer.contains("<name>success</name><value><boolean>1</boolean>"),
+            "{answer}"
+        );
+        assert!(
+            answer.contains("<name>rebooting</name><value><boolean>0</boolean>"),
+            "{answer}"
+        );
+        assert_eq!(pending(), None, "the cancel left the restart standing");
+
+        let alerts = waited_for(&feed, Duration::from_secs(20), |packet| {
+            matches!(packet, AvatarPacket::AgentAlert(_))
+        })
+        .await;
+        let texts: Vec<String> = alerts
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::AgentAlert(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            vec![crate::estate_restart::ABORT_MESSAGE.to_owned()],
+            "333's text did not reach the seated root, so the cancel of an \
+             admin-scheduled restart notified nobody: {answer}"
+        );
+
+        // 287's guard on the second cancel: neither half stands, so neither
+        // tells, as the round above reads on a viewer countdown.
+        let again = call(&admin, &request(ADMIN_RESTART, PASSWORD, &cancel)).await;
+        assert!(
+            again.contains("<name>success</name><value><boolean>1</boolean>"),
+            "{again}"
+        );
+        let quiet = waited_for(&feed, Duration::from_secs(2), |packet| {
+            matches!(packet, AvatarPacket::AgentAlert(_))
+        })
+        .await;
+        assert!(
+            quiet.is_empty(),
+            "a second cancel with no timer standing told a root: {quiet:?}"
+        );
+
+        forget();
         stopped(worker).await;
     }
 

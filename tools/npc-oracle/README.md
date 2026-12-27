@@ -87,6 +87,27 @@ values. The presence-level half is not recorded here either: `ScenePresence.cs`
 is not compiled, so the rotation setter's usability guard and the move's speed
 product are ported constants cited in the tests, as D193 records.
 
+Q636 adds the eighth fixture, `bot-actions.txt`: forty-nine scenarios that run
+the pinned `BotManager`'s five action doors — `BotChat` (1411–1447),
+`SendInstantMessageForBot` (1449–1467), `SitBotOnObject` (1470–1477),
+`StandBotUp` (1479–1486) and `BotTouchObject` (1488–1493) — over the pinned
+`NPCModule`'s `Say`, `Whisper`, `Shout`, `Sit`, `Stand` and `Touch`, and record
+what each stage decided: the four gate flags every stage carries, the chat call
+the module made with its channel, kind, text and byte length, the twelve fields
+of the instant message both routes build, the five call counters, and the sit,
+stand and touch verdicts the module and the avatar returned. `all-five-over-one-bot`
+puts all five doors on one bot in one world so the counters are each other's
+evidence. The avatar-level half is not recorded here: `NPCAvatar.cs` and
+`ScenePresence.cs` are not compiled, so the instant message's `Position` and
+`UUID.Zero` reads, the stand's ground half and the grab's three handler calls
+are ported constants cited in the tests, as D193 records, and the doubled
+`NPCAvatar`'s settable touch answer is a double's own field rather than a
+verdict. One number the fixture records comes from outside the pin's tree:
+`InstantMessageDialog.MessageFromAgent` is an OpenMetaverse enum, the pin carries
+no OpenMetaverse, and the byte is read from the `UtopiaSkye.OpenMetaverse` 1.2.9
+package the project file references, which puts it at 0 and `MessageFromObject`
+at 19 — the second agreeing with the byte the script oracle recorded.
+
 It is not part of `cargo xtask check`. Set `FERROAN_REF` to the absolute
 reference root:
 
@@ -100,9 +121,10 @@ FERROAN_REF=/abs/path/to/reference-root cargo xtask npc-oracle generate
 `fixtures/npc/move-sit-stand.txt` and its
 `move-sit-stand-digest.txt`, `fixtures/npc/session.txt` and its
 `session-digest.txt`, `fixtures/npc/say.txt` and its `say-digest.txt`,
-`fixtures/npc/navigation.txt` and its `navigation-digest.txt`, and
-`fixtures/npc/movement.txt` and its `movement-digest.txt`; `verify`
-regenerates all seven into memory, compares each byte for byte, names the first
+`fixtures/npc/navigation.txt` and its `navigation-digest.txt`,
+`fixtures/npc/movement.txt` and its `movement-digest.txt`, and
+`fixtures/npc/bot-actions.txt` and its `bot-actions-digest.txt`; `verify`
+regenerates all eight into memory, compares each byte for byte, names the first
 differing line, and then checks each digest. The
 run is reproducible: two runs
 over the same pin write identical bytes. The fixtures record the pin, Nini
@@ -203,6 +225,26 @@ stand off each bot's axis where the real `ScenePresence.MoveToTarget`'s first
 update would end a straight-overhead move on its XY tolerance (3090–3100),
 which the doubled presence, a pure recorder of the module's argument, has no
 update to do (docs/found/Q634.md).
+
+Q636 adds the members the action scenarios read, and corrects one that was
+misnamed. The doubled `NPCAvatar`'s `Touch` now records each part the pinned
+`NPCModule.Touch` (383–392) handed it, in call order, with the answer the double
+gave, behind a `TouchAnswer` a scenario sets: `NPCAvatar.cs` is not compiled, so
+what the recording witnesses is the module's own dictionary gate (387) and the
+passthrough at 388, and not the avatar's part lookup, its touchability test
+or its grab, which are cited lines. The instant-message double is the
+correction: its sixth parameter was called `offline` and its ninth
+`parentEstate`, where the pin's sixth is `_fromGroup` (`GridInstantMessage.cs`
+76, written at 84) and its ninth `_offline` (77, written at 88–91). Both pinned
+callers pass `false` at 1461, so no recorded value was ever wrong, but a double
+that names an argument after a field it does not fill cannot witness which field
+a scenario read; Q636 renames the two, adds `FromGroup` and `AddTimestamp`, and
+records the dialog byte the pinned cast wrote. Three of the constructor's writes
+stay unrecorded, each for a reason the doubles cannot answer: `ParentEstateID`
+and `RegionID` (97–98) read `scene.RegionInfo` and the doubled `IScene` carries
+none, and `timestamp` (101–102) reads `Util.UnixTimeSinceEpoch()` and `Util` is
+not among the pin's single files this oracle compiles; `AddTimestamp` records the
+flag the call passed, which is what decides whether the stamp exists.
 
 The cap field `m_MaxNumberNPCperScene` (`NPCModule.cs` 48) is private, so the
 oracle reads it by reflection with `BindingFlags.Instance | BindingFlags.NonPublic`

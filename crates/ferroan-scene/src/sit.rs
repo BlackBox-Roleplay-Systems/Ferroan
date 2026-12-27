@@ -368,11 +368,26 @@ pub fn seat_pose(part: &ObjectPart, legacy: bool, avatar_height: f32) -> ([f32; 
 /// `GetWorldRotation` is its own `RotationOffset`, which Ferroan stores as
 /// `rotation`.
 pub fn seated_world_position(root: &ObjectPart, offset: [f32; 3]) -> [f32; 3] {
-    let turned = rotate_vec(offset, root.rotation);
+    seated_world_position_terms(root.group_position, root.rotation, offset)
+}
+
+/// The same getter on the root's own two figures, for a caller that holds them
+/// from the store rather than from an [`ObjectPart`]: the group's region
+/// position (`ParentGroup.AbsolutePosition`, `SceneObjectGroup.cs` 931-934) and
+/// the root's `RotationOffset` (812-819), which
+/// [`crate::stored_scene::SitFacts`] carries as `group_absolute` and
+/// `root_rotation`. Q479's `llUnSit` reads the getter this way, on the seat the
+/// land lookup names, so a moved or turned seat moves the point with it.
+pub fn seated_world_position_terms(
+    group_position: [f32; 3],
+    root_rotation: [f32; 4],
+    offset: [f32; 3],
+) -> [f32; 3] {
+    let turned = rotate_vec(offset, root_rotation);
     [
-        root.group_position[0] + turned[0],
-        root.group_position[1] + turned[1],
-        root.group_position[2] + turned[2],
+        group_position[0] + turned[0],
+        group_position[1] + turned[1],
+        group_position[2] + turned[2],
     ]
 }
 

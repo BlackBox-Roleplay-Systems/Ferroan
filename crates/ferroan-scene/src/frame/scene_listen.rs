@@ -38,7 +38,10 @@
 use super::*;
 
 use ferroan_regex::{MatchBound, MatchClock, PreparedMatch, prepare_match};
-use ferroan_scripting::{OS_LISTEN_REGEX_MESSAGE, OS_LISTEN_REGEX_NAME, uuid_try_parse};
+use ferroan_scripting::{
+    Chat, ListenEvent, ListenHost, ListenSink, OS_LISTEN_REGEX_MESSAGE, OS_LISTEN_REGEX_NAME,
+    uuid_try_parse,
+};
 
 /// How [`Scene::scene_listen_pattern`] failed (Q366).
 enum ListenPattern {
@@ -307,5 +310,227 @@ impl Scene {
         SceneAnswer::Value(SceneValue::Int(self.listens.add_regex(
             item, host, *channel, &name, key, &msg, *bits, name_regex, msg_regex,
         )))
+    }
+
+    // ── The delivery every chat runs through (Q836, P4.F3.3a) ────────────────
+
+    /// One chat line the region raised, run through the region's one
+    /// registration store (Q836).
+    ///
+    /// This is the single owner the pin has. `PhloxEngine` subscribes three
+    /// events and all three reach the one `ListenManager.DeliverChat`
+    /// (`PhloxEngine.cs` 1042-1072 at Pin10): `OnChatFromWorld`, which is what
+    /// `Scene.SimChat` raises and so what a script's own chat is;
+    /// `OnChatFromClient`, an avatar's words, with a nil destination; and
+    /// `OnChatBroadcast`, a region module's line, with the chat's own
+    /// destination. Ferroan's counterpart of all three is this frame thread,
+    /// because the manager is scene state (D39) and the two resolvers below
+    /// read the scene: a delivery anywhere else would have to copy the
+    /// registrations across, and two stores that must be kept in step are not
+    /// an answer.
+    ///
+    /// The match runs here and only the event crosses a thread.
+    /// [`ScriptThread::post_listen`](ferroan_scripting::ScriptThread::post_listen)
+    /// never waits, so the frame posts and returns; a full command queue is
+    /// the thread's own readout and the line is dropped, as the pin's
+    /// scheduler drops an event for a script that is gone.
+    pub(super) fn deliver_listens(&mut self, chat: &Chat<'_>) {
+        // The two resolvers borrow the scene's own halves, so the manager's
+        // mutable borrow and theirs are disjoint fields and not one `&self`.
+        let objects = &self.objects;
+        let presences = &self.presences;
+        let mut sink = ScriptThreadListenSink {
+            thread: self.script_clock.thread.as_ref(),
+        };
+        self.listens.deliver_chat(
+            chat,
+            &|key| chat_position(objects, presences, key),
+            &|key| chat_host(objects, presences, key),
+            &mut sink,
+        );
+    }
+
+    /// One computed [`ScriptChat`], the form every frame-side chat line takes
+    /// before it reaches the sink (Q364) and the form this delivery reads
+    /// (Q836). The kind is the pin's `ChatTypeEnum`, so `CHAT_OWNER` reaches
+    /// the manager's own `default: return` arm
+    /// (`PhloxListenManager.cs` 508 at Pin10) and no listen hears an owner
+    /// say — the pin's arm and not a special case here.
+    pub(super) fn deliver_script_chat(&mut self, chat: &ScriptChat) {
+        let line = Chat {
+            kind: chat.kind,
+            channel: chat.channel,
+            speaker_name: &chat.name,
+            speaker_key: chat.speaker,
+            message: &chat.message,
+            speaker_position: chat.position,
+            destination: chat.destination,
+        };
+        self.deliver_listens(&line);
+    }
+
+    /// One `ChatFromViewer` line: an avatar's words, raised for the listens
+    /// before the avatars are served, as the pin raises them
+    /// (`ChatModule.cs` 160-187 at Pin10, the trigger at 164 ahead of the
+    /// channel return at 167 and the fan-out at 185). The speaker is an
+    /// avatar, so the position is read off its presence and not off the line:
+    /// the pin's `HandleChatFromViewer` reads `c.SceneAgent.AbsolutePosition`
+    /// when it builds the message (`LLClientView.cs` 9078 at Pin10) and
+    /// `DeliverChat` re-reads the speaker's for a ranged chat anyway
+    /// (`PhloxListenManager.cs` 511-521).
+    ///
+    /// An avatar the scene holds no presence for hears nothing and is heard
+    /// nowhere, and the pin splits that case the other way: its avatars are
+    /// refused once the seat is gone (`ChatModule.DeliverChatToAvatars`
+    /// 224-226 at Pin10), while its listens are served, because the line
+    /// already carries the position of the scene agent it was raised for
+    /// (`LLClientView.cs` 9078) and `DeliverChat` overwrites the speaker's
+    /// position only when a part or a presence resolves
+    /// (`PhloxListenManager.cs` 511-521). Ferroan's presence is that agent, so
+    /// a line from one the region has already removed is a line with no
+    /// speaker, and this side refuses it fail-closed.
+    pub(super) fn deliver_viewer_chat(&mut self, chat: &ViewerChat) {
+        let Some(position) = chat_position(&self.objects, &self.presences, chat.speaker) else {
+            return;
+        };
+        let line = Chat {
+            kind: chat.kind,
+            channel: chat.channel,
+            speaker_name: &chat.name,
+            speaker_key: chat.speaker,
+            message: &chat.message,
+            speaker_position: position,
+            // `DeliverSceneChat(chat, UUID.Zero)` (PhloxEngine.cs 1048): an
+            // avatar's line is never addressed, so no listen is filtered by a
+            // destination and the chain runs the range test alone.
+            destination: Uuid::nil(),
+        };
+        self.deliver_listens(&line);
+    }
+
+    /// One line the region raised for itself — an NPC's words (Q836) — through
+    /// the same store. The pin's `NPCAvatar.SendOnChatFromClient` raises
+    /// `OnChatFromClient` (`NPCAvatar.cs` 255–278 at Pin10), which
+    /// `ChatModule.OnChatFromClient` gives the script engine first and the
+    /// avatars after (160–187), so the line is an avatar's words carrying the
+    /// NPC's own name and agent id, unaddressed, with the range its
+    /// `ChatTypeEnum` carries. `ChatTypeEnum.Broadcast` reaches no listen, as
+    /// the manager's own `default: return` arm does
+    /// (`PhloxListenManager.cs` 508).
+    ///
+    /// No production path opens the five doors that raise this line yet, so
+    /// this is the owner's half of a delivery whose caller half
+    /// (`ferroan_client::deliver_npc_chat`) serves the viewers only.
+    pub(super) fn deliver_npc_chat(&mut self, chat: &crate::npc::NpcChat) {
+        let line = Chat {
+            kind: chat.kind.chat_type(),
+            channel: chat.channel,
+            speaker_name: &chat.name,
+            speaker_key: chat.agent,
+            message: &chat.message,
+            speaker_position: chat.position,
+            destination: Uuid::nil(),
+        };
+        self.deliver_listens(&line);
+    }
+}
+
+/// Where a key speaks and listens from (Q836), as the pin's `ChatPosition`
+/// does (`PhloxListenManager.cs` 599-608 at Pin10): a worn part's avatar's
+/// position, the part's own absolute position, or an avatar's own position,
+/// and `None` for a key the scene does not know — which the chain answers by
+/// hearing nothing ranged, the pin's `continue` at 553.
+///
+/// The worn case is the one [D-Q364-chat-resolver-poses](../../../docs/decisions/D-Q364-chat-resolver-poses.md)
+/// reserved: a seated avatar's pose answers none of the ranged listens, and an
+/// attachment's own position is its attach-point offset. Ferroan's group-side
+/// registry carries no wearer (Q571a), so the attachment's avatar is read off
+/// the presence-side lists the way [`Scene::wearer_of`] reads it, and the
+/// group's own `IsAttachment` flag — which answers for an admitted group a
+/// presence query cannot see — is [`StoredScene::is_attachment`].
+fn chat_position(
+    objects: &StoredScene,
+    presences: &HashMap<Uuid, Avatar>,
+    key: Uuid,
+) -> Option<[f32; 3]> {
+    if let Some((position, _, _)) = objects.speaker(key) {
+        // The group flag resolves a member to its root, and the wearer is
+        // held under that root, so a link member of a worn group answers the
+        // avatar's position the way the pin's does.
+        if let Some(local) = objects.local_of_uuid(key)
+            && objects.is_attachment(local)
+        {
+            let root = objects.root_local(local).unwrap_or(local);
+            if let Some(wearer) = worn_by(presences, root)
+                && let Some(avatar) = presences.get(&wearer)
+            {
+                return Some(avatar.pose.position);
+            }
+        }
+        return Some(position);
+    }
+    presences.get(&key).map(|avatar| avatar.pose.position)
+}
+
+/// What a key's listen host is (Q836), as the pin resolves it per delivery
+/// (`PhloxListenManager.cs` 544-556 at Pin10): `GetSceneObjectPart` first and
+/// `GetScenePresence` for a key that is no part, so a bot-listen's host is
+/// heard only when the destination is that very avatar. The part's two facts
+/// are the group's `IsAttachment` and its `OwnerID`, which the pin's
+/// `DestIdMatches` reads (589-596); a key that is neither is not heard, the
+/// pin's `continue` at 553.
+fn chat_host(
+    objects: &StoredScene,
+    presences: &HashMap<Uuid, Avatar>,
+    key: Uuid,
+) -> Option<ListenHost> {
+    if let Some((_, _, owner)) = objects.speaker(key) {
+        return Some(ListenHost::Part {
+            attachment: objects
+                .local_of_uuid(key)
+                .is_some_and(|local| objects.is_attachment(local)),
+            owner,
+        });
+    }
+    presences.contains_key(&key).then_some(ListenHost::Agent)
+}
+
+/// The presence wearing `root`, from the presence-side lists.
+fn worn_by(presences: &HashMap<Uuid, Avatar>, root: u32) -> Option<Uuid> {
+    presences
+        .iter()
+        .find(|(_, avatar)| avatar.attachments.holds(root))
+        .map(|(agent, _)| *agent)
+}
+
+/// The sink the frame's delivery posts matched listens through (Q836): the
+/// pin's `PostListenEvent` → `m_Scheduler.PostEvent`
+/// (`PhloxListenManager.cs` 751-789 at Pin10), which queues the four arguments
+/// for the listening script and never blocks the caller.
+struct ScriptThreadListenSink<'a> {
+    /// The region's script thread, or `None` before the region started one.
+    thread: Option<&'a Arc<ScriptThread>>,
+}
+
+impl ListenSink for ScriptThreadListenSink<'_> {
+    fn post(&mut self, event: ListenEvent) {
+        let Some(thread) = self.thread else {
+            // The pin's null scheduler answers false before the queue
+            // (`PhloxEngine.cs` 1779 at Pin10); a region whose script thread
+            // never started delivers to nobody.
+            return;
+        };
+        // The event's key argument is the speaker's key as the manager
+        // rendered it, and the post carries the engine's own sixteen bytes.
+        let key = Uuid::parse_str(&event.key).map_or([0u8; 16], |key| *key.as_bytes());
+        if let Err(error) = thread.post_listen(
+            event.item,
+            event.channel,
+            event.name.as_bytes(),
+            key,
+            event.message.as_bytes(),
+        ) {
+            log::warn!("ferroan-scene: a listen event did not reach the script thread: {error}");
+        }
     }
 }

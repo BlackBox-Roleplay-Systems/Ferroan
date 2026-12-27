@@ -255,6 +255,17 @@ pub(super) fn scene_call_with_address(
             // there is no gate to ask and no staff state to ask it with.
             SceneAnswer::Ready(Err(SceneRefused))
         }
+        SceneCall::EstateRestart(_)
+        | SceneCall::EstateTeleportHomeOne { .. }
+        | SceneCall::EstateTeleportHomeAll => {
+            // Q726's three estate commands keep the match exhaustive the same
+            // way: the login-scene closure routes `restart` to the restart
+            // worker's schedule and the two home raises to
+            // `ferroan_region::estate`'s home methods, each behind the pin's
+            // `CanIssueEstateCommand` gate; an arm reached directly has no gate
+            // to ask and no staff state to ask it with, so it refuses.
+            SceneAnswer::Ready(Err(SceneRefused))
+        }
         SceneCall::Read => answered(frame.presence(agent), |stored| {
             Ok(stored.map_or(SceneReply::Missing, pose_reply))
         }),
@@ -282,6 +293,12 @@ pub(super) fn scene_call_with_address(
             Ok(SceneReply::Departure(departure))
         }),
         SceneCall::Places(ids) => answered(frame.chat_positions(&ids), |places| {
+            Ok(SceneReply::Places(places))
+        }),
+        // Q836's viewer chat: the listen match and the pose lookup in one
+        // round trip, the match first, so the script hears the line before the
+        // circuit serves the avatars with the poses it answers.
+        SceneCall::ViewerChat(chat, ids) => answered(frame.viewer_chat(chat, &ids), |places| {
             Ok(SceneReply::Places(places))
         }),
         SceneCall::AgentUpdate(update) => queued(frame.agent_update(agent, motion_of(update))),
@@ -570,6 +587,26 @@ pub(super) fn scene_call_with_address(
             // answer is the post's own: accepted, nothing to read back.
             SceneAnswer::Ready(Ok(SceneReply::Applied))
         }
+        // Q758's four group requests take the same routing as the 386 above:
+        // the login-scene closure answers them from the groups bridge, which is
+        // where the pin's `GroupsModule` does it too, and the frame holds no
+        // group record of its own. Each arm answers with nothing if the call is
+        // reached directly, which is the pin's module-null shape — no packet, no
+        // error, and the viewer's request simply goes unanswered
+        // (`LLClientView.cs` 11808-11809, 11848-11849 and 11883-11884; the
+        // names handler is the module's own method at `GroupsModule.cs` 323, so
+        // its registration at 8534 is the test and there is no null to read).
+        SceneCall::ActivateGroup(_)
+        | SceneCall::GroupNames(_)
+        | SceneCall::GroupProfile(_)
+        | SceneCall::GroupTitles(_) => SceneAnswer::Ready(Ok(SceneReply::Missing)),
+        // `GroupsModule.SendScenePresenceUpdate` (1507-1527) is the one group
+        // call the frame does own: it stores the title on the presence and
+        // broadcasts when it changed and the presence is not a child. The
+        // circuit posts it between the two packets an activate answers with,
+        // where the pin runs it (`GroupsModule.cs` 1644), so it is one post and
+        // no answer the circuit reads.
+        SceneCall::GroupTitle(title) => queued(frame.group_title(agent, title)),
         SceneCall::SetRegionInfo(_) => {
             // The login-scene closure routes this call to the region's write
             // queue before it reaches the frame; the arm keeps the match

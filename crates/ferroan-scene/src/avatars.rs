@@ -167,6 +167,14 @@ pub enum AvatarPacket {
     /// The flag rides with the text to the circuit, which builds the packet
     /// the same way [`AgentAlert`] does.
     AgentAlertModal(String, bool),
+    /// `RestartModule.DoOneNotice`'s restart countdown (Q726): the
+    /// `SendAlertMessage(message, info, extra)` (`LLClientView.cs` 3210–3223)
+    /// the pin posts to every root client before each rung
+    /// (`RestartModule.cs` 203–217). The region name and the seconds to the
+    /// next rung ride to the circuit, which builds the `AlertMessage` carrying
+    /// its one filled `AlertInfo` block — unlike [`Alert`], whose `AlertInfo`
+    /// the pin leaves empty.
+    RestartNotice { sim_name: String, seconds: i32 },
     /// `SendSimStats`: the reporter's packet, sequence still 0.
     SimStats(Box<ferroan_protocol::msgs::SimStats>),
     /// `SendInventoryItemCreateUpdate` (Q213): one copied item's reply, built

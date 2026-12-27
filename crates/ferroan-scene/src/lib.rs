@@ -94,6 +94,7 @@ pub mod bot;
 pub mod bot_persistence;
 pub mod buy;
 mod cast_ray;
+mod changed;
 pub mod chat;
 pub mod client_flags;
 pub mod coarse;
@@ -264,10 +265,10 @@ pub use environment_module::{
 pub use error::{ObjectError, TerrainError};
 pub use estate::{
     ESTATE_ACCESS_LIMIT, ESTATE_BAN_LIMIT, ESTATE_CODE_ALLOW, ESTATE_CODE_BANS, ESTATE_CODE_GROUPS,
-    ESTATE_CODE_MANAGERS, ESTATE_GROUP_LIMIT, EstateAccess, EstateAccessListDelta, EstateBansDelta,
-    EstateDeltaSend, EstateDeltaVerdict, EstateError, EstateFanOut, EstateGroupsDelta,
-    EstateManagersReply, MAX_ESTATE_MANAGERS, estate_list_packets, estate_region_flags,
-    open_create_pool, open_estate, open_estate_on, open_stored_estate_on,
+    ESTATE_CODE_MANAGERS, ESTATE_GROUP_LIMIT, EstateAccess, EstateAccessEdit,
+    EstateAccessListDelta, EstateBansDelta, EstateDeltaSend, EstateDeltaVerdict, EstateError,
+    EstateFanOut, EstateGroupsDelta, EstateManagersReply, MAX_ESTATE_MANAGERS, estate_list_packets,
+    estate_region_flags, open_create_pool, open_estate, open_estate_on, open_stored_estate_on,
 };
 pub use estate_console::{ALL_CORNERS, ConsoleMoved, ConsoleRegion, ConsoleWrite};
 pub use estate_store::{

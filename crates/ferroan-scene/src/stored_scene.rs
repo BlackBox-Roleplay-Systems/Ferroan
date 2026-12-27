@@ -1779,6 +1779,59 @@ pub(crate) struct GroupSitFacts {
     pub sit_active_range: f32,
 }
 
+/// What `NPCAvatar.Touch` (`NPCAvatar.cs` 168–194 at Pin10
+/// `7dbaf74dd6`) reads from the part a bot's touch names (Q636). `None` is the
+/// pin's null part, which 170–172 answers `false` for, as [`Self::sit_facts`]
+/// answers `None` for the sit's missing part.
+///
+/// The resolution is [`Self::sit_facts`]'s and [`Self::script_part`]'s — the
+/// stored uuid map first, the runtime layer second, a hidden or removed part
+/// absent — because the pin's two reads are one call: `GetSceneObjectPart` for
+/// the sit (`Scene.cs` 3575, at `ScenePresence.cs` 3569–3605) and
+/// `GetSceneObjectPart(target)` for the touch (170). Neither carries the other's
+/// fields, so the sit path reads [`SitFacts`] and this reads its own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TouchFacts {
+    /// `part.LocalId` (188, 192): the id the grab's first and third calls carry
+    /// and the key `ProcessObjectGrab` and `ProcessObjectDeGrab` resolve by
+    /// (`Scene.PacketHandlers.cs` 315–353, 400–429).
+    pub local_id: u32,
+    /// `part.UUID` (191): the id the grab's second call carries and
+    /// `ProcessObjectGrabUpdate` resolves by (355–398).
+    pub uuid: Uuid,
+    /// `part.IsRoot` (174): whether the touchability test has its second step.
+    pub is_root: bool,
+    /// `part.OffsetPosition` (186), which the avatar negates into the grab's
+    /// offset (`Vector3 offset = part.OffsetPosition * -1.0f`).
+    pub offset: [f32; 3],
+    /// `part.PassTouches`, which `ProcessObjectGrab` reads after the touched
+    /// part's own `touch_start` test and before the root's
+    /// (`Scene.PacketHandlers.cs` 315–353), so a child that passes touches lets
+    /// the root's scripts hear the touch as well.
+    pub pass_touches: bool,
+    /// Whether the part holds an LSL script item, the pin's first
+    /// `hasTouchEvents` step (174, 196–199) as Ferroan answers it. The pin
+    /// tests the part's own aggregated mask, which
+    /// `SceneObjectPart.aggregateScriptEvents` (5451–5465) ORs over the masks
+    /// the part's scripts registered with the engine; Ferroan holds no such
+    /// mask on the frame thread, so [`Self::script_item_ids`] — the part's LSL
+    /// rows, the same list the pin's fan-out walk posts to
+    /// (`PhloxEngine.cs` 2036–2044) — is the test, and which of the three touch
+    /// events a script actually declares is the engine's own gate at delivery.
+    pub scripted: bool,
+    /// `part.ParentGroup.RootPart.LocalId` (176, 191): the id the root's
+    /// scripts are posted to when the touched part is a child, as the pass rule
+    /// and the second touchability step both read it.
+    pub root_local_id: u32,
+    /// `part.ParentGroup.RootPart.GroupPosition` (191): the position the grab's
+    /// second call carries, and the one `ProcessObjectGrabUpdate` measures its
+    /// grab offset from against the touched part's absolute position (381).
+    pub root_group_position: [f32; 3],
+    /// Whether the root holds an LSL script item, the pin's second
+    /// `hasTouchEvents` step (176) as Ferroan answers it.
+    pub root_scripted: bool,
+}
+
 /// One part's stored media, as the `ObjectMedia` capability get reads it
 /// (`MoapModule.cs` 295–333 at Pin10). The capability does the face filter,
 /// the version choice and the LLSD; this is the scene's half of the read.
@@ -2276,6 +2329,23 @@ pub(crate) enum ScriptFieldEdit {
     Particles { blob: Vec<u8> },
     /// `PartSetSitFlags`: the two property bits and the stored mask.
     SitFlags { flags: i32 },
+    /// `PrimSetSitTarget` (Q479, `LSLSystemAPI.cs` 4058-4068): the part's sit
+    /// target as `SceneObjectPart.SetSitTarget` (`SceneObjectPart.cs`
+    /// 211-216) leaves it — the active flag, the offset and the rotation, the
+    /// three fields that setter writes and nothing else. The callers
+    /// (`llSitTarget` and `llLinkSitTarget`'s frame handlers) hold the offset
+    /// to SL's [-300, 300] m on each axis and normalise the rotation
+    /// (`NormalizedRot`, `LSLSystemAPI.cs` 2028-2032: its own test at 2031
+    /// reads a length under 1e-6 — zero included — or a NaN one as identity)
+    /// before the edit arrives, and pass the zero offset with the identity
+    /// rotation for a removed target, as the pin's
+    /// inactive branch does. The mark and the one scheduled full update are the
+    /// pin's `HasGroupChanged` and `ScheduleFullUpdate` (4066-4067).
+    SitTarget {
+        active: bool,
+        offset: [f32; 3],
+        rotation: [f32; 4],
+    },
     /// `SoundModule.LoopSound` (`SoundModule.cs` 338–342, 360–364): the part's
     /// `Sound`, `SoundGain` and `SoundFlags`, and its `SoundRadius` when the
     /// pin wrote `MaxDistance` back over a zero. `radius` is `None` when the
@@ -2387,6 +2457,39 @@ pub(crate) enum ScriptFieldEdit {
     /// stores true. The column is `PGSQLSimulationData.cs` 1909-1912 and the
     /// sit response reads it at `ScenePresence.cs` 3533 and 3556-3558.
     ForceMouselook { on: bool },
+    /// `osSetSitActiveRange` and `osSetLinkSitActiveRange` (Q542, P4.G21.3): the
+    /// addressed part's `SitActiveRange`, a plain auto-property
+    /// (`SceneObjectPart.cs` 1469 at Pin10 7dbaf74dd6) with no setter body, no
+    /// schedule, no properties and no packet, which is why this arm carries no
+    /// CRC step and pushes nothing. Both API bodies
+    /// (`LSLSystemAPI.cs` 12843-12848 and 12851-12859) compare the field first
+    /// and mark the group only where the two differ, so the comparison runs here
+    /// as [`ScriptFieldEdit::PassCollisions`]' does and the mark follows it; the
+    /// link form's one `changed` flag over the whole selection lands the same
+    /// way, because [`StoredScene::stamp_changed`] keeps the first dirty
+    /// timestamp and a per-part mark on one root is that mark. The `if (v > 128f)
+    /// v = 128f;` cap belongs to the API body and not to the field, so the frame
+    /// handler runs it and this stores what it is given. The readers are the sit
+    /// decision (`ScenePresence.cs` 3489-3498, which refuses a negative range
+    /// outright and applies its distance test only above `1e-5f`) and
+    /// `osGetSitActiveRange` (14162), which answers the `0f` a part no writer
+    /// touched carries.
+    SitActiveRange { range: f32 },
+    /// `osSetStandTarget` and `osSetLinkStandTarget` (Q542): the addressed part's
+    /// `StandOffset`, the other plain auto-property (`SceneObjectPart.cs` 1470),
+    /// with no bound at all — the pin leaves the question open in a
+    /// `// todo add limits ?` comment on both its own bodies
+    /// (`OSSL_Api.cs` 6140 and 6149) — so a NaN or an infinity lands in the part
+    /// as it does in the two camera offsets above. Both API bodies write first
+    /// and compare after (`LSLSystemAPI.cs` 12865-12867 and 12876-12878): the
+    /// assignment runs unconditionally and only the group mark reads
+    /// `!old.ApproxEquals(v)`. This arm compares the three components exactly,
+    /// which agrees with `ApproxEquals` on a NaN and differs inside its
+    /// tolerance; [docs/found/Q542.md](../../../docs/found/Q542.md) records the
+    /// gap. The reader is the stand pose, which tests the offset against the
+    /// origin before it poses anybody standing
+    /// (`crate::sit::stand_pose`), and `osGetStandTarget` (14173).
+    StandOffset { offset: [f32; 3] },
 }
 
 /// What one script field write did: the `ScheduleFullUpdate` counts as CRC
@@ -3634,6 +3737,48 @@ impl StoredScene {
                     sit_active_range: member.sit_active_range,
                 })
                 .collect(),
+        })
+    }
+
+    /// What `NPCAvatar.Touch` (`NPCAvatar.cs` 168–194, Q636) reads from the
+    /// part a bot's touch names, as [`TouchFacts`]. `None` is the pin's null
+    /// part at 170–172: an unknown uuid, a removed part and a group the store
+    /// no longer holds all refuse the touch without a word, as they refuse the
+    /// sit.
+    pub(crate) fn touch_facts(&self, uuid: Uuid) -> Option<TouchFacts> {
+        // The uuid resolution, as `sit_facts` reads it: the stored map first,
+        // the runtime layer second. `describe` refuses a removed part and
+        // answers the group root for either layer, which is the root the
+        // touchability test's second step and the grab's second call read.
+        let local_id = match self.by_uuid.get(&uuid) {
+            Some(local_id) => *local_id,
+            None => {
+                let runtime = self.runtime();
+                runtime
+                    .parts
+                    .values()
+                    .find(|prim| prim.part.uuid == uuid)?
+                    .part
+                    .local_id
+            }
+        };
+        let facts = self.describe(local_id)?;
+        let part = self.live_part(local_id)?;
+        let root = self.live_part(facts.root_local_id)?;
+        // `is_root` is the same test `sit_facts` makes: the group root's own
+        // local id against the addressed part's, which is the pin's
+        // `part.IsRoot` (SceneObjectPart.cs) and the branch 174 takes.
+        let is_root = root.local_id == part.local_id;
+        Some(TouchFacts {
+            local_id: part.local_id,
+            uuid: part.uuid,
+            is_root,
+            offset: part.offset,
+            pass_touches: part.pass_touches,
+            scripted: !self.script_item_ids(part.local_id)?.is_empty(),
+            root_local_id: root.local_id,
+            root_group_position: root.group_position,
+            root_scripted: !self.script_item_ids(root.local_id)?.is_empty(),
         })
     }
 
@@ -6608,6 +6753,9 @@ impl StoredScene {
             anim: false,
             physics: false,
             child_shape: false,
+            // Every arm that stores a `changed` mask also stores, so the effect
+            // this returns never carries one.
+            changed: 0,
         };
         if self.hidden(local_id) {
             return none;
@@ -7554,6 +7702,16 @@ impl StoredScene {
                     flags & (Self::SIT_FLAG_NO_COLLIDE | Self::SIT_FLAG_NO_DAMAGE);
                 (0, false, true)
             }
+            ScriptFieldEdit::SitTarget {
+                active,
+                offset,
+                rotation,
+            } => {
+                part.sit_target_active = *active;
+                part.sit_target_position = *offset;
+                part.sit_target_rotation = *rotation;
+                (1, false, true)
+            }
             ScriptFieldEdit::Sound {
                 sound,
                 gain,
@@ -7696,6 +7854,37 @@ impl StoredScene {
             ScriptFieldEdit::ForceMouselook { on } => {
                 part.force_mouselook = *on;
                 (0, false, false)
+            }
+            // Q542's two sit writes. Neither field is in the update block, so
+            // both arms carry no CRC step and push no properties, and both mark
+            // the group where the pin's own body does — the comparison before
+            // the assignment for the range (`LSLSystemAPI.cs` 12847) and the
+            // assignment before the comparison for the offset (12866-12867),
+            // which is the order the pin runs them in and the only difference
+            // between the two arms.
+            ScriptFieldEdit::SitActiveRange { range } => {
+                // `if (m_host.SitActiveRange != v) { ...; HasGroupChanged = true; }`
+                // (12847): a plain `float` comparison, so a NaN range differs
+                // from every value including itself and marks, as it does on the
+                // pin. The 128 cap is the API body's and ran before this.
+                let changed = part.sit_active_range != *range;
+                part.sit_active_range = *range;
+                (0, false, changed)
+            }
+            ScriptFieldEdit::StandOffset { offset } => {
+                // `Vector3 old = m_host.StandOffset; m_host.StandOffset = v; if
+                // (!old.ApproxEquals(v) && ...) HasGroupChanged = true;`
+                // (12865-12867): the write is unconditional and only the mark
+                // reads the comparison, so the before-image is taken here and
+                // the components compared exactly. `ApproxEquals`' tolerance
+                // lives in a binary reference assembly with no source at Pin10
+                // and no LSL-readable figure exposes the mark it gates, so the
+                // two readings cannot be told apart by a recording;
+                // docs/found/Q542.md records the gap and the exact comparison
+                // Ferroan runs in its place.
+                let changed = part.stand_offset != *offset;
+                part.stand_offset = *offset;
+                (0, false, changed)
             }
         };
         let root = self.root_local(local_id).unwrap_or(local_id);

@@ -208,4 +208,114 @@ impl Scene {
             changed,
         }
     }
+
+    /// One remote-admin edit of the allow list (P5.77b, Q698), against the same
+    /// live [`crate::region_info::EstateInfo`] the branch above runs against.
+    ///
+    /// `XmlRpcAccessListClear`, `XmlRpcAccessListAdd` and
+    /// `XmlRpcAccessListRemove` (`RemoteAdminPlugin.cs` 1977–2096) build a
+    /// `List<UUID>` from `EstateSettings.EstateAccess`, run their one operation
+    /// over it and assign the array back (1991, 2038, 2087). They never call
+    /// `AddEstateUser` or `RemoveEstateUser`, so the 500 cap, the zero-id skip
+    /// and the `RemoveBan` row the module's add takes with it are all absent
+    /// from the pin's route — a nil id is an entry like any other, and a banned
+    /// user stays banned. The duplicate rule is not one of the absent ones: the
+    /// add body carries it itself, an `if (!accessControlList.Contains(uuid))`
+    /// at 2032–2035, and this port reproduces that test rather than the
+    /// helper's, so an id a request repeats is appended once and counted once.
+    /// The one absent rule this port carries is the cap, run on the add's
+    /// append: the pin's route grows the list without bound while the viewer's
+    /// branch refuses past 500, and one list under two doors with two rules is
+    /// the divergence
+    /// [docs/decisions/D-Q698-the-remote-admin-add-carries-the-cap.md](../../../../docs/decisions/D-Q698-the-remote-admin-add-carries-the-cap.md)
+    /// records. It reports under
+    /// [`estate.max-access`](../../../../docs/limits/estate.max-access.md)
+    /// where the branch above alerts; the zero-id skip and the ban row stay
+    /// absent, as the pin's route holds them.
+    ///
+    /// The answer is the count the pin's reply carries: `addedUsers` (2011,
+    /// 2035, 2043) for an add, `removedUsers` (2060, 2084, 2092) for a remove,
+    /// and zero for a clear, whose body writes no count member. Under the cap
+    /// the add's answer is the pin's; when the cap drops an id the answer
+    /// counts what was appended and not what was asked for, the one member the
+    /// reply can no longer carry the pin's value in.
+    ///
+    /// The store is Q723's admission, run whether or not the edit moved an
+    /// entry. The pin assigns and stores on the clear unconditionally (1991,
+    /// 1993–1994) and on the add and the remove inside their own
+    /// `Contains("users")` guard (2013 and 2062; 2038, 2039–2040 and 2087,
+    /// 2088–2089), so a request that names no `users` stores nothing and the
+    /// caller skips this door for it. `RegionInfo.Persistent` guards the store
+    /// and a Ferroan region configuration does not carry it.
+    /// [`Self::admit_estate_write`] admits nothing for a region the store holds
+    /// no row for, which is the fresh-grid case docs/found/Q723.md already
+    /// records.
+    pub(super) fn estate_access_edit(&mut self, edit: &crate::estate::EstateAccessEdit) -> usize {
+        let estate = &mut self.region_info.estate;
+        let answer = match edit {
+            crate::estate::EstateAccessEdit::Clear => {
+                // 1991: `EstateSettings.EstateAccess = new UUID[]{}`.
+                estate.allowed.clear();
+                0
+            }
+            crate::estate::EstateAccessEdit::Add(ids) => {
+                // 2032–2035: `if (!accessControlList.Contains(uuid))` then add
+                // and count. The duplicate rule is the live list's own, read
+                // before each append, so an id the request repeats once is
+                // counted once.
+                //
+                // The cap runs on the append, in the shape
+                // `AddEstateUser`'s own rule takes (`EstateSettings.cs`
+                // 324–331, `Constants.EstateAccessLimits.AllowedAccess`): an id
+                // the full list would not take is dropped, counted in nothing,
+                // and the request reports once under
+                // [`estate.max-access`](../../../../docs/limits/estate.max-access.md)
+                // with the observed value the count the list would have
+                // reached, as the branch above reports its refusal. The pin's
+                // route bypasses the helper and so bypasses the cap too (2029–
+                // 2038 assign the array directly); carrying it here is the
+                // recorded divergence
+                // [docs/decisions/D-Q698-the-remote-admin-add-carries-the-cap.md](../../../../docs/decisions/D-Q698-the-remote-admin-add-carries-the-cap.md),
+                // and it is what bounds the list the remote admin's own
+                // `admin_acl_list` reads before its per-entry account-service
+                // lookups (AGENTS §6).
+                let mut added = 0usize;
+                let mut dropped = 0usize;
+                for id in ids {
+                    if !estate.allowed.contains(id) {
+                        if estate.allowed.len() >= ESTATE_ACCESS_LIMIT {
+                            dropped += 1;
+                            continue;
+                        }
+                        estate.allowed.push(*id);
+                        added += 1;
+                    }
+                }
+                if dropped > 0 {
+                    ferroan_diag::refuse(
+                        ferroan_diag::ESTATE_MAX_ACCESS,
+                        ferroan_diag::Kind::Hard,
+                        ESTATE_ACCESS_LIMIT as u64,
+                        (estate.allowed.len() + dropped) as u64,
+                        "estate",
+                    );
+                }
+                added
+            }
+            crate::estate::EstateAccessEdit::Remove(ids) => {
+                // 2081–2084: `if (accessControlList.Contains(uuid))` then
+                // `List.Remove`, which takes the first occurrence, then count.
+                let mut removed = 0usize;
+                for id in ids {
+                    if let Some(position) = estate.allowed.iter().position(|held| held == id) {
+                        estate.allowed.remove(position);
+                        removed += 1;
+                    }
+                }
+                removed
+            }
+        };
+        self.admit_estate_write();
+        answer
+    }
 }

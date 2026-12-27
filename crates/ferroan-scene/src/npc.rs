@@ -30,17 +30,43 @@
 //      body 151–244 with the avatar-id collision refusal 171–176,
 //      `SetNPCAppearance` 121–149, `DeleteNPC` 417–449, `IsNPC` 108–119,
 //      `GetNPC` 406–415, `GetOwner` 394–404, `Say`'s two overloads
-//      294–312, `Shout` 314–327 and `Whisper` 348–362)
+//      294–312, `Shout` 314–327, `Whisper` 348–362, `Sit` 329–340, `Stand`
+//      364–375 and `Touch` 383–392)
 //   Source/OpenSim.Region.OptionalModules/World/NPC/NPCAvatar.cs
 //     (the two constructors 74–99, `AgentId` 571–575, `Name` 597–600,
 //      `Born`/`ActiveGroupId`/`CircuitCode`/`OwnerID`/`SenseAsAgent`, the
-//      five chat methods 138–161, `Position` 242–246,
-//      `SendOnChatFromClient` 255–278 and the `OnChatFromClient` event 294)
+//      five chat methods 138–161, `Touch` 168–194 with `hasTouchEvents`
+//      196–199, `InstantMessage` 202–207, `Position` 242–246,
+//      `SendOnChatFromClient` 255–278, the `OnChatFromClient` event 294 and
+//      the three grab events 336–338)
 //   Source/OpenSim.Region.Framework/Scenes/AgentCircuitData.cs and
 //     Source/OpenSim.Framework/AgentCircuitManager.cs (`AddNewCircuit` 85–96,
 //      `GetAgentCircuitData` 142–157, `RemoveCircuit` 111–140)
-//   Source/OpenSim.Region.Framework/Scenes/Scene.cs (`AddNewAgent` 3382,
-//      `CloseAgent` 5286–5355, `RemoveClient` 4009–4129)
+//   Source/OpenSim.Region.Framework/Scenes/Scene.cs (`AddNewAgent` 3382 with
+//      its `SubscribeToClientEvents` call 3434, `CloseAgent` 5286–5355,
+//      `RemoveClient` 4009–4129, `SubscribeToClientEvents` 3600–3603 and
+//      `SubscribeToClientPrimEvents` 3618 with the three grab subscriptions
+//      3650–3652)
+//   Source/OpenSim.Region.Framework/Scenes/Scene.PacketHandlers.cs
+//     (`ProcessObjectGrab` 315–353, `ProcessObjectGrabUpdate` 355–398 and
+//      `ProcessObjectDeGrab` 400–429, the three handlers an NPC's grab events
+//      reach)
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs and
+//     SceneObjectGroup.cs (`SceneObjectPart.ScriptEvents` 1384–1387 and its
+//      `aggregateScriptEvents` 5451–5465, the `scriptEvents` flags
+//      `SceneObjectGroup.cs` 101–159 whose `anytouch` (155) the touch test
+//      masks with)
+//   Source/OpenSim.Framework/GridInstantMessage.cs (the twelve-argument
+//     constructor 74–103, which fills the estate and region from a non-null
+//     scene, maps `offline` to a byte and stamps the time)
+//   Source/OpenSim.Framework/SurfaceTouchEventArgs.cs (32–40, the six fields
+//     the avatar's touch builds)
+//   Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/
+//     InstantMessageModule.cs (`OnClientConnect` 110–113, which subscribes the
+//     avatar's `OnInstantMessage`, and `OnInstantMessage` 141–190, the handler
+//     the message reaches: the null transfer-module guard 143–144, the dialog
+//     switch 146–156 that admits `MessageFromAgent`, `offline = 0` at 158–159
+//     and the transfer call 165–189)
 //   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs
 //     (`CompleteMovement` 2325, the NPC attachment rez 2531–2546,
 //      `LocalId = m_scene.AllocateLocalId()` 1204, `Grouptitle` 704–709)
@@ -51,13 +77,21 @@
 //     (`RezAttachments` 60, `DeleteAttachmentsFromScene`)
 //   Source/OpenSim.Framework/PresenceType.cs (`PresenceType` 32–36)
 //   Source/OpenSim.Region.OptionalModules/World/NPC/BotManager.cs
-//     (`Initialise` 184–197, the same `[NPC]` test the bot module takes)
+//     (`Initialise` 184–197, the same `[NPC]` test the bot module takes,
+//      `GetBotWithPermission` 276–282, `GetBotScene` 285–288, `GetBotName`
+//      582–588 and the five doors of Q636: `BotChat` 1411–1447,
+//      `SendInstantMessageForBot` 1449–1467, `SitBotOnObject` 1470–1477,
+//      `StandBotUp` 1479–1486 and `BotTouchObject` 1488–1493)
 //   Source/OpenSim.Server.RegionServer/AppData/RegionServerDefaults.ini
 //     (the shipped `[NPC]` section 2829–2850, every key commented)
 //   KanikaBreed/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // The bot module's session is P5.45 and the NPC's permissions are P5.44;
 // neither is ported here. The move, sit and stand are (P5.42, Q629) and the
-// say, shout, whisper and broadcast chat is (P5.43, Q630). The presence's
+// say, shout, whisper and broadcast chat is (P5.43, Q630). The bot's own five
+// doors are (P5.47, Q636): their bodies are
+// `frame/scene_bot_actions.rs`, and this file holds what they read — the
+// avatar's instant-message and touch contracts, the chat gate's verdicts and
+// the touchability test. The presence's
 // absence from the grid presence and grid-user reports is structural in
 // Ferroan: a seated NPC gets no viewer circuit, so neither detector's
 // `OnMakeRootAgent` path is reached (`PresenceDetector.cs` 64–87 and
@@ -131,6 +165,25 @@
 //! above all of it, so the bound never shortens a line it admits. A line past
 //! it is one the pin would have cut and delivered, and refusing it is the
 //! divergence [`NpcChatRaised::PastBound`] records.
+//!
+//! The bot's five doors are Q636's (P5.47), and they sit above these bodies
+//! rather than beside them: `BotManager` gates each one with
+//! `GetBotWithPermission` (276–282) and then calls the module method Q629 and
+//! Q630 already ported, so the chat line, the seat and the stand are one path
+//! and not two. What Q636 adds is the gate, the instant message and the touch.
+//! [`BotChatVerdict`] is `BotChat`'s own switch over `ChatTypeEnum`, whose
+//! three cases reach the module and whose absence of a `default` leaves
+//! `Broadcast` and every other type doing nothing here; [`NpcTouchVerdict`] and
+//! [`NpcTouch`] are `NPCAvatar.Touch`'s (168–194), which at the pin raises three
+//! grab events the scene subscribed at `Scene.cs` 3650–3652 and which Ferroan
+//! raises as a value the caller delivers, the shape the chat line takes; and
+//! [`NpcInstantMessageVerdict`] is `NPCAvatar.InstantMessage`'s (202–207), which
+//! builds a `GridInstantMessage` from the bot's name and position and raises it
+//! to `InstantMessageModule.OnInstantMessage` (141–190) and so to the region's
+//! transfer module — the door the frame installs. No bound is new: the chat text
+//! is Q630's `region.npc-chat-bytes` under the same route, and the message text
+//! is `script.instant-message-bytes`'s cut, which `instant_message::cap_message`
+//! already runs on character borders.
 
 use ferroan_diag::{Kind, NPC_CAP};
 use uuid::Uuid;
@@ -665,6 +718,226 @@ pub(crate) fn send_on_chat_from_client(
         agent,
         position,
     })
+}
+
+// ── Q636 (P5.47): the bot's chat gate, instant message, sit, stand and touch ─
+
+/// What `BotManager.BotChat` (`BotManager.cs` 1411–1447) answers (Q636): the
+/// door runs the gate at 1414–1417 and then switches on the chat type at
+/// 1419, and the pin's method answers void, so this is the observation of which
+/// of the three the door took.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BotChatVerdict {
+    /// 1414–1417: `GetBotWithPermission` (276–282) answered null — the session
+    /// holds no record for the bot, the NPC the module holds is gone, or
+    /// `CheckPermissions` refuses the caller — or `GetBotScene(data)` (285–288)
+    /// was null. Nothing is sent. The scene read is the pin's cross-region case
+    /// and Ferroan's frame holds no bot but its own, so the second refusal is
+    /// recorded and not reachable here; the first is
+    /// [`crate::frame`]'s `bot_door_gate`, which Q634 and Q635's doors run too.
+    Gate,
+    /// The line is past `region.npc-chat-bytes`, so the door refused it on the
+    /// caller's thread before the text was copied and the frame thread never
+    /// ran. The bound is Q630's and the route is the one
+    /// [`CHAT_ROUTE`] names, since one bound and one cut serve both doors and a
+    /// second route for it would say less than the readout does. As in Q630 the
+    /// refusal happens before the gate is read, so this carries neither the
+    /// gate's verdict nor the module's.
+    PastBound,
+    /// 1421–1429: the type is one of the switch's three cases, so the module's
+    /// `Whisper`, `Say` or `Shout` ran and the verdict is the one Q630's chat
+    /// doors answer — the module's own, and the line
+    /// `NPCAvatar.SendOnChatFromClient` raised.
+    Chat(NpcChatVerdict),
+    /// 1419–1447 with no `default`: the type is one the switch has no case for,
+    /// so the door ran and did nothing. `Broadcast` (0xFF) is one —
+    /// `NPCAvatar.Broadcast` (158–161) has no module route, and Q630's
+    /// `npc_broadcast` door is that method and not this one, which the Q630
+    /// fixture records by reflection. The two typing types (`ChatTypeEnum` 4
+    /// and 5, `ChatTypeEnum.cs` 35–36) are cases at 1430–1446 and are not
+    /// ported here: they build an `OSChatMessage` and raise
+    /// `EventManager.TriggerOnChatBroadcast`, which Ferroan has no counterpart
+    /// for, and the console commands that reach them are Q554's.
+    NoCase,
+}
+
+/// What the bot's instant-message door answers (Q636): the gate's verdict and,
+/// past it, what `NPCAvatar.InstantMessage` (`NPCAvatar.cs` 202–207) built and
+/// what the module it raised did with the message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NpcInstantMessageVerdict {
+    /// `BotManager.GetBotWithPermission` (`BotManager.cs` 276–282) answered
+    /// null: the session holds no record for the bot, the NPC the module holds
+    /// is gone — the state Q628's delete door leaves — or `CheckPermissions`
+    /// refuses the caller (`NPCModule.cs` 451–467 and 482–486, through
+    /// [`crate::bot::permits`]). Nothing is built and nothing is raised.
+    Gate,
+    /// 202–207 passes `Position`, which is `NPCAvatar.Position` (242–246):
+    /// `m_scene.Entities[m_uuid].AbsolutePosition`. Ferroan holds no entity for
+    /// an id whose presence the frame has already removed, where the pin throws
+    /// `KeyNotFoundException` and the message never leaves the avatar. Nothing
+    /// is sent, the divergence [`NpcChatRaised::NoEntity`] records for the chat
+    /// line and for the same reason.
+    NoEntity,
+    /// The avatar raised the message and `InstantMessageModule.OnInstantMessage`
+    /// (`InstantMessageModule.cs` 141–190) found no transfer module: its null
+    /// guard at 143–144 returns, and nothing is sent and no alert is raised.
+    /// This is the region's stock state — the frame installs no instant-message
+    /// door until a row mounts the transfer module — and the same case the
+    /// frame's door setter documents.
+    NoModule,
+    /// 202–207's message, built and handed to the installed door: the bot's id
+    /// and name, the target the caller named, dialog
+    /// `instant_message::DIALOG_MESSAGE_FROM_AGENT`, no group, the text cut to
+    /// `instant_message::MESSAGE_BYTES`, a zero session id, `offline` 0, the
+    /// bot's position, an empty bucket and the frame's own clock. `Sent` says
+    /// the door took it; what the module then does with it is the door's and not
+    /// this row's.
+    Sent,
+    /// The door refused the message on a bound. Ferroan's own
+    /// (`instant_message::DoorError::Bound`) and not the pin's —
+    /// `MessageTransferModule.SendInstantMessage` bounds nothing — so the
+    /// refusal is reported through the frame's established shape. Nothing the
+    /// body builds reaches one: the text is cut before the door runs and the
+    /// bucket is empty.
+    Bound,
+}
+
+/// `NPCAvatar.Touch`'s surface arguments (`NPCAvatar.cs` 178–185, Q636): the
+/// one element the pin builds and puts in a one-element list at 185, "as if the
+/// touch is from a client that does not support this". Ferroan carries the
+/// element, since the list has one.
+///
+/// Three of `SurfaceTouchEventArgs`'s six fields are not carried, because each
+/// is a constant the detect record has no field for and a constant carries
+/// nothing: `Binormal` and `Normal` are both `Vector3.Zero`, which the pin's
+/// own comment names `TOUCH_INVALID_VECTOR` (181–182), and `Position` is never
+/// assigned, so it stays at the class default.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NpcTouchSurface {
+    /// `FaceIndex = -1` (180), `TOUCH_INVALID_FACE`, which
+    /// [`ferroan_scripting::TOUCH_INVALID_FACE`] carries.
+    pub face_index: i32,
+    /// `STCoord = new Vector3(-1.0f, -1.0f, 0.0f)` (183), `TOUCH_INVALID_TEXCOORD`.
+    pub st_coord: [f32; 3],
+    /// `UVCoord = new Vector3(-1.0f, -1.0f, 0.0f)` (184), also
+    /// `TOUCH_INVALID_TEXCOORD`.
+    pub uv_coord: [f32; 3],
+}
+
+impl NpcTouchSurface {
+    /// The one element the pin's list holds (178–185).
+    pub const fn invalid() -> Self {
+        Self {
+            face_index: ferroan_scripting::TOUCH_INVALID_FACE,
+            st_coord: ferroan_scripting::TOUCH_INVALID_TEXCOORD,
+            uv_coord: ferroan_scripting::TOUCH_INVALID_TEXCOORD,
+        }
+    }
+}
+
+/// The grab `NPCAvatar.Touch` raises for one part (`NPCAvatar.cs` 186–194,
+/// Q636): the three handler calls with the arguments each carries, in the
+/// pin's order.
+///
+/// Ferroan holds no event fan-out, so raising the grab is this row's whole
+/// answer and delivering it is the caller's step — the shape
+/// [`NpcChatRaised::Line`] and `ferroan_client::deliver_npc_chat` take. At the
+/// pin the three handlers are `Scene.ProcessObjectGrab`, `ProcessObjectGrabUpdate`
+/// and `ProcessObjectDeGrab`, subscribed to the avatar at
+/// `Scene.SubscribeToClientPrimEvents` (`Scene.cs` 3650–3652) from
+/// `SubscribeToClientEvents` (3600–3603) inside `AddNewAgent` (3434), so an NPC
+/// gets them exactly as a viewer does; `Scene.PacketHandlers.cs` 315–429 is
+/// what they do, and the touch post that follows is P4.20a's (Q837), which this
+/// row adds no second path beside.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NpcTouch {
+    /// `part.LocalId` (188, 193): the first and third calls' part, and the key
+    /// `ProcessObjectGrab` and `ProcessObjectDeGrab` resolve by.
+    pub local_id: u32,
+    /// `part.UUID` (191): the second call's part, and the key
+    /// `ProcessObjectGrabUpdate` resolves by.
+    pub part: Uuid,
+    /// `offset` (186), `part.OffsetPosition * -1.0f`, which all three calls
+    /// carry.
+    pub offset: [f32; 3],
+    /// `part.ParentGroup.RootPart.GroupPosition` (191): the second call's
+    /// position, which `ProcessObjectGrabUpdate` measures its grab offset from
+    /// against the touched part's absolute position (381).
+    pub root_position: [f32; 3],
+    /// The surface arguments all three calls carry (178–185).
+    pub surface: NpcTouchSurface,
+    /// `part.PassTouches`, which `ProcessObjectGrab` reads after the touched
+    /// part's own `touch_start` test and before the root's
+    /// (`Scene.PacketHandlers.cs` 315–353), so a child that passes touches lets
+    /// the root's scripts hear the touch as well.
+    pub pass_touches: bool,
+}
+
+/// What a bot touch door answers (Q636): `NPCModule.Touch`'s own `bool`
+/// (`NPCModule.cs` 383–392) as the verdict behind it, since the avatar's
+/// `Touch` (168–194) answers `true` past 191 and `false` at every return
+/// before. [`NpcTouchVerdict::answered`] is that mapping.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NpcTouchVerdict {
+    /// The session holds no record for the id: `NPCModule.Touch` reads its
+    /// dictionary and nothing else (387), with no scene lookup — unlike the sit
+    /// (333–336) and the stand (368–371) — so the module answers `false` and
+    /// the avatar is never called. `fixtures/npc/bot-actions.txt`'s
+    /// `touch-module-unknown-agent` records it.
+    Unknown,
+    /// 170–172: `m_scene.GetSceneObjectPart(target)` answered null, so the
+    /// avatar answers `false` and raises nothing. An unknown uuid, a removed
+    /// part and a group the store no longer holds all answer here.
+    NoPart,
+    /// 174–178 with 196–199: neither the part nor, when it is a child, its
+    /// group root has a touch event, so the avatar answers `false` before it
+    /// builds the surface arguments. [`touchable`] is the pin's two steps over
+    /// Ferroan's coarsening of the mask.
+    NotTouchable,
+    /// 186–194: the grab, raised. The pin's own `false` at 189–190,
+    /// `if (OnGrabObject == null) return false;`, has no Ferroan counterpart and
+    /// is recorded rather than reproduced, for the reason
+    /// [`send_on_chat_from_client`] records for the chat send's null check: the
+    /// pin's handler is the scene's own subscription installed at
+    /// `Scene.cs` 3650–3652, Ferroan holds no event fan-out, and the delivery is
+    /// the caller's step. A region with no one to deliver to and no scripts
+    /// raises nothing and the door still answers `true`, which is the same
+    /// observable outcome the pin's null return has.
+    Grabbed(NpcTouch),
+}
+
+impl NpcTouchVerdict {
+    /// The pin's `bool`: `NPCModule.Touch` answers the avatar's answer
+    /// (388–391), and the avatar's is `true` only past 191.
+    pub const fn answered(self) -> bool {
+        matches!(self, Self::Grabbed(_))
+    }
+}
+
+/// `NPCAvatar.hasTouchEvents` (196–199) and the second step at 174–178, over
+/// Ferroan's answer to the mask (Q636).
+///
+/// The pin tests `part.ScriptEvents & scriptEvents.anytouch`, where
+/// `SceneObjectPart.ScriptEvents` (`SceneObjectPart.cs` 1384–1387) is the
+/// part's own `AggregatedScriptEvents`, which `SceneObjectPart`'s own
+/// `aggregateScriptEvents` (5451–5465) ORs over the masks the part's scripts
+/// registered with the engine, and `anytouch` is `touch | touch_end |
+/// touch_start` (`SceneObjectGroup.cs` 101–159, at 155). Ferroan holds no such
+/// mask on the frame
+/// thread — `docs/found/Q466.md` records the gap — so a part answers
+/// `scripted` when it holds an LSL script item, which is the list the pin's own
+/// fan-out walk posts to (`PhloxEngine.cs` 2036–2044); which of the three
+/// events a script declares, and so whether the post is dropped, is the engine's
+/// gate at delivery, `session_handles_target`.
+///
+/// The two steps are the pin's and not folded: 174 tests the part, 175–176
+/// tests the group root only when the part is not one, and 177–178 answers
+/// `false` for both failures. A root that is not touchable therefore answers
+/// `false` without a second test, and a child whose root is touchable answers
+/// `true` while the child itself is not.
+pub(crate) fn touchable(scripted: bool, root_scripted: bool, is_root: bool) -> bool {
+    scripted || (!is_root && root_scripted)
 }
 
 #[cfg(test)]

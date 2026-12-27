@@ -3605,8 +3605,8 @@ fn region_continue_inner(
     // Bounds: `says.len()` is `SAYS_BUFFER`, the
     // record cap the shim packs into. `err.len()` is the capacity the shim
     // writes. The head's lengths are at the caps the shim refuses a longer
-    // event at (`POST_NAME_BYTES`, `POST_MESSAGE_BYTES` for a listen,
-    // `POST_KEY_BYTES` and `POST_DATA_BYTES` for a remote_data, Q443,
+    // event at (`POST_LISTEN_NAME_BYTES` and `POST_MESSAGE_BYTES` for a
+    // listen, `POST_KEY_BYTES` and `POST_DATA_BYTES` for a remote_data, Q443,
     // `POST_DATASERVER_BYTES` for a dataserver, Q375, `POST_LINK_TEXT_BYTES`
     // for a link message's text, Q243, `POST_KEY_BYTES` for its key text,
     // Q371's fix, and `POST_HTTP_BODY_BYTES` for an http_response, Q372, and
@@ -4032,6 +4032,127 @@ pub(crate) fn region_inject_unmarked_sleep(
     } else {
         Err(ExecError::Engine(message_from(&err)))
     }
+}
+
+/// The reset from outside a drive (Q850, P4.G12.12a0): reload the held
+/// session's script to its default state between two of the scheduler's
+/// drives, and report what the reset left.
+///
+/// This is the pin's queued route — the viewer's reset packet reaches
+/// `Scene.ProcessScriptReset` (`Scene.PacketHandlers.cs` 480-491) →
+/// `TriggerScriptReset` → `PhloxEngine.OnScriptReset` (936-940) →
+/// `ResetScript` (785-790), which only enqueues, and the apply runs on the
+/// scheduler thread in `ProcessResets` (3019-3031) from `DoWork` (1365),
+/// between one slice and the next — and not its in-call route
+/// (`ApiResetScript`, `PhloxEngine.cs` 2401-2405), which [`crate::thread`]'s
+/// drive reaches through the `ll_reset_script` binding. Both routes run the
+/// same engine half, `Script::reset()`, so the order of the pin's
+/// `RuntimeState.Reset` (`RuntimeState.cs` 410-447) exists once and neither
+/// compiles the script again or copies its source.
+///
+/// The report is the drive's reset report, and the scheduler runs
+/// `ResetNow`'s other half on it exactly as it does on a drive's: the
+/// returned [`RegionStart`] carries `reset`, the session's live listens
+/// after the release, and where the fresh state left the sleep and the
+/// start sequence, and the [`RegionDrive`] carries the floor the pin's
+/// `Reset` leaves alone (`RuntimeState.cs` 133). A session inside a drive is
+/// refused, and a session waiting in the middle of a handler is not:
+/// `ResetNow` (`PhloxExecutionScheduler.cs` 841-902) reads no run state, and
+/// `RuntimeState.Reset` puts `RunState` back to `Running` (413) and nulls
+/// `RunningEvent` (429). A refusal changes nothing.
+///
+/// The start-sequence readouts of the report — `queued_changed`,
+/// `queued_on_rez`, `ran_state_entry`, `ran_changed`, `ran_on_rez` and the
+/// ran list — read as a sequence just begun, because that is what a reset
+/// leaves: the fresh `state_entry` is queued (`ResetNow` posts it at
+/// 879-885) and nothing has run of it. The next drive's report carries them
+/// again from the engine's own reading.
+///
+/// One field of the report is not the engine's to make: `paused`, which reads
+/// `false` here as it does in every report this module builds. The parcel's
+/// pause and the item's Running flag are host state — the pin's
+/// `RuntimeState.Reset` (`RuntimeState.cs` 410-447) touches neither, and
+/// `ResetNow` puts the owner's flag back off for a stopped script (861-862) —
+/// and `region_open`'s `run` flag is spent by the time the session is held, so
+/// the shim has no reading to give. [`crate::thread`]'s `reset_held` carries
+/// the hold's own pause into the report it stores, and a caller that stored
+/// this one as it stands would read a not-run session as running.
+pub(crate) fn region_reset(
+    session: &RegionSession,
+) -> Result<(RegionStart, RegionDrive), ExecError> {
+    let mut err = [0u8; 512];
+    let mut reset = 0i32;
+    let mut listens = 0i32;
+    let mut sleep = 0f32;
+    let mut finished = 0i32;
+    let mut min_delay_ms = 0i32;
+    // SAFETY:
+    // Ownership: `raw` is the handle `region_open` returned and this value
+    // still owns; the call neither frees it nor keeps it, and the session
+    // outlives the call because the command loop holds it. The five report
+    // pointers address locals of this frame, which outlive the call, and
+    // `err` is ours and lives past it.
+    // Lifetime: the shim writes scalars into those locals and the refusal
+    // text into `err` for the call only; the instance it forks belongs to
+    // the session's own `shared_ptr<Script>` and to the image the session
+    // keeps, so nothing it writes outlives the session, and no pointer it
+    // is given crosses back out.
+    // Threading: the script thread is the caller and owns this value; it is
+    // not `Send`, and the command loop runs only between execute calls, so
+    // no drive is in flight — the shim's own `executing` guard is the second
+    // line. The two frame calls the reset reaches are answered on the frame's
+    // thread, as they are inside a drive.
+    // Bounds: the call reads no buffer and takes no size from outside; each
+    // `err.len()` is the capacity the shim writes, and every report value is
+    // a scalar the shim bounds itself — the listens count is the manager's
+    // own and the floor is the session's, both read back through the same
+    // conversion `read_start` applies.
+    let code = unsafe {
+        ferroan_executor_region_reset(
+            session.raw,
+            &mut reset,
+            &mut listens,
+            &mut sleep,
+            &mut finished,
+            &mut min_delay_ms,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if code != 0 {
+        return Err(ExecError::Engine(message_from(&err)));
+    }
+    let start = RegionStart {
+        // The pin's ResetNow posts a fresh state_entry under the queue's own
+        // lock (879-885), so the report says one is queued and none has run.
+        queued_state_entry: true,
+        queued_changed: false,
+        queued_on_rez: false,
+        ran_state_entry: false,
+        ran_changed: false,
+        ran_on_rez: false,
+        says: Vec::new(),
+        says_truncated: false,
+        sleep,
+        finished: finished != 0,
+        paused: false,
+        ran: Vec::new(),
+        head_outcome: HeadOutcome::Stays,
+        timer_request: None,
+        lane_parked: false,
+        reset: reset != 0,
+        timer_carried: false,
+        // The shim's count never goes negative: the reset's release zeroes
+        // it, and only `llListen` adds. A negative reading is the boundary's
+        // bound being crossed and reads as none, as `read_start` reads it.
+        listens: u32::try_from(listens).unwrap_or(0),
+    };
+    let drive = RegionDrive {
+        min_delay_ms: u64::try_from(min_delay_ms).unwrap_or(0),
+        starts: Vec::new(),
+        state_changed: false,
+    };
+    Ok((start, drive))
 }
 
 /// Serialize one kept region-start session's thread into `buf`.
@@ -6301,6 +6422,16 @@ unsafe extern "C" {
     fn ferroan_executor_region_inject_unmarked_sleep(
         region: *mut FerroanRegion,
         seconds: f32,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
+    fn ferroan_executor_region_reset(
+        region: *mut FerroanRegion,
+        reset: *mut c_int,
+        listens: *mut c_int,
+        sleep: *mut f32,
+        finished: *mut c_int,
+        min_delay_ms: *mut i32,
         err: *mut c_char,
         err_cap: usize,
     ) -> c_int;

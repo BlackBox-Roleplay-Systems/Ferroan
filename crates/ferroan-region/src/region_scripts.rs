@@ -141,10 +141,10 @@
 //! `CapChatBytes` cut — and the sink only queues the computed
 //! [`ScriptChat`] and returns, so the frame thread never waits on the
 //! delivery either. The delivery carries the viewer packet on channel 0 and
-//! `DEBUG_CHANNEL` and the line to the region's listen router on every
-//! channel, as the say notes' delivery does; the router holds no
-//! registrations until `llListen` (Q366) lands, so the listen side is
-//! structural today.
+//! `DEBUG_CHANNEL`. The listen half of every line is not this thread's (Q836):
+//! the frame owns the region's one store of registrations and runs the match on
+//! the frame thread where each line is computed, so this thread holds no
+//! registrations and posts none.
 //!
 //! Until Phase 5 supplies parcel script rules, the parcel answer is that
 //! the parcel allows the script. The frame's own `parcel_allows` argument
@@ -168,7 +168,6 @@ use ferroan_scene::{
     RegionSink, TerrainError, TerrainFrame,
     chat::{ScriptChat, ScriptChatSink},
 };
-use ferroan_scripting::{ListenLimits, ListenRouter};
 use uuid::Uuid;
 
 use crate::remote_asset::AssetClient;
@@ -284,7 +283,8 @@ impl StartChat {
     /// sink, and the sink only queues it on the route's bounded queue and
     /// returns — it runs on the frame thread inside the scene call, which
     /// the frame must never be made to wait on. The delivery thread delivers
-    /// the line to the viewers and the listen router like any start note.
+    /// the line to the viewers like any start note. The listen half ran on the
+    /// frame thread inside the scene call (Q836).
     ///
     /// Install this before the walk starts the items: the first started
     /// item's first drive can already whisper. The sink reads the sending
@@ -459,11 +459,9 @@ impl ScriptChatSink for FrameChatSink {
 /// each say and whisper and shout once, until the route closes. A fault a
 /// later drive met is logged; the session closed with it.
 ///
-/// The thread owns the region's [`ListenRouter`] for its life (Q364): the
-/// say notes and the scene-chat lines both deliver through it, so the
-/// registrations `llListen` (Q366) adds reach every channel's chat alike.
-/// The router holds no registrations until that row lands, so today it
-/// delivers to nobody and the viewers' delivery is unaffected.
+/// The thread holds no listen registrations (Q836). The frame owns the
+/// region's one store and runs the match on the frame thread where each line
+/// is computed, so what reaches this thread is the viewer half alone.
 fn deliver_notes(
     rx: &Receiver<ChatMsg>,
     frame: &Weak<TerrainFrame>,
@@ -471,7 +469,6 @@ fn deliver_notes(
     built: &AtomicUsize,
     stop: &AtomicBool,
 ) {
-    let mut router = ListenRouter::new(ListenLimits::default());
     while let Ok(msg) = rx.recv() {
         if stop.load(Ordering::Acquire) {
             return;
@@ -491,8 +488,7 @@ fn deliver_notes(
                         .lock()
                         .unwrap_or_else(|poison| poison.into_inner())
                         .clone();
-                    let count =
-                        deliver_start_says(&frame, source.as_ref(), part_id, &mut router, &says);
+                    let count = deliver_start_says(&frame, source.as_ref(), part_id, &says);
                     built.fetch_add(count, Ordering::AcqRel);
                 }
                 RegionNote::Fault(reason) => {
@@ -516,8 +512,9 @@ fn deliver_notes(
                 }
             },
             // The frame computed this line for an `llWhisper` or `llShout`
-            // scene call (Q364): the viewers' packet and the listen delivery
-            // run exactly as a start say's do, on the same router.
+            // scene call (Q364): the viewers' packet runs here, and the listen
+            // half already ran on the frame thread inside that scene call
+            // (Q836), so this arm delivers it once and not twice.
             ChatMsg::Chat(chat) => {
                 let Some(frame) = frame.upgrade() else {
                     continue;
@@ -526,7 +523,7 @@ fn deliver_notes(
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner())
                     .clone();
-                let count = deliver_scene_chat(&frame, source.as_ref(), &mut router, &chat);
+                let count = deliver_scene_chat(&frame, source.as_ref(), &chat);
                 built.fetch_add(count, Ordering::AcqRel);
             }
         }
@@ -741,31 +738,26 @@ async fn prune_saved_scripts(frame: &TerrainFrame, keep: &HashSet<Uuid>) {
 /// prim. The audience is read now: the seats `source` reports at this moment
 /// and their poses from the frame, so the say-range check uses where each
 /// viewer is when the say is delivered (`ChatModule.cs` 451-456). No source,
-/// or no seat, is nobody. The object-say path carries every channel to the
-/// region's listens through `router` and the viewer packet on channel 0 and
-/// `DEBUG_CHANNEL` alone (Q364). The router the delivery thread owns holds
-/// no registrations — `llListen` is Q366, a later row — and delivers to
-/// nobody; the viewers' delivery is unaffected. This runs on the delivery
-/// thread, a plain thread, so it may block on the frame; the script thread
-/// never waits on it. Returns the number of says that built a viewer packet.
+/// or no seat, is nobody. The object-say path carries the viewer packet on
+/// channel 0 and `DEBUG_CHANNEL` alone (Q364), and runs the region's listens
+/// for every channel inside `frame.object_chat`, on the frame thread (Q836).
+/// This runs on the delivery thread, a plain thread, so it may block on the
+/// frame; the script thread never waits on it. Returns the number of says that
+/// built a viewer packet.
 fn deliver_start_says(
     frame: &TerrainFrame,
     source: Option<&AudienceSource>,
     part_id: Uuid,
-    router: &mut ListenRouter,
     says: &[HostSay],
 ) -> usize {
     let audience = source.map_or_else(ChatAudience::empty, |source| source());
     let places = chat_places(frame, &audience, &format!("part {part_id}"));
-    // A fresh region start registers no listen in this router, so it delivers
-    // to nobody and the viewers' delivery is unaffected. The four listen calls
-    // (P4.F3.3, Q366) register in the region frame's own `ListenManager` and
-    // not in this one: they are scene calls (D39), answered on the frame's
-    // thread, which owns the scene state, while Q364 gave this router to the
-    // delivery thread, which owns it for its life — `deliver_notes` builds it
-    // once, above the note loop, and delivers every channel's chat through it.
-    // Handing the registrations across is a cross-thread move and not a line,
-    // and it is recorded in `docs/found/Q366.md` rather than closed here.
+    // The registrations are not here (Q836). The four listen calls register in
+    // the region frame's own `ListenManager` — they are scene calls (D39),
+    // answered on the frame's thread, which owns the scene state — and
+    // `deliver_script_say` runs the match inside `frame.object_chat`, so a say
+    // reaches every channel's listens exactly once and this loop builds only
+    // the viewer packets.
     let mut built = 0;
     for say in says {
         // The outbox carries strict UTF-8: the shim's start say record runs
@@ -775,15 +767,7 @@ fn deliver_start_says(
         // into three. The lossy read only bounds a say the engine never
         // produced.
         let message = String::from_utf8_lossy(&say.message);
-        match deliver_script_say(
-            frame,
-            &audience,
-            &places,
-            &mut *router,
-            part_id,
-            say.channel,
-            &message,
-        ) {
+        match deliver_script_say(frame, &audience, &places, part_id, say.channel, &message) {
             Ok(Some(_)) => built += 1,
             Ok(None) => {}
             Err(error) => {
@@ -797,22 +781,22 @@ fn deliver_start_says(
 }
 
 /// Deliver one chat line the frame computed for an `llWhisper` or `llShout`
-/// scene call (Q364): the viewer packet on channel 0 and `DEBUG_CHANNEL` and
-/// the line to the region's listens on every channel, through the same
-/// [`deliver_object_chat`] a start say's delivery converges on. The audience
-/// and the seats' poses are read now, as the says' are. Returns the number
-/// of viewer packets built (zero or one). This runs on the delivery thread,
-/// a plain thread, so it may block on the frame; the script thread never
-/// waits on it.
+/// scene call (Q364): the viewer packet on channel 0 and `DEBUG_CHANNEL`,
+/// through the same [`deliver_object_chat`] a start say's delivery converges
+/// on. The listens are not this function's (Q836) — the frame ran the match
+/// inside the scene call that computed the line, and running it again here
+/// would post the event twice. The audience and the seats' poses are read
+/// now, as the says' are. Returns the number of viewer packets built (zero or
+/// one). This runs on the delivery thread, a plain thread, so it may block on
+/// the frame; the script thread never waits on it.
 fn deliver_scene_chat(
     frame: &TerrainFrame,
     source: Option<&AudienceSource>,
-    router: &mut ListenRouter,
     chat: &ScriptChat,
 ) -> usize {
     let audience = source.map_or_else(ChatAudience::empty, |source| source());
     let places = chat_places(frame, &audience, "scene chat");
-    usize::from(deliver_object_chat(&audience, &places, router, chat).is_some())
+    usize::from(deliver_object_chat(&audience, &places, chat).is_some())
 }
 
 /// The scene poses of the audience's seated agents, for a chat delivery's
@@ -821,9 +805,9 @@ fn deliver_scene_chat(
 /// it wakes (`ChatModule.cs` 451-456). No seat is nobody and no pose; a
 /// frame that refuses the lookup logs and answers no poses, the say still
 /// building its packet and reaching no viewer by distance. The map answers
-/// the seated agents only; the router's prim-keyed lookups — the listening
-/// and the speaking prims — miss on it until Q366 gives the resolver scene
-/// poses (D-Q364-chat-resolver-poses).
+/// the seated agents only. The listening and the speaking prims are not in
+/// it: the frame's own resolvers answer them from the scene (Q836), which is
+/// what closed D-Q364-chat-resolver-poses.
 fn chat_places(
     frame: &TerrainFrame,
     audience: &ChatAudience,
@@ -2057,25 +2041,33 @@ mod tests {
             .unwrap_or(0)
     }
 
-    /// Q364 round nine: the listen half driven through the resolver the
-    /// region actually supplies, not a hand-built map. The whisper travels
-    /// the production chain — the rez drive runs `llWhisper`'s scene call,
-    /// the frame computes the line, the production `FrameChatSink` queues it
-    /// into the test slot — and the delivery below is what the region's
-    /// delivery thread runs (`deliver_scene_chat`: `chat_places` +
-    /// `deliver_object_chat`). The map `chat_places` builds answers the
-    /// seated agents only, while the router asks it for the listening prim's
-    /// UUID, so the miss fails the ranged check open to not-heard: the
-    /// whisper two metres from a registered listener reaches it nowhere, and
-    /// the pin's listeners hear it — `PhloxListenManager.cs` 543-557 resolves
-    /// the listening prim's `ChatPosition` per delivery (599-608, the
-    /// attachment case included). D-Q364-chat-resolver-poses records the gap and Q366's obligation;
-    /// this test exercises it so the gap cannot hide behind the client tests'
-    /// hand-built maps. When Q366 gives the resolver scene object poses this
-    /// test reddens — that is the signal to update it to the pin's heard
-    /// behavior, not a regression to revert.
+    /// The drain's three bounds, in the shape `listens_notes` gives in
+    /// `crates/ferroan-scene/src/frame/tests/listen_delivery_replay.rs`: how
+    /// long to wait for the first note, the quiet window after each note, and
+    /// the whole drain's bound so a run that posts nothing fails with what it
+    /// did get instead of hanging. The window is the bound and not a count,
+    /// because one delivery can make more than one note. That file's two outer
+    /// bounds are longer because its drain serves a whole recording's worth of
+    /// lines and this one expects a single note; the quiet window is the same
+    /// in both, because the gap after a note does not depend on how many notes
+    /// a run expects.
+    const NOTE_FIRST_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+    const NOTE_QUIET: std::time::Duration = std::time::Duration::from_millis(500);
+    const NOTE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// Q836: the whisper inside a listener's range reaches it, through the
+    /// region's own chain and not a hand-built map. The listener is a real
+    /// script on the frame's region start, so its `llListen` registers in the
+    /// one store the frame owns; the speaker's `llWhisper` scene call runs the
+    /// match on the frame thread where the line is computed, the event is
+    /// posted to the listener's session, and the listener says what it heard
+    /// back. The frame's own resolver answers the listening prim's position
+    /// (`PhloxListenManager.cs` 599-608 at Pin10), so the two metres between
+    /// them are inside the ten-metre whisper range and the gap
+    /// D-Q364-chat-resolver-poses recorded is closed. The viewer half is
+    /// asserted beside it: channel 5 builds no packet.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_whisper_inside_a_listeners_range_misses_it_through_the_regions_resolver() {
+    async fn a_whisper_inside_a_listeners_range_reaches_it_through_the_regions_chain() {
         let speaker_id = Uuid::from_u128(0x5A01);
         let listener_prim = Uuid::from_u128(0x5A02);
         let owner = Uuid::from_u128(0x5A03);
@@ -2091,6 +2083,13 @@ mod tests {
         listening.name = "Listener".to_owned();
         // Two metres from the speaker: inside the ten-metre whisper range.
         listening.group_position = [2.0, 0.0, 0.0];
+        // The region start opens the item by its stored slot, so the listener
+        // needs one of its own.
+        let mut stored_listen = ferroan_scene::blank_item(1);
+        stored_listen.item_id = Uuid::from_u128(0x9A01);
+        stored_listen.inv_type = INV_TYPE_LSL;
+        stored_listen.running = true;
+        listening.items.push(stored_listen);
         let frame = Arc::new(
             TerrainFrame::with_objects(
                 None,
@@ -2114,6 +2113,31 @@ mod tests {
                     draw_distance: 255.0,
                 },
                 Uuid::nil(),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        // The listener's own script, started first so its registration is in
+        // the frame's store before any whisper can ask for it. The sink carries
+        // what the listener says back.
+        let (ntx, nrx) = sync_channel::<RegionNote>(64);
+        let listen_sink: RegionSink = Box::new(move |note| {
+            let _ = ntx.send(note);
+        });
+        frame
+            .start_region_script(
+                RegionScriptItem {
+                    item_id: Uuid::from_u128(0x9A01),
+                    part_id: listener_prim,
+                    asset_id: Uuid::from_u128(0x9A02),
+                },
+                b"default {\n    state_entry() { llListen(5, \"\", NULL_KEY, \"\"); }\n    \
+                   listen(integer channel, string name, key id, string message) {\n        llSay(0, \"heard \" + message);\n    }\n}",
+                true,
+                listen_sink,
+                shipped_engines(),
             )
             .unwrap()
             .wait()
@@ -2171,8 +2195,8 @@ mod tests {
         assert_eq!(chat.channel, 5);
         assert_eq!(chat.speaker, speaker_id);
 
-        // The region's own delivery half: the map `chat_places` builds for a
-        // delivery, and a router with one listen registered on the channel.
+        // The region's own viewer half: the map `chat_places` builds for a
+        // delivery.
         let listener_seat = ChatListener::seat(viewer, "Viewer");
         let audience = listener_seat.audience();
         // `chat_places` blocks on the frame's reply; inside the runtime that
@@ -2185,22 +2209,46 @@ mod tests {
         );
         assert!(
             !places.contains_key(&listener_prim),
-            "the listening prim is not — the gap D-Q364-chat-resolver-poses records"
+            "the listening prim is not in the viewer map — the frame's own \
+             resolver answers it, not this one"
         );
         assert!(!places.contains_key(&speaker_id), "nor the speaking prim");
-        let mut router = ListenRouter::new(ListenLimits::default());
-        let listen_item = Uuid::from_u128(0x9A01);
-        assert!(router.add(listen_item, listener_prim, 5, "", Uuid::nil(), "") > 0);
-        let packet = deliver_object_chat(&audience, &places, &mut router, chat);
+        let packet = deliver_object_chat(&audience, &places, chat);
         assert!(packet.is_none(), "channel 5 builds no viewer packet");
+
+        // The listen half, which Q836 moved onto the frame thread: the whisper
+        // inside the range reaches the registration and the posted event says
+        // back. The frame answered `Stopped` or `MissingAsset` above would have
+        // panicked, so a silence here is a delivery that never happened.
+        //
+        // The drain ends on the quiet window and not on a timeout that has to
+        // expire: a bare `recv_timeout` loop cannot leave before a full timeout
+        // of silence, so every run would cost the whole wait and read its pass
+        // off the clock rather than off the settle window that follows the note.
+        let mut heard = Vec::new();
+        let until = std::time::Instant::now() + NOTE_DEADLINE;
+        let mut wait = NOTE_FIRST_WAIT;
+        while std::time::Instant::now() < until {
+            let note = match nrx.recv_timeout(wait) {
+                Ok(note) => note,
+                Err(_) => break,
+            };
+            if let RegionNote::Says(says) = note {
+                heard.extend(says);
+            }
+            wait = NOTE_QUIET;
+        }
         assert_eq!(
-            router.queue_len(listen_item),
-            0,
-            "the whisper inside the range misses the listener: the resolver \
-             answers seated agents only and the miss fails the ranged check \
-             open to not-heard (D-Q364-chat-resolver-poses)"
+            heard.len(),
+            1,
+            "the whisper inside the listener's range reached it {} times",
+            heard.len()
         );
-        assert!(router.take(listen_item).is_none());
+        assert_eq!(
+            String::from_utf8_lossy(&heard[0].message),
+            "heard missed",
+            "the listener's own say"
+        );
     }
 
     /// Q364 round nine: the scene-chat sink is the queue's second producer and

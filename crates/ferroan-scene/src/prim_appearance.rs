@@ -194,6 +194,12 @@ pub(crate) struct AppearanceEffect {
     pub physics: bool,
     /// A non-root shape edit. The caller stamps the root rez clock.
     pub child_shape: bool,
+    /// The `changed` mask the pin fires beside this write, and zero where it
+    /// fires none — an edit that stored nothing, the click action, and the
+    /// legacy `Material` property (`SceneObjectPart.cs` 1806), which the pin's
+    /// setter leaves untriggered. The caller posts it to the part's scripts;
+    /// see [`crate::changed`] for the flag each write raises.
+    pub changed: i32,
 }
 
 impl AppearanceEffect {
@@ -204,6 +210,7 @@ impl AppearanceEffect {
             anim: false,
             physics: false,
             child_shape: false,
+            changed: 0,
         }
     }
 }
@@ -372,12 +379,15 @@ fn prim_type(shape: &ObjectShape) -> PrimKind {
     PrimKind::Box
 }
 
-/// `UpdateTextureEntry(byte[])`. `None` means the stored bytes stay.
-/// A payload past `texture.bytes` is refused and the part is unchanged.
+/// `UpdateTextureEntry(byte[])`. `None` means the stored bytes stay and the pin
+/// returns before it fires (`SceneObjectPart.cs` 5369–5370), so nothing is
+/// stored and no `changed` rides. `Some` carries the stored bytes beside the
+/// mask the pin fires with them. A payload past `texture.bytes` is refused and
+/// the part is unchanged.
 pub(crate) fn update_texture(
     shape: &ObjectShape,
     incoming: &[u8],
-) -> Result<Option<Vec<u8>>, WireError> {
+) -> Result<Option<(Vec<u8>, i32)>, WireError> {
     if incoming.len() > MAX_TEXTURE_BYTES {
         return Err(too_big(TEXTURE_BYTES, MAX_TEXTURE_BYTES, incoming.len()));
     }
@@ -386,7 +396,8 @@ pub(crate) fn update_texture(
     ensure_default(&mut new_tex);
     ensure_default(&mut old_tex);
     let sides = number_of_sides(shape);
-    if !texture_changed(&old_tex, &new_tex, sides) {
+    let mask = texture_change_mask(&old_tex, &new_tex, sides);
+    if mask == 0 {
         return Ok(None);
     }
     let stored = if sides == 1 && new_tex.has_face(0) {
@@ -395,7 +406,7 @@ pub(crate) fn update_texture(
         new_tex
     };
     let limit = if sides <= 0 { 0 } else { sides as usize };
-    Ok(Some(stored.to_bytes_max(limit)))
+    Ok(Some((stored.to_bytes_max(limit), mask)))
 }
 
 pub(crate) fn parsed_entry(data: &[u8]) -> TextureEntry {
@@ -418,12 +429,17 @@ fn ensure_default(entry: &mut TextureEntry) {
     }
 }
 
-fn texture_changed(old_tex: &TextureEntry, new_tex: &TextureEntry, sides: i32) -> bool {
+/// `UpdateTextureEntry`'s `changeFlags` local (`SceneObjectPart.cs` 5300): the
+/// mask the pin fires for this entry, and zero where the pin returns without
+/// firing. The texture id and the ten other per-face fields fold into
+/// [`crate::changed::CHANGED_TEXTURE`] and the RGBA comparison into
+/// [`crate::changed::CHANGED_COLOR`], OR-ed across every side the prim has, so
+/// one write that recolours and retextures fires one event carrying both.
+fn texture_change_mask(old_tex: &TextureEntry, new_tex: &TextureEntry, sides: i32) -> i32 {
     if sides <= 0 {
-        return false;
+        return 0;
     }
-    let mut texture = false;
-    let mut color = false;
+    let mut mask = 0;
     for index in 0..sides as usize {
         let Some(old_face) = effective_face(old_tex, index) else {
             continue;
@@ -432,19 +448,26 @@ fn texture_changed(old_tex: &TextureEntry, new_tex: &TextureEntry, sides: i32) -
             continue;
         };
         if old_face.texture_id != new_face.texture_id {
-            texture = true;
+            mask |= crate::changed::CHANGED_TEXTURE;
         }
         if old_face.rgba != new_face.rgba {
-            color = true;
+            mask |= crate::changed::CHANGED_COLOR;
         }
-        if texture && color {
-            return true;
-        }
+        // The pin latches this comparison behind `!otherFieldsChanged`
+        // (`SceneObjectPart.cs` 5351), which reads the same as OR-ing it per
+        // face: once a face trips it the flag is set for good, and when no face
+        // does it stays clear.
         if other_face_field(&old_face, &new_face) {
-            texture = true;
+            mask |= crate::changed::CHANGED_TEXTURE;
+        }
+        // `SceneObjectPart.cs` 5348's break. Both bits are already in the mask,
+        // and these are the only two the compare can set, so the remaining
+        // faces could add nothing.
+        if mask == crate::changed::CHANGED_TEXTURE | crate::changed::CHANGED_COLOR {
+            break;
         }
     }
-    texture || color
+    mask
 }
 
 /// The face a read answers: the face itself when the wire created it, else the
@@ -967,10 +990,17 @@ pub(crate) fn apply_material(
 }
 
 /// Apply one edit to a part already checked for `CanEditObject`.
+///
+/// The `changed` field carries the mask the pin fires beside this write, read
+/// off the setter the write belongs to: `UpdateTextureEntry`'s accumulated
+/// flags for a texture entry, `UpdateShape`'s unconditional `Changed.SHAPE` for
+/// a shape block, and zero for the three edits whose pin setter triggers
+/// nothing — `UpdateExtraParam` (`SceneObjectPart.cs` 4768–4777), the click
+/// action, and the legacy `Material` property (`SceneObjectPart.cs` 1806).
 pub(crate) fn apply_edit(part: &mut ObjectPart, edit: &AppearanceEdit) -> AppearanceEffect {
     match edit {
         AppearanceEdit::Texture { bytes, .. } => match update_texture(&part.shape, bytes) {
-            Ok(Some(next)) => {
+            Ok(Some((next, mask))) => {
                 part.shape.texture = next;
                 AppearanceEffect {
                     stored: true,
@@ -978,6 +1008,7 @@ pub(crate) fn apply_edit(part: &mut ObjectPart, edit: &AppearanceEdit) -> Appear
                     anim: false,
                     physics: false,
                     child_shape: false,
+                    changed: mask,
                 }
             }
             _ => AppearanceEffect::untouched(),
@@ -990,6 +1021,10 @@ pub(crate) fn apply_edit(part: &mut ObjectPart, edit: &AppearanceEdit) -> Appear
                 anim: false,
                 physics: false,
                 child_shape: true,
+                // `UpdateShape` fires without comparing (`SceneObjectPart.cs`
+                // 5240), so a shape edit that stores the fields it already held
+                // still raises SHAPE.
+                changed: crate::changed::CHANGED_SHAPE,
             }
         }
         AppearanceEdit::Extra {
@@ -1004,6 +1039,7 @@ pub(crate) fn apply_edit(part: &mut ObjectPart, edit: &AppearanceEdit) -> Appear
                     anim: false,
                     physics: false,
                     child_shape: false,
+                    changed: 0,
                 }
             }
             Err(_) => AppearanceEffect::untouched(),
@@ -1016,6 +1052,7 @@ pub(crate) fn apply_edit(part: &mut ObjectPart, edit: &AppearanceEdit) -> Appear
                 anim: false,
                 physics: false,
                 child_shape: false,
+                changed: 0,
             }
         }
         AppearanceEdit::Material { material, .. } => {
@@ -1028,9 +1065,10 @@ pub(crate) fn apply_edit(part: &mut ObjectPart, edit: &AppearanceEdit) -> Appear
                     anim: false,
                     physics: true,
                     child_shape: false,
+                    changed: 0,
                 };
             };
-            let changed = part.material != next
+            let differs = part.material != next
                 || part.friction != friction
                 || part.restitution != restitution;
             part.material = next;
@@ -1038,10 +1076,15 @@ pub(crate) fn apply_edit(part: &mut ObjectPart, edit: &AppearanceEdit) -> Appear
             part.restitution = restitution;
             AppearanceEffect {
                 stored: true,
-                full: changed,
+                full: differs,
                 anim: false,
                 physics: true,
                 child_shape: false,
+                // The pin's MATERIAL raisers are the two script-engine
+                // `SetPartRenderMaterial` calls, not this property setter
+                // (`SceneObjectPart.cs` 1806); `frame/scene_render_material.rs`
+                // raises it where the glTF override is written.
+                changed: 0,
             }
         }
     }
@@ -1662,7 +1705,7 @@ mod tests {
             panic!("{name}: {error}");
         });
         let expect = case["after"].as_str().map(decode_hex);
-        assert_eq!(got, expect, "{name}");
+        assert_eq!(got.map(|(bytes, _)| bytes), expect, "{name}");
     }
 
     fn check_shape(name: &str, case: &serde_json::Value) {
@@ -1812,5 +1855,160 @@ mod tests {
         use sha2::{Digest, Sha256};
         let digest = Sha256::digest(bytes);
         digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// One entry whose face zero and whose default face carry the same `texture_id`
+    /// and `rgba`, so the effective read answers that value at every side and the
+    /// compare below turns on exactly the field each case names.
+    fn entry_with(texture_id: Uuid, rgba: (f32, f32, f32, f32)) -> TextureEntry {
+        let mut entry = TextureEntry::new(texture_id);
+        entry
+            .apply_face(
+                0,
+                &TextureFaceSet {
+                    texture_id: Some(texture_id),
+                    rgba: Some(Color4::from_floats(rgba.0, rgba.1, rgba.2, rgba.3)),
+                    ..TextureFaceSet::default()
+                },
+            )
+            .expect("an index below MAX_FACES");
+        entry
+    }
+
+    /// [`update_texture`] answers the mask beside the stored bytes, and one write
+    /// that recolours and retextures fires one event carrying both flags rather
+    /// than two events: the pin accumulates across every side and its setter
+    /// fires once (`SceneObjectPart.cs` 5336, 5345, 5381). The fourth case is the
+    /// pin's early return at 5369–5370, where nothing is stored and no mask
+    /// rides, so the region posts nothing for a write that changed nothing.
+    ///
+    /// The expected masks are the pin's own enum literals — `Changed.COLOR` 2 and
+    /// `Changed.TEXTURE` 16 at `SceneObjectPart.cs` 51 and 54, OR-ed to 18 — and
+    /// not [`crate::changed`]'s constants, so a constant edited away from the pin
+    /// goes red here rather than being read back as its own value.
+    #[test]
+    fn the_texture_compare_folds_colour_and_texture_into_one_mask() {
+        let shape = box_shape();
+        let written = Uuid::from_u128(7);
+        let white = (1.0f32, 1.0, 1.0, 1.0);
+        let cases = [
+            (
+                "a colour write",
+                entry_with(Uuid::nil(), (1.0, 0.0, 0.0, 1.0)),
+                Some(2),
+            ),
+            ("a texture write", entry_with(written, white), Some(16)),
+            (
+                "a write that changes both",
+                entry_with(written, (1.0, 0.0, 0.0, 1.0)),
+                Some(18),
+            ),
+            (
+                "a write that changes neither",
+                entry_with(Uuid::nil(), white),
+                None,
+            ),
+        ];
+        for (name, next, expect) in cases {
+            let got = update_texture(&shape, &next.to_bytes()).unwrap_or_else(|error| {
+                panic!("{name}: {error}");
+            });
+            assert_eq!(
+                got.as_ref().map(|(_, mask)| *mask),
+                expect,
+                "{name}: the pin fires {expect:?} for this write"
+            );
+        }
+    }
+
+    /// A shape edit raises SHAPE without comparing, as `UpdateShape` does
+    /// (`SceneObjectPart.cs` 5240): the fields below are the ones the part
+    /// already held, and the pin still fires. An edit that compared first would
+    /// answer zero here. The expected mask is the pin's `Changed.SHAPE` literal 4
+    /// (`SceneObjectPart.cs` 52) and not [`crate::changed::CHANGED_SHAPE`], so a
+    /// constant edited away from the pin goes red here.
+    #[test]
+    fn a_shape_edit_raises_changed_shape_even_when_it_stores_nothing_new() {
+        let mut part = bare_part();
+        let fields = shape_fields(&part.shape);
+        let effect = apply_edit(
+            &mut part,
+            &AppearanceEdit::Shape {
+                local_id: 1,
+                fields,
+            },
+        );
+        assert!(
+            effect.stored && effect.child_shape,
+            "the shape block stored"
+        );
+        assert_eq!(
+            effect.changed, 4,
+            "a shape edit that compares first fires no SHAPE"
+        );
+    }
+
+    /// The three edits whose pin setter triggers nothing carry zero: the click
+    /// action, `UpdateExtraParam` (`SceneObjectPart.cs` 4768–4777, which sets
+    /// `HasGroupChanged` and schedules the anim update and fires no flag), and
+    /// the legacy `Material` property (1806), whose MATERIAL raisers are the two
+    /// script-engine calls `frame/scene_render_material.rs` covers. The fourth is
+    /// a texture edit that stores nothing, which answers `untouched`.
+    #[test]
+    fn the_edits_whose_setter_fires_no_flag_carry_zero() {
+        let mut part = bare_part();
+        let click = apply_edit(
+            &mut part,
+            &AppearanceEdit::Click {
+                local_id: 1,
+                action: 3,
+            },
+        );
+        assert!(click.stored, "the click action stored");
+        assert_eq!(click.changed, 0, "the pin's click setter fires nothing");
+
+        let mut payload = [0u8; 17];
+        payload[16] = 1;
+        let mut part = bare_part();
+        let extra = apply_edit(
+            &mut part,
+            &AppearanceEdit::Extra {
+                local_id: 1,
+                kind: 0x30,
+                in_use: true,
+                data: payload.to_vec(),
+            },
+        );
+        assert!(extra.stored, "the sculpt block stored");
+        assert_eq!(extra.changed, 0, "UpdateExtraParam fires no flag");
+
+        let mut part = bare_part();
+        let material = apply_edit(
+            &mut part,
+            &AppearanceEdit::Material {
+                local_id: 1,
+                material: 1,
+            },
+        );
+        assert!(material.stored, "the material property stored");
+        assert_eq!(
+            material.changed, 0,
+            "the legacy Material setter fires nothing"
+        );
+
+        let mut part = bare_part();
+        let own = part.shape.texture.clone();
+        let again = apply_edit(
+            &mut part,
+            &AppearanceEdit::Texture {
+                local_id: 1,
+                bytes: own,
+            },
+        );
+        assert!(!again.stored, "re-sending the stored bytes stores nothing");
+        assert_eq!(
+            again.changed, 0,
+            "a write that stores nothing fires nothing"
+        );
     }
 }

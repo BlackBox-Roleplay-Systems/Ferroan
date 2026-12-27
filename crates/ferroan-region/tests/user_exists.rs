@@ -26,7 +26,7 @@
 use std::sync::{Arc, Mutex};
 
 use ferroan_region::config::RemoteAdminSettings;
-use ferroan_region::grid::GridUserClient;
+use ferroan_region::grid::{GridClient, GridUserClient};
 use ferroan_region::remote_admin::{AdminServices, RemoteAdmin, Reply};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -373,6 +373,18 @@ async fn the_recorded_user_exists_cases_answer_what_the_pin_answers() {
                 // touches the scope, the account and the grid user and nothing else —
                 // so this body carries none and the recorded replies do not move.
                 auth: None,
+                // The grid, inventory and region P5.76a3 (Q694c) adds. As above,
+                // `admin_exists_user` reads none of them — `CreateUser`'s grid and
+                // inventory calls are not on this body's path — so the values this
+                // construction carries move no recorded reply.
+                grid: GridClient::from_base(&base),
+                inventory: None,
+                region_id: Uuid::nil(),
+                // The map image module P5.77b (Q698) attaches for
+                // `admin_refresh_map`. `admin_exists_user` reads no module, so
+                // this body carries the off one and the recorded replies do not
+                // move.
+                map_image: ferroan_region::map_upload::MapImageService::off(),
             });
         // The pin's logger, captured: this thread's default, set before the
         // request runs. A guard dropped at the end of the case lets the next
