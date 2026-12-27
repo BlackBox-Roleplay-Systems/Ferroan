@@ -34,19 +34,27 @@
 //!
 //! Two of the nine are not here, and [docs/found/Q512.md](../../../../docs/found/Q512.md)
 //! names the gap: `osForceAttachToAvatarFromInventory` (12982-12986) and
-//! `osForceAttachToOtherAvatarFromInventory` (13008-13013) both run the private
-//! helper at 12966-13005, which moves the named item out of the prim's
-//! inventory into the avatar's with `World.MoveTaskInventoryItem`
-//! (`Scene.Inventory.cs` 2127-2160) and then rezzes the moved item's id through
-//! `RezSingleAttachmentFromInventory`. The move has no Ferroan counterpart, and
-//! the rez it feeds is the region's rez worker's — the frame thread cannot read
-//! an item or its asset (D6), so the only door that answers it hands a request
-//! to the region and awaits a reply no script call can hold. Both names stay
-//! declared in `slua-patch/ossl-builtins.txt`, so the shim's own unported
-//! placeholder answers them: the gate's master switch first, then
-//! `Script error: Command not implemented: <name>` on the debug channel and the
-//! script goes on, which is the pin's own `NotImplemented` shape for a function
-//! it does not carry (`LSLSystemAPI.cs` 6551-6555).
+//! `osForceAttachToOtherAvatarFromInventory` (13008-13013, `TlVeryHigh` and the
+//! parse guard ahead of the helper) both run the private helper at 12966-12979,
+//! which moves the named item out of the prim's inventory into the avatar's with
+//! `World.MoveTaskInventoryItem` (`Scene.Inventory.cs` 2127-2131, the overload
+//! that names the avatar and hands on to the client form at 2056) and then rezzes
+//! the moved item's id through `RezSingleAttachmentFromInventory` (12978). The
+//! move has no Ferroan counterpart, and the rez it feeds is the region's rez
+//! worker's — the frame thread cannot read an item or its asset (D6), so the only
+//! door that answers it hands a request to the region and awaits a reply no
+//! script call can hold. Its four refusals have nowhere to land either:
+//! `Could not find object '<itemName>'` (12971), `Unable to attach, item
+//! '<itemName>' is not an object.` (12972), `Unable to attach coalesced object,
+//! item '<itemName>'` (12973, no full stop) and the move's own `message` (12977),
+//! all four plain `ShoutError` on the debug channel under `Script error: ` (658-663,
+//! which is why the script hears one and pauses nothing), while an avatar who is
+//! not here returns silently (12975). Both names stay declared in
+//! `slua-patch/ossl-builtins.txt` 270-271, so Ferroan's routing answers them with
+//! its unbound-name placeholder — `Script error: Command not implemented: <name>`
+//! on the debug channel and the script goes on — which is the pin's own
+//! `NotImplemented` shape (278) for a function it does not carry, the rule
+//! `crates/ferroan-scripting/entries/ossl-and-iw-routing.md` states.
 //!
 //! The pin's `RequestModuleInterface<IAttachmentsModule>` null gates have no
 //! counterpart here either, for the reason Q478's module states: the module is
@@ -87,7 +95,7 @@ impl Scene {
     /// The four ground-drop bodies' shared leg, in their order: the part the
     /// call names, the group it resolves to, the worn test at 13030, 13040,
     /// 13373 and 13384, and then `World?.GetScenePresence(m_host.ParentGroup
-    /// .OwnerID)` at 13031, 13041, 13375 and 13386. `None` is the pin's silent
+    /// .OwnerID)` at 13032, 13042, 13375 and 13386. `None` is the pin's silent
     /// return at every one of them, and it covers both halves of the wearer
     /// question: an owner who has left the region is not there, and an object
     /// worn by someone other than its owner reaches the door with this owner's
@@ -103,8 +111,8 @@ impl Scene {
         if !facts.attachment {
             return None;
         }
-        // 13031 and its three peers: the owner's presence, or nothing.
-        if self.presences.get(&facts.owner_id).is_none() {
+        // 13032 and its three peers: the owner's presence, or nothing.
+        if !self.presences.contains_key(&facts.owner_id) {
             return None;
         }
         Some((facts.owner_id, facts.root_local_id))
@@ -325,14 +333,14 @@ impl Scene {
     /// the points the script named. Four cases the recording tells apart and
     /// the body keeps apart: an empty point list, an avatar that is not a UUID
     /// and an avatar that is not on the region each answer the empty list
-    /// (14012-14015), and none of the three is a wearer with nothing at the
+    /// (14013-14015), and none of the three is a wearer with nothing at the
     /// point asked, which answers one pair of zeros. A point at or below zero
     /// is appended and answers 0 (14020), so the negative point stays negative
     /// in the answer rather than becoming the guard, and a point named twice is
     /// answered twice.
     ///
     /// The count is `ScenePresence.GetAttachments(uint)`
-    /// (`ScenePresence.cs` 5893-5909) through [`Self::attachments_at`]: every
+    /// (`ScenePresence.cs` 5893-5910) through [`Self::attachments_at`]: every
     /// worn group whose point equals the point, and several objects may share a
     /// point. The pin casts an `int` to a `uint` and compares, so a point above
     /// the byte the presence list stores can never equal one and answers 0; a
@@ -355,14 +363,14 @@ impl Scene {
         {
             return answer;
         }
-        // 14012: the length test first, then the parse.
+        // 14013: the length test first, then the parse.
         let Some(points) = call.args.lists.first() else {
             return empty();
         };
         if points.is_empty() {
             return empty();
         }
-        // 14012: `UUID.TryParse(avatar, out UUID id)`. The key crossed as text,
+        // 14013: `UUID.TryParse(avatar, out UUID id)`. The key crossed as text,
         // a compressed key rendered to its 36 characters by the reader.
         let Some(id) = call
             .args
@@ -373,7 +381,7 @@ impl Scene {
             return empty();
         };
         // 14014-14015: `target == null`.
-        if self.presences.get(&id).is_none() {
+        if !self.presences.contains_key(&id) {
             return empty();
         }
         let mut values = Vec::with_capacity(points.len().saturating_mul(2));
