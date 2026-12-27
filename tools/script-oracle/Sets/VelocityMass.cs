@@ -26,13 +26,29 @@
 //   and `PhysicsStatusAndReadoutTests.cs` use because the harness runs no live
 //   physics. The part carries `PrimFlags.Physics` and a `NullPhysicsActor`
 //   subclass that answers `IsPhysical` true and stores the velocity and spin
-//   the part's own setter writes to it — and, as `PhysicsStatusAndReadoutTests`'
-//   `Body` does, overrides nothing else: `Mass` stays `NullPhysicsActor`'s `0f`
-//   (`PhysicsActor.cs` 722) and `CenterOfMass` its `Vector3.Zero` (745). It
-//   runs the read script alone, for the reason the `rest` section gives: with
-//   the stand-in physical the pin's writes land, and a Ferroan frame that holds
-//   no actor refuses them, so a landing here would be a divergence the replay
-//   could only record.
+//   the part's own setter writes to it. It runs the read script and **both
+//   write scripts**, which is the one place the pin's two setters land: the
+//   stand-in is physical, so the guard at `SceneObjectPart.cs` 2254-2257 and
+//   2279-2282 passes and both assignments (2262, 2287) run. The part stands at
+//   180 degrees about z, so the pair of write runs records the local frame's
+//   turn and not two different values — `<3, -1, 0>` and `<1, 0, 0>` unturned,
+//   `<-3, 1, 0>` and `<-1, 0, 0>` turned — and the three runs share one part,
+//   so the stand-in's vectors carry from one to the next exactly as the
+//   replay's stored fields do.
+//
+//   `Body` is not this stand-in. It overrides seven members (79-85) where this
+//   one overrides four, and the difference that matters here is `Orientation`:
+//   `Body`'s is a settable auto-property that starts at the identity (84), this
+//   one's is a fixed value carried from the constructor that swallows the write.
+//   It has to carry the turn itself rather than take it from the part:
+//   `RotationOffset`'s getter takes a root's rotation from the actor (1004-1008)
+//   and `GetWorldRotation` asks that getter (2760-2765), so the local write's
+//   own `pVel *= GetWorldRotation()` (2259-2260) overwrites the rezzed turn with
+//   `NullPhysicsActor.Orientation`'s identity (771-775) before it applies it,
+//   and the two write runs would answer the same four lines. `Mass` stays the
+//   base `0f` (`PhysicsActor.cs` 722) and `CenterOfMass` its `Vector3.Zero`
+//   (745), neither of which `Body` overrides either, so no literal this file
+//   invented enters the mass and centre reads.
 //
 // - linkset: a root and a child, each with its own stand-in carrying a
 //   different motion, and the script running in the **child**. This is where
@@ -144,8 +160,10 @@ internal static partial class Program
         + "        llSay(0, \"om-nil \" + F(llGetObjectMass(\"" + VelocityMassNilKey + "\")));\n");
 
     /// The global frame's write, followed by the two reads a caller can make of
-    /// it. The ask is the same in both write scripts, so the pair of runs over
-    /// one part records the local frame's turn and not two different values.
+    /// it. The ask is the same in both write scripts, and the part stands at a
+    /// half turn about z, so the pair of runs records the local frame's turn and
+    /// not two different values: `<3, -1, 0>` and `<1, 0, 0>` here, and
+    /// `<-3, 1, 0>` and `<-1, 0, 0>` in the local one.
     private static string VelocityMassSetScript => VelocityMassScript(
         "        llSetVelocity(<3, -1, 0>, 0);\n"
         + "        llSetAngularVelocity(<1, 0, 0>, 0);\n"
@@ -179,8 +197,9 @@ internal static partial class Program
 
     /// <summary>
     /// The row's stand-in: a <see cref="NullPhysicsActor"/> that answers
-    /// <c>IsPhysical</c> true and stores the motion the part's own setter writes
-    /// to it, and nothing more. <see cref="NullPhysicsActor.Mass"/> stays its
+    /// <c>IsPhysical</c> true, stores the motion the part's own setter writes to
+    /// it, and optionally carries the rotation the part stands at. Everything
+    /// else is left alone: <see cref="NullPhysicsActor.Mass"/> stays its
     /// <c>0f</c> and its <see cref="NullPhysicsActor.CenterOfMass"/> its
     /// <c>OpenMetaverse.Vector3.Zero</c>, as <c>PhysicsStatusAndReadoutTests</c>'
     /// <c>Body</c> leaves them, so the mass and centre reads answer the pin's
@@ -190,16 +209,59 @@ internal static partial class Program
     {
         private OpenMetaverse.Vector3 m_velocity = OpenMetaverse.Vector3.Zero;
         private OpenMetaverse.Vector3 m_spin = OpenMetaverse.Vector3.Zero;
+        private readonly OpenMetaverse.Quaternion m_orientation;
 
+        /// A stand-in that carries no orientation of its own, which is what
+        /// <see cref="NullPhysicsActor.Orientation"/> answers: the identity. Only
+        /// the linkset section uses it, and that section records no rotation, so
+        /// what this one answers there reaches no line.
         public VelocityMassActor(OpenMetaverse.Vector3 velocity, OpenMetaverse.Vector3 spin)
+            : this(velocity, spin, OpenMetaverse.Quaternion.Identity)
+        {
+        }
+
+        /// A stand-in that carries the rotation the part stands at. The body
+        /// section needs one, for the reason the <see cref="Orientation"/>
+        /// override below gives.
+        public VelocityMassActor(
+            OpenMetaverse.Vector3 velocity,
+            OpenMetaverse.Vector3 spin,
+            OpenMetaverse.Quaternion orientation)
         {
             m_velocity = velocity;
             m_spin = spin;
+            m_orientation = orientation;
         }
 
         public override bool IsPhysical
         {
             get { return true; }
+            set { }
+        }
+
+        /// <summary>
+        /// The base class answers <c>Quaternion.Identity</c> and swallows the
+        /// write (<c>PhysicsActor.cs</c> 771-775), and
+        /// <c>SceneObjectPart.RotationOffset</c>'s getter writes
+        /// <c>m_rotationOffset = actor.Orientation</c> for a part with an actor
+        /// and no parent (1004-1008, under the guard at 1005 — which tests the
+        /// actor and the parent and **not** the physical bit), so
+        /// <c>GetWorldRotation()</c> (2760-2765) answers the actor's rotation and
+        /// not the one the part was rezzed with. A stand-in that carries no
+        /// orientation therefore erases that turn the first time anything reads
+        /// it, including the local write's own <c>pVel *= GetWorldRotation()</c>
+        /// (2259-2260, 2284-2285): measured with the base class's identity,
+        /// <c>llSetVelocity(&lt;3, -1, 0&gt;, TRUE)</c> on a part standing at a
+        /// half turn about z answered <c>&lt;3, -1, 0&gt;</c> and not
+        /// <c>&lt;-3, 1, 0&gt;</c>, so the pin's turn left no trace in the
+        /// recording at all. The body section hands this override the half turn
+        /// so the pair of write runs witnesses it. The write is swallowed, as
+        /// <see cref="IsPhysical"/> swallows its own, so the orientation stays
+        /// what the section set it to and no run can move it.
+        /// </summary>
+        public override OpenMetaverse.Quaternion Orientation
+        {
+            get { return m_orientation; }
             set { }
         }
 
@@ -278,10 +340,29 @@ internal static partial class Program
             part.AddFlag(PrimFlags.Physics);
             part.PhysActor = new VelocityMassActor(
                 new OpenMetaverse.Vector3(1f, 2f, 3f),
-                new OpenMetaverse.Vector3(0f, 0f, 0.5f));
+                new OpenMetaverse.Vector3(0f, 0f, 0.5f),
+                VelocityMassTurn);
             Line(sb, "section body");
             Line(sb, "engine " + h.Engine.Name);
+            // The three runs share `part`, so the stand-in's two vectors carry
+            // from one run to the next: the read sees the seeded pair, the
+            // global write overwrites both and reads them back unturned, and
+            // the local write overwrites both again and reads them back turned
+            // by the half turn about z the stand-in carries — `<3, -1, 0>` to
+            // `<-3, 1, 0>` and `<1, 0, 0>` to `<-1, 0, 0>`.
+            //
+            // The stand-in has to carry that turn itself, and the part cannot
+            // carry it for it: the local write's own `pVel *= GetWorldRotation()`
+            // (2259-2260, and 2284-2285 for the spin) asks the getter at 1004-1008,
+            // and that getter writes `m_rotationOffset = actor.Orientation`
+            // before it answers, so the rotation the part was rezzed with is
+            // overwritten by the very call that reads it. With
+            // `NullPhysicsActor.Orientation`'s identity (771-775) the local write
+            // therefore turns nothing and answers exactly what the global one
+            // answers, leaving 2259-2260 with no trace in the recording at all.
             RunVelocityMassSection(h, sb, part, "read", VelocityMassReadScript, 10);
+            RunVelocityMassSection(h, sb, part, "set", VelocityMassSetScript, 2);
+            RunVelocityMassSection(h, sb, part, "set-local", VelocityMassSetLocalScript, 2);
         }
 
         // ── linkset: the child's script, the root's motion ──
@@ -303,7 +384,11 @@ internal static partial class Program
             // the computed branch, and both hold a stand-in: the root's for the
             // spin `llGetOmega` answers and the child's for the velocity
             // `llGetVel` answers, the two standing at different numbers so the
-            // script's two vectors cannot be one another's.
+            // script's two vectors cannot be one another's. Both take the
+            // two-argument stand-in and so carry the identity as their
+            // orientation: this section runs the read script alone, and neither
+            // its ten lines nor its four field lines carries a rotation, so what
+            // the stand-in answers there reaches nothing.
             rootPart.PhysActor = new VelocityMassActor(
                 new OpenMetaverse.Vector3(7f, 0f, 0f),
                 new OpenMetaverse.Vector3(0f, 0f, 1f));

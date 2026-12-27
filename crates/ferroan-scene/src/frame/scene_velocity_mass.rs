@@ -38,10 +38,13 @@
 //!
 //! The pin's two motion getters read the part's `m_velocity` and
 //! `m_angularVelocity` caches and refresh each from its actor only while
-//! `actor.IsPhysical` (`SceneObjectPart.cs` 1050-1058 and 1101-1109).
-//! Ferroan's actor is the physics worker's body, so [`Scene::motion`] reads
-//! the worker while one holds the part and the stored cache otherwise — the
-//! same two sources the pin's two halves read, in the same order.
+//! `actor.IsPhysical` (`SceneObjectPart.cs` 1050-1058 and 1101-1106).
+//! Ferroan's actor is the physics worker's body and its physical bit is the
+//! stored `PrimFlags.Physics`, so [`Scene::motion`] reads the worker only while
+//! one holds the part **and** the part carries that bit, and answers the stored
+//! cache otherwise — the same two sources the pin's two halves read, in the same
+//! order, and the reason a static prim's scripted spin survives a read instead
+//! of answering the rest of a body that never moved.
 //!
 //! The worker's two silences are not the same thing and every read of this
 //! module keeps them apart. A worker holding no body for a part is the pin's
@@ -357,9 +360,17 @@ impl Scene {
     /// angular seam reports `physics.prim-finite`, and the pin has no such
     /// report to reproduce.
     ///
-    /// The worker's seam commands the body Jolt steps; with no worker the
-    /// stored part's own field takes the value, which is the cache the pin's
-    /// getter would have refreshed from that actor.
+    /// A landing writes **both** fields, as the pin's own setter does. The
+    /// worker's seam commands the body Jolt steps and [`Scene::store_motion`]
+    /// takes the same value into the part's cache, so a reader that does not go
+    /// through the worker — `llGetObjectDetails`' `OBJECT_VELOCITY` arm
+    /// (`LSLSystemAPI.cs` 11447, over `part.Velocity`) — reads the number the
+    /// body has and not the zero the part was placed with. A worker holding no
+    /// body for the root is the actor guard's own `pa == null` arm arriving
+    /// late, and the pin answers it by returning **before** either assignment
+    /// (2256, 2281), so nothing is stored and the cache stays as it was. With no
+    /// worker at all the stored part's own field takes the value, which is the
+    /// cache the pin's getter would have refreshed from that actor.
     fn scene_set_spin(
         &self,
         call: &SceneCall,
@@ -387,9 +398,24 @@ impl Scene {
         let Some(root_part) = self.objects.script_part(root) else {
             return nothing;
         };
-        if root_part
-            .vehicle
-            .as_ref()
+        // The pin refuses on `root.VehicleType` (2251, 2276), and that is the
+        // property over `m_vehicleParams` (`SceneObjectPart.cs` 3861-3872), not
+        // a column of the loaded record: `llSetVehicleType` writes it through
+        // [`StoredScene::set_vehicle`], which for a part that was never rezzed
+        // puts the store on the runtime overlay (`stored_scene.rs` 4623-4638).
+        // [`StoredScene::script_part`] resolves the live runtime part and the
+        // admitted snapshot and **not** that overlay, so reading the vehicle off
+        // the part it returns misses a script's own `llSetVehicleType` after a
+        // region load — exactly the state the guard exists for. The read goes
+        // through [`StoredScene::part_vehicle`] (4596-4612), which resolves all
+        // three: the live part, the overlay, then the snapshot. `None` there is
+        // a hidden or unknown part and `script_part` above has already answered
+        // for it; `Some(None)` is the pin's `m_vehicleParams == null`, which is
+        // `(int)Vehicle.TYPE_NONE` and not a refusal.
+        if self
+            .objects
+            .part_vehicle(root)
+            .flatten()
             .is_some_and(|vehicle| vehicle.kind != 0)
         {
             return nothing;
@@ -441,13 +467,30 @@ impl Scene {
                 physics.set_scene_prim_linear(root, force)
             };
             match written {
-                Ok(true) => {}
-                Ok(false) => {
-                    // The worker holds no body for the root. The pin's actor
-                    // write would have been a no-op on an actor that stopped
-                    // existing, and the stored cache still takes the value the
-                    // pin's setter assigns before it reaches the actor.
+                // The pin's part setter assigns the cache and **then** writes
+                // the actor (`Velocity` 1062-1072, `AngularVelocity`
+                // 1108-1120), and `SetVelocity` reaches it through
+                // `ParentGroup.Velocity` (2262) while `SetAngularVelocity`
+                // reaches the root directly (2287). Both fields therefore take
+                // the value on a landing, and a reader that does not go through
+                // the worker — `llGetObjectDetails`' `OBJECT_VELOCITY` arm
+                // (`LSLSystemAPI.cs` 11447, over `part.Velocity`) — reads the
+                // same number the body now has instead of the zero the part was
+                // placed with.
+                Ok(true) => {
                     let _ = self.store_motion(root, angular, &force);
+                }
+                Ok(false) => {
+                    // The worker holds no body for the root. That is the pin's
+                    // `pa == null` arm of the actor guard (2256, 2281), and the
+                    // guard's `return` comes **before** `ParentGroup.Velocity =
+                    // pVel` (2262) and `root.AngularVelocity = pAngVel` (2287),
+                    // so neither field changes and the cache a later read
+                    // answers is the one the part was placed with. A placement
+                    // shortfall can leave an admitted root with no body
+                    // (`frame/run.rs` 183), and this is that arm: the write is
+                    // refused with the existing cache intact rather than
+                    // landing in a field nothing will ever serve.
                 }
                 Err(error) => return worker_silence(name, error),
             }
@@ -498,12 +541,31 @@ impl Scene {
         physics: Option<&Physics>,
         local: u32,
     ) -> Result<([f32; 3], [f32; 3]), ferroan_physics::NativeError> {
-        if let Some(physics) = physics
+        let stored = self.objects.script_part(local);
+        // The pin refreshes each cache from its actor only while the actor
+        // exists **and** is physical — `Velocity` 1050-1057 and `AngularVelocity`
+        // 1101-1106 — and answers its own field otherwise (`return m_velocity`,
+        // 1059; `return m_angularVelocity`, 1106). A static part is the case
+        // that decides it. `llTargetOmega` on a non-physical prim takes the
+        // else branch of `PrimTargetOmega` (`LSLSystemAPI.cs` 11223), writes
+        // the part through `UpdateAngularVelocity` (11224) and `ApplyAngularVelocity`
+        // (`SceneObjectPart.cs` 1089-1094), and the setter's own actor write is
+        // skipped because the actor is not physical (1116) — so the field is the
+        // only copy of the spin that exists. Ferroan's worker holds a body for a
+        // static part too, at rest, and preferring that body would answer zero
+        // over a spin the script set. The pair this tests is the pair the write's
+        // actor guard tests (2256, 2281): the stored `PrimFlags.Physics` bit for
+        // the actor's `IsPhysical`, and [`StoredScene::holds_actor`] for the
+        // actor's existence.
+        let physical = stored.as_ref().is_some_and(|part| {
+            part.flags & crate::prim_flags::PHYSICS != 0 && self.objects.holds_actor(local)
+        });
+        if physical
+            && let Some(physics) = physics
             && let Some(state) = physics.scene_prim_state(local)?
         {
             return Ok((state.velocity, state.angular));
         }
-        let stored = self.objects.script_part(local);
         Ok((
             stored.as_ref().map_or([0.0; 3], |part| part.velocity),
             stored

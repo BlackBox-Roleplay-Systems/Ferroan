@@ -5,7 +5,8 @@
 //! `fixtures/script-oracle/velocity-mass.txt`, written by `tools/script-oracle`
 //! from a real Phlox engine on the Tranquillity pin, replayed here through the
 //! frame's own region-start path — the entry the production region start runs,
-//! as the inertia and scale replays — one frame per section.
+//! as the inertia and scale replays — one frame per section, save the `body`
+//! section, whose three runs need two kinds of frame and are replayed below.
 //!
 //! Three of the four sections replay **byte for byte**, and the fourth cannot,
 //! for one reason that shapes the whole recording. The oracle's harness runs no
@@ -50,13 +51,22 @@
 //!   actor is absent — or that answered a landing — goes red on all four.
 //! - body: the row's stand-in state, the part carrying `PrimFlags.Physics` and a
 //!   stand-in that answers `IsPhysical` true and stores the motion the pin's own
-//!   setter writes to it, stood at a half turn about z. The reads answer the
-//!   stand-in's velocity and spin, which the part's getters refresh its cache
-//!   from (`SceneObjectPart.cs` 1046-1058, 1097-1109); the replay seeds its
-//!   stored part with those two vectors, the worker-less fallback the pin's
-//!   getters serve when the actor is absent or not physical. The mass, MKS and
-//!   centre lines stay the base stand-in's zeros, because that stand-in
-//!   overrides nothing else.
+//!   setter writes to it, stood at a half turn about z — and the one section whose
+//!   runs do not all replay in one frame, because a body a Ferroan worker holds
+//!   and a stand-in the pin's harness holds agree on a read only while nothing has
+//!   been written to either. Its `read` run answers the stand-in's velocity and
+//!   spin, which the part's getters refresh its cache from (`SceneObjectPart.cs`
+//!   1046-1058, 1097-1109), in the worker-free frame above: the replay seeds its
+//!   stored part with those two vectors, the worker-less fallback the pin's getters
+//!   serve when the actor is absent or not physical, and the mass, MKS and centre
+//!   lines stay the base stand-in's zeros because that stand-in overrides nothing
+//!   else. Its two write runs — the global and the local — replay in a worker-
+//!   backed frame each, on a part of their own, and answer the writes the pin's
+//!   setter lands on the stand-in: `<3, -1, 0>` and `<1, 0, 0>` for the world
+//!   frame, the same two turned by the half turn for the local one. These are the
+//!   calls the row's "body after a set" asks for, and a setter that refused a
+//!   physical part, that stored nothing on a landing, or that turned by the stored
+//!   rotation instead of the live one fails here by name.
 //! - linkset: a root and a child in one linked group, the script running in the
 //!   **child**. This is where the three motion reads part company, which is the
 //!   distinction the row's citations turn on: `llGetVel` answers `m_host
@@ -156,6 +166,26 @@ const VELOCITY_MASS_CHILD_VELOCITY: [f32; 3] = [0.0, 4.0, 0.0];
 /// states.
 const VELOCITY_MASS_CHILD_CACHE_SPIN: [f32; 3] = [0.0, 0.0, 0.0];
 
+/// The two masses the `weight` section's stand-ins carry and the sum the pin
+/// answers for the linked pair. `MassScopeTests.cs` 29 gives the two, the set
+/// hands them to `VelocityMassWeight` (`VelocityMass.cs` 127-130) and
+/// `SceneObjectGroup.GetMass` (`SceneObjectGroup.cs` 6504-6512, the sum at
+/// 6509) adds them, so the recording's `mass` line is `3.75` and its `mks` line
+/// is `100` times that.
+///
+/// The pair is **unequal**, and that is the point of naming all three here. A
+/// group sum that counted the root once per member, or that answered one part's
+/// own mass, agrees with a sum of two equal parts on every relation a label
+/// comparison can state — the MKS is a hundred times the mass, and both
+/// object-mass keys answer the group — and differs from it only on the number.
+/// So the recorded literals are the witness for the sum rule on the pin's side,
+/// and `velocity_mass_worker.rs`'s `the_groups_mass_is_the_sum_of_unequal_parts`
+/// is the one on Ferroan's, where the masses are Jolt's and the two parts are
+/// scaled apart.
+const VELOCITY_MASS_ROOT_MASS: f32 = 1.25;
+const VELOCITY_MASS_CHILD_MASS: f32 = 2.5;
+const VELOCITY_MASS_GROUP_MASS: f32 = 3.75;
+
 /// The base item id of each section's runs: a part carries one running LSL item
 /// per run, as the oracle's `RezScriptInto` rezzes one per run, and the script
 /// thread holds an instance by its item id.
@@ -188,6 +218,11 @@ impl VelocityMassRun {
     /// One of the run's said lines, decoded as a vector.
     fn vector(&self, index: usize, label: &str) -> [f32; 3] {
         say_vector(&self.says[index], label)
+    }
+
+    /// One of the run's said lines, decoded as the prelude's own number.
+    fn float(&self, index: usize, label: &str) -> f32 {
+        say_float(&self.says[index], label)
     }
 }
 
@@ -761,6 +796,19 @@ fn replay_runs(
     ran
 }
 
+/// One named run replayed alone, in the frame the caller holds and on the part's
+/// `item`, byte for byte. The `body` section's shape, where the three runs do not
+/// share one frame and [`replay_runs`] cannot serve them: the ties it makes are
+/// the same — the run's script hash against its fixture input, and both the
+/// answer's says and the sink's notes against the recording's.
+fn replay_one_run(frame: &TerrainFrame, run: &VelocityMassRun, host: Uuid, item: u128) {
+    run.assert_script();
+    let (says, notes) =
+        start_velocity_mass_script(frame, host, item, velocity_mass_input(&run.name));
+    assert_run_says(&run.name, &says, &run.says);
+    assert_run_says(&format!("{} sink", run.name), &notes, &run.says);
+}
+
 /// The `rest` section: the actor-less part, the ten reads a `NullPhysicsActor`
 /// with no body answers and the two writes it refuses. Every line is byte for
 /// byte the pin's, including the zeros the two writes leave behind — a handler
@@ -789,12 +837,37 @@ fn the_rest_section_matches_the_phlox_recording() {
     );
 }
 
-/// The `body` section: the part carrying the Physics bit and the stand-in that
-/// answers `IsPhysical` true, stood at a half turn about z. The recorded `vel`
-/// and `omega` lines are the stand-in's two vectors, which the replay's stored
-/// part carries as its own — the fallback the pin's getters serve when the actor
-/// is absent or not physical — and the mass, MKS and centre lines stay the base
-/// stand-in's zeros, because that stand-in overrides nothing else.
+/// The `body` section: the part carrying the Physics bit, stood at a half turn
+/// about z, with the stand-in that answers `IsPhysical` true. Its three runs
+/// replay across **two** kinds of frame, and the split is the section's own
+/// content rather than a convenience of the test.
+///
+/// The `read` run replays in the worker-free frame the other stand-in sections
+/// use, on a part seeded with the stand-in's two vectors: the pin's stand-in
+/// stores the motion it is handed and never moves, and Ferroan's nearest state is
+/// the stored part's own cache, which [`Scene::motion`] answers where no body is
+/// held. A worker-backed frame would answer the body it placed instead — at rest,
+/// whatever the part's stored velocity says, since neither `ScenePrim` nor
+/// `PrimDynamics` carries an initial velocity and the frame's physics thread
+/// steps from the first tick — so the run's first two lines would go red.
+///
+/// The two write runs replay in a **worker-backed** frame each, on a part of
+/// their own. They cannot share the `read` run's frame because the pin refuses a
+/// write whose stand-in is absent or not physical (`SceneObjectPart.cs` 2256,
+/// 2281) and Ferroan's guard is the same refusal read off the worker:
+/// [`StoredScene::holds_actor`] beside the stored `PrimFlags.Physics` bit, and
+/// `holds_actor` answers false for every part where the region's
+/// `CollidablePrims` is off. They cannot share one another's frame either, because
+/// the local run turns its ask by the root's **live** orientation —
+/// `pVel *= GetWorldRotation()` (2259-2260), and `GetWorldRotation` of a root
+/// answers the live actor while a physical root has one (2760-2765 over
+/// 997-1010) rather than the rotation the part was rezzed with — and a body the
+/// global run had already set spinning at `<1, 0, 0>` is no longer at the half
+/// turn the section stands it at: measured on a body shared with the global run,
+/// the local run answered `<-3.0000007, 0.86475, 0.50220>` where the recording
+/// says `<-3, 1, 0>`. Each write run therefore takes a fresh frame and a fresh
+/// part, unspun and at the half turn, where the turn is exact and the two runs
+/// answer the recording's four lines byte for byte.
 #[test]
 fn the_body_section_matches_the_phlox_recording() {
     let recording = velocity_mass_recording();
@@ -807,23 +880,38 @@ fn the_body_section_matches_the_phlox_recording() {
     assert_eq!(read.vector(0, "vel"), VELOCITY_MASS_BODY_VELOCITY);
     assert_eq!(read.vector(1, "omega"), VELOCITY_MASS_BODY_SPIN);
     let uuid = Uuid::from_u128(VELOCITY_MASS_ROOT_KEY);
-    let items: Vec<u128> = (0..1).map(|i| VELOCITY_MASS_ITEM_BODY + i).collect();
-    let mut part = velocity_mass_part(
-        uuid,
-        VELOCITY_MASS_TURN,
-        VELOCITY_MASS_BODY_VELOCITY,
-        VELOCITY_MASS_BODY_SPIN,
-        &items,
-    );
-    part.flags |= crate::prim_flags::PHYSICS;
-    let frame = velocity_mass_frame(vec![part]);
-    replay_runs(
-        &frame,
-        section,
-        uuid,
-        VELOCITY_MASS_ITEM_BODY,
-        VelocityMassMatch::Bytes,
-    );
+
+    // The read run: no worker, and the part seeded with the stand-in's vectors.
+    {
+        let mut part = velocity_mass_part(
+            uuid,
+            VELOCITY_MASS_TURN,
+            VELOCITY_MASS_BODY_VELOCITY,
+            VELOCITY_MASS_BODY_SPIN,
+            &[VELOCITY_MASS_ITEM_BODY],
+        );
+        part.flags |= crate::prim_flags::PHYSICS;
+        let frame = velocity_mass_frame(vec![part]);
+        replay_one_run(&frame, read, uuid, VELOCITY_MASS_ITEM_BODY);
+    }
+
+    // The two write runs: a worker each, so the guard's `holds_actor` answers and
+    // the setter lands, and a part of each one's own so neither turn is taken by
+    // a body the other had already spun.
+    for (ordinal, name) in ["set", "set-local"].into_iter().enumerate() {
+        let run = section.run(name);
+        let item = VELOCITY_MASS_ITEM_BODY + ordinal as u128 + 1;
+        let mut part = velocity_mass_part(
+            uuid,
+            VELOCITY_MASS_TURN,
+            VELOCITY_MASS_BODY_VELOCITY,
+            VELOCITY_MASS_BODY_SPIN,
+            &[item],
+        );
+        part.flags |= crate::prim_flags::PHYSICS;
+        let frame = velocity_mass_frame_with(vec![part], true);
+        replay_one_run(&frame, run, uuid, item);
+    }
 }
 
 /// The `linkset` section: the child's script, the root's motion. The recording's
@@ -905,9 +993,17 @@ fn the_linkset_section_matches_the_phlox_recording() {
 /// group, so a handler that gave the named part's own mass reddens this test.
 /// A `group_mass` that summed one part instead of the group reddens nothing
 /// here, because both calls then answer the same wrong number and all three
-/// relations hold: that mutation is `velocity_mass_worker.rs`'s
-/// `a_child_reads_the_whole_group_and_the_root_s_spin` alone, which reads the
-/// group's mass off a placed linkset and compares it with the root part's own.
+/// relations hold.
+///
+/// What the recording's own literals do add is the **sum**, and only on the
+/// pin's side: the pair is unequal, so `3.75` is `1.25 + 2.5` and not `5.0`,
+/// `1.25` or `2.5`, and the test asserts all four. Ferroan's side of the same
+/// rule is witnessed where the masses are real — `velocity_mass_worker.rs`'s
+/// `the_groups_mass_is_the_sum_of_unequal_parts`, which scales the two parts of
+/// a placed linkset apart, reads each one's own mass off the worker and asserts
+/// the group answers their sum, its hundred and both object-mass keys — and
+/// `a_child_reads_the_whole_group_and_the_root_s_spin`, which reads the group's
+/// mass off that linkset and compares it with the root part's own.
 #[test]
 fn the_weight_section_matches_the_phlox_recording_by_relation() {
     let recording = velocity_mass_recording();
@@ -938,6 +1034,65 @@ fn the_weight_section_matches_the_phlox_recording_by_relation() {
         "the weight run said {} lines, the pin recorded four",
         says.len()
     );
+
+    // The recording's own four lines first, and the sum rule they carry. The
+    // pin's stand-ins are unequal on purpose (`MassScopeTests.cs` 29, handed
+    // over at `VelocityMass.cs` 127-130), so the `3.75` the recording answers
+    // is `1.25 + 2.5` and neither of the two sums a wrong rule produces from
+    // the same pair: the root counted once per member gives `5.0`, and either
+    // part's own mass gives `1.25` or `2.5`. None of those three is a relation
+    // a label comparison can state, which is why the literals are asserted and
+    // not only the labels.
+    let recorded = section.run("weight");
+    assert_eq!(
+        recorded.says.len(),
+        4,
+        "the pin recorded {} mass lines, not four",
+        recorded.says.len()
+    );
+    let pin_mass = recorded.float(0, "mass");
+    let pin_mks = recorded.float(1, "mks");
+    let pin_from_root = recorded.float(2, "om-root");
+    let pin_from_child = recorded.float(3, "om-child");
+    assert!(
+        VELOCITY_MASS_ROOT_MASS != VELOCITY_MASS_CHILD_MASS,
+        "the two stand-in masses are equal, so this fixture states a sum rule \
+         an equal pair cannot"
+    );
+    assert_eq!(
+        pin_mass.to_bits(),
+        (VELOCITY_MASS_ROOT_MASS + VELOCITY_MASS_CHILD_MASS).to_bits(),
+        "the pin answered llGetMass {pin_mass} for the pair, which is not the \
+         sum of its two unequal stand-in masses"
+    );
+    assert!(
+        pin_mass != 2.0 * VELOCITY_MASS_ROOT_MASS
+            && pin_mass != 2.0 * VELOCITY_MASS_CHILD_MASS
+            && pin_mass != VELOCITY_MASS_ROOT_MASS
+            && pin_mass != VELOCITY_MASS_CHILD_MASS,
+        "the pin's llGetMass {pin_mass} is one of the sums a wrong scope rule \
+         answers from the same pair (a root counted per member, or one part's \
+         own mass), so this fixture would witness nothing"
+    );
+    assert_eq!(
+        pin_mks.to_bits(),
+        (100.0 * VELOCITY_MASS_GROUP_MASS).to_bits(),
+        "the pin answered llGetMassMKS {pin_mks}, not a hundred times the \
+         {VELOCITY_MASS_GROUP_MASS} its llGetMass answers"
+    );
+    assert_eq!(
+        pin_from_root.to_bits(),
+        pin_mass.to_bits(),
+        "the pin answered llGetObjectMass of the root's key {pin_from_root} \
+         where llGetMass answers {pin_mass}"
+    );
+    assert_eq!(
+        pin_from_child.to_bits(),
+        pin_mass.to_bits(),
+        "the pin answered llGetObjectMass of the child's key {pin_from_child} \
+         where llGetMass answers {pin_mass}"
+    );
+
     let mass = say_float(&says[0].message, "mass");
     let mks = say_float(&says[1].message, "mks");
     let from_root = say_float(&says[2].message, "om-root");
@@ -984,3 +1139,4 @@ fn velocity_mass_sha256(bytes: &[u8]) -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect()
 }
+
