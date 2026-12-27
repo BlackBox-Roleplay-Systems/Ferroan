@@ -1569,6 +1569,31 @@ pub const ESTATE_MAX_ACCESS: &str = "estate.max-access";
 /// code-2 list even with the no-reply bit (1024) set, where the allow and ban
 /// branches gate the same write on it.
 pub const ESTATE_MAX_GROUPS: &str = "estate.max-groups";
+/// The estate Experience lists' cap (Q720): `Constants.EstateAccessLimits.
+/// AllowedExperiences` 8 at the pin, the same figure `KeyExperiences` carries -
+/// `Constants.cs` 105-106 - and the one constant all three of the estate's
+/// Experience lists share, because the pin's `AddBlockedExperience` re-tests
+/// the allowed limit against the blocked count (`EstateSettings.cs` 526-529)
+/// and the worker tests `AllowedExperiences` against the blocked count too
+/// (`EstateManagementModule.cs` 1518, 1534). Ferroan refuses an add at the cap
+/// exactly where the pin does - the id is not stored, the viewer gets the
+/// pin's full-list alert, and no `setexperience` reply queues, 1435-1436
+/// sitting inside the not-full `else` - and reports the hit under this id, the
+/// observed value being the count the list would have reached. One id and not
+/// three: the three lists share the one figure, so a hit on any of them reads
+/// the same row. The hard kind marks the refused add, as `estate.max-access`
+/// marks a refused allow entry; the three remove branches (1440-1458,
+/// 1493-1511, 1549-1567) have no cap and raise nothing. The alert the three add
+/// branches share is deduplicated per delta by the pin's `sentAllowedFull`
+/// (1323, tested 1411, 1464, 1520) and never reset inside the branch, and the
+/// key branch's alert names the *allowed* list - `Estate Allowed Experiences
+/// list is full` at 1414 - which
+/// docs/tranquillity-bugs/tb459-the-key-list-full-alert-names-the-allowed-list.md
+/// records. The store read's bounds stay
+/// `estate.list-rows`, which is also the reply's transitive bound: the pin's
+/// `SendEstateExperiences` (6580-6582) batches nothing, so a list the store
+/// loaded sends all of it in one packet.
+pub const ESTATE_MAX_EXPERIENCES: &str = "estate.max-experiences";
 /// Estate fan-out jobs the frame has admitted and the region's estate fan-out
 /// worker has not taken yet (`estate.fanout-jobs`, Q719). A delta carrying bit
 /// 1 or 2 (`doOtherEstates`, `EstateManagementModule.cs` 920) asks the pin's
