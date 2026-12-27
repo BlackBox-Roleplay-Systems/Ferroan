@@ -295,10 +295,15 @@ impl InventoryClient {
     /// raw query `MakeRequest` posts — `METHOD=CREATEUSERINVENTORY&PRINCIPAL=`
     /// and the principal, with no URL-encoding of a value that is a uuid — then
     /// [`check_return`], the connector's `CheckReturn` (132-146): false on an
-    /// empty reply, a `RESULT` cell that is not `true`, and a refusal. A
-    /// transport failure is the `Err` the caller reads as the same false.
-    /// `CreateUser` warns when this answers false (`RemoteAdminPlugin.cs`
-    /// 2612-2615).
+    /// empty reply, a `RESULT` cell that is not `true`, and a refusal.
+    /// `CreateUser` warns on that face and still succeeds
+    /// (`RemoteAdminPlugin.cs` 2612-2615). An `Err` is not that face and is
+    /// not folded into it: the helper the post goes through rethrows what a
+    /// transport failure or a non-success status raised (835-847),
+    /// `CreateUser` does not catch it, and the create therefore takes the
+    /// method's fault path with the account already stored — the pin's own
+    /// message there is its HTTP client's, which no port can spell
+    /// (docs/found/Q694c.md).
     pub async fn create_user_inventory(&self, principal: Uuid) -> Result<bool, InventoryError> {
         let body = format!("METHOD=CREATEUSERINVENTORY&PRINCIPAL={principal}");
         let reply = self.post_raw(&body).await?;
