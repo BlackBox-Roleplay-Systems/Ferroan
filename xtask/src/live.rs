@@ -2544,9 +2544,11 @@ pub(crate) fn require_jolt_physics(
 /// The one line a Ferroan region logs when its own ini put the frame on Jolt.
 ///
 /// The bytes are `ferroan-scene`'s `JOLT_SELECTION_LINE`
-/// (`crates/ferroan-scene/src/frame/character.rs`), held here as a literal for
-/// the same reason [`JOLT_ENABLED`] is one: the harness does not link the
-/// crates it drives. The tie is two tests, one in each tree -
+/// (`crates/ferroan-scene/src/frame/character.rs`), held here as a literal
+/// because that constant is `pub(crate)`: `xtask` does link `ferroan-scene`
+/// (`xtask/Cargo.toml`), but it cannot name a private item, so the copy is
+/// what the harness can reach and the two are tied by a test rather than by the
+/// linker. The tie is two tests, one in each tree -
 /// `ferroan_jolt_selection_matches_the_region` below and
 /// `the_jolt_line_is_what_the_harness_reads` in `frame/tests/character.rs`.
 const FERROAN_JOLT_SELECTION: &str =
@@ -2577,13 +2579,24 @@ fn ferroan_jolt_log_ok(text: &str) -> bool {
 /// can witness is the pose owner's decision - `PoseOwner::resolve` admits
 /// characters only for the region's own ini and only for the exact value `Jolt`
 /// - and the region logs that decision's name once when the scene opens.
-pub(crate) fn require_ferroan_jolt_physics(
-    log: &Path,
-    cwd: &Path,
-    region: &str,
-    window: &RegionLogWindow,
-) -> Result<(), String> {
-    let text = physics_log_text(log, cwd, window)?;
+///
+/// The witness reads **the process capture alone** (Q842c), and not
+/// [`physics_log_text`]'s sweep of the region's Serilog files. The capture is
+/// this process's own stdout and stderr, `spawn_proc_with_input` truncates it
+/// with `fs::File::create` at every start, and `ferroan_log` writes every line
+/// to stdout whatever `LOGDIR` holds, so the region's decision is in it and
+/// nothing else can put it there. A sweep would let a matching line left by
+/// another region, or by an earlier start in a file the window did not measure,
+/// satisfy a start whose own process never selected Jolt - evidence from a
+/// different log passing as this process's. The C# arm keeps the sweep
+/// untouched: Q153a's witness reads the module's own Serilog lines
+/// (`JoltScene.cs` 465 and 481) and the window that scopes them, and this fix
+/// narrows only the Ferroan arm, whose line the region writes to its own
+/// stdout.
+pub(crate) fn require_ferroan_jolt_physics(log: &Path, region: &str) -> Result<(), String> {
+    let mut budget = PHYSICS_LOG_BYTES;
+    let capture = read_evidence(log, &mut budget)?;
+    let text = String::from_utf8_lossy(&capture);
     if ferroan_jolt_log_ok(&text) {
         Ok(())
     } else {
@@ -2593,11 +2606,23 @@ pub(crate) fn require_ferroan_jolt_physics(
     }
 }
 
+/// The bytes one `--physics` witness may read as evidence, the
+/// `live.physics-log-bytes` bound (Q842c) that `docs/limits` documents.
+const PHYSICS_LOG_BYTES: u64 = 32 * 1024 * 1024;
+
 /// The evidence text for one start: the harness's own capture, then the bytes
 /// each region Serilog file in [`physics_log_dirs`] gained since
 /// [`snapshot_region_logs`] measured it.
+///
+/// The whole text is one bounded read, not one bound per file (Q842c): the
+/// witness concatenates the capture and every matching file, so a per-file cap
+/// alone leaves the buffer it builds unbounded. [`read_evidence`] takes at most
+/// the budget's remaining bytes plus one and charges what it read, and a refusal
+/// names `live.physics-log-bytes`.
 fn physics_log_text(log: &Path, cwd: &Path, window: &RegionLogWindow) -> Result<String, String> {
-    let mut text = read_capped(log)?;
+    let mut budget = PHYSICS_LOG_BYTES;
+    let capture = read_evidence(log, &mut budget)?;
+    let mut text = String::from_utf8_lossy(&capture).into_owned();
     for dir in physics_log_dirs(log, cwd) {
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
@@ -2612,7 +2637,7 @@ fn physics_log_text(log: &Path, cwd: &Path, window: &RegionLogWindow) -> Result<
             let name = entry.file_name();
             let name = name.to_string_lossy();
             if is_region_server_log(&name) {
-                let bytes = read_capped_bytes(&entry.path())?;
+                let bytes = read_evidence(&entry.path(), &mut budget)?;
                 // The bytes from the snapshot's length are this start's. A file the
                 // snapshot never recorded starts at zero and is read whole; one that
                 // shrank under it is clamped to its new length and reads as nothing,
@@ -2632,21 +2657,43 @@ fn physics_log_text(log: &Path, cwd: &Path, window: &RegionLogWindow) -> Result<
     Ok(text)
 }
 
-fn read_capped(path: &Path) -> Result<String, String> {
-    Ok(String::from_utf8_lossy(&read_capped_bytes(path)?).into_owned())
-}
-
-fn read_capped_bytes(path: &Path) -> Result<Vec<u8>, String> {
-    match fs::read(path) {
-        Ok(bytes) => {
-            if bytes.len() > 32 * 1024 * 1024 {
-                return Err(format!("{} is larger than 32 MiB", path.display()));
-            }
-            Ok(bytes)
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(format!("could not read {}: {error}", path.display())),
+/// One file of the evidence, bounded **before** it allocates (Q842c): the read
+/// takes at most the budget's remaining bytes plus one and refuses past it, so
+/// a runaway log is never allocated whole and the refusal leaves its
+/// `live.physics-log-bytes` readout. The budget is the caller's and shrinks as
+/// files are read, which is what bounds the text [`physics_log_text`] builds
+/// rather than each file alone; the cap is a parameter so the oversize refusal
+/// runs in the tests on a small file. A file that is not there reads as nothing:
+/// the snapshot measures it before the start and the region may not have rolled
+/// one yet.
+fn read_evidence(path: &Path, budget: &mut u64) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("could not read {}: {error}", path.display())),
+    };
+    let mut bytes = Vec::new();
+    file.take(budget.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    if bytes.len() as u64 > *budget {
+        ferroan_diag::refuse(
+            ferroan_diag::LIVE_PHYSICS_LOG_BYTES,
+            ferroan_diag::Kind::Hard,
+            *budget,
+            bytes.len() as u64,
+            "physics witness evidence read",
+        );
+        return Err(format!(
+            "{} exceeds {} ({} bytes left of the bound)",
+            path.display(),
+            ferroan_diag::LIVE_PHYSICS_LOG_BYTES,
+            budget
+        ));
     }
+    *budget -= bytes.len() as u64;
+    Ok(bytes)
 }
 
 #[cfg(target_os = "linux")]
@@ -3583,8 +3630,9 @@ mod tests {
     }
 
     /// Q842c: the harness holds the region's witness line as a literal because
-    /// it does not link the crate that emits it, the way [`JOLT_ENABLED`] holds
-    /// the pin's. This reads the constant out of the source at compile time, so
+    /// the constant that emits it is `pub(crate)` in `ferroan-scene`, which this
+    /// crate links but cannot name, the way [`JOLT_ENABLED`] holds the pin's.
+    /// This reads the constant out of the source at compile time, so
     /// a reword in either tree reddens a test here rather than the next live
     /// run. The region's tree carries the other half:
     /// `the_jolt_line_is_what_the_harness_reads` in `frame/tests/character.rs`
@@ -3617,6 +3665,13 @@ mod tests {
     /// ini does not carry the exact `Jolt` logs the warning - and it reddens a
     /// predicate loosened to any `[Startup] physics` line or to the word `Jolt`
     /// alone, which the first two cases do not catch.
+    ///
+    /// The fourth case is this fix's own (Q842c): the witness reads the process
+    /// capture alone, so a region-server file in the same folder that holds the
+    /// selection line answers for nothing. That is the shape the review
+    /// reproduced - an empty capture plus a matching side log - which the sweep
+    /// of [`physics_log_text`] passed, and the last assertion is what shows the
+    /// two paths really differ rather than the case passing for another reason.
     #[test]
     fn the_ferroan_witness_reads_one_start_and_refuses_a_near_miss() {
         assert!(
@@ -3636,16 +3691,74 @@ mod tests {
         let cwd = dir.path();
         let log = cwd.join("region.log");
         fs::write(&log, "").unwrap();
-        let window = snapshot_region_logs(&log, cwd).unwrap();
-        let error = require_ferroan_jolt_physics(&log, cwd, "Ferroan Test", &window).unwrap_err();
+        let error = require_ferroan_jolt_physics(&log, "Ferroan Test").unwrap_err();
         assert!(error.contains("Ferroan Test"), "{error}");
+
+        // The region's own Serilog file carries the line and the process capture
+        // is empty: evidence from a different log, refused by the capture alone.
+        let side = cwd.join("OpenSim.Server.RegionServer20261226.log");
+        fs::write(&side, format!("{FERROAN_JOLT_SELECTION}\n")).unwrap();
+        let error = require_ferroan_jolt_physics(&log, "Ferroan Test").unwrap_err();
+        assert!(error.contains("Ferroan Test"), "{error}");
+        assert!(
+            physics_log_text(&log, cwd, &RegionLogWindow::default())
+                .unwrap()
+                .contains(FERROAN_JOLT_SELECTION),
+            "the sweep the witness no longer uses would have read the side log"
+        );
+
         fs::write(&log, format!("{FERROAN_JOLT_SELECTION}\n")).unwrap();
-        require_ferroan_jolt_physics(&log, cwd, "Ferroan Test", &window).unwrap();
+        require_ferroan_jolt_physics(&log, "Ferroan Test").unwrap();
+        dir.assert_removed();
+    }
+
+    /// Q842c's other half of the fix: the evidence read is bounded before it
+    /// allocates and refuses through its own limit id, and the bound is on the
+    /// whole evidence rather than on one file, because the witness concatenates
+    /// the capture and every matching region log. The production cap is the
+    /// 32 MiB `docs/limits/live.physics-log-bytes.md` documents, which this test
+    /// does not write; the bound itself runs on small files with small budgets,
+    /// the way `experience_live.rs`'s capture cap does.
+    #[test]
+    fn the_evidence_read_is_bounded_before_it_allocates_and_names_its_limit() {
+        assert_eq!(
+            PHYSICS_LOG_BYTES,
+            32 * 1024 * 1024,
+            "docs/limits/live.physics-log-bytes.md says 32 MiB"
+        );
+        let dir = ferroan_testkit::TempDir::new("ferroan-q842c-evidence-cap");
+        let log = dir.path().join("region.log");
+        fs::write(&log, b"0123456789").unwrap();
+        let mut budget = 10;
+        assert_eq!(read_evidence(&log, &mut budget).unwrap(), b"0123456789");
+        assert_eq!(budget, 0, "the read charged what it took");
+
+        let mut budget = 9;
+        let error = read_evidence(&log, &mut budget).unwrap_err();
+        assert!(
+            error.contains(ferroan_diag::LIVE_PHYSICS_LOG_BYTES),
+            "{error}"
+        );
+
+        // Two files that each fit alone do not fit the evidence together: the
+        // second read is the one that stops the witness.
+        let side = dir.path().join("OpenSim.Server.RegionServer20261226.log");
+        fs::write(&side, b"abcdefghij").unwrap();
+        let mut budget = 12;
+        assert!(read_evidence(&log, &mut budget).is_ok());
+        assert!(read_evidence(&side, &mut budget).is_err());
+
+        // A file the snapshot measured and the region never rolled reads as
+        // nothing and charges nothing.
+        let mut budget = 4;
+        assert!(read_evidence(&dir.path().join("absent.log"), &mut budget).is_ok());
+        assert_eq!(budget, 4);
         dir.assert_removed();
     }
 
     /// Q842c's first-pass fix: the near-miss log is `ferroan-physics`' own
-    /// warning for that value, and the emitter is not linked here, so the copy
+    /// warning for that value, and the emitter's constant is private to its
+    /// crate, so the copy
     /// is tied to its source the way [`FERROAN_JOLT_SELECTION`] is tied by
     /// `ferroan_jolt_selection_matches_the_region`. A reword of the emitter
     /// reddens this rather than leaving the illustration stale.
