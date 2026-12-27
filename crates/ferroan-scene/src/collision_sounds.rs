@@ -1329,7 +1329,11 @@ mod tests {
         let mut quiet = type_one;
         quiet.volume = 0.0;
         let sends = avatar_collision_sound(&[avatar_info(5, 10.0)], &|_| Some(quiet));
-        assert_eq!(sends.len(), 1, "292's guard failed, so the material path ran");
+        assert_eq!(
+            sends.len(),
+            1,
+            "292's guard failed, so the material path ran"
+        );
         assert_eq!(
             sends[0].sound_id,
             PART_PART[usize::from(AVATAR_MATERIAL)][0],
@@ -1412,14 +1416,11 @@ mod tests {
         second.local_id = 7;
         let mut far = avatar_info(7, 4.0);
         far.position = [7.0, 8.0, 9.0];
-        let sends = avatar_collision_sound(
-            &[avatar_info(5, 8.0), far],
-            &|id| match id {
-                5 => Some(avatar_other(0)),
-                7 => Some(second),
-                _ => None,
-            },
-        );
+        let sends = avatar_collision_sound(&[avatar_info(5, 8.0), far], &|id| match id {
+            5 => Some(avatar_other(0)),
+            7 => Some(second),
+            _ => None,
+        });
         assert_eq!(
             sends.iter().map(|send| send.receiver).collect::<Vec<_>>(),
             vec![5, 7]

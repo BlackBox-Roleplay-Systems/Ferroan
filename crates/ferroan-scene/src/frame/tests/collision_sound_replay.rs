@@ -863,16 +863,11 @@ fn finish_avatar(draft: AvatarDraft, probes: &mut Vec<AvatarProbe>) {
         "{name}: the strike rows and the header disagree"
     );
     assert_eq!(
-        draft.state_rows,
-        draft.nstrikes,
+        draft.state_rows, draft.nstrikes,
         "{name}: a strike was left without its state row"
     );
     assert!(!draft.strikes.is_empty(), "{name}: no strikes");
-    let sends: usize = draft
-        .strikes
-        .iter()
-        .map(|strike| strike.sends.len())
-        .sum();
+    let sends: usize = draft.strikes.iter().map(|strike| strike.sends.len()).sum();
     assert_eq!(
         sends, draft.plays,
         "{name}: the send rows and the play count disagree"
@@ -1175,10 +1170,9 @@ fn replay_avatar_probe(probe: &AvatarProbe) {
 
     let agent = Uuid::from_u128(AVATAR_AGENT);
     let feed = open_stored_viewer(&mut scene, agent);
-    scene.presences.insert(
-        agent,
-        Avatar::new(agent, pose_at(WATCHER_POSE), false),
-    );
+    scene
+        .presences
+        .insert(agent, Avatar::new(agent, pose_at(WATCHER_POSE), false));
     // The seat the delivery is looked up through: the frame thread's half of
     // `JoltScene._avatars`, keyed by the presence that owns it.
     scene.characters.insert(
@@ -1198,10 +1192,16 @@ fn replay_avatar_probe(probe: &AvatarProbe) {
     );
     // The pair the recording installed before the first strike
     // (`CollisionOracle.cs` 1956-1962).
-    scene.presences.get_mut(&agent).expect("the presence").last_colliders =
-        probe.last.colliders.clone();
-    scene.presences.get_mut(&agent).expect("the presence").last_land_collide =
-        probe.last.land;
+    scene
+        .presences
+        .get_mut(&agent)
+        .expect("the presence")
+        .last_colliders = probe.last.colliders.clone();
+    scene
+        .presences
+        .get_mut(&agent)
+        .expect("the presence")
+        .last_land_collide = probe.last.land;
 
     // The header's play count against everything the rig heard across the probe.
     let mut heard = 0usize;
