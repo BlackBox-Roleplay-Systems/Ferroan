@@ -164,6 +164,20 @@ pub mod powers {
     /// one still absent: no ported call site asks `CanEditParcelProperties` for
     /// it, so it stays out until a row needs it.
     pub const LAND_EJECT_AND_FREEZE: u64 = 4294967296;
+    /// `GroupPowers.AllowEnvironment`, bit 46 — the power
+    /// `CanEditParcelProperties(agentID, lchannel, GroupPowers.AllowEnvironment, true)`
+    /// (`EnvironmentModule.cs` 571, in `SetExtEnvironmentSettings`'s parcel arm)
+    /// asks of a group-owned parcel's group. The enum is not in the pin's source
+    /// and the value's provenance is the [`ALLOW_EDIT_LAND`] one above: the
+    /// shipped `UtopiaSkye.OpenMetaverse` 1.2.9 assembly, read by reflection on
+    /// .NET 10. Q569f read it the same way, off that package's `net10.0`
+    /// `OpenMetaverse.dll`, and the one read answers every power this module
+    /// already carries at the bit its name gives — `LandDivideJoin` 32768,
+    /// `AllowEditLand` 8388608, `LandEjectAndFreeze` 4294967296 and
+    /// `AllowSetHome` 268435456, the last of them the bit
+    /// [`LAND_EJECT_AND_FREEZE`]'s own document records as still absent from
+    /// this module — which is the cross-check this constant's value rests on.
+    pub const ALLOW_ENVIRONMENT: u64 = 70368744177664;
 }
 
 /// `AccessList.Ban`. `AccessList.Both` (3) carries it.

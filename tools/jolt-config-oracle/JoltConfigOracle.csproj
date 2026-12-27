@@ -51,6 +51,10 @@
          the ContactReport ring, and only the record project references the
          harness. -->
     <Compile Remove="AvatarContactsOracle.cs" />
+    <!-- The body contact-report recorder (Q842a). Same reason again: it drives
+         JoltPhysicsBackend's bodies directly, welds a compound and drains the
+         ContactReport ring, and only the record project references the harness. -->
+    <Compile Remove="PrimContactsOracle.cs" />
     <Compile Remove="LinksetOracle.cs" />
     <Compile Remove="LinksetCylOracle.cs" />
     <Compile Remove="PrimCellsOracle.cs" />

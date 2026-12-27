@@ -38,7 +38,8 @@
 //   and
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
 //   (DispatchContacts, lines 3253-3416; the avatar block, 3351-3362;
-//   AvatarFeetNormalZ, 3424; _frameAvatars, 3285-3293; StillTouchingAsleep,
+//   AvatarFeetNormalZ, 3424; _frameIds and _framePrims, 3260-3283;
+//   _frameAvatars, 3285-3293; StillTouchingAsleep,
 //   lines 3538-3550; and GetTopColliders, 3705-3718)
 //   and
 //   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.cs
@@ -243,6 +244,42 @@ impl ActorSets {
             now: 0.0,
             next_identity: 1,
         }
+    }
+
+    /// `JoltScene.cs` 3260-3276's `_frameIds`, read **before**
+    /// [`Self::dispatch`] runs `BeginFrame`: every prim this frame can touch.
+    /// Both struck parts of each contact the drain holds, last frame's
+    /// `CollidedLastFrame`, the collider keys of last frame's sets — what last
+    /// frame's prims touched, held if asleep — and last frame's scored prims.
+    /// The pin resolves them against `_prims` under one lock into a reused
+    /// per-frame map; this hands the ids out and the scene resolves them, so
+    /// the list is bounded by the frame's contacts and the tracker's own state
+    /// and not by the region's part count.
+    ///
+    /// Sorted, where the pin enumerates a `HashSet<uint>` in no order at all.
+    /// Nothing reads the order: every consumer looks an id up, and the two
+    /// lists that are ordered — the scores and the top colliders — are sorted
+    /// after this returns.
+    ///
+    /// An `End` report contributes nothing, as the pin's loop skips it, and a
+    /// struck part of 0 — the terrain, whose record carries `UserData = 0u`
+    /// (`JoltPhysicsBackend.cs` 4590, Pin9) — is an id no prim resolves.
+    #[must_use]
+    pub fn frame_ids(&self, contacts: &[ContactReport]) -> Vec<u32> {
+        let mut ids: BTreeSet<u32> = BTreeSet::new();
+        for contact in contacts {
+            if contact.phase == ContactPhase::End {
+                continue;
+            }
+            ids.insert(contact.child_a);
+            ids.insert(contact.child_b);
+        }
+        ids.extend(self.collided_last.iter().copied());
+        for set in self.current.values() {
+            ids.extend(set.colliders.keys().copied());
+        }
+        ids.extend(self.scores.keys().copied());
+        ids.into_iter().collect()
     }
 
     /// Replay one `DispatchContacts` call. Avatar delivery is P3.18c. A

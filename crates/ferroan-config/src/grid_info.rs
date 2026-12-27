@@ -296,6 +296,15 @@ impl HostUri {
         })
     }
 
+    /// `Host`: the lower-cased host text the constructor kept, without the
+    /// scheme or the port. This is the text `Util.GetHostFromDNS` is called
+    /// with (`GridInfo.cs` 265), so a caller that resolves the host itself —
+    /// the region's `[SMTP]` `SMTP_SERVER_HOSTNAME` gate at Q370b — reads it
+    /// from here rather than cutting the parse's output apart.
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
     /// `URI`: the scheme, the host and the port, always with the port.
     pub fn uri(&self) -> String {
         format!(
