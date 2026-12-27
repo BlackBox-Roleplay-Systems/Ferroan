@@ -45,9 +45,19 @@
 //! the moment the drain posts — is `park_and_fill`'s own probe, read off the
 //! thread and not off a counter either.
 //!
-//! The bound the put-back is merged under is witnessed separately, in the
-//! store's own `the_put_back_is_merged_under_the_bound`, which needs no thread.
-//! What neither run does is a viewer's message: that is
+//! The second run, `a_retired_item_refuses_a_late_listen`, is the review's own
+//! reproduction and needs the same harness: a script that removed its own item
+//! and then called `llListen` on the surviving prim. It is the refused post
+//! that makes the reading deterministic, because a refused post leaves the mark
+//! standing while the queue is full, where an admitted one clears it when the
+//! worker handles the batch — and in production the call cannot arrive after
+//! that, `end_session` having taken the session off the run queue. The mark
+//! itself is read off the runtime the scene holds, which is the script thread's
+//! own cell and not a copy.
+//!
+//! What the put-back retains is witnessed separately, in the store's own
+//! `the_put_back_retains_every_end_and_reports_the_backlog`, which needs no
+//! thread. What neither run does is a viewer's message: that is
 //! `crates/ferroan-region/tests/script_ends_with_object.rs`, and this is the
 //! half of the drain it cannot reach, because a frame whose script thread is
 //! taking commands never sees a refusal.
@@ -61,8 +71,10 @@ use crate::culling;
 use crate::frame::script_ends::drain_script_ends;
 use crate::stored_scene::ASSET_TYPE_LSL_TEXT;
 use crate::xml;
+use ferroan_scripting::scene_ids::SCENE_LISTEN;
 use ferroan_scripting::{
-    COMMAND_QUEUE, EngineLayout, RegionSink, ScheduleError, ScriptThread, StartRouting, StatsError,
+    COMMAND_QUEUE, EngineLayout, RegionSink, SceneAnswer, SceneArgs, SceneCall, SceneOwner,
+    SceneValue, ScheduleError, ScriptThread, SessionId, StartRouting, StatsError,
 };
 use uuid::Uuid;
 
@@ -251,5 +263,134 @@ fn a_refused_post_keeps_the_end_and_a_later_iteration_applies_it() {
     assert!(
         !session_held(&thread, item),
         "the retried post ended the session on the thread's own record"
+    );
+}
+
+/// One `llListen` on the part's item, in the shape the generated arm builds and
+/// the same one `script_end_releases.rs` raises: the channel as the one integer
+/// and the name, the key and the message as the three texts
+/// (`LSLSystemAPI.cs` 5324-5330 at Pin10 `7dbaf74dd6`).
+fn listen_call(channel: i32) -> SceneCall {
+    SceneCall {
+        func: SCENE_LISTEN,
+        owner: SceneOwner::Part(Uuid::from_u128(PART)),
+        session: SessionId::Item(Uuid::from_u128(ITEM)),
+        item: Some(Uuid::from_u128(ITEM)),
+        args: SceneArgs {
+            texts: vec![Vec::new(), Vec::new(), Vec::new()],
+            ints: vec![channel],
+            ..SceneArgs::default()
+        },
+    }
+}
+
+/// The handle the door answered, which is the pin's own `int` from `Add` — and
+/// 0 from `AddSavedListen`'s `IsOurs()` refusal (5344).
+fn handle(answer: SceneAnswer) -> i32 {
+    match answer {
+        SceneAnswer::Value(SceneValue::Int(value)) => value,
+        other => panic!("llListen answered {other:?}, not a handle"),
+    }
+}
+
+/// Q841's review reproduction: a script whose item has left its prim calls
+/// `llListen` on the surviving part before its unload runs, and the call is
+/// refused with the pin's 0 instead of registering a listen the ending session
+/// never revisits.
+#[test]
+fn a_retired_item_refuses_a_late_listen() {
+    let thread = Arc::new(ScriptThread::start().expect("the script thread starts"));
+    hold_one(&thread);
+
+    let (mut scene, root) = one_script_scene();
+    scene.script_clock.thread = Some(Arc::clone(&thread));
+    // The runtime the drain marks through and the door reads back is the
+    // thread's own cell, installed here as `frame/run.rs` installs it when the
+    // frame starts its thread.
+    scene.script_runtime = Some(thread.shared_runtime());
+    let item = Uuid::from_u128(ITEM);
+
+    // The listen a live script raises, through the production door.
+    assert!(
+        handle(scene.scene_listen(&listen_call(73))) >= 1,
+        "a live item registers its listen"
+    );
+    assert_eq!(scene.listens.listen_count(), 1);
+
+    assert_eq!(
+        scene.objects.remove_task_items(root, &[item]),
+        1,
+        "the contents door removed the row and recorded its end"
+    );
+    let release = park_and_fill(&thread);
+
+    // The drain: the item is let go, the two releases run, and the post is
+    // refused, so the batch and the mark both stand.
+    drain_script_ends(&mut scene);
+    assert_eq!(
+        scene.listens.listen_count(),
+        0,
+        "the drain forgot the listen the live script raised"
+    );
+    assert!(
+        thread.shared_runtime().has_let_go(item),
+        "the item is let go while its post is refused"
+    );
+
+    // The late call, which is the review's own: the same item, the same part,
+    // after the release. The pin answers 0 (`LSLSystemAPI.cs` 5344) and so does
+    // this door, and the manager holds nothing — a registration that landed
+    // here would outlive the session, because `end_session` forgets the
+    // run queue, the lane, the HTTP door and the run-time mark and never
+    // revisits the listens.
+    assert_eq!(
+        handle(scene.scene_listen(&listen_call(73))),
+        0,
+        "a let-go item registers no listen"
+    );
+    assert_eq!(
+        scene.listens.listen_count(),
+        0,
+        "the refusal registered nothing"
+    );
+
+    // The mark survives the retry, so a second drain over the still-full queue
+    // refuses the call again rather than opening the door while the batch
+    // waits.
+    drain_script_ends(&mut scene);
+    assert_eq!(
+        handle(scene.scene_listen(&listen_call(73))),
+        0,
+        "the mark stands across a refused retry"
+    );
+
+    // Let the worker go and work through the queue, then post the batch that
+    // survived: the unload runs and the mark comes off, as the pin's
+    // `PerformUnload` clears it (`PhloxScriptLoader.cs` 437-441). The item's
+    // row is gone from the store, so nothing registers a listen for it again
+    // here; what is read is the cell the drain wrote.
+    release.send(()).expect("the worker is released");
+    assert!(
+        session_held(&thread, item),
+        "the refused end did not end the session"
+    );
+    drain_script_ends(&mut scene);
+    assert!(
+        scene.objects.pending_script_ends().is_empty(),
+        "the post was admitted, so nothing is waiting on the list"
+    );
+    // Admitted is not applied: the handler runs on the script thread, so the run
+    // waits on the thread's own record. `session_state` rides the same command
+    // queue in order, so its answer is the point at which the `EndScripts` above
+    // has run — and that command takes the mark off in the same iteration, after
+    // `end_session`, as the pin's `PerformUnload` clears it in the `finally` of
+    // the unload it ran (425-441 at Pin10 `7dbaf74dd6`).
+    assert!(
+        !session_held(&thread, item),
+        "the retried post ended the session on the thread's own record"
+    );
+    assert!(
+        !thread.shared_runtime().has_let_go(item),
+        "the unload took the mark off the item"
     );
 }

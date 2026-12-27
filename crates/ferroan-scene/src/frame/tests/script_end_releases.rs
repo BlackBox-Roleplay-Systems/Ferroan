@@ -1,8 +1,10 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! Q841 (P4.20c): the listen release the drain runs before its post, raised by
-//! the production `llListen` door and read back off the region's own manager.
+//! Q841 (P4.20c): the two releases the drain runs before its post — the listen
+//! the production `llListen` door raised, read back off the region's own
+//! manager, and the taken controls the walk releases off every root presence
+//! holding the departing item's registration.
 //!
 //! `frame/script_ends.rs`'s `drain_script_ends` releases the two holds the
 //! frame thread owns before it posts the ends to the script thread, because the
@@ -13,9 +15,9 @@
 //! either: the region's end-to-end run's scripts set a timer and `llSay`, and
 //! `script_end_post_replay.rs`'s script is an empty `state_entry`. Deleting the
 //! permissions release was measured against the whole workspace and left every
-//! test in it green; deleting the listen release leaves every test green but
-//! this one, so the permissions half is the gap, and the section below states
-//! why no run of this shape can close it.
+//! test in it green, and deleting the listen release leaves every test green but
+//! the first run below; the second run is what closes the first gap, and the
+//! section after it states what the second still does not witness.
 //!
 //! The listen half is the one a scene with no viewer and no script thread can
 //! reach, and this run drives it. The listen is raised by `Scene::scene_listen`,
@@ -36,24 +38,35 @@
 //! assertion; a release that forgot every item leaves it at zero after the same
 //! departure and red there too.
 //!
-//! What this run does not witness, and why. `Scene::scene_script_end` is the
-//! other release and neither leg can be driven from a scene of this shape. Its
-//! question removal needs an open permission question, and
+//! The controls half is the one a scene of presences and no viewer can reach,
+//! and the second run drives it: `Scene::scene_script_end` no longer resolves one
+//! holder through the pin's `ControlsHolder` but walks every root presence with a
+//! registration for the item (`PhloxEngine.cs` 915-927), so the run puts two root
+//! presences on the one item and a third on an unrelated one, departs the first
+//! pair's item and reads all three back. The registration is the state half of
+//! `RegisterControlEventsToScript` written directly rather than raised by
+//! `llTakeControls`, because the take's own gate reads the grant off the stored
+//! row and the door answers through the frame's request channel, which needs a
+//! running frame and a viewer; `controls_state.rs` drives the door itself and
+//! this drives the release the drain makes of what the door leaves. The two
+//! `ScriptControlChange` packets the release sends are not read here: the scene
+//! carries no feed, so `send_take_controls` finds no viewer.
+//!
+//! What is still not witnessed, and why. `Scene::scene_script_end`'s other two
+//! legs. Its question removal needs an open permission question, and
 //! `Scene::scene_request_permissions` opens one only for a granter that is a
 //! presence — `scene_permissions.rs` ends every permission and posts the zero
 //! mask without asking when the granter is absent — so the run needs the viewer
 //! pipeline's attach, handshake and login. Its grant leg is a no-op in both of
-//! the row's own doors and not only here: `StoredScene::set_item_grant` writes
-//! the two words onto the item row itself, and both doors retire the row or hide
-//! the part before the drain runs, so `Scene::end_permissions` reads no grant
-//! and returns before it reaches the holder. What does bite is the leg before
-//! that return — the holder scan, which unregisters the avatar's taken controls
-//! for the item and sends the pin's two `ScriptControlChange` packets — and it
-//! needs a presence holding a granted `llTakeControls` registration, the harness
-//! `controls_state.rs` builds.
+//! the row's own doors and not only in a run: `StoredScene::set_item_grant`
+//! writes the two words onto the item row itself, and both doors retire the row
+//! or hide the part before the drain runs, so `end_item_grant` reads no row and
+//! returns before the write. The grant row the second run does carry is there
+//! for the take's gate and for `part_item_grant` to read as absent, which is the
+//! state both doors leave.
 //! `crates/ferroan-scene/entries/script-end-with-object-q841.md` carries both.
 
-use super::{Scene, object_scene};
+use super::{Avatar, Scene, object_scene, pose_at};
 use crate::culling;
 use crate::frame::script_ends::drain_script_ends;
 use crate::stored_scene::ASSET_TYPE_LSL_TEXT;
@@ -70,11 +83,30 @@ const NEIGHBOUR_PART: u128 = 0x841_000D;
 const ITEM: u128 = 0x841_020A;
 const NEIGHBOUR_ITEM: u128 = 0x841_020B;
 
+/// The three holders of the controls run and the unrelated script's row on the
+/// same prim, in the same block.
+const HOLDER_A: u128 = 0x841_000E;
+const HOLDER_B: u128 = 0x841_000F;
+const OTHER_HOLDER: u128 = 0x841_0010;
+const OTHER_ITEM: u128 = 0x841_020C;
+
 /// The two channels, one per registration. Neither is spoken to: the run reads
 /// the manager's count and not a delivery, because a delivery needs a sink and
 /// the count is the manager's own record of what a script holds.
 const CHANNEL: i32 = 71;
 const NEIGHBOUR_CHANNEL: i32 = 72;
+
+/// `SlConst.PERMISSION_TAKE_CONTROLS` (SlConst.cs 218, Q475), the bit the
+/// granted take's registration is gated on.
+const PERM_TAKE: i32 = 4;
+
+/// `ScriptControlled.CONTROL_FWD` (49) — the departing script's two holders take
+/// it, the way `controls_state.rs`'s granted take does.
+const CONTROL_FWD: u32 = 1;
+
+/// `ScriptControlled.CONTROL_RIGHT` (52), the unrelated registration's word, so
+/// the two registrations cannot be told apart by their controls alone.
+const CONTROL_RIGHT: u32 = 8;
 
 /// One LSL row in a part, the shape the store's contents door reads.
 fn lsl_row(item: u128) -> crate::InventoryItem {
@@ -206,5 +238,155 @@ fn a_departure_forgets_its_own_listen_and_leaves_the_neighbours() {
         scene.listens.listen_count(),
         0,
         "the neighbour's own departure is what forgets the listen that stood"
+    );
+}
+
+/// One part holding two LSL rows — the subject's and an unrelated script's —
+/// each carrying the take-controls grant the pin's `ApiCallRig.Grant` writes
+/// (`ApiCallRig.cs` 59-64 at Pin10 `7dbaf74dd6`), and the part's local id.
+fn granted_script_scene() -> (Scene, u32) {
+    let mut part = xml::blank_part();
+    part.uuid = Uuid::from_u128(PART);
+    part.items.push(granted_row(ITEM));
+    part.items.push(granted_row(OTHER_ITEM));
+    let scene = object_scene(
+        vec![crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }],
+        culling::settings(true, true, 5000.0, 32.0),
+    );
+    let root = scene
+        .objects
+        .root_of_uuid(Uuid::from_u128(PART))
+        .expect("the part is in the scene");
+    (scene, root)
+}
+
+/// One LSL row under the test's id with the take-controls grant on it, the two
+/// words `StoredScene::set_item_grant` writes onto the row itself.
+fn granted_row(item: u128) -> crate::InventoryItem {
+    let mut row = xml::blank_item(1);
+    row.item_id = Uuid::from_u128(item);
+    row.inv_type = crate::INV_TYPE_LSL;
+    row.asset_type = ASSET_TYPE_LSL_TEXT;
+    row.perms_granter = Uuid::from_u128(HOLDER_A);
+    row.perms_mask = PERM_TAKE;
+    row
+}
+
+/// A root presence holding a registration for `item`, the state half of
+/// `RegisterControlEventsToScript` (`ScenePresence.cs` 6455-6512 at Pin10
+/// `7dbaf74dd6`) with the viewer's packets going nowhere: the scene carries no
+/// feed, so `send_take_controls` finds no viewer and the registration is what
+/// the run reads. `new_actor` is what makes the presence a root — a fresh body
+/// is not an actor, so `Body::is_child` answers true for it and the pin's walk
+/// over root presences would skip it.
+fn rooted_holder(scene: &mut Scene, agent: u128, item: u128, controls: u32) {
+    let mut avatar = Avatar::new(Uuid::from_u128(agent), pose_at([128.0, 128.0, 22.0]), false);
+    avatar.body.new_actor();
+    avatar.controls.register(controls, 1, 0, Uuid::from_u128(PART), Uuid::from_u128(item));
+    scene.presences.insert(Uuid::from_u128(agent), avatar);
+}
+
+/// The items one presence holds a registration for, in enumeration order.
+fn held(scene: &Scene, agent: u128) -> Vec<Uuid> {
+    scene
+        .presences
+        .get(&Uuid::from_u128(agent))
+        .expect("the presence is in the scene")
+        .controls
+        .registrations()
+        .iter()
+        .map(|(item, _)| *item)
+        .collect()
+}
+
+/// The controls one presence keeps the viewer's movement from, the ignore union
+/// the pin recomputes as the registrations it has left (`6666-6670`).
+fn ignored(scene: &Scene, agent: u128) -> u32 {
+    scene
+        .presences
+        .get(&Uuid::from_u128(agent))
+        .expect("the presence is in the scene")
+        .controls
+        .ignored_controls
+}
+
+/// The controls release the drain runs before its post releases **every** root
+/// presence holding a registration for the departing item, and no other:
+/// `ReleaseCoreHoldsOnRemove` (`PhloxEngine.cs` 915-927 at Pin10
+/// `7dbaf74dd6`) walks `ForEachRootScenePresence` and unregisters wherever
+/// `HasScriptControls(itemID)` holds, while a reset's `ControlsHolder`
+/// (3505-3521) resolves one. `HasScriptControls` is per presence, so two avatars
+/// taking the one script's controls is the state the two routes differ on, and
+/// this is that state: A and B both hold the subject's row, and the third holds
+/// an unrelated script's on the same prim.
+#[test]
+fn a_departure_releases_the_controls_of_every_holder_and_leaves_the_others() {
+    let (mut scene, part) = granted_script_scene();
+    assert!(
+        scene.script_clock.thread.is_none(),
+        "the region's frame started no script thread, so the drain runs the \
+         two releases and finds nothing to post to"
+    );
+
+    let item = Uuid::from_u128(ITEM);
+    let other = Uuid::from_u128(OTHER_ITEM);
+
+    rooted_holder(&mut scene, HOLDER_A, ITEM, CONTROL_FWD);
+    rooted_holder(&mut scene, HOLDER_B, ITEM, CONTROL_FWD);
+    rooted_holder(&mut scene, OTHER_HOLDER, OTHER_ITEM, CONTROL_RIGHT);
+    assert_eq!(held(&scene, HOLDER_A), vec![item]);
+    assert_eq!(held(&scene, HOLDER_B), vec![item]);
+    assert_eq!(held(&scene, OTHER_HOLDER), vec![other]);
+    assert_eq!(
+        ignored(&scene, OTHER_HOLDER),
+        CONTROL_RIGHT,
+        "the unrelated registration keeps its own ignore word before the drain"
+    );
+
+    // The subject's row leaves its prim and the drain runs the walk.
+    assert_eq!(
+        scene.objects.remove_task_items(part, &[item]),
+        1,
+        "the contents door removed the row and recorded its end"
+    );
+    drain_script_ends(&mut scene);
+
+    // Both holders lost it. Whichever one a resolution of the single holder
+    // would have picked — and the grant row is gone by now, so the pin's
+    // `ControlsHolder` falls to its `had_record` arm and finds the first root
+    // presence with a registration in hash order — the other still holds it and
+    // one of the two assertions below goes red either way.
+    assert_eq!(
+        held(&scene, HOLDER_A),
+        Vec::<Uuid>::new(),
+        "every root presence holding the departing item's controls loses them"
+    );
+    assert_eq!(
+        held(&scene, HOLDER_B),
+        Vec::<Uuid>::new(),
+        "and the second holder is not left behind by a resolution of one"
+    );
+    assert_eq!(
+        ignored(&scene, HOLDER_A),
+        0,
+        "the ignore union recomputes empty on a presence with nothing left"
+    );
+
+    // The unrelated registration survives on the presence that never held the
+    // departing item, with its own ignore word untouched: the unregister is keyed
+    // by the item, as `scriptedcontrols.TryGetValue` is.
+    assert_eq!(
+        held(&scene, OTHER_HOLDER),
+        vec![other],
+        "a registration for another item survives the walk"
+    );
+    assert_eq!(
+        ignored(&scene, OTHER_HOLDER),
+        CONTROL_RIGHT,
+        "and the survivor's ignore word is untouched"
     );
 }

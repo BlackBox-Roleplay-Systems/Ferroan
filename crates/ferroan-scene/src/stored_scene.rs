@@ -1928,22 +1928,24 @@ pub(crate) struct GroupSpan {
 /// for itself.
 pub(crate) type ScriptEnd = (u32, Uuid);
 
-/// The most script ends the store holds as a *backlog* for the frame's drain
-/// (Q841). The bound is not on what one departure records: [`Self::record_script_ends`]
-/// takes a batch whole, because the frame drains the list in the iteration the
-/// end arrived in, so a batch is work in flight and not a backlog, and because
-/// the pin posts the same rows whole — `RemoveScriptInstances`
-/// (`SceneObjectPartInventory.cs` 413-429 at Pin10 `7dbaf74dd6`) walks
-/// `m_scripts`, which `gatherScriptsAndQueryStates` (294-302) fills from every
-/// `InvType == LSL` item, so a linkset's batch is its own row count and no
-/// figure bounds it. The bound is on what *stays*: [`Self::push_script_ends`]
-/// merges a batch the script thread refused back under it, and that is the one
-/// path that can grow the list across frames. A hit there means the thread has
-/// taken no command while the region kept removing objects, and `refuse`
-/// reports it through [`ferroan_diag::SCRIPT_EXIT_PENDING`]. The bound is a
-/// capacity and not a rule, and a hit degrades the same way the physics
-/// camera's backlog does: the object has already left, the end of its scripts
-/// does not, and the readout says so.
+/// The figure [`ferroan_diag::observe`] reports the script-end backlog against
+/// (Q841). It is a readout and not a bound: nothing is dropped for crossing it,
+/// because the pin drops nothing either — `PostUnloadRequest`
+/// (`PhloxScriptLoader.cs` 277-284 at Pin10 `7dbaf74dd6`) appends to
+/// `m_PendingUnloads` under a lock and never refuses — and an end that is
+/// dropped is a script that keeps running with its timers, listens and taken
+/// controls, which is the fault this row exists to remove. A batch is therefore
+/// never truncated on the way in ([`Self::record_script_ends`] takes it whole)
+/// and never truncated on the way back ([`Self::push_script_ends`] merges it
+/// whole), and the only thing this figure does is warn once when the backlog
+/// crosses four fifths of it and again after it falls back below, so a wedged
+/// script thread still leaves a readout.
+///
+/// What bounds the list is the store's own contents and not a count: one
+/// `(u32, Uuid)` per LSL row the store held, each row admitted under this
+/// crate's own caps, so the list grows only while the script thread takes no
+/// command and the region keeps removing objects. The pin's list has the same
+/// shape and the same lack of a count.
 pub(crate) const MAX_PENDING_SCRIPT_ENDS: usize = 64;
 
 #[derive(Default)]
@@ -3384,27 +3386,63 @@ impl StoredScene {
     /// for one, so the walk finds nothing and returns empty — the same answer
     /// the skip gives. An unknown or removed address is empty for the same
     /// reason, and the two the pin cannot tell apart.
+    ///
+    /// This walk reads the **asset-type** column and no other, because the pin's
+    /// `AttachmentScripts` does (`PhloxEngine.cs` 1938-1956 at Pin10
+    /// `7dbaf74dd6`): a worn attachment's scripts are the part's
+    /// `AssetType.LSLText` rows. It is not the column a script *end* reads —
+    /// [`Self::group_script_items_with_parts`] is, off the pin's
+    /// `gatherScriptsAndQueryStates` — and the two are independent columns
+    /// (`SceneObjectSerializer.cs` 557, 569), so a row that carries one and not
+    /// the other answers one walk and not the other.
     pub(crate) fn group_script_items(&self, local_id: u32) -> Vec<Uuid> {
-        self.group_script_items_with_parts(local_id)
-            .into_iter()
-            .map(|(_, item)| item)
-            .collect()
+        self.group_rows(local_id, |item| {
+            item.asset_type == ASSET_TYPE_LSL_TEXT
+        })
+        .into_iter()
+        .map(|item| item.1)
+        .collect()
     }
 
-    /// [`Self::group_script_items`]'s walk, carrying the local id of the part
-    /// that holds each item (Q841). The script end needs the part, not only
-    /// the item: the pin releases a taken control through
+    /// The script rows a departing group ends, carrying the local id of the part
+    /// that holds each (Q841). The script end needs the part, not only the item:
+    /// the pin releases a taken control through
     /// `sp.UnRegisterControlEventsToScript(localID, itemID)`
     /// (`PhloxEngine.cs` 915-927 at Pin10 `7dbaf74dd6`), where `localID` is the
     /// part's, and the inventory grant the release clears is stored per part.
+    ///
+    /// The row the pin counts is chosen by its **inventory** type, not its asset
+    /// type: `gatherScriptsAndQueryStates` (`SceneObjectPartInventory.cs`
+    /// 294-302 at Pin10 `7dbaf74dd6`) fills `m_scripts` from `item.InvType ==
+    /// (int)InventoryType.LSL`, and `RemoveScriptInstances` (413-429), which
+    /// `Scene.DeleteSceneObject` reaches, walks that dictionary. The two columns
+    /// are independent (`SceneObjectSerializer.cs` 557, 569), so a row whose
+    /// asset type is not `LSLText` while its inventory type is `LSL` is a script
+    /// the pin ends and this walk must end, and one the reverse of is a script
+    /// the pin does not end. [`Self::group_script_items`] keeps the asset-type
+    /// rule for the walk that is the pin's `AttachmentScripts`.
     pub(crate) fn group_script_items_with_parts(&self, local_id: u32) -> Vec<(u32, Uuid)> {
+        self.group_rows(local_id, |item| item.inv_type == crate::INV_TYPE_LSL)
+    }
+
+    /// The rows of the group `local_id` the predicate names, as
+    /// (part local id, item id) pairs, the group's parts root first as
+    /// [`Self::group_parts`] resolves them and each part's rows in the stored
+    /// order. The two walks above are the same enumeration under the pin's two
+    /// different columns, so the enumeration is here once and the column is the
+    /// caller's.
+    fn group_rows(
+        &self,
+        local_id: u32,
+        named: impl Fn(&InventoryItem) -> bool,
+    ) -> Vec<(u32, Uuid)> {
         let mut items = Vec::new();
         let Some((_root, parts)) = self.group_parts(local_id) else {
             return items;
         };
         for part in parts {
             for item in &part.items {
-                if item.asset_type == ASSET_TYPE_LSL_TEXT {
+                if named(item) {
                     items.push((part.local_id, item.item_id));
                 }
             }
@@ -8602,7 +8640,14 @@ impl StoredScene {
                 {
                     let gone = holder.items.remove(position);
                     removed += 1;
-                    if gone.asset_type == ASSET_TYPE_LSL_TEXT {
+                    // The pin reads the row's inventory type here, not its asset
+                    // type: `RemoveInventoryItem` takes `int type =
+                    // olditem.InvType` and raises `TriggerRemoveScript` on
+                    // `type == (int)InventoryType.LSL`
+                    // (`SceneObjectPartInventory.cs` 1474-1497 at Pin10
+                    // `7dbaf74dd6`). The two columns are independent, so a row
+                    // the pin ends is one this door ends.
+                    if gone.inv_type == crate::INV_TYPE_LSL {
                         ended.push(gone.item_id);
                     }
                 }
@@ -8848,7 +8893,11 @@ impl StoredScene {
         if let Some(position) = part.items.iter().position(|i| i.name == wanted) {
             let gone = part.items.remove(position);
             replaced = true;
-            if gone.asset_type == ASSET_TYPE_LSL_TEXT {
+            // The inventory type, as [`Self::remove_task_items`] reads it: the
+            // pin's exclusive add runs the removed row's `RemoveInventoryItem`
+            // (`SceneObjectPartInventory.cs` 1046-1056 at Pin10 `7dbaf74dd6`),
+            // whose own `TriggerRemoveScript` test is on `InvType`.
+            if gone.inv_type == crate::INV_TYPE_LSL {
                 replaced_script = Some(gone.item_id);
             }
         }
@@ -9481,6 +9530,28 @@ impl StoredScene {
         true
     }
 
+    /// Whether the item left a prim that is still in the scene, as the pin's
+    /// `ItemLeftItsPrim` asks inside `DoUnload` (`PhloxExecutionScheduler.cs`
+    /// 1291-1300 at Pin10 `7dbaf74dd6`): false when the group is gone or
+    /// deleted — [`Self::view`] answers none for a part [`Self::remove_group`]
+    /// marked — and otherwise whether the part's inventory still holds the row.
+    /// The core removes the item before it raises `OnRemoveScript`
+    /// (`SceneObjectPartInventory.RemoveInventoryItem`), so a true answer is a
+    /// delete, a move or a give-away out of a prim that is still here, and a
+    /// false one is an item left where it is in a group that is going: a derez,
+    /// a take, a return or a crossing.
+    ///
+    /// The drain reads it where the pin reads it, at the unload and not at the
+    /// removal, so a store that moved between the two is read as it stands —
+    /// which is the pin's own ordering, `DoUnload` computing the answer from
+    /// live state long after `RemoveInventoryItem` ran.
+    pub(crate) fn item_left_its_prim(&self, part: u32, item: Uuid) -> bool {
+        match self.view(part) {
+            None => false,
+            Some(view) => !view.part.items.iter().any(|row| row.item_id == item),
+        }
+    }
+
     /// Record script ends for the frame's drain (Q841). The batch goes in
     /// whole and nothing in it is refused. The frame drains the list in the
     /// iteration the end arrived in, so a departure's ends are work in flight
@@ -9490,8 +9561,9 @@ impl StoredScene {
     /// remove — on a healthy thread and for any group bigger than the bound.
     /// The pin raises `RemoveScript` for every LSL row of every part the same
     /// way, so the batch is the group's own row count and there is no figure
-    /// to size a cap against. [`Self::push_script_ends`] is where the bound
-    /// bites, on the ends a refused post puts back.
+    /// to size a cap against. [`Self::push_script_ends`] retains the whole
+    /// refused batch and reports the merged length, as the pin's unbounded
+    /// `m_PendingUnloads` does.
     fn record_script_ends(&self, ends: impl Iterator<Item = ScriptEnd>) {
         let mut pending = self
             .script_pending
@@ -9536,27 +9608,29 @@ impl StoredScene {
     /// order they came out, so the script thread sees them before any end
     /// recorded since (Q841).
     ///
-    /// This is the one place [`MAX_PENDING_SCRIPT_ENDS`] bites. A post that
-    /// comes back refused is the only way an end stays on the list across a
-    /// frame, so this is the only way the list can grow without limit, and the
-    /// bound is here and nowhere else: [`Self::record_script_ends`] takes a
-    /// batch whole, and a region whose script thread is taking commands loses
-    /// no end however large its departures are.
+    /// Nothing here is dropped. A post that comes back refused is the only way
+    /// an end stays on the list across a frame, and the pin loses no end on
+    /// either count: `PostUnloadRequest` (`PhloxScriptLoader.cs` 277-284 at
+    /// Pin10 `7dbaf74dd6`) appends to `m_PendingUnloads` under a lock and never
+    /// refuses, and `RemoveScriptInstances`
+    /// (`SceneObjectPartInventory.cs` 413-429) posts one unload per row of
+    /// every part the group holds. An end this door threw away would be a
+    /// session the script thread never retires — a script whose object is gone
+    /// that keeps its timers, its listens and its taken controls — so the batch
+    /// goes back whole, ahead of whatever was recorded while the frame held it.
     ///
-    /// The put-back is inside the bound and not on top of it.
-    /// [`Self::take_script_ends`] empties the list before the frame posts,
-    /// and the store is shared: the buy worker and the other contents doors
-    /// reach [`Self::remove_task_items`] while the frame holds the batch, so
-    /// ends recorded in the meantime are already on the list. Putting the
-    /// batch back in front of them without counting it would carry the list to
-    /// twice what the two halves hold, and a wedged script thread would grow
-    /// it by the batch every frame with the readout never firing on the batch
-    /// itself.
+    /// The merge is what keeps that honest and the list short. [`Self::take_script_ends`]
+    /// empties the list before the frame posts and the store is shared, so ends
+    /// another door recorded while the frame held the batch are already on it;
+    /// the put-back leads them, being the older ends, and the two halves are
+    /// joined once rather than the batch laid on top.
     ///
-    /// So the two are merged under one bound: the put-back batch leads, being
-    /// the older ends, and what was recorded since fills what is left. An end
-    /// that does not fit is refused through [`ferroan_diag::SCRIPT_EXIT_PENDING`]
-    /// one per end, and the older end is the one that stays to be retried.
+    /// [`ferroan_diag::SCRIPT_EXIT_PENDING`] reports the merged length through
+    /// [`ferroan_diag::observe`], which warns once when the backlog crosses four
+    /// fifths of [`MAX_PENDING_SCRIPT_ENDS`] and again only after it falls back
+    /// below. It is a readout and not a bound: a wedged script thread grows the
+    /// list, and the readout says so instead of the list losing the ends that
+    /// would have retired its sessions.
     pub(crate) fn push_script_ends(&self, ends: Vec<ScriptEnd>) {
         if ends.is_empty() {
             return;
@@ -9566,19 +9640,14 @@ impl StoredScene {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         let held = std::mem::take(&mut *pending);
-        for end in ends.into_iter().chain(held) {
-            if pending.len() >= MAX_PENDING_SCRIPT_ENDS {
-                refuse(
-                    ferroan_diag::SCRIPT_EXIT_PENDING,
-                    Kind::Hard,
-                    MAX_PENDING_SCRIPT_ENDS as u64,
-                    pending.len() as u64 + 1,
-                    "script exit",
-                );
-                continue;
-            }
-            pending.push_back(end);
-        }
+        pending.extend(ends);
+        pending.extend(held);
+        ferroan_diag::observe(
+            ferroan_diag::SCRIPT_EXIT_PENDING,
+            MAX_PENDING_SCRIPT_ENDS as u64,
+            pending.len() as u64,
+            "script exit",
+        );
     }
 
     /// [`Self::retire_group`]'s body, with the script end split out into
@@ -17552,6 +17621,90 @@ mod script_end_tests {
         (scene, local)
     }
 
+    /// One admitted part holding exactly the rows given, with the sequential
+    /// local ids from 10 the other scene helpers use.
+    fn scene_with_items(rows: Vec<InventoryItem>) -> (StoredScene, u32) {
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(1);
+        root.items.extend(rows);
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let local = scene.groups[0].parts[0].local_id;
+        (scene, local)
+    }
+
+    /// The two inventory columns are independent and the end reads the
+    /// **inventory** one: `gatherScriptsAndQueryStates` fills `m_scripts` from
+    /// `item.InvType == (int)InventoryType.LSL` and `RemoveInventoryItem` raises
+    /// `TriggerRemoveScript` on `olditem.InvType`
+    /// (`SceneObjectPartInventory.cs` 294-302 and 1474-1497 at Pin10
+    /// `7dbaf74dd6`), while the object XML carries `<InvType>` and `<Type>` as
+    /// separate elements (`SceneObjectSerializer.cs` 557, 569). So a row whose
+    /// asset type is not `LSLText` while its inventory type is `LSL` is a script
+    /// the pin ends and all three doors here must end — the reviewer's own probe
+    /// set the subject's stored asset type to 11 with its LSL inventory type and
+    /// source intact and the script survived the deletion — and the reverse is a
+    /// row the pin does not end.
+    #[test]
+    fn the_ends_read_the_inventory_type_and_not_the_asset_type() {
+        // Inventory type LSL under an asset type that is not LSLText.
+        let by_inventory = Uuid::from_u128(0x841_0301);
+        let mut script = script_row(by_inventory, "by-inventory");
+        script.asset_type = 11;
+        // Asset type LSLText under an inventory type that is not LSL.
+        let by_asset = Uuid::from_u128(0x841_0302);
+        let mut not_script = script_row(by_asset, "by-asset");
+        not_script.inv_type = crate::notecard::INV_TYPE_NOTECARD;
+
+        // The group's door.
+        let (scene, local) = scene_with_items(vec![script.clone(), not_script.clone()]);
+        assert!(scene.remove_group(local), "the group leaves");
+        assert_eq!(
+            scene.take_script_ends(),
+            vec![(local, by_inventory)],
+            "a departure ends the row by its inventory type alone"
+        );
+
+        // The contents' door, both ways round.
+        let (scene, local) = scene_with_items(vec![script.clone(), not_script.clone()]);
+        assert_eq!(scene.remove_task_items(local, &[by_asset]), 1);
+        assert!(
+            scene.take_script_ends().is_empty(),
+            "a row that is not LSL by inventory type ends no script"
+        );
+        assert_eq!(scene.remove_task_items(local, &[by_inventory]), 1);
+        assert_eq!(
+            scene.take_script_ends(),
+            vec![(local, by_inventory)],
+            "the contents' door ends the row by its inventory type alone"
+        );
+
+        // The replacement's door.
+        let (scene, local) = scene_with_items(vec![script, not_script]);
+        let replacement = script_row(Uuid::from_u128(0x841_0303), "by-inventory");
+        let _answer = scene.add_task_item(local, replacement);
+        assert_eq!(
+            scene.take_script_ends(),
+            vec![(local, by_inventory)],
+            "the exclusive add ends the replaced row by its inventory type alone"
+        );
+    }
+
     /// The group's door: a departure records every LSL row the group holds,
     /// each against the part that holds it, and records nothing for a group
     /// with no script.
@@ -17773,13 +17926,15 @@ mod script_end_tests {
         );
     }
 
-    /// The `refuse` counter `ferroan_diag` keeps for one limit id, read out of
-    /// the same metrics text the region's status serves. Another test in this
-    /// module raises `script.exit-pending` too, so the reading is a delta and
-    /// not an absolute.
-    fn exit_pending_hits(text: &str) -> u64 {
+    /// The high-water counter `ferroan_diag::observe` keeps for one limit id,
+    /// read out of the same metrics text the region's status serves. The reading
+    /// is absolute and not a delta: every test in this binary shares one diag
+    /// state, `frame/tests/script_end_post_replay.rs` drives the same put-back
+    /// from another thread, and the mark opens once and stays open until the
+    /// backlog falls back below four fifths of the figure.
+    fn exit_pending_high_water(text: &str) -> u64 {
         let prefix = format!(
-            "ferroan_limit_hits_total{{limit=\"{}\",action=\"refuse\"}} ",
+            "ferroan_limit_hits_total{{limit=\"{}\",action=\"high-water\"}} ",
             ferroan_diag::SCRIPT_EXIT_PENDING
         );
         text.lines()
@@ -17787,48 +17942,54 @@ mod script_end_tests {
             .unwrap_or(0)
     }
 
-    /// The put-back is merged under the bound and not added to it.
+    /// The put-back retains every end and merges the two halves, and the
+    /// readout is what a backlog past the figure leaves behind.
+    ///
     /// `take_script_ends` empties the list before the frame posts and the store
     /// is shared, so ends another door records while the frame holds the batch
-    /// fill the list to the bound; a refused post then has to put two full
-    /// batches back. The older batch leads and stays to be retried, the ends
-    /// recorded since are the ones refused, and the list never carries twice
-    /// [`MAX_PENDING_SCRIPT_ENDS`] — which is what extending the list with both
-    /// halves did, and what a wedged script thread would grow by the bound on
-    /// every frame with the readout never firing on the batch itself.
+    /// are already on it; a refused post then puts two full batches back and the
+    /// pin loses neither. The older batch leads, being the older ends, and
+    /// nothing is dropped for crossing [`MAX_PENDING_SCRIPT_ENDS`] — a cap there
+    /// is the fault this row exists to remove, because the end it cut names a
+    /// session the script thread never retires.
     #[test]
-    fn the_put_back_is_merged_under_the_bound() {
+    fn the_put_back_retains_every_end_and_reports_the_backlog() {
         let (scene, local, _script, _note) = scene_with_rows();
         let bound = |base: u128| -> Vec<ScriptEnd> {
             (0..MAX_PENDING_SCRIPT_ENDS as u128)
                 .map(|index| (local, Uuid::from_u128(base + index)))
                 .collect()
         };
+
+        // Close any high-water mark another test in this binary left open, so
+        // the crossing below is this test's own.
+        scene.push_script_ends(vec![(local, Uuid::from_u128(0x841_3FFF))]);
+        assert_eq!(
+            scene.take_script_ends(),
+            vec![(local, Uuid::from_u128(0x841_3FFF))]
+        );
+
         let older = bound(0x841_4000);
         scene.record_script_ends(older.clone().into_iter());
         let batch = scene.take_script_ends();
-        assert_eq!(batch, older, "the frame holds a full bound's worth of ends");
+        assert_eq!(batch, older, "the frame holds a full figure's worth of ends");
 
-        // A full bound's worth recorded by another door while the batch is out,
-        // so the list is at the bound when the post comes back refused.
+        // A full figure's worth recorded by another door while the batch is out,
+        // so the list is past the figure when the post comes back refused.
         let newer = bound(0x841_5000);
-        let before = ferroan_diag::metrics();
         scene.record_script_ends(newer.iter().copied());
         scene.push_script_ends(batch);
 
         let taken = scene.take_script_ends();
-        assert!(
-            taken.len() <= MAX_PENDING_SCRIPT_ENDS,
-            "the list holds the bound and no more across the put-back, got {}",
-            taken.len()
-        );
+        let mut expected = older.clone();
+        expected.extend_from_slice(&newer);
         assert_eq!(
-            taken, older,
-            "the put-back batch leads and the ends recorded since are refused"
+            taken, expected,
+            "both halves come back whole, the older batch leading"
         );
         assert!(
-            exit_pending_hits(&ferroan_diag::metrics()) > exit_pending_hits(&before),
-            "the ends that did not fit report `script.exit-pending`"
+            exit_pending_high_water(&ferroan_diag::metrics()) > 0,
+            "a backlog past the figure reports `script.exit-pending`"
         );
     }
 }

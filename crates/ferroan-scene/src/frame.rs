@@ -38076,6 +38076,7 @@ mod tests {
     mod script_accounting_replay;
     mod script_end_post_replay;
     mod script_end_releases;
+    mod script_end_store_arms;
     mod script_rez_queue;
     mod set_home;
     mod simulator_data_replay;

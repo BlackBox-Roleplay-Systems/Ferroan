@@ -133,10 +133,10 @@ const CROWD_EARLY_LINE: &str = "kappa";
 const CROWD_LATE_LINE: &str = "lambda";
 
 /// The LSL rows the root holds that the region never starts. More than
-/// `MAX_PENDING_SCRIPT_ENDS` — 64, at `crates/ferroan-scene/src/stored_scene.rs`
-/// — so the group's walk, which answers the live parts root first and the rows
-/// of each part in order, puts the child's row past the bound a record side
-/// would have truncated at.
+/// `MAX_PENDING_SCRIPT_ENDS` — 64, at `crates/ferroan-scene/src/stored_scene.rs`,
+/// a readout figure and not a bound — so the group's walk, which answers the
+/// live parts root first and the rows of each part in order, puts the child's
+/// row past the figure a record side would have truncated at.
 const CROWD_INERT_ROWS: usize = 70;
 
 /// The subject's own line and the neighbour's: every assertion counts one of
@@ -877,25 +877,25 @@ fn a_taken_copy_keeps_speaking() {
     run(Leg::TakeCopy);
 }
 
-/// A linkset holding more script rows than the bound ends every one of its
-/// scripts, the row past the bound included.
+/// A linkset holding more script rows than `MAX_PENDING_SCRIPT_ENDS` ends every
+/// one of its scripts, the row past the figure included.
 ///
 /// The premise is the walk's order: the group's parts answer root first and
 /// the rows of each part in order, so the child's row is the last in the batch
 /// and sits past `MAX_PENDING_SCRIPT_ENDS` (64) while the early speaker's is
-/// the first. The two straddle the bound on purpose. A record side that
-/// truncated a departure's batch at the bound — which is what 64 used to do —
-/// ends the early one and leaves the late one held by the thread and still
-/// saying its line, on a script thread that is taking every command, because
-/// the truncation needs no wedged thread and only a big enough group.
+/// the first. The two straddle the figure on purpose. A record side that
+/// truncated a departure's batch at it — which is what 64 used to do — ends the
+/// early one and leaves the late one held by the thread and still saying its
+/// line, on a script thread that is taking every command, because the
+/// truncation needs no wedged thread and only a big enough group.
 ///
 /// The seventy-odd rows the region never starts are not decoration: the pin
 /// posts an end for every LSL row of every part, not only for the ones it has a
 /// session for (`RemoveScriptInstances` walks `m_scripts`, which
 /// `gatherScriptsAndQueryStates` fills from every `InvType == LSL` item), and
-/// the thread drops the uuids it does not hold. So the batch the bound has to
-/// carry is the group's row count, and a cap sized against the sessions would
-/// have been sized against the wrong number.
+/// the thread drops the uuids it does not hold. So the batch is the group's row
+/// count, and a cap sized against the sessions would have been sized against the
+/// wrong number.
 #[test]
 fn a_linkset_holding_more_script_rows_than_the_bound_ends_every_session() {
     let _runtime = tokio::runtime::Builder::new_multi_thread()

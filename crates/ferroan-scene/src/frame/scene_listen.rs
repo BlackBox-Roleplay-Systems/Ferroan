@@ -135,6 +135,23 @@ impl Scene {
         let (Some(item), Some(host)) = (call.item, self.scene_listen_host(call)) else {
             return SceneAnswer::Failed("llListen arrived without its item or its part".into());
         };
+        // The region has let this item go and its unload has not run yet
+        // (Q841), so the pin's `AddSavedListen` answers 0 under its `IsOurs()`
+        // guard (`LSLSystemAPI.cs` 5344 at Pin10 `7dbaf74dd6`) — the same guard
+        // every set-up the core keeps under the item's id takes
+        // (`WhileOurs`, 586-599). Without it a script that removed its own item
+        // and then called `llListen` on the surviving prim registered a listen
+        // after the drain had already forgotten the item's, and `end_session`
+        // never revisited the registration, so it outlived its session. The
+        // mark is set before the release runs (`frame/script_ends.rs`), so the
+        // call this refuses is the one the pin refuses.
+        if self
+            .script_runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.has_let_go(item))
+        {
+            return SceneAnswer::Value(SceneValue::Int(0));
+        }
         let key = Self::scene_listen_key(id).unwrap_or_default();
         SceneAnswer::Value(SceneValue::Int(self.listens.add(
             item,
