@@ -340,8 +340,9 @@ impl Scene {
     /// and stores nothing.
     ///
     /// Two arms of this body answer a failure and not the void, and neither
-    /// stores: [`gone_host`], because the pin's body dereferences `m_host`
-    /// with no check and throws where the body runs, and the call's missing
+    /// stores: [`gone_host`], for a call whose owner names no live part in
+    /// the store — not the pin's null host, which both write bodies answer by
+    /// returning at `LSLSystemAPI.cs` 2671 and 2677 — and the call's missing
     /// vector argument, which the pin's LSL signature always carries.
     ///
     /// What lands is the root's motion, through the part setter the pin's own
@@ -371,8 +372,8 @@ impl Scene {
             "llSetVelocity"
         };
         let nothing = SceneAnswer::Value(SceneValue::Void);
-        // The pin's body dereferences `m_host` with no check, so a gone host
-        // throws where the body runs and the engine stops the script.
+        // A gone host is a Ferroan state and not the pin's null host, which
+        // both write bodies answer by returning (2671, 2677).
         let Some(host) = self.scene_owner_local(&call.owner) else {
             return gone_host(name);
         };
@@ -639,15 +640,19 @@ fn worker_silence(name: &str, error: ferroan_physics::NativeError) -> SceneAnswe
     SceneAnswer::Failed(format!("{name}: the worker did not answer: {error}").into())
 }
 
-/// The pin's null host on a body that dereferences `m_host` with no check:
-/// `llSetVelocity` runs `m_host.ParentGroup.RootPart.SetVelocity(...)`
-/// (`LSLSystemAPI.cs` 2677) and `llSetAngularVelocity` its twin (2671), so a
-/// gone part throws where the body runs and the engine stops the script. The
-/// same answer Q480d's three dereferencing writes give
-/// (`scene_part_camera.rs`'s `gone_host`), and the three getters' null host is
-/// a different answer — `Vector3.Zero`, which each handler carries.
+/// A gone host answers a Ferroan failure, the shape [`worker_silence`] gives
+/// for the worker's two silences and the one Q480d's three dereferencing
+/// writes share (`scene_part_camera.rs`'s `gone_host`). It is **not** the
+/// pin's null host: both write bodies guard `m_host?.ParentGroup` and return
+/// on it — 2677 for `llSetVelocity`, 2671 for `llSetAngularVelocity` — so the
+/// pin's null host is its void and not a throw. Ferroan's arm answers a call
+/// whose owner names no live part in the store, which is neither of the two
+/// states the pin's guard tests, and the row answers that as a failure rather
+/// than as the pin's void. The three getters' null host is a different answer
+/// — `Vector3.Zero`, which each handler carries.
 fn gone_host(function: &str) -> SceneAnswer {
     SceneAnswer::Failed(
-        format!("{function}: the calling part is gone, which the pin's null host throws on").into(),
+        format!("{function}: the calling part is gone, a state the pin's bodies have no arm for")
+            .into(),
     )
 }
