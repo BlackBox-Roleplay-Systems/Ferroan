@@ -1304,11 +1304,12 @@ fn parse_double_en_us(field: &str) -> Result<f64, ConversionError> {
 /// `allow_thousands` is the one difference between this and the grammar the
 /// `restart` recognizer runs. `Utils.TryParseSingle` — the OpenMetaverse
 /// `float.TryParse` the pin's restart case calls at LLClientView.cs
-/// 11126–11136, measured against UtopiaSkye.OpenMetaverse 1.2.9 on .NET 10 and
-/// recorded in docs/found/Q726.md — parses under `NumberStyles.Float` alone, so
-/// it refuses the group comma [`parse_double_en_us`] skips. [`try_parse_single_omv`]
-/// is that variant; the symbol retry, the sign, the exponent and the
-/// leading-zero and underflow/overflow rules are the same on both sides.
+/// 11126–11136, measured against UtopiaSkye.OpenMetaverse 1.2.9 on .NET 10,
+/// its rows recorded in `fixtures/estate-restart/try-parse-single.txt` — parses
+/// under `NumberStyles.Float` alone in en-US, so it refuses the group comma
+/// [`parse_double_en_us`] skips. [`try_parse_single_omv`] is that variant; the
+/// symbol retry, the sign, the exponent and the leading-zero and
+/// underflow/overflow rules are the same on both sides.
 ///
 /// The `allow_thousands` arm is the same measured grammar
 /// `ferroan-region`'s `region_info_write` carries for the cap's String
@@ -1367,7 +1368,7 @@ fn parse_double_en_us_with(field: &str, allow_thousands: bool) -> Result<f64, Co
             // The lenient group separator: allowed in the integer part, only
             // after a digit, and skipped rather than counted. `Utils.TryParseSingle`
             // parses under `NumberStyles.Float` alone, so it refuses the comma
-            // wherever it sits (docs/found/Q726.md).
+            // wherever it sits (fixtures/estate-restart/try-parse-single.txt).
             if !allow_thousands || saw_dot || integer_digits == 0 {
                 return Err(ConversionError::Format);
             }
@@ -1399,8 +1400,9 @@ fn parse_double_en_us_with(field: &str, allow_thousands: bool) -> Result<f64, Co
 /// takes, so a mantissa too wide for an `f32` answers `±inf` exactly as the
 /// measured assembly does (`1e400` → `+inf`, `1e-400` → `0`, `3.4028236e38` →
 /// `+inf`). The `(int)timeSeconds` cast the case runs on the result is the
-/// region's, not this recognizer's; docs/found/Q726.md records the measured
-/// grammar and the cast's divergence on `NaN`/`±inf`.
+/// region's, not this recognizer's; the measured grammar is
+/// `fixtures/estate-restart/try-parse-single.txt` and docs/found/Q726.md
+/// records the cast's divergence on `NaN`/`±inf`.
 fn try_parse_single_omv(field: &str) -> Option<f32> {
     parse_double_en_us_with(field, false)
         .ok()
@@ -2341,8 +2343,10 @@ mod tests {
     /// `Utils.TryParseSingle` (the OpenMetaverse `float.TryParse` the restart
     /// case calls, LLClientView.cs 11132): `NumberStyles.Float` alone in en-US,
     /// then the `f32` narrowing. The rows are the ones the .NET 10 probe against
-    /// UtopiaSkye.OpenMetaverse 1.2.9 recorded (docs/found/Q726.md); finite
-    /// values compare exactly, the symbols do not.
+    /// UtopiaSkye.OpenMetaverse 1.2.9 recorded in
+    /// `fixtures/estate-restart/try-parse-single.txt`, every expectation below
+    /// being a row of that sample's OM column; finite values compare exactly,
+    /// the symbols do not.
     #[test]
     fn try_parse_single_omv_is_float_without_the_group_comma() {
         let finite = [
