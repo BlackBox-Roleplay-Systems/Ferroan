@@ -5,11 +5,16 @@
 //
 // A few sets use something of which the host has only one: http-requests binds
 // six fixed loopback TCP ports and probes an eighth closed, and linkinventory
-// deletes and recreates a fixed directory under the host's temp directory for
+// deleted and recreated a fixed directory under the host's temp directory for
 // each of its three sections. Two runs started on one computer reached those at
 // the same time and one died with "Address already in use" (measured: lane S,
 // Q503) or pulled a bytecode folder out from under the other. The numbers are
 // in the recordings, so they stay; the runs take turns instead.
+//
+// Q853 moved linkinventory's folder into each recording process's own working
+// directory, so the second collision above no longer arises from it. Its lock is
+// left standing: the ports below are still the host's, and this item did not
+// re-measure what else the set shares with another run.
 //
 // One lock for the whole host, on one file every worktree and every user of the
 // host finds: /tmp/ferroan-script-oracle-host.lock on Linux and macOS,
