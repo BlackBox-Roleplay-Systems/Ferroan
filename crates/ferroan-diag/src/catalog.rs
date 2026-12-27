@@ -139,6 +139,34 @@ pub const CLIENT_GROUP_REQUESTS: &str = "client.group-requests";
 /// counterpart, and a request past it is refused whole rather than answered
 /// partway.
 pub const CLIENT_GROUP_NAMES: &str = "client.group-names";
+/// The profile request bridges one circuit may have in flight (Q860, row
+/// P5.107): the four generic-message methods `UserProfileModule` registers
+/// (`UserProfileModule.cs` 433, 439, 440 and 445 at Pin10) — `avatarclassifiedsrequest`,
+/// `avatarpicksrequest`, `pickinforequest` and `avatarnotesrequest`. C# runs them
+/// on the client's `m_asyncPacketProcess` job queue, bounded at 5000 jobs per
+/// client and dropped past that (`JobEngine.cs` 66, 182-215), and each one holds
+/// one JSON-RPC call with a ten-second timeout
+/// (`WebUtil.PostToService(uri, request, 10000, true)`,
+/// `JsonRpcRequestManager.cs` 90). This counts the same shape of queue as
+/// `client.group-requests` and is a third one, because the two answer from
+/// different services and a flood of one must not be able to starve the other.
+/// The configured count is the bound and the observed count is the bridges in
+/// flight plus the one refused.
+pub const CLIENT_PROFILE_REQUESTS: &str = "client.profile-requests";
+/// The text one profile reply field carries (`client.profile-text-bytes`, Q860,
+/// row P5.107). Two of the four replies write a string through the one-argument
+/// `Utils.StringToBytes` overload, which has no cap of its own:
+/// `SendAvatarClassifiedReply`'s `Name` (`LLClientView.cs` 4430) and
+/// `SendPickInfoReply`'s `SimName` (4537). Both fields are `Variable 1` in the
+/// template, so the pin writes a one-byte length over text that can be longer
+/// and the reader takes the rest of the packet for the next field — the capture
+/// `fixtures/parcel-info/observations.json` records for `RegionInfo.SimName`
+/// (TB354). Ferroan cuts both to the width the template gives, 254 text bytes
+/// and the NUL on a character boundary, and reports the cut. The other four
+/// fields go through the two-argument overload at the width the pin passes and
+/// need no bound. The configured count is the bound and the observed count is
+/// the text's length in bytes before the cut.
+pub const CLIENT_PROFILE_TEXT_BYTES: &str = "client.profile-text-bytes";
 /// A server-initiated teleport command dropped for an agent whose circuit
 /// seat queue is full (Q482c). The pin's `EntityTransferModule.Teleport` and
 /// `TeleportHome` run synchronously and have no queue; Ferroan's frame-to-
@@ -2690,3 +2718,31 @@ pub const MAPUPLOAD_BUSY: &str = "mapupload.busy";
 /// range instead of reproducing either answer. The configured count is the
 /// bound and the observed count is the minutes the configuration asked for.
 pub const MAPUPLOAD_REFRESH_MINUTES: &str = "mapupload.refresh-minutes";
+
+/// The entries one region's profile cache holds (`region.profile-cache`, Q860,
+/// row P5.107). `UserProfileModule.m_profilesCache`
+/// (`UserProfileModule.cs` 59 at Pin10) is an
+/// `ExpiringCacheOS<UUID, UserProfileCacheEntry>(60000)`, and that constructor's
+/// argument is the purge interval in milliseconds and not a capacity
+/// (`ExpiringCacheOS.cs` 55-62): the dictionary is unbounded and keyed by the
+/// avatar ids that asked, so a viewer that asks for a thousand avatars'
+/// classifieds holds a thousand entries until the five-minute expiry sweeps
+/// them. Ferroan caps the entries at 1024 and the text they charge at sixteen
+/// mebibytes (`crates/ferroan-region/src/profiles.rs`), and a refused insert
+/// caches nothing while the reply still goes out — the pin's cache never gates a
+/// reply either, and `ParcelInfoCache` in `crates/ferroan-scene` set the same
+/// shape. The configured count is the bound and the observed count is the entry
+/// the insert would have added.
+pub const REGION_PROFILE_CACHE: &str = "region.profile-cache";
+
+/// The largest one profile service reply Ferroan reads
+/// (`region.profile-reply-bytes`, Q860, row P5.107).
+/// `WebUtil.ServiceOSDRequest` (`WebUtil.cs` 654-668 at Pin10) reads the whole
+/// body through a thirty-second cancellation source and caps nothing, so a
+/// service that answers a megabyte costs the region a megabyte per request. The
+/// bound is the one the profiles service itself puts on a request body
+/// (`ferroan_services::profiles::wire::MAX_RPC_BODY_BYTES`), which is the size a
+/// well-formed answer to one of its own methods can reach; a body past it is
+/// refused and the caller answers the pin's empty reply for a failed call. The
+/// configured count is the bound and the observed count is the body's length.
+pub const REGION_PROFILE_REPLY_BYTES: &str = "region.profile-reply-bytes";

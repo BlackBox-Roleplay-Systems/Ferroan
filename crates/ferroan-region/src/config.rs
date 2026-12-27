@@ -165,6 +165,20 @@ pub struct RegionConfig {
     /// Remote user aliases. Disabled unless `[Modules] UserAliasServices` is
     /// `RemoteUserAliasServicesConnector` and `[UserAliasService]` is present.
     pub alias: crate::alias::AliasClient,
+    /// The region's profile service connector (P5.107, Q860): `UserProfileModule`'s
+    /// `m_profilesCache` and its `rpc` field, read from `[UserProfiles]`
+    /// `ProfileServiceURL` by
+    /// [`ProfilesClient::from_config`](crate::profiles::ProfilesClient::from_config),
+    /// which leaves the connector off when the section is absent or the URI is
+    /// empty — the pin's two `Enabled = false` returns at `UserProfileModule.cs`
+    /// 281 and 291 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`. The four
+    /// generic-message methods the module registers in `OnNewClient` (433, 439,
+    /// 440 and 445) are answered only while
+    /// [`registered`](crate::profiles::ProfilesClient::registered) is true, which
+    /// is the module loader reaching `OnNewClient` at all. `AllowUserProfileWebURLs`
+    /// (305) gates the web images the module fetches for a classifieds or a pick
+    /// snapshot and nothing on this path fetches one, so it is not read here.
+    pub profiles: crate::profiles::ProfilesClient,
     /// `Scene.m_generateMaptiles` (P5.59, Q675): `[Map]` then `[Startup]`
     /// `GenerateMaptiles`, `Scene.cs` 1085–1089, default true, and the
     /// condition `RegisterRegionWithGrid` (2401–2426) puts in front of the tile
@@ -1061,6 +1075,7 @@ impl RegionConfig {
             hg_arrival: crate::hg_arrival::HgArrival::from_config(server)?,
             group_chat: crate::group_chat::Gate::from_config(server)?,
             alias: crate::alias::AliasClient::from_config(server)?,
+            profiles: crate::profiles::ProfilesClient::from_config(server)?,
             generate_maptiles,
             map_image: crate::map_upload::MapImageService::from_config(server)?,
             experience: crate::experience::ExperienceClient::off(),

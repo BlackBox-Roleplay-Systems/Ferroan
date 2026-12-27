@@ -68,6 +68,7 @@ mod ordinal_case;
 pub mod owners;
 pub mod parcel_id;
 pub mod parcel_properties;
+pub mod profiles;
 pub mod region_info_write;
 pub mod region_lifecycle;
 pub mod region_restart;

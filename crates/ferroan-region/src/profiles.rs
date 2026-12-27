@@ -1,0 +1,748 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Framework.Servers.HttpServer/JsonRpcRequestManager.cs (47-122,
+//     124-184)
+//   Source/OpenSim.Framework/WebUtil.cs (107, 113, 511-514, 584-696, 706-743,
+//     869-877)
+//   Source/OpenSim.Framework/ExpiringCacheOS.cs (34-68, 101-144, 168-199,
+//     286-323)
+//   Source/OpenSim.Framework/UserProfiles.cs (70-86, 126-138)
+//   Source/OpenSim.Region.CoreModules/Avatar/UserProfiles/UserProfileModule.cs
+//     (48, 59, 64, 275-315, 1918-1934)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// The JSON writer and reader are the LLSD-JSON layer of
+// `crates/ferroan-services/src/profiles/wire`, measured against
+// `fixtures/profiles/scalars.json` and `fixtures/profiles/members.json`, both
+// recorded by `tools/profiles-oracle` at that revision. Ferroan changes:
+// Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! The region's profile service connector and its profile cache (Q860, row
+//! P5.107): `UserProfileModule`'s `rpc` field and its `m_profilesCache`, as the
+//! client side of the JSON-RPC profiles route the grid already runs
+//! (`crates/ferroan-services/src/profiles`, P1.11a–e).
+//!
+//! The module holds one `JsonRpcRequestManager` (64) and one
+//! `ExpiringCacheOS<UUID, UserProfileCacheEntry>(60000)` (59). Both overloads of
+//! `JsonRpcRequest` are here: the model-object overload the notes and the pick
+//! info calls use, and the raw-OSD overload the classifieds and the picks list
+//! calls use. They differ in what they do with the reply and nothing else — the
+//! request envelope, the transport and the three reads after it are the same code
+//! in the pin (`JsonRpcRequestManager.cs` 65-122 and 142-184), and so are they
+//! here.
+//!
+//! `GetUserProfileServerURI` (1918-1934) has two halves. The local one returns
+//! the configured `ProfileServerUri` and `false`; the foreign one asks the user
+//! management module for the avatar's own `ProfileServerURI` and returns `true`.
+//! Ferroan reads the local half only — `IsLocalGridUser` and `GetUserServerURL`
+//! are the user management module's, and that module is not ported for profiles
+//! — so [`ProfilesClient::server_uri`] is the configured endpoint and
+//! [`ProfilesClient::is_local`] is true while the connector is registered.
+//! [docs/found/Q860.md](../../../docs/found/Q860.md) records the split, and the
+//! hypergrid leg of `PickInfoRequest` (1071-1107) is on the far side of it.
+//!
+//! The cache is the pin's, with two bounds the pin does not have.
+//! `ExpiringCacheOS`'s constructor argument is a **purge interval in
+//! milliseconds**, not a capacity (`ExpiringCacheOS.cs` 55-62): 60000 is the
+//! sixty seconds between sweeps, and a sweep drops an entry whose expiry —
+//! `AddOrUpdate(key, value, 300)` at `UserProfileModule.cs` 603, 952 and 1118 —
+//! is strictly before now. The dictionary itself is unbounded, keyed by the
+//! avatar ids that asked. Ferroan keeps the interval and the expiry and caps both
+//! the entries and the text they hold, because a viewer can drive the key count
+//! and every entry's text came from a service reply
+//! ([`PROFILE_CACHE_CAP`] and [`PROFILE_CACHE_TEXT_CAP`]). A refused insert
+//! caches nothing and the reply still goes out, which is the pin's own shape —
+//! its cache never gates a reply either — and the precedent
+//! `ParcelInfoCache` in `crates/ferroan-scene/src/parcels/info.rs` sets.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use ferroan_config::Config;
+use ferroan_diag::{self, Kind};
+use ferroan_services::profiles::UserProfilePick;
+use ferroan_services::profiles::wire::{
+    MAX_RPC_DEPTH, Osd, OsdMembers, deserialize_json, deserialize_members, serialize_json_string,
+};
+use uuid::Uuid;
+
+use crate::config::{RegionConfigError, check_uri, value};
+
+/// `PROFILECACHEEXPIRE` (`UserProfileModule.cs` 48): the three hundred seconds
+/// `AddOrUpdate(targetID, uce, PROFILECACHEEXPIRE)` gives an entry, which
+/// `ExpiringCacheOS.AddOrUpdate(key, value, expireSeconds)` (168-177) turns into
+/// milliseconds because the constructor's sweep interval is in milliseconds.
+pub const PROFILE_CACHE_EXPIRE: Duration = Duration::from_secs(300);
+
+/// The purge interval `new ExpiringCacheOS<UUID, UserProfileCacheEntry>(60000)`
+/// (59) sets: `MINEXPIRECHECK` is 500 and 60000 is above it, so `m_expire` is
+/// 60000 milliseconds and `CheckTimer` arms a one-shot timer that re-arms itself
+/// every sixty seconds while entries remain (`ExpiringCacheOS.cs` 65-68 and
+/// 101-144).
+pub const PROFILE_CACHE_PURGE: Duration = Duration::from_secs(60);
+
+/// Ferroan's cap on the entries the cache holds. The pin's is unbounded.
+///
+/// One entry is one avatar's classifieds list, picks list and pick records, and
+/// a region can be asked for any avatar's. A thousand covers the avatars one
+/// region holds at once with room for the ones that logged out inside the five
+/// minutes an entry lives; the thousand-and-first is refused with a readout and
+/// caches nothing, so its own reply still goes out and the next request for that
+/// avatar asks the service again.
+pub const PROFILE_CACHE_CAP: usize = 1024;
+
+/// Ferroan's cap on the text the held entries charge, in bytes.
+///
+/// [`PROFILE_CACHE_CAP`] alone bounds the key count and not what each entry
+/// holds: every string came from a service reply, and one reply may carry a
+/// megabyte of it. Sixteen mebibytes is sixteen replies' worth at
+/// [`MAX_PROFILE_REPLY`], so the cache cannot hold more text than sixteen full
+/// answers while the entry cap cannot be reached by text alone; either refusal
+/// caches nothing and reports.
+pub const PROFILE_CACHE_TEXT_CAP: u64 = 16 * 1024 * 1024;
+
+/// The bound on one service reply. `WebUtil.ServiceOSDRequest` (654-664) reads
+/// the whole body through a thirty-second cancellation source and caps nothing;
+/// Ferroan caps it at the service's own request bound, one mebibyte
+/// (`ferroan_services::profiles::wire::MAX_RPC_BODY_BYTES`), and reports a body
+/// past it.
+pub const MAX_PROFILE_REPLY: usize = 1024 * 1024;
+
+/// `JsonRpcRequest`'s `WebUtil.PostToService(uri, request, 10000, true)`
+/// (`JsonRpcRequestManager.cs` 90 and 158): the ten seconds
+/// `GetNewGlobalHttpClient(timeout)` gives the whole call, timeouts included.
+pub const PROFILE_RPC_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// `CanonicalizeResults`' two bare-word bodies (`WebUtil.cs` 717-725): the
+/// service may answer the literal text `true` or `false` instead of a JSON map,
+/// and both are compared case-insensitively.
+fn bare_word(body: &str) -> Option<bool> {
+    let lowered = body.trim();
+    if lowered.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if lowered.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Why a JSON-RPC call answered nothing. Every variant is the pin's `false`
+/// return from `JsonRpcRequestManager.JsonRpcRequest`: the caller answers the
+/// same empty reply for all of them, and the variant says which readout to
+/// write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileError {
+    /// The POST failed, or the service answered a non-2xx status
+    /// (`EnsureSuccessStatusCode`, `WebUtil.cs` 652).
+    Transport,
+    /// The reply body is past [`MAX_PROFILE_REPLY`].
+    Body(u64),
+    /// The reply body is not JSON, or is not the map the pin's reads want.
+    Malformed,
+    /// The reply carried an `error` member (`JsonRpcRequestManager.cs` 106-111
+    /// and 174-180).
+    Remote,
+}
+
+impl std::fmt::Display for ProfileError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Transport => formatter.write_str("the profile service call failed"),
+            Self::Body(bytes) => write!(
+                formatter,
+                "the profile service reply is {bytes} bytes, past the {MAX_PROFILE_REPLY} bound"
+            ),
+            Self::Malformed => {
+                formatter.write_str("the profile service reply is not a JSON-RPC result")
+            }
+            Self::Remote => formatter.write_str("the profile service answered an error"),
+        }
+    }
+}
+
+/// One cached avatar, `UserProfileCacheEntry` (`UserProfiles.cs` 126-138) with
+/// the three fields Q860's part reads. `picksList` and `classifiedsLists` are
+/// C# `Dictionary<UUID, string>`, and the two replies that carry them iterate in
+/// insertion order, so they are held as vectors of pairs. `picks` is the
+/// `Dictionary<UUID, UserProfilePick>` `PickInfoRequest` reads by id. The other
+/// fields — `classifieds`, `props`, `avatarGroups`, `born`, `membershipType`,
+/// `flags` and `ClientsWaitingProps` — belong to `RequestAvatarProperties` and
+/// to the classifieds management path, which are the rest of the row.
+#[derive(Clone, Default)]
+pub struct ProfileCacheEntry {
+    pub picks_list: Option<Vec<(Uuid, String)>>,
+    pub picks: Option<HashMap<Uuid, UserProfilePick>>,
+    pub classifieds_lists: Option<Vec<(Uuid, String)>>,
+}
+
+/// The text one entry charges, in bytes: the ids' sixteen bytes each and every
+/// string's UTF-8 length. The same measure [`ProfileCache::insert`] commits and
+/// [`ProfileCache::refusal`] tests, so a decision and its commit cannot disagree.
+fn entry_charge(entry: &ProfileCacheEntry) -> u64 {
+    let mut total = 0u64;
+    for lists in [&entry.picks_list, &entry.classifieds_lists] {
+        if let Some(rows) = lists {
+            total += rows.len() as u64 * 16;
+            total += rows.iter().map(|(_, name)| name.len() as u64).sum::<u64>();
+        }
+    }
+    if let Some(picks) = &entry.picks {
+        total += picks.len() as u64 * 16;
+        total += picks.values().map(pick_charge).sum::<u64>();
+    }
+    total
+}
+
+/// One pick record's text, the seven string fields of `UserProfilePick`
+/// (`UserProfiles.cs` 70-86) plus its id.
+fn pick_charge(pick: &UserProfilePick) -> u64 {
+    16 + pick.name.len() as u64
+        + pick.original_name.len() as u64
+        + pick.desc.len() as u64
+        + pick.parcel_name.len() as u64
+        + pick.sim_name.len() as u64
+        + pick.global_pos.len() as u64
+        + pick.gatekeeper.len() as u64
+}
+
+#[derive(Clone)]
+struct Entry {
+    value: ProfileCacheEntry,
+    expires: Instant,
+}
+
+/// The pin's `m_profilesCache` (`UserProfileModule.cs` 59): an expiring cache of
+/// profile entries, owned by the connector and shared by every request bridge, so
+/// it is behind a mutex and every critical section is a clone out or an insert in
+/// with no `await` inside one.
+///
+/// The sweep is lazy. The pin arms a `System.Threading.Timer` that fires every
+/// sixty seconds; Ferroan has no timer thread for a cache the frame does not own,
+/// so [`ProfileCache::sweep`] runs at the head of every `get` and `insert`
+/// against the same sixty seconds and drops what the pin's `Purge` would have
+/// dropped. A cache nothing touches is never swept and holds what it was given,
+/// which is the one difference a reader can see: an entry past its expiry but
+/// before the sweep still answers, exactly as the pin's does, because
+/// `TryGetValue` never tests the expiry either (`ExpiringCacheOS.cs` 286-294).
+#[derive(Default)]
+pub struct ProfileCache {
+    entries: HashMap<Uuid, Entry>,
+    text_bytes: u64,
+    purge_at: Option<Instant>,
+}
+
+impl ProfileCache {
+    /// `TryGetValue(targetID, out uce)` (`ExpiringCacheOS.cs` 286-294): a present
+    /// key answers a copy and refreshes nothing. The three-argument
+    /// `ContainsKey(key, expireMS)` extends the expiry and this path never uses
+    /// it; the module's three readers all call the two-argument `TryGetValue`.
+    pub fn get(&mut self, id: Uuid, now: Instant) -> Option<ProfileCacheEntry> {
+        self.sweep(now);
+        self.entries.get(&id).map(|entry| entry.value.clone())
+    }
+
+    /// `AddOrUpdate(targetID, uce, PROFILECACHEEXPIRE)` (603, 952, 1118): the
+    /// entry replaces whatever the key held and its expiry is now plus
+    /// [`PROFILE_CACHE_EXPIRE`]. A refused insert caches nothing
+    /// ([`ProfileCache::refusal`]) and the caller's reply still goes out.
+    pub fn insert(&mut self, id: Uuid, value: ProfileCacheEntry, now: Instant) {
+        self.sweep(now);
+        let charge = entry_charge(&value);
+        if let Some((limit, observed)) = self.refusal(&id, charge) {
+            ferroan_diag::refuse(
+                ferroan_diag::REGION_PROFILE_CACHE,
+                Kind::Hard,
+                limit,
+                observed,
+                "profiles",
+            );
+            return;
+        }
+        self.text_bytes = self.total_if_inserted(&id, charge);
+        self.entries.insert(
+            id,
+            Entry {
+                value,
+                expires: now + PROFILE_CACHE_EXPIRE,
+            },
+        );
+        if self.purge_at.is_none() {
+            self.purge_at = Some(now + PROFILE_CACHE_PURGE);
+        }
+    }
+
+    /// The write-back `PickInfoRequest` runs (1111-1119): the cached entry's pick
+    /// records with `pick` set under its own id, or a fresh entry holding that
+    /// one record. The pin's `uce.picks ??= new
+    /// Dictionary<UUID, UserProfilePick>();` keeps the lists an earlier request
+    /// cached beside it, and so does this.
+    pub fn merge_pick(&mut self, id: Uuid, pick: UserProfilePick, now: Instant) {
+        let mut entry = self.get(id, now).unwrap_or_default();
+        entry
+            .picks
+            .get_or_insert_with(HashMap::new)
+            .insert(pick.pick_id, pick);
+        self.insert(id, entry, now);
+    }
+
+    /// The bound an insert would hit, as `(limit, observed)`, or `None` when the
+    /// insert lands: the entry cap first — a new key at the cap — then the text
+    /// bound's total.
+    pub fn refusal(&self, id: &Uuid, charge: u64) -> Option<(u64, u64)> {
+        if !self.entries.contains_key(id) && self.entries.len() >= PROFILE_CACHE_CAP {
+            return Some((
+                PROFILE_CACHE_CAP as u64,
+                u64::try_from(self.entries.len() + 1).unwrap_or(u64::MAX),
+            ));
+        }
+        let total = self.total_if_inserted(id, charge);
+        if total > PROFILE_CACHE_TEXT_CAP {
+            return Some((PROFILE_CACHE_TEXT_CAP, total));
+        }
+        None
+    }
+
+    fn total_if_inserted(&self, id: &Uuid, charge: u64) -> u64 {
+        match self.entries.get(id) {
+            Some(old) => self
+                .text_bytes
+                .saturating_sub(entry_charge(&old.value))
+                .saturating_add(charge),
+            None => self.text_bytes.saturating_add(charge),
+        }
+    }
+
+    /// `Purge` (`ExpiringCacheOS.cs` 101-144) at the lazy tick: entries whose
+    /// expiry is strictly before `now` go, the timer re-arms sixty seconds later
+    /// while entries remain, and it disposes when the cache empties, to be armed
+    /// again by the next insert.
+    fn sweep(&mut self, now: Instant) {
+        if !self.purge_at.is_some_and(|at| now >= at) {
+            return;
+        }
+        let mut freed = 0u64;
+        self.entries.retain(|_, entry| {
+            if entry.expires >= now {
+                true
+            } else {
+                freed = freed.saturating_add(entry_charge(&entry.value));
+                false
+            }
+        });
+        self.text_bytes = self.text_bytes.saturating_sub(freed);
+        if self.entries.is_empty() {
+            self.purge_at = None;
+        } else {
+            self.purge_at = Some(now + PROFILE_CACHE_PURGE);
+        }
+    }
+
+    /// The entries held, for a test's count and for the connector's own status.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// [`ProfileCache::len`] is zero.
+    pub fn is_empty(&self) -> bool {
+        self.entries.len() == 0
+    }
+}
+
+/// No `Debug`: the endpoint is a configured service address.
+#[derive(Clone, Default)]
+pub struct ProfilesClient {
+    source: Option<Source>,
+    cache: Arc<Mutex<ProfileCache>>,
+}
+
+#[derive(Clone)]
+struct Source {
+    endpoint: String,
+    http: reqwest::Client,
+}
+
+impl ProfilesClient {
+    /// `UserProfileModule.Initialise` (275-315): no `[UserProfiles]` section
+    /// leaves the module off, and so does a section whose `ProfileServiceURL` is
+    /// empty or absent — the pin's two `Enabled = false` returns at 284 and 293.
+    /// A URI the pin's `new OSHTTPURI(ProfileServerUri, true)` (297) would not
+    /// resolve throws and stops the region's start (301); Ferroan checks the URI
+    /// without resolving it, as the region's other service URIs are checked, and a
+    /// URI it refuses is an error here for the same reason.
+    ///
+    /// `AllowUserProfileWebURLs` (306) gates the web images the module fetches for
+    /// a classifieds or a pick snapshot, and nothing on this path fetches one, so
+    /// it is not read here either.
+    pub fn from_config(config: &Config) -> Result<Self, RegionConfigError> {
+        if !config.section_names().any(|name| name == "UserProfiles") {
+            return Ok(Self::default());
+        }
+        let uri = config
+            .get("UserProfiles", "ProfileServiceURL")
+            .unwrap_or("")
+            .trim();
+        if uri.is_empty() {
+            return Ok(Self::default());
+        }
+        check_uri(uri).map_err(|why| value("UserProfiles", "ProfileServiceURL", why))?;
+        let http = reqwest::Client::builder()
+            .timeout(PROFILE_RPC_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| {
+                value(
+                    "UserProfiles",
+                    "ProfileServiceURL",
+                    "could not open HTTP client",
+                )
+            })?;
+        Ok(Self {
+            source: Some(Source {
+                endpoint: uri.to_owned(),
+                http,
+            }),
+            cache: Arc::new(Mutex::new(ProfileCache::default())),
+        })
+    }
+
+    /// The module's `Enabled`, which every one of the four handlers tests before
+    /// it reads anything: the four registrations (`UserProfileModule.cs` 433,
+    /// 439, 440 and 445) happen in `OnNewClient`, which the module loader reaches
+    /// only while `Initialise` set `Enabled`.
+    pub fn registered(&self) -> bool {
+        self.source.is_some()
+    }
+
+    /// `GetUserProfileServerURI`'s local half (1928-1933): the configured
+    /// endpoint, and "not foreign". An unregistered connector has no endpoint,
+    /// which is the empty string every caller tests with `IsNullOrWhiteSpace`.
+    pub fn server_uri(&self) -> &str {
+        self.source
+            .as_ref()
+            .map_or("", |source| source.endpoint.as_str())
+    }
+
+    /// [`Self::server_uri`]'s companion: the module's answer to "is this avatar
+    /// foreign", true here only in the sense that the question is never asked.
+    pub fn is_local(&self) -> bool {
+        true
+    }
+
+    /// The shared cache, as a handle every request bridge can hold.
+    pub fn cache(&self) -> Arc<Mutex<ProfileCache>> {
+        Arc::clone(&self.cache)
+    }
+
+    /// `JsonRpcRequest(ref OSD data, method, uri, jsonId)`
+    /// (`JsonRpcRequestManager.cs` 142-184) — the raw-OSD overload the
+    /// classifieds and the picks list calls use. `params` goes out as the request's
+    /// `params` member and the answer is the reply's `_Result` map, which is the
+    /// whole JSON-RPC envelope the service answered; the caller then reads `result`
+    /// out of it (`UserProfileModule.cs` 570 and 931).
+    ///
+    /// The `error` branch's `data = osdtmp` (176) is not carried: every caller
+    /// answers its empty reply on the `false` return and never reads `data` again,
+    /// so the assignment is dead in all four.
+    pub async fn request_osd(
+        &self,
+        method: &str,
+        params: &Osd,
+        json_id: &str,
+    ) -> Result<Osd, ProfileError> {
+        let response = self.call(method, params, json_id).await?;
+        if response.contains_key("error") {
+            return Err(ProfileError::Remote);
+        }
+        Ok(response)
+    }
+
+    /// `JsonRpcRequest(ref object parameters, method, uri, jsonId)`
+    /// (`JsonRpcRequestManager.cs` 65-122) — the model-object overload the notes
+    /// and the pick info calls use. `params` is the model's members
+    /// (`OSD.SerializeMembers`), and on success the reply's `result` map is read
+    /// back into a fresh instance of the same model (`OSD.DeserializeMembers`,
+    /// 120). A `result` that is not a map is [`ProfileError::Malformed`], as the
+    /// pin's `is not OSDMap resultmap` test makes it.
+    pub async fn request_members<T: OsdMembers>(
+        &self,
+        method: &str,
+        params: &T,
+        json_id: &str,
+    ) -> Result<T, ProfileError> {
+        let response = self.call(method, &params.to_osd(), json_id).await?;
+        if response.contains_key("error") {
+            return Err(ProfileError::Remote);
+        }
+        let result = response.get("result");
+        if !matches!(result, Osd::Map(_)) {
+            return Err(ProfileError::Malformed);
+        }
+        Ok(deserialize_members::<T>(result))
+    }
+
+    /// The transport, the envelope and the three reads both overloads share:
+    /// `PostToService` (`WebUtil.cs` 511-514) into `ServiceOSDRequest` (584-696),
+    /// `CanonicalizeResults` (706-743), then `_Result` must be a map
+    /// (`JsonRpcRequestManager.cs` 99-104 and 167-172).
+    async fn call(&self, method: &str, params: &Osd, json_id: &str) -> Result<Osd, ProfileError> {
+        let Some(source) = self.source.as_ref() else {
+            return Err(ProfileError::Transport);
+        };
+        let mut request = Osd::map();
+        request.insert("jsonrpc", Osd::String("2.0".to_owned()));
+        request.insert("id", Osd::String(json_id.to_owned()));
+        request.insert("method", Osd::String(method.to_owned()));
+        request.insert("params", params.clone());
+        let body = serialize_json_string(&request).into_bytes();
+        let response = source
+            .http
+            .post(&source.endpoint)
+            .header(reqwest::header::CONTENT_TYPE, "application/json-rpc")
+            .header(reqwest::header::CONNECTION, "close")
+            .header(OPENSIM_REQUEST_ID, request_number().to_string())
+            .body(body)
+            .send()
+            .await
+            .map_err(|_| ProfileError::Transport)?;
+        if !response.status().is_success() {
+            return Err(ProfileError::Transport);
+        }
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|_| ProfileError::Transport)?;
+        if bytes.len() > MAX_PROFILE_REPLY {
+            ferroan_diag::refuse(
+                ferroan_diag::REGION_PROFILE_REPLY_BYTES,
+                Kind::Hard,
+                MAX_PROFILE_REPLY as u64,
+                bytes.len() as u64,
+                "profiles",
+            );
+            return Err(ProfileError::Body(bytes.len() as u64));
+        }
+        let outer = canonicalize(&bytes)?;
+        match outer.get("_Result") {
+            Osd::Map(map) => Ok(Osd::Map(map.clone())),
+            // `WebUtil.ErrorResponseMap` (869-877) answers a failed transport with
+            // `Success` and `Message` and no `_Result`, which is the pin's
+            // `is not OSDMap response` at 99 and 167.
+            _ => Err(ProfileError::Malformed),
+        }
+    }
+}
+
+/// `CanonicalizeResults` (`WebUtil.cs` 706-743): the four default members
+/// `Success`, `success`, `_RawResult` and `_Result`, the two bare words, and a
+/// body that parses to a map becoming `_Result`. A body that does not parse is not
+/// an error here — "we're just guessing anyway" (738) — and leaves `_Result` the
+/// empty map, which the caller's `is not OSDMap` test passes and whose missing
+/// `result` then fails. The two bare words both leave it empty, so both reach the
+/// caller as the same malformed answer.
+fn canonicalize(bytes: &[u8]) -> Result<Osd, ProfileError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| ProfileError::Malformed)?;
+    let mut outer = Osd::map();
+    outer.insert("Success", Osd::Boolean(true));
+    outer.insert("success", Osd::Boolean(true));
+    outer.insert("_RawResult", Osd::String(text.to_owned()));
+    outer.insert("_Result", Osd::map());
+    if bare_word(text) == Some(false) {
+        outer.insert("Success", Osd::Boolean(false));
+        outer.insert("success", Osd::Boolean(false));
+        return Ok(outer);
+    }
+    if let Ok(Osd::Map(map)) = deserialize_json(bytes, MAX_RPC_DEPTH) {
+        outer.insert("_Result", Osd::Map(map));
+    }
+    Ok(outer)
+}
+
+/// `UUID.Random().ToString()`, the `jsonId` all four call sites pass
+/// (`UserProfileModule.cs` 563, 924, 1060 and 1419).
+pub fn random_json_id() -> String {
+    Uuid::new_v4().to_string()
+}
+
+/// `WebUtil.OSHeaderRequestID` (`WebUtil.cs` 113 at Pin10), the header
+/// `ServiceOSDRequest` adds to every outgoing service call (649).
+const OPENSIM_REQUEST_ID: &str = "opensim-request-id";
+
+/// `WebUtil.RequestNumber` (107), the process-wide counter `ServiceOSDRequest`
+/// reads before the call (586) and writes back after it, so the region's first
+/// profile call carries `0`. The pin's is a plain `static int` reached from one
+/// thread at a time; every bridge here is a task, so the counter is atomic and
+/// each call carries the value `fetch_add` returned before it.
+static REQUEST_NUMBER: AtomicU64 = AtomicU64::new(0);
+
+/// The id the next service call carries.
+fn request_number() -> u64 {
+    REQUEST_NUMBER.fetch_add(1, Ordering::Relaxed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use tokio::sync::mpsc::UnboundedReceiver;
+
+    /// What one request reached the stub with.
+    struct Captured {
+        headers: Vec<(String, String)>,
+        body: String,
+    }
+
+    /// A stub of the profiles service's one route: it answers one canned envelope
+    /// and hands the request it was sent back to the test. It is routed on the
+    /// path the real service routes, so a client whose endpoint drifts is answered
+    /// 404 rather than the canned body on a path nothing serves.
+    async fn stub() -> (std::net::SocketAddr, UnboundedReceiver<Captured>) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Captured>();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let app = axum::Router::new().route(
+                "/",
+                axum::routing::post(move |headers: axum::http::HeaderMap, body: String| {
+                    let tx = tx.clone();
+                    async move {
+                        let _ = tx.send(Captured {
+                            headers: headers
+                                .iter()
+                                .map(|(name, value)| {
+                                    (
+                                        name.as_str().to_owned(),
+                                        value.to_str().unwrap_or_default().to_owned(),
+                                    )
+                                })
+                                .collect(),
+                            body,
+                        });
+                        (
+                            axum::http::StatusCode::OK,
+                            [(axum::http::header::CONTENT_TYPE, "application/json")],
+                            r#"{"result":[{"classifieduuid":"00000000-0000-0000-0000-00000000000a","name":"East Ad"}]}"#,
+                        )
+                    }
+                }),
+            );
+            axum::serve(listener, app).await.unwrap()
+        });
+        (addr, rx)
+    }
+
+    /// The request the pin's `ServiceOSDRequest` (584-696) sends: the four-member
+    /// JSON-RPC envelope, `application/json-rpc`, `Connection: close` and the
+    /// `opensim-request-id` header its `RequestNumber` (107) feeds. The reply is
+    /// read back through the same `canonicalize` every call goes through, so a
+    /// body the stub answered is also a witness that the answer reaches the
+    /// caller's `result`.
+    #[tokio::test]
+    async fn a_call_carries_the_pins_headers_and_envelope() {
+        let (addr, mut rx) = stub().await;
+        let config = Config::parse(&format!(
+            "[UserProfiles]\nProfileServiceURL=http://{addr}/\n"
+        ))
+        .expect("the ini");
+        let client = ProfilesClient::from_config(&config).expect("the connector");
+        assert!(client.registered(), "the section is there");
+        assert_eq!(client.server_uri(), format!("http://{addr}/"));
+
+        let mut params = Osd::map();
+        params.insert("creatorId", Osd::Uuid(Uuid::from_u128(0x02)));
+        let answer = client
+            .request_osd("avatarclassifiedsrequest", &params, "fixed-id")
+            .await
+            .expect("the call");
+        assert!(answer.contains_key("result"), "the envelope came back");
+
+        let captured = rx.recv().await.expect("the request");
+        let header = |name: &str| {
+            captured
+                .headers
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(header("content-type"), Some("application/json-rpc"));
+        assert_eq!(header("connection"), Some("close"));
+        let request_id = header(OPENSIM_REQUEST_ID).expect("the request id");
+        assert!(
+            !request_id.is_empty() && request_id.bytes().all(|byte| byte.is_ascii_digit()),
+            "the request id is the pin's counter, and not a UUID: {request_id}"
+        );
+
+        let body = deserialize_json(captured.body.as_bytes(), MAX_RPC_DEPTH).expect("the body");
+        assert_eq!(body.get("jsonrpc").as_string(), "2.0");
+        assert_eq!(body.get("id").as_string(), "fixed-id");
+        assert_eq!(body.get("method").as_string(), "avatarclassifiedsrequest");
+        assert!(
+            matches!(body.get("params"), Osd::Map(members) if members.len() == 1),
+            "the params are the one member the handler builds"
+        );
+    }
+
+    /// The counter is the pin's and not a UUID: two calls in one region carry two
+    /// different ids, and a third carries the one after them.
+    #[tokio::test]
+    async fn every_call_carries_the_next_request_number() {
+        let (addr, mut rx) = stub().await;
+        let config = Config::parse(&format!(
+            "[UserProfiles]\nProfileServiceURL=http://{addr}/\n"
+        ))
+        .expect("the ini");
+        let client = ProfilesClient::from_config(&config).expect("the connector");
+        for _ in 0..3 {
+            client
+                .request_osd("avatarpicksrequest", &Osd::map(), "id")
+                .await
+                .expect("the call");
+        }
+        let mut ids = Vec::new();
+        for _ in 0..3 {
+            let captured = rx.recv().await.expect("the request");
+            ids.push(
+                captured
+                    .headers
+                    .into_iter()
+                    .find(|(key, _)| key == OPENSIM_REQUEST_ID)
+                    .map(|(_, value)| value)
+                    .expect("the request id"),
+            );
+        }
+        let numbers: Vec<u64> = ids
+            .iter()
+            .map(|id| id.parse().expect("a decimal counter"))
+            .collect();
+        assert!(
+            numbers.windows(2).all(|pair| pair[1] > pair[0]),
+            "the counter moves forward: {numbers:?}"
+        );
+    }
+}
