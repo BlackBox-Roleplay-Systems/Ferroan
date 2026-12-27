@@ -2428,8 +2428,15 @@ pub(crate) enum ScriptFieldEdit {
     /// `CollisionSoundType` from the key alone (1702-1707: `-1` for the
     /// all-ones key, `0` for the zero key, `1` for any other), so the type is
     /// not carried and the arm recomputes it; `CollisionSoundVolume`'s setter
-    /// takes a negative volume as `0.0f` (1721-1724), which the clamp above it
-    /// makes unreachable and the arm keeps anyway. The pin's
+    /// stores `0.0f` for any volume that fails `value >= 0` (1721-1724), and the
+    /// clamp above it does **not** make that branch unreachable. .NET's
+    /// `Math.Clamp` compares with the operators, so the NaN `llSqrt(-1.0)`
+    /// produces passes it exactly as it passes `PrimSetDamage`'s clamp (9877,
+    /// which this row's `dm-nan` case measures against the pin), and a NaN fails
+    /// `>= 0` in C# and in Rust alike and stores `0.0` in both. A finite negative
+    /// the clamp does refuse, so the arm keeps the branch for the NaN and not for
+    /// the negative, and `the_collision_sound_write_derives_the_type_and_guards_the_volume`
+    /// holds both. The pin's
     /// `aggregateScriptEvents()` (5451-5502) rebuilds the part's script-event
     /// mask and schedules one full update for a **child**; Ferroan carries no
     /// declared-event mask, so neither half is here and the arm carries the
@@ -13267,6 +13274,88 @@ mod flag_tests {
         assert!(scene.remove_group(root_id));
         assert!(!scene.group_flag_write_is_a_noop(&edit));
     }
+
+    /// Q504's FIX 4 on its second variant, and the one its doc argues rather
+    /// than shows. `ScriptStatusFlags` names two of the four bits and leaves the
+    /// temporary bit to the group, so a skip there stores nothing and offers
+    /// nothing and [`a_group_that_stands_at_the_status_write_is_a_noop`] says
+    /// so. `PRIM_TEMP_ON_REZ` names the bit the storage dance reads, and the
+    /// dance is the one thing a skip leaves behind: it queues a delete for a
+    /// temporary group and cancels one for a permanent. The skip is unobservable
+    /// only while the queue already agrees with the bit, which is what this pins
+    /// on both sides — the bit standing with its delete queued, and the group
+    /// standing permanent with nothing queued — by answering the guard and then
+    /// running the write anyway and comparing the queue. Against a
+    /// `queue_storage_delete` that pushed without refusing a duplicate the run
+    /// reddens with two entries where one stands, which is what makes it a test
+    /// of the skip and not of the queue.
+    ///
+    /// One state the guard's doc argues and this test does not reach is a queue
+    /// drained by [`Self::take_pending_deletes`] while the bit still stands: the
+    /// batch has taken the delete with it, `persist::persists` keeps a temporary
+    /// group out of the save batch whatever the queue holds, and queueing a uuid
+    /// whose delete has already run would put it in a second batch.
+    #[test]
+    fn a_temporary_status_skip_leaves_the_queue_where_the_write_would() {
+        // The bit standing: the rule's own write put it there and ran the dance,
+        // so the root's uuid is queued and the guard now answers a skip.
+        let (scene, root_id, child_id) = owned_linkset();
+        let queued = uuid::Uuid::from_u128(1);
+        assert!(
+            scene
+                .apply_flag_edit(&PrimFlagEdit::ScriptTemporaryStatus {
+                    local_id: root_id,
+                    temporary: true,
+                })
+                .stored
+        );
+        // Read and put back. `take_pending_deletes` drains, and a test that left
+        // the queue empty here would pass whatever `queue_storage_delete` did:
+        // the second write below would then be queueing into an empty queue, and
+        // the one thing this test exists to pin — that running the dance again on
+        // a group whose delete is already queued cannot queue it twice — would go
+        // unwatched. The round trip is the backup tests' own.
+        let seen = scene.take_pending_deletes();
+        scene.restore_deletes(&seen);
+        assert_eq!(seen, vec![queued]);
+
+        let again = PrimFlagEdit::ScriptTemporaryStatus {
+            local_id: child_id,
+            temporary: true,
+        };
+        assert!(
+            scene.group_flag_write_is_a_noop(&again),
+            "the group stands at the bit a temporary write gives every part"
+        );
+        let effect = scene.apply_flag_edit(&again);
+        assert!(!effect.stored);
+        assert!(effect.crc_delta.iter().all(|(_, steps)| *steps == 0));
+        assert_eq!(
+            scene.take_pending_deletes(),
+            vec![queued],
+            "the write the guard skipped would have queued a delete already queued"
+        );
+
+        // The bit not standing: a permanent group, nothing queued, and the same
+        // skip answering the same nothing.
+        let (scene, root_id, _child_id) = owned_linkset();
+        let permanent = PrimFlagEdit::ScriptTemporaryStatus {
+            local_id: root_id,
+            temporary: false,
+        };
+        assert!(
+            scene.group_flag_write_is_a_noop(&permanent),
+            "a permanent group stands at a permanent write"
+        );
+        assert!(scene.take_pending_deletes().is_empty());
+        let effect = scene.apply_flag_edit(&permanent);
+        assert!(!effect.stored);
+        assert!(effect.crc_delta.iter().all(|(_, steps)| *steps == 0));
+        assert!(
+            scene.take_pending_deletes().is_empty(),
+            "the write the guard skipped would have cancelled a delete never queued"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -18198,9 +18287,11 @@ mod q504_omega_and_collision_sound_tests {
     /// The arm over the pin's two setters (`SceneObjectPart.cs` 1693-1728 at
     /// Pin10 7dbaf74dd6): `CollisionSound` derives `CollisionSoundType` from
     /// the key alone — the all-ones key -1, the zero key 0, anything else 1 —
-    /// and `CollisionSoundVolume` takes a negative volume as `0.0f`. Neither
-    /// schedules an update and each marks the group on a real change, so the
-    /// arm answers no CRC step and pushes no properties.
+    /// and `CollisionSoundVolume` stores `0.0f` for any volume that fails
+    /// `value >= 0` — a finite negative the rule's clamp refuses, and the NaN
+    /// the clamp lets through. Neither schedules an update and each marks the
+    /// group on a real change, so the arm answers no CRC step and pushes no
+    /// properties.
     #[test]
     fn the_collision_sound_write_derives_the_type_and_guards_the_volume() {
         let (scene, id) = solo();
@@ -18239,6 +18330,26 @@ mod q504_omega_and_collision_sound_tests {
         assert_eq!(part.collision_sound, INVALID_COLLISION_SOUND);
         assert_eq!(part.collision_sound_type, -1);
         assert_eq!(part.collision_sound_volume, 0.0);
+
+        // A volume that is not a number, which is the one the clamp above the arm
+        // does not refuse: `Math.Clamp` compares with the operators, so the NaN
+        // `llSqrt(-1.0)` produces passes it as it passes `PrimSetDamage`'s, and
+        // then `value >= 0` is false for it in C# and in Rust alike and both
+        // store zero. No recorded case writes one into a volume, so this is the
+        // only witness the branch has.
+        scene.apply_script_field(
+            id,
+            &ScriptFieldEdit::CollisionSound {
+                sound: key,
+                volume: f32::NAN,
+            },
+        );
+        let part = scene.script_part(id).expect("the part");
+        assert_eq!(part.collision_sound_volume, 0.0);
+        assert_eq!(
+            part.collision_sound_type, 1,
+            "the derived type is the key's and not the volume's"
+        );
 
         // The zero key a script spells out: the derived type 0, and a volume of
         // 1.0 held there rather than clamped further, the setter's own guard
