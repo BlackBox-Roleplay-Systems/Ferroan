@@ -122,6 +122,23 @@ pub const UDP_UNACKED: &str = "udp.unacked";
 pub const UDP_RETRIES: &str = "udp.retries";
 pub const CLIENT_CHAT_QUEUE: &str = "client.chat-queue";
 pub const CLIENT_GROUP_UPDATES: &str = "client.group-updates";
+/// The group request bridges one circuit may have in flight (Q758): the 368
+/// activate, the 237 name lookup, the 375 title list and the 351 profile. C#
+/// registers all four async (`LLClientView.cs` 8534 and 8680-8683) and runs them
+/// on the client's `m_asyncPacketProcess` job queue, bounded at 5000 jobs per
+/// client and dropped past that (`JobEngine.cs` 66, 182-215). Every Ferroan
+/// bridge holds one or two HTTP calls with 30 s timeouts, so the per-circuit cap
+/// is much tighter. This counts a different queue from `client.group-updates`,
+/// which is the 386's and whose bound Q745 chose.
+pub const CLIENT_GROUP_REQUESTS: &str = "client.group-requests";
+/// The `UUIDNameBlock` entries one `UUIDGroupNameRequest` (237) carries. The
+/// pin's handler walks the packet's block list with no bound
+/// (`LLClientView.cs` 8967-8981) and fires one group lookup per entry, so an
+/// unbounded list is an unbounded fan-out from a single datagram on a remote
+/// connector. Ferroan's own bound under AGENTS.md section 6; the pin has no
+/// counterpart, and a request past it is refused whole rather than answered
+/// partway.
+pub const CLIENT_GROUP_NAMES: &str = "client.group-names";
 /// A server-initiated teleport command dropped for an agent whose circuit
 /// seat queue is full (Q482c). The pin's `EntityTransferModule.Teleport` and
 /// `TeleportHome` run synchronously and have no queue; Ferroan's frame-to-
@@ -1293,6 +1310,11 @@ pub const LIVE_PORT_BASE: &str = "live.port-base";
 pub const CAPTURE_WRITER_QUEUE: &str = "capture.writer-queue";
 pub const CAPTURE_FILE_BYTES: &str = "capture.file-bytes";
 pub const LIVE_LOG_BYTES: &str = "live.log-bytes";
+/// The bytes one `--physics` witness reads as evidence (Q842c): the harness's
+/// process capture and, for a C# region, each region Serilog file its window
+/// measured, counted together because the witness concatenates them. Each read
+/// is bounded before it allocates and the refusal names this id.
+pub const LIVE_PHYSICS_LOG_BYTES: &str = "live.physics-log-bytes";
 pub const LIVE_HG_LOG_BYTES: &str = "live.hg-log-bytes";
 /// One probe reply the hypergrid pair's recording reads from a grid's Robust
 /// (Q37a1b): the read stops at the bound and refuses past it.
@@ -1580,6 +1602,27 @@ pub const ESTATE_POST_QUEUE: &str = "estate.post-queue";
 /// leaves the method's false at 221, and so does the refusal here — the bound
 /// changes the readout and the memory, not the verdict.
 pub const ESTATE_POST_REPLY_BYTES: &str = "estate.post-reply-bytes";
+/// The longest viewer restart countdown the ladder is built for
+/// (`estate.restart-countdown`, Q726). `RestartModule.ScheduleRestart`
+/// (`RestartModule.cs` 143-153 at Pin10 `7dbaf74dd6`) walks the seconds down to
+/// zero by 120, 30 and 15, so an `int` countdown near `i32::MAX` builds a ladder
+/// of some eighteen million rungs and the `RegionRestartSeconds` notice each rung
+/// posts to every root client. A week is the longest countdown a region restart is
+/// for; past it the command is refused with this readout and nothing is
+/// scheduled. The pin bounds nothing here - it builds the ladder the caller's
+/// `int` asks for - so the number is Ferroan's own, and the hard kind marks the
+/// refused command as `estate.post-queue` marks a refused post.
+pub const ESTATE_RESTART_COUNTDOWN: &str = "estate.restart-countdown";
+/// The commands the estate restart worker's queue holds (`estate.restart-commands`,
+/// Q726). One command is one `ScheduleRestart`, `DelayRestart` or abort the
+/// viewer's `restart` packet or the remote-admin cancel sends into the region's
+/// countdown. The pin has no queue - the `RestartModule` methods run on the
+/// caller's own thread (`RestartModule.cs` 119-298 at Pin10 `7dbaf74dd6`) - so the
+/// depth is Ferroan's own, the same sixteen `estate.post-queue` gives the estate
+/// connector's sends and for the same reason: one long-lived worker task drains it
+/// and a full queue refuses the command with this readout and a warning, the
+/// countdown standing as it was.
+pub const ESTATE_RESTART_COMMANDS: &str = "estate.restart-commands";
 pub const IM_MESSAGE_BYTES: &str = "im.message-bytes";
 pub const IM_NAME_BYTES: &str = "im.name-bytes";
 pub const IM_BUCKET_BYTES: &str = "im.bucket-bytes";

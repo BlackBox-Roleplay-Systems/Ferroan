@@ -18,12 +18,14 @@
 //! it. The measurement behind the split and the rest of the map are
 //! in [docs/found/Q795.md](../../../docs/found/Q795.md).
 
+use super::group_bridge::{group_activate, group_names, group_profile, group_titles};
 use super::scene_call::{scene_call, scene_call_with_address};
 use super::*;
 use ferroan_client::CircuitServer;
 use ferroan_client::CircuitStop;
 use ferroan_client::SceneCall;
 use ferroan_region::simulation::DISPATCH_CAPACITY;
+use ferroan_region::simulation::SimulationState;
 use ferroan_region::simulation::release_callback;
 use ferroan_region::source_hop::HopEnv;
 use ferroan_region::source_hop::HopLogin;
@@ -90,6 +92,11 @@ pub(super) async fn dispatch_circuits(
     // the region's worker walks the owner's other estates. `None` is no
     // estate store to walk, and the delta stays with this estate alone.
     estate_fanout: Option<mpsc::Sender<ferroan_region::estate_fanout::EstateFanOutJob>>,
+    // Q726: the region's simulation state, which the (260) `teleporthomeuser`
+    // and `kickestate` raises hand the `EstateModule` override's kick leg
+    // (`EstateModule.cs` 263, the presence's close); the home leg does not read
+    // it. The dispatch arm clones it per call, the closure holding one.
+    simulation: SimulationState,
 ) -> Result<(), GridError> {
     circuit.enable_chat();
     // UserManagementModule: names from the account service, then GridUser.
@@ -115,8 +122,9 @@ pub(super) async fn dispatch_circuits(
     ));
     let owners = ferroan_region::owners::RegionOwners::new(&config, names);
     // GroupsModule: a 386 `AgentDataUpdateRequest` is answered from the group
-    // connector and the account service, not the frame. With the module off —
-    // the shipped config — the bridge answers no group and no 387 goes out.
+    // connector and the account service, not the frame, and so are Q758's (368),
+    // (237), (351) and (375). With the module off — the shipped config — the
+    // bridge answers no group and no packet goes out.
     let groups = config.groups.clone();
     // The same module gates the 207 `ParcelDeedToGroup` packet one layer
     // earlier: `HandleParcelDeedToGroup` (LLClientView.cs 12126-12133)
@@ -150,6 +158,12 @@ pub(super) async fn dispatch_circuits(
     let attachment_walks = Arc::new(ferroan_region::attachment_walk::AttachmentWalks::default());
     let walk_inventory =
         ferroan_region::attachment_walk::inventory_client(&config.inventory_server_uri);
+    // Q758: the caps registry the membership rows leave as an
+    // `AgentGroupDataUpdate` event while the viewing agent's event queue is
+    // open (`LLClientView.cs` 4221-4225), the 389 being the path a region with
+    // no `IEventQueue` takes (4228-4246). Copied out before `caps` moves into
+    // the terrain branch below.
+    circuit.set_caps_registry(caps.clone());
     if let Some(frame) = terrain.as_ref() {
         let frame = Arc::clone(frame);
         // The (260) write's gate and capacity, copied out before `staff` and
@@ -160,6 +174,9 @@ pub(super) async fn dispatch_circuits(
         // avatar's departure can end its walk.
         let walks = attachment_walks.clone();
         let walk_inventory = walk_inventory.clone();
+        // Q758: the (351) profile's god override reads the same gate, and the
+        // closure below captures its own handle for the same reason.
+        let profile_staff = staff.clone();
         let capacity = config.agent_capacity;
         let terrain_caps = caps;
         // The god mark's two existence tests (Q706): the account service and
@@ -188,6 +205,10 @@ pub(super) async fn dispatch_circuits(
         // (`EstateManagementModule.cs` 2409), which is the configured region
         // id the handler holds beside it.
         let region_id = config.id;
+        // Q726: the (260) `restart` command's gate, `AllowRegionRestartFromClient`
+        // (`EstateManagementModule.cs` 760), copied out before `config` moves
+        // into the dispatch context below.
+        let allow_restart = config.allow_region_restart_from_client;
         // Q374a: the login-scene closure reads the owner viewer's circuit address
         // at the arrival seat, so it holds a handle on the address board and not
         // on the server. The closure is stored on `CircuitInner`, so one that
@@ -215,6 +236,23 @@ pub(super) async fn dispatch_circuits(
             // pin gives the viewer no answer to read either.
             if let SceneCall::GroupChat(packet) = call {
                 return group_chat_post(&group_chat, &group_chat_posts, agent, packet);
+            }
+            // Q758: the (368), (237), (351) and (375) join the same bridge and
+            // the same module test, each answering from the connector and not
+            // from the frame. The profile also reads the staff gate for the
+            // god's open-enrolment override (`LLClientView.cs` 11923-11933),
+            // which is the one group call that is not the module's alone.
+            if let SceneCall::ActivateGroup(group) = call {
+                return group_activate(groups.clone(), Arc::clone(&grid_names), agent, group);
+            }
+            if let SceneCall::GroupNames(ids) = call {
+                return group_names(groups.clone(), agent, ids);
+            }
+            if let SceneCall::GroupProfile(group) = call {
+                return group_profile(groups.clone(), profile_staff.clone(), agent, group);
+            }
+            if let SceneCall::GroupTitles(group) = call {
+                return group_titles(groups.clone(), agent, group);
             }
             if let SceneCall::ParcelGodMark { local_id } = call {
                 return god_mark_post(Arc::clone(&frame), &mark_services, agent, local_id);
@@ -393,6 +431,78 @@ pub(super) async fn dispatch_circuits(
                     delta,
                     estate_fanout.as_ref(),
                 );
+            }
+            // Q726: `restart` (LLClientView.cs 11126–11136) posts one call
+            // carrying every converted delay, and the gate at 11127 is the
+            // region's, asked once per packet as the pin's `foreach` sees it
+            // once; a refusal is the case's silent return at 11129. Each delay
+            // then answers `HandleEstateRestartSimRequest`
+            // (EstateManagementModule.cs 758–785): the disabled alert to this
+            // client alone (762), the `-1` delay (769–777) or `ScheduleRestart`
+            // (783), the pin's ladder now this region's `estate_restart`, whose
+            // last hop is the one restart door the admin restart reaches. The
+            // arm is synchronous because the circuit posts the call
+            // (`post_scene` drops the answer), so an awaited answer would be
+            // dropped before it ran.
+            if let SceneCall::EstateRestart(seconds) = call {
+                if estate_gate.can_issue_estate_command(agent) {
+                    for delay in seconds {
+                        if !allow_restart {
+                            match frame.admin_alert_user(
+                                agent,
+                                "Region restart has been disabled on this simulator.".to_owned(),
+                            ) {
+                                Ok(_) => {}
+                                Err(error) => tracing::warn!(
+                                    "ferroan-region: the restart-disabled alert was not sent: {error}"
+                                ),
+                            }
+                        } else if delay == -1 {
+                            ferroan_region::estate_restart::delay();
+                        } else {
+                            ferroan_region::estate_restart::schedule(delay);
+                        }
+                    }
+                }
+                return SceneAnswer::Ready(Ok(SceneReply::Applied));
+            }
+            // Q726: `teleporthomeuser` (11216–11222) and `kickestate`
+            // (11319–11327) raise the `EstateModule` override
+            // (EstateModule.cs 239–279), awaited on the circuit's task — send
+            // the prey home, or kick it out when the override's `kick` is set,
+            // while it is a root presence of this region, else post the estate
+            // connector's one-user home. The gate at 11217 and 11321 is the
+            // region's; a refusal is the pin's silent return. The raise is
+            // awaited here and not posted, as `forward_estate_home_one` says,
+            // because the override's legs run on the answer's future.
+            if let SceneCall::EstateTeleportHomeOne { prey, kick } = call {
+                if !estate_gate.can_issue_estate_command(agent) {
+                    return SceneAnswer::Ready(Ok(SceneReply::Applied));
+                }
+                let handler = estate_handler.clone();
+                let simulation = simulation.clone();
+                return SceneAnswer::wait(async move {
+                    if let Some(handler) = handler {
+                        handler.raise_home_one(&simulation, prey, kick).await;
+                    }
+                    Ok(SceneReply::Applied)
+                });
+            }
+            // Q726: `teleporthomeallusers` (11223–11228) raises the override's
+            // all-users form (EstateModule.cs 281–312) — every root of this
+            // region sent home and the estate's other regions asked — awaited as
+            // the one user's is. The gate at 11224 is the region's.
+            if let SceneCall::EstateTeleportHomeAll = call {
+                if !estate_gate.can_issue_estate_command(agent) {
+                    return SceneAnswer::Ready(Ok(SceneReply::Applied));
+                }
+                let handler = estate_handler.clone();
+                return SceneAnswer::wait(async move {
+                    if let Some(handler) = handler {
+                        handler.raise_home_all().await;
+                    }
+                    Ok(SceneReply::Applied)
+                });
             }
             // Q374a: only the arrival seat reads the address, so an `Arrive`
             // consults the board and rides into `scene_call_with_address`, which
@@ -897,6 +1007,9 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                         }
                         CircuitStop::Disable | CircuitStop::Shutdown => {
                             tracing::info!("ferroan-region: circuit replaced by a new login")
+                        }
+                        CircuitStop::Kick(_) => {
+                            tracing::info!("ferroan-region: estate command kicked the agent")
                         }
                     }
                     if let Some(tx) = close_tx.take() {
