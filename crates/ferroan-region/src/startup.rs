@@ -2519,6 +2519,21 @@ async fn stage_http(
         );
         ferroan_region::estate_console::register_estate_console_commands(&log_guard, console);
     }
+    // Q703: the land console's two commands, which
+    // `LandManagementModule.RegisterCommands` (`LandManagementModule.cs`
+    // 2698-2716 at Pin10 `7dbaf74dd6`) registers from `AddRegion` (181) on the
+    // scene the land module was added to. The same window that leaves the estate
+    // words answering `Invalid command` leaves these two, because `AddRegion`
+    // runs only once a scene exists. `land clear` reaches the frame through a
+    // door and blocks for the answer, so it prints the pin's line only after the
+    // reset has run and both of its queues have been offered; `land show` reads
+    // the map the frame holds.
+    if let Some(frame) = terrain.as_ref() {
+        ferroan_region::land_console::register_land_commands(
+            &log_guard,
+            ferroan_region::land_console::LandConsole::new(Arc::clone(frame), &config.name),
+        );
+    }
     // `SampleMoneyModule.AddRegion` (130–171) puts `/currency.php` and
     // `/landtool.php` on the default server inside its `if (m_enabled)` guard,
     // so a region whose `[Economy]` section names another module serves neither
