@@ -214,9 +214,26 @@ namespace OpenSim.Framework
 
     /// <summary>
     /// The instant message `SendInstantMessageForBot` builds (1457-1463).
-    /// Source/OpenSim.Framework/GridInstantMessage.cs 74 onward takes an
-    /// `IScene` and fills a dozen fields; the stub keeps the eleven arguments
-    /// the call passes, so a recording can read the bot's name and target.
+    /// Source/OpenSim.Framework/GridInstantMessage.cs 74-103 is the
+    /// twelve-argument constructor: it takes an `IScene` and fills a dozen
+    /// fields. The stub keeps the eleven arguments the call passes, under the
+    /// pin's own parameter names, so a recording can read the bot's name, the
+    /// target, the dialog byte the pinned cast wrote and the position.
+    ///
+    /// Three of the constructor's writes are not recorded, each for a reason
+    /// the doubled scene cannot answer: `ParentEstateID` and `RegionID` (97-98)
+    /// are read off `scene.RegionInfo`, and the doubled `IScene` carries no
+    /// region info at all; `timestamp` (101-102) is
+    /// `(uint)Util.UnixTimeSinceEpoch()`, and `Util` is not among the pin's
+    /// single files this oracle compiles. `AddTimestamp` records the flag the
+    /// call passed, which is what decides whether the stamp exists.
+    ///
+    /// The parameter names matter here. Before Q636 this double called the
+    /// sixth argument `offline` and the ninth `parentEstate`, which are the
+    /// pin's seventh and tenth positions' neighbours: the pin's sixth is
+    /// `_fromGroup` and its ninth `_offline`. Both are `false` at 1461, so no
+    /// recorded value was ever wrong, but a double that names an argument after
+    /// a field it does not fill cannot witness which field a scenario read.
     /// </summary>
     public class GridInstantMessage
     {
@@ -226,34 +243,49 @@ namespace OpenSim.Framework
             string fromAgentName,
             UUID toAgentID,
             byte dialog,
-            bool offline,
+            bool fromGroup,
             string message,
             UUID imSessionID,
-            bool parentEstate,
+            bool offline,
             Vector3 position,
             byte[] binaryBucket,
-            bool regionAware)
+            bool addTimestamp)
         {
             FromAgentID = fromAgentID;
             FromAgentName = fromAgentName;
             ToAgentID = toAgentID;
             Dialog = dialog;
-            Offline = offline;
+            FromGroup = fromGroup;
             Message = message;
             ImSessionID = imSessionID;
+            Offline = offline;
             Position = position;
             BinaryBucket = binaryBucket;
+            AddTimestamp = addTimestamp;
         }
 
         public UUID FromAgentID { get; }
         public string FromAgentName { get; }
         public UUID ToAgentID { get; }
         public byte Dialog { get; }
-        public bool Offline { get; }
+
+        /// <summary>`fromGroup` (84): the pin's sixth argument.</summary>
+        public bool FromGroup { get; }
+
         public string Message { get; }
         public UUID ImSessionID { get; }
+
+        /// <summary>
+        /// `_offline` (88-91): the pin's ninth argument, which the constructor
+        /// maps to a byte. Both pinned callers pass `false`, so the byte is 0.
+        /// </summary>
+        public bool Offline { get; }
+
         public Vector3 Position { get; }
         public byte[] BinaryBucket { get; }
+
+        /// <summary>`addTimestamp` (102): the pin's twelfth argument.</summary>
+        public bool AddTimestamp { get; }
     }
 
     /// <summary>

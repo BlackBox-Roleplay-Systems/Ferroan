@@ -1913,6 +1913,40 @@ fn request_terrain(
     queued(frame.request_terrain(agent, client_filename))
 }
 
+/// The (260) `terrain`/`upload filename` request (Q738, P5.18g): the packet's
+/// gate and the frame call. `LLClientView.cs` 11235-11262 asks
+/// `CanIssueEstateCommand(agentId, false)` at 11236 once for the whole `terrain`
+/// case, and `upload filename` (11252-11255) is one of the three cases of the
+/// switch inside it, so the upload's rights check is the download's, word for
+/// word; a gate failure is the pin's silent return (11262) — no alert, no
+/// `RequestXfer`, and the connection lives.
+///
+/// `HandleUploadTerrain` (`EstateManagementModule.cs` 1826-1856) runs no gate of
+/// its own, unlike the bake's `TerrainModule.cs` 1551. What it does run is the
+/// region's one-upload-at-a-time rule: it drops a place whose viewer left or
+/// whose last chunk is older than `TerrainUploadIdle` (1793, two minutes;
+/// 1831-1836), starts a `RequestXfer` when the place is free (1838-1850), and
+/// answers "Another Terrain Upload is in progress.  Please wait your turn!"
+/// (1853) when it is not. All three are the frame's, because only the frame
+/// thread holds the place and the live heightmap; this function carries the
+/// gate and nothing else. The frame call rides the inbound queue, whose
+/// full-queue refusal is the pin's packet-queue drop (`JobEngine.cs` 206-214)
+/// reported under the bound it already carries, and `queued` answers it as
+/// every frame call's is.
+fn upload_terrain(
+    frame: &TerrainFrame,
+    staff: StaffGate,
+    agent: Uuid,
+    client_filename: String,
+) -> SceneAnswer {
+    // The packet's gate (11236), the same ask the download takes and the
+    // upload's only one.
+    if !staff.can_issue_estate_command(agent) {
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    queued(frame.upload_terrain(agent, client_filename))
+}
+
 /// The (260) `setregiondebug` request (Q741): the gate and the two frame
 /// calls. `LLClientView.cs` 11202-11214 asks `CanIssueEstateCommand` first and
 /// converts the three parameter words; a gate failure is the pin's silent
@@ -2522,6 +2556,22 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 // hands the packet over as it does `ParcelObjectOwners`.
                 ferroan_scene::AvatarPacket::InitiateDownload(packet) => {
                     out.push(ferroan_client::AvatarPacket::InitiateDownload(packet));
+                }
+                // The terrain upload's three packets (Q738). The frame built all
+                // three whole — `RequestXfer` from the machine's own
+                // `request_start_xfer`, the confirm and the abort from the
+                // packet the viewer sent — and none carries an `AgentData`
+                // block, so as the parcel media packets below there is no
+                // session for the circuit to stamp and the conversion hands each
+                // over as it does `InitiateDownload`.
+                ferroan_scene::AvatarPacket::RequestXfer(packet) => {
+                    out.push(ferroan_client::AvatarPacket::RequestXfer(packet));
+                }
+                ferroan_scene::AvatarPacket::XferConfirm(packet) => {
+                    out.push(ferroan_client::AvatarPacket::XferConfirm(packet));
+                }
+                ferroan_scene::AvatarPacket::XferAbort(packet) => {
+                    out.push(ferroan_client::AvatarPacket::XferAbort(packet));
                 }
                 ferroan_scene::AvatarPacket::ParcelObjectOwners(packet) => {
                     out.push(ferroan_client::AvatarPacket::ParcelObjectOwners(packet));
@@ -6075,6 +6125,135 @@ mod tests {
         );
     }
 
+    /// Q738 end to end: a real 260 `terrain`/`upload filename` packet on an
+    /// admitted circuit reaches the frame through the login-scene closure
+    /// `dispatch_circuits` installs, and the packet's gate
+    /// (`LLClientView.cs` 11236) is the only thing between a connected client
+    /// and the region's one upload place — `HandleUploadTerrain`
+    /// (`EstateManagementModule.cs` 1826-1856) runs no gate of its own, unlike
+    /// the bake's `TerrainModule.cs` 1551. The estate owner's packet begins the
+    /// transfer and answers it with the `RequestXfer` that opens it (1849,
+    /// built by `SendXferRequest` 6047-6057); a stranger's, refused before any
+    /// parameter is read, answers nothing at all — the pin's silent return at
+    /// 11262 — and holds no place, so the owner's upload above is untouched.
+    ///
+    /// The region runs without a terrain map: the ask is decided before the
+    /// load, and the no-map path is the frame's own witness
+    /// (`frame/tests/terrain_upload.rs`). What this test adds is the gate and
+    /// the route, which neither of those can see.
+    #[tokio::test]
+    async fn a_260_terrain_upload_packet_answers_the_owner_and_nothing_for_a_stranger() {
+        use ferroan_protocol::msgs::estate_owner_message::ParamList;
+        use ferroan_protocol::msgs::{AlertMessage, EstateOwnerMessage, RequestXfer};
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"terrain".to_vec();
+        message.param_list.push(ParamList {
+            parameter: b"upload filename".to_vec(),
+        });
+        message.param_list.push(ParamList {
+            parameter: b"my terrain.raw".to_vec(),
+        });
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&socket, &message, 3).await;
+
+        let ask = {
+            let mut bytes = [0; 4096];
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let len = socket.recv(&mut bytes).await.unwrap();
+                    let packet = parse_packet(&bytes[..len]).unwrap();
+                    if packet.id == RequestXfer::ID {
+                        break packet.decode::<RequestXfer>().unwrap();
+                    }
+                }
+            })
+            .await
+            .expect("the upload opens a transfer for the viewer that asked")
+        };
+        assert_eq!(
+            ferroan_protocol::field_str(&ask.xfer_id.filename),
+            "my terrain.raw",
+            "1844's `clientFileName`, through `Utils.StringToBytes` (81)"
+        );
+        assert_eq!(
+            ask.xfer_id.id,
+            ferroan_scene::xfer_upload::FIRST_XFER_ID,
+            "`Util.GetNextXferID`'s first id (`Util.cs` 159, 691-700)"
+        );
+
+        // A stranger under the same words: the packet's gate refuses it (11236)
+        // before it reads a parameter, and the case returns silently (11262).
+        // Held across the window the admitted packet above took, so a wrongly
+        // admitted stranger lands inside it, and the owner's place is still
+        // held — 1853's refusal is the owner's to hear, not the stranger's.
+        let stranger = harness.admit_other().await;
+        let other = open(&harness, stranger).await;
+        movement(&other, stranger, 2).await;
+        wait_arrival(&other).await;
+        message.agent_data.agent_id = stranger.agent_id;
+        message.agent_data.session_id = stranger.session_id;
+        send(&other, &message, 3).await;
+        let mut answers = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = other.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == AlertMessage::ID || packet.id == RequestXfer::ID {
+                    answers.push(packet.id);
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(
+            answers.is_empty(),
+            "the gate's silent return answered with {answers:?}"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// The dispatcher's own arm for the upload (Q738): the packet's gate runs
+    /// in the login-scene closure `dispatch_circuits` installs, which a direct
+    /// reach does not carry, so the arm keeps the match exhaustive and refuses
+    /// — the answer Q737's download, Q739's bake and Q741's debug give the same
+    /// way. Were it to queue the post instead, the region would open a transfer
+    /// and hold its one upload place for a caller that never passed a gate.
+    #[tokio::test]
+    async fn a_direct_terrain_upload_call_is_refused_by_the_dispatcher() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(738);
+        let result = scene_call(
+            &frame,
+            agent,
+            SceneCall::UploadTerrain("my terrain.raw".to_owned()),
+        )
+        .reply()
+        .await;
+        assert!(
+            matches!(result, Err(SceneRefused)),
+            "the direct reach refuses rather than queues the post: {result:?}"
+        );
+    }
+
     /// The (260) read's production routing: a `getinfo` packet on an admitted
     /// circuit that may issue estate commands reaches the frame through the
     /// login-scene closure `dispatch_circuits` installs, and the viewer that
@@ -9029,6 +9208,27 @@ mod tests {
              experience connector; a fresh holder answers the same missing-store \
              returns as no install at all"
         );
+        // Q370b: the same shape for the email install. `start_email`'s own
+        // behaviour is witnessed in `startup.rs`'s tests; what no test of that
+        // function can see is whether this stage calls it and puts what comes
+        // back on the services, and a stage that did neither would ship a region
+        // whose `[SMTP]` section configured a module no script could reach.
+        assert!(
+            squashed.contains("start_email(config,&now)"),
+            "the email module is built from the region's own read before the \
+             services are built over it, which is the order the pin's module load \
+             takes: `AddRegion` returns before it claims the interface slot when \
+             the read left the module off (`EmailModule.cs` 216-219)"
+        );
+        assert!(
+            squashed.contains(
+                "services=services.with_email(Arc::clone(&installed.module),now.clone())"
+            ),
+            "the module `start_email` built is the one the door holds; dropping \
+             this install leaves every region answering the missing-module \
+             returns for `llEmail`, `llTargetedEmail` and `llGetNextEmail` while \
+             every test stays green"
+        );
         assert!(
             squashed.contains("ScriptServiceDoorSource::new(&services)"),
             "the source the frame installs is over the holder the stage built"
@@ -9051,17 +9251,21 @@ mod tests {
              item, the window the row names and Q460's grid install shares"
         );
         assert!(
-            squashed.contains("environment_module,services,))"),
+            squashed.contains("environment_module,services,email_egress,))"),
             "the stage hands the strong holder back as the fifth element of its \
-             tuple; dropping it there leaves nothing for the driver to hold"
+             tuple and the mail worker's end as the sixth; dropping either there \
+             leaves nothing for the driver to hold"
         );
         let driver_squashed: String = driver.chars().filter(|c| !c.is_whitespace()).collect();
         assert!(
-            driver_squashed.contains("environment_module,_services)=stage_environment("),
+            driver_squashed
+                .contains("environment_module,_services,_email_egress,)=stage_environment("),
             "the driver binds the fifth element as the named `_services`, which \
-             holds the `Arc` the installed doors upgrade weakly for the run; `_` \
-             there drops it at the `let` and the doors answer the pin's \
-             missing-store returns from then on (D240)"
+             holds the `Arc` the installed doors upgrade weakly for the run, and \
+             the sixth as the named `_email_egress`, whose drop ends the mail \
+             worker; `_` in either place drops it at the `let` and the doors \
+             answer the pin's missing-store returns from then on (D240), while \
+             the mail worker outlives the region"
         );
     }
 
