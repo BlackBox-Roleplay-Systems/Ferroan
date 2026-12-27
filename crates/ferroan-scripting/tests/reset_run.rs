@@ -874,6 +874,98 @@ fn the_throttle_counts_per_second_not_cumulatively() {
     assert_eq!(run.warned, 0, "a reset storm across two seconds warned");
 }
 
+/// A throttled reset of a script the owner stopped still writes the throttle's
+/// wake, and the start takes it up again.
+///
+/// The pin puts the sleep and the join on different sides of one gate.
+/// `ResetNow`'s `script.Reset()` runs `OnScriptReset`, whose last statement is
+/// `ThrottleScriptResets` (`LSLSystemAPI.cs` 691-697), and the sixth and later
+/// reset of one engine-clock second runs `ScriptSleep(5000)` (867-890) — which
+/// writes `NextWakeup` and `RunState = Sleeping` with no condition on the
+/// script's state (241-250). Only the join is gated: 892-900 takes `TrackSleep`
+/// or `AddToRunQueue` inside `script.ScriptState.Enabled`, the flag conjoined
+/// with the parcel rule (`RuntimeState.cs` 347-353). So a stopped script's
+/// throttled reset leaves it off both lists with the wake written, and
+/// `StartAfterStop`'s `Sleeping` arm (2121-2124) re-tracks that figure when the
+/// owner ticks Running again — which is what carries the throttle's five
+/// seconds past the stop.
+///
+/// No recording section reaches it: the four scripts of `reset.txt` are all
+/// running when they reset, and the pin's own throttle tests
+/// (`ScriptCleanupTests.cs` 1168-1245) flood a running script too. This drives
+/// the case off the pin's lines, as
+/// [`the_throttle_counts_per_second_not_cumulatively`] drives the count.
+#[test]
+fn a_throttled_reset_of_a_stopped_script_carries_its_sleep_to_the_start() {
+    let mut run = Run::start(&script("reset-storm"), 0x0245_000e);
+    run.pump();
+    assert_eq!(run.said_count("entry"), 1, "the start ran nothing");
+
+    // The owner's checkbox off, `ApplyEnableDisable`'s stop arm (2061-2073).
+    assert!(
+        run.thread.region_set_enabled(run.item, false).unwrap(),
+        "the thread held no session for the stop"
+    );
+    run.pump();
+    assert_eq!(run.said_count("entry"), 1, "the stop ran something");
+
+    // Six resets from outside a drive in one frozen second, the route Q850
+    // built: the sixth trips the throttle and warns once.
+    for index in 1..=6 {
+        assert!(
+            run.thread.region_reset(run.item).unwrap(),
+            "the door refused reset {index} of a stopped script"
+        );
+        run.pump();
+    }
+    let state = run.state();
+    assert_eq!(state.reset_sleeps, 1, "the sixth reset was not throttled");
+    assert_eq!(run.warned, 1, "the throttled reset did not warn once");
+    assert_eq!(
+        state.runstate,
+        RunState::Sleeping,
+        "a throttled reset of a stopped script wrote no wake"
+    );
+    assert_eq!(
+        state.wake,
+        Some(run.now.saturating_add(5000)),
+        "the wake is not the throttle's five seconds"
+    );
+    assert_eq!(
+        run.said_count("entry"),
+        1,
+        "a reset of a stopped script ran a state_entry"
+    );
+
+    // The start takes the wake up: the state_entry waits behind the throttle's
+    // five seconds and runs at the full five, as `StartAfterStop`'s `Sleeping`
+    // arm re-tracks the figure the reset wrote.
+    assert!(
+        run.thread.region_set_enabled(run.item, true).unwrap(),
+        "the thread held no session for the start"
+    );
+    run.pump();
+    assert_eq!(
+        run.said_count("entry"),
+        1,
+        "the start ran the state_entry inside the throttle's sleep"
+    );
+    run.step_to(4999);
+    run.pump();
+    assert_eq!(
+        run.said_count("entry"),
+        1,
+        "the script woke before the five seconds were up"
+    );
+    run.step_to(5000);
+    run.pump();
+    assert_eq!(
+        run.said_count("entry"),
+        2,
+        "the script never woke from the throttle's sleep"
+    );
+}
+
 /// A state change into a state with no `state_entry` handler: the pin posts
 /// STATE_ENTRY unconditionally at the change (`OnStateChange`,
 /// `PhloxExecutionScheduler.cs` 3102-3110), and the post's delivery drops it

@@ -2994,7 +2994,8 @@ fn reset_warning(asset: Uuid, facts: Option<&GateFacts>) -> HostSay {
 /// engine-clock second sleeps 5 s and warns once an hour on the debug
 /// channel), the queues empty with their drops (`DropPendingEventsLocked`),
 /// and the script goes back to the sleep heap for the throttle's 5 s or to
-/// the run queue for its fresh `state_entry`.
+/// the run queue for its fresh `state_entry` — the join only while the script
+/// is enabled, the sleep even when it is not.
 ///
 /// The pin's order runs here too: the warning precedes the drops (the
 /// throttle sits inside `script.Reset()`, before `ResetNow`'s queue clear),
@@ -3087,24 +3088,42 @@ fn apply_reset(
     if !dropped.is_empty() {
         (held.sink)(RegionNote::Ran(dropped));
     }
+    // The pin gates the join on `script.ScriptState.Enabled`, the flag
+    // conjoined with the parcel rule (`RuntimeState.cs` 351), and gates the
+    // throttle's sleep on nothing at all.
+    let joined = held.general_enable && !held.paused;
+    // The throttle's sleep is the pin's `ScriptSleep`, and it is written
+    // inside `script.Reset()` — `OnScriptReset`'s last statement is
+    // `ThrottleScriptResets` (`LSLSystemAPI.cs` 691-697), whose sixth and
+    // later reset of one engine-clock second runs `ScriptSleep(5000)`
+    // (867-890), and `ScriptSleep` writes the wake with no condition on the
+    // script's state (241-250). So it runs *before* `ResetNow`'s gate and is
+    // not subject to it: a reset of a script the owner stopped or the parcel
+    // pauses still writes the wake, and `StartAfterStop`'s `Sleeping` arm
+    // (2121-2124) re-tracks that figure when the script is started again,
+    // which is what carries the throttle's five seconds past the stop. The
+    // join below is the only half the gate reaches.
+    if throttled {
+        let ready = now.saturating_add(RESET_THROTTLE_SLEEP_MS);
+        // A refused heap leaves the wake unrecorded, and the fallback that
+        // joins the session is the pin's join and no more: it runs where
+        // 892-900 would join, so a refused wake leaves a session that is not
+        // enabled off the lists rather than on the run queue.
+        if host.sleep(held.held_id, ready, Wake::None).is_err() && joined {
+            let _ = host.enqueue(held.held_id);
+        }
+    }
     // The reset's last statement of `ResetNow` (892-900): the script goes
-    // back on the run queue only while it is enabled, which is the pin's
-    // `script.ScriptState.Enabled` — its own flag conjoined with the
-    // parcel rule (`RuntimeState.cs` 351). A reset of a script the owner
-    // stopped therefore leaves the fresh `state_entry` queued and the
+    // back on the run queue only while it is enabled. A reset of a script the
+    // owner stopped therefore leaves the fresh `state_entry` queued and the
     // session off the lists, and a reset of a parcel-paused one does the
     // same; both wait for the flag or the parcel to answer before they
     // run. Every route that reaches here from a drive resets a script
     // that is running and allowed, so the queue takes it as before.
-    if !held.general_enable || held.paused {
+    if !joined {
         return;
     }
-    if throttled {
-        let ready = now.saturating_add(RESET_THROTTLE_SLEEP_MS);
-        if host.sleep(held.held_id, ready, Wake::None).is_err() {
-            let _ = host.enqueue(held.held_id);
-        }
-    } else {
+    if !throttled {
         let _ = host.enqueue(held.held_id);
     }
 }
