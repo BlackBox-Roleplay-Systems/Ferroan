@@ -1095,6 +1095,12 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             // answers them on the event queue, not with a scene reply.
             | SceneCall::GroupChat(_)
             | SceneCall::EstateChangeInfo(_)
+            // Q726's estate commands answer `Applied` too: the restart is the
+            // pin's void delegate, and the home and kick raises answer Applied
+            // whether the gate refused or the raise ran.
+            | SceneCall::EstateRestart(_)
+            | SceneCall::EstateTeleportHomeOne { .. }
+            | SceneCall::EstateTeleportHomeAll
             // Q743's telehub is a post with no answer either: the (260) word's
             // reply is a `TelehubInfo` packet the region sends to the viewer, and
             // the circuit's answer is `Applied` whatever the command did
@@ -1110,6 +1116,16 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
                 Ok(SceneReply::Pose(stored_pose(position)))
             }
             SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
+            // The four groups-module requests (Q758). This scene records poses
+            // and holds no group row, so it answers the way the region's own
+            // bridge answers with the groups module off: no record, no reply.
+            SceneCall::ActivateGroup(_)
+            | SceneCall::GroupNames(_)
+            | SceneCall::GroupTitles(_)
+            | SceneCall::GroupProfile(_) => Ok(SceneReply::Missing),
+            // The circuit posts the title it took off the activate's answer to
+            // the frame (Q758), and a post with no answer reads as `Applied`.
+            SceneCall::GroupTitle(_) => Ok(SceneReply::Applied),
             SceneCall::Read => Ok(poses
                 .get(&agent)
                 .copied()
@@ -5754,6 +5770,7 @@ async fn a_full_inbox_does_not_starve_a_stop() {
                 names: None,
                 world_map: None,
                 groups_module: false,
+                caps: None,
                 teleport_hub: None,
                 home: None,
                 name: None,
