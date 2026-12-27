@@ -115,10 +115,28 @@
 // the three `flexi_phantom_*` and `flexi_curve_on`) ride `prim-params.lsl` and
 // the existing three sections.
 //
+// The second review round's three runs (Q502's FIX list) add three more
+// sections, each with its own script and its own harness, for the conversions
+// the round found the setter answering differently from the pin:
+// `type-throw-hole` hands case 0's hole shape (8408) the string
+// `llUnescapeURL("%C2%A00")` answers — a nonbreaking space and a zero, which
+// `Uri.UnescapeDataString` (16026) decodes and `Convert.ToInt32` refuses — so
+// the script dies as `type-throw-int` does; `type-carry-hollow` hands the
+// hollow (8410) `llUnescapeURL("0%00")`, a zero and a NUL, which the same
+// conversion carries at the end of a number, so the shape write runs and the
+// script says the line after the call; and `type-throw-projector` puts a
+// projector rule naming a texture the prim does not carry immediately before
+// the `PRIM_TYPE` whose shape code is not a number, in one setter list, so the
+// pin shouts `Could not find texture` through the debug channel at 7701 before
+// 8398 throws and the section records that warning and the kill in that order.
+// The first two part in opposite directions and neither is the ordinary bad
+// string the two runs above hold. All three rez at a fixed asset and item id
+// like the two above, and the two kills record the same `status` line.
+//
 // prim-params.lsl is the script and prim-params-cases.txt the name and
-// expression of every case, from the tool's one case list; the four run scripts
+// expression of every case, from the tool's one case list; the seven run scripts
 // above are their own `.lsl` inputs. The Rust compare in
-// crates/ferroan-scene/src/frame/tests/prim_params_replay.rs replays the seven
+// crates/ferroan-scene/src/frame/tests/prim_params_replay.rs replays the ten
 // sections on the Ferroan frame through the region-start path.
 
 namespace Ferroan.ScriptOracle;
@@ -139,6 +157,9 @@ internal static partial class Program
                 ("prim-params-slice-stamp.lsl", PPSliceStampScript),
                 ("prim-params-throw-int.lsl", PPThrowIntScript),
                 ("prim-params-throw-vector.lsl", PPThrowVectorScript),
+                ("prim-params-throw-hole.lsl", PPThrowHoleScript),
+                ("prim-params-carry-hollow.lsl", PPCarryHollowScript),
+                ("prim-params-throw-projector.lsl", PPThrowProjectorScript),
             };
     }
 
@@ -206,21 +227,30 @@ internal static partial class Program
     /// 19519) matches on it ordinally.</summary>
     private const string PPNamedTextureName = "PPNamedTexture";
 
-    // ── The review round's four extra runs (Q502's FIX list) ─────────────────
+    // ── The review rounds' extra runs (Q502's FIX lists) ─────────────────────
     //
     // Each of these runs a script of its own, because each witnesses something
     // the 88-case script cannot: one part left in one state a single final read
     // can see, or a script the pin stops. The ids below are the only fixed ones
     // a run needs — TerminateWithError shouts the script's asset key
-    // (PhloxExecutionScheduler.cs 3452-3476), so the two throw runs rez with a
-    // fixed asset and item the way RunJsonDies does, and the other two sections
-    // record no id at all.
+    // (PhloxExecutionScheduler.cs 3452-3476), so the four runs the pin stops rez
+    // with a fixed asset and item the way RunJsonDies does, and the sections that
+    // record no id at all rez with fixed ones they never name.
 
     /// <summary>The asset and item ids the two throw runs rez with.</summary>
     private static readonly UUID PPThrowIntAsset = new("50200000-0000-4000-8000-000000000021");
     private static readonly UUID PPThrowIntItem = new("50200000-0000-4000-8000-000000000022");
     private static readonly UUID PPThrowVectorAsset = new("50200000-0000-4000-8000-000000000023");
     private static readonly UUID PPThrowVectorItem = new("50200000-0000-4000-8000-000000000024");
+
+    /// <summary>The asset and item ids the second round's three runs rez with.
+    /// The carrying run's are never named by anything the recording holds.</summary>
+    private static readonly UUID PPThrowHoleAsset = new("50200000-0000-4000-8000-000000000025");
+    private static readonly UUID PPThrowHoleItem = new("50200000-0000-4000-8000-000000000026");
+    private static readonly UUID PPCarryHollowAsset = new("50200000-0000-4000-8000-000000000027");
+    private static readonly UUID PPCarryHollowItem = new("50200000-0000-4000-8000-000000000028");
+    private static readonly UUID PPThrowProjectorAsset = new("50200000-0000-4000-8000-000000000029");
+    private static readonly UUID PPThrowProjectorItem = new("50200000-0000-4000-8000-00000000002a");
 
     /// <summary>The flexible-path-curve run, over the two-prim linkset: the root
     /// is turned flexible and left there, the child is turned flexible and then
@@ -282,6 +312,51 @@ internal static partial class Program
         "default\n{\n    state_entry()\n    {\n"
         + "        llSay(0, \"before\");\n"
         + "        llSetPrimitiveParams([9, 0, 0, \"abc\", 0.0, <0.0,0.0,0.0>, <0.0,0.0,0.0>, <0.0,0.0,0.0>]);\n"
+        + "        llSay(0, \"after\");\n"
+        + "    }\n}\n";
+
+    /// <summary>The second round's two conversion boundaries, each
+    /// `PPThrowIntScript` with one element swapped, so the only difference
+    /// between a row here and a row above is the value under test. The hole
+    /// shape of case 0 (8408) carries the string `llUnescapeURL("%C2%A00")`
+    /// answers — `Uri.UnescapeDataString` (16026) decodes the two escape
+    /// sequences into a nonbreaking space and a zero — which
+    /// `Convert.ToInt32` refuses, so the script dies as the two above do. The
+    /// hollow (8410) carries `llUnescapeURL("0%00")`, a zero and a NUL, which
+    /// the same conversion takes at the end of a number: the shape write runs,
+    /// the script survives and says the line after the call. The two rows part in
+    /// opposite directions, and a setter that trims the text before it parses
+    /// answers both the wrong way.</summary>
+    private const string PPThrowHoleScript =
+        "default\n{\n    state_entry()\n    {\n"
+        + "        llSay(0, \"before\");\n"
+        + "        llSetPrimitiveParams([9, 0, llUnescapeURL(\"%C2%A00\"), <0.5,0.5,0.5>, 0.0, <0.0,0.0,0.0>, <0.0,0.0,0.0>, <0.0,0.0,0.0>]);\n"
+        + "        llSay(0, \"after\");\n"
+        + "    }\n}\n";
+
+    private const string PPCarryHollowScript =
+        "default\n{\n    state_entry()\n    {\n"
+        + "        llSay(0, \"before\");\n"
+        + "        llSetPrimitiveParams([9, 0, 0, <0.5,0.5,0.5>, llUnescapeURL(\"0%00\"), <0.0,0.0,0.0>, <0.0,0.0,0.0>, <0.0,0.0,0.0>]);\n"
+        + "        llSay(0, \"after\");\n"
+        + "    }\n}\n";
+
+    /// <summary>The second round's third: a projector rule naming a texture the
+    /// prim does not carry (42, `PRIM_PROJECTOR`, whose five elements
+    /// `WProjector` above already writes) immediately before the `PRIM_TYPE`
+    /// whose shape code is not a number, in one setter list. The pin's
+    /// `PrimSetProjector` (7693-7721) resolves the name through
+    /// `FindInventoryItem`, finds no row, shouts `Could not find texture`
+    /// through the debug channel (7701 into 662) and returns without writing,
+    /// the walk runs on to 8398 and the conversion throws there. So the section
+    /// holds a warning the walk spoke inside the call and a kill that follows
+    /// it, in that order, and the say after the call never runs — the warning is
+    /// the row's subject, because a setter that answers only the throw drops
+    /// it.</summary>
+    private const string PPThrowProjectorScript =
+        "default\n{\n    state_entry()\n    {\n"
+        + "        llSay(0, \"before\");\n"
+        + "        llSetPrimitiveParams([42, \"PPNoSuchTexture\", 1.0, 0.0, 0.5, 9, \"abc\", 0, <0.5,0.5,0.5>, 0.0, <0.0,0.0,0.0>, <0.0,0.0,0.0>, <0.0,0.0,0.0>]);\n"
         + "        llSay(0, \"after\");\n"
         + "    }\n}\n";
 
@@ -734,12 +809,28 @@ internal static partial class Program
             WritePPScene(sb, "child", child);
         }
 
-        // ── type-throw-int and type-throw-vector: the two PRIM_TYPE conversions
-        // that leave the syscall, each on its own harness over the harness's own
-        // prim with a fixed asset and item, because the kill shout names it ──
+        // ── type-throw-int and type-throw-vector: the type code where the pin
+        // reads an integer and the cut where it casts a vector, the two PRIM_TYPE
+        // conversions the first round found, each on its own harness over the
+        // harness's own prim with a fixed asset and item, because the kill shout
+        // names it ──
         WritePPThrow(sb, PPThrowIntScript, PPThrowIntAsset, PPThrowIntItem, "type-throw-int", yengine);
         WritePPThrow(
             sb, PPThrowVectorScript, PPThrowVectorAsset, PPThrowVectorItem, "type-throw-vector", yengine);
+
+        // ── type-throw-hole and type-carry-hollow: the second round's two
+        // conversion boundaries, one on each side of the script's survival. The
+        // hole shape refuses a nonbreaking space and the hollow carries a NUL, so
+        // the first section records a kill and the second the say after the call ──
+        WritePPThrow(sb, PPThrowHoleScript, PPThrowHoleAsset, PPThrowHoleItem, "type-throw-hole", yengine);
+        WritePPSurvives(
+            sb, PPCarryHollowScript, PPCarryHollowAsset, PPCarryHollowItem, "type-carry-hollow", yengine);
+
+        // ── type-throw-projector: the warning a rule spoke inside the call
+        // before the throw that follows it, which the kill must not discard ──
+        WritePPThrow(
+            sb, PPThrowProjectorScript, PPThrowProjectorAsset, PPThrowProjectorItem,
+            "type-throw-projector", yengine, 2, "Could not find texture");
 
         return sb.ToString();
     }
@@ -782,8 +873,16 @@ internal static partial class Program
     /// here: the reason is the .NET exception's own text, and the Rust compare is
     /// what holds Ferroan to it.
     /// </summary>
+    /// <param name="debugLines">How many debug-channel shouts the run makes. One
+    /// is the kill's alone; two is a rule that spoke before the throw and the kill
+    /// after it, which is the second round's third section.</param>
+    /// <param name="shoutedBefore">What the run's first shout must carry when
+    /// there is more than the kill, or null when the only shout is the kill's.
+    /// Asserting it holds the order the section rests on: the rule's own warning
+    /// rode inside the call, ahead of the throw that stopped it.</param>
     private static void WritePPThrow(
-        StringBuilder sb, string script, UUID asset, UUID item, string section, bool yengine)
+        StringBuilder sb, string script, UUID asset, UUID item, string section, bool yengine,
+        int debugLines = 1, string? shoutedBefore = null)
     {
         using var h = PPHarness(yengine);
         UUID rez = h.RezScript(script, asset, item);
@@ -800,12 +899,19 @@ internal static partial class Program
             throw new InvalidOperationException("the killed script is still on the run queue");
         int said = h.SaidOn.Count(s => s.Channel == 0);
         int debug = h.SaidOn.Count(s => s.Channel == DebugChannel);
-        if (said != 1 || debug != 1)
+        if (said != 1 || debug != debugLines)
             throw new InvalidOperationException(
-                $"the {section} run said {said} and shouted {debug}, not one of each");
+                $"the {section} run said {said} and shouted {debug}, not one and {debugLines}");
         var (firstChannel, firstMessage) = h.SaidOn[0];
         if (firstChannel != 0 || firstMessage != "before")
             throw new InvalidOperationException($"the {section} run's first say is {firstChannel} {firstMessage}");
+        if (shoutedBefore != null)
+        {
+            var (_, firstShout) = h.SaidOn.First(say => say.Channel == DebugChannel);
+            if (!firstShout.Contains(shoutedBefore))
+                throw new InvalidOperationException(
+                    $"the {section} run's first shout does not carry {shoutedBefore}: {firstShout}");
+        }
         Line(sb, "section " + section);
         Line(sb, "engine " + h.Engine.Name);
         Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(script))));
@@ -814,6 +920,49 @@ internal static partial class Program
         Line(sb, "status " + status);
         Line(sb, "on-run-queue " + (h.IsOnRunQueue(rez) ? "true" : "false"));
         Line(sb, "queue " + tap.Queue().Count);
+    }
+
+    /// <summary>
+    /// One section whose conversion carries: the pin reads the value, writes the
+    /// shape and the script runs on to its next statement, so the recording holds
+    /// both says, no shout, and nothing about the script's death — the second
+    /// round's carrying row beside the four kills. It is `WritePPThrow`'s mirror,
+    /// on the same harness with the same fixed asset and item and the same pump,
+    /// and it fails loudly on the same facts inverted: the script is alive and
+    /// waiting rather than killed, it said on channel 0 exactly twice and shouted
+    /// nothing, and the two says are the ones its script writes. The asset is
+    /// never named by anything the recording holds, so no `asset` line rides.
+    /// </summary>
+    private static void WritePPSurvives(
+        StringBuilder sb, string script, UUID asset, UUID item, string section, bool yengine)
+    {
+        using var h = PPHarness(yengine);
+        UUID rez = h.RezScript(script, asset, item);
+        var tap = new EventTap(h, rez);
+        if (!tap.PumpUntil(
+                () => h.SaidOn.Count(s => s.Channel == 0) >= 2 && h.RunStateOf(rez) == "Waiting",
+                PPCap))
+            throw new InvalidOperationException(
+                "the " + section + " script did not settle: "
+                + h.Diagnose(rez) + h.StatusOf(rez) + DiagnoseLoader(h.Loader, rez));
+        tap.PumpFor(TimeSpan.FromMilliseconds(500));
+        if (h.RunStateOf(rez) != "Waiting")
+            throw new InvalidOperationException("the " + section + " script is " + h.RunStateOf(rez));
+        int said = h.SaidOn.Count(s => s.Channel == 0);
+        int debug = h.SaidOn.Count(s => s.Channel == DebugChannel);
+        if (said != 2 || debug != 0)
+            throw new InvalidOperationException(
+                $"the {section} run said {said} and shouted {debug}, not two and none");
+        var (firstChannel, firstMessage) = h.SaidOn[0];
+        if (firstChannel != 0 || firstMessage != "before")
+            throw new InvalidOperationException($"the {section} run's first say is {firstChannel} {firstMessage}");
+        var (lastChannel, lastMessage) = h.SaidOn[1];
+        if (lastChannel != 0 || lastMessage != "after")
+            throw new InvalidOperationException($"the {section} run's second say is {lastChannel} {lastMessage}");
+        Line(sb, "section " + section);
+        Line(sb, "engine " + h.Engine.Name);
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(script))));
+        WritePPSaid(sb, h.SaidOn.ToList());
     }
 
     /// <summary>

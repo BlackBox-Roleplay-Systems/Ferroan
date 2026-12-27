@@ -9,12 +9,12 @@
 //! frame owns the scene state, and the script thread blocks for the answer
 //! while this frame thread answers its own request loop).
 //!
-//! The recording holds seven sections. The first three are one per host state:
+//! The recording holds ten sections. The first three are one per host state:
 //! the lone prim with the script in it, the linkset with the script in the
 //! root, and the same linkset with the script in the child, all three running
-//! `prim-params.lsl` and its one case list. The last four are Q502's review
-//! round, each with a script of its own and a harness of its own, because each
-//! witnesses something the 93-case script cannot leave visible on one part:
+//! `prim-params.lsl` and its one case list. The next four are Q502's first
+//! review round, each with a script of its own and a harness of its own, because
+//! each witnesses something the 93-case script cannot leave visible on one part:
 //! `flexi-curve` turns the root flexible and leaves it there and turns the
 //! child flexible and then back to straight, so the two parts answer different
 //! path curves under the `*-pathcurve` lines and the child's phantom bit
@@ -24,7 +24,18 @@
 //! `type-throw-int` and `type-throw-vector` run a `PRIM_TYPE` whose conversion
 //! leaves the syscall, so each records the kill — the say before the call, the
 //! shout `TerminateWithError` makes, the dead script's own `status` line and
-//! that it is off the run queue — and never the say after it. Every case's
+//! that it is off the run queue — and never the say after it. The last three are
+//! the second review round's, on the two conversion boundaries a trim answers
+//! the other way from and on a diagnostic a rule spoke before the throw that
+//! stopped the script: `type-throw-hole` hands case 0's hole shape a
+//! nonbreaking space and a zero, which the pin's `Convert.ToInt32` refuses, and
+//! records a kill as the two above do; `type-carry-hollow` hands the hollow a
+//! zero and a NUL, which the same conversion carries at the end of a number, and
+//! records the say after the call and no kill — the two rows part in opposite
+//! directions; and `type-throw-projector` puts a projector rule naming a texture
+//! the prim does not carry immediately before the `PRIM_TYPE` whose shape code
+//! is not a number, in one setter list, and records the warning the pin spoke
+//! inside the call ahead of the kill that follows it. Every case's
 //! answer is the script's own exact text — the shared exact-text V and F
 //! renderers and the shared bit-exact list renderers R and Q — said with
 //! `llSay` on channel 0, and the four ShoutError lines ride the debug channel
@@ -61,11 +72,13 @@
 //! seeded rows write.
 //!
 //! `prim-params.lsl` is the script the first three sections are of and
-//! `prim-params-cases.txt` the name and expression of every case; the four
-//! review-round sections carry four scripts of their own
-//! (`prim-params-flexi-curve.lsl`, `prim-params-slice-stamp.lsl`,
-//! `prim-params-throw-int.lsl` and `prim-params-throw-vector.lsl`) and no case
-//! list. The recording's own `script` line ties every section to its source by
+//! `prim-params-cases.txt` the name and expression of every case; the
+//! review-round sections carry scripts of their own —
+//! `prim-params-flexi-curve.lsl`, `prim-params-slice-stamp.lsl`,
+//! `prim-params-throw-int.lsl`, `prim-params-throw-vector.lsl`,
+//! `prim-params-throw-hole.lsl`, `prim-params-carry-hollow.lsl` and
+//! `prim-params-throw-projector.lsl` — and no case list. The recording's own
+//! `script` line ties every section to its source by
 //! hash, which the parse checks section by section, and `prim-params.sha256`
 //! covers the recording.
 //!
@@ -101,12 +114,12 @@ const PP_ITEM_BOX: u128 = 0x5010_0011;
 const PP_ITEM_ROOT: u128 = 0x5010_0012;
 const PP_ITEM_CHILD: u128 = 0x5010_0013;
 
-/// The review round's four sections' own part and item ids, in the same family
-/// past the first three's. The pin's harness picks its own for each of them and
-/// records none of them — except the script's asset key on the two throw
-/// sections, whose kill shout names it (`PhloxExecutionScheduler.cs`
-/// 3452-3476), so those two carry the pin's own key into the replay
-/// (`pp_throw_start`) and the other four need no id the recording does not hold.
+/// The review rounds' own sections' part and item ids, in the same family past
+/// the first three's. The pin's harness picks its own for each of them and
+/// records none of them — except the script's asset key on the sections whose
+/// kill shout names it (`PhloxExecutionScheduler.cs` 3452-3476), so those carry
+/// the pin's own key into the replay (`pp_throw_start`) and the others need no
+/// id the recording does not hold.
 const PP_FLEXI_ROOT_UUID: u128 = 0x5010_0006;
 const PP_FLEXI_CHILD_UUID: u128 = 0x5010_0007;
 const PP_FLEXI_ROOT_ITEM: u128 = 0x5010_0016;
@@ -117,14 +130,24 @@ const PP_THROW_INT_UUID: u128 = 0x5010_0004;
 const PP_THROW_INT_ITEM: u128 = 0x5010_0014;
 const PP_THROW_VECTOR_UUID: u128 = 0x5010_0005;
 const PP_THROW_VECTOR_ITEM: u128 = 0x5010_0015;
+const PP_THROW_HOLE_UUID: u128 = 0x5010_000a;
+const PP_THROW_HOLE_ITEM: u128 = 0x5010_0018;
+const PP_CARRY_HOLLOW_UUID: u128 = 0x5010_000b;
+const PP_CARRY_HOLLOW_ITEM: u128 = 0x5010_0019;
+const PP_THROW_PROJECTOR_UUID: u128 = 0x5010_000c;
+const PP_THROW_PROJECTOR_ITEM: u128 = 0x5010_001a;
 
-/// The two throw sections' own script asset keys (PrimParams.cs `PPThrowIntAsset`
-/// and `PPThrowVectorAsset`), in the set's 50200000 family. These two are the
-/// only ids the pin's harness does not randomise: `TerminateWithError` names the
-/// asset in the shout it makes, so the replay must run the script under the same
-/// key or its shout says a different UUID than the recording's.
+/// The throw sections' own script asset keys (PrimParams.cs `PPThrowIntAsset`,
+/// `PPThrowVectorAsset`, `PPThrowHoleAsset` and `PPThrowProjectorAsset`), in the
+/// set's 50200000 family. These are the only ids the pin's harness does not
+/// randomise: `TerminateWithError` names the asset in the shout it makes, so the
+/// replay must run the script under the same key or its shout says a different
+/// UUID than the recording's. The carrying section names nothing, so its own key
+/// rides no line and the replay runs it under the nil one.
 const PP_THROW_INT_ASSET: u128 = 0x5020_0000_0000_4000_8000_0000_0000_0021;
 const PP_THROW_VECTOR_ASSET: u128 = 0x5020_0000_0000_4000_8000_0000_0000_0023;
+const PP_THROW_HOLE_ASSET: u128 = 0x5020_0000_0000_4000_8000_0000_0000_0025;
+const PP_THROW_PROJECTOR_ASSET: u128 = 0x5020_0000_0000_4000_8000_0000_0000_0029;
 
 /// The bound tests' 20-prim group's UUID base, distinct from every recorded
 /// id above and from the position replay's ids.
@@ -262,12 +285,14 @@ impl PPSection {
     }
 }
 
-/// The recording and its seven input files, every tie checked: the digest over
-/// the recording, the pin, the engine, the script hash of every section against
-/// its own source, the head's four inventory-type values, and the shape — seven
-/// sections in the order the oracle runs them, the first three with one said
-/// line per case per section plus the four debug-channel shouts, the rotation
-/// reads around every run of the first three and the scene state after it.
+/// The recording and its input files, every tie checked: the digest over the
+/// recording, the pin, the engine, the script hash of every section against its
+/// own source, the head's four inventory-type values, and the shape — every
+/// section in the order the oracle runs them, the first three with one said line
+/// per case per section plus the four debug-channel shouts, the rotation reads
+/// around every run of the first three and the scene state after it, and the
+/// review rounds' sections with the says each one holds and, where the pin
+/// stopped the script, the kill and the status beside them.
 fn prim_params_recording() -> PrimParamsRecording {
     let text = include_str!("../../../../../fixtures/script-oracle/prim-params.txt");
     let digest = include_str!("../../../../../fixtures/script-oracle/prim-params.sha256");
@@ -284,6 +309,12 @@ fn prim_params_recording() -> PrimParamsRecording {
     let throw_int = include_str!("../../../../../fixtures/script-oracle/prim-params-throw-int.lsl");
     let throw_vector =
         include_str!("../../../../../fixtures/script-oracle/prim-params-throw-vector.lsl");
+    let throw_hole =
+        include_str!("../../../../../fixtures/script-oracle/prim-params-throw-hole.lsl");
+    let carry_hollow =
+        include_str!("../../../../../fixtures/script-oracle/prim-params-carry-hollow.lsl");
+    let throw_projector =
+        include_str!("../../../../../fixtures/script-oracle/prim-params-throw-projector.lsl");
     let cases_text = include_str!("../../../../../fixtures/script-oracle/prim-params-cases.txt");
     let cases: Vec<(String, String)> = cases_text
         .lines()
@@ -542,7 +573,7 @@ fn prim_params_recording() -> PrimParamsRecording {
 
     assert_eq!(
         sections.len(),
-        7,
+        10,
         "the recording holds {} sections",
         sections.len()
     );
@@ -557,13 +588,16 @@ fn prim_params_recording() -> PrimParamsRecording {
             "slice-stamp",
             "type-throw-int",
             "type-throw-vector",
+            "type-throw-hole",
+            "type-carry-hollow",
+            "type-throw-projector",
         ],
         "the recording's sections are not the three host states and the review \
-         round's four runs, in the order the oracle runs them"
+         rounds' seven runs, in the order the oracle runs them"
     );
 
     // Every section is the recording of the source the set ships for it, which
-    // is what ties the four review-round sections to their own scripts and not to
+    // is what ties the review-round sections to their own scripts and not to
     // `prim-params.lsl`.
     for (section, source) in sections.iter().zip([
         script,
@@ -573,6 +607,9 @@ fn prim_params_recording() -> PrimParamsRecording {
         slice_stamp,
         throw_int,
         throw_vector,
+        throw_hole,
+        carry_hollow,
+        throw_projector,
     ]) {
         assert_eq!(
             section.script,
@@ -717,12 +754,48 @@ fn prim_params_recording() -> PrimParamsRecording {
         );
     }
 
-    // The two throw sections: the script the pin stopped, under the asset key its
-    // own kill shout names, off the run queue, with the say after the call never
-    // made. The `terminated=` text the status line carries is the .NET exception's
-    // own and the two tests below compare it against Ferroan's, so it is not
-    // restated here.
-    for section in sections.iter().skip(5) {
+    // The carrying section: the pin read the hollow, wrote the shape and let the
+    // script run on to its next statement, so the section holds both of the
+    // script's says on channel 0 and nothing about the script's death. It is the
+    // review's row that parts the other way from the four below, and a recording
+    // that carried a status here would be a kill the pin never made.
+    let carrying = pp_section_named(&sections, "type-carry-hollow");
+    assert!(
+        carrying.status.is_none()
+            && carrying.asset.is_none()
+            && carrying.on_run_queue.is_none()
+            && carrying.queue.is_none(),
+        "the {} section records the death of a script the pin did not stop",
+        carrying.name
+    );
+    assert_eq!(
+        carrying.says.len(),
+        2,
+        "the {} section said {} lines, not the one before the call and the one \
+         after it",
+        carrying.name,
+        carrying.says.len()
+    );
+    for (channel, _) in &carrying.says {
+        assert_eq!(
+            *channel, 0,
+            "the {} section said on channel {channel}, not on channel 0",
+            carrying.name
+        );
+    }
+
+    // The four sections whose conversion left the syscall: the script the pin
+    // stopped, under the asset key its own kill shout names, off the run queue,
+    // with the say after the call never made. The `terminated=` text the status
+    // line carries is the .NET exception's own and the tests below compare it
+    // against Ferroan's, so it is not restated here.
+    for name in [
+        "type-throw-int",
+        "type-throw-vector",
+        "type-throw-hole",
+        "type-throw-projector",
+    ] {
+        let section = pp_section_named(&sections, name);
         let status = section
             .status
             .as_deref()
@@ -749,9 +822,8 @@ fn prim_params_recording() -> PrimParamsRecording {
             "the {} section records no asset, so its kill shout names nothing",
             section.name
         );
-        assert_eq!(
-            section.says.len(),
-            2,
+        assert!(
+            section.says.len() >= 2,
             "the {} section said {} lines, not the say before the call and the \
              kill's shout",
             section.name,
@@ -762,15 +834,17 @@ fn prim_params_recording() -> PrimParamsRecording {
             "the {} section's first line is not the say before the call",
             section.name
         );
+        // The kill is the last line the run spoke, whatever rode ahead of it.
+        let kill = section.says.len() - 1;
         assert_eq!(
-            section.says[1].0, PP_DEBUG_CHANNEL,
+            section.says[kill].0, PP_DEBUG_CHANNEL,
             "the {} section's kill shout did not ride the debug channel",
             section.name
         );
         // The pin's own two lines agree: the shout `TerminateWithError` speaks
         // carries the same text the status line's `terminated=` reads, so the two
         // together witness the exception's text and not one spelling of it.
-        let shout = String::from_utf8_lossy(&section.says[1].1).into_owned();
+        let shout = String::from_utf8_lossy(&section.says[kill].1).into_owned();
         let message = shout
             .rsplit_once(" stopped: ")
             .unwrap_or_else(|| {
@@ -787,6 +861,32 @@ fn prim_params_recording() -> PrimParamsRecording {
             section.name
         );
     }
+
+    // The review's third row: the projector rule's warning is a line of its own,
+    // spoken inside the call and ahead of the throw that stopped the script, so
+    // the section holds three lines and the one between the say and the kill is
+    // not the stop's. The bytes are the tests below's business; this holds the
+    // shape, because a setter that answered the throw alone would record two.
+    let projector = pp_section_named(&sections, "type-throw-projector");
+    assert_eq!(
+        projector.says.len(),
+        3,
+        "the {} section said {} lines, not the say before the call, the warning \
+         the projector rule spoke and the kill's shout",
+        projector.name,
+        projector.says.len()
+    );
+    assert_eq!(
+        projector.says[1].0, PP_DEBUG_CHANNEL,
+        "the {} section's warning did not ride the debug channel",
+        projector.name
+    );
+    assert!(
+        !String::from_utf8_lossy(&projector.says[1].1).contains(" stopped: "),
+        "the {} section's first shout is the kill's and not the warning the \
+         projector rule spoke before the throw",
+        projector.name
+    );
     // The seeded pair's two asset-type values are the pin's own enum reads
     // and the replay's rows write them: the texture's must be the constant
     // `resolve_texture_arg` filters on, or the found case would answer the
@@ -807,6 +907,9 @@ fn prim_params_recording() -> PrimParamsRecording {
         slice_stamp,
         throw_int,
         throw_vector,
+        throw_hole,
+        carry_hollow,
+        throw_projector,
         atype_texture: atype_texture.expect("the recording carries no atype texture line"),
         atype_notecard: atype_notecard.expect("the recording carries no atype notecard line"),
         itype_texture: itype_texture.expect("the recording carries no itype texture line"),
@@ -815,15 +918,27 @@ fn prim_params_recording() -> PrimParamsRecording {
     }
 }
 
-/// The recording, the seven scripts its sections ran and the head's four
-/// inventory-type values. The last four are the review round's own runs, each
-/// tied to its section by the `script` line above it.
+/// One section of the parse by name. The shape assertions above pin the names
+/// and their order, so this only answers the ones the tests below reach for.
+fn pp_section_named<'a>(sections: &'a [PPSection], name: &str) -> &'a PPSection {
+    sections
+        .iter()
+        .find(|section| section.name == name)
+        .unwrap_or_else(|| panic!("the recording holds no {name} section"))
+}
+
+/// The recording, the scripts its sections ran and the head's four
+/// inventory-type values. The review rounds' runs are tied to their sections by
+/// the `script` line above each, which the parse checks against these sources.
 struct PrimParamsRecording {
     script: &'static str,
     flexi_curve: &'static str,
     slice_stamp: &'static str,
     throw_int: &'static str,
     throw_vector: &'static str,
+    throw_hole: &'static str,
+    carry_hollow: &'static str,
+    throw_projector: &'static str,
     atype_texture: i32,
     atype_notecard: i32,
     itype_texture: i32,
@@ -1550,11 +1665,74 @@ fn the_type_throw_vector_section_matches_the_phlox_recording() {
     )
 }
 
+/// The second review round's hole-shape run: case 0's hole shape
+/// (8408) carrying the string `llUnescapeURL("%C2%A00")` answers — a
+/// nonbreaking space and a zero, which `Uri.UnescapeDataString` (16026) decodes
+/// and `Convert.ToInt32` refuses. The script dies where `type-throw-int` dies,
+/// and a setter that trimmed the text before it parsed would carry the zero,
+/// write the shape and say the line after the call.
+#[test]
+fn the_type_throw_hole_section_matches_the_phlox_recording() {
+    pp_throw_section(
+        "type-throw-hole",
+        PP_THROW_HOLE_UUID,
+        PP_THROW_HOLE_ITEM,
+        PP_THROW_HOLE_ASSET,
+    )
+}
+
+/// The second review round's carrying run: the hollow of case 0
+/// (8410) carrying `llUnescapeURL("0%00")`, a zero and a NUL, which the pin's
+/// `Convert.ToDouble` takes at the end of a number. The shape write runs and the
+/// script says the line after the call, so this is the row that parts the other
+/// way from the four kills: a setter whose grammar refuses the NUL would answer
+/// it with a kill of its own and the recording would hold two says where the pin
+/// spoke none.
+#[test]
+fn the_type_carry_hollow_section_matches_the_phlox_recording() {
+    let recording = prim_params_recording();
+    let section = recording.section("type-carry-hollow");
+    let uuid = Uuid::from_u128(PP_CARRY_HOLLOW_UUID);
+    let frame = pp_frame(vec![pp_part(
+        uuid,
+        "PPPrim",
+        PP_AT,
+        PP_IDENTITY,
+        [0.0; 3],
+        PP_DEFAULT_BOX_SCALE,
+        1,
+        Some(PP_CARRY_HOLLOW_ITEM),
+    )]);
+    let (says, notes) = start_pp_script(&frame, uuid, PP_CARRY_HOLLOW_ITEM, recording.carry_hollow);
+    assert_pp_said("type-carry-hollow", &section.says, &says);
+    assert_pp_said("type-carry-hollow sink", &section.says, &notes);
+}
+
+/// The second review round's projector run: a projector rule
+/// naming a texture the prim does not carry, immediately before the `PRIM_TYPE`
+/// whose shape code is not a number, in one setter list. The pin's
+/// `PrimSetProjector` (7693-7721) resolves the name through
+/// `FindInventoryItem`, finds no row, shouts `Could not find texture` through
+/// the debug channel (7701 into 662) and returns without writing, the walk runs
+/// on to 8398 and the conversion throws there. The recording holds the warning
+/// and the kill in that order, so a setter that answered the throw alone would
+/// drop the diagnostic it had already issued.
+#[test]
+fn the_type_throw_projector_section_matches_the_phlox_recording() {
+    pp_throw_section(
+        "type-throw-projector",
+        PP_THROW_PROJECTOR_UUID,
+        PP_THROW_PROJECTOR_ITEM,
+        PP_THROW_PROJECTOR_ASSET,
+    )
+}
+
 /// One throw section against the recording: the script's asset key is the
 /// section's own, because the kill shout names it, and the run's three answers
 /// are the says, the refusal and the kill's text. All three must be the pin's —
 /// the two texts are the .NET exception's own, and the say after the call is
-/// absent from the recording because it never ran.
+/// absent from the recording because it never ran. A section whose rule spoke
+/// before the throw carries that shout among the says, ahead of the kill's.
 fn pp_throw_section(name: &str, part_uuid: u128, item: u128, asset: u128) {
     let recording = prim_params_recording();
     let section = recording.section(name);
@@ -1573,6 +1751,8 @@ fn pp_throw_section(name: &str, part_uuid: u128, item: u128, asset: u128) {
     let source = match name {
         "type-throw-int" => recording.throw_int,
         "type-throw-vector" => recording.throw_vector,
+        "type-throw-hole" => recording.throw_hole,
+        "type-throw-projector" => recording.throw_projector,
         other => panic!("the {other} section does not throw"),
     };
     let (says, refused, killed) = pp_throw_start(&frame, uuid, item, asset, source);
