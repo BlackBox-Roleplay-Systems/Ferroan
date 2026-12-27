@@ -2329,6 +2329,23 @@ pub(crate) enum ScriptFieldEdit {
     Particles { blob: Vec<u8> },
     /// `PartSetSitFlags`: the two property bits and the stored mask.
     SitFlags { flags: i32 },
+    /// `PrimSetSitTarget` (Q479, `LSLSystemAPI.cs` 4058-4068): the part's sit
+    /// target as `SceneObjectPart.SetSitTarget` (`SceneObjectPart.cs`
+    /// 211-216) leaves it — the active flag, the offset and the rotation, the
+    /// three fields that setter writes and nothing else. The callers
+    /// (`llSitTarget` and `llLinkSitTarget`'s frame handlers) hold the offset
+    /// to SL's [-300, 300] m on each axis and normalise the rotation
+    /// (`NormalizedRot`, `LSLSystemAPI.cs` 2028-2032: its own test at 2031
+    /// reads a length under 1e-6 — zero included — or a NaN one as identity)
+    /// before the edit arrives, and pass the zero offset with the identity
+    /// rotation for a removed target, as the pin's
+    /// inactive branch does. The mark and the one scheduled full update are the
+    /// pin's `HasGroupChanged` and `ScheduleFullUpdate` (4066-4067).
+    SitTarget {
+        active: bool,
+        offset: [f32; 3],
+        rotation: [f32; 4],
+    },
     /// `SoundModule.LoopSound` (`SoundModule.cs` 338–342, 360–364): the part's
     /// `Sound`, `SoundGain` and `SoundFlags`, and its `SoundRadius` when the
     /// pin wrote `MaxDistance` back over a zero. `radius` is `None` when the
@@ -2440,6 +2457,39 @@ pub(crate) enum ScriptFieldEdit {
     /// stores true. The column is `PGSQLSimulationData.cs` 1909-1912 and the
     /// sit response reads it at `ScenePresence.cs` 3533 and 3556-3558.
     ForceMouselook { on: bool },
+    /// `osSetSitActiveRange` and `osSetLinkSitActiveRange` (Q542, P4.G21.3): the
+    /// addressed part's `SitActiveRange`, a plain auto-property
+    /// (`SceneObjectPart.cs` 1469 at Pin10 7dbaf74dd6) with no setter body, no
+    /// schedule, no properties and no packet, which is why this arm carries no
+    /// CRC step and pushes nothing. Both API bodies
+    /// (`LSLSystemAPI.cs` 12843-12848 and 12851-12859) compare the field first
+    /// and mark the group only where the two differ, so the comparison runs here
+    /// as [`ScriptFieldEdit::PassCollisions`]' does and the mark follows it; the
+    /// link form's one `changed` flag over the whole selection lands the same
+    /// way, because [`StoredScene::stamp_changed`] keeps the first dirty
+    /// timestamp and a per-part mark on one root is that mark. The `if (v > 128f)
+    /// v = 128f;` cap belongs to the API body and not to the field, so the frame
+    /// handler runs it and this stores what it is given. The readers are the sit
+    /// decision (`ScenePresence.cs` 3489-3498, which refuses a negative range
+    /// outright and applies its distance test only above `1e-5f`) and
+    /// `osGetSitActiveRange` (14162), which answers the `0f` a part no writer
+    /// touched carries.
+    SitActiveRange { range: f32 },
+    /// `osSetStandTarget` and `osSetLinkStandTarget` (Q542): the addressed part's
+    /// `StandOffset`, the other plain auto-property (`SceneObjectPart.cs` 1470),
+    /// with no bound at all — the pin leaves the question open in a
+    /// `// todo add limits ?` comment on both its own bodies
+    /// (`OSSL_Api.cs` 6140 and 6149) — so a NaN or an infinity lands in the part
+    /// as it does in the two camera offsets above. Both API bodies write first
+    /// and compare after (`LSLSystemAPI.cs` 12865-12867 and 12876-12878): the
+    /// assignment runs unconditionally and only the group mark reads
+    /// `!old.ApproxEquals(v)`. This arm compares the three components exactly,
+    /// which agrees with `ApproxEquals` on a NaN and differs inside its
+    /// tolerance; [docs/found/Q542.md](../../../docs/found/Q542.md) records the
+    /// gap. The reader is the stand pose, which tests the offset against the
+    /// origin before it poses anybody standing
+    /// (`crate::sit::stand_pose`), and `osGetStandTarget` (14173).
+    StandOffset { offset: [f32; 3] },
 }
 
 /// What one script field write did: the `ScheduleFullUpdate` counts as CRC
@@ -6703,6 +6753,9 @@ impl StoredScene {
             anim: false,
             physics: false,
             child_shape: false,
+            // Every arm that stores a `changed` mask also stores, so the effect
+            // this returns never carries one.
+            changed: 0,
         };
         if self.hidden(local_id) {
             return none;
@@ -7649,6 +7702,16 @@ impl StoredScene {
                     flags & (Self::SIT_FLAG_NO_COLLIDE | Self::SIT_FLAG_NO_DAMAGE);
                 (0, false, true)
             }
+            ScriptFieldEdit::SitTarget {
+                active,
+                offset,
+                rotation,
+            } => {
+                part.sit_target_active = *active;
+                part.sit_target_position = *offset;
+                part.sit_target_rotation = *rotation;
+                (1, false, true)
+            }
             ScriptFieldEdit::Sound {
                 sound,
                 gain,
@@ -7791,6 +7854,37 @@ impl StoredScene {
             ScriptFieldEdit::ForceMouselook { on } => {
                 part.force_mouselook = *on;
                 (0, false, false)
+            }
+            // Q542's two sit writes. Neither field is in the update block, so
+            // both arms carry no CRC step and push no properties, and both mark
+            // the group where the pin's own body does — the comparison before
+            // the assignment for the range (`LSLSystemAPI.cs` 12847) and the
+            // assignment before the comparison for the offset (12866-12867),
+            // which is the order the pin runs them in and the only difference
+            // between the two arms.
+            ScriptFieldEdit::SitActiveRange { range } => {
+                // `if (m_host.SitActiveRange != v) { ...; HasGroupChanged = true; }`
+                // (12847): a plain `float` comparison, so a NaN range differs
+                // from every value including itself and marks, as it does on the
+                // pin. The 128 cap is the API body's and ran before this.
+                let changed = part.sit_active_range != *range;
+                part.sit_active_range = *range;
+                (0, false, changed)
+            }
+            ScriptFieldEdit::StandOffset { offset } => {
+                // `Vector3 old = m_host.StandOffset; m_host.StandOffset = v; if
+                // (!old.ApproxEquals(v) && ...) HasGroupChanged = true;`
+                // (12865-12867): the write is unconditional and only the mark
+                // reads the comparison, so the before-image is taken here and
+                // the components compared exactly. `ApproxEquals`' tolerance
+                // lives in a binary reference assembly with no source at Pin10
+                // and no LSL-readable figure exposes the mark it gates, so the
+                // two readings cannot be told apart by a recording;
+                // docs/found/Q542.md records the gap and the exact comparison
+                // Ferroan runs in its place.
+                let changed = part.stand_offset != *offset;
+                part.stand_offset = *offset;
+                (0, false, changed)
             }
         };
         let root = self.root_local(local_id).unwrap_or(local_id);
