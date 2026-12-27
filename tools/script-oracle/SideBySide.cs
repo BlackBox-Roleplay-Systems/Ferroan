@@ -36,16 +36,21 @@
 // printed here as the run's own summary, and it is that measurement a second run
 // of the same sets is compared against.
 //
-// The host lock of Q840 needs no change here. A set that uses something of which
-// the host has only one answers `RecordingSet.NeedsHostLock` and holds the one
-// whole-host lock for the whole of its own Record, so between children of one run
-// and between runs of several lanes those sets keep taking turns; every other set
-// runs side by side, which is what Q840 already said. The two sets that answer it
-// are one set each, so no two children of one run reach the fixed ports at the
-// same instant, and `linkinventory`'s bytecode folder now sits in the child's own
-// folder under the run root rather than in a name every run on the host shares.
-// The bytecode run root `SchedulerHarness` already keys on the process id, and
-// each child is its own.
+// The host lock of Q840 needs no change here, and the per-set bound does not
+// reach into it. A set that uses something of which the host has only one answers
+// `RecordingSet.NeedsHostLock` and holds the one whole-host lock for the whole of
+// its own Record, so between children of one run and between runs of several
+// lanes those sets keep taking turns; every other set runs side by side, which is
+// what Q840 already said. The two sets that answer it are one set each, so no two
+// children of one run reach the fixed ports at the same instant, and
+// `linkinventory`'s bytecode folder now sits in the child's own folder under the
+// run root rather than in a name every run on the host shares. The bytecode run
+// root `SchedulerHarness` already keys on the process id, and each child is its
+// own. A child waiting for that lock keeps its busy file fresh, because the wait
+// is bounded by `FERROAN_SCRIPT_ORACLE_LOCK_TIMEOUT` — 1800 s by default, above
+// the per-set bound's 900 s — and answers the contention code when it runs out; a
+// child stopped in the middle of it would be recorded as an error and the run
+// would answer 1 naming the bound instead of 3 naming the host.
 //
 // One thing is neither per child nor one-of-a-kind: the saved-state database,
 // which every engine opens under the working directory the child runs in, and
@@ -269,6 +274,32 @@ internal static class WorkQueue
 
     public static void TryDeleteBusy(string runRoot, int child) =>
         TryDelete(Path.Combine(Folder(runRoot, Busy), child.ToString(CultureInfo.InvariantCulture)));
+
+    /// <summary>
+    /// Keeps one set's clock fresh, by touching the busy file the parent reads the
+    /// per-set bound against. The bound is a wall clock from the claim, and a set
+    /// that needs the host waits for Q840's whole-host lock before its `Record`
+    /// starts: that wait is bounded by `FERROAN_SCRIPT_ORACLE_LOCK_TIMEOUT`
+    /// (1800 s by default, above this bound's 900 s) and answers
+    /// <see cref="HostLock.ContentionExitCode"/>, so the bound must not count it.
+    /// A child stopped while it waited would be recorded as an `error` and the run
+    /// would answer 1 naming the bound, instead of waiting the lock out and
+    /// answering the contention code the runner names specially. The child calls
+    /// this once before each retry of the lock wait, and once more when the lock
+    /// is its own, so the bound measures the set's recording and not the wait.
+    /// </summary>
+    public static void TouchBusy(string runRoot, int child, string entry)
+    {
+        try
+        {
+            string path = Path.Combine(Folder(runRoot, Busy), child.ToString(CultureInfo.InvariantCulture));
+            if (File.Exists(path)) File.SetLastWriteTimeUtc(path, DateTime.UtcNow);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"script oracle: could not restart the bound of the set {StemOf(entry)}: {e.Message}");
+        }
+    }
 
     private static void TryDelete(string path)
     {
@@ -756,7 +787,10 @@ internal static class ParentRun
             // A set past its bound: name it, stop the child holding it, and let
             // the others finish. The bound is generous — a set that has not
             // finished in this long is hung, not slow — and the message names the
-            // set, the bound and where the bound comes from.
+            // set, the bound and where the bound comes from. It reads the busy
+            // file's last write, which a child waiting for Q840's whole-host lock
+            // keeps fresh, so that wait is counted against the lock's own bound
+            // and its own answer and not against this one (WorkQueue.TouchBusy).
             foreach (string busy in WorkQueue.Entries(runRoot, WorkQueue.Busy))
             {
                 string path = Path.Combine(WorkQueue.Folder(runRoot, WorkQueue.Busy), busy);
@@ -1054,10 +1088,27 @@ internal static class ChildRun
                     throw new InvalidOperationException($"the queue holds a set '{stem}' this build does not carry");
                 // A set that uses something of which the host has only one holds
                 // the one whole-host lock for the whole of its Record, exactly as
-                // it did before the run had children (Q840).
-                string text = set.NeedsHostLock
-                    ? WithLock(plan.Action, stem, set, plan)
-                    : set.Record(plan.Revision, plan.Yengine);
+                // it did before the run had children (Q840). The wait for that
+                // lock is not this set's own time: it is bounded by
+                // FERROAN_SCRIPT_ORACLE_LOCK_TIMEOUT — 1800 s by default, longer
+                // than the per-set bound — and it answers the contention code
+                // when it runs out. So the child keeps its busy file fresh while
+                // it waits and again once the lock is its own, and the parent's
+                // bound measures the recording and not the wait
+                // (WorkQueue.TouchBusy, HostLock.Acquire's waiting hook).
+                string text;
+                if (set.NeedsHostLock)
+                {
+                    using (HostLock.Acquire(plan.Action, stem, waiting: () => WorkQueue.TouchBusy(runRoot, child, entry)))
+                    {
+                        WorkQueue.TouchBusy(runRoot, child, entry);
+                        text = set.Record(plan.Revision, plan.Yengine);
+                    }
+                }
+                else
+                {
+                    text = set.Record(plan.Revision, plan.Yengine);
+                }
                 watch.Stop();
                 Stage(plan, utf8, set, text);
                 WorkQueue.Time(runRoot, entry,
@@ -1088,12 +1139,6 @@ internal static class ChildRun
         if (anyError) return 1;
         if (anyContention) return HostLock.ContentionExitCode;
         return 0;
-    }
-
-    /// <summary>Records one set under the whole-host lock, holding it for the whole of its Record.</summary>
-    private static string WithLock(string action, string stem, RecordingSet set, RunPlan plan)
-    {
-        using (HostLock.Acquire(action, stem)) return set.Record(plan.Revision, plan.Yengine);
     }
 
     /// <summary>

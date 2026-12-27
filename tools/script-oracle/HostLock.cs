@@ -190,11 +190,16 @@ internal static class HostLock
     /// Takes the host lock for <paramref name="what"/>, waiting while another
     /// run holds it: saying once a minute who holds it, and stopping with
     /// <see cref="HostContentionException"/> past <paramref name="timeoutSeconds"/>
-    /// (null: the environment's bound, 1800 seconds by default). The returned
-    /// object releases the lock; the system releases it too when this process
-    /// dies, lock or no release.
+    /// (null: the environment's bound, 1800 seconds by default).
+    /// <paramref name="waiting"/>, when the caller has one, runs before every
+    /// retry of the wait and not at all when the lock is taken at once: a
+    /// side-by-side run's child uses it to keep its busy file fresh, so the
+    /// parent's per-set bound measures the set's recording and not the wait for a
+    /// lock another run holds, which has its own bound and its own answer (Q853).
+    /// The returned object releases the lock; the system releases it too when
+    /// this process dies, lock or no release.
     /// </summary>
-    public static IDisposable Acquire(string action, string what, int? timeoutSeconds = null)
+    public static IDisposable Acquire(string action, string what, int? timeoutSeconds = null, Action? waiting = null)
     {
         string path = LockFilePath();
         int timeout = timeoutSeconds ?? TimeoutSeconds();
@@ -234,6 +239,9 @@ internal static class HostLock
             }
             if (elapsed >= timeout)
                 throw new HostContentionException($"gave up waiting for the host lock after {timeout} s; the last state read from {path} was: {state}. A lock the system holds for a process is released when that process dies, so a holder this long is a run still going — check the pid above before removing the file.");
+            // The caller's chance to say it is still alive and still waiting for
+            // this lock and not hung on its own set, before the wait goes on.
+            waiting?.Invoke();
             Thread.Sleep(RetryMilliseconds);
         }
     }

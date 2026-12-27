@@ -56,7 +56,16 @@ internal sealed class RunPlan
     public const string ChildrenFlag = "--jobs";
     public const string ChildrenVariable = "FERROAN_SCRIPT_ORACLE_JOBS";
 
-    /// <summary>The per-set wall-clock bound, generous, and named in the message that trips it.</summary>
+    /// <summary>
+    /// The per-set wall-clock bound, generous, and named in the message that trips
+    /// it. It measures one set's own recording and not the wait for Q840's
+    /// whole-host lock: a child waiting for that lock keeps its busy file fresh
+    /// (`WorkQueue.TouchBusy`), because the wait is bounded by
+    /// `FERROAN_SCRIPT_ORACLE_LOCK_TIMEOUT` — 1800 s by default, twice this one —
+    /// and answers the contention code when it runs out. A child stopped in the
+    /// middle of it would be recorded as an `error`, and the run would answer 1
+    /// naming the bound instead of 3 naming the host.
+    /// </summary>
     public const int DefaultSetSeconds = 900;
     public const string SetSecondsVariable = "FERROAN_SCRIPT_ORACLE_SET_TIMEOUT";
     public const int MaxSetSeconds = 86_400;
