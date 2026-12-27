@@ -1066,7 +1066,6 @@ pub(super) struct Avatar {
     /// 4291, sits inside the block comment at 4290–4298 — so no arrival waits on
     /// it and this part only declares the field.
     pub(super) got_attachments_data: bool,
-    #[cfg_attr(not(test), allow(dead_code))]
     /// The owner viewer's own circuit address, the one
     /// `IsFromOwnersViewerInRegion` reads at `LSLSystemAPI.cs` 15387 as
     /// `agent.ControllingClient?.RemoteEndPoint?.Address` — the UDP peer the
@@ -1077,9 +1076,12 @@ pub(super) struct Avatar {
     /// and goes with it at logout. The pin's `llSetContentType` HTML case
     /// re-stores `text/html` only when this equals the request's trimmed
     /// `x-remote-ip` (15389–15390), and reads no forwarded-for header, so the
-    /// address is the circuit's peer and nothing else. Q374's predicate is the
-    /// first reader, so this part only writes the field and the gate keeps a
-    /// non-test build quiet (docs/found/Q374a.md).
+    /// address is the circuit's peer and nothing else. Q844b's
+    /// `url_from_owners_viewer` is the first reader of it for a decision
+    /// (`crates/ferroan-scene/src/frame/scene_url_response.rs`), and it reads
+    /// the address in the form it is held: neither side un-maps an IPv4-mapped
+    /// address before comparing, which `docs/found/Q374a.md` records against
+    /// the pin's own `IPAddress.ToString()` on both sides of the test.
     pub(super) viewer_address: Option<std::net::SocketAddr>,
 }
 
