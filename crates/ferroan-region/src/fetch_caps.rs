@@ -4737,13 +4737,25 @@ mod tests {
         assert_eq!(complete.get("new_inventory_item").as_uuid(), save_item_id());
     }
 
+    /// One row of the offer's refusal table: the cap name, the items the mock
+    /// serves, the request body, how far the item is read before the refusal,
+    /// the message the pin answers and what the case is called.
+    type SaveRefusal = (
+        &'static str,
+        Vec<SaveItem>,
+        Vec<u8>,
+        usize,
+        &'static str,
+        &'static str,
+    );
+
     /// The refusals the offer makes before it mints a path
     /// (`UpdateItemAsset.cs` 73-80 and 107-114). Each answers the bare
     /// `LLSDAssetUploadError` map with `UUID.Zero` as its identifier, and no
     /// path is left waiting.
     #[tokio::test]
     async fn an_offer_refuses_what_it_cannot_save() {
-        let cases: Vec<(&str, Vec<SaveItem>, Vec<u8>, usize, &str, &str)> = vec![
+        let cases: Vec<SaveRefusal> = vec![
             (
                 "UpdateNotecardAgentInventory",
                 vec![],
