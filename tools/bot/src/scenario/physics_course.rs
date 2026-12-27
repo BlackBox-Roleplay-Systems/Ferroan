@@ -14,14 +14,25 @@
 //! [`super::build_scenario`]. That function propagates every step with `?` and
 //! deletes only after the last assertion, so a failure part-way leaves the
 //! course standing in the region. Here the samples are written and every prim
-//! deleted *before* the walk's verdict reaches `finish_observed_walk`, which
-//! logs both circuits out whatever that verdict says.
+//! the run confirmed deleted *before* the walk's verdict reaches
+//! `finish_observed_walk`, which logs both circuits out whatever that verdict
+//! says.
+//!
+//! A piece whose confirm timed out is the one prim that can stand, and it is not
+//! one this bot can reach: `ObjectAdd` carries no identity the sender chose, so
+//! the region's own local id is the only handle on a prim, and `wait_object`
+//! hands one over only once both circuits agree on it - which a timeout has, by
+//! definition, not reached. Such a piece is named in the
+//! run's failure, and the region the run started is stopped with its databases
+//! deleted before the next run starts, so nothing stands past the run that
+//! failed.
 //!
 //! The two sides' files are evidence and not a comparison. Whether a walking
 //! avatar's collision plane is the one D38's analytic walker computes or the
 //! one Jolt's `CharacterVirtual` computes is Q834's question. This item only
 //! guarantees that both files exist, carry the bytes the region actually sent,
-//! and that no prim is left behind.
+//! and that every prim it confirmed is accounted for: deleted with both circuits
+//! seeing it gone, or named among the failures.
 
 use std::time::{Duration, Instant};
 
@@ -308,7 +319,8 @@ fn advanced(position: Vec3, start: Vec3, forward: Vec3) -> bool {
     Vec3::new(position.x - start.x, position.y - start.y, 0.0).dot(forward) >= FORWARD
 }
 
-/// Delete every piece this run rezzed and wait for its kill on both circuits.
+/// Delete every piece the caller confirmed on both circuits and wait for its
+/// kill on both circuits.
 ///
 /// Returns how many deletes both circuits confirmed, and every failure found.
 /// Every piece is attempted even after one fails, and every failure is reported,
