@@ -1503,9 +1503,8 @@ impl RemoteAdmin {
             // request's own branch and before 331's module test, so it runs
             // whether or not a module is there to abort. 331–337 then answer
             // `success` true and `rebooting` false and return, which is why 398's
-            // log does not run. The text the pin hands `AbortRestart` is the
-            // module's to log and Ferroan has no module, so it is not carried; a
-            // cancel that finds nothing standing still answers the same reply.
+            // log does not run. A cancel that finds nothing standing still answers
+            // the same reply.
             //
             // The kind is named because the pin's two waits are two objects and
             // only one of them is the countdown 333 aborts: the shutdown's timer
@@ -1520,10 +1519,13 @@ impl RemoteAdmin {
             // Q726: the viewer's restart ladder is a separate object from the
             // schedule above, but the pin's `AbortRestart` (`RestartModule.cs`
             // 285–298) stops the one `m_CountdownTimer` whatever armed it, so an
-            // operator cancel stands a viewer-scheduled countdown down too.
-            // `abort` is a no-op when no ladder is armed, as the pin's abort of
-            // a timer that is not standing is.
-            crate::estate_restart::abort();
+            // operator cancel stands a viewer-scheduled countdown down too. 333's
+            // text is the notification 291–292 sends to every root client inside
+            // that same timer guard, so it is carried here and not left to the
+            // module; a cancel that finds no ladder armed stops nothing and
+            // tells nobody, as the pin's abort of a timer that is not standing
+            // is.
+            crate::estate_restart::abort(crate::estate_restart::ABORT_MESSAGE);
             tracing::info!(
                 target: "ferroan::remote-admin",
                 cancelled,
@@ -7478,6 +7480,126 @@ mod p575c_rules {
             "{idle}"
         );
 
+        stopped(worker).await;
+    }
+
+    /// Packets off a seated viewer's feed that match `wanted`, polled to `window`.
+    /// The frame delivers on its own thread, so a walk's answer is not the
+    /// delivery, and `take_avatar_packets` removes what it hands over — every
+    /// poll's packets are kept and the predicate reads their union, as
+    /// [`alert_texts`] does. It answers on the first match and at the deadline
+    /// with whatever it has, so a round that expects a packet reddens on its
+    /// absence and a round that expects a silence reads an empty list.
+    async fn waited_for(
+        feed: &ferroan_scene::terse::ViewerFeed,
+        window: Duration,
+        wanted: fn(&AvatarPacket) -> bool,
+    ) -> Vec<AvatarPacket> {
+        let deadline = tokio::time::Instant::now() + window;
+        let mut found: Vec<AvatarPacket> = Vec::new();
+        loop {
+            found.extend(
+                feed.take_avatar_packets(usize::MAX)
+                    .into_iter()
+                    .filter(|packet| wanted(packet)),
+            );
+            if !found.is_empty() || tokio::time::Instant::now() >= deadline {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// 331–333's cancel over a countdown the *viewer* armed, which is the case
+    /// this row's review found silent. The pin has one `m_CountdownTimer` (46)
+    /// and `AbortRestart` notifies inside its 287 guard with the text 333 hands
+    /// it, through `SendNotificationToUsersInRegion` (`DialogModule.cs`
+    /// 189–195), so an operator cancel of a viewer-scheduled countdown tells
+    /// every root client `Region restart has been aborted\n` — and a cancel with
+    /// nothing standing tells nobody.
+    ///
+    /// The witness is the packet on the seated root's own feed and not the reply:
+    /// every assertion the cancel rounds above make reads the reply and the
+    /// lifecycle slot, so an `abort` that notified nobody would leave them green.
+    /// It is not a viewer socket either, for the second cancel's half: the alert
+    /// is reliable and retransmits until the viewer acknowledges it, so a socket
+    /// that never acks cannot tell a second cancel from the first's retransmission.
+    /// The socket half is
+    /// `an_operator_cancel_of_a_standing_countdown_reaches_every_root` in this
+    /// crate's binary rounds.
+    /// The countdown is armed through the entry point the dispatch arm calls and
+    /// the cancel goes through the real listener, so the door, the ladder and the
+    /// frame's all-roots walk are all on the path this reads.
+    #[tokio::test]
+    async fn an_operator_cancel_of_a_viewer_countdown_tells_once_and_twice_tells_nobody() {
+        let _hold = hold().await;
+        let worker = worker().await;
+        let (frame, feed) = seated_with_feed().await;
+        let admin = listener().with_region(region(Some(Arc::clone(&frame))));
+
+        // The viewer's own schedule, the way `circuit_dispatch`'s restart arm
+        // reaches it: a countdown whose first rung stands a thirty second timer.
+        crate::estate_restart::spawn(Some(Arc::clone(&frame)));
+        crate::estate_restart::schedule(120);
+        // The rung's notice is what makes the cancel below a cancel of a standing
+        // timer: `Ladder::schedule` sets `armed` before it posts, so a notice on
+        // the feed means 287's guard will find one.
+        let notices = waited_for(&feed, Duration::from_secs(20), |packet| {
+            matches!(packet, AvatarPacket::RestartNotice { .. })
+        })
+        .await;
+        assert!(
+            !notices.is_empty(),
+            "the countdown's first rung never reached the seated root, so the \
+             ladder was never armed and the cancel below proves nothing"
+        );
+
+        let cancel = format!("{}{}", name_member(), string_member("alerts", "-1"));
+        let answer = call(&admin, &request(ADMIN_RESTART, PASSWORD, &cancel)).await;
+        assert!(
+            answer.contains("<name>success</name><value><boolean>1</boolean>"),
+            "{answer}"
+        );
+        assert!(
+            answer.contains("<name>rebooting</name><value><boolean>0</boolean>"),
+            "{answer}"
+        );
+
+        let alerts = waited_for(&feed, Duration::from_secs(20), |packet| {
+            matches!(packet, AvatarPacket::AgentAlert(_))
+        })
+        .await;
+        let texts: Vec<String> = alerts
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::AgentAlert(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            vec![crate::estate_restart::ABORT_MESSAGE.to_owned()],
+            "333's text did not reach the seated root, so the cancel of a \
+             standing countdown notified nobody: {answer}"
+        );
+
+        // 287's guard on the second cancel: the countdown is down, so a cancel
+        // that finds no timer standing stops nothing and tells nobody.
+        let again = call(&admin, &request(ADMIN_RESTART, PASSWORD, &cancel)).await;
+        assert!(
+            again.contains("<name>success</name><value><boolean>1</boolean>"),
+            "{again}"
+        );
+        let quiet = waited_for(&feed, Duration::from_secs(2), |packet| {
+            matches!(packet, AvatarPacket::AgentAlert(_))
+        })
+        .await;
+        assert!(
+            quiet.is_empty(),
+            "a cancel with no timer standing told a root: {quiet:?}"
+        );
+
+        forget();
         stopped(worker).await;
     }
 

@@ -116,14 +116,25 @@ const MAX_DELAYS: i32 = 3;
 /// (`DialogModule.cs` 189–195 through `DelayRestart` 267–270).
 const DELAY_MESSAGE: &str = "Region restart has been delayed.";
 
+/// The notification the operator's cancel sends to every root client
+/// (`DialogModule.cs` 189–195 through `AbortRestart` 291–292), and the text
+/// `RemoteAdminPlugin.cs` 333 hands that call:
+/// `"Region restart has been aborted\n"`, newline and all, since the pin sends
+/// the string as it is. The console's own abort (`RestartModule.cs` 312–318)
+/// passes `String.Empty` unless the operator typed text and so stays silent;
+/// ferroan has no console door for the ladder, and [`Command::Abort`] carries
+/// the message the way the pin's parameter does.
+pub const ABORT_MESSAGE: &str = "Region restart has been aborted\n";
+
 /// One command the dispatch arm or the remote-admin cancel sends to the worker.
 enum Command {
     /// `ScheduleRestart(seconds)` (119), a countdown other than `-1`.
     Schedule(i32),
     /// `DelayRestart(3600)` (260), the `-1` command.
     Delay,
-    /// `AbortRestart` (285), the remote-admin cancel.
-    Abort,
+    /// `AbortRestart(message)` (285), the remote-admin cancel, carrying the
+    /// text 291–292 notifies with.
+    Abort(String),
 }
 
 /// What the worker does for one [`Ladder`] step, after any notification.
@@ -140,6 +151,13 @@ enum Step {
     Restart,
     /// Nothing stands; the deadline, if any, is dropped.
     Idle,
+    /// The command returned before the pin reached the timer it would have
+    /// stopped, so whatever stands keeps standing and nothing is posted.
+    /// `EstateManagementModule.cs` 772–773's `-1` cap returns ahead of
+    /// `DelayRestart` and leaves `m_CountdownTimer` running; the worker stores
+    /// what [`apply`] answers, so this is the one step that answers the deadline
+    /// it was given rather than one of its own.
+    Keep,
 }
 
 /// One step plus the notification the pin sends alongside it, if any. The pin's
@@ -253,13 +271,27 @@ impl Ladder {
     /// delay's seconds added, pop the head silently and re-arm.
     fn delay(&mut self) -> Outcome {
         // EstateManagementModule.cs 771: the counter is taken before the module
-        // is reached, so it rises whether or not a timer stands.
+        // is reached, so it rises whether or not a timer stands, and nothing
+        // ever resets it (77), so a countdown scheduled after the cap meets the
+        // same return on its first `-1`. The `message` the handler passes (775)
+        // is never read — `DelayRestart` takes one and does not use it, which
+        // docs/found/Q726.md records.
         self.delay_count += 1;
-        // 772–773 the cap returns before DelayRestart; 262–263 DelayRestart
-        // returns when no timer stands. Either way nothing changes, and the
-        // `message` the handler passes (775) is never read — 265's console output
-        // and 269's notification are the pin's, and ferroan carries no console.
-        if self.delay_count > MAX_DELAYS || !self.armed {
+        // 772–773: the cap returns *before* `DelayRestart`, so the standing
+        // timer is neither stopped (272–273) nor rebuilt (275–282) and the wait
+        // it armed still runs. `Step::Keep` carries that past the worker, which
+        // would otherwise store the `None` an `Idle` answers and so drop the
+        // countdown's deadline while `armed` stayed true.
+        if self.delay_count > MAX_DELAYS {
+            return Outcome {
+                notify: None,
+                step: Step::Keep,
+            };
+        }
+        // 262–263: `DelayRestart` returns when no timer stands. Nothing stands,
+        // so there is no wait to preserve and the worker's deadline is already
+        // none — the one return here that `Idle` describes.
+        if !self.armed {
             return Outcome {
                 notify: None,
                 step: Step::Idle,
@@ -320,19 +352,28 @@ impl Ladder {
         }
     }
 
-    /// `AbortRestart` (285–298): stand a running countdown down.
-    fn abort(&mut self) -> Outcome {
-        if self.armed {
-            // 287–290: stop and drop the standing timer. The notification at
-            // 291–292 fires only with a non-empty message, and ferroan's
-            // remote-admin cancel carries none, so the stand-down is silent as
-            // the pin's argument-less `region restart abort`.
-            self.armed = false;
-        }
+    /// `AbortRestart` (285–298): stand a running countdown down. The pin's whole
+    /// body up to the marker file sits inside the 287 timer guard, and 291–292's
+    /// notification sits inside that block behind an empty-message test, so the
+    /// operator's cancel — `RemoteAdminPlugin.cs` 331–333, which hands the call
+    /// `"Region restart has been aborted\n"` — tells every root client, while a
+    /// cancel that finds no timer standing, and the console's abort with no text
+    /// (312–318), tell nobody.
+    fn abort(&mut self, message: &str) -> Outcome {
+        // 291–292: the notification, inside the timer block and behind the
+        // `message != String.Empty` test. The pin has one countdown timer, so
+        // this covers a viewer schedule and an admin schedule alike.
+        let notify = if self.armed && !message.is_empty() {
+            Some(message.to_owned())
+        } else {
+            None
+        };
+        // 287–290: the standing timer is stopped and dropped.
+        self.armed = false;
         // 295–297 deletes the marker file; no marker path is configured, so there
         // is none to delete (334–335).
         Outcome {
-            notify: None,
+            notify,
             step: Step::Idle,
         }
     }
@@ -489,9 +530,11 @@ pub fn delay() {
     send(Command::Delay);
 }
 
-/// `AbortRestart`, the remote-admin cancel's stand-down of a running countdown.
-pub fn abort() {
-    send(Command::Abort);
+/// `AbortRestart(message)`, the remote-admin cancel's stand-down of a running
+/// countdown, carrying the text 291–292 notifies with and the caller's own
+/// empty-means-silent gate. [`ABORT_MESSAGE`] is the operator's text.
+pub fn abort(message: &str) {
+    send(Command::Abort(message.to_owned()));
 }
 
 /// What woke the worker: a command, or the deadline a [`Step`] armed.
@@ -529,23 +572,39 @@ async fn run(mut receiver: mpsc::Receiver<Command>, frame: Option<Arc<TerrainFra
             Wake::Command(None) => return,
             Wake::Command(Some(Command::Schedule(seconds))) => ladder.schedule(seconds),
             Wake::Command(Some(Command::Delay)) => {
-                // 265's console output, which ferroan has no console for.
-                tracing::info!(
-                    "ferroan-region: the region restart is delayed for {DELAY_SECONDS} seconds"
-                );
-                ladder.delay()
+                let outcome = ladder.delay();
+                // 265's console output, which ferroan has no console for. The
+                // pin writes it inside `DelayRestart`'s body, so the `-1` cap's
+                // return (EstateManagementModule.cs 772–773) and the no-timer
+                // return (262–263) never reach it, and only a delay that was
+                // taken logs. The line goes out before `apply`, as 265's does
+                // before the notification at 267–270.
+                if !matches!(outcome.step, Step::Idle | Step::Keep) {
+                    tracing::info!(
+                        "ferroan-region: the region restart is delayed for {DELAY_SECONDS} seconds"
+                    );
+                }
+                outcome
             }
-            Wake::Command(Some(Command::Abort)) => ladder.abort(),
+            Wake::Command(Some(Command::Abort(message))) => ladder.abort(&message),
         };
-        deadline = apply(&outcome, &frame).await;
+        deadline = apply(&outcome, &frame, deadline).await;
     }
 }
 
 /// Apply one [`Outcome`]: fan out its notification, then take its step, and
-/// answer the deadline the step armed. The notification goes first, as the pin's
-/// delay (267–270 before the stop at 272) and abort (291–292 inside the timer
-/// block) order it.
-async fn apply(outcome: &Outcome, frame: &Option<Arc<TerrainFrame>>) -> Option<Instant> {
+/// answer the deadline the worker is to hold. The notification goes first, as the
+/// pin's delay (267–270 before the stop at 272) and abort (291–292 inside the
+/// timer block) order it.
+///
+/// `standing` is the deadline the worker already holds, which is the answer only
+/// [`Step::Keep`] gives back: that step is the pin returning before it touched
+/// its timer, so the wait it armed is the wait that continues.
+async fn apply(
+    outcome: &Outcome,
+    frame: &Option<Arc<TerrainFrame>>,
+    standing: Option<Instant>,
+) -> Option<Instant> {
     if let Some(message) = &outcome.notify {
         send_notify(frame, message).await;
     }
@@ -562,6 +621,7 @@ async fn apply(outcome: &Outcome, frame: &Option<Arc<TerrainFrame>>) -> Option<I
             None
         }
         Step::Idle => None,
+        Step::Keep => standing,
     }
 }
 
@@ -597,22 +657,21 @@ async fn send_notice(frame: &Option<Arc<TerrainFrame>>, seconds: i32) {
     }
 }
 
-/// The delay's notification to every root client, `SendNotificationToUsersInRegion`
-/// (`DialogModule.cs` 189–195) through `DelayRestart` (267–270). The pin does not
-/// log it, so neither does this beyond a delivery that did not land; a stopped
+/// An all-roots notification, `SendNotificationToUsersInRegion`
+/// (`DialogModule.cs` 189–195) through `DelayRestart` (267–270) or
+/// `AbortRestart` (291–292), the two the ladder carries. The pin does not log
+/// either, so neither does this beyond a delivery that did not land; a stopped
 /// frame's refusal and a failed fan-out are each worth a line.
 async fn send_notify(frame: &Option<Arc<TerrainFrame>>, message: &str) {
     let Some(frame) = frame else { return };
     match frame.estate_alert(message.to_owned()) {
         Ok(pending) => {
             if let Err(error) = pending.wait().await {
-                tracing::warn!(
-                    "ferroan-region: the restart delay notice was not delivered: {error}"
-                );
+                tracing::warn!("ferroan-region: the restart notice was not delivered: {error}");
             }
         }
         Err(error) => {
-            tracing::warn!("ferroan-region: the restart delay notice was not sent: {error}");
+            tracing::warn!("ferroan-region: the restart notice was not sent: {error}");
         }
     }
 }
@@ -731,11 +790,14 @@ mod tests {
         );
     }
 
-    /// The `-1` cap: three delays are taken, the fourth is ignored (772–773).
-    /// Each delay restores the pristine 120 ladder with 3600 added, so the silent
-    /// pop draws 3600 against 120 — a 3480 s wait — every time.
+    /// The `-1` cap: three delays are taken, and the fourth is ignored without
+    /// touching the timer (772–773). Each delay restores the pristine 120 ladder
+    /// with 3600 added, so the silent pop draws 3600 against 120 — a 3480 s wait
+    /// — every time. The fourth posts nothing, leaves the ladder armed and
+    /// leaves the rung it re-armed in place, because the pin returns before
+    /// `DelayRestart` stops or rebuilds anything.
     #[test]
-    fn delay_beyond_the_cap_stands_down() {
+    fn delay_beyond_the_cap_leaves_the_standing_countdown_alone() {
         let mut ladder = Ladder::new();
         ladder.schedule(120);
         for _ in 0..MAX_DELAYS {
@@ -746,7 +808,85 @@ mod tests {
                 }
             );
         }
-        assert_eq!(ladder.delay().step, Step::Idle);
+        let capped = ladder.delay();
+        assert_eq!(capped.step, Step::Keep, "the pin returned before 265");
+        assert_eq!(capped.notify, None, "the cap notifies nobody");
+        assert!(ladder.armed, "272–273 never ran, so the timer stands");
+        // The wait the third delay armed is still the ladder's own: its next
+        // draw is the resumed rung, not an empty ladder.
+        assert_eq!(
+            ladder.on_timer().step,
+            Step::Notice {
+                seconds: 120,
+                interval: secs(30)
+            }
+        );
+    }
+
+    /// `m_delayCount` is never reset (EstateManagementModule.cs 77), so a
+    /// countdown scheduled after the cap meets the same return on its first `-1`
+    /// and the timer that new schedule armed must survive it.
+    #[test]
+    fn a_countdown_scheduled_after_the_cap_keeps_its_own_timer() {
+        let mut ladder = Ladder::new();
+        for _ in 0..MAX_DELAYS {
+            assert_eq!(ladder.delay().step, Step::Idle);
+        }
+        ladder.schedule(120);
+        assert!(ladder.armed, "the new schedule armed its own timer");
+        let capped = ladder.delay();
+        assert_eq!(capped.step, Step::Keep);
+        assert_eq!(capped.notify, None);
+        assert!(ladder.armed);
+        assert_eq!(
+            ladder.on_timer().step,
+            Step::Notice {
+                seconds: 90,
+                interval: secs(30)
+            },
+            "the rung the new schedule armed still posts"
+        );
+    }
+
+    /// The worker stores what [`apply`] answers as the next deadline, so the cap
+    /// is only worth porting if `apply` hands that deadline back: a `Keep` mapped
+    /// to `None` the way `Idle` is clears the wait a standing rung armed and the
+    /// countdown never fires, which is the defect this row's review found. The
+    /// other two answers are the pin's own — `ScheduleRestart` stops the timer at
+    /// 121–125 before the empty-ladder throw at 166, so its stand-down drops the
+    /// wait, and a rung replaces it with the one it arms.
+    #[tokio::test]
+    async fn apply_keeps_a_standing_deadline_only_for_the_cap() {
+        let mut ladder = Ladder::new();
+        ladder.schedule(120);
+        let standing = Some(Instant::now() + Duration::from_secs(3480));
+        for _ in 0..MAX_DELAYS {
+            ladder.delay();
+        }
+
+        let capped = ladder.delay();
+        assert_eq!(capped.step, Step::Keep);
+        assert_eq!(
+            apply(&capped, &None, standing).await,
+            standing,
+            "the capped `-1` dropped a standing countdown"
+        );
+
+        let stood_down = ladder.schedule(-5);
+        assert_eq!(stood_down.step, Step::Idle);
+        assert_eq!(
+            apply(&stood_down, &None, standing).await,
+            None,
+            "a stand-down must stop the timer, as 121–125 does"
+        );
+
+        let rung = ladder.schedule(120);
+        assert!(
+            apply(&rung, &None, standing)
+                .await
+                .is_some_and(|at| at > Instant::now()),
+            "a rung arms the deadline of its own interval"
+        );
     }
 
     /// A `-1` with no countdown running is `DelayRestart`'s no-op (262–263), and
@@ -759,16 +899,40 @@ mod tests {
         assert!(!ladder.armed);
     }
 
-    /// `AbortRestart` stands a running countdown down (287–290); a delay after it
-    /// is the no-op, the timer gone.
+    /// `AbortRestart` stands a running countdown down (287–290) and tells every
+    /// root client with the text the operator's cancel carries (291–292 through
+    /// `RemoteAdminPlugin.cs` 333); a delay after it is the no-op, the timer
+    /// gone.
     #[test]
-    fn abort_stands_the_ladder_down() {
+    fn abort_stands_the_ladder_down_and_tells_every_root() {
         let mut ladder = Ladder::new();
         ladder.schedule(120);
         assert!(ladder.armed);
-        assert_eq!(ladder.abort().step, Step::Idle);
+        let outcome = ladder.abort(ABORT_MESSAGE);
+        assert_eq!(
+            outcome.notify.as_deref(),
+            Some(ABORT_MESSAGE),
+            "the pin's 291–292 notification is the abort's only wire effect"
+        );
+        assert_eq!(outcome.step, Step::Idle);
         assert!(!ladder.armed);
         assert_eq!(ladder.delay().step, Step::Idle);
+    }
+
+    /// 287's timer guard and 291's empty-message test: a cancel that finds no
+    /// timer standing notifies nobody, and neither does an empty message — the
+    /// console's `region restart abort` with no text (312–318) — even with a
+    /// timer standing.
+    #[test]
+    fn abort_with_nothing_standing_or_no_message_tells_nobody() {
+        let mut idle = Ladder::new();
+        assert_eq!(idle.abort(ABORT_MESSAGE).notify, None);
+
+        let mut standing = Ladder::new();
+        standing.schedule(120);
+        let silent = standing.abort("");
+        assert_eq!(silent.notify, None, "291's `message != String.Empty`");
+        assert!(!standing.armed, "287–290 still stopped the timer");
     }
 
     /// `DoOneNotice`'s dedup (188–197): a delay whose seconds duplicate a rung

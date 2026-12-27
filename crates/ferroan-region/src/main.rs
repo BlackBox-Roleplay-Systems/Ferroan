@@ -5356,6 +5356,101 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// Q726's review fix, on the wire: the operator's cancel of a standing
+    /// countdown tells every root client. `RemoteAdminPlugin.cs` 331–333 hands
+    /// `AbortRestart` `"Region restart has been aborted\n"`, and
+    /// `RestartModule.cs` 287–292 stops the one `m_CountdownTimer` inside its
+    /// guard and sends that string through `SendNotificationToUsersInRegion`
+    /// (`DialogModule.cs` 189–195) to every root — the pin has one countdown
+    /// timer, so the same call covers a viewer schedule and an admin schedule.
+    ///
+    /// The call is the one `crates/ferroan-region/src/remote_admin.rs`'s cancel
+    /// arm makes, and this row reads its notification off two real viewer
+    /// sockets: the text behind the "/" the feed builder prepends and the
+    /// terminator `StringToBytes256` appends, the pin's own newline inside it,
+    /// and the receiving viewer's own id. The countdown's arming is witnessed by
+    /// the notice the rung posted first, so 287's guard has a timer to find.
+    ///
+    /// The other half of 287's guard — a cancel with nothing standing tells
+    /// nobody — is read on a feed instead, in that module's own round
+    /// `an_operator_cancel_of_a_viewer_countdown_tells_once_and_twice_tells_nobody`,
+    /// and not here: `SendAgentAlertMessage` is reliable
+    /// (`crates/ferroan-client/src/circuit.rs` 2095), so the circuit retransmits
+    /// an alert until the viewer acknowledges it and a socket that never acks
+    /// carries the first cancel's alert again however many cancels follow. That
+    /// is the same reason the (260) routing round runs its refusal before any
+    /// alert exists.
+    #[tokio::test]
+    async fn an_operator_cancel_of_a_standing_countdown_reaches_every_root() {
+        use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
+
+        let _slots = hold_restart_slots().await;
+        let frame = named_frame("Q726 Restart Region").await;
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let owner_socket = open(&harness, owner).await;
+        movement(&owner_socket, owner, 2).await;
+        wait_arrival(&owner_socket).await;
+        let other = harness.admit_other().await;
+        let other_socket = open(&harness, other).await;
+        movement(&other_socket, other, 2).await;
+        wait_arrival(&other_socket).await;
+
+        let mut door = ferroan_region::region_restart::arm();
+        ferroan_region::estate_restart::spawn(Some(Arc::clone(&frame)));
+
+        // A countdown whose first rung stands a thirty second timer, so the
+        // cancel finds one standing — 287's guard reads exactly that.
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"restart".to_vec();
+        message.param_list.push(ParamList {
+            parameter: b"120".to_vec(),
+        });
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&owner_socket, &message, 3).await;
+        let notice = recv_alert_message(&owner_socket).await;
+        assert_restart_notice(&notice, "Q726 Restart Region", 120);
+
+        ferroan_region::estate_restart::abort(ferroan_region::estate_restart::ABORT_MESSAGE);
+
+        let expected = b"/Region restart has been aborted\n\0".to_vec();
+        for (expect, socket) in [(owner, &owner_socket), (other, &other_socket)] {
+            let alerts = alert_datagrams(socket, 1).await;
+            assert_eq!(
+                alerts[0].agent_data.agent_id, expect.agent_id,
+                "the receiving viewer's own id (3240)"
+            );
+            assert!(
+                !alerts[0].alert_data.modal,
+                "SendAgentAlertMessage(message, false)"
+            );
+            assert_eq!(
+                alerts[0].alert_data.message, expected,
+                "333's own text, newline and all, behind the slash the builder \
+                 prepends and the terminator StringToBytes256 appends"
+            );
+        }
+
+        // The countdown never ran, so the door this row armed stays shut.
+        let quiet = tokio::time::timeout(Duration::from_secs(2), door.changed()).await;
+        assert!(
+            quiet.is_err(),
+            "a cancelled countdown asks no restart, and the door answered {quiet:?}"
+        );
+        ferroan_region::region_restart::disarm();
+        harness.finish().await.unwrap();
+    }
+
     /// Q726's command queue bound (`estate.restart-commands`, sixteen deep —
     /// `docs/limits/estate.restart-commands.md`): the worker's queue admits its
     /// depth and refuses the next command under that id, the shape the estate
@@ -5363,9 +5458,16 @@ mod tests {
     /// counter reads and none at all after the spawn, so no other row's refusal
     /// can move either count — the shape
     /// `the_god_mark_bound_refuses_past_the_cap_and_reports_it` records — and the
-    /// worker is never polled, so the queue it would drain stays full: on a
-    /// current-thread runtime a spawned task runs only where the body awaits.
-    #[tokio::test]
+    /// worker is never polled, so the queue it would drain stays full.
+    ///
+    /// The runtime is this row's own declaration and not the default: the crate
+    /// enables `rt-multi-thread`, so a plain `#[tokio::test]` runs the body on one
+    /// worker thread while another is free to poll the spawned worker between two
+    /// sends and drain the queue the bound is read off. A spawned task on a
+    /// current-thread runtime runs only where the body awaits, and this body does
+    /// not await after the spawn, which is what makes the sixteenth command land
+    /// and the seventeenth refuse every time.
+    #[tokio::test(flavor = "current_thread")]
     async fn the_restart_command_queue_refuses_past_its_bound_and_reports_it() {
         let _slots = hold_restart_slots().await;
         let _serial = lock_diag_serial();
