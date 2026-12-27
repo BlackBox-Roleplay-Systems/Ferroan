@@ -20115,6 +20115,46 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         let outsider = Uuid::from_u128(3);
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
 
+        // Attach the three agents to the frame so the LiveGodFlags mirror can
+        // be set for them. The member and owner are not gods, so their flags
+        // stay false; the outsider is a god, so its flags are set true.
+        let pose = ferroan_scene::Presence {
+            position: [128.0, 128.0, 25.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0; 3],
+            control_flags: 0,
+            draw_distance: 255.0,
+        };
+        let look = Arc::new(ferroan_scene::AvatarLook {
+            first_name: "Test".into(),
+            last_name: "User".into(),
+            title: String::new(),
+            texture: Vec::new(),
+            visual_params: Vec::new(),
+            height: 1.8,
+            hover: 0.0,
+        });
+        for (agent, is_god) in [(member, false), (owner, false), (outsider, true)] {
+            let feed = frame.new_feed();
+            let link = ferroan_scene::ViewerLink {
+                feed,
+                seeds_sent: Arc::new(true.into()),
+                circuit_open: Arc::new(true.into()),
+                look: Arc::clone(&look),
+                teleport_flags: 1 << 7,
+                rights: Default::default(),
+                god: ferroan_scene::GodController::new(
+                    if is_god { ferroan_scene::god_mode::GOD_LEVEL } else { 0 },
+                    false,
+                    false,
+                ),
+            };
+            frame.attach(agent, link).unwrap().wait().await.unwrap();
+            frame.arrive(agent, pose, [1.0, 0.0, 0.0]).unwrap().wait().await.unwrap();
+            // Set the live god flags for the mirror to read.
+            frame.live_god_flags().set(agent, is_god, is_god);
+        }
+
         let result = group_profile(groups.clone(), plain_staff(), frame.clone(), member, east)
             .reply()
             .await
@@ -20234,8 +20274,41 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             groups,
             marks: Arc::new(AtomicUsize::new(MAX_GOD_MARKS)),
         };
+        // Attach the agent to the frame and set its god flag so the mark's
+        // pre-check reads true and the test reaches the bound check.
+        let agent = Uuid::from_u128(1);
+        let pose = ferroan_scene::Presence {
+            position: [128.0, 128.0, 25.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0; 3],
+            control_flags: 0,
+            draw_distance: 255.0,
+        };
+        let look = Arc::new(ferroan_scene::AvatarLook {
+            first_name: "Test".into(),
+            last_name: "User".into(),
+            title: String::new(),
+            texture: Vec::new(),
+            visual_params: Vec::new(),
+            height: 1.8,
+            hover: 0.0,
+        });
+        let feed = frame.new_feed();
+        let link = ferroan_scene::ViewerLink {
+            feed,
+            seeds_sent: Arc::new(true.into()),
+            circuit_open: Arc::new(true.into()),
+            look,
+            teleport_flags: 1 << 7,
+            rights: Default::default(),
+            god: ferroan_scene::GodController::new(ferroan_scene::god_mode::GOD_LEVEL, false, false),
+        };
+        frame.attach(agent, link).unwrap().wait().await.unwrap();
+        frame.arrive(agent, pose, [1.0, 0.0, 0.0]).unwrap().wait().await.unwrap();
+        frame.live_god_flags().set(agent, true, true);
+
         let before = limit_hits(ferroan_diag::PARCEL_GOD_MARKS, "drop");
-        let answer = god_mark_post(frame, &services, Uuid::from_u128(1), 1);
+        let answer = god_mark_post(frame, &services, agent, 1);
         assert!(
             matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
             "a dropped mark answers as applied, as the circuit's own drop does"
@@ -20307,6 +20380,9 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         wait_packet(&socket, RegionHandshake::ID).await;
         movement(&socket, expect, 2).await;
         wait_arrival(&socket).await;
+        // Set the live god flags so the mark's pre-check reads true. The
+        // agent arrived as a god under the settings, so both flags are true.
+        frame.live_god_flags().set(agent, true, true);
         assert_eq!(
             owners(&frame, agent, &none).await,
             vec![3; 4096],
@@ -20504,6 +20580,8 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             .reply()
             .await
             .unwrap();
+            // Set the live god flags so the mark's pre-check reads true.
+            frame.live_god_flags().set(god, true, true);
             assert_eq!(
                 owners(&frame, god, members).await,
                 vec![3; 4096],
@@ -20580,7 +20658,40 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
                 marks: Arc::new(AtomicUsize::new(0)),
             };
             let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
-            let answer = god_mark_post(frame, &services, Uuid::from_u128(1), 1);
+            // Attach the agent and set its god flag so the mark's pre-check
+            // reads true and the test reaches the slot count check.
+            let agent = Uuid::from_u128(1);
+            let pose = ferroan_scene::Presence {
+                position: [128.0, 128.0, 25.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0; 3],
+                control_flags: 0,
+                draw_distance: 255.0,
+            };
+            let look = Arc::new(ferroan_scene::AvatarLook {
+                first_name: "Test".into(),
+                last_name: "User".into(),
+                title: String::new(),
+                texture: Vec::new(),
+                visual_params: Vec::new(),
+                height: 1.8,
+                hover: 0.0,
+            });
+            let feed = frame.new_feed();
+            let link = ferroan_scene::ViewerLink {
+                feed,
+                seeds_sent: Arc::new(true.into()),
+                circuit_open: Arc::new(true.into()),
+                look,
+                teleport_flags: 1 << 7,
+                rights: Default::default(),
+                god: ferroan_scene::GodController::new(ferroan_scene::god_mode::GOD_LEVEL, false, false),
+            };
+            frame.attach(agent, link).unwrap().wait().await.unwrap();
+            frame.arrive(agent, pose, [1.0, 0.0, 0.0]).unwrap().wait().await.unwrap();
+            frame.live_god_flags().set(agent, true, true);
+
+            let answer = god_mark_post(frame, &services, agent, 1);
             assert!(
                 matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
                 "{label}: a mark answers as applied whichever path it took"
@@ -20634,7 +20745,40 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             marks: Arc::new(AtomicUsize::new(0)),
         };
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
-        god_mark_post(Arc::clone(&frame), &services, Uuid::from_u128(1), 1);
+        // Attach the agent and set its god flag so the mark's pre-check
+        // reads true and the test reaches the slot check.
+        let agent = Uuid::from_u128(1);
+        let pose = ferroan_scene::Presence {
+            position: [128.0, 128.0, 25.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0; 3],
+            control_flags: 0,
+            draw_distance: 255.0,
+        };
+        let look = Arc::new(ferroan_scene::AvatarLook {
+            first_name: "Test".into(),
+            last_name: "User".into(),
+            title: String::new(),
+            texture: Vec::new(),
+            visual_params: Vec::new(),
+            height: 1.8,
+            hover: 0.0,
+        });
+        let feed = frame.new_feed();
+        let link = ferroan_scene::ViewerLink {
+            feed,
+            seeds_sent: Arc::new(true.into()),
+            circuit_open: Arc::new(true.into()),
+            look,
+            teleport_flags: 1 << 7,
+            rights: Default::default(),
+            god: ferroan_scene::GodController::new(ferroan_scene::god_mode::GOD_LEVEL, false, false),
+        };
+        frame.attach(agent, link).unwrap().wait().await.unwrap();
+        frame.arrive(agent, pose, [1.0, 0.0, 0.0]).unwrap().wait().await.unwrap();
+        frame.live_god_flags().set(agent, true, true);
+
+        god_mark_post(Arc::clone(&frame), &services, agent, 1);
         // The count is one from the moment the call returns whichever guard is
         // in place; what the wait tells apart is whether it is still one once
         // the spawned task has started and reached its read. The 200 ms is for
@@ -20975,6 +21119,8 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         .reply()
         .await
         .unwrap();
+        // Set the live god flags so the mark's pre-check reads true.
+        frame.live_god_flags().set(god, true, true);
         let land = ferroan_scene::parcels::god::LandManagementConfig {
             god_parcel_group: group,
             god_parcel_name: "Admin Parcel".into(),
