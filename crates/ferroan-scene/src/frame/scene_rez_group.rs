@@ -6,8 +6,8 @@
 //!
 //! The pin's door is `InventoryAccessModule.RezObject`'s placement loop
 //! (944–1135 at Pin10 `7dbaf74dd6`): for every group `Scene.GetObjectsToRez`
-//! returned (`Scene.Inventory.cs` 3138–3225), `ResetIDs` (1082), `SetGroup`
-//! (1099), the position write (1110), then `Scene.AddNewSceneObject(group,
+//! returned (`Scene.Inventory.cs` 3138–3225), `ResetIDs` (1080), `SetGroup`
+//! (1097), the position write (1110), then `Scene.AddNewSceneObject(group,
 //! true, false)` (1111) — one call for the whole group, however many parts it
 //! holds — and, off the attachment branch, `CreateScriptInstances` (1114),
 //! `ResumeScripts` (1115) and `ScheduleGroupForUpdate(PrimUpdateFlags
@@ -47,19 +47,24 @@
 //!   `uuid` with the root's group id, so the group is there after a restart.
 //!
 //! Two divergences from the single-part rez, both in favour of the pin's own
-//! 1117 schedule and both recorded in [docs/found/Q851.md](../../../../docs/found/Q851.md):
-//! the group takes its offer word from [`link::plan_arrival`] rather than
-//! from [`rezzed_update_flags`](crate::stored_scene::rezzed_update_flags), and
-//! no delayed second offer is queued on `rez_follow`, which the single-part
-//! path uses for a viewer that already took the first block. The pin sends one
-//! schedule per group here too, and the stored queue word differs from the
-//! schedule's only in the material-override bit, which
+//! 1117 schedule: the group takes its offer word from [`link::plan_arrival`]
+//! rather than from [`rezzed_update_flags`](crate::stored_scene::rezzed_update_flags),
+//! and no delayed second offer is queued on `rez_follow`, which the single-part
+//! path uses for a viewer that already took the first block. The second is the
+//! finding [docs/found/Q851.md](../../../../docs/found/Q851.md) records. The pin
+//! sends one schedule per group here too, and the two words are derived
+//! differently: the arrival schedule reads the animation bit off the group's
+//! first part and the material bit off the part's materials, while
+//! `rezzed_update_flags` reads both off the part's own shape and gates the
+//! material bit on a non-empty override list that is not a probe.
 //! [`StoredScene::request_update`](crate::stored_scene::StoredScene::request_update)
-//! recomputes from the part's render materials whenever a viewer asks.
+//! recomputes the material bit from the part's materials whenever a viewer
+//! asks, as the arrival schedule does.
 //!
 //! An attachment of several parts comes through the same door:
-//! `GetObjectsToRez`'s `isAttachment` arm (3141–3166) reads the part list
-//! exactly as the plain arm does, so a linked asset rezzed into a hand is one
+//! `GetObjectsToRez`'s `isSingleObject || isAttachment` arm
+//! (`Scene.Inventory.cs` 3158–3180) deserialises the asset whole, exactly as a
+//! single object's does, so a linked asset rezzed into a hand is one
 //! group of several parts, and the seat takes the root. The pin refuses a
 //! *coalesced* asset for an attachment (`InventoryAccessModule.cs`
 //! 917–922, "You can't attach multiple objects to one spot"), which

@@ -575,10 +575,10 @@ fn every_part_s_scripts_are_seeded_for_on_rez() {
         answer.seeds.len(),
         2,
         "CreateScriptInstances (SceneObjectGroup.Inventory.cs 63–82) loops \
-         every part, and each part's own inventory (SceneObjectPartInventory \
-         .cs 369–388) loops its scripts"
+         every part, and each part's own inventory (SceneObjectPartInventory.cs \
+         369–387) loops its scripts"
     );
-    // `ResetIDs` (1082) gives every part and every task item a new uuid, so
+    // `ResetIDs` (1080) gives every part and every task item a new uuid, so
     // the seed is read back through the part it names and the asset it holds.
     let mut seeded: Vec<(String, Uuid, Uuid)> = Vec::new();
     for seed in &answer.seeds {
@@ -703,7 +703,7 @@ fn a_scripted_group_seated_in_a_hand_seeds_every_part() {
         .seeds
         .iter()
         .map(|seed| {
-            // `ResetIDs` (1082) gives every part and every task item a new
+            // `ResetIDs` (1080) gives every part and every task item a new
             // uuid, so the seed is read back through the part it names and the
             // asset it holds, as the test above does.
             let local_id = frame
