@@ -51,6 +51,14 @@
 //! installed no source answers. That is the pin's missing-module path, and here
 //! the four calls pass, the header read gives the empty string, and the script
 //! runs on.
+//!
+//! The third covers what the recording's fifteen requests have in common and so
+//! cannot separate: every one of them arrives from the owner's own viewer, at
+//! its own address, under a user agent carrying the `SecondLife` mark, to a
+//! presence the arrival made a root. A port that dropped any one of the pin's
+//! four guards would still answer all fifteen, so the third test takes one guard
+//! away at a time and asks the same `llSetContentType(id, 1)` the recording's
+//! passing case asks.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -102,6 +110,12 @@ const CODE: Uuid = Uuid::from_u128(0x844b_0001);
 const PRIM: u128 = 0x844b_0010;
 const ITEM: u128 = 0x844b_0011;
 const SEAT: u128 = 0x844b_0003;
+/// The third test's request id and the two user agents its rows compare. Every
+/// row runs on a frame of its own, so one id serves all of them, and
+/// `NON_VIEWER_AGENT` is the mark the pin's third read looks for, absent.
+const REFUSAL_REQUEST: u128 = 0x844b_0021;
+const VIEWER_AGENT: &str = "SecondLife Viewer";
+const NON_VIEWER_AGENT: &str = "Mozilla/4.0 (compatible; MSIE 6.0)";
 /// The two ports the recording's harness handed its module. Nothing binds
 /// either: the module's ports are text it builds URLs from, and the recording
 /// writes them as tokens for the same reason.
@@ -602,9 +616,18 @@ async fn region(owner: Uuid, items: usize) -> Arc<TerrainFrame> {
     )
 }
 
-/// Attach `agent`, log them in and land them, the way a viewer's login leaves
-/// them: a presence the frame's owner test reads as a root, and an open circuit.
-async fn seat(frame: &TerrainFrame, agent: Uuid) {
+/// The login pose an attached agent holds, seated and arrived with alike.
+const POSE: Presence = Presence {
+    position: POSITION,
+    rotation: [0.0, 0.0, 0.0, 1.0],
+    velocity: [0.0, 0.0, 0.0],
+    control_flags: 0,
+    draw_distance: 255.0,
+};
+
+/// Attach `agent` and log them in, which seats the login pose and leaves the
+/// physics actor to the arrival below.
+async fn login(frame: &TerrainFrame, agent: Uuid) {
     frame
         .attach(
             agent,
@@ -630,33 +653,36 @@ async fn seat(frame: &TerrainFrame, agent: Uuid) {
         .wait()
         .await
         .expect("the seat answered");
-    let pose = Presence {
-        position: POSITION,
-        rotation: [0.0, 0.0, 0.0, 1.0],
-        velocity: [0.0, 0.0, 0.0],
-        control_flags: 0,
-        draw_distance: 255.0,
-    };
     frame
-        .post_login(agent, pose, Uuid::nil())
+        .post_login(agent, POSE, Uuid::nil())
         .expect("the login was accepted")
         .wait()
         .await
         .expect("the login answered");
-    // The arrival, and the step that makes the presence a root. `post_login`
-    // seats the login pose and leaves the actor to the arrival, as its own doc
-    // says, while the pin's second read of the owner is `IsChildAgent` — which
-    // Ferroan answers from the child flag *or* the missing actor. Without this
-    // the owner's-viewer test fails at that read and every `llSetContentType(id,
-    // 1)` stores `text/plain`, which is what the first run of this file did.
-    // The region posts the viewer address behind this same arrival, so the
-    // address the caller sets below lands on a presence that already exists.
+}
+
+/// The arrival, and the step that makes a seated presence a root. `post_login`
+/// seats the login pose and leaves the actor to the arrival, as its own doc
+/// says, while the pin's second read of the owner is `IsChildAgent` — which
+/// Ferroan answers from the child flag *or* the missing actor. Without this
+/// the owner's-viewer test fails at that read and every `llSetContentType(id,
+/// 1)` stores `text/plain`, which is what the first run of this file did.
+/// The region posts the viewer address behind this same arrival, so the
+/// address the caller sets lands on a presence that already exists.
+async fn arrive(frame: &TerrainFrame, agent: Uuid) {
     frame
-        .arrive(agent, pose, LOOK_AT)
+        .arrive(agent, POSE, LOOK_AT)
         .expect("the arrival was accepted")
         .wait()
         .await
         .expect("the arrival answered");
+}
+
+/// Attach `agent`, log them in and land them, the way a viewer's login leaves
+/// them: a presence the frame's owner test reads as a root, and an open circuit.
+async fn seat(frame: &TerrainFrame, agent: Uuid) {
+    login(frame, agent).await;
+    arrive(frame, agent).await;
 }
 
 /// One note into the run's readout. A fault or a kill is recorded as a line of
@@ -754,9 +780,8 @@ async fn run(
     }
     let window = Instant::now() + Duration::from_millis(300);
     while Instant::now() < window {
-        match rx.recv_timeout(Duration::from_millis(20)) {
-            Ok(note) => collect(&mut says, &mut faults, &mut killed, note),
-            Err(_) => {}
+        if let Ok(note) = rx.recv_timeout(Duration::from_millis(20)) {
+            collect(&mut says, &mut faults, &mut killed, note);
         }
     }
     (says, faults, killed)
@@ -999,4 +1024,206 @@ async fn a_region_with_no_url_source_lets_the_four_calls_pass_and_the_script_run
         vec!["ua []".to_owned(), "answered".to_owned()],
         "a region with no URL source did not answer the pin's missing-module returns"
     );
+}
+
+/// What the frame holds for the part's owner, named by the guard of the pin's
+/// `IsFromOwnersViewerInRegion` the row takes away (LSLSystemAPI.cs
+/// 15376-15391).
+enum Owner {
+    /// `World.GetScenePresence(m_host.ParentGroup.OwnerID)` answers null.
+    Absent,
+    /// `agent.IsChildAgent`: a presence the arrival never made a root, carrying
+    /// the address its circuit published, so this guard alone stands between it
+    /// and the store.
+    Child,
+    /// `agent.ControllingClient?.RemoteEndPoint?.Address?.ToString()` is empty:
+    /// a root whose circuit published no address.
+    NoAddress,
+    /// The recording's passing case: a root with the address the request comes
+    /// from.
+    Viewer,
+}
+
+/// The content type one `llSetContentType(id, 1)` leaves stored on a frame
+/// whose owner is seated `owner` and whose one request carries `ua`, arriving
+/// from `address`'s own host.
+///
+/// Everything past the seating is the recording's passing case run again: the
+/// source installed over the region's module, the grant drawn, one request
+/// injected under this run's own id, the script started and the module's
+/// readout taken off it. The script answers as well as stores, because the
+/// readout is what `Poll::Ready` carries and a request the script never answered
+/// is not ready.
+async fn stored_content_type(
+    owner: Owner,
+    ua: &str,
+    agent: Uuid,
+    address: std::net::SocketAddr,
+) -> String {
+    let frame = region(agent, 1).await;
+    match owner {
+        Owner::Absent => {}
+        Owner::Child => {
+            login(&frame, agent).await;
+            frame
+                .set_viewer_address(agent, address)
+                .expect("the viewer address was accepted");
+        }
+        Owner::NoAddress => {
+            login(&frame, agent).await;
+            arrive(&frame, agent).await;
+        }
+        Owner::Viewer => {
+            seat(&frame, agent).await;
+            frame
+                .set_viewer_address(agent, address)
+                .expect("the viewer address was accepted");
+        }
+    }
+
+    let source = RegionUrlSource::new(Arc::new(Mutex::new(
+        UrlModule::new(url_config()).expect("the module a row installs builds"),
+    )));
+    let module = source.module();
+    frame
+        .set_url_source(Arc::new(source))
+        .expect("the source was accepted")
+        .wait()
+        .await
+        .expect("the install answered");
+
+    let id = Uuid::from_u128(REFUSAL_REQUEST);
+    match module
+        .lock()
+        .expect("the module's own lock")
+        .request_url(UrlAsk {
+            code: CODE,
+            item: Uuid::from_u128(ITEM),
+            host: Uuid::from_u128(PRIM),
+            group: Uuid::from_u128(PRIM),
+            scene: true,
+            xss: AllowXss::Absent,
+        }) {
+        UrlOutcome::Granted(granted) => assert_eq!(
+            granted.event_url,
+            format!("http://localhost:{HTTP_PORT}/lslhttp/{CODE}/"),
+            "the grant built another URL than the recording's shape"
+        ),
+        other => panic!("the grant was refused: {other:?}"),
+    }
+
+    match module
+        .lock()
+        .expect("the module's own lock")
+        .inbound(Inbound {
+            url: format!("http://localhost:{HTTP_PORT}/lslhttp/{CODE}/probe"),
+            method: "GET".to_owned(),
+            remote: address.ip().to_string(),
+            headers: vec![("user-agent".to_owned(), ua.to_owned())],
+            body: b"probe".to_vec(),
+            request: id,
+            tick: TICK,
+            length_fault: false,
+        })
+        .unwrap_or_else(|error| panic!("the row's request hit a bound: {error:?}"))
+    {
+        InboundOutcome::Accepted(stored) => assert_eq!(
+            header_of(&stored, "user-agent"),
+            ua,
+            "the module stored another user agent for the row's request"
+        ),
+        InboundOutcome::Status(status) => panic!(
+            "the module refused the row's request with status {}",
+            status.code
+        ),
+    }
+
+    let key = quoted_key(id);
+    let script = format!(
+        "default {{\n    state_entry() {{\n        \
+         llSetContentType({key}, 1);\n        \
+         llHTTPResponse({key}, 200, \"body\");\n        \
+         llSay(0, \"answered\");\n    }}\n}}\n"
+    );
+    let (says, faults, killed) = run(&frame, ITEM, script.as_bytes(), 1).await;
+    assert_eq!(faults, 0, "the region raised a fault during a row");
+    assert_eq!(killed, 0, "the region killed a script during a row");
+    assert_eq!(
+        says,
+        vec!["answered".to_owned()],
+        "the script did not run to the end of a row"
+    );
+
+    let poll = module
+        .lock()
+        .expect("the module's own lock")
+        .get_events(id, NOW, None)
+        .expect("the poll is inside every bound");
+    let Poll::Ready(ready) = poll else {
+        panic!("the module holds no answered request for a row");
+    };
+    assert_eq!(ready.code, 200, "a row answered another code");
+    ready.content_type
+}
+
+/// The owner test's four refusals, which the recording cannot reach.
+///
+/// Every one of the fifteen recorded requests arrives from the owner's own
+/// viewer, at the address its circuit published, under a user agent carrying the
+/// `SecondLife` mark, to a presence the arrival made a root — so a port that
+/// dropped any one of the pin's four guards would still answer all fifteen as
+/// the pin answers them, and the recording alone would not tell the two apart.
+/// Each row below takes one guard away and asks the same `llSetContentType(id,
+/// 1)` the recording's third case asks; each must keep the table's default
+/// `text/plain`, because the pin stores `text/html` only when the whole test
+/// passes and after it has already stored the table's answer (LSLSystemAPI.cs
+/// 15371-15373 and 15376-15391). The last row is the control: the same call on
+/// the same seat and the same request stores `text/html`, which is the
+/// recording's own third case and the one its digest fixes.
+///
+/// These rows assert a ported rule against the pin's source, not against a
+/// recording: the pin answers them the same way for every row, because each row
+/// removes one condition of one `return false`. What they add to the run above
+/// is the witness that recording cannot carry.
+#[tokio::test]
+async fn the_owner_viewers_four_refusals_each_keep_the_tables_default() {
+    let recording = recording();
+    let agent = recording.owner;
+    let address: std::net::SocketAddr = format!("{}:50600", recording.viewer)
+        .parse()
+        .expect("the recording's viewer address parses");
+
+    for (name, owner, ua, expected) in [
+        (
+            "no presence for the owner",
+            Owner::Absent,
+            VIEWER_AGENT,
+            "text/plain",
+        ),
+        ("a child agent", Owner::Child, VIEWER_AGENT, "text/plain"),
+        (
+            "a root with no address",
+            Owner::NoAddress,
+            VIEWER_AGENT,
+            "text/plain",
+        ),
+        (
+            "a user agent without the mark",
+            Owner::Viewer,
+            NON_VIEWER_AGENT,
+            "text/plain",
+        ),
+        (
+            "the recording's passing case",
+            Owner::Viewer,
+            VIEWER_AGENT,
+            "text/html",
+        ),
+    ] {
+        let stored = stored_content_type(owner, ua, agent, address).await;
+        assert_eq!(
+            stored, expected,
+            "{name}: llSetContentType(id, 1) stored {stored}, and the pin stores {expected}"
+        );
+    }
 }
