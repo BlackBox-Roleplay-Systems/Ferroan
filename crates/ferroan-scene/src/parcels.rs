@@ -1387,11 +1387,16 @@ pub struct ParcelMediaBand {
 
 /// A test fixture builder, not a region input: the same banded region
 /// [`test_parcel_bands`] builds, carrying the media fields Q491's row reads
-/// and writes. Each band's parcel is `LandData` at its own `id` and owner, so
+/// and writes and Q521's three `os*` setters reach through
+/// `LandObject.SetMusicUrl` and `SetMediaUrl`. Two callers, so the local ids
+/// start at one and not at the pin's zero: Q521's replay compares the
+/// recording's `update <localID>` lines by count and not by id for that
+/// reason. Each band's parcel is `LandData` at its own `id` and owner, so
 /// a lookup by position answers the band the position falls in and the pin's
 /// `currentParcelUUID == landData.GlobalID` filter has an id to compare.
 /// Nothing outside the bands is a parcel, which is the branch
-/// `HasParcelPowers`'s `parcel?.LandData` reads (`LSLSystemAPI.cs` 11151).
+/// `HasParcelPowers`'s `parcel?.LandData` reads (`LSLSystemAPI.cs` 11151) and
+/// the SIP body's `if (land?.LandData == null) return;` (13749).
 #[cfg(test)]
 pub fn test_parcel_media_bands(bands: &[ParcelMediaBand]) -> ParcelMap {
     // INFALLIBLE: 256 is inside the edge range `check_edge` accepts.

@@ -158,12 +158,12 @@ fn command_name(code: i32) -> String {
 
 /// The calling part's own two fields the four bodies read, and the parcel the
 /// lookup answers under them.
-struct ParcelMediaHost {
+pub(super) struct ParcelMediaHost {
     /// `m_host.AbsolutePosition` (`SceneObjectPart.cs` 1367), the position the
     /// pin truncates to integer metres for `GetLandObject(float, float)`.
-    position: [f32; 3],
+    pub(super) position: [f32; 3],
     /// `m_host.OwnerID`, the agent every gate asks about.
-    owner: Uuid,
+    pub(super) owner: Uuid,
 }
 
 impl Scene {
@@ -187,7 +187,7 @@ impl Scene {
     /// pin's four bodies would throw on `m_host.AbsolutePosition`; Ferroan
     /// answers each call's neutral — nothing spoken, no stored write, no sleep
     /// — and [docs/found/Q491.md] records the difference.
-    fn parcel_media_host(&self, call: &SceneCall) -> Option<ParcelMediaHost> {
+    pub(super) fn parcel_media_host(&self, call: &SceneCall) -> Option<ParcelMediaHost> {
         let local_id = self.scene_owner_local(&call.owner)?;
         let part = self.objects.script_part(local_id)?;
         let pose = self.objects.part_pose(local_id)?;
@@ -202,7 +202,7 @@ impl Scene {
     /// 11065-11066): the lookup truncates to the integer metre and answers nothing
     /// outside the region or outside every band, which
     /// [`crate::parcels::ParcelMap::at_metres`] does the same way.
-    fn parcel_media_land(&self, host: &ParcelMediaHost) -> Option<&crate::parcels::Parcel> {
+    pub(super) fn parcel_media_land(&self, host: &ParcelMediaHost) -> Option<&crate::parcels::Parcel> {
         self.parcels
             .as_ref()?
             .at_metres(host.position[0], host.position[1])
@@ -290,7 +290,7 @@ impl Scene {
     /// [`Scene::apply_parcel_properties`] replaces it. `None` when the frame
     /// holds no parcel map or the parcel is no longer in it, which answers the
     /// call's neutral rather than a guess.
-    fn parcel_media_store(
+    pub(super) fn parcel_media_store(
         &mut self,
         local_id: i32,
         write: impl FnOnce(&mut crate::parcels::Parcel),

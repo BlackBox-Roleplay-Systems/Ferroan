@@ -1426,6 +1426,11 @@ pub const PARCEL_GOD_MARKS: &str = "parcel.god-marks";
 /// the same 255 and reports nothing; Ferroan cuts at the same 255 and reports
 /// it here, as `estate.floater-text` and `region.info-text` do.
 pub const PARCEL_MEDIA_TEXT: &str = "parcel.media-text";
+/// Bytes one script-supplied parcel URL may carry before the write refuses
+/// (Q521): `osSetParcelMusicURL` and `osSetParcelMediaURL` hand their text to
+/// `LandObject.SetMusicUrl`/`SetMediaUrl`, which store whatever the pin's
+/// absolute-`Uri` check accepts, and a script string has no length of its own.
+pub const PARCEL_SCRIPT_URL_BYTES: &str = "parcel.script-url-bytes";
 /// The rule the divide's metre walk runs under (Q649): the packet's four
 /// bounds inside the region, so the walk visits at most the region's square
 /// metres. The refusal reports the four bounds measured and the count that
