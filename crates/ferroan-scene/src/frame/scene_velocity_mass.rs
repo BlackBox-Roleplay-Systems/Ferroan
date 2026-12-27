@@ -346,8 +346,8 @@ impl Scene {
     /// vector argument, which the pin's LSL signature always carries.
     ///
     /// What lands is the root's motion, through the part setter the pin's own
-    /// assignment reaches (`SceneObjectPart.Velocity` 1060-1073,
-    /// `AngularVelocity` 1112-1121): a value with a NaN or an infinite
+    /// assignment reaches (`SceneObjectPart.Velocity` 1062-1072,
+    /// `AngularVelocity` 1108-1120): a value with a NaN or an infinite
     /// component is replaced by `Vector3.Zero` — the pin's
     /// `Util.IsNanOrInfinity` arm, not a refusal — the cache takes that value,
     /// and the actor is written only while it is physical and, for the spin,

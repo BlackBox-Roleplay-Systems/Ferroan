@@ -2458,7 +2458,7 @@ pub(crate) enum ScriptFieldEdit {
     /// sit response reads it at `ScenePresence.cs` 3533 and 3556-3558.
     ForceMouselook { on: bool },
     /// `llSetVelocity` (Q465): `SceneObjectPart.Velocity`'s setter
-    /// (`SceneObjectPart.cs` 1060-1073 at Pin10 7dbaf74dd6), which assigns
+    /// (`SceneObjectPart.cs` 1062-1072 at Pin10 7dbaf74dd6), which assigns
     /// `m_velocity` and writes the actor only while its actor is physical. The
     /// caller — `frame/scene_velocity_mass.rs` — has already run the pin's
     /// five `SetVelocity` guards (2241-2260) and its
@@ -2471,7 +2471,7 @@ pub(crate) enum ScriptFieldEdit {
     /// `persist_pgsql.rs` 350).
     Velocity { velocity: [f32; 3] },
     /// `llSetAngularVelocity` (Q465): `SceneObjectPart.AngularVelocity`'s
-    /// setter (`SceneObjectPart.cs` 1112-1121), the velocity setter's twin
+    /// setter (`SceneObjectPart.cs` 1108-1120), the velocity setter's twin
     /// with the actor write narrowed to the root — `actor != null &&
     /// actor.IsPhysical && ParentGroup.RootPart == this` — which the caller's
     /// guard already holds, since it aims at the root. Same three empties, and
@@ -7877,7 +7877,7 @@ impl StoredScene {
                 (0, false, false)
             }
             // Q465's two motion writes. The pin's setters
-            // (`SceneObjectPart.cs` 1060-1073 and 1112-1121) assign the cache
+            // (`SceneObjectPart.cs` 1062-1072 and 1108-1120) assign the cache
             // and reach the actor, and mark the group nothing and schedule
             // nothing, so both arms carry the same three empties as Q480d's
             // plain part writes above. The finiteness replacement the setters
