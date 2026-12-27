@@ -30305,9 +30305,9 @@ mod tests {
     /// avatar — the scene `the_worker_path_delivers_contact_reports` places.
     /// `read_every_beat` is the read schedule, thirty drains one per heartbeat or
     /// one after the thirtieth, and the answer is every report the door gave back
-    /// in the order it gave them. The drain after the loop is empty in both
-    /// schedules, which is the other half of "since the last drain": a read empties
-    /// the hold rather than copying it.
+    /// in the order it gave them. The read after the loop is empty in both
+    /// schedules, which is the other half of "since this door was last read": a
+    /// read empties the hold rather than copying it.
     fn drop_reports(read_every_beat: bool) -> Vec<SceneContactReport> {
         let _hold = hold_jolt();
         let dt = (1.0 / HEARTBEAT_HZ) as f32;
@@ -47240,9 +47240,10 @@ mod tests {
         );
         physics.heartbeat(1.0 / 11.0).expect("heartbeat");
         // This heartbeat's reports are read and dropped, because the door answers
-        // "since the last drain" and the question below is only about the body
-        // the rebuild left: the compound that was resting on the terrain reported
-        // it, and that report names the body the rebuild takes away.
+        // "since this door was last read" and the question below is only about
+        // the body the rebuild left: the compound that was resting on the
+        // terrain reported it, and that report names the body the rebuild
+        // takes away.
         physics.scene_contacts().expect("contacts");
         let resting_body =
             compare_resize_rays(&physics, &fixture, "link", "resting", filter, false);
