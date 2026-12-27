@@ -4749,6 +4749,17 @@ pub(crate) enum Request {
         item: Uuid,
         reply: oneshot::Sender<Option<SavedScript>>,
     },
+    /// The region's copy worker's verdict on one admitted derez job (Q451),
+    /// for the parked `llTransferOwnership` that asked for it: `roots` are the
+    /// job's root local ids and `copied` whether every bundle copied. The
+    /// frame answers it by running the pin's 10643-10651 leg — a failed copy
+    /// keeps the group and posts 10647's shout, a successful TAKE deletes the
+    /// group and ends the caller's scripts before the answer goes out. A
+    /// verdict no call waits for is dropped.
+    TakeVerdict {
+        roots: Vec<u32>,
+        copied: bool,
+    },
     /// Tests only: hold the region's target walk off, or raise it once by hand
     /// (Q466). `hold` writes the flag [`Scene::check_targets`] reads at the top
     /// of every tick; `run` raises the walk once before the reply, so the posts
@@ -4808,17 +4819,6 @@ pub(crate) enum Request {
         options_nonempty: bool,
         item: Uuid,
         reply: Sender<i32>,
-    },
-    /// The region's copy worker's verdict on one admitted derez job (Q451),
-    /// for the parked `llTransferOwnership` that asked for it: `roots` are the
-    /// job's root local ids and `copied` whether every bundle copied. The
-    /// frame answers it by running the pin's 10643-10651 leg — a failed copy
-    /// keeps the group and posts 10647's shout, a successful TAKE deletes the
-    /// group and ends the caller's scripts before the answer goes out. A
-    /// verdict no call waits for is dropped.
-    TakeVerdict {
-        roots: Vec<u32>,
-        copied: bool,
     },
     /// `Scene.m_useTrashOnDelete` (`Scene.cs` 272, `[Startup] UseTrashOnDelete`).
     UseTrashOnDelete {
@@ -13511,6 +13511,9 @@ fn answer(
                 .and_then(|store| store.take(item));
             let _ = reply.send(saved);
         }
+        Request::TakeVerdict { roots, copied } => {
+            scene.take_verdict(roots, copied);
+        }
         #[cfg(test)]
         Request::TargetWalk { hold, run, reply } => {
             // Q466's replay seam. The flag gates the tick's own call, read
@@ -13706,9 +13709,6 @@ fn answer(
                     );
                 }
             }
-        }
-        Request::TakeVerdict { roots, copied } => {
-            scene.take_verdict(roots, copied);
         }
         Request::UseTrashOnDelete { use_trash, reply } => {
             scene.use_trash_on_delete = use_trash;
