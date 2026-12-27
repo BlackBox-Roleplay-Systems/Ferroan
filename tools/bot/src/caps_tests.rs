@@ -338,6 +338,7 @@ async fn poll_statuses_follow_event_queue_get_module() {
         let result = poll_event_queue(&http, &url, None).await;
         let kind = match result {
             Err(EqPollError::Retry) => "retry",
+            Err(EqPollError::Unreachable) => "unreachable",
             Err(EqPollError::Stop) => "stop",
             Err(EqPollError::Fatal(_)) => "fatal",
             Ok(_) => "ok",
@@ -346,14 +347,40 @@ async fn poll_statuses_follow_event_queue_get_module() {
         let request = server.await.unwrap();
         assert!(request.ends_with(&poll_body(None)));
     }
-    // Nothing listening is a transport failure, which is retried.
+    // Nothing listening is a refused poll, and a refused poll is not the region
+    // answering `NoEvents`: the two are told apart because a caller measuring
+    // what the queue holds cannot read the one as the other.
     let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/cap", closed.local_addr().unwrap());
     drop(closed);
     assert!(matches!(
         poll_event_queue(&http, &url, None).await,
-        Err(EqPollError::Retry)
+        Err(EqPollError::Unreachable)
     ));
+    // A body the server closes before its declared length is the same refusal:
+    // the region answered a status and then broke, so nothing of the queue's
+    // contents was read.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/cap", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        read_http_request(&mut sock).await;
+        let _ = sock
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/llsd+xml\r\n\
+                  Content-Length: 400\r\nConnection: close\r\n\r\n<map><key>id</key>",
+            )
+            .await;
+        let _ = sock.shutdown().await;
+    });
+    assert!(
+        matches!(
+            poll_event_queue(&http, &url, None).await,
+            Err(EqPollError::Unreachable)
+        ),
+        "a broken body was not a refusal"
+    );
+    server.await.unwrap();
 }
 
 #[tokio::test]
