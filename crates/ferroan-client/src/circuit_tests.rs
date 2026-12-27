@@ -11050,6 +11050,134 @@ async fn estate_owner_message_estate_access_delta_posts_converted_values() {
     );
 }
 
+/// The 260 `estateexperiencedelta` packet posts the three values the case reads
+/// (`LLClientView.cs` 11156–11164, Q720): the invoice rides along, parameter 1
+/// is `Convert.ToInt16` and parameter 2 the `UUID(string)` constructor - the
+/// same two calls the access case at 11148–11152 makes, over the bits the
+/// fixture's `experience` rows record (`bits=5`, `owner-fanout-adds-key`, the
+/// key add beside the do-other-estates modifier). The two cases share one
+/// switch and one gate, so the access packet posted beside this one must post
+/// the access call and not this one, and a packet whose AgentData does not name
+/// this circuit is dropped before either handler (the pin's `NeedValidateIDs`
+/// check). Fewer than three blocks post nothing: the case indexes
+/// `ParamList[1]` and `ParamList[2]` and the pin throws
+/// `IndexOutOfRangeException` into the job queue.
+#[tokio::test]
+async fn estate_owner_message_estate_experience_delta_posts_converted_values() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
+    message.method_data.method = b"estateexperiencedelta".to_vec();
+    message.method_data.invoice = Uuid::from_u128(7);
+    for parameter in ["ignored", "5", "00000000-0000-0000-0000-00000000002d"] {
+        message
+            .param_list
+            .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+                parameter: parameter.as_bytes().to_vec(),
+            });
+    }
+    // A mismatched AgentData never reaches the handler.
+    message.agent_data.agent_id = Uuid::nil();
+    message.agent_data.session_id = Uuid::nil();
+    let bytes = wire(&message, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // The neighbouring case's name posts the access call and not this one, so
+    // the pair cannot be confused for each other on one switch.
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    message.method_data.method = b"estateaccessdelta".to_vec();
+    let bytes = wire(&message, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let posted = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert!(
+        posted
+            .iter()
+            .any(|call| matches!(call, SceneCall::EstateAccessDelta(_))),
+        "the access packet posted the access call"
+    );
+    assert!(
+        !posted
+            .iter()
+            .any(|call| matches!(call, SceneCall::EstateExperienceDelta(_))),
+        "the access packet posted nothing on this case's arm"
+    );
+    let before = posted.len();
+    drop(posted);
+    // Fewer than three blocks post nothing: the pin throws
+    // `IndexOutOfRangeException` and the job queue drops it.
+    message.method_data.method = b"estateexperiencedelta".to_vec();
+    message.param_list.pop();
+    let bytes = wire(&message, 6, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // The third block goes back and the packet posts the converted values.
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"00000000-0000-0000-0000-00000000002d".to_vec(),
+        });
+    let bytes = wire(&message, 7, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(seen.len(), before + 1, "the short list posted nothing");
+    let SceneCall::EstateExperienceDelta(delta) = &seen[seen.len() - 1] else {
+        panic!("not an EstateExperienceDelta post");
+    };
+    assert_eq!(delta.invoice, Uuid::from_u128(7), "the packet's invoice");
+    assert_eq!(delta.access_type, 5, "`Convert.ToInt16` of parameter 1");
+    assert_eq!(
+        delta.experience,
+        Uuid::parse_str("00000000-0000-0000-0000-00000000002d").unwrap(),
+        "the `UUID(string)` constructor of parameter 2"
+    );
+}
+
 /// The 260 `estatechangeinfo` packet posts the invoice and the two converted
 /// words (Q716). `HandleEstateOwnerMessage`'s case (`LLClientView.cs`
 /// 11264–11271) gates on `CanIssueEstateCommand` — the region's, where the

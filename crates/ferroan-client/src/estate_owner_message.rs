@@ -1743,15 +1743,16 @@ fn u32_from_text(text: &str) -> Result<u32, ConversionError> {
 mod tests {
     use super::{
         ConversionError, Decimal, EstateAccessDeltaMessage, EstateBlueBoxMessage,
-        RegionDebugMessage, RegionTerrainMessage, SetRegionInfoMessage, SimulatorBlueBoxMessage,
-        TelehubMessage, TerrainHeightsMessage, TerrainTextureMessage, bake_terrain,
-        bytes_to_string, commit_estate_terrain_texture, convert_param_string_to_bool,
-        decimal_en_us, estate_access_delta, estate_blue_box, estate_covenant_change,
-        estate_info_invoice, int16_from_text, kick_estate, omv_uuid_ctor, parse_uuid_ctor,
-        refresh_map_visibility, request_terrain, restart, set_region_debug, set_region_info,
-        set_region_terrain, simulator_blue_box, single_en_us, split_fields, telehub,
-        teleport_home_all_users, teleport_home_user, terrain_heights, terrain_textures,
-        to_int16_plain, to_u32_plain, try_parse_single_omv, upload_terrain, uuid_try_parse,
+        EstateExperienceDeltaMessage, RegionDebugMessage, RegionTerrainMessage,
+        SetRegionInfoMessage, SimulatorBlueBoxMessage, TelehubMessage, TerrainHeightsMessage,
+        TerrainTextureMessage, bake_terrain, bytes_to_string, commit_estate_terrain_texture,
+        convert_param_string_to_bool, decimal_en_us, estate_access_delta, estate_blue_box,
+        estate_covenant_change, estate_experience_delta, estate_info_invoice, int16_from_text,
+        kick_estate, omv_uuid_ctor, parse_uuid_ctor, refresh_map_visibility, request_terrain,
+        restart, set_region_debug, set_region_info, set_region_terrain, simulator_blue_box,
+        single_en_us, split_fields, telehub, teleport_home_all_users, teleport_home_user,
+        terrain_heights, terrain_textures, to_int16_plain, to_u32_plain, try_parse_single_omv,
+        upload_terrain, uuid_try_parse,
     };
     use ferroan_protocol::msgs;
     use uuid::Uuid;
@@ -3389,6 +3390,172 @@ mod tests {
         let mut ten = three.to_vec();
         ten.extend_from_slice(&[b"x", b"y", b"z", b"w", b"v", b"u"]);
         assert!(estate_access_delta(&message(b"estateaccessdelta", &ten)).is_some());
+    }
+
+    /// The `estateexperiencedelta` conversion (LLClientView.cs 11156–11164,
+    /// Q720): the same three reads as the access case above, parameter 1's
+    /// `Convert.ToInt16` at 11159 and parameter 2's `new UUID(...)` at 11161,
+    /// over the bits and the ids the fixture's `experience` rows record -
+    /// `bits=4` on `owner-adds-key`, `bits=5` on `owner-fanout-adds-key`,
+    /// `bits=17` on `owner-fanout-adds-allowed` and `bits=1029` on
+    /// `owner-fanout-no-reply-bit`, the four the recording carries that the
+    /// access worker's bit layout never reaches. The ids are the recording's
+    /// own: `00000000-0000-0000-0000-00000000002d` is its `added` id and
+    /// `00000000-0000-0000-0000-000000000700` the first of the seeded runs
+    /// `owner-key-removes-at-cap` removes from. The two conversions are the
+    /// access case's calls at 11150 and 11152, so the fixture's `uuid260`,
+    /// `convert260 int16` and `param260 bytes` rows govern them here too.
+    #[test]
+    fn estate_experience_delta_converts_the_three_read_values() {
+        let mut delta = message(
+            b"estateexperiencedelta",
+            &[b"ignored", b"4", b"00000000-0000-0000-0000-00000000002d"],
+        );
+        delta.method_data.invoice = Uuid::from_u128(7);
+        assert_eq!(
+            estate_experience_delta(&delta),
+            Some(EstateExperienceDeltaMessage {
+                invoice: Uuid::from_u128(7),
+                access_type: 4,
+                experience: Uuid::parse_str("00000000-0000-0000-0000-00000000002d").unwrap(),
+            }),
+            "the key list's add bit, `owner-adds-key`"
+        );
+        // The do-other-estates modifier beside the key add, the fan-out row's
+        // own pair of bits, and the hyphenated spelling of `uuid260`.
+        let mut fanout = message(
+            b"estateexperiencedelta",
+            &[b"ignored", b"5", b"00000000-0000-0000-0000-00000000002d"],
+        );
+        fanout.method_data.invoice = Uuid::from_u128(8);
+        assert_eq!(
+            estate_experience_delta(&fanout),
+            Some(EstateExperienceDeltaMessage {
+                invoice: Uuid::from_u128(8),
+                access_type: 5,
+                experience: Uuid::parse_str("00000000-0000-0000-0000-00000000002d").unwrap(),
+            }),
+            "the modifier bit beside the key add, `owner-fanout-adds-key`"
+        );
+        // The no-reply bit and the allowed list's add bit together, and the
+        // flat id spelling `uuid260 flat` records.
+        let mut silent = message(
+            b"estateexperiencedelta",
+            &[b"ignored", b"1029", b"00000000000000000000000000000700"],
+        );
+        silent.method_data.invoice = Uuid::from_u128(9);
+        assert_eq!(
+            estate_experience_delta(&silent),
+            Some(EstateExperienceDeltaMessage {
+                invoice: Uuid::from_u128(9),
+                access_type: 1029,
+                experience: Uuid::parse_str("00000000-0000-0000-0000-000000000700").unwrap(),
+            }),
+            "the no-reply bit with the allowed add, `owner-fanout-no-reply-bit`"
+        );
+        // Both parameters in the form a viewer writes: `Utils.StringToBytes`
+        // writes the text and its terminator, so parameter 1 arrives as
+        // `b"17\0"` and parameter 2 as the 36 characters plus a NUL, and the
+        // pin decodes each before it converts or parses (11159 and 11161). As
+        // in the access case above, this is what makes `to_int16_plain`'s
+        // decode load-bearing: without it a conversion handed the raw block
+        // bytes would answer `Format` on every real packet and leave every
+        // other leg here green.
+        let mut wire = message(
+            b"estateexperiencedelta",
+            &[
+                b"ignored",
+                b"17\0",
+                b"00000000-0000-0000-0000-00000000002d\0",
+            ],
+        );
+        wire.method_data.invoice = Uuid::from_u128(10);
+        assert_eq!(
+            estate_experience_delta(&wire),
+            Some(EstateExperienceDeltaMessage {
+                invoice: Uuid::from_u128(10),
+                access_type: 17,
+                experience: Uuid::parse_str("00000000-0000-0000-0000-00000000002d").unwrap(),
+            }),
+            "the terminated parameter blocks the viewer writes, `owner-fanout-adds-allowed`"
+        );
+    }
+
+    /// What posts nothing on this case, and what posts the *other* case's
+    /// packet: the two sit in one switch (11147 and 11156) and read the same
+    /// three fields, so a message carries one method name and never another,
+    /// and each decoder answers `None` for the other's. Fewer than three blocks
+    /// post nothing - the case indexes `ParamList[1]` and `ParamList[2]` and
+    /// the pin throws `IndexOutOfRangeException` into the job queue - and more
+    /// than three post the first three the case reads.
+    #[test]
+    fn estate_experience_delta_rejects() {
+        let three: &[&[u8]] = &[b"ignored", b"4", b"0000000000000000000000000000002d"];
+        // The neighbouring case's own name, and the name's own variants.
+        assert!(estate_experience_delta(&message(b"estateaccessdelta", three)).is_none());
+        assert!(estate_experience_delta(&message(b"estateexperiencedelta ", three)).is_none());
+        assert!(estate_experience_delta(&message(b"estateexperiencedelta\0\0", three)).is_none());
+        assert!(estate_experience_delta(&message(b"", three)).is_none());
+        assert!(estate_experience_delta(&message(b"estateaccessdelta ", three)).is_none());
+        assert!(estate_experience_delta(&message(b"estateexperiencedelta", &three[..2])).is_none());
+        assert!(estate_experience_delta(&message(b"estateexperiencedelta", &[])).is_none());
+        assert!(estate_experience_delta(&message(b"estateexperiencedelta", three)).is_some());
+        // The one-trailing-NUL name drops and converts, as the `param260 bytes`
+        // rule the access case above carries.
+        let mut nul = message(
+            b"estateexperiencedelta\0",
+            &[b"x", b"8", b"0000000000000000000000000000002d"],
+        );
+        nul.method_data.invoice = Uuid::from_u128(11);
+        assert_eq!(
+            estate_experience_delta(&nul),
+            Some(EstateExperienceDeltaMessage {
+                invoice: Uuid::from_u128(11),
+                access_type: 8,
+                experience: Uuid::parse_str("00000000-0000-0000-0000-00000000002d").unwrap(),
+            }),
+            "the remove bit under the terminated name"
+        );
+        // Parameter 1 past the `i16` range or not a number throws
+        // (`convert260 int16`'s rule, the fixture's rows).
+        for bad in ["40000", "abc", "", "256.5", "5-"] {
+            assert!(
+                estate_experience_delta(&message(
+                    b"estateexperiencedelta",
+                    &[
+                        b"ignored",
+                        bad.as_bytes(),
+                        b"0000000000000000000000000000002d"
+                    ]
+                ))
+                .is_none(),
+                "parameter 1 carrying {bad:?} posts nothing"
+            );
+        }
+        // Parameter 2 the constructor throws on: short, interior space, tab,
+        // brace, URN, leading NUL - the fixture's `uuid260` rows.
+        for bad in [
+            "",
+            "00000000-0000-0000-0000-00000000002",
+            "00000000 0000-0000-0000-00000000002d",
+            "00000000-0000-0000-0000\t00000000002d",
+            "{00000000-0000-0000-0000-00000000002d}",
+            "urn:uuid:00000000-0000-0000-0000-00000000002d",
+            "\u{0}0000000000000000000000000000002d",
+        ] {
+            assert!(
+                estate_experience_delta(&message(
+                    b"estateexperiencedelta",
+                    &[b"ignored", b"4", bad.as_bytes()]
+                ))
+                .is_none(),
+                "parameter 2 carrying {bad:?} posts nothing"
+            );
+        }
+        // Ten blocks post the first three.
+        let mut ten = three.to_vec();
+        ten.extend_from_slice(&[b"x", b"y", b"z", b"w", b"v", b"u"]);
+        assert!(estate_experience_delta(&message(b"estateexperiencedelta", &ten)).is_some());
     }
 
     /// The `simulatormessage` conversion (LLClientView.cs 11165–11174, Q664):
