@@ -413,27 +413,34 @@ fn a_drop_after_the_insert_is_reported_posts_at_once() {
     assert_eq!(job.items, vec![item]);
 }
 
-/// The registry's own bound, and the per-item key beside it: with the registry
-/// full, a real wear's copy still rides, its delete is **not** held, and the
-/// copy past the bound reports under `region.attachment-copy-deletes` rather
-/// than going unmentioned. Refusing the take instead would lose the object
-/// rather than order it, which is the trade
+/// The registry's own bound, and the refusal it makes at it: with the registry
+/// full a real wear's copy is **refused** rather than admitted unordered, its
+/// delete is never asked for, and the report names the agent whose copy was
+/// refused. An admitted copy with no entry is a copy whose drop can post its
+/// delete ahead of its own insert, which is the race the hold exists to close,
+/// and the pin has no such window at any depth because its copy is synchronous
+/// (`InventoryAccessModule.cs` 631 before `AttachmentsModule.cs` 1205, both at
+/// Pin10 `7dbaf74dd6`). So past the bound this side refuses the copy the way a
+/// full take queue refuses and the object stays where it is — the trade
 /// [docs/limits/region.attachment-copy-deletes.md](../../../../../docs/limits/region.attachment-copy-deletes.md)
-/// records and the one `region.item-delete-jobs` makes in the other direction.
+/// records, and the one `region.take-jobs` makes on the queue beside it.
 ///
 /// The 64 entries are recorded through the door the admit path uses and not
 /// through 64 wears: one agent's wear list is capped at 38 by `region.attachments`,
 /// so reaching the bound through real wears needs two avatars seated and wearing
-/// at once, a fixture this row does not build. The wear and the drop below are
-/// real, and they run against a full registry, which is the part a viewer sees.
+/// at once, a fixture this row does not build. The wear below is real, and it
+/// runs against a full registry, which is the part a viewer sees.
 #[test]
-fn a_full_registry_does_not_hold_the_next_copy_and_reports_it() {
+fn a_full_registry_refuses_the_next_copy_and_reports_it() {
     let (mut scene, _feed, _save, mut delete_rx) = copy_scene_with_delete(Uuid::nil());
     let bound = crate::item_delete::ATTACHMENT_COPY_DELETES;
     for index in 0..bound {
-        scene.record_attachment_copy(
-            wearer(),
-            Uuid::from_u128(0x2222_0000_0000_4000_8000_0000_0000_0000 | index as u128),
+        assert!(
+            scene.record_attachment_copy(
+                wearer(),
+                Uuid::from_u128(0x2222_0000_0000_4000_8000_0000_0000_0000 | index as u128),
+            ),
+            "the registry takes every entry up to the bound"
         );
     }
     assert_eq!(scene.attachment_copy_deletes.len(), bound);
@@ -441,38 +448,64 @@ fn a_full_registry_does_not_hold_the_next_copy_and_reports_it() {
     let root = root_of_uuid(&scene, Uuid::from_u128(COPY_TAIL));
     let before = attachment_copy_hits();
     attach_post(&mut scene, wearer(), root, 1);
-    let item = written_record(&scene).item;
     assert_eq!(
         attachment_copy_hits(),
         before + 1,
-        "the copy past the bound reports once through ferroan-diag"
+        "the refused copy reports once through ferroan-diag"
+    );
+    assert_eq!(
+        scene.attachment_copy_deletes.len(),
+        bound,
+        "and nothing is recorded past the bound"
+    );
+    let rode = scene
+        ._take_hold
+        .as_mut()
+        .map(|hold| hold.try_recv().is_ok())
+        .unwrap_or(false);
+    assert!(!rode, "the copy did not ride: unordered, it is no copy");
+    assert!(
+        scene.presences[&wearer()]
+            .appearance_attachments
+            .get_attachments()
+            .is_empty(),
+        "1414 is not reached with no item to name"
     );
     assert!(
-        !scene.attachment_copy_deletes.contains_key(&item),
-        "and its entry is not recorded"
+        scene.objects.group_meta(root).0.is_nil(),
+        "1205 is not reached either"
     );
     assert!(
-        scene
-            ._take_hold
-            .as_mut()
-            .is_some_and(|hold| hold.try_recv().is_ok()),
-        "its copy still rides: the object is ordered, not lost"
+        scene.objects.is_attachment(root),
+        "728's seat lands whatever 726 did"
     );
-
-    apply(
-        Inbound::ObjectDrop {
-            agent: wearer(),
-            local_id: root,
-        },
-        &mut scene,
+    assert!(
+        delete_rx.try_recv().is_err(),
+        "and no delete was posted for an item never drawn"
     );
-    let job = delete_rx
-        .try_recv()
-        .expect("the delete takes the queue's own path with nothing held for it");
-    assert_eq!(job.items, vec![item]);
 }
 
-/// This limit's drop counter out of `ferroan_diag::metrics()`. The counter
+/// A reservation whose copy never rode leaves no entry behind. Both send-failure
+/// arms of `enqueue_derez_copies` reserve the hold before the send, so without
+/// the withdrawal an entry would stand for an insert that is not coming: it
+/// would hold a later drop's delete forever and count against the bound forever.
+/// The closed queue is the arm this case can drive; the full one is the same
+/// withdrawal on the same `drawn`.
+#[test]
+fn a_copy_whose_send_failed_leaves_no_hold_behind() {
+    let (mut scene, _feed, _save, _delete_rx) = copy_scene_with_delete(Uuid::nil());
+    let root = root_of_uuid(&scene, Uuid::from_u128(COPY_TAIL));
+    scene._take_hold = None;
+
+    attach_post(&mut scene, wearer(), root, 1);
+
+    assert!(
+        scene.attachment_copy_deletes.is_empty(),
+        "the entry went back with the job that never rode"
+    );
+}
+
+/// This limit's counter out of `ferroan_diag::metrics()`. The counter
 /// increments on every hit, including the ones the 60-second rate limit
 /// suppresses a line for, so it is the witness that does not depend on this test
 /// being the first to report the id in the process — the reading
@@ -482,7 +515,7 @@ fn attachment_copy_hits() -> u64 {
         .lines()
         .find_map(|line| {
             line.strip_prefix(
-                "ferroan_limit_hits_total{limit=\"region.attachment-copy-deletes\",action=\"drop\"} ",
+                "ferroan_limit_hits_total{limit=\"region.attachment-copy-deletes\",action=\"refuse\"} ",
             )
             .and_then(|count| count.trim().parse().ok())
         })

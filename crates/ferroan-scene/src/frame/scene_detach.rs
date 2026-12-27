@@ -600,15 +600,23 @@ impl Scene {
     ///
     /// The registry holds one entry per copy whose insert has not been reported
     /// back, and the bound is [`crate::item_delete::ATTACHMENT_COPY_DELETES`],
-    /// because attach and drop traffic decides how many are in flight. An entry
-    /// past that bound is **not** recorded and its copy still rides: the delete
-    /// then takes [`Self::post_item_delete`]'s own path, the race this hold
-    /// closes is reported under `region.attachment-copy-deletes` with the agent
-    /// rather than silent, and refusing the take instead would lose the object
-    /// rather than order it — the trade
-    /// [docs/limits/region.attachment-copy-deletes.md](../../../../docs/limits/region.attachment-copy-deletes.md)
-    /// records.
-    pub(super) fn record_attachment_copy(&mut self, agent: Uuid, item: Uuid) {
+    /// because attach and drop traffic decides how many are in flight.
+    ///
+    /// The answer says whether the entry was reserved, and the caller reserves
+    /// **before** it admits the copy rather than after: an admitted copy without
+    /// an entry is an admitted copy whose drop can post its delete ahead of its
+    /// own insert, which is the race the hold exists to close, so a copy this
+    /// side cannot order is a copy this side does not make. Past the bound the
+    /// caller refuses the take and the object stays where it is — the shape
+    /// [`Self::enqueue_derez_copies`]'s full take queue takes — and the
+    /// readout names the agent whose copy was refused, so the refusal is visible
+    /// rather than silent. What the refusal costs is the copy and the row, not
+    /// the object: the wear's seat runs after this call and still seats the
+    /// group, which then wears without an inventory item or an appearance row,
+    /// the pin's temp-attach shape. That trade and the leak that can keep the
+    /// registry full are recorded in
+    /// [docs/limits/region.attachment-copy-deletes.md](../../../../docs/limits/region.attachment-copy-deletes.md).
+    pub(super) fn record_attachment_copy(&mut self, agent: Uuid, item: Uuid) -> bool {
         let bound = crate::item_delete::ATTACHMENT_COPY_DELETES;
         if self.attachment_copy_deletes.len() >= bound {
             let who = agent.to_string();
@@ -617,13 +625,21 @@ impl Scene {
                 kind: Kind::Hard,
                 configured: bound as u64,
                 observed: bound as u64 + 1,
-                action: Action::Drop,
+                action: Action::Refuse,
                 route: "attachment-copy-deletes",
                 agent_id: Some(&who),
             });
-            return;
+            return false;
         }
         self.attachment_copy_deletes.insert(item, None);
+        true
+    }
+
+    /// Withdraw a reservation whose copy never rode: both send-failure arms of
+    /// [`Self::enqueue_derez_copies`] hold the entry they reserved, and the
+    /// insert that would release it is not coming.
+    pub(super) fn forget_attachment_copy(&mut self, item: Uuid) {
+        self.attachment_copy_deletes.remove(&item);
     }
 
     /// A delete asked for while a copy of its item has not been reported back:

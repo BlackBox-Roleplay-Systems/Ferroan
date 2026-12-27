@@ -81,33 +81,42 @@ drop asks; `post_item_delete` (`src/frame/scene_detach.rs`) holds instead of
 sending while the item is on the registry, and the copy worker's own
 `Request::InventoryCreateUpdate` — posted at `crates/ferroan-region/src/take_drive.rs`
 321 behind the insert at 290 — releases the entry and posts the delete in that
-item's own order. The registry is bounded at 64 by
+item's own order. The reservation is taken **before** the job rides, so an admitted
+copy always has its hold and the two ends cannot disagree: an earlier round
+reserved after the send, which left a copy admitted at the bound with no entry, its
+drop posted straight away and its insert landing afterwards as an extra item beside
+the object on the ground — the pin's order at any depth, and the race the hold
+exists to close. The registry is bounded at 64 by
 [`region.attachment-copy-deletes`](../../../docs/limits/region.attachment-copy-deletes.md),
 the delete queue's own figure, because a held delete stands in for the slot on the
-queue it has not been posted to yet; an entry past that bound is not recorded, its
-copy still rides and the race is reported rather than silent, since refusing the
-take would lose the object rather than order it. Only a copy's own reply releases
-an entry. A buy names an item the frame never drew, and an attachment save (Q571h)
-names a worn item, which a held delete's item no longer is: the ground detach
-detaches the appearance record and zeroes `FromItemID` before it asks.
+queue it has not been posted to yet; past that bound the copy is refused instead,
+the way `region.take-jobs`'s full queue refuses it, and what the refusal costs is
+the row and not the object: 728's seat still lands, so the group wears without an
+inventory item and without an appearance row, which is the pin's temp-attach shape.
+Only a copy's own reply releases an entry, and a send that fails takes its
+reservation back, so no entry stands for an insert that is not coming. A buy names
+an item the frame never drew, and an attachment save (Q571h) names a worn item,
+which a held delete's item no longer is: the ground detach detaches the appearance
+record and zeroes `FromItemID` before it asks.
 
 The tests are `src/frame/tests/attach_inventory_copy.rs` over the fixture Q571c's
 `attach.rs` builds, two in `src/stored_scene.rs` for the slot's order against the
 overlay, and one each in `src/take.rs` and in `ferroan-region`'s `take_drive.rs`
-for the two ends of the carried id, plus four the review round added there: the
-save's rows, the held delete, the drop that finds its insert already reported, and
-the full registry. That fixture's group carries the three masks
-`rez::build` gives a rezzed part, because the admission above refuses a blank
-part's zero masks: a case that witnessed the refusal would witness the guard and
-not the row, and the refusal has its own case at the foot of the file.
+for the two ends of the carried id, plus five the review round added there: the
+save's rows, the held delete, the drop that finds its insert already reported, the
+full registry's refusal, and the withdrawal a failed send makes. That fixture's
+group carries the three masks `rez::build` gives a rezzed part, because the
+admission above refuses a blank part's zero masks: a case that witnessed the
+refusal would witness the guard and not the row, and the refusal has its own case
+at the foot of the file.
 
 A battery drives four deliberate defects through the eight cases in this crate —
 the row never written, the job carrying no drawn id, a refusal reading as a job
 that rode, and the overlay outranking the slot — each restored before the next,
 and every one is killed, the first by three of the five and the last by both of
-`stored_scene`'s. The review round's four are cut the same way and all four are
-killed: the hold cut from `post_item_delete` reddens the held case and nothing
-else, the handler's release cut reddens both drop cases, and the rows cut from the
-job here and from the worker's write there redden one case in each package — the
-worker's end being in another package and so outside this battery's filters, and
-run on its own.
+`stored_scene`'s. The review round's cases are cut the same way and killed: the
+hold cut from `post_item_delete` reddens the held case and nothing else, the
+handler's release cut reddens both drop cases, the reservation moved back after the
+send reddens the full registry's refusal, and the rows cut from the job here and
+from the worker's write there redden one case in each package — the worker's end
+being in another package and so outside this battery's filters, and run on its own.

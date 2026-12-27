@@ -1076,10 +1076,10 @@ pub const REGION_ITEM_DELETE_JOBS: &str = "region.item-delete-jobs";
 /// Ferroan's copy rides the take worker (D6) and the two queues have
 /// independent consumers, so the frame holds that delete and the copy worker's
 /// `UpdateCreateInventoryItem` reply releases it. Attach and drop traffic
-/// decides the depth, and an entry past the bound is not recorded: its item's
-/// delete then takes the queue's own path, the race the hold closes, and the
-/// bound is reported with the agent whose copy was not held while the copy
-/// still rides.
+/// decides the depth, and the entry is reserved before the copy is admitted:
+/// past the bound the copy is refused rather than admitted without its hold,
+/// the object stays in the world as a full take queue leaves it, and the bound
+/// is reported with the agent whose copy was refused.
 pub const REGION_ATTACHMENT_COPY_DELETES: &str = "region.attachment-copy-deletes";
 /// Inventory saves of worn attachments the frame has accepted and the region's
 /// save worker has not taken yet (`region.attachment-save-jobs`, Q571h). One

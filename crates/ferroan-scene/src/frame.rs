@@ -37099,7 +37099,8 @@ impl Scene {
     /// updates. A TakeCopy leaves the prim and its revised full update for the
     /// viewer. A refused send leaves the prims in the world; the slot frees on
     /// the return. The bool answers whether the job rode: false when the
-    /// reservation refused, nothing was kept, or the send failed.
+    /// reservation refused, nothing was kept, a drawn copy's hold could not be
+    /// reserved, or the send failed.
     fn enqueue_derez_copies(
         &mut self,
         agent: Uuid,
@@ -37149,15 +37150,25 @@ impl Scene {
         // The drawn id, read before the job takes it: an admitted copy of one
         // holds a delete until the worker reports the insert back (Q571g).
         let drawn = copy_item.map(|(_, item)| item);
+        // The hold is reserved before the job rides, as the take slot above is
+        // reserved before anything is copied. A copy admitted without its entry
+        // is a copy whose drop can post its delete ahead of its own insert —
+        // the race the hold closes — and the pin has no such window at any
+        // depth, because its copy is synchronous (`InventoryAccessModule.cs`
+        // 631 before the id is published at `AttachmentsModule.cs` 1205, both
+        // at Pin10 `7dbaf74dd6`). So past the bound this refuses the copy the
+        // way a full take queue refuses, and the object stays in the world.
+        if let Some(item) = drawn
+            && !self.record_attachment_copy(agent, item)
+        {
+            return false;
+        }
         match self.take_tx.try_send(job) {
             Ok(()) => {
                 // The job is queued; its inbox frees the slot when the copy
-                // worker takes it, so the frame keeps nothing but the hold a
-                // drawn attachment id needs.
+                // worker takes it, and the hold above is released by the
+                // worker's own insert report, so the frame keeps nothing else.
                 slot.keep();
-                if let Some(item) = drawn {
-                    self.record_attachment_copy(agent, item);
-                }
                 for (_, prepare) in &kept {
                     self.objects.take_copy_commit(prepare);
                 }
@@ -37167,7 +37178,11 @@ impl Scene {
                 // channel's one sender and the counter never trails the queue,
                 // so a send only ever follows a reservation the queue had room
                 // for. Should that change, this stays the refusal that
-                // reports; the slot drops and frees on the return.
+                // reports; the slot drops and frees on the return, and the hold
+                // goes with it, no insert being coming to release it.
+                if let Some(item) = drawn {
+                    self.forget_attachment_copy(item);
+                }
                 refuse(
                     REGION_TAKE_JOBS,
                     Kind::Hard,
@@ -37184,7 +37199,10 @@ impl Scene {
                 // bound and no queue depth was measured, so the job is dropped
                 // with its own line instead of borrowing `region.take-jobs`
                 // and an invented observed value. The slot drops and frees on
-                // the return.
+                // the return, and the hold with it.
+                if let Some(item) = drawn {
+                    self.forget_attachment_copy(item);
+                }
                 tracing::error!(
                     "ferroan-scene: the take queue is closed; the admitted derez job was dropped without a copy worker"
                 );
