@@ -663,6 +663,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q367 | P4.F3.4: dialog, text box, load URL, and map | READY after Q232, Q256 and Q273 |
 | Q368 | P4.F3.4a: viewer dialog, load URL, and map beacon | READY after Q233, Q241 and Q367 |
 | Q369 | P4.F3.5: instant message | READY after Q232, Q256, Q270, Q273 and Q331 |
+| Q847 | P4.F3.5a: the region's instant-message door | READY after Q331 and Q369 |
 | Q370 | P4.F3.6: email | READY after Q232, Q256, Q270, Q273, Q273a and Q332 |
 | Q370b | P4.F3.6b: the region's email module and its [SMTP] configuration | READY after Q370 |
 | Q371 | P4.F3.7: link message and object message | READY after Q232, Q234, Q239, Q243, Q253, Q256 and Q261 |
