@@ -284,6 +284,23 @@ impl Run {
     /// The section's start: the frozen clock at [`T0`] and the script started,
     /// as the harness rezzes it and pumps until its start runs.
     fn start(source: &str, tag: u128) -> Run {
+        Self::started(source, tag, true)
+    }
+
+    /// The parcel-paused variant: the same frozen clock, notes and pump, with
+    /// the start's `run` flag off. That flag is this thread's one door onto a
+    /// paused session — `RegionHeld` is born `paused: !run` beside
+    /// `general_enable: true`, the pin's parcel hold sitting next to an owner's
+    /// box that stays ticked — so a session started this way answers
+    /// `IsParcelPaused` with `GetScriptRunning` still true, which is the other
+    /// term of the gate
+    /// [`a_throttled_reset_of_a_stopped_script_carries_its_sleep_to_the_start`]
+    /// reaches by hand with the owner's checkbox.
+    fn start_paused(source: &str, tag: u128) -> Run {
+        Self::started(source, tag, false)
+    }
+
+    fn started(source: &str, tag: u128, run: bool) -> Run {
         let thread = ScriptThread::start().unwrap();
         let (tx, rx) = mpsc::channel::<RegionNote>();
         let sink: RegionSink = Box::new(move |note| {
@@ -299,7 +316,7 @@ impl Run {
                 asset,
                 source.as_bytes(),
                 CHANGED_REGION_START,
-                true,
+                run,
                 sink,
                 routing(),
                 None,
@@ -963,6 +980,72 @@ fn a_throttled_reset_of_a_stopped_script_carries_its_sleep_to_the_start() {
         run.said_count("entry"),
         2,
         "the script never woke from the throttle's sleep"
+    );
+}
+
+/// The other term of the same gate: a throttled reset of a script the *parcel*
+/// pauses writes the wake too.
+///
+/// [`a_throttled_reset_of_a_stopped_script_carries_its_sleep_to_the_start`]
+/// stops a session with the owner's checkbox, the pin's `LocalDisable`. The
+/// parcel is the other half of `Enabled` (`RuntimeState.cs` 347-353) and
+/// Ferroan's one hold bit, born `!run` beside an owner's flag that stays on,
+/// so the two terms are separate doors here and the gate has to be right for
+/// both. This drives the second: the session is started not running, the
+/// lifecycle reads name the case — `IsParcelPaused` true beside
+/// `GetScriptRunning` true, the pin's 924-961 — and six resets in one frozen
+/// second leave the wake written and the session's own `state_entry` queued and
+/// unrun as it was from the start.
+///
+/// The join half is the same gate and the same mutation the stopped test
+/// reddens. What this thread does not expose is run-queue membership, so the
+/// witness here is the wake the pre-fix guard returned before writing: a
+/// paused session is not driven whether it is queued or not, and saying so is
+/// stronger than pretending the queue is observable.
+#[test]
+fn a_throttled_reset_of_a_parcel_paused_script_writes_its_wake() {
+    let mut run = Run::start_paused(&script("reset-storm"), 0x0245_000f);
+    run.pump();
+    assert_eq!(run.said_count("entry"), 0, "a paused script ran its start");
+    let lifecycle = run
+        .thread
+        .region_lifecycle(run.item)
+        .unwrap()
+        .expect("the session is held");
+    assert!(
+        lifecycle.parcel_paused,
+        "the session is not the parcel's hold"
+    );
+    assert!(
+        lifecycle.general_enable && lifecycle.running,
+        "the owner's box is not left ticked, so this is the stopped case again"
+    );
+
+    // Six resets from outside a drive in one frozen second, as above.
+    for index in 1..=6 {
+        assert!(
+            run.thread.region_reset(run.item).unwrap(),
+            "the door refused reset {index} of a parcel-paused script"
+        );
+        run.pump();
+    }
+    let state = run.state();
+    assert_eq!(state.reset_sleeps, 1, "the sixth reset was not throttled");
+    assert_eq!(run.warned, 1, "the throttled reset did not warn once");
+    assert_eq!(
+        state.runstate,
+        RunState::Sleeping,
+        "a throttled reset of a parcel-paused script wrote no wake"
+    );
+    assert_eq!(
+        state.wake,
+        Some(run.now.saturating_add(5000)),
+        "the wake is not the throttle's five seconds"
+    );
+    assert_eq!(
+        run.said_count("entry"),
+        0,
+        "a reset of a parcel-paused script ran a state_entry"
     );
 }
 
