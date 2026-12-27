@@ -14521,6 +14521,7 @@ fn take_physics_heartbeat(
             }
             finish_held(ray_wait);
             finish_held(body_wait);
+            drain_collision_deliveries(physics, scene);
             Ok(pose)
         }
         Err((refusal, returned)) => {
@@ -14535,6 +14536,40 @@ fn take_physics_heartbeat(
             }
             Err(refusal)
         }
+    }
+}
+
+/// The collidable deliveries the worker's last dispatch left for this tick, and
+/// the part door each one runs (Q842b1, P4.20d2a).
+///
+/// At the pin there is no leg between the two: `DispatchContacts` invokes
+/// `p.SendCollisionUpdate(set)` and therefore `SceneObjectPart.PhysicsCollision`
+/// synchronously on the heartbeat thread (`JoltScene.cs` 3392 and
+/// `PhysicsActor.cs` 358-361 at Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`,
+/// 376-379 at Pin10 `7dbaf74dd6`). Ferroan's frame and its physics worker are
+/// separate threads (D6), so the deliveries cross the bounded post
+/// `ferroan_physics::COLLISION_DELIVERIES` holds and this drains it.
+///
+/// The drain never waits, on the post or on the worker: it is a `try_recv` loop
+/// over a channel the worker fills with `try_send`, so the frame's one wait per
+/// heartbeat stays the pose reply it already made and a region whose worker has
+/// stopped answers nothing here. A delivery the post refused is counted under
+/// `physics.collision-deliveries` by the worker and is gone; what the door keeps
+/// between deliveries is its own started and ended state
+/// (`SceneObjectPart.cs` 363), so a lost delivery costs the events of the frame
+/// it belonged to and leaves the next frame's to be derived from what the door
+/// still holds.
+///
+/// A tick with nothing to tell costs one empty `Vec` and no allocation: the
+/// worker's dispatch accumulates nothing when no actor in the frame's list is
+/// subscribed, posts nothing, and this returns before the loop.
+fn drain_collision_deliveries(physics: &Physics, scene: &mut Scene) {
+    let mut deliveries: Vec<ferroan_physics::Delivery> = Vec::new();
+    if physics.collision_deliveries(&mut deliveries) == 0 {
+        return;
+    }
+    for delivery in &deliveries {
+        scene.collision_sound(delivery);
     }
 }
 
@@ -15556,6 +15591,12 @@ impl Scene {
     /// land events (3001-3005, 3088-3117) — belong to the rows that wire the
     /// script side and are not built; the state they read is, because the
     /// sound gate reads it too.
+    ///
+    /// [`drain_collision_deliveries`] is its caller (Q842b1, P4.20d2a): the
+    /// frame takes the deliveries the worker's dispatch left for the tick and
+    /// runs this over each one, which is the leg the pin does not have because
+    /// its `DispatchContacts` reaches this method synchronously on the heartbeat
+    /// thread.
     fn collision_sound(&self, delivery: &ferroan_physics::Delivery) {
         // 2984-2986: the group must exist, be alive and not be crossing. A
         // removed or hidden part resolves to nothing, which is the pin's
@@ -42705,6 +42746,60 @@ mod tests {
             .collect();
         assert_eq!(top.position_bits.to_vec(), want, "Pin9's fallen top face");
         assert_eq!(top.id, root);
+    }
+
+    /// Q842b1 (P4.20d2a): the frame runs the part door over what the worker
+    /// delivered, in a region with no avatar in it. A wood box resting on the
+    /// terrain wants contact events, so `should_deliver_to_part` hands its
+    /// ground-only set to the dispatch on every heartbeat and the delivery
+    /// crosses the post; [`take_physics_heartbeat`] is the frame's tick, and
+    /// after it the part's `m_lastLandCollide` (`SceneObjectPart.cs` 364,
+    /// written at 3007-3008 through [`Scene::collision_sound`]) says the door ran
+    /// over that delivery. The region holds no presence, which is the case Q153e's
+    /// placement of the dispatch missed: `DispatchContacts` runs on every
+    /// heartbeat as the pin's `ReportStep` runs it (`JoltScene.cs` 3076 at Pin9
+    /// `41f18f983bb2bfc82e033fed410d361ba57d5aa4`). The drain adds no wait — the
+    /// pose came back on the same call — and a worker that has stopped answers
+    /// nothing here.
+    #[test]
+    fn the_frame_runs_the_part_door_over_what_the_worker_delivered() {
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .unwrap();
+        let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+        let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+        physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+        // 5 cm above the level map, so the box settles inside the window and
+        // rests there: a box resting on terrain is the ground-only set the
+        // tracker never throttles, one delivery per heartbeat.
+        let mut group = box_group(0x5210, Uuid::from_u128(0x5211), [128.5, 64.5, 25.55]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        sync_prim_bodies(&physics, &mut scene, true);
+        let root = scene.objects.physics_roots()[0];
+        assert!(
+            !scene.objects.part_sound_state(root).last_land_collide,
+            "the door ran before the frame posted a delivery"
+        );
+        for _ in 0..12 {
+            physics.heartbeat(1.0 / 11.0).unwrap();
+        }
+        take_physics_heartbeat(&physics, &mut scene, None).expect("the frame's heartbeat");
+        assert!(
+            scene.objects.part_sound_state(root).last_land_collide,
+            "the frame drained no delivery, or the door did not run over it"
+        );
     }
 
     /// Q466a: a buoyancy-only edit does not put the body back. `llSetBuoyancy`

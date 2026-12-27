@@ -185,7 +185,7 @@
 //! P3.15e (Q153e) is the row that reads them: the heartbeat's `ReportStep`
 //! dispatch hands the drained ring to `ActorSets::dispatch` and the collision
 //! plane each avatar's set names rides back with the character states
-//! (`dispatch_avatar_planes`). The script collision events are still a later
+//! (`dispatch_collisions`). The script collision events are still a later
 //! row; the feet the animator reads come from `ApplyCharacterState`'s
 //! `IsSupported` and not from a report here.
 //!
