@@ -436,6 +436,46 @@ internal static class ParentRun
     private static readonly TimeSpan DrainGrace = TimeSpan.FromSeconds(60);
 
     /// <summary>
+    /// Empties the one saved-state database a run shares, before the first child is
+    /// started. The pin's Phlox engine keeps every script's saved state in a SQLite
+    /// file under `[InWorldz.Phlox] ScriptEnginesPath`, defaulting to
+    /// `ScriptEngines/Phlox/state/script_state.db` against the working directory
+    /// (`PhloxEngine.cs` 153, 266, 368-374, 2356) — the assembly folder, for the
+    /// reason `Program.Main` gives — so the file outlives the run that wrote it, and
+    /// a row is keyed by the item id and the asset id (`StateManager.cs` 494).
+    ///
+    /// A set that rez's under ids of its own therefore finds the row its previous run
+    /// wrote and the engine restores that script where it stopped, instead of
+    /// starting it at `state_entry`. Measured: `teleport-throttle` recorded in 24.3 s
+    /// and matched its committed file with the database moved aside, and the run
+    /// after it — holding the row the first one wrote — answered 1 of the 9
+    /// teleports its section requires; three further runs of the set failed the same
+    /// way, two of them never reaching its `done` say at all with the script
+    /// `Waiting`. A run that fails saves the state it failed with, so the file
+    /// poisons the run after it and then the one after that.
+    ///
+    /// Clearing it is the repair and a folder per child is not: every harness builds
+    /// its own config (`SchedulerHarness.cs` 72-79) and the engine reads the key at
+    /// Initialise, so a folder per child means a `configure` hook on every harness of
+    /// every set. What one file still costs inside a run is its turns at the writer
+    /// lock, which the pin answers with WAL and a 5 s busy timeout (`StateManager.cs`
+    /// 91-103); what it must never see is a second run's writes, so two runs must not
+    /// share one app folder at once.
+    /// </summary>
+    private static void ClearSharedScriptState()
+    {
+        string folder = Path.Combine(AppContext.BaseDirectory, "ScriptEngines", "Phlox", "state");
+        // The main file and the two a WAL connection leaves beside it: a stale -wal
+        // or -shm is recovered into whatever database opens next, and would bring the
+        // rows back through the door this method closes.
+        foreach (string name in new[] { "script_state.db", "script_state.db-wal", "script_state.db-shm" })
+        {
+            string path = Path.Combine(folder, name);
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    /// <summary>
     /// Records the sets through children and returns what the verdict needs.
     /// <see cref="Collected.ExitCode"/> is zero when the parent goes on to the
     /// verdict, and otherwise the code the tool answers with; nothing is written
@@ -444,6 +484,10 @@ internal static class ParentRun
     public static Collected Collect(RunPlan plan)
     {
         var result = new Collected();
+        // Before a child is started and before anything opens the database: a run
+        // records from no saved state at all, so what a previous run left behind
+        // cannot reach it (ClearSharedScriptState).
+        ClearSharedScriptState();
         List<RecordingSet> all;
         try
         {

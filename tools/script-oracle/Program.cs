@@ -105,11 +105,16 @@ internal static partial class Program
         // One working directory for the whole run has one consequence: the
         // saved-state database every engine opens under `ScriptEngines/Phlox` is
         // one file for all of them, as it is one file for the three regions of a
-        // real server (PhloxEngine.cs 266 and 437). No set reads a row another set
-        // wrote, so sharing it costs the run its turns at the writer lock and
-        // nothing else; the one set that removed that file between its own
-        // sections points its engine at a folder of its own instead
-        // (Sets/OsslLinkInventory.cs, Q853).
+        // real server (PhloxEngine.cs 266 and 437) — and it outlives the run that
+        // wrote it. A row is keyed by the item id and the asset id, so a set that
+        // rez's under ids of its own restores the script a previous run left where
+        // it stopped instead of starting it fresh; the run therefore clears the file
+        // before it starts a child (ParentRun.ClearSharedScriptState, which carries
+        // the measurement). One file per run is as far as this goes: every harness
+        // builds its own config (SchedulerHarness.cs 72-79), so no process-wide key
+        // points every set at a folder of its own, and the one set that needs one
+        // takes it (Sets/OsslLinkInventory.cs, Q853). Two runs must not share one
+        // app folder at once, for the same reason.
         Directory.SetCurrentDirectory(AppContext.BaseDirectory);
         if (plan.IsChild) return ChildRun.Run(plan);
 
