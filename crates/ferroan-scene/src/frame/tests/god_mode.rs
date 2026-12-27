@@ -23,6 +23,7 @@
 
 use super::*;
 use crate::npc::PresenceType;
+use ferroan_scripting::SceneArgs;
 use std::sync::Arc;
 
 /// `GodsModule.cs` 170's text, which the denial alert carries and which
@@ -165,4 +166,125 @@ fn an_npc_is_refused_before_the_controller_moves() {
         alerts.is_empty(),
         "and 169's arm needs the toggle to have run"
     );
+}
+
+/// One `iwGetAgentList`/`llGetAgentList` call, the region scope and the inert
+/// zero box the bound replays send, so the walk reads no land and charges no
+/// detail. The two ids take the two handlers the frame routes them to.
+fn agent_list_call(func: i32) -> SceneCall {
+    SceneCall {
+        func,
+        session: SessionId::Item(Uuid::nil()),
+        owner: SceneOwner::Part(Uuid::nil()),
+        item: None,
+        args: SceneArgs {
+            ints: vec![Scene::AGENT_LIST_REGION],
+            vectors: vec![[0.0; 3], [0.0; 3]],
+            lists: vec![Vec::new()],
+            ..SceneArgs::default()
+        },
+    }
+}
+
+/// The text keys one of the two agent-list walks answered.
+fn agent_list_keys(answer: SceneAnswer) -> Vec<String> {
+    let SceneAnswer::Value(SceneValue::List(items)) = answer else {
+        panic!("the walk answered something other than a list");
+    };
+    items
+        .into_iter()
+        .map(|item| match item {
+            ListValue::Text(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            other => panic!("the list carried {other:?}"),
+        })
+        .collect()
+}
+
+/// The frame's four reads of `IsViewerUIGod`, every one of them off the
+/// viewer's link and none of them the controller's own answer: the
+/// `Request::ViewerGod` arm behind `Scene::viewer_god` (frame.rs 13668-13675)
+/// and `viewer_is_god` (21303-21307), which is the hide checks' predicate;
+/// `llGetAgentList`'s nil key for a god (`scene_agent_information.rs`
+/// 374-382); and `iwGetAgentList`'s filter, which leaves a god out of the
+/// answer whole (`scene_agent_queries.rs` 424-430).
+fn assert_live_reads(scene: &mut Scene, agent: Uuid, god: bool) {
+    let (reply, mut answered) = oneshot::channel();
+    assert!(answer(
+        Request::ViewerGod { agent, reply },
+        scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None
+    ));
+    assert_eq!(answered.try_recv(), Ok(Some(god)), "Request::ViewerGod");
+    assert_eq!(scene.viewer_is_god(agent), god, "viewer_is_god");
+    let mine = agent.to_string();
+    let listed =
+        agent_list_keys(scene.scene_get_agent_list(&agent_list_call(SCENE_GET_AGENT_LIST)));
+    assert_eq!(
+        listed,
+        vec![if god {
+            Uuid::nil().to_string()
+        } else {
+            mine.clone()
+        }],
+        "llGetAgentList's key"
+    );
+    let iw = agent_list_keys(scene.scene_agent_queries(&agent_list_call(SCENE_GET_AGENT_LIST_IW)));
+    assert_eq!(iw, if god { vec![] } else { vec![mine] }, "iwGetAgentList");
+}
+
+/// The four reads above, which no test in this file reached until now: they
+/// ask the scene what the viewer is and not what the toggle sent, so a port
+/// that stored the constructor's value and answered from it would pass every
+/// other case here while the frame went on hiding parcels from a viewer that
+/// had left god mode.
+///
+/// The viewer is attached the way `grid-god-implicit` is attached in
+/// `fixtures/permissions/objects.json`: the rights level with `implicit_gods`
+/// on and `automatic_gods` off, which is the one shape where the
+/// constructor's two writes part company — `IsGod` true and `IsViewerUIGod`
+/// false (`GodController.cs` 116-120) — and part again on the way down, the
+/// off step clearing the viewer's half and leaving the god's at the rights
+/// level (173-181). Every read below therefore has to be the viewer's half:
+/// one that read `IsGod` instead would answer true at the premise and true
+/// after the off step.
+#[test]
+fn the_toggle_moves_the_frame_s_own_reads_of_the_flag() {
+    let mut scene = bare_scene();
+    let agent = Uuid::from_u128(0x858_0005);
+    let (feed, _) = open_viewer_flags(&mut scene, agent, true, 1 << 7);
+    // The attach `serve_agent` makes in `circuit_dispatch.rs`.
+    scene.viewers.get_mut(&agent).unwrap().link.god =
+        crate::GodController::new(crate::god_mode::GOD_LEVEL, true, false);
+    arrive_in(&mut scene, agent, [128.0, 128.0, 100.0]);
+    feed.take_avatar_packets(usize::MAX);
+
+    let controller = scene.viewers.get(&agent).unwrap().link.god;
+    assert!(
+        controller.is_god() && !controller.viewer_ui_god(),
+        "the premise: 116-120 left IsGod true and IsViewerUIGod false"
+    );
+    assert!(
+        !scene.viewer_is_god(agent),
+        "so the frame's own read answers false before the toggle"
+    );
+
+    scene.apply_request_godlike_powers(agent, true);
+    let (levels, alerts) = answers(&feed);
+    assert_eq!(levels, vec![crate::god_mode::GOD_LEVEL], "the on step");
+    assert!(alerts.is_empty());
+    assert_live_reads(&mut scene, agent, true);
+
+    scene.apply_request_godlike_powers(agent, false);
+    let (levels, alerts) = answers(&feed);
+    assert_eq!(levels, vec![0], "the off step");
+    assert!(alerts.is_empty());
+    assert!(
+        scene.viewers.get(&agent).unwrap().link.god.is_god(),
+        "173-181: the off step left IsGod at the rights level"
+    );
+    assert_live_reads(&mut scene, agent, false);
 }
