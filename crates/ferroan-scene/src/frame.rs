@@ -43010,20 +43010,24 @@ mod tests {
     /// that has no actor before: `SceneObjectGroup.ApplyPhysics` passes
     /// `isPhysical` (`SceneObjectPart.cs` 2360) where `UpdatePrimFlags`'
     /// missing-actor arm passes `false` (4990–4992). The ground detach is the
-    /// first — `AttachmentsModule.cs` 882, the only live caller of the two — and
-    /// it runs after `AttachToAgent` removed an actor from every part at
-    /// 1138–1142, so the pair comes off the part again onto the body the detach
-    /// places. A test that read the placement record alone could not tell the two
-    /// arms apart: both roots arrive with no entry in `physics_placed`, and the
-    /// test above is the arm that gives nothing. Here the mark carries the reason
-    /// and twelve heartbeats later the dropped box turns and moves in X, where a
-    /// sync that placed it without the re-push leaves both at zero — the loss the
-    /// review reproduced.
+    /// first — `AttachmentsModule.cs` 882, the one live caller of that group
+    /// method — and it runs after `AttachToAgent` removed an actor from every
+    /// part at 1138–1142, so the pair comes off the part again onto the body the
+    /// detach places. A test that read the placement record alone could not tell
+    /// the two arms apart: both roots arrive with no entry in `physics_placed`,
+    /// and the test above is the arm that gives nothing. Here the mark carries
+    /// the reason and twelve heartbeats later the dropped box turns and moves in
+    /// X, where a sync that placed it without the re-push leaves both at zero.
     ///
-    /// The wear is the two scene doors the frame's own seat calls, the registry
-    /// entry `Scene::add_attachment` writes through `StoredScene::set_attachment`
-    /// and `StoredScene::attach_to_agent` for 1144–1150's writes with their mark.
-    /// The drop is `StoredScene::detach_to_ground`, which
+    /// The wear is what `Scene::attach_to_agent` — the seat 728 reaches for
+    /// `AttachToAgent` (1122–1181) — writes through the store:
+    /// `StoredScene::set_attachment`, the registry entry and the point byte 1146
+    /// and the seat at 1152 carry, and `StoredScene::attach_to_agent` for
+    /// 1144–1150's writes with their mark. This test drives those two doors and
+    /// not the handler, which also wants a presence, a viewer link and an
+    /// inventory item. 1133–1142's per-part `RemoveFromPhysics` is the
+    /// attachment refusal `physics_prims` reads, so the sync below takes the body
+    /// away. The drop is `StoredScene::detach_to_ground`, which
     /// `Scene::detach_single_attachment_to_ground_at` calls for 882 after
     /// `remove_attachment` lifted the registry entry at 865. The packet-114 door
     /// that reaches that handler is witnessed in `frame/tests/detach.rs`, which
