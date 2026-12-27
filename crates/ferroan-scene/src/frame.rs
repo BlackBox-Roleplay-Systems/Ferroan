@@ -29896,7 +29896,9 @@ impl Scene {
             list,
             &mut parts,
             &|link| self.objects.link_parts(host, link),
-            &mut |part, code, values| self.prim_param_write(host_part.as_ref(), part, code, values),
+            &mut |part, code, values, pass| {
+                self.prim_param_write(host_part.as_ref(), part, code, values, pass)
+            },
         );
         match end {
             crate::prim_params::SetWalkEnd::Done => SceneAnswer::Value(SceneValue::Void),
@@ -30080,6 +30082,7 @@ impl Scene {
         local_id: u32,
         code: i32,
         values: &[ListValue],
+        pass: &mut crate::prim_params::RulePass,
     ) {
         use crate::prim_params::{
             PRIM_DESC, PRIM_NAME, PRIM_POS_LOCAL, PRIM_POSITION, PRIM_ROT_LOCAL, PRIM_ROTATION,
@@ -30380,7 +30383,7 @@ impl Scene {
             crate::prim_params::PRIM_PHYSICS
             | crate::prim_params::PRIM_PHANTOM
             | crate::prim_params::PRIM_TEMP_ON_REZ => {
-                self.prim_object_status_set(local_id, code, values)
+                self.prim_object_status_set(local_id, code, values, pass)
             }
             crate::prim_params::PRIM_PHYSICS_MATERIAL => {
                 self.prim_physics_material_set(local_id, values)

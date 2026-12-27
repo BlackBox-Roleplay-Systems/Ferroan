@@ -207,21 +207,37 @@ impl Scene {
     /// missing part: an edit on a part the region no longer holds answers the
     /// empty effect and offers nothing.
     ///
-    /// A group that already stands at the four bits the write would give every
-    /// part is left alone before the edit runs (Q504's FIX 4). The pin's repeat
-    /// application is the same `UpdateFlags` over the same word and
-    /// `UpdatePrimFlags` returns before either its flag writes or its
-    /// `ScheduleFullUpdate` (`SceneObjectPart.cs` 4937-4941), while
-    /// `apply_flag_edit` copies the group's whole parts, inventory included,
-    /// twice to reach the same verdict — and the walk calls this once per
-    /// selected part, so a 128-prim selection of one unchanged flag paid that
-    /// 128 times. The walk's own charge is unchanged, so the cap in
+    /// A group settles once per rule, not once per selected part (Q504's
+    /// review, the group-scan finding). The rule acts through
+    /// `part.ParentGroup`, so a 128-prim selection of one flag reached the same
+    /// group 128 times, and reaching a verdict on it costs two copies of the
+    /// group's whole parts, inventory included — one in
+    /// `group_flag_write_is_a_noop` and one in `apply_flag_edit` — so even the
+    /// group already standing at the four bits was made to pay that twice per
+    /// part. The pin's repeat application is the same `UpdateFlags` over the
+    /// same word and `UpdatePrimFlags` returns before either its flag writes or
+    /// its `ScheduleFullUpdate` (`SceneObjectPart.cs` 4937-4941), so nothing is
+    /// lost by settling the group on its first application of the rule and
+    /// skipping the rest. [`crate::prim_params::RulePass`] is that record: the
+    /// walk builds one per rule and hands it to every application of the rule,
+    /// and rebuilds it for the next, so a list that repeats a rule writes it
+    /// again. The walk's own charge is unchanged, so the cap in
     /// `docs/limits/script.prim-params-set-applies.md` still counts
     /// applications and not bytes.
-    pub(super) fn prim_object_status_set(&self, local_id: u32, code: i32, values: &[ListValue]) {
+    pub(super) fn prim_object_status_set(
+        &self,
+        local_id: u32,
+        code: i32,
+        values: &[ListValue],
+        pass: &mut crate::prim_params::RulePass,
+    ) {
         let Some(ListValue::Int(flag)) = values.first() else {
             return;
         };
+        let root = self.objects.root_local(local_id);
+        if root.is_some_and(|root| pass.is_settled(root)) {
+            return;
+        }
         let on = *flag != 0;
         let edit = match code {
             PRIM_PHYSICS => {
@@ -248,6 +264,13 @@ impl Scene {
                 temporary: on,
             },
         };
+        // Settled before the guard and not after it: a group that already stands
+        // at the four bits answers the same verdict for the rest of this rule as
+        // one that has just been written them, so both outcomes spare the group's
+        // other parts the two copies.
+        if let Some(root) = root {
+            pass.settle(root);
+        }
         if self.objects.group_flag_write_is_a_noop(&edit) {
             return;
         }

@@ -76,6 +76,8 @@
 //! numbers and no script-writable sitter pose. docs/found/Q501.md records the
 //! gap and what closing it would take.
 
+use std::collections::HashSet;
+
 use ferroan_scripting::{ListValue, charge_answer_items, float_text, try_parse_double};
 use uuid::Uuid;
 
@@ -312,6 +314,41 @@ pub(crate) enum SetWalkEnd {
     Capped { observed: u64 },
 }
 
+/// What one rule's applications share, rebuilt for every rule of the walk.
+///
+/// The three group-wide flag rules — `PRIM_PHYSICS`, `PRIM_PHANTOM` and
+/// `PRIM_TEMP_ON_REZ` — each write the whole group from one prim
+/// (`SetObjectPhysics`, `ScriptSetPhantomStatus` and `ScriptSetTemporaryStatus`,
+/// `LSLSystemAPI.cs` 8017-8031), so a selection holding 128 members of one
+/// group charges 128 applications here and does work for at most one of them:
+/// the rest reach `UpdatePrimFlags`'s early return (`SceneObjectPart.cs`
+/// 4937-4941) only after the frame's guard has rebuilt the group's id list and
+/// visited every member to learn that, and a runtime visit clones the full part
+/// and its inventory to do it. The pass lets a rule settle a group once and
+/// skip the rest of that group's applications without entering the guard.
+///
+/// The charge and the cap are untouched. The walk still counts every
+/// application it makes and still refuses on [`SET_WALK_APPLY_CAP`], because
+/// the cap bounds the scene work one scene call may carry and the pin's own
+/// walk visits every selected prim however little it does to them.
+#[derive(Default)]
+pub(crate) struct RulePass {
+    settled: HashSet<u32>,
+}
+
+impl RulePass {
+    /// Whether this rule has already settled `root`'s group — written it, or
+    /// found it already standing at the bits the write would give every part.
+    pub(crate) fn is_settled(&self, root: u32) -> bool {
+        self.settled.contains(&root)
+    }
+
+    /// Settle `root`'s group for the rest of this rule.
+    pub(crate) fn settle(&mut self, root: u32) {
+        self.settled.insert(root);
+    }
+}
+
 /// The setter walk: each rule in turn, on every prim the caller's list holds.
 ///
 /// Every rule is read by SL's value count ([`set_rule_length`]), so a rule the
@@ -330,7 +367,10 @@ pub(crate) enum SetWalkEnd {
 ///
 /// `parts` is the caller's resolved selection and the walk re-points it at
 /// every `PRIM_LINK_TARGET`; `apply` runs per rule per prim, in the pin's
-/// order, over the list's remainder from the rule's first value.
+/// order, over the list's remainder from the rule's first value. It also takes
+/// the [`RulePass`] that rule's applications share, rebuilt per rule, so a rule
+/// that writes a whole group from one prim can skip the group's other prims
+/// without the walk knowing which rules do.
 ///
 /// The walk counts its applications and stops on [`SET_WALK_APPLY_CAP`] —
 /// Ferroan's guard the pin has none of (docs/found/Q501.md): a rule whose
@@ -341,7 +381,7 @@ pub(crate) fn set_walk(
     rules: &[ListValue],
     parts: &mut Vec<u32>,
     resolve_link: &dyn Fn(i32) -> Vec<u32>,
-    apply: &mut dyn FnMut(u32, i32, &[ListValue]),
+    apply: &mut dyn FnMut(u32, i32, &[ListValue], &mut RulePass),
 ) -> SetWalkEnd {
     let mut idx = 0usize;
     let mut rule = 0usize;
@@ -384,9 +424,14 @@ pub(crate) fn set_walk(
                 observed: applies.saturating_add(need),
             };
         }
+        // One pass per rule, not per call: a rule that writes the whole group
+        // from one prim settles it here and skips the rest of this rule's
+        // applications, and the next rule starts with an empty set so a list
+        // that repeats a rule writes it again.
+        let mut pass = RulePass::default();
         for &part in parts.iter() {
             applies += 1;
-            apply(part, code, &rules[values..]);
+            apply(part, code, &rules[values..], &mut pass);
         }
         // The pin's `LogUnimplementedPrimRule` for a list the prims are on and
         // no prim acted on: a server-log line (7859-7865), no counterpart.
@@ -795,8 +840,8 @@ mod tests {
     // ── The setter walk ─────────────────────────────────────────────────────
 
     /// Records every `(part, code)` the walk applied, in order.
-    fn recorder(log: &mut Vec<(u32, i32)>) -> impl FnMut(u32, i32, &[ListValue]) {
-        move |part: u32, code: i32, _values: &[ListValue]| {
+    fn recorder(log: &mut Vec<(u32, i32)>) -> impl FnMut(u32, i32, &[ListValue], &mut RulePass) {
+        move |part: u32, code: i32, _values: &[ListValue], _pass: &mut RulePass| {
             log.push((part, code));
         }
     }
@@ -823,6 +868,35 @@ mod tests {
                 (8, PRIM_NAME)
             ]
         );
+    }
+
+    /// The pass one rule's applications share is rebuilt for every rule, so a
+    /// group-wide rule settles a group once inside the rule and settles it
+    /// again in the next.
+    ///
+    /// Both halves matter. Within a rule the second prim of a group sees the
+    /// group settled and skips the guard's scan of every member; across rules
+    /// the set is empty again, so a list that repeats a group-wide rule writes
+    /// it again rather than answering the repeat with the first write's verdict.
+    /// The charge is untouched either way — the walk still counts every
+    /// application it makes, settled or not — which is what keeps
+    /// `docs/limits/script.prim-params-set-applies.md` counting applications.
+    #[test]
+    fn the_rule_pass_is_shared_within_a_rule_and_rebuilt_for_the_next() {
+        let rules = [int(PRIM_PHYSICS), int(1), int(PRIM_PHYSICS), int(1)];
+        let mut parts = vec![7u32, 8];
+        let mut seen = Vec::new();
+        let stop = set_walk(
+            &rules,
+            &mut parts,
+            &|_| Vec::new(),
+            &mut |part, _, _, pass| {
+                seen.push((part, pass.is_settled(7)));
+                pass.settle(7);
+            },
+        );
+        assert_eq!(stop, SetWalkEnd::Done);
+        assert_eq!(seen, vec![(7, false), (8, true), (7, false), (8, true)]);
     }
 
     #[test]
@@ -1080,7 +1154,7 @@ mod tests {
         ];
         let mut parts = vec![0u32; (SET_WALK_APPLY_CAP / 2) as usize];
         let mut applied: u64 = 0;
-        let end = set_walk(&rules, &mut parts, &|_| Vec::new(), &mut |_, _, _| {
+        let end = set_walk(&rules, &mut parts, &|_| Vec::new(), &mut |_, _, _, _| {
             applied += 1
         });
         assert_eq!(end, SetWalkEnd::Done);
