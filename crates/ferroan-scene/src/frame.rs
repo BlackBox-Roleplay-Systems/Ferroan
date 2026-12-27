@@ -25084,12 +25084,13 @@ impl Scene {
     /// have.
     pub(super) fn scene_controls_release(&mut self, item: Option<Uuid>) {
         // 762-763: the record says whether there is anything to release, and
-        // `None` names no script, so neither finds an entry. No test separates
-        // this gate from the holder scan below, because the scan can only find a
-        // registration where a record was written beside it; the one state that
-        // separates them is a pruned item, whose record
-        // `Request::PruneSavedScripts` drops and whose registration survives, and
-        // no test prunes.
+        // `None` names no script, so neither finds an entry. The gate is the
+        // only thing that can separate a registration from its record, and one
+        // state does: a pruned item, whose record `Request::PruneSavedScripts`
+        // drops and whose registration survives. The prune case in
+        // `frame/tests/controls_state.rs` holds it; every other case there
+        // writes and removes the two together, so the holder scan finds nothing
+        // to release with or without the record.
         let Some(item) = item else {
             return;
         };

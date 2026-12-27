@@ -35,6 +35,7 @@
 use super::*;
 use crate::motion::{CONTROL_AT_NEG, CONTROL_AT_POS, clock_ms};
 use ferroan_scripting::{DEBUG_CHANNEL, RegionNote, SceneArgs, ScriptThread, SessionId};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -1437,22 +1438,24 @@ fn a_stopped_scripts_take_is_released_and_its_start_takes_it_again() {
 ///
 /// What this test witnesses is the answer: no registration, no ignore bit, no
 /// packet and no grant written, before a take and after the permission end. It
-/// does not witness the record's part in either half, and the reason is worth
-/// writing because both look load-bearing. A registration is written at one
-/// place only (`Scene::register_taken_controls`), which writes the record beside
-/// it, so the release's holder scan finds nobody to release with or without the
-/// record; and `EndPermissions` clears the take-controls bit in the same call
-/// that drops the record, which `scene_controls_retake` reads itself and refuses
-/// on. Removing the release's gate leaves all 17 tests in this module green, and
-/// dropping the record at the permission end leaves this one green. Both stay
-/// because the pin has them (762-763, 3479-3485), and a route that moved the
-/// registration and the grant apart would leave them the only thing standing: a
-/// pruned item is one, whose record `Request::PruneSavedScripts` drops and whose
-/// registration survives, and no test prunes. What a test does witness of the
-/// record is its three words reaching the retake —
+/// does not witness the record's part in the second half, and the reason is
+/// worth writing because the drop looks load-bearing: `EndPermissions` clears
+/// the take-controls bit in the same call that drops the record, and
+/// `scene_controls_retake` reads the grant itself and refuses on it, so a start
+/// takes nothing back with or without it. Dropping the removal leaves this test
+/// green. It stays because the pin has it (3479-3485), and because a route that
+/// moved the record away from the grant would leave it the only thing standing.
+///
+/// The release's gate is the other half and is witnessed: a registration is
+/// written at one place only (`Scene::register_taken_controls`), which writes
+/// the record beside it, so the holder scan finds nothing to release with or
+/// without the record everywhere except a pruned item —
+/// `the_restart_prune_drops_the_record_and_the_release_then_answers_nothing`
+/// holds that case. What a test does witness of the record itself is its three
+/// words reaching the retake:
 /// `a_pass_on_without_accept_retake_releases_the_live_registration` and
-/// `a_stopped_scripts_take_is_released_and_its_start_takes_it_again` carry that,
-/// and so does the script thread's own
+/// `a_stopped_scripts_take_is_released_and_its_start_takes_it_again` carry
+/// that, and so does the script thread's own
 /// `a_stop_releases_the_taking_scripts_controls_and_a_start_retakes_them`.
 #[test]
 fn a_control_request_for_an_item_with_no_record_does_nothing() {
@@ -1528,5 +1531,114 @@ fn a_control_request_for_an_item_with_no_record_does_nothing() {
         ctrl_grant(&frame),
         (Uuid::nil(), 0),
         "the requests after the permission end wrote the grant"
+    );
+}
+
+/// The granted take the call route writes: FORWARD, accept and no pass-on.
+fn ctrl_take_forward(frame: &TerrainFrame) {
+    ctrl_answer(
+        frame,
+        ctrl_call(
+            SCENE_TAKE_CONTROLS,
+            SceneArgs {
+                ints: vec![CONTROL_FWD as i32, 1, 0],
+                ..SceneArgs::default()
+            },
+        ),
+    );
+}
+
+/// The restart walk's own prune, raised the way the walk raises it
+/// (`region_scripts.rs`'s closing call), and its answer: how many saved rows
+/// went. No store is installed in this module, so the answer is zero and the
+/// rows are Q802's; what the retain beside it does to the record is this row's.
+fn ctrl_prune(frame: &TerrainFrame, keep: HashSet<Uuid>) -> usize {
+    frame
+        .prune_saved_scripts(keep)
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the prune answered")
+}
+
+/// The restart walk's prune is the record's bound between restarts, and the
+/// state it leaves is the one state that separates the record from the
+/// registration: an item the region no longer holds keeps its registration on
+/// the avatar and loses its record, because `Request::PruneSavedScripts` drops
+/// the record and touches no presence.
+///
+/// Every other case here writes and removes the two together —
+/// `Scene::register_taken_controls` is the one place a registration is written
+/// and it writes the record beside it — so the release's holder scan finds
+/// nothing to release with or without the record, and taking either the gate
+/// or the retain leaves them green. This is the case that does not: with the
+/// record gone the release answers nothing and the registration stands, and
+/// with the retain gone, or the gate gone, the two packets ride and the
+/// registration is cleared.
+#[test]
+fn the_restart_prune_drops_the_record_and_the_release_then_answers_nothing() {
+    let frame = ctrl_frame(PERM_TAKE);
+    let agent = agent_uuid();
+    let feed = rooted(&frame, agent);
+
+    // The granted take writes the record and the registration beside it, and a
+    // prune that keeps the item leaves the record standing: the stop's release
+    // still finds the holder and sends the pin's two packets (6651-6677). The
+    // grant survives a stop's release, which is what lets the second take below
+    // go through the same door (1324-1332).
+    ctrl_take_forward(&frame);
+    assert_eq!(
+        ctrl_state(&frame, agent)
+            .expect("the state")
+            .ignored_controls,
+        CONTROL_FWD,
+        "the granted take registered the item"
+    );
+    feed.take_avatar_packets(usize::MAX);
+    assert_eq!(
+        ctrl_prune(&frame, HashSet::from([item_uuid()])),
+        0,
+        "no store is installed, so the prune drops no row"
+    );
+    ctrl_control_request(&frame, Some(item_uuid()), true);
+    assert_eq!(
+        ctrl_packets(&feed),
+        vec![(false, CONTROL_FWD, false), (false, CONTROL_FWD, true)],
+        "the release with the record standing sent the pin's two packets"
+    );
+    assert_eq!(
+        ctrl_state(&frame, agent)
+            .expect("the state")
+            .ignored_controls,
+        0,
+        "the release unregistered the item and recomputed the union"
+    );
+    feed.take_avatar_packets(usize::MAX);
+
+    // A take for an item the region no longer holds, and the prune the walk
+    // raises for it: the record goes and the registration stays. The release
+    // then has the pin's answer for an item with no record (762-763) — nothing
+    // at all, and the registration untouched.
+    ctrl_take_forward(&frame);
+    assert_eq!(
+        ctrl_state(&frame, agent)
+            .expect("the state")
+            .ignored_controls,
+        CONTROL_FWD,
+        "the second take registered the item again"
+    );
+    feed.take_avatar_packets(usize::MAX);
+    assert_eq!(ctrl_prune(&frame, HashSet::new()), 0, "no row to drop");
+    ctrl_control_request(&frame, Some(item_uuid()), true);
+    assert_eq!(
+        ctrl_packets(&feed),
+        Vec::<(bool, u32, bool)>::new(),
+        "a release with no record answers nothing (762-763)"
+    );
+    assert_eq!(
+        ctrl_state(&frame, agent)
+            .expect("the state")
+            .ignored_controls,
+        CONTROL_FWD,
+        "the prune left the registration standing and the release did not touch it"
     );
 }
