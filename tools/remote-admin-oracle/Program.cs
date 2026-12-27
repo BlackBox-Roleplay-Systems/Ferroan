@@ -3760,7 +3760,7 @@ static class Program
         });
         var inventory = SceneProxy.For<IInventoryService>((method, args) => method switch
         {
-            "CreateUserInventory" => CreateUserInventory(calls, spec.InventoryResult, args),
+            "CreateUserInventory" => CreateUserInventory(calls, spec, args),
             _ => throw new NotSupportedException(
                 $"IInventoryService.{method} is not part of the create-user fixture"),
         });
@@ -3769,12 +3769,20 @@ static class Program
         // is null (Scene.cs 664 and 646, the two getters at 654-670 and
         // 636-652) rather than answering null, so all five are seeded;
         // `CreateUser` 2564-2568 reads all five unconditionally and then guards
-        // three of them against null at 2585, 2606 and 2610.
+        // three of them against null at 2585, 2606 and 2610. The guard at 2610 is
+        // the one that never runs: the read at 2568 throws first, so the case
+        // whose seed names no inventory module leaves `m_InventoryService` unset
+        // and records that throw. `SceneBase.ModuleInterfaces` is a field
+        // initializer (SceneBase.cs 79), so the getter's own
+        // `RequestModuleInterface` answers null on a scene no module was
+        // registered on and the throw is the pin's text and not a null
+        // reference.
         SetField(scene, "m_UserAccountService", accounts);
         SetField(scene, "m_GridUserService", gridUsers);
         SetField(scene, "m_GridService", gridService);
         SetField(scene, "m_AuthenticationService", authentication);
-        SetField(scene, "m_InventoryService", inventory);
+        if (!spec.NoInventoryService)
+            SetField(scene, "m_InventoryService", inventory);
 
         // `UpdateUserAppearance` reads three keys off `m_config` (2712-2714)
         // before it decides no appearance was requested, so the plugin carries a
@@ -3813,10 +3821,14 @@ static class Program
         // Whether the body reached 1215. Derived from what the store took and
         // what it answered, and cross-checked against the two Debug lines below:
         // if the two disagree the recording throws rather than write a cut that
-        // is not the one the pin ran.
-        var reachesAppearance = accounts.Stored is not null && spec.StoreResult;
+        // is not the one the pin ran. A case whose inventory post threw never
+        // returned from `CreateUser`, so however far it got it did not reach 1215.
+        var reachesAppearance =
+            accounts.Stored is not null && spec.StoreResult && !spec.InventoryThrows;
 
         var replyText = Normalize(Encoding.UTF8.GetString(bytes), generatedText, "");
+        if (spec.InventoryThrows)
+            replyText = replyText.Replace(CreateUserInventoryFailure, CreateUserErrorMask);
         var serviceCalls = new JsonArray();
         foreach (var line in calls)
             serviceCalls.Add(Normalize(line, generatedText, ""));
@@ -3827,15 +3839,27 @@ static class Program
             ["method"] = spec.Method,
             ["request"] = Encoding.UTF8.GetString(body),
             ["body_ran"] = ran[0],
+            // Whether the scene carried an inventory module at all. False on the one
+            // case whose seed leaves `m_InventoryService` unset, which is the
+            // reading the replay needs to build no inventory client: the pin's
+            // `Scene.InventoryService` throws on that scene at 2568, before the
+            // account lookup at 2570, and its guard at 2610 never runs.
+            ["inventory_module"] = !spec.NoInventoryService,
             ["reply_hex"] = Convert.ToHexStringLower(Encoding.UTF8.GetBytes(replyText)),
             ["reply"] = replyText,
+            // Why one case's error cell is a token and not a text. Null on every
+            // other case, whose error text is the pin's own.
+            ["error_text"] = spec.InventoryThrows ? CreateUserErrorNote : null,
             // The empty regions directory switches `Normalize`'s directory
             // rewrite off; the two path rewrites beside it cannot match a reply
             // member, whose strings are the principal, the error text and the
             // booleans the method writes.
-            ["reply_members"] = NormalizeMembers(Members(reply), generatedText, ""),
-            ["logs"] = CreateUserLines(
-                s_createUserLogs, spec.Method, error, generatedText, reachesAppearance),
+            ["reply_members"] = MaskCreateUserError(
+                NormalizeMembers(Members(reply), generatedText, ""), spec.InventoryThrows),
+            ["logs"] = MaskCreateUserError(
+                CreateUserLines(
+                    s_createUserLogs, spec.Method, error, generatedText, reachesAppearance),
+                spec.InventoryThrows),
             ["service_calls"] = serviceCalls,
             // The cells the pin's account connector would post for this case's
             // stored account, so the replay compares what Ferroan puts on the
@@ -3981,12 +4005,75 @@ static class Program
         return defaults;
     }
 
+    /// <summary>
+    /// The message the throwing seed's stub raises, and the token the fixture puts
+    /// in its place. On this face the pin's own message is its HTTP client's —
+    /// <c>MakePostDicRequest</c> rethrows whatever <c>EnsureSuccessStatusCode</c>
+    /// or the send raised (XInventoryServicesConnector.cs 835-847) — and no port
+    /// can spell it, so the recording witnesses that the fault path is taken, that
+    /// the account was already stored and that <c>avatar_uuid</c> is the zero id,
+    /// and not the text. The stub's message is recorded only as far as this
+    /// constant; every place the fixture would carry it carries the token instead.
+    /// </summary>
+    const string CreateUserInventoryFailure = "stub inventory post failure";
+    const string CreateUserErrorMask = "<error-text>";
+
+    /// <summary>
+    /// What the fixture says about the one case whose error cell is a token, so a
+    /// reader does not take the token for a text the pin wrote.
+    /// </summary>
+    const string CreateUserErrorNote =
+        "The pin's error text on this face is its HTTP client's own: MakePostDicRequest "
+        + "rethrows what EnsureSuccessStatusCode or the send raised "
+        + "(XInventoryServicesConnector.cs 835-847), and CreateUser does not catch it. "
+        + "No port can spell that message, so the cell is recorded as <error-text> and "
+        + "the replay compares every other byte of the reply, the calls and the log "
+        + "lines, and requires an error member of its own there.";
+
     /// <summary><c>IInventoryService.CreateUserInventory</c> (IInventoryService.cs 46).</summary>
-    static object CreateUserInventory(List<string> calls, bool result, object[] args)
+    static object CreateUserInventory(List<string> calls, CreateUserSeed spec, object[] args)
     {
         var user = (UUID)args[0];
-        calls.Add($"CreateUserInventory user={user} -> {result}");
-        return result;
+        if (spec.InventoryThrows)
+        {
+            // The rethrow the connector's post makes, which `CreateUser` does not
+            // catch: the account is already stored at 2582 and the home already
+            // written at 2606 when it escapes, so the recording carries both calls
+            // and the method still fails.
+            calls.Add($"CreateUserInventory user={user} -> {CreateUserInventoryFailure}");
+            throw new InvalidOperationException(CreateUserInventoryFailure);
+        }
+        calls.Add($"CreateUserInventory user={user} -> {spec.InventoryResult}");
+        return spec.InventoryResult;
+    }
+
+    /// <summary>
+    /// Replaces the stub's message with the token in every string a recorded node
+    /// holds, so the fixture never carries a text that reads like the pin's and is
+    /// not. A node with nothing to replace round-trips unchanged, and a node that
+    /// is not a string or a container is left alone.
+    /// </summary>
+    static JsonNode MaskCreateUserError(JsonNode node, bool mask)
+    {
+        if (!mask)
+            return node;
+        switch (node)
+        {
+            case JsonArray array:
+                var list = new JsonArray();
+                foreach (var item in array)
+                    list.Add(MaskCreateUserError(item, mask));
+                return list;
+            case JsonObject table:
+                var obj = new JsonObject();
+                foreach (var (key, value) in table)
+                    obj[key] = MaskCreateUserError(value, mask);
+                return obj;
+            case JsonValue value when value.TryGetValue<string>(out string? text):
+                return text.Replace(CreateUserInventoryFailure, CreateUserErrorMask);
+            default:
+                return JsonNode.Parse(node.ToJsonString());
+        }
     }
 
     /// <summary>One create-user request: the password first, then the case's members.</summary>
@@ -4188,6 +4275,39 @@ static class Program
             Label = "the email member an integer boxes is refused by the string cast",
             Members = baseMembers + Raw("user_email", "<i4>5</i4>"),
         };
+        // The two faces of an inventory step that cannot answer. Appended for the
+        // same reason as the cast faults above: the positions the earlier cases
+        // hold, which the found record cites, do not move.
+        //
+        // The first is the scene, not the service. `CreateUser` reads all five
+        // services at 2564-2568 before it looks a name up at 2570, and
+        // `Scene.InventoryService` throws when no module registered one
+        // (Scene.cs 636-651) rather than answering null, so the guard at 2610
+        // never runs: the create fails before the lookup, stores no account row,
+        // and a name that is already taken fails the same way. The position
+        // lookup at 1201 still runs, so the recording carries that one call and
+        // no account call.
+        yield return new CreateUserSeed
+        {
+            Label = "a scene with no inventory module fails the create before the account lookup",
+            Members = baseMembers,
+            Home = home,
+            NoInventoryService = true,
+        };
+        // The second is the post. `CreateUserInventory` reaches
+        // `MakePostDicRequest`, which rethrows after a transport failure or a
+        // non-success status (XInventoryServicesConnector.cs 835-847) and which
+        // `CreateUser` does not catch, so the account is already stored and the
+        // home already written when the method fails. `CheckReturn` false (132-146)
+        // is the other face and is the case above it: it warns and the method
+        // still succeeds.
+        yield return new CreateUserSeed
+        {
+            Label = "the inventory post failing at the transport fails the method after the account is stored",
+            Members = baseMembers,
+            Home = home,
+            InventoryThrows = true,
+        };
     }
 
     /// <summary>
@@ -4226,6 +4346,23 @@ static class Program
 
         /// <summary>What <c>CreateUserInventory</c> answers (2612).</summary>
         public bool InventoryResult = true;
+
+        /// <summary>
+        /// Leaves <c>m_InventoryService</c> unset, so the scene's own getter throws
+        /// at <c>CreateUser</c> 2568 — the read that precedes the account lookup at
+        /// 2570 and the store at 2582 — instead of answering the proxy. This is the
+        /// scene Ferroan's empty <c>[InventoryService] InventoryServerURI</c> is:
+        /// the key is optional and no client is built for it.
+        /// </summary>
+        public bool NoInventoryService;
+
+        /// <summary>
+        /// What <c>CreateUserInventory</c> raises in place of an answer: the
+        /// rethrow <c>MakePostDicRequest</c> makes after a transport failure or a
+        /// non-success status (XInventoryServicesConnector.cs 835-847), which
+        /// <c>CreateUser</c> does not catch.
+        /// </summary>
+        public bool InventoryThrows;
     }
 
     // ---------------------------------------------------------------- create region

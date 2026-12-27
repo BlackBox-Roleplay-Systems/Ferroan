@@ -26,6 +26,13 @@
 //! way; the shape the recording asserts on it is checked against that extracted
 //! principal rather than against a constant this file made up.
 //!
+//! One case's error text is the pin's HTTP client's own, which no port can spell,
+//! so the recording masks it `<error-text>` in both the reply's `error` member and
+//! the plugin's failure line; the run's own text stands in for it under an
+//! assertion that each is there and holds a text, so the mask cannot pass on a run
+//! that wrote no error at all. Every other byte of that case is compared as
+//! written.
+//!
 //! Regenerate with `cargo xtask remote-admin generate`.
 
 use std::collections::HashMap;
@@ -126,6 +133,54 @@ fn captured_messages(lines: &[u8]) -> Vec<String> {
 /// answers an empty document with an empty dictionary and no exception.
 const MISS: &str = "<ServerResponse/>";
 
+/// The outcome the recording names for the one case whose inventory post failed,
+/// and the token the fixture carries in the reply's and the log line's error text.
+/// `tools/remote-admin-oracle/Program.cs`'s `CreateUserInventoryFailure` and
+/// `CreateUserErrorMask` are the same two strings: on that face the pin's own
+/// message is its HTTP client's, which no port can spell, so the recording
+/// witnesses that the fault path is taken and not the text.
+const CREATE_USER_INVENTORY_FAILURE: &str = "stub inventory post failure";
+const CREATE_USER_ERROR_MASK: &str = "<error-text>";
+
+/// The reply with its `error` member's text replaced by
+/// [`CREATE_USER_ERROR_MASK`], for the one case whose pin message is not
+/// portable. The member must be there and must hold a text: a run that wrote no
+/// error member, or an empty one, reddens here rather than answering the
+/// recorded bytes with the cell dropped.
+fn mask_error_cell(text: &str, label: &str) -> String {
+    const START: &str = "<member><name>error</name><value><string>";
+    const END: &str = "</string></value></member>";
+    let (head, rest) = text
+        .split_once(START)
+        .unwrap_or_else(|| panic!("{label}: the reply carries an error member"));
+    let (value, tail) = rest
+        .split_once(END)
+        .unwrap_or_else(|| panic!("{label}: the error member's text is closed"));
+    assert!(
+        !value.is_empty(),
+        "{label}: the reply carries an error text"
+    );
+    format!("{head}{START}{CREATE_USER_ERROR_MASK}{END}{tail}")
+}
+
+/// The plugin's own failure line, with its text half replaced by
+/// [`CREATE_USER_ERROR_MASK`] for the one case whose error is .NET's. `lead` is
+/// the catch at `RemoteAdminPlugin.cs` 232–239 naming the method the request
+/// carried, and a line that opens with it must hold a non-empty text behind it, so
+/// a failure logged with no message reddens here rather than masking to the token
+/// the recording carries. Every other line of a case passes through unchanged; the
+/// equality against the recording is what requires the failure line to be there.
+fn mask_error_tail(message: &str, lead: &str, label: &str) -> String {
+    let Some(tail) = message.strip_prefix(lead) else {
+        return message.to_owned();
+    };
+    assert!(
+        !tail.is_empty(),
+        "{label}: the failure line carries an error text"
+    );
+    format!("{lead}{CREATE_USER_ERROR_MASK}")
+}
+
 /// One request the stub received: its path, which tells the four services apart,
 /// and its decoded form fields, whose `METHOD` tells the two calls each of the
 /// account and grid services carries apart. The recording's `service_calls` are
@@ -225,10 +280,31 @@ async fn read_request(socket: &mut tokio::net::TcpStream) -> Option<(String, Vec
     }
 }
 
-/// The stub's reply to one `(path, METHOD)`. Every pair the recording names is
-/// here, and a pair it does not name gets no reply and closes the socket, so a
-/// call the pin never made would surface as a transport failure rather than pass.
-type Replies = HashMap<(String, String), String>;
+/// The stub's answer to one recorded call: the status line it writes and the body
+/// under it. Every call the pin made and had answered carries 200; the one whose
+/// post failed carries the status the pin's `EnsureSuccessStatusCode` refused,
+/// which is what makes `create_user_inventory` answer an `Err` and not a `false`.
+#[derive(Clone)]
+struct Answer {
+    status: u16,
+    reason: &'static str,
+    body: String,
+}
+
+impl Answer {
+    fn ok(body: impl Into<String>) -> Self {
+        Self {
+            status: 200,
+            reason: "OK",
+            body: body.into(),
+        }
+    }
+}
+
+/// Every pair the recording names is here, and a pair it does not name gets no
+/// reply and closes the socket, so a call the pin never made would surface as a
+/// transport failure rather than pass.
+type Replies = HashMap<(String, String), Answer>;
 
 /// One field a recorded service call must post: its name and the value the
 /// recording names. The account's cells are not among them — those travel as
@@ -280,16 +356,18 @@ async fn serve(replies: Replies) -> (String, tokio::task::JoinHandle<()>, Arc<Mu
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner())
                     .push(Posted { path, fields });
-                let Some(body) = reply else {
+                let Some(answer) = reply else {
                     return;
                 };
                 let head = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\n\
+                    "HTTP/1.1 {} {}\r\nContent-Type: application/xml\r\n\
                      Content-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
+                    answer.status,
+                    answer.reason,
+                    answer.body.len()
                 );
                 let _ = socket.write_all(head.as_bytes()).await;
-                let _ = socket.write_all(body.as_bytes()).await;
+                let _ = socket.write_all(answer.body.as_bytes()).await;
                 let _ = socket.flush().await;
             });
         }
@@ -326,7 +404,7 @@ fn after_arrow<'a>(text: &'a str, label: &str, line: &str) -> &'a str {
 /// vectors the pin passes at 2606 as well as the user and the region, because a
 /// body that homes the account with other ones would otherwise be answered the
 /// same and answer the recorded reply.
-fn parse_call(line: &str, label: &str) -> (String, String, String, Vec<PostField>) {
+fn parse_call(line: &str, label: &str) -> (String, String, Answer, Vec<PostField>) {
     if let Some(rest) = line.strip_prefix("GetRegionByPosition ") {
         let scope = between(rest, "scope=", " x=", label, line);
         let x = between(rest, " x=", " y=", label, line);
@@ -348,7 +426,7 @@ fn parse_call(line: &str, label: &str) -> (String, String, String, Vec<PostField
         (
             "/grid".to_owned(),
             "get_region_by_position".to_owned(),
-            reply,
+            Answer::ok(reply),
             vec![
                 ("SCOPEID".to_owned(), scope.to_owned()),
                 ("X".to_owned(), x.to_owned()),
@@ -378,7 +456,7 @@ fn parse_call(line: &str, label: &str) -> (String, String, String, Vec<PostField
         (
             "/accounts".to_owned(),
             "getaccount".to_owned(),
-            reply,
+            Answer::ok(reply),
             vec![
                 ("FirstName".to_owned(), first.to_owned()),
                 ("LastName".to_owned(), last.to_owned()),
@@ -403,7 +481,7 @@ fn parse_call(line: &str, label: &str) -> (String, String, String, Vec<PostField
         (
             "/accounts".to_owned(),
             "setaccount".to_owned(),
-            reply,
+            Answer::ok(reply),
             Vec::new(),
         )
     } else if let Some(rest) = line.strip_prefix("GetDefaultRegions ") {
@@ -419,7 +497,7 @@ fn parse_call(line: &str, label: &str) -> (String, String, String, Vec<PostField
         (
             "/grid".to_owned(),
             "get_default_regions".to_owned(),
-            reply,
+            Answer::ok(reply),
             vec![("SCOPEID".to_owned(), scope.to_owned())],
         )
     } else if let Some(rest) = line.strip_prefix("SetHome ") {
@@ -443,7 +521,7 @@ fn parse_call(line: &str, label: &str) -> (String, String, String, Vec<PostField
         (
             "/griduser".to_owned(),
             "sethome".to_owned(),
-            reply,
+            Answer::ok(reply),
             vec![
                 ("UserID".to_owned(), user.to_owned()),
                 ("RegionID".to_owned(), home.to_owned()),
@@ -454,17 +532,29 @@ fn parse_call(line: &str, label: &str) -> (String, String, String, Vec<PostField
     } else if let Some(rest) = line.strip_prefix("CreateUserInventory ") {
         let user = between(rest, "user=", " -> ", label, line);
         let outcome = after_arrow(rest, label, line);
-        let reply = if outcome == "True" {
-            "<ServerResponse><RESULT>true</RESULT></ServerResponse>".to_owned()
+        let answer = if outcome == "True" {
+            Answer::ok("<ServerResponse><RESULT>true</RESULT></ServerResponse>")
         } else if outcome == "False" {
-            "<ServerResponse><RESULT>false</RESULT></ServerResponse>".to_owned()
+            Answer::ok("<ServerResponse><RESULT>false</RESULT></ServerResponse>")
+        } else if outcome == CREATE_USER_INVENTORY_FAILURE {
+            // The stub raised rather than answered, standing in for the connector's
+            // post failing: `MakePostDicRequest` rethrows after a transport failure
+            // or a non-success status (XInventoryServicesConnector.cs 835-847) and
+            // `CreateUser` does not catch it. The status is what makes Ferroan's
+            // client answer an `Err`, which is the method's fault path and not the
+            // warning a `CheckReturn` false draws.
+            Answer {
+                status: 500,
+                reason: "Internal Server Error",
+                body: String::new(),
+            }
         } else {
             panic!("{label}: a CreateUserInventory outcome this test does not read: {outcome:?}");
         };
         (
             "/xinventory".to_owned(),
             "CREATEUSERINVENTORY".to_owned(),
-            reply,
+            answer,
             vec![("PRINCIPAL".to_owned(), user.to_owned())],
         )
     } else {
@@ -646,7 +736,7 @@ async fn the_recorded_create_user_cases_answer_what_the_pin_answers() {
     let cases = recorded["cases"].as_array().expect("the cases");
     // An empty or short section would satisfy every assert below while comparing
     // nothing, so the count is asserted first.
-    assert_eq!(cases.len(), 19, "the fixture carries 19 create-user cases");
+    assert_eq!(cases.len(), 21, "the fixture carries 21 create-user cases");
     let scope: Uuid = recorded["scope_id"]
         .as_str()
         .expect("the scope")
@@ -670,6 +760,15 @@ async fn the_recorded_create_user_cases_answer_what_the_pin_answers() {
         .collect();
     for case in cases {
         let label = case["label"].as_str().expect("a label");
+        // Whether the recorded scene carried an inventory module. The one case that
+        // does not is the scene Ferroan's empty `[InventoryService]
+        // InventoryServerURI` is — the key is optional and no client is built for
+        // it — and the pin's `Scene.InventoryService` throws on it at 2568, before
+        // the account lookup at 2570 and the store at 2582, so its guard at 2610
+        // never runs and no account row is stored.
+        let inventory_module = case["inventory_module"]
+            .as_bool()
+            .unwrap_or_else(|| panic!("{label}: the case says whether its scene had one"));
         let mut replies: Replies = HashMap::new();
         let mut expected: Expected = HashMap::new();
         // The recording's calls in the order it made them, kept beside the two maps
@@ -711,16 +810,17 @@ async fn the_recorded_create_user_cases_answer_what_the_pin_answers() {
                 accounts_uri: base.clone(),
                 scope_id: scope,
                 grid_user: GridUserClient::new(&base),
-                // The oracle seeds all five services on every scene
-                // (Program.cs 3753-3757), so the authentication client is always
+                // The oracle seeds all five services on every scene but one
+                // (`CreateUserCase`), so the authentication client is always
                 // present and its `set_password` — the pin connector's own bare
-                // false — always warns the step it reaches.
+                // false — always warns the step it reaches. The inventory client
+                // stands or falls with the case's own `inventory_module`.
                 auth: Some(AuthClient::new(&base)),
                 grid: GridClient::from_base(&base),
-                inventory: Some(
+                inventory: inventory_module.then(|| {
                     InventoryClient::new(&base, reqwest::Client::new())
-                        .expect("a configured inventory client"),
-                ),
+                        .expect("a configured inventory client")
+                }),
                 region_id: scene_region,
             });
         // The pin's logger, captured: this thread's default, set before the
@@ -793,7 +893,24 @@ async fn the_recorded_create_user_cases_answer_what_the_pin_answers() {
         // zero avatar, which carries no principal, so the substitution is a no-op
         // there and on the store-refused case beside it.
         let expected_reply = hex(case["reply_hex"].as_str().expect("the reply hex"));
-        let actual = substitute(&String::from_utf8_lossy(&body), principal.as_deref());
+        let actual_text = String::from_utf8_lossy(&body).into_owned();
+        // The one case whose error cell is a token: the pin's message on that face
+        // is its HTTP client's own and no port can spell it, so the fixture carries
+        // `<error-text>` there and the run's own stands in for it. Every other byte
+        // of the reply is compared as written, and [`mask_error_cell`] requires the
+        // member to hold a text of the run's own rather than none.
+        let masked = case["error_text"].is_string();
+        // The plugin's catch at 232–239 names the method the request carried, so
+        // the failure line's lead-in is the case's own and not one method's text.
+        let failure_lead = format!(
+            "Method {} failed.  Exception ",
+            case["method"].as_str().expect("the method")
+        );
+        let actual = if masked {
+            substitute(&mask_error_cell(&actual_text, label), principal.as_deref())
+        } else {
+            substitute(&actual_text, principal.as_deref())
+        };
         assert_eq!(
             actual.as_bytes(),
             expected_reply.as_slice(),
@@ -855,11 +972,12 @@ async fn the_recorded_create_user_cases_answer_what_the_pin_answers() {
         }
         drop(requests);
         // The lines the pin's logger emitted, in its order, with the prefix
-        // stripped as Q688's convention has it and the run's own principal put
-        // back over the recording's placeholder. The count is not asserted against
-        // a constant here — the create flow logs between two and six lines
-        // depending on which steps it reached — so the equality below, against a
-        // recording that is never empty, is what fixes it.
+        // stripped as Q688's convention has it, the run's own principal put back
+        // over the recording's placeholder and, on the one masked case, the run's
+        // own error text folded back over the recording's token. The count is not
+        // asserted against a constant here — the create flow logs between two and
+        // six lines depending on which steps it reached — so the equality below,
+        // against a recording that is never empty, is what fixes it.
         let expected_logs: Vec<String> = case["logs"]
             .as_array()
             .expect("the logs")
@@ -879,7 +997,14 @@ async fn the_recorded_create_user_cases_answer_what_the_pin_answers() {
         };
         let captured: Vec<String> = captured
             .into_iter()
-            .map(|message| substitute(&message, principal.as_deref()))
+            .map(|message| {
+                let message = substitute(&message, principal.as_deref());
+                if masked {
+                    mask_error_tail(&message, &failure_lead, label)
+                } else {
+                    message
+                }
+            })
             .collect();
         assert!(
             !captured.is_empty(),
