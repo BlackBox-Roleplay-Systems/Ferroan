@@ -24944,6 +24944,19 @@ impl Scene {
     /// in the crate. `D-Q499-colour-write-offers-on-change` records what the
     /// pin sends on a write that stores nothing and why this row does not
     /// reproduce it.
+    ///
+    /// The `changed` half (Q848) rides the same effect. Every rule above reaches
+    /// the pin's `UpdateTextureEntry`, which accumulates the flags the write
+    /// changed and fires them as one event (`SceneObjectPart.cs` 5295–5384):
+    /// `llSetColor` and `llSetLinkColor` through `SetFaceColorAlpha`'s two
+    /// branches (`SceneObjectPart.cs` 3993 and 4022), `llSetAlpha` and
+    /// `llSetLinkAlpha` through their own `UpdateTextureEntry` calls
+    /// (`LSLSystemAPI.cs` 7279 and 7297), and the texture-id, repeat, offset and
+    /// rotation rules through the pin's `SetTexture` (`LSLSystemAPI.cs` 7249),
+    /// which fires only when its own compare said something changed. So a colour
+    /// write raises COLOR, a texture write raises TEXTURE, and a write that
+    /// changes both raises one event carrying both. A rule that stored nothing
+    /// raises nothing, as `UpdateTextureEntry`'s clean-entry return does.
     fn scene_write_texture(&self, local_id: u32, rule: &TextureRule) {
         let Some((sides, mut entry)) = self.objects.part_texture(local_id) else {
             // The part is gone or hidden: as the pin's null part, nothing runs.
@@ -24976,6 +24989,11 @@ impl Scene {
                 bytes: entry.to_bytes(),
             },
         );
+        if effect.changed != 0 {
+            // The pin fires inside `UpdateTextureEntry`, ahead of the update it
+            // schedules and of `SetColor`'s own send.
+            self.post_part_changed(local_id, effect.changed);
+        }
         if effect.full {
             self.offer_appearance(local_id, effect.anim);
         }
@@ -33967,6 +33985,14 @@ impl Scene {
     /// Click action does not schedule a full update. Material sends physics
     /// properties to the editing client. An extra-params edit uses
     /// `ScheduleFullAnimUpdate`. A child shape edit restarts the root rez clock.
+    ///
+    /// A viewer's own edit raises `changed` as a script's does (Q848), because
+    /// the pin raises it from the part's setter and not from the caller: a
+    /// texture entry through `UpdateTextureEntry`, a shape block through
+    /// `UpdateShape`'s unconditional `Changed.SHAPE`. The mask arrives on the
+    /// effect and the guard below reads it, so the three kinds whose setter
+    /// triggers nothing — extra params, click action, the legacy material
+    /// property — post nothing without a match of their own.
     fn apply_appearances(&self, agent: Uuid, edits: &[crate::AppearanceEdit]) {
         for edit in edits {
             let local_id = match edit {
@@ -33980,6 +34006,9 @@ impl Scene {
                 continue;
             }
             let effect = self.objects.apply_appearance(local_id, edit);
+            if effect.changed != 0 {
+                self.post_part_changed(local_id, effect.changed);
+            }
             if effect.full {
                 self.offer_appearance(local_id, effect.anim);
             }
@@ -33994,10 +34023,18 @@ impl Scene {
     /// `CanInteractWithPrimMedia` read, [`StoredScene::apply_media`]'s write,
     /// and — on success only, as the pin's schedules run — the viewer offer:
     /// a plain full update for the update and the navigate
-    /// (`ScheduleFullUpdate`, 443 and 535), and the
+    /// (`ScheduleFullUpdate`, 444 and 529), and the
     /// `ScheduleFullAnimUpdate` decision (3416–3435) for the script set. A
     /// write that threw after its first change keeps what it wrote and gets
     /// no offer, exactly as the pin's exception skips its schedule.
+    ///
+    /// The same success gate carries Q848's `changed` post. The pin fires
+    /// `Changed.MEDIA` right after each of those schedules — 446 for the entry
+    /// update and 531 for the navigate, and 200 inside `SetMediaEntry` itself —
+    /// so all three arms of this write raise it and a write the gates refused
+    /// raises nothing. Parcel media has no part, so
+    /// `scene_parcel_media_command_list` has nothing to post and the flag stays
+    /// on the prim path.
     fn object_media_write(
         &self,
         agent: Uuid,
@@ -34079,6 +34116,7 @@ impl Scene {
             return Err(crate::media_write::MediaError::NoPart);
         };
         if run.outcome.is_ok() && run.wrote {
+            self.post_part_changed(local_id, crate::changed::CHANGED_MEDIA);
             self.offer_appearance(local_id, if is_set_entry { anim } else { false });
         }
         run.outcome
@@ -37656,6 +37694,7 @@ mod tests {
     mod camera_replay;
     mod capability_light_share;
     mod cast_ray_replay;
+    mod changed_flags;
     mod changed_replay;
     mod character;
     mod collision_sound_behaviors;
@@ -88333,7 +88372,7 @@ mod tests {
     }
 
     /// Q609's viewer half: a successful update offers every open viewer the
-    /// full update — the pin's `ScheduleFullUpdate` (443) — and the texture
+    /// full update — the pin's `ScheduleFullUpdate` (444) — and the texture
     /// in that offer is the stored one, byte for byte. This is the row's
     /// "the face flag and the texture update match a capture": the capture is
     /// the offered block, and the flag is read from it rather than from the
