@@ -1155,9 +1155,12 @@ struct RuntimeObjects {
     look_at: HashMap<u32, LookAtArm>,
     /// The constant force and torque `llSetForce` and `llSetTorque` left on a
     /// root (Q464): the pin's `SceneObjectPart.m_force` and `m_torque`, keyed by
-    /// the root's local id and retired beside `look_at` at every site that drops
-    /// a root's runtime state. No column carries it, so it is absent for every
-    /// root the region admitted and for every restored one
+    /// the root's local id. It retires at the write that takes both vectors to
+    /// zero and at the three `remove_group` sites, where its `remove` sits beside
+    /// the `look_at` and `targets` removes, and at those alone: a link and a
+    /// delink keep it where `look_at` above retires, the way the pin keeps the
+    /// two vectors on the part itself. No column carries it, so it is absent for
+    /// every root the region admitted and for every restored one
     /// ([`ScriptForces`]).
     script_forces: HashMap<u32, ScriptForces>,
     /// The waypoint targets a script has registered on a root (Q466): the
