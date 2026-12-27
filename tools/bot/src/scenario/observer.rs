@@ -761,11 +761,13 @@ mod tests {
 
         // The same terse block, renamed. The capture interleaves both circuits,
         // so a block for an avatar this circuit does not know as its peer is a
-        // real case and not a hypothetical one. Two circuits are armed and shown
-        // the same full update, and the only difference between what they are
-        // then shown is the four bytes of the local id: a circuit that never
-        // learned an id would refuse every terse block, and the comparison below
-        // would then hold on an implementation that sampled them all.
+        // real case and not a hypothetical one. Three circuits are armed and
+        // shown the same full update: one is shown nothing else and is the
+        // baseline, one is shown the peer's own terse block, and one is shown
+        // the same block renamed. The only difference between the last two is
+        // the four bytes of the local id, so a circuit that never learned an id
+        // would refuse every terse block, and both comparisons below would then
+        // hold on an implementation that sampled them all.
         const STRANGER: u32 = 4242;
         let mut stranger = terse.decode::<ImprovedTerseObjectUpdate>().unwrap();
         for block in &mut stranger.object_data {
@@ -774,6 +776,17 @@ mod tests {
         let mut bytes = Vec::new();
         build_packet(&stranger, 1, false, false, &[], &mut bytes);
         let renamed = parse_packet(&bytes).unwrap();
+
+        let mut alone = ObservedAvatar {
+            pose_samples: Some(PoseSamples::new()),
+            ..Default::default()
+        };
+        alone.record(&full, OWNER, WALKER).unwrap();
+        let from_full = alone
+            .take_pose_samples()
+            .expect("the full update armed the circuit")
+            .0
+            .len();
 
         let mut known = ObservedAvatar {
             pose_samples: Some(PoseSamples::new()),
@@ -799,11 +812,18 @@ mod tests {
             .0
             .len();
 
+        assert_eq!(
+            with_stranger, from_full,
+            "the captured terse block renamed to local id {STRANGER} cost the \
+             circuit a sample, so the matcher kept a block whose local id is \
+             not the peer's ({with_stranger} against {from_full} from the full \
+             update alone)"
+        );
         assert!(
             with_peer > with_stranger,
-            "the captured terse block renamed to local id {STRANGER} cost the \
-             circuit no sample, so either the matcher ignored the id or the \
-             capture carried none to match ({with_peer} against {with_stranger})"
+            "the peer's own terse block cost the circuit no sample beyond the \
+             full update's, so the capture carried none to match ({with_peer} \
+             against {with_stranger})"
         );
     }
 
