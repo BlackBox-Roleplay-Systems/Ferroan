@@ -178,6 +178,7 @@ pub(super) async fn serve(
         mut response_drive,
         mut notecard_drive,
         mut account_drive,
+        mut owner_name_drive,
         mut landmark_drive,
         region_write_drive,
         teleport_hub,
@@ -327,6 +328,7 @@ pub(super) async fn serve(
         &mut response_drive,
         &mut notecard_drive,
         &mut account_drive,
+        &mut owner_name_drive,
         &mut landmark_drive,
         &mut http,
         stop_http,
@@ -382,6 +384,7 @@ pub(super) async fn serve(
         &mut remote_load_drive,
         &mut notecard_drive,
         &mut account_drive,
+        &mut owner_name_drive,
         &mut landmark_drive,
         &mut start_chat,
         &mut instant_message,
@@ -1201,6 +1204,7 @@ async fn stage_workers(
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
+        Option<tokio::task::JoinHandle<()>>,
         ServerTeleportHub,
     ),
     RunError,
@@ -1284,6 +1288,7 @@ async fn stage_workers(
     let mut response_drive = None;
     let mut notecard_drive = None;
     let mut account_drive = None;
+    let mut owner_name_drive = None;
     let mut landmark_drive = None;
     let region_write_drive = None;
     // Q482c: the server-initiated teleport. One hub is the door between
@@ -1877,6 +1882,50 @@ async fn stage_workers(
                 }
             }
         }
+        // Q368: the region's owner-identity reach, and the one worker that runs
+        // the lookup the frame thread may not (D39). `llTextBox` reaches the
+        // gated `DialogModule.SendTextBoxToUser` (`DialogModule.cs` 166-178 at
+        // Pin10), which sends only when `SceneObjectGroup.GetOwnerName`
+        // (6973-6998) resolves the owner's pair — the group record for a
+        // group-owned root and the account service otherwise, and never the
+        // presence, so an offline owner and a group both send — and the lookup
+        // leaves the frame as a job carrying the send it defers and comes back
+        // through `owner_name_resolved`. A region with neither service installs
+        // no reach and answers the pin's false branch: no text box, and the
+        // script's 1 s at `LSLSystemAPI.cs` 1787 still due.
+        let owners = ferroan_region::owner_name_drive::OwnerNameReach::new(
+            Some(&config.groups),
+            Some(&config.user_account_server_uri),
+        );
+        if owners.installed() {
+            let names: Arc<dyn ferroan_scene::owner_names::OwnerNames> = Arc::new(owners);
+            match frame.set_owner_names(Some(Arc::clone(&names))) {
+                Ok(pending) => {
+                    if let Err(error) = pending.wait().await {
+                        tracing::warn!(
+                            "ferroan-region: the owner-name reach was not installed: {error}"
+                        );
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        "ferroan-region: the owner-name reach was not installed: {error}"
+                    );
+                }
+            }
+            match frame.owner_name_inbox() {
+                Some(inbox) => {
+                    owner_name_drive = Some(ferroan_region::owner_name_drive::spawn(
+                        Arc::clone(frame),
+                        inbox,
+                        names,
+                    ));
+                }
+                None => {
+                    tracing::warn!("ferroan-region: the owner-name queue was already taken");
+                }
+            }
+        }
         // The landmark fetch worker (Q448). `llRequestInventoryData`'s hits
         // queue their asset read here, as the pin queues every one on the
         // thread pool (`LSLSystemAPI.cs` 5912), and the worker runs the asset
@@ -1999,6 +2048,7 @@ async fn stage_workers(
         response_drive,
         notecard_drive,
         account_drive,
+        owner_name_drive,
         landmark_drive,
         region_write_drive,
         teleport_hub,
@@ -2653,6 +2703,7 @@ async fn stage_register(
     response_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
     account_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    owner_name_drive: &mut Option<tokio::task::JoinHandle<()>>,
     landmark_drive: &mut Option<tokio::task::JoinHandle<()>>,
     http: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     stop_http: oneshot::Sender<()>,
@@ -2832,6 +2883,13 @@ async fn stage_register(
         // abandoned the same way, and the request it owed keeps the key its
         // 100 ms `SysReturn` already gave it and raises no event.
         if let Some(task) = account_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        // The owner-name worker goes with it (Q368): a lookup in flight is
+        // abandoned the same way, and the text box it owed is left unsent, which
+        // is the pin's own null-client case and not a new observable.
+        if let Some(task) = owner_name_drive.as_mut() {
             task.abort();
             let _ = task.await;
         }
@@ -3148,6 +3206,7 @@ async fn stage_shutdown(
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
     account_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    owner_name_drive: &mut Option<tokio::task::JoinHandle<()>>,
     landmark_drive: &mut Option<tokio::task::JoinHandle<()>>,
     start_chat: &mut Option<Arc<Mutex<ferroan_region::region_scripts::StartChat>>>,
     instant_message: &mut Option<ferroan_region::instant_message_door::ScriptInstantMessage>,
@@ -3298,6 +3357,11 @@ async fn stage_shutdown(
     }
     // The account lookup worker goes with it (Q484b), as the notecard one does.
     if let Some(task) = account_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // The owner-name worker goes with it (Q368), as the account one does.
+    if let Some(task) = owner_name_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }
