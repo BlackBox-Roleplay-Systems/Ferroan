@@ -2541,6 +2541,58 @@ pub(crate) fn require_jolt_physics(
     }
 }
 
+/// The one line a Ferroan region logs when its own ini put the frame on Jolt.
+///
+/// The bytes are `ferroan-scene`'s `JOLT_SELECTION_LINE`
+/// (`crates/ferroan-scene/src/frame/character.rs`), held here as a literal for
+/// the same reason [`JOLT_ENABLED`] is one: the harness does not link the
+/// crates it drives. The tie is two tests, one in each tree -
+/// `ferroan_jolt_selection_matches_the_region` below and
+/// `the_jolt_line_is_what_the_harness_reads` in `frame/tests/character.rs`.
+const FERROAN_JOLT_SELECTION: &str =
+    "[Startup] physics = Jolt; the Jolt characters write an avatar's position";
+
+/// The warning `ferroan-physics` logs for any `[Startup] physics` value that
+/// is not exactly `Jolt` (`jolt_config.rs`, `startup_physics_warning`).
+const FERROAN_NOT_JOLT_WARNING: &str = "is not Jolt; running Jolt.";
+
+/// A Ferroan region logged the Jolt selection and did not log the warning that
+/// says its ini asked for something else.
+///
+/// The warning half is what makes the selection a witness and not a greeting.
+/// Both halves read the same key through the same function, so on a run this
+/// harness wrote - which carries `physics = Jolt` and nothing else - the two
+/// cannot meet; the test feeds a log that carries both and requires the refusal,
+/// which is the shape a region reading a near-miss value would leave.
+fn ferroan_jolt_log_ok(text: &str) -> bool {
+    text.contains(FERROAN_JOLT_SELECTION) && !text.contains(FERROAN_NOT_JOLT_WARNING)
+}
+
+/// The Ferroan side of a `--physics jolt` run (Q842c).
+///
+/// [`require_jolt_physics`] reads the C# module's own lines and, by the call
+/// site in `grid.rs`, runs for a C# region only: a Ferroan region logs neither
+/// `[JOLT SCENE] enabled` nor a `joltc for` record, so before this row nothing
+/// read back that the region took the Jolt path at all. What the Ferroan side
+/// can witness is the pose owner's decision - `PoseOwner::resolve` admits
+/// characters only for the region's own ini and only for the exact value `Jolt`
+/// - and the region logs that decision's name once when the scene opens.
+pub(crate) fn require_ferroan_jolt_physics(
+    log: &Path,
+    cwd: &Path,
+    region: &str,
+    window: &RegionLogWindow,
+) -> Result<(), String> {
+    let text = physics_log_text(log, cwd, window)?;
+    if ferroan_jolt_log_ok(&text) {
+        Ok(())
+    } else {
+        Err(format!(
+            "--physics jolt did not select Jolt for the Ferroan region {region}: this start's log carries neither `{FERROAN_JOLT_SELECTION}` nor is free of `{FERROAN_NOT_JOLT_WARNING}`"
+        ))
+    }
+}
+
 /// The evidence text for one start: the harness's own capture, then the bytes
 /// each region Serilog file in [`physics_log_dirs`] gained since
 /// [`snapshot_region_logs`] measured it.
@@ -3527,6 +3579,60 @@ mod tests {
             ),
             "the same folder read whole still carries the replaced file's success"
         );
+        dir.assert_removed();
+    }
+
+    /// Q842c: the harness holds the region's witness line as a literal because
+    /// it does not link the crate that emits it, the way [`JOLT_ENABLED`] holds
+    /// the pin's. This reads the constant out of the source at compile time, so
+    /// a reword in either tree reddens a test here rather than the next live
+    /// run. The region's tree carries the other half:
+    /// `the_jolt_line_is_what_the_harness_reads` in `frame/tests/character.rs`
+    /// requires the emitted line to equal the constant named here.
+    #[test]
+    fn ferroan_jolt_selection_matches_the_region() {
+        const REGION: &str = include_str!("../../crates/ferroan-scene/src/frame/character.rs");
+        let (_, rest) = REGION
+            .split_once("JOLT_SELECTION_LINE: &str =")
+            .expect("the region's pose-owner module carries the constant");
+        let literal = rest
+            .split('"')
+            .nth(1)
+            .expect("its value is a string literal");
+        assert_eq!(literal, FERROAN_JOLT_SELECTION);
+    }
+
+    /// Q842c: the Ferroan witness. The third case is the one the C# gate has no
+    /// equivalent of: a log carrying both the selection and the not-Jolt warning
+    /// is refused. The two halves read one key through one function, so on a run
+    /// this harness wrote they cannot meet, and a gate that passed one would be
+    /// green on a region that never left the stand-in.
+    #[test]
+    fn the_ferroan_witness_reads_one_start_and_refuses_a_near_miss() {
+        assert!(
+            ferroan_jolt_log_ok(&format!("noise\n{FERROAN_JOLT_SELECTION}\n")),
+            "a start that logged the witness was refused"
+        );
+        assert!(
+            !ferroan_jolt_log_ok("INITIALIZATION COMPLETE FOR Ferroan Test - LOGINS ENABLED\n"),
+            "a start that logged nothing satisfied the witness"
+        );
+        assert!(
+            !ferroan_jolt_log_ok(&format!(
+                "{FERROAN_JOLT_SELECTION}\n[Startup] physics = \"jolt\" is not Jolt; running Jolt.\n"
+            )),
+            "a log carrying both halves was read as a pass"
+        );
+
+        let dir = ferroan_testkit::TempDir::new("ferroan-q842c-jolt-witness");
+        let cwd = dir.path();
+        let log = cwd.join("region.log");
+        fs::write(&log, "").unwrap();
+        let window = snapshot_region_logs(&log, cwd).unwrap();
+        let error = require_ferroan_jolt_physics(&log, cwd, "Ferroan Test", &window).unwrap_err();
+        assert!(error.contains("Ferroan Test"), "{error}");
+        fs::write(&log, format!("{FERROAN_JOLT_SELECTION}\n")).unwrap();
+        require_ferroan_jolt_physics(&log, cwd, "Ferroan Test", &window).unwrap();
         dir.assert_removed();
     }
 
