@@ -31,7 +31,7 @@
 // region each answer the empty list, and those three are not the same answer
 // as a wearer with nothing at the point asked, which answers one pair of
 // zero. The count itself is `GetAttachments(uint point)`
-// (`ScenePresence.cs` 5893-5909): every worn group whose attachment point
+// (`ScenePresence.cs` 5893-5910): every worn group whose attachment point
 // equals the point, and several objects may share a point.
 //
 // The first argument crosses as a key because that is what the compiler's
@@ -73,7 +73,12 @@ int os_get_number_of_attachments(lua_State *L) {
     FerroanSceneArgs args{};
     SceneArena *arena = scene_arena_new();
     scene_key(L, 1, args, 0, *arena);
-    scene_list(L, 2, args, 1, *arena);
+    // Slot 0, not 1: `scene_list` ends with `args.list_count = slot + 1`, so a
+    // slot past the last kind the marker declares would charge the block for a
+    // second list `args=kl` does not have, and the generated arm would refuse
+    // the call on the count alone. Every binding reading a key and a list
+    // passes 0 here, the key's slot being a text slot.
+    scene_list(L, 2, args, 0, *arena);
     int result = scene_invoke(L, FERROAN_SCENE_GET_NUMBER_OF_ATTACHMENTS, args);
     scene_arena_free(arena);
     return result;
