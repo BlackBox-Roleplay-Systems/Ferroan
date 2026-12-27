@@ -2183,8 +2183,8 @@ fn the_owner_name_job_carries_the_part_s_keys_and_the_deferred_send() {
 
 /// The lookup keys are the root's and the packet's fields are the calling
 /// part's (Q368's review round, FIX 1). `SceneObjectPart.GetOwnerName`
-/// (`SceneObjectPart.cs` 6216-6223 at Pin10 `7dbaf74dd6`) hands the call to
-/// `ParentGroup`, and `SceneObjectGroup.GetOwnerName` (6973-6997) compares
+/// (`SceneObjectPart.cs` 6217-6225 at Pin10 `7dbaf74dd6`) hands the call to
+/// `ParentGroup`, and `SceneObjectGroup.GetOwnerName` (6973-6998) compares
 /// `RootPart.OwnerID` with `RootPart.GroupID` and reads the pair off the root,
 /// so a child prim in a group-owned link looks its owner up under the group's
 /// key whatever the child itself carries. A job carrying the child's zero group
@@ -2462,7 +2462,7 @@ fn a_text_box_to_a_viewer_with_no_seat_is_neither_sent_nor_queued() {
 ///
 /// `LSLSystemAPI.cs` 1786-1787 at Pin10 `7dbaf74dd6` calls the module and only
 /// then sleeps, and the module's own send is the lookup's answer
-/// (`DialogModule.cs` 170-175), so a frame that answered the call when it took
+/// (`DialogModule.cs` 172-175), so a frame that answered the call when it took
 /// the job let the script run its next statement — and, on a lookup slower than a
 /// second, remove its reply listener — before the viewer saw the prompt. The
 /// frame now parks the call and the answer is owed when the worker's reply lands,

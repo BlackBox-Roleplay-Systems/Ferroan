@@ -28202,9 +28202,9 @@ impl Scene {
             return Self::text_box_silent_sleep();
         }
         // The job's two lookup keys are the ROOT's, not the calling part's.
-        // `SceneObjectPart.GetOwnerName` (`SceneObjectPart.cs` 6216-6223 at
+        // `SceneObjectPart.GetOwnerName` (`SceneObjectPart.cs` 6217-6225 at
         // Pin10 `7dbaf74dd6`) hands the call to `ParentGroup`, and
-        // `SceneObjectGroup.GetOwnerName` (6973-6997) compares
+        // `SceneObjectGroup.GetOwnerName` (6973-6998) compares
         // `RootPart.OwnerID` with `RootPart.GroupID` and reads the pair off the
         // root — so a child prim in a group-owned link looks its owner up under
         // the group's own key whatever the child carries. Taking the calling
