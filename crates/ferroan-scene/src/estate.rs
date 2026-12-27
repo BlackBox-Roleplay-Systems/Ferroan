@@ -621,6 +621,52 @@ pub struct EstateAccessListDelta {
     pub need_reply: bool,
 }
 
+/// One remote-admin edit of the estate allow list (P5.77b, Q698): the three
+/// list operations `RemoteAdminPlugin.cs` runs against
+/// `Scene.RegionInfo.EstateSettings.EstateAccess` directly, at 1991 (clear),
+/// 2029–2038 (add) and 2078–2087 (remove).
+///
+/// These are **not** the estate module's allow branch
+/// ([`EstateAccessListDelta`]), and the difference is the row's own: the three
+/// remote-admin bodies never reach `EstateSettings.AddEstateUser` or
+/// `RemoveEstateUser` (324–336), so the pin's route carries none of
+/// `MaxEstateAccessIds`' 500 cap, none of the zero-id skip `AddEstateUser`
+/// makes, and — for an add — none of the `RemoveBan` (448–452) row the
+/// module's branch takes away with the entry it adds. The duplicate rule is
+/// not among them: the add body carries it itself, an
+/// `if (!accessControlList.Contains(uuid))` at 2032–2035, and that is the
+/// test the `Add` variant reproduces. A user the region bans stays banned
+/// after `admin_acl_add` puts them on the list, which is the pin's answer and
+/// the opposite of the module's.
+///
+/// The one rule this port carries from the absent ones is the cap, on the
+/// `Add` variant's append: one list under two doors with two rules is the
+/// divergence
+/// [docs/decisions/D-Q698-the-remote-admin-add-carries-the-cap.md](../../../docs/decisions/D-Q698-the-remote-admin-add-carries-the-cap.md)
+/// records, reported under
+/// [`estate.max-access`](../../../docs/limits/estate.max-access.md) where the
+/// module's branch alerts.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EstateAccessEdit {
+    /// `XmlRpcAccessListClear` (1991): the list becomes empty. Its body sets no
+    /// count member, so the frame answers zero for it.
+    Clear,
+    /// `XmlRpcAccessListAdd` (2029–2038): append each id the live list does not
+    /// already hold, in the order given, up to [`ESTATE_ACCESS_LIMIT`]. The
+    /// answer is the count of entries that were new and fit, the pin's
+    /// `addedUsers` while the list stays under the cap; an id the full list
+    /// would not take is dropped, counted in nothing, and the request reports
+    /// once under
+    /// [`estate.max-access`](../../../docs/limits/estate.max-access.md) with
+    /// the observed value the count the list would have reached.
+    Add(Vec<Uuid>),
+    /// `XmlRpcAccessListRemove` (2078–2087): remove the first occurrence of
+    /// each id, as `List.Remove` does, and answer how many were found — the
+    /// pin's `removedUsers`. An id the list holds once, asked for twice, is
+    /// removed once and counted once; the second pass finds no entry.
+    Remove(Vec<Uuid>),
+}
+
 /// The group branch one delta asks the frame to run (Q620). The gate answers
 /// the two reads only it holds — the outer gate (11149) and the owner drop
 /// (816–817) — and the frame runs the rest against the live `EstateInfo`: the
