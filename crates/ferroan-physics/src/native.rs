@@ -30220,7 +30220,6 @@ mod tests {
     /// collider set is what ends a live contact at the part door
     /// (`SceneObjectPart.cs` 3128), and a contact that was not re-checked has not
     /// ended, so this heartbeat posts nothing at all rather than an empty set.
-    /// all rather than an empty set.
     ///
     /// The middle assertion is the one that reddens a worker which dispatches
     /// anyway: the part was colliding on the heartbeat before, so a dispatch over
