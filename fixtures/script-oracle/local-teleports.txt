@@ -1,0 +1,219 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+engine InWorldz.Phlox
+script local-teleports-crossing.lsl a172bfe1c3f31e7087e5e4a2f554c6659d0e587c57d1107ea12a4bd1e72f274a
+script local-teleports-gate-severe.lsl a172bfe1c3f31e7087e5e4a2f554c6659d0e587c57d1107ea12a4bd1e72f274a
+script local-teleports-look-request.lsl 753702959679dbe953b113dd8547c928adf0a5f5ddf897608c2f228c9cad2eea
+script local-teleports-look-velocity.lsl 881b343a38910e3ef1642c8e2e0a8d094ea57078ddb515bc6a256203acddec26
+script local-teleports-look-seated-velocity.lsl 8eb84b883cb36ad9f64b111c7c8818b76c9ba89a321179823d76f9422207327f
+script local-teleports-no-fly-bit.lsl e20029565bf387904b71679b4b144e368722a233282db1235cee5a27aa099acf
+script local-teleports-no-packet.lsl 0d0ca566644c286aaa6f02ca286f96e5627d3c36836bcb6e05c7f4aceeab9a85
+script local-teleports-outside-high.lsl 618543538798224aee40afa47cbf6babfb699054db149cab1a2ed29238a708f2
+script local-teleports-outside-low.lsl 2efa2842a3fc94e0e7f615ca6f90d6e2e565358f2d7b88976c13cb7ca2a248b4
+script local-teleports-unseated.lsl 4c1e448cca2c32c8167cf52de3de83bec1b6ac4c970df7dc72e99b7584947fcb
+script local-teleports-bad-key.lsl 19b87562b5ada821a947c88fb9522e02a399c0f6168dad0a6fe96620bc02a16c
+script local-teleports-in-transit.lsl a172bfe1c3f31e7087e5e4a2f554c6659d0e587c57d1107ea12a4bd1e72f274a
+script local-teleports-permission-refused.lsl a172bfe1c3f31e7087e5e4a2f554c6659d0e587c57d1107ea12a4bd1e72f274a
+section crossing
+engine InWorldz.Phlox
+region Unit test region 1099511628032000 256000 256000 256 256 00000000-0000-0000-0000-000000000000
+part 00000000-0000-4000-8000-00000511c003 00000000-0000-4000-8000-00000511c004 0 0 0
+call 00000000-0000-4000-8000-00000511c001 40 60 5 1 -2 3 0 1 0 8
+terrain 20
+camera 1 0 0 1 0 0
+seat 128 128 25 false false false false
+land NO LAND 00000000-0000-0000-0000-000000000000 not-group-owned false false false
+estate 00000000-0000-4000-8000-00000511c003
+avatar 00000000-0000-4000-8000-00000511c001 40 60 21.05 true false false false
+avatar 00000000-0000-4000-8000-00000511c002 none
+packet 40 60 21.05 1 0 0 8208
+said 0 646f6e65
+run-state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+section gate-severe
+engine InWorldz.Phlox
+ossl OSFunctionThreatLevel = Severe
+region Unit test region 1099511628032000 256000 256000 256 256 00000000-0000-0000-0000-000000000000
+part 00000000-0000-4000-8000-00000511c003 00000000-0000-4000-8000-00000511c004 0 0 0
+call 00000000-0000-4000-8000-00000511c001 40 60 5 1 -2 3 0 1 0 8
+terrain 20
+camera 1 0 0 1 0 0
+seat 128 128 25 false false false false
+land NO LAND 00000000-0000-0000-0000-000000000000 not-group-owned false false false
+estate 00000000-0000-4000-8000-00000511c003
+avatar 00000000-0000-4000-8000-00000511c001 40 60 21.05 true false false false
+avatar 00000000-0000-4000-8000-00000511c002 none
+packet 40 60 21.05 1 0 0 8208
+said 0 646f6e65
+run-state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+section look-request
+engine InWorldz.Phlox
+region Unit test region 1099511628032000 256000 256000 256 256 00000000-0000-0000-0000-000000000000
+part 00000000-0000-4000-8000-00000511c003 00000000-0000-4000-8000-00000511c004 0 0 0
+call 00000000-0000-4000-8000-00000511c001 70 80 30 0 0 0 0 3 4 2
+terrain 20
+camera 1 0 0 1 0 0
+seat 128 128 25 false false false false
+land NO LAND 00000000-0000-0000-0000-000000000000 not-group-owned false false false
+estate 00000000-0000-4000-8000-00000511c003
+avatar 00000000-0000-4000-8000-00000511c001 70 80 30 false false false false
+avatar 00000000-0000-4000-8000-00000511c002 none
+packet 70 80 30 0 1 0 16
+said 0 646f6e65
+run-state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+section look-velocity
+engine InWorldz.Phlox
+region Unit test region 1099511628032000 256000 256000 256 256 00000000-0000-0000-0000-000000000000
+part 00000000-0000-4000-8000-00000511c003 00000000-0000-4000-8000-00000511c004 0 0 0
+call 00000000-0000-4000-8000-00000511c001 90 100 30 0 -2 0 1 0 0 5
+terrain 20
+camera 1 0 0 1 0 0
+seat 128 128 25 false false false false
+land NO LAND 00000000-0000-0000-0000-000000000000 not-group-owned false false false
+estate 00000000-0000-4000-8000-00000511c003
+avatar 00000000-0000-4000-8000-00000511c001 90 100 30 false false false false
+avatar 00000000-0000-4000-8000-00000511c002 none
+packet 90 100 30 0 -1 0 16
+said 0 646f6e65
+run-state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+section look-seated-velocity
+engine InWorldz.Phlox
+region Unit test region 1099511628032000 256000 256000 256 256 00000000-0000-0000-0000-000000000000
+part 00000000-0000-4000-8000-00000511c003 00000000-0000-4000-8000-00000511c004 0 0 0
+call 00000000-0000-4000-8000-00000511c001 90 100 30 0 -2 0 1 0 0 4
+terrain 20
+camera 1 0 0 1 0 0
+seat 128 128 25 false false false false
+land NO LAND 00000000-0000-0000-0000-000000000000 not-group-owned false false false
+estate 00000000-0000-4000-8000-00000511c003
+avatar 00000000-0000-4000-8000-00000511c001 90 100 30 false false false false
+avatar 00000000-0000-4000-8000-00000511c002 none
+packet 90 100 30 1 0 0 16
+said 0 646f6e65
+run-state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+section no-fly-bit
+engine InWorldz.Phlox
+region Unit test region 1099511628032000 256000 256000 256 256 00000000-0000-0000-0000-000000000000
+part 00000000-0000-4000-8000-00000511c003 00000000-0000-4000-8000-00000511c004 0 0 0
+call 00000000-0000-4000-8000-00000511c001 110 120 30 0 0 0 1 0 0 16
+terrain 20
+camera 1 0 0 1 0 0
+seat 128 128 25 false false false false
+land NO LAND 00000000-0000-0000-0000-000000000000 not-group-owned false false false
+estate 00000000-0000-4000-8000-00000511c003
+avatar 00000000-0000-4000-8000-00000511c001 110 120 30 false false false false
+avatar 00000000-0000-4000-8000-00000511c002 none
+packet 110 120 30 1 0 0 16
+said 0 646f6e65
+run-state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+section no-packet
+engine InWorldz.Phlox
+region Unit test region 1099511628032000 256000 256000 256 256 00000000-0000-0000-0000-000000000000
+part 00000000-0000-4000-8000-00000511c003 00000000-0000-4000-8000-00000511c004 0 0 0
+call 00000000-0000-4000-8000-00000511c001 130 140 30 1 -2 3 1 0 0 0
+terrain 20
+camera 1 0 0 1 0 0
+seat 128 128 25 false false false false
+land NO LAND 00000000-0000-0000-0000-000000000000 not-group-owned false false false
+estate 00000000-0000-4000-8000-00000511c003
+avatar 00000000-0000-4000-8000-00000511c001 130 140 30 false false false false
+avatar 00000000-0000-4000-8000-00000511c002 none
+said 0 646f6e65
+run-state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+section outside-high
+engine InWorldz.Phlox
+region Unit test region 1099511628032000 256000 256000 256 256 00000000-0000-0000-0000-000000000000
+part 00000000-0000-4000-8000-00000511c003 00000000-0000-4000-8000-00000511c004 0 0 0
+call 00000000-0000-4000-8000-00000511c001 300 60 30 5 -2 0 1 0 0 5
+terrain 20
+camera 1 0 0 1 0 0
+seat 128 128 25 false false false false
+land NO LAND 00000000-0000-0000-0000-000000000000 not-group-owned false false false
+estate 00000000-0000-4000-8000-00000511c003
+avatar 00000000-0000-4000-8000-00000511c001 255.9 60 30 false false false false
+avatar 00000000-0000-4000-8000-00000511c002 none
+packet 255.9 60 30 0 -1 0 16
+said 0 646f6e65
+run-state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+section outside-low
+engine InWorldz.Phlox
+region Unit test region 1099511628032000 256000 256000 256 256 00000000-0000-0000-0000-000000000000
+part 00000000-0000-4000-8000-00000511c003 00000000-0000-4000-8000-00000511c004 0 0 0
+call 00000000-0000-4000-8000-00000511c001 -20 60 30 5 2 0 1 0 0 5
+terrain 20
+camera 1 0 0 1 0 0
+seat 128 128 25 false false false false
+land NO LAND 00000000-0000-0000-0000-000000000000 not-group-owned false false false
+estate 00000000-0000-4000-8000-00000511c003
+avatar 00000000-0000-4000-8000-00000511c001 0.1 60 30 false false false false
+avatar 00000000-0000-4000-8000-00000511c002 none
+packet 0.1 60 30 0.9284767 0.37139067 0 16
+said 0 646f6e65
+run-state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+section unseated
+engine InWorldz.Phlox
+region Unit test region 1099511628032000 256000 256000 256 256 00000000-0000-0000-0000-000000000000
+part 00000000-0000-4000-8000-00000511c003 00000000-0000-4000-8000-00000511c004 0 0 0
+call 00000000-0000-4000-8000-00000511c002 40 60 5 1 -2 3 0 1 0 8
+terrain 20
+camera 1 0 0 1 0 0
+seat 128 128 25 false false false false
+land NO LAND 00000000-0000-0000-0000-000000000000 not-group-owned false false false
+estate 00000000-0000-4000-8000-00000511c003
+avatar 00000000-0000-4000-8000-00000511c001 128 128 25 false false false false
+avatar 00000000-0000-4000-8000-00000511c002 none
+said 0 646f6e65
+run-state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+section bad-key
+engine InWorldz.Phlox
+region Unit test region 1099511628032000 256000 256000 256 256 00000000-0000-0000-0000-000000000000
+part 00000000-0000-4000-8000-00000511c003 00000000-0000-4000-8000-00000511c004 0 0 0
+call not-a-key 40 60 5 1 -2 3 0 1 0 8
+terrain 20
+camera 1 0 0 1 0 0
+seat 128 128 25 false false false false
+land NO LAND 00000000-0000-0000-0000-000000000000 not-group-owned false false false
+estate 00000000-0000-4000-8000-00000511c003
+avatar 00000000-0000-4000-8000-00000511c001 128 128 25 false false false false
+avatar 00000000-0000-4000-8000-00000511c002 none
+said 0 646f6e65
+run-state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+section in-transit
+engine InWorldz.Phlox
+region Unit test region 1099511628032000 256000 256000 256 256 00000000-0000-0000-0000-000000000000
+part 00000000-0000-4000-8000-00000511c003 00000000-0000-4000-8000-00000511c004 0 0 0
+call 00000000-0000-4000-8000-00000511c001 40 60 5 1 -2 3 0 1 0 8
+terrain 20
+camera 1 0 0 1 0 0
+seat 128 128 25 false false false true
+land NO LAND 00000000-0000-0000-0000-000000000000 not-group-owned false false false
+estate 00000000-0000-4000-8000-00000511c003
+avatar 00000000-0000-4000-8000-00000511c001 128 128 25 false false false true
+avatar 00000000-0000-4000-8000-00000511c002 none
+said 0 646f6e65
+run-state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+section permission-refused
+engine InWorldz.Phlox
+region Unit test region 1099511628032000 256000 256000 256 256 00000000-0000-0000-0000-000000000000
+part 00000000-0000-4000-8000-00000511c003 00000000-0000-4000-8000-00000511c004 0 0 0
+call 00000000-0000-4000-8000-00000511c001 40 60 5 1 -2 3 0 1 0 8
+terrain 20
+camera 1 0 0 1 0 0
+seat 128 128 25 false false false false
+land NO LAND 00000000-0000-0000-0000-000000000000 not-group-owned false false false
+estate 00000000-0000-4000-8000-00000511c002
+avatar 00000000-0000-4000-8000-00000511c001 128 128 25 false false false false
+avatar 00000000-0000-4000-8000-00000511c002 none
+said 0 646f6e65
+run-state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
