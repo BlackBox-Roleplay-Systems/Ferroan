@@ -1134,8 +1134,10 @@ fn the_hit_answers_the_query_key_and_queues_the_landmarks_asset() {
         "the job's asset is the landmark row's own and not the script's"
     );
     assert_eq!(
-        job.query,
-        *query.as_bytes(),
+        job.ask,
+        crate::inventory_edits::LandmarkAsk::Dataserver {
+            query: *query.as_bytes(),
+        },
         "the job carries the call's key"
     );
     assert_eq!(job.asker, Uuid::from_u128(EDITS_SCRIPT_ITEM));
@@ -1418,9 +1420,8 @@ fn ask_and_answer(fetch: crate::inventory_edits::LandmarkFetch) -> (Vec<String>,
 /// an empty answer visible rather than merely absent.
 #[test]
 fn the_region_start_parks_for_the_pins_second_and_the_answer_carries_what_the_pin_posts() {
-    let (heard, sleep, ran_state_entry, finished) = ask_and_answer(
-        crate::inventory_edits::LandmarkFetch::Data(LANDMARK_TEXT.as_bytes().to_vec()),
-    );
+    let (heard, sleep, ran_state_entry, finished) =
+        ask_and_answer(landmark_data(LANDMARK_TEXT.as_bytes().to_vec()));
     assert!(
         !ran_state_entry,
         "the paused start's state_entry completed: the pin suspends the handler in the pause"
@@ -1454,12 +1455,8 @@ fn the_region_start_parks_for_the_pins_second_and_the_answer_carries_what_the_pi
     // the empty bracket and none is a wrong position.
     for fetch in [
         crate::inventory_edits::LandmarkFetch::Missing,
-        crate::inventory_edits::LandmarkFetch::Data(
-            b"Landmark version 2\nlocal_pos not-a-number 2 3\n".to_vec(),
-        ),
-        crate::inventory_edits::LandmarkFetch::Data(
-            b"Landmark version 2\nlocal_pos 1,500 2 3\n".to_vec(),
-        ),
+        landmark_data(b"Landmark version 2\nlocal_pos not-a-number 2 3\n".to_vec()),
+        landmark_data(b"Landmark version 2\nlocal_pos 1,500 2 3\n".to_vec()),
     ] {
         let (heard, ..) = ask_and_answer(fetch);
         assert_eq!(
@@ -1590,6 +1587,23 @@ fn edits_at_the_ceiling() -> Vec<u8> {
     body
 }
 
+/// One fetched landmark body, with the type code the asset service answers for a
+/// landmark row. The dataserver leg reads no type — its own scan matched the
+/// item's already (`LSLSystemAPI.cs` 5892) — so the code is carried and not
+/// looked at here; the teleport leg's replay is the caller that sets it to
+/// something else.
+fn landmark_data(data: Vec<u8>) -> crate::inventory_edits::LandmarkFetch {
+    landmark_data_of_type(ASSET_LANDMARK as i8, data)
+}
+
+/// The same fetch carrying another asset's type code. The teleport leg
+/// type-checks the asset as well as the inventory item it found
+/// (`LSLSystemAPI.cs` 4621) and the dataserver leg does not, so the two legs'
+/// answers to a wrong type differ and only the teleport leg's is witnessed here.
+fn landmark_data_of_type(type_code: i8, data: Vec<u8>) -> crate::inventory_edits::LandmarkFetch {
+    crate::inventory_edits::LandmarkFetch::Data { type_code, data }
+}
+
 /// The frame thread's own ceiling, and the second bound this row carries. The
 /// asset body is already bounded before the region's worker reads it —
 /// `asset.remote-body`, 16 MiB, `remote_asset.rs`'s `read_limited` — and this is
@@ -1612,11 +1626,7 @@ fn a_landmark_body_past_the_ceiling_answers_the_empty_text_and_reports() {
     );
     let before = crate::parcels::limit_hits(REGION_LANDMARK_TEXT_BYTES, "refuse");
 
-    let (heard, ..) = ask_and_answer(crate::inventory_edits::LandmarkFetch::Data(vec![
-        b'x';
-        LANDMARK_ROW_TEXT_BYTES
-            + 1
-    ]));
+    let (heard, ..) = ask_and_answer(landmark_data(vec![b'x'; LANDMARK_ROW_TEXT_BYTES + 1]));
     assert_eq!(
         heard,
         vec!["0:asked []".to_owned()],
@@ -1628,9 +1638,7 @@ fn a_landmark_body_past_the_ceiling_answers_the_empty_text_and_reports() {
         "the refusal did not report the ceiling"
     );
 
-    let (heard, ..) = ask_and_answer(crate::inventory_edits::LandmarkFetch::Data(
-        edits_at_the_ceiling(),
-    ));
+    let (heard, ..) = ask_and_answer(landmark_data(edits_at_the_ceiling()));
     assert_eq!(
         heard,
         vec![format!("0:asked [{LANDMARK_ANSWER}]")],
@@ -2048,5 +2056,426 @@ fn the_removal_posts_changed_inventory_and_not_to_the_script_that_removed_it() {
     assert!(
         own.iter().any(|line| line == "0:changed 1024"),
         "the start's own arrival change still rides, so the second run is not merely silent: {own:?}"
+    );
+}
+
+// ── llTeleportAgent's landmark leg (Q482e) ──────────────────────────────────
+
+/// The leg's own item names and the asset the shadowing landmark carries.
+/// `Q482eShadow` is on the prim **twice**, a notecard ahead of a landmark, and
+/// the order is the pin's code and not its suite: the scan breaks at the first
+/// item of that name whatever its type and only then type-checks it
+/// (`LSLSystemAPI.cs` 4615-4619), so the notecard shadows the landmark, and no
+/// pin test puts two items under one name —
+/// `AMissingLandmarkOrAnItemThatIsNotALandmarkMovesNobodyAndShoutsAnError`
+/// witnesses the two misses that share one sentence, a name the prim does not
+/// carry and a notecard's own. The dataserver leg's scan matches name and type
+/// together (`LSLSystemAPI.cs` 5892) and reaches the landmark, so the two legs
+/// answer the same prim differently and only the teleport leg's reading is the
+/// pin's here.
+const Q482E_LANDMARK: &str = "Q482eLandmark";
+const Q482E_SHADOW: &str = "Q482eShadow";
+const Q482E_SHADOW_ASSET: u128 = 0x4480_00a6;
+const Q482E_SHADOW_ITEM: u128 = 0x4480_00ba;
+
+/// The agent the leg moves and the look-at the script's own argument would
+/// carry. Both are distinctive rather than zero, so a spec that dropped either
+/// fails on its own line and not on a default that happens to match.
+const Q482E_AGENT: u128 = 0x4480_00c1;
+const Q482E_LOOK_AT: [f32; 3] = [0.25, 0.5, 0.75];
+
+/// The miss's three sentences, as literals and not as a rebuild of the leg's own
+/// `format!`: the two agreeing is the round trip the row's first checklist item
+/// refuses. Each is the pin's `ShoutError` body (4630) inside the
+/// `"Script error: "` prefix [`crate::notecard::script_error_shout`] adds, and
+/// the name each carries is the one the leg was asked about.
+const Q482E_MISS_LANDMARK: &str = concat!(
+    "Script error: llTeleportAgent: Could not find landmark 'Q482eLandmark' in the ",
+    "object's inventory."
+);
+const Q482E_MISS_SHADOW: &str = concat!(
+    "Script error: llTeleportAgent: Could not find landmark 'Q482eShadow' in the ",
+    "object's inventory."
+);
+const Q482E_MISS_ABSENT: &str = concat!(
+    "Script error: llTeleportAgent: Could not find landmark 'Q482eAbsent' in the ",
+    "object's inventory."
+);
+
+/// A script whose body holds its session and makes no scene call. The leg is
+/// called from the test and not from the script, because `llTeleportAgent`'s
+/// binding is Q482b's, and the rig owes two things: a held session for the
+/// shout to be posted to, and an inbox no other job is queued into.
+const LANDMARK_LEG_ASKER: &[u8] = br#"default {
+    state_entry() { llSleep(5000); }
+}"#;
+
+/// The budget a negative reading gets. A shout is posted to the script thread
+/// and reaches the sink asynchronously, so "heard nothing" can only be bounded
+/// and never proved; the budget is long enough for the thread to have run and
+/// short enough not to idle for [`WAIT`]. The miss cases beside it are the
+/// positive half — they show the shout does arrive when the leg makes one — so
+/// an empty reading here is the leg's silence and not the rig's.
+const NO_SHOUT: Duration = Duration::from_millis(2_000);
+
+/// The leg's prim: the row's script, one landmark the leg reads, and the
+/// shadowing pair in the pin's scan order.
+fn landmark_leg_part() -> crate::objects::ObjectPart {
+    let mut part = crate::xml::blank_part();
+    part.uuid = part_uuid();
+    part.link_num = 1;
+    part.name = "Prim".to_owned();
+    part.owner_id = owner_uuid();
+    part.items = vec![
+        item(
+            EDITS_SCRIPT_ITEM,
+            EDITS_SCRIPT_ASSET,
+            "script1",
+            ASSET_LSL,
+            INV_TYPE_LSL,
+        ),
+        item(
+            EDITS_LANDMARK_ITEM,
+            EDITS_LANDMARK_ASSET,
+            Q482E_LANDMARK,
+            ASSET_LANDMARK,
+            INV_LANDMARK,
+        ),
+        item(
+            EDITS_NOTECARD_ITEM,
+            EDITS_SCRIPT_ASSET,
+            Q482E_SHADOW,
+            ASSET_NOTECARD,
+            INV_NOTECARD,
+        ),
+        item(
+            Q482E_SHADOW_ITEM,
+            Q482E_SHADOW_ASSET,
+            Q482E_SHADOW,
+            ASSET_LANDMARK,
+            INV_LANDMARK,
+        ),
+    ];
+    part
+}
+
+/// The leg's frame, with no agent seated and no door installed: the miss cases
+/// reach neither.
+fn landmark_leg_frame() -> TerrainFrame {
+    edits_group_frame(vec![landmark_leg_part()], false, false)
+}
+
+/// What the teleport door recorded: every `(agent, spec)` the frame queued, in
+/// the order it queued them.
+type TeleportDoorRecording =
+    Arc<std::sync::Mutex<Vec<(Uuid, crate::server_teleport::ServerTeleport)>>>;
+
+/// The leg's frame with Q482c's teleport door installed and recording what the
+/// frame queued, so the answer leg's destination is read off the door and not
+/// off the scene's own presence map. `seated` logs the agent in; the unseated
+/// frame is the avatar who left, since Ferroan holds no deleted-presence state
+/// and a departure removes the presence (Q615).
+fn landmark_leg_door(seated: bool) -> (TerrainFrame, TeleportDoorRecording) {
+    let frame = landmark_leg_frame();
+    if seated {
+        login(
+            &frame,
+            Uuid::from_u128(Q482E_AGENT),
+            pose_at([128.0, 128.0, 25.0]),
+        );
+    }
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recording = Arc::clone(&seen);
+    frame
+        .set_server_teleport_sender(Arc::new(move |queued, spec| {
+            recording
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push((queued, spec));
+            true
+        }))
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the door installs");
+    (frame, seen)
+}
+
+/// The leg called directly, on the leg's prim and for `agent`.
+fn landmark_leg_call(frame: &TerrainFrame, agent: Uuid, name: &str) {
+    frame
+        .landmark_teleport(
+            Uuid::from_u128(EDITS_SCRIPT_ITEM),
+            frame
+                .local_id_of_uuid(part_uuid())
+                .expect("the leg's prim is not live"),
+            agent,
+            name.into(),
+            Q482E_LOOK_AT,
+        )
+        .expect("the frame is running");
+}
+
+/// A region start holding the leg's script on the leg's prim, and the sink's
+/// receiver beside it.
+fn landmark_leg_start() -> (TerrainFrame, std::sync::mpsc::Receiver<RegionNote>) {
+    let frame = landmark_leg_frame();
+    let item = crate::region_start::RegionScriptItem {
+        item_id: Uuid::from_u128(EDITS_SCRIPT_ITEM),
+        part_id: part_uuid(),
+        asset_id: Uuid::from_u128(EDITS_SCRIPT_ASSET),
+    };
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    frame
+        .start_region_script(item, LANDMARK_LEG_ASKER, true, sink, shipped_layout())
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the region start answered");
+    (frame, rx)
+}
+
+/// What the running script heard, polled to `budget` and breaking on the first
+/// say: one miss is one sentence and not a run of them.
+fn landmark_leg_heard(rx: &std::sync::mpsc::Receiver<RegionNote>, budget: Duration) -> Vec<String> {
+    let mut heard: Vec<String> = Vec::new();
+    let deadline = std::time::Instant::now() + budget;
+    while std::time::Instant::now() < deadline {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(RegionNote::Says(says)) => {
+                for say in says {
+                    heard.push(format!(
+                        "{}:{}",
+                        say.channel,
+                        String::from_utf8_lossy(&say.message)
+                    ));
+                }
+                break;
+            }
+            Ok(other) => panic!("the sink got {other:?}"),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(error) => panic!("the sink went quiet: {error}"),
+        }
+    }
+    heard
+}
+
+/// The sink's record, polled to `budget`. The answer is posted on the frame's
+/// inbox and the **frame thread** is the one that calls the sink, so a record
+/// read straight after the post is read before the frame has run and is empty
+/// whatever the leg answered; [`wait_frames`] is the other half of the same
+/// proof, and the miss cases above get it from [`landmark_leg_heard`]'s poll.
+fn landmark_leg_delivered(
+    seen: &TeleportDoorRecording,
+    budget: Duration,
+) -> Vec<(Uuid, crate::server_teleport::ServerTeleport)> {
+    let deadline = std::time::Instant::now() + budget;
+    loop {
+        let rows = seen
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if !rows.is_empty() || std::time::Instant::now() >= deadline {
+            return rows;
+        }
+        std::thread::yield_now();
+    }
+}
+
+/// The hit, end to end through the door: the named item is found, its asset is
+/// admitted, the call alone moves nobody, and the answer moves the agent to the
+/// region and position the landmark names. The position is the landmark's **own**
+/// and not the fold the dataserver leg posts, because
+/// `EntityTransferModule.RequestTeleportLandmark` carries `lm.Position` and the
+/// circuit's `CompareRegionHandles` is the only thing that may replace it.
+#[test]
+fn a_landmark_moves_the_agent_to_the_region_and_position_it_names() {
+    let (frame, seen) = landmark_leg_door(true);
+    let agent = Uuid::from_u128(Q482E_AGENT);
+    landmark_leg_call(&frame, agent, Q482E_LANDMARK);
+    let job = edits_job(&frame);
+    assert_eq!(
+        job.asset,
+        Uuid::from_u128(EDITS_LANDMARK_ASSET),
+        "the job's asset is the landmark row's own and not the script's"
+    );
+    assert_eq!(
+        job.ask,
+        crate::inventory_edits::LandmarkAsk::Teleport {
+            agent,
+            look_at: Q482E_LOOK_AT,
+        },
+        "the job carries the agent and the look-at the call was given"
+    );
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "the call alone moves nobody: the asset is read first and the frame does not wait"
+    );
+    frame
+        .landmark_fetched(job, landmark_data(LANDMARK_TEXT.as_bytes().to_vec()))
+        .expect("the answer posts");
+    assert_eq!(
+        landmark_leg_delivered(&seen, WAIT).as_slice(),
+        &[(
+            agent,
+            crate::server_teleport::ServerTeleport::Landmark {
+                region_id: Uuid::parse_str("6f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0")
+                    .expect("the fixture's identifier"),
+                region_handle: 4294967298000,
+                position: [128.5, 256.25, 40.0],
+                look_at: Q482E_LOOK_AT,
+            }
+        )],
+        "the door was not given the destination the landmark names"
+    );
+}
+
+/// The shadow: a notecard of the landmark's name ahead of the landmark, which
+/// the pin's scan breaks at. The leg shouts the miss and spends no queue slot,
+/// because the shout needs no asset and the read is not admitted for an item
+/// that is not a landmark.
+#[test]
+fn a_notecard_of_the_landmarks_name_shadows_it_and_shouts_the_miss() {
+    let (frame, rx) = landmark_leg_start();
+    landmark_leg_call(&frame, Uuid::from_u128(Q482E_AGENT), Q482E_SHADOW);
+    assert_eq!(
+        landmark_leg_heard(&rx, WAIT),
+        vec![format!("{DEBUG_CHANNEL}:{Q482E_MISS_SHADOW}")],
+        "the shadowing notecard did not produce the pin's miss"
+    );
+    assert!(
+        frame
+            .landmark_inbox()
+            .expect("the frame holds the landmark inbox")
+            .try_recv()
+            .is_err(),
+        "the shadow spent a queue slot on an item that is not a landmark"
+    );
+}
+
+/// A name the prim does not carry: the miss, on this frame, with no read
+/// admitted.
+#[test]
+fn a_name_the_prim_does_not_carry_shouts_the_miss() {
+    let (frame, rx) = landmark_leg_start();
+    landmark_leg_call(&frame, Uuid::from_u128(Q482E_AGENT), "Q482eAbsent");
+    assert_eq!(
+        landmark_leg_heard(&rx, WAIT),
+        vec![format!("{DEBUG_CHANNEL}:{Q482E_MISS_ABSENT}")],
+        "an absent name did not produce the pin's miss"
+    );
+    assert!(
+        frame
+            .landmark_inbox()
+            .expect("the frame holds the landmark inbox")
+            .try_recv()
+            .is_err(),
+        "an absent name spent a queue slot"
+    );
+}
+
+/// The four answers that leave the landmark null and are none of them the
+/// scan's: the service holds no asset, the asset is of another type, the body
+/// names no region and the body names no position. All four are the pin's miss
+/// and all four are the same sentence, because the pin's own code leaves `lm`
+/// null and falls into the one `if (lm == null)` at 4628; the decode's two
+/// refusals are its `FormatException` at 109-112, caught at 4627.
+#[test]
+fn every_answer_that_leaves_the_landmark_null_shouts_the_same_miss() {
+    let cases: Vec<(&str, crate::inventory_edits::LandmarkFetch)> = vec![
+        ("no asset", crate::inventory_edits::LandmarkFetch::Missing),
+        (
+            "another asset's type",
+            landmark_data_of_type(ASSET_NOTECARD as i8, LANDMARK_TEXT.as_bytes().to_vec()),
+        ),
+        (
+            "no region identifier",
+            landmark_data(b"Landmark version 2\nlocal_pos 1 2 3\n".to_vec()),
+        ),
+        (
+            "no position",
+            landmark_data(
+                b"Landmark version 2\nregion_id 6f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0\n".to_vec(),
+            ),
+        ),
+    ];
+    for (name, fetch) in cases {
+        let (frame, rx) = landmark_leg_start();
+        landmark_leg_call(&frame, Uuid::from_u128(Q482E_AGENT), Q482E_LANDMARK);
+        let job = edits_job(&frame);
+        frame
+            .landmark_fetched(job, fetch)
+            .expect("the answer posts");
+        assert_eq!(
+            landmark_leg_heard(&rx, WAIT),
+            vec![format!("{DEBUG_CHANNEL}:{Q482E_MISS_LANDMARK}")],
+            "the {name} answer did not produce the pin's miss"
+        );
+    }
+}
+
+/// The ceiling's second caller. The dataserver leg's own case above reads the
+/// counter's delta and posts the empty text; this one witnesses the same bound
+/// and the same report from the other leg, where the answer is the miss and not
+/// a text.
+#[test]
+fn a_body_past_the_ceiling_shouts_the_miss_and_reports_the_shared_bound() {
+    let _limits = crate::parcels::limits_lock();
+    let before = crate::parcels::limit_hits(REGION_LANDMARK_TEXT_BYTES, "refuse");
+    let (frame, rx) = landmark_leg_start();
+    landmark_leg_call(&frame, Uuid::from_u128(Q482E_AGENT), Q482E_LANDMARK);
+    let job = edits_job(&frame);
+    frame
+        .landmark_fetched(job, landmark_data(vec![b'x'; LANDMARK_ROW_TEXT_BYTES + 1]))
+        .expect("the answer posts");
+    assert_eq!(
+        landmark_leg_heard(&rx, WAIT),
+        vec![format!("{DEBUG_CHANNEL}:{Q482E_MISS_LANDMARK}")],
+        "a body past the ceiling did not produce the pin's miss"
+    );
+    assert_eq!(
+        crate::parcels::limit_hits(REGION_LANDMARK_TEXT_BYTES, "refuse"),
+        before + 1,
+        "the teleport leg did not report the ceiling the two legs share"
+    );
+}
+
+/// The avatar who left while the asset was read. The presence is re-checked on
+/// the answer's frame and not on the call's — `Scene.cs` 5461-5463 and
+/// `EntityTransferModule` 1645-1648 both answer a null or deleted presence with
+/// a silent return — so the leg moves nobody, and the log line is the only
+/// readout: the pin's miss is the scan's, and by the answer's frame the scan has
+/// already succeeded. The emptiness is read **after the frame has ticked**, and
+/// not straight after the post: read there it is empty because nothing has run
+/// yet, which is what the case beside it proves by moving the agent.
+#[test]
+fn an_avatar_who_left_while_the_asset_was_read_is_not_moved() {
+    let (frame, seen) = landmark_leg_door(false);
+    landmark_leg_call(&frame, Uuid::from_u128(Q482E_AGENT), Q482E_LANDMARK);
+    let job = edits_job(&frame);
+    frame
+        .landmark_fetched(job, landmark_data(LANDMARK_TEXT.as_bytes().to_vec()))
+        .expect("the answer posts");
+    wait_frames(&frame, 2);
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "an agent with no presence was moved"
+    );
+}
+
+/// A hit shouts nothing, read against [`NO_SHOUT`]'s budget and beside the miss
+/// cases above, which are the positive half of the same reading.
+#[test]
+fn a_hit_shouts_nothing() {
+    let (frame, rx) = landmark_leg_start();
+    landmark_leg_call(&frame, Uuid::from_u128(Q482E_AGENT), Q482E_LANDMARK);
+    let job = edits_job(&frame);
+    frame
+        .landmark_fetched(job, landmark_data(LANDMARK_TEXT.as_bytes().to_vec()))
+        .expect("the answer posts");
+    assert!(
+        landmark_leg_heard(&rx, NO_SHOUT).is_empty(),
+        "a hit shouts, and the pin's hit path sends no shout"
     );
 }

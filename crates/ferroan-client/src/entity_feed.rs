@@ -57,6 +57,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use ferroan_llsd::{Llsd, to_xml_spaced};
 use ferroan_protocol::msgs::improved_terse_object_update::{ObjectData, RegionData};
 use ferroan_protocol::msgs::{
     AgentAlertMessage, AlertMessage, AvatarAnimation, AvatarAppearance, AvatarSitResponse,
@@ -258,6 +259,32 @@ pub enum AvatarPacket {
     /// rides it (Q213). The frame stamps `AgentData.AgentID`; there is no
     /// session field for the circuit to add.
     InitiateDownload(Box<ferroan_protocol::msgs::InitiateDownload>),
+    /// `SendXferRequest` (Q738, P5.18g): the terrain upload's opening ask, for
+    /// the one viewer whose `terrain`/`upload filename` the region began. C#
+    /// builds it through `RequestXferPacket` and forces
+    /// `Header.Zerocoded = true` (`LLClientView.cs` 6049-6056), then
+    /// `OutPacket`s it on the `Asset` category; the template marks 156
+    /// `Zerocoded`, so the force agrees with the default the circuit gives and
+    /// the payload is zero-coded and reliable. The packet carries no
+    /// `AgentData` — its one block is `XferID`, with the viewer's own file name
+    /// in `Filename` — so there is no session field for the circuit to add.
+    RequestXfer(ferroan_protocol::msgs::RequestXfer),
+    /// `SendConfirmXfer` (Q738, P5.18g): the ack one uploaded `SendXferPacket`
+    /// earned. C# forces `Header.Zerocoded = true` here too
+    /// (`LLClientView.cs` 6061-6065) and the template marks 19 `Unencoded`, so
+    /// unlike `RequestXfer` above this is the one of the three whose coding the
+    /// pin overrides: zero-coded and reliable. `XferID.Packet` carries the
+    /// number the viewer sent with its last-packet bit still on, as
+    /// `XferReceive` (103, 129) passes it.
+    XferConfirm(ferroan_protocol::msgs::ConfirmXferPacket),
+    /// `SendAbortXferPacket` (Q738, P5.18g): the abort one refused upload ended
+    /// it with (`EstateTerrainXferHandler.cs` 144). C# does not build a packet
+    /// here — it hand-copies a 10-byte header whose first byte is
+    /// `Helpers.MSG_RELIABLE` with no zero coding, writes the id and a
+    /// zero result, and sends 22 bytes on the `Asset` category
+    /// (`LLClientView.cs` 3040-3059). The generated `AbortXfer` is those same 22
+    /// bytes, plain and reliable, so `encode_payload`'s defaults are the wire's.
+    XferAbort(ferroan_protocol::msgs::AbortXfer),
     /// `SendLandAccessListData` (Q651): one `ParcelAccessListReply` of the
     /// access or the ban bucket, built by the frame for the requesting viewer.
     /// C# writes it reliable on the task category (`OutPacket`,
@@ -476,6 +503,34 @@ pub fn triggered_sound(sound: &ferroan_scene::avatars::TriggeredSound) -> SoundT
 pub fn alert_message(text: &str) -> AlertMessage {
     let mut message = AlertMessage::default();
     message.alert_data.message = crate::arrival::string_to_bytes(text, 255);
+    message
+}
+
+/// `RestartModule.DoOneNotice`'s countdown notice (`RestartModule.cs`
+/// 203–217), written through `LLClientView.SendAlertMessage(message, info,
+/// extra)` (`LLClientView.cs` 3210–3223): the same `AlertMessage`
+/// [`alert_message`] builds, except its one `AlertInfo` block is filled.
+/// `AlertData.Message` and the block's `Message` are both
+/// `"RegionRestartSeconds"`, and the block's `ExtraParams` carry
+/// `Util.StringToBytes256` of the LLSD XML `OSDParser.SerializeLLSDXmlString`
+/// writes for `{NAME: <region name>, SECONDS: <seconds to the next rung>}` —
+/// [`to_xml_spaced`], in the map's insertion order, NAME before SECONDS as the
+/// pin's two `osd.Add` calls place them. Every field takes the same 255-byte
+/// bound `StringToBytes256` cuts at, so a long region name truncates the XML
+/// exactly where the pin's does.
+pub fn restart_notice(sim_name: &str, seconds: i32) -> AlertMessage {
+    const ID: &str = "RegionRestartSeconds";
+    let mut osd = Llsd::new_map();
+    osd.insert("NAME", Llsd::String(sim_name.to_owned()));
+    osd.insert("SECONDS", Llsd::Integer(seconds));
+    let xml_bytes = to_xml_spaced(&osd);
+    let xml = String::from_utf8_lossy(&xml_bytes);
+    let mut message = AlertMessage::default();
+    message.alert_data.message = crate::arrival::string_to_bytes(ID, 255);
+    message.alert_info = vec![ferroan_protocol::msgs::alert_message::AlertInfo {
+        message: crate::arrival::string_to_bytes(ID, 255),
+        extra_params: crate::arrival::string_to_bytes(&xml, 255),
+    }];
     message
 }
 
@@ -1411,6 +1466,49 @@ mod tests {
         let message = alert_message("one alert");
         assert!(message.alert_info.is_empty());
         assert_eq!(message.omitted_trailing_blocks, 0);
+    }
+
+    /// Q726: `restart_notice` is the `RestartModule.DoOneNotice` countdown
+    /// notice. The LLSD XML grammar is `ferroan-llsd`'s and tested there; this
+    /// pins the notice's own assembly — both message fields carry
+    /// `RegionRestartSeconds`, the one `AlertInfo` block is filled, and its
+    /// `ExtraParams` are the `{NAME, SECONDS}` document in the pin's insertion
+    /// order, NAME before SECONDS, each field cut at the same 255-byte bound
+    /// every other `StringToBytes256` field takes. A capture of a real
+    /// `RegionRestartSeconds` packet to compare the bytes against is pending
+    /// (AGENTS.md §7); none exists at the pin.
+    #[test]
+    fn the_restart_notice_fills_the_alert_and_its_llsd_extra_params() {
+        let notice = restart_notice("Test Region", 120);
+        // Both message fields carry the id, NUL-terminated like every field.
+        assert_eq!(notice.alert_data.message, b"RegionRestartSeconds\0");
+        assert_eq!(notice.alert_info.len(), 1, "the one filled AlertInfo block");
+        assert_eq!(notice.alert_info[0].message, b"RegionRestartSeconds\0");
+        // The ExtraParams are the LLSD XML of {NAME, SECONDS}, NAME first.
+        let xml = String::from_utf8_lossy(&notice.alert_info[0].extra_params);
+        let name_at = xml
+            .find("<key>NAME</key>")
+            .expect("the NAME key is written");
+        let seconds_at = xml
+            .find("<key>SECONDS</key>")
+            .expect("the SECONDS key is written");
+        assert!(
+            name_at < seconds_at,
+            "NAME is added before SECONDS, as the pin's two osd.Add calls place them"
+        );
+        assert!(xml.contains("<string>Test Region</string>"), "{xml}");
+        assert!(xml.contains("<integer>120</integer>"), "{xml}");
+        // The whole ExtraParams field obeys the 255-byte bound, so a region
+        // name long enough to overflow the XML truncates it at 254 bytes plus
+        // the terminator, exactly as `alert_message`'s content field does.
+        let long = restart_notice(&"r".repeat(300), 5);
+        let long_xml = &long.alert_info[0].extra_params;
+        assert_eq!(
+            long_xml.len(),
+            255,
+            "the bound cuts the XML at 254 bytes + NUL"
+        );
+        assert_eq!(long_xml[254], 0, "the terminator closes the cut field");
     }
 
     /// Q73: the alert the rez sends is the pinned capture's packet shape.

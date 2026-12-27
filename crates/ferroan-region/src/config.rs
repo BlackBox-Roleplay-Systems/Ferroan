@@ -64,6 +64,9 @@ use ferroan_diag::{self, Kind, TIMER_MILLISECONDS, TIMER_SECONDS};
 use ferroan_http::control_plane::{ControlPlaneAccess, ControlPlaneError};
 use uuid::Uuid;
 
+use crate::email::EmailConfig;
+use crate::smtp::{Secret, SmtpSettings, Tls};
+
 #[derive(Debug, thiserror::Error)]
 pub enum RegionConfigError {
     #[error(transparent)]
@@ -227,6 +230,17 @@ pub struct RegionConfig {
     /// `IgnoreEstatePaymentAccessControl`, the same shape for
     /// `DenyAnonymous` (EstateSettings.cs 156-159, 308).
     pub estate_ignore_anonymous: bool,
+    /// `AllowRegionRestartFromClient` under `[EstateManagement]`, as
+    /// `EstateManagementModule.Initialise` reads it (EstateManagementModule.cs
+    /// 59, 84-96): the field starts true, and with the section present the key
+    /// reads through `GetBoolean("AllowRegionRestartFromClient", true)`, so an
+    /// absent key is true and only `false` turns the viewer's `restart` off;
+    /// without the section the field keeps its initializer, true.
+    /// `HandleEstateRestartSimRequest` (758-762) sends
+    /// `Region restart has been disabled on this simulator.` and returns when it
+    /// is false. A value other than true or false stops startup, as the other
+    /// `[EstateManagement]` booleans here are.
+    pub allow_region_restart_from_client: bool,
     /// `DefaultDwellModule.Initialise` (`DwellModule.cs` 52-63): the `[Dwell]`
     /// section's `DwellModule` key. Without the section the module keeps its
     /// `m_Enabled` field initializer false (40) and answers no
@@ -469,6 +483,13 @@ pub struct RegionConfig {
     /// or `true`/`false` stops startup, as the pin's `GetInt`/`GetBoolean`
     /// throwing out of `Initialise` does.
     pub npc: ferroan_scene::npc::NpcModuleConfig,
+    /// `[SMTP]`: the region's email module and its outbound mail transport
+    /// (Q370b, P4.F3.6b). Unlike the module configs above, a value Nini refuses
+    /// does not stop startup: the pin logs one line and returns from
+    /// `Initialise`, leaving the module off, and this does the same. The DNS gate
+    /// at 156-161 is the one part that cannot run here, so
+    /// [`Self::resolve_email`] finishes the read at startup.
+    pub email: EmailSettings,
     /// `[Attachments]`: the region's attachments module verdicts (Q571b).
     /// Unlike `[NPC]`, a missing section leaves the module **on** — the
     /// `Initialise` else branch (`AttachmentsModule.cs` 74) sets `Enabled =
@@ -749,6 +770,20 @@ impl RegionConfig {
         Ok(())
     }
 
+    /// The DNS half of the email gate ([`settle_email_host`]): resolve the host
+    /// [`email_settings`] left pending through the region's resolver, then run the
+    /// reads the gate guards. Nothing here stops startup — a host that does not
+    /// resolve logs the pin's own line and leaves the module off, as the pin's
+    /// `Initialise` does.
+    pub async fn resolve_email(&mut self) {
+        settle_email_host(
+            &mut self.email,
+            &self.server,
+            &ferroan_services::grid::SystemDns,
+        )
+        .await;
+    }
+
     pub fn from_configs(server: &Config, regions: &Config) -> Result<Self, RegionConfigError> {
         let mut names = regions.section_names();
         let name = names.next().ok_or(RegionConfigError::RegionCount)?;
@@ -930,6 +965,7 @@ impl RegionConfig {
             Some(Uuid::nil()),
         )?;
         let (estate_ignore_minors, estate_ignore_anonymous) = estate_access_ignores(server)?;
+        let allow_region_restart_from_client = allow_region_restart_from_client(server)?;
         let dwell_module = dwell_module_enabled(server);
         let product_name = regions.get(name, "RegionType").unwrap_or("");
         if product_name.len() > 4096 {
@@ -1010,6 +1046,7 @@ impl RegionConfig {
             estate_owner,
             estate_ignore_minors,
             estate_ignore_anonymous,
+            allow_region_restart_from_client,
             dwell_module,
             staff_permissions,
             propagate_permissions,
@@ -1080,6 +1117,7 @@ impl RegionConfig {
             grid_economy_url,
             agent_capacity: agent_capacity(regions, name)?,
             npc: npc_config(server)?,
+            email: email_settings(server),
             attachments: attachments_config(server)?,
             inventory_access: server.get("Modules", "InventoryAccessModule")
                 == Some("BasicInventoryAccessModule"),
@@ -1760,6 +1798,571 @@ fn npc_config(server: &Config) -> Result<ferroan_scene::npc::NpcModuleConfig, Re
     Ok(config)
 }
 
+/// The level a line `EmailModule.Initialise` wrote carries (Q370b). `Initialise`
+/// writes `Error` and `Warning` only, and the fixture's own filter keeps those
+/// two words, so the level is part of what the recording compares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmailLogLevel {
+    Warning,
+    Error,
+}
+
+impl EmailLogLevel {
+    /// The word the pin's logger prefixes the line with.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Warning => "Warning",
+            Self::Error => "Error",
+        }
+    }
+}
+
+/// One line `EmailModule.Initialise` wrote (Q370b, P4.F3.6b).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmailLog {
+    pub level: EmailLogLevel,
+    /// The message with its `[EMAIL]: ` prefix, spelled the way the pin's
+    /// `FormattedLogValues` spells it: a null argument reads `(null)`, which is
+    /// why an absent `SMTP_SERVER_HOSTNAME` ends that line there.
+    pub text: String,
+}
+
+impl EmailLog {
+    fn warning(text: impl Into<String>) -> Self {
+        Self {
+            level: EmailLogLevel::Warning,
+            text: text.into(),
+        }
+    }
+
+    fn error(text: impl Into<String>) -> Self {
+        Self {
+            level: EmailLogLevel::Error,
+            text: text.into(),
+        }
+    }
+
+    /// `"{level} {text}"`, the shape `fixtures/email-config/observations.json`
+    /// records.
+    pub fn line(&self) -> String {
+        format!("{} {}", self.level.label(), self.text)
+    }
+}
+
+/// The `[SMTP]` section as `EmailModule.Initialise` reads it (Q370b,
+/// P4.F3.6b), at Pin10 `7dbaf74dd6` (`EmailModule.cs` 113-214).
+///
+/// Nothing here stops the start. The pin logs and returns from `Initialise`,
+/// leaving `m_Enabled` false, and this does the same: [`EmailSettings::config`]
+/// carries `enabled false` and [`Self::logs`] the lines the pin wrote, in order.
+///
+/// The read is in two halves because the pin's DNS gate is one.
+/// [`email_settings`] runs 115-161 and stops with [`Self::pending`] set;
+/// [`settle_email_host`] resolves that host and, when it resolves, runs
+/// 163-195. A host the grammar refuses, or that nothing resolves, logs the
+/// gate's own line and leaves everything the gate guards at its field initial,
+/// which is what the fixture's `early-return-sets-no-mask` records.
+#[derive(Clone)]
+pub struct EmailSettings {
+    /// The in-memory port's own settings (Q332), which is what
+    /// [`crate::email::EmailModule::new`] takes.
+    pub config: EmailConfig,
+    /// What the egress transport speaks to.
+    pub transport: SmtpSettings,
+    /// The host `new OSHHTPHost(SMTP_SERVER_HOSTNAME, true)` would resolve, or
+    /// `None` once [`settle_email_host`] has taken it or the gate already
+    /// refused.
+    pub pending: Option<String>,
+    /// `SMTP_SERVER_HOSTNAME` as the pin's field holds it (61 and 155): `None`
+    /// for the field's own null, which is what an absent key leaves, and
+    /// `Some` for the stored text, empty included. [`Self::transport`] carries
+    /// the same text as the `String` a connect needs; this keeps the two the
+    /// pin keeps apart, and a gate that refused never reads it.
+    pub smtp_server_hostname: Option<String>,
+    /// The `[SMTP]` text the reads the gate guards need, held because
+    /// [`RegionConfig::from_configs`] is synchronous and the resolution is not.
+    /// The pin reads the same `IConfig` after the gate; this is those values,
+    /// and a gate that refused never reads them. The section's size is bounded
+    /// where it is parsed, by `config.ini-bytes` and `config.expand-bytes`.
+    pub pending_read: std::collections::BTreeMap<String, String>,
+    /// The lines `Initialise` wrote, in order.
+    pub logs: Vec<EmailLog>,
+    /// `m_mailParseOptions` was built (140-143). Ferroan has one mailbox parser
+    /// and it is strict, so this records whether `Initialise` reached the line
+    /// that installs the pin's; the fixture's `parseOptions` reads `strict`
+    /// exactly where this is true.
+    pub parse_options: bool,
+    /// `m_checkSpecName` (146), which is computed from `internal_object_host`
+    /// rather than read. [`crate::email::EmailModule::new`] derives the same
+    /// value; this records that the computation ran.
+    pub check_spec_name: bool,
+    /// `m_SMTP_SslPolicyErrorsMask` as the pin leaves it (179-186), `None` when
+    /// the certificate block never ran. [`SmtpSettings::verify_chain`] and
+    /// [`SmtpSettings::verify_names`] are the two flags it is made from.
+    pub ssl_policy_mask: Option<i32>,
+    /// Whether `SMTP_SERVER_PASSWORD` was set at all. Nini answers the stored
+    /// text for a key that is present and empty and null for one that is absent,
+    /// so this is not [`SmtpSettings::password`]'s emptiness. The password
+    /// itself is never logged, never in an error and never in a Debug output.
+    pub password_set: bool,
+}
+
+impl EmailSettings {
+    /// The state a module whose `Initialise` never ran carries: the pin's field
+    /// initialisers (59-105).
+    fn initial() -> Self {
+        Self {
+            config: EmailConfig {
+                enabled: false,
+                host_name: String::new(),
+                inter_object_host: "lsl.opensim.local".to_owned(),
+                external_objects: true,
+                smtp: true,
+                owner_per_hour: 500,
+                prim_per_hour: 50,
+                smtp_per_day: 100,
+                smtp_addr_per_hour: 10,
+                // 153 computes the SMTP-address rate from the prim cap, not from
+                // the SMTP cap, and the field initial it starts from is 20.
+                smtp_addr_rate_per_hour: 20,
+                max_email_size: 4096,
+                max_queue: 50,
+                queue_timeout: 1800.0,
+                smtp_from: None,
+                start: 0.0,
+            },
+            transport: SmtpSettings {
+                host: String::new(),
+                port: 25,
+                tls: Tls::Auto,
+                login: String::new(),
+                password: Secret::new(String::new()),
+                verify_chain: true,
+                verify_names: true,
+                ehlo: String::new(),
+            },
+            pending: None,
+            smtp_server_hostname: None,
+            pending_read: std::collections::BTreeMap::new(),
+            logs: Vec::new(),
+            parse_options: false,
+            check_spec_name: false,
+            ssl_policy_mask: None,
+            password_set: false,
+        }
+    }
+
+    /// The clock reading `Initialise` bases its throttles on (204). The read
+    /// itself has no clock; the region supplies one when it builds the module.
+    pub fn with_start(mut self, start: f64) -> Self {
+        self.config.start = start;
+        self
+    }
+
+    /// The `catch` at 198-202: one `Error` line and the module off.
+    fn threw(&mut self, message: &str) {
+        self.logs.push(EmailLog::error(format!(
+            "[EMAIL]: DefaultEmailModule not configured: {message}"
+        )));
+        self.config.enabled = false;
+    }
+
+    /// The gate at 157-161. `configured` is the raw `SMTP_SERVER_HOSTNAME` text
+    /// or `None`, which the pin's logger renders `(null)`.
+    fn unresolved(&mut self, configured: Option<&str>) {
+        let shown = configured.unwrap_or("(null)");
+        self.logs.push(EmailLog::error(format!(
+            "[EMAIL]: could not resolve SMTP_SERVER_HOSTNAME {shown}"
+        )));
+        self.config.enabled = false;
+    }
+
+    /// 204-213: the module on.
+    fn enabled(&mut self) {
+        self.config.enabled = true;
+    }
+}
+
+/// Where a `[SMTP]` read comes from: the live section, or the snapshot
+/// [`email_settings`] took for the reads the DNS gate guards.
+///
+/// The two exist because the pin's gate splits `Initialise` across a `return`,
+/// and [`RegionConfig::from_configs`] is synchronous while resolving a host is
+/// not, so the second half cannot reach the `Config` that half one read. A
+/// snapshot of the nine keys is the whole of that second half, and this is the
+/// one place both halves read from, so the order, the defaults and Nini's throw
+/// text are the same on both sides of the gate.
+enum EmailRead<'a> {
+    Live(&'a Config),
+    Snapshot(&'a std::collections::BTreeMap<String, String>),
+}
+
+impl EmailRead<'_> {
+    fn get(&self, key: &str) -> Option<&str> {
+        match self {
+            EmailRead::Live(server) => server.get("SMTP", key),
+            EmailRead::Snapshot(held) => held.get(key).map(String::as_str),
+        }
+    }
+}
+
+/// Nini `GetBoolean` over `[SMTP]`, carrying the pin's own throw text. Nini reads
+/// `true` and `false` case insensitively and throws `ArgumentException` on any
+/// other value; `ferroan-config`'s parser has already trimmed the stored text as
+/// Nini's parser does, so the value the message names is the stored one.
+fn email_bool(read: &EmailRead<'_>, key: &str, default: bool) -> Result<bool, String> {
+    match read.get(key) {
+        None => Ok(default),
+        Some(text) => match text.to_ascii_lowercase().as_str() {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            _ => Err(format!(
+                "Alias value not found: {text}. Add it to the Alias property."
+            )),
+        },
+    }
+}
+
+/// Nini `GetInt` over `[SMTP]`, carrying the pin's own throw text.
+/// `Convert.ToInt32` throws `FormatException` on any text that is not a signed
+/// 32-bit integer, an empty value included; [`csharp_int`] is the pinned
+/// runtime's own rule over the stored text.
+fn email_int(read: &EmailRead<'_>, key: &str, default: i32) -> Result<i32, String> {
+    match read.get(key) {
+        None => Ok(default),
+        Some(text) => csharp_int(text)
+            .ok_or_else(|| format!("The input string '{text}' was not in a correct format.")),
+    }
+}
+
+/// Nini `GetString` over `[SMTP]`: absent keeps the default, and a key present
+/// and empty answers the empty string (measured on the pin's own Nini 0.9.2.16,
+/// as [`estates_config`] records for `[Estates]`).
+fn email_string(read: &EmailRead<'_>, key: &str, default: &str) -> String {
+    read.get(key).unwrap_or(default).to_owned()
+}
+
+/// The `[SMTP]` keys the reads after the DNS gate take: the eight inside
+/// `if (m_enableEmailToSMTP)` (163-182) and `email_max_size`, which the pin reads
+/// outside that branch (190-195).
+const POST_GATE_KEYS: [&str; 9] = [
+    "SMTP_SERVER_PORT",
+    "SMTP_SERVER_TLS",
+    "SMTP_SERVER_FROM",
+    "host_domain_header_from",
+    "SMTP_SERVER_LOGIN",
+    "SMTP_SERVER_PASSWORD",
+    "SMTP_VerifyCertChain",
+    "SMTP_VerifyCertNames",
+    "email_max_size",
+];
+
+/// The certificate policy mask the else branch at 186 stores: `~None`, every
+/// error the pin's `SslPolicyErrors` can carry allowed.
+const POLICY_ALL_MASK: i32 = -1;
+
+/// `EmailModule.Initialise` up to and including the DNS gate (115-161).
+///
+/// The result's [`EmailSettings::pending`] is `Some` only when the gate's grammar
+/// accepted the host: [`settle_email_host`] then resolves it and runs the reads
+/// after the gate. Every other outcome leaves the module off and
+/// [`EmailSettings::logs`] holding what the pin wrote.
+pub fn email_settings(server: &Config) -> EmailSettings {
+    let read = EmailRead::Live(server);
+    let mut settings = EmailSettings::initial();
+    // 115-117: no `[Startup]` section returns before the `try`, so nothing is
+    // logged and every field keeps its initial.
+    if !server.section_names().any(|name| name == "Startup") {
+        return settings;
+    }
+    // 119-120: a section naming another module returns. Nini's key names are
+    // case sensitive, so `EmailModule` is not `emailmodule`.
+    if server
+        .get("Startup", "emailmodule")
+        .unwrap_or("DefaultEmailModule")
+        != "DefaultEmailModule"
+    {
+        return settings;
+    }
+    // 125-127: no `[SMTP]` section returns inside the `try`, and the same.
+    if !server.section_names().any(|name| name == "SMTP") {
+        return settings;
+    }
+    // 129-130: `enabled` defaults to false, so a section without the key leaves
+    // the module off and logs nothing.
+    match email_bool(&read, "enabled", false) {
+        Ok(true) => {}
+        Ok(false) => return settings,
+        Err(message) => {
+            settings.threw(&message);
+            return settings;
+        }
+    }
+    let external_objects = match email_bool(&read, "enableEmailToExternalObjects", true) {
+        Ok(value) => value,
+        Err(message) => {
+            settings.threw(&message);
+            return settings;
+        }
+    };
+    let to_smtp = match email_bool(&read, "enableEmailToSMTP", true) {
+        Ok(value) => value,
+        Err(message) => {
+            settings.threw(&message);
+            return settings;
+        }
+    };
+    let prim_per_hour = match email_int(&read, "MailsToPrimAddressPerHour", 50) {
+        Ok(value) => value,
+        Err(message) => {
+            settings.threw(&message);
+            return settings;
+        }
+    };
+    let owner_per_hour = match email_int(&read, "MailsFromOwnerPerHour", 500) {
+        Ok(value) => value,
+        Err(message) => {
+            settings.threw(&message);
+            return settings;
+        }
+    };
+    settings.config.external_objects = external_objects;
+    settings.config.smtp = to_smtp;
+    settings.config.prim_per_hour = prim_per_hour;
+    settings.config.owner_per_hour = owner_per_hour;
+    // 140-143 and 145-146.
+    settings.parse_options = true;
+    settings.config.inter_object_host =
+        email_string(&read, "internal_object_host", "lsl.opensim.local");
+    settings.check_spec_name = settings.config.inter_object_host != "lsl.secondlife.com";
+
+    if to_smtp {
+        let smtp_per_day = match email_int(&read, "SMTP_MailsPerDay", 100) {
+            Ok(value) => value,
+            Err(message) => {
+                settings.threw(&message);
+                return settings;
+            }
+        };
+        // 152: the SMTP-address cap's default is the prim cap this read just
+        // took, not its own field initial.
+        let smtp_addr_per_hour = match email_int(&read, "MailsToSMTPAddressPerHour", prim_per_hour)
+        {
+            Ok(value) => value,
+            Err(message) => {
+                settings.threw(&message);
+                return settings;
+            }
+        };
+        settings.config.smtp_per_day = smtp_per_day;
+        settings.config.smtp_addr_per_hour = smtp_addr_per_hour;
+        // 153: the rate's numerator is the prim cap. The pin divides the prim cap
+        // here and not the SMTP cap; its own file records that.
+        settings.config.smtp_addr_rate_per_hour = prim_per_hour;
+
+        // 155: the host text, whose field initial is null.
+        let configured = read.get("SMTP_SERVER_HOSTNAME").map(str::to_owned);
+        settings.smtp_server_hostname = configured.clone();
+        settings.transport.host = configured.as_deref().unwrap_or_default().to_owned();
+        // 156-161: the gate. `HostUri::parse` is the `OSHHTPHost` constructor
+        // without its DNS step, so an empty host and one the grammar refuses are
+        // both refused here, with the pin's own line; a valid one is what
+        // `settle_email_host` resolves.
+        match ferroan_config::grid_info::HostUri::parse(configured.as_deref().unwrap_or("")) {
+            ferroan_config::grid_info::Parsed::Valid(host) => {
+                settings.pending = Some(host.host().to_owned());
+                // 163-195 read the same section, so their text is held here.
+                for key in POST_GATE_KEYS {
+                    if let Some(text) = read.get(key) {
+                        settings
+                            .pending_read
+                            .insert((*key).to_owned(), text.to_owned());
+                    }
+                }
+                settings.password_set = read.get("SMTP_SERVER_PASSWORD").is_some();
+                return settings;
+            }
+            ferroan_config::grid_info::Parsed::Empty
+            | ferroan_config::grid_info::Parsed::Invalid => {
+                settings.unresolved(configured.as_deref());
+                return settings;
+            }
+        }
+    } else {
+        // 186-187: the else branch sets the mask to every error allowed and says
+        // so.
+        settings.ssl_policy_mask = Some(POLICY_ALL_MASK);
+        settings.logs.push(EmailLog::warning(
+            "[EMAIL]: SMTP disabled, set enableEmailSMTP to enable",
+        ));
+    }
+    // 190-195 is the one read outside the branch, so it runs here too. 163-182
+    // belongs to the `if` and does not: a region whose section is off takes the
+    // size read and nothing else, and [`settle_email_host`] runs the SMTP reads
+    // on the path whose gate passed.
+    if email_size_read(&mut settings, &read) {
+        settings.enabled();
+    }
+    settings
+}
+
+/// 163-182, the reads inside the pin's `if (m_enableEmailToSMTP)`, over the text
+/// [`email_settings`] held. A value Nini refuses is the `catch` at 198-202 and the
+/// module off; the gate has already passed by the time this runs, so nothing here
+/// reverts a read. The answer is whether the module comes on.
+///
+/// Only the path whose gate passed takes these. The pin's `else` at 184-188 runs
+/// before 190 and reads none of them, so on the section-off path a malformed port,
+/// sender or certificate flag cannot throw, cannot fill `m_HostName` and cannot
+/// replace the mask 186 stores; [`email_size_read`] is all that path runs.
+fn email_smtp_reads(settings: &mut EmailSettings, read: &EmailRead<'_>) -> bool {
+    // `Convert.ToInt32` answers any signed 32-bit value, and the pin stores one
+    // outside [0, 65535] and fails at connect; [`SmtpSettings::port`] is the same
+    // text and [`crate::smtp`]'s connect refuses it there, so the module starts
+    // as the pin's does.
+    settings.transport.port = match email_int(read, "SMTP_SERVER_PORT", 25) {
+        Ok(value) => value,
+        Err(message) => {
+            settings.threw(&message);
+            return false;
+        }
+    };
+    match email_bool(read, "SMTP_SERVER_TLS", false) {
+        Ok(true) => settings.transport.tls = Tls::StartTls,
+        Ok(false) => settings.transport.tls = Tls::Auto,
+        Err(message) => {
+            settings.threw(&message);
+            return false;
+        }
+    }
+    // 166-169: the sender is read as text and parsed only when it is not empty.
+    // The pin's `m_HostName` is read between the two, so a sender MimeKit's
+    // strict parser refuses still leaves the host name the configured one; the
+    // order below is the pin's, and the parse is `crate::email::mailbox_strict`,
+    // the same rule `EmailModule::new` applies.
+    let sender = read
+        .get("SMTP_SERVER_FROM")
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned);
+    settings.config.host_name =
+        email_string(read, "host_domain_header_from", &settings.config.host_name);
+    if let Some(text) = sender.as_deref()
+        && crate::email::mailbox_strict(text).is_none()
+    {
+        settings.logs.push(EmailLog::error(format!(
+            "[EMAIL]: Invalid SMTP_SERVER_FROM {text}"
+        )));
+        return false;
+    }
+    settings.config.smtp_from = sender;
+    // The name the transport gives in `EHLO`. MailKit sends the machine's own and
+    // Ferroan has no portable way to read one; the configured host name is the
+    // identity the pin already puts in the `From:` address, and with none
+    // configured the mail host's own text stands, which is at least a valid
+    // domain. `docs/found/Q370b.md` records the difference.
+    settings.transport.ehlo = if settings.config.host_name.is_empty() {
+        settings.transport.host.clone()
+    } else {
+        settings.config.host_name.clone()
+    };
+    settings.transport.login = email_string(read, "SMTP_SERVER_LOGIN", "");
+    settings.transport.password = Secret::new(
+        read.get("SMTP_SERVER_PASSWORD")
+            .unwrap_or_default()
+            .to_owned(),
+    );
+    let verify_chain = match email_bool(read, "SMTP_VerifyCertChain", true) {
+        Ok(value) => value,
+        Err(message) => {
+            settings.threw(&message);
+            return false;
+        }
+    };
+    let verify_names = match email_bool(read, "SMTP_VerifyCertNames", true) {
+        Ok(value) => value,
+        Err(message) => {
+            settings.threw(&message);
+            return false;
+        }
+    };
+    settings.transport.verify_chain = verify_chain;
+    settings.transport.verify_names = verify_names;
+    // 179-182: the mask is the two flags inverted, which is what the pin's
+    // `smptValidateServerCertificate` compares against.
+    let mut mask = 0i32;
+    if !verify_chain {
+        mask |= crate::smtp::POLICY_CHAIN_ERRORS;
+    }
+    if !verify_names {
+        mask |= crate::smtp::POLICY_NAME_MISMATCH;
+    }
+    settings.ssl_policy_mask = Some(!mask);
+    true
+}
+
+/// 190-195, the one read the pin makes outside the SMTP branch and so on both
+/// paths. A value Nini refuses is the `catch` at 198-202 and the module off; the
+/// answer is whether the module comes on.
+fn email_size_read(settings: &mut EmailSettings, read: &EmailRead<'_>) -> bool {
+    // The size is read and clamped to the shipped default.
+    let size = match email_int(read, "email_max_size", 4096) {
+        Ok(value) => value,
+        Err(message) => {
+            settings.threw(&message);
+            return false;
+        }
+    };
+    settings.config.max_email_size = size;
+    if !(256..=1_000_000).contains(&size) {
+        settings.logs.push(EmailLog::warning(
+            "[EMAIL]: email_max_size out of range [256, 1000000], Changed to default 4096",
+        ));
+        settings.config.max_email_size = 4096;
+    }
+    true
+}
+
+/// The DNS half of the gate: resolve the host [`email_settings`] left pending,
+/// then run the reads it guards.
+///
+/// The pin resolves inside `new OSHHTPHost(..., true)` and so cannot be split;
+/// Ferroan splits it because [`RegionConfig::from_configs`] is synchronous and the
+/// region's DNS is not. `ferroan_services::grid::SystemDns` is
+/// `Util.GetHostFromDNS` (`Util.cs` 1774-1818) and is what the region uses; a test
+/// answers it without a resolver on the host. `Ok(None)` and `Err(())` are the
+/// pin's `return null` and its `catch`, and both leave `IsResolvedHost` clear, so
+/// both take the gate's refusal.
+pub async fn settle_email_host(
+    settings: &mut EmailSettings,
+    server: &Config,
+    resolver: &dyn ferroan_services::grid::DnsResolver,
+) {
+    let Some(host) = settings.pending.take() else {
+        return;
+    };
+    let resolved =
+        match tokio::time::timeout(ferroan_services::grid::DNS_TIMEOUT, resolver.lookup(&host))
+            .await
+        {
+            Ok(Ok(Some(_))) => true,
+            Ok(Ok(None)) | Ok(Err(())) | Err(_) => false,
+        };
+    if !resolved {
+        settings.unresolved(server.get("SMTP", "SMTP_SERVER_HOSTNAME"));
+        return;
+    }
+    // The snapshot is copied out because the read and the writes it drives are on
+    // the same value: nine short strings, and the alternative is a second borrow
+    // checker argument for a gate that has already passed.
+    let held = settings.pending_read.clone();
+    let read = EmailRead::Snapshot(&held);
+    // 163-182 then 190-195, in the pin's order, and the `&&` is its `catch`: a
+    // value Nini refuses in the SMTP reads returns before the size is read.
+    if email_smtp_reads(settings, &read) && email_size_read(settings, &read) {
+        settings.enabled();
+    }
+}
+
 /// The `[Map]`/`[Startup]` `WorldMapModule` key (Q740): whether the pin's
 /// world map module registers `IWorldMapModule` on the scene.
 ///
@@ -2305,6 +2908,34 @@ fn estate_ignore_key(config: &Config, key: &'static str) -> Result<bool, RegionC
             "true" => Ok(true),
             "false" => Ok(false),
             _ => Err(value("EstateManagement", key, "expected true or false")),
+        },
+    }
+}
+
+/// `[EstateManagement] AllowRegionRestartFromClient`, as
+/// `EstateManagementModule.Initialise` reads it (EstateManagementModule.cs
+/// 59, 84-96). Unlike the two ignore keys above, the field's initializer and
+/// the `GetBoolean` default are both true, so the key is true without the
+/// section as well as with it and an absent key; only an explicit `false` in a
+/// present section turns the viewer's `restart` off. The section is read under
+/// its own name only, as the pin's `source.Configs["EstateManagement"]` does.
+fn allow_region_restart_from_client(config: &Config) -> Result<bool, RegionConfigError> {
+    if !config
+        .section_names()
+        .any(|name| name == "EstateManagement")
+    {
+        return Ok(true);
+    }
+    match nonempty(config, "EstateManagement", "AllowRegionRestartFromClient") {
+        None => Ok(true),
+        Some(text) => match text.to_ascii_lowercase().as_str() {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            _ => Err(value(
+                "EstateManagement",
+                "AllowRegionRestartFromClient",
+                "expected true or false",
+            )),
         },
     }
 }
@@ -3350,6 +3981,70 @@ mod tests {
             assert!(
                 read(&server).is_err(),
                 "the pin's GetInt throws on {bad:?}, and startup stops"
+            );
+        }
+    }
+
+    /// Q726: `[EstateManagement] AllowRegionRestartFromClient`, as
+    /// `EstateManagementModule.Initialise` reads it (EstateManagementModule.cs
+    /// 59, 84–96 at Pin10 `7dbaf74dd6`): the field starts true, the section's
+    /// presence is what makes the key read at all, and the read is
+    /// `GetBoolean("AllowRegionRestartFromClient", true)`, so an absent key is
+    /// true and only `false` turns the viewer's `restart` off.
+    ///
+    /// The wire rows in this crate's binary reach two of the four outcomes —
+    /// the disabled answer's row sets `false`, and every other restart row runs
+    /// on the stock region, which carries no section. The absent key and the
+    /// refusal are read here because a resolver that answered false for an
+    /// absent key would disable the viewer's restart on every region that names
+    /// the section, and the shipped `RegionServerDefaults.ini` 636–645 names it
+    /// with the key commented out; no wire row would notice. An empty value is
+    /// the absent key's read and not a fourth outcome: `nonempty` trims and
+    /// drops it before the match, as it does for the section's other booleans.
+    #[test]
+    fn allow_region_restart_from_client_is_true_unless_the_key_says_false() {
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+        // No section at all: the stock region, and the field keeps its
+        // initializer.
+        assert!(read(&server()).unwrap().allow_region_restart_from_client);
+
+        // The section named and the key absent: `GetBoolean`'s own default,
+        // with another of the section's keys present so the section is there.
+        let mut keyed = server();
+        keyed.set(
+            "EstateManagement",
+            "IgnoreEstateMinorAccessControl",
+            "false",
+        );
+        assert!(
+            read(&keyed).unwrap().allow_region_restart_from_client,
+            "an absent key reads the default true, so a stock region with the \
+             section keeps the viewer's restart"
+        );
+
+        // The key spelled out, in both directions.
+        for (value, expected) in [("true", true), ("false", false)] {
+            let mut server = server();
+            server.set("EstateManagement", "AllowRegionRestartFromClient", value);
+            assert_eq!(
+                read(&server).unwrap().allow_region_restart_from_client,
+                expected,
+                "{value:?} is the key's own reading"
+            );
+        }
+
+        // An empty value is the absent key, not a refusal.
+        let mut empty = server();
+        empty.set("EstateManagement", "AllowRegionRestartFromClient", "");
+        assert!(read(&empty).unwrap().allow_region_restart_from_client);
+
+        // Anything else stops startup, as the section's other booleans do.
+        for bad in ["yes", "no", "0", "1", "true false"] {
+            let mut server = server();
+            server.set("EstateManagement", "AllowRegionRestartFromClient", bad);
+            assert!(
+                read(&server).is_err(),
+                "a value other than true or false stops startup on {bad:?}"
             );
         }
     }
@@ -7309,5 +8004,324 @@ mod tests {
             text.contains("<name>success</name><value><boolean>1</boolean>"),
             "the body ran to its answer: {text}"
         );
+    }
+
+    /// Q370b: the DNS gate's answer for the fixture. `127.0.0.1` is the only
+    /// name that resolves — every case that reaches the gate configures it —
+    /// and every other name, including the fixture's
+    /// `no.such.host.invalid.test`, answers `None`, the pin's `return null`.
+    /// Nothing here asks the host's resolver.
+    struct FixtureDns;
+
+    impl ferroan_services::grid::DnsResolver for FixtureDns {
+        fn lookup<'a>(
+            &'a self,
+            host: &'a str,
+        ) -> ferroan_services::grid::DnsFuture<'a, Option<std::net::IpAddr>> {
+            Box::pin(async move {
+                if host.eq_ignore_ascii_case("127.0.0.1") {
+                    Ok(Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)))
+                } else {
+                    Ok(None)
+                }
+            })
+        }
+    }
+
+    /// One recorded number, as the `f64` the pin's field held.
+    fn recorded_number(state: &serde_json::Value, field: &str, id: &str) -> f64 {
+        state[field]
+            .as_f64()
+            .unwrap_or_else(|| panic!("{id}: the recorded {field} is a number"))
+    }
+
+    /// One recorded number against the one this read produced.
+    ///
+    /// Not bit for bit, because serde_json 1.0.154's decimal parser is not always
+    /// correctly rounded: [Q569d](../../../../docs/found/Q569d.md) records two
+    /// fixtures where it reads a literal one f64 ulp below the value `str::parse`
+    /// reads, and `0.0011574074074074073` — the pin's `100 / 86400.0`
+    /// (`EmailModule.cs` 86) — is a third. The allowance is 64 ulps, which is
+    /// sixty-four times the parser's error and still far tighter than the
+    /// difference this comparison is here to catch: every rate the fixture
+    /// records is an integer over 3600 or over 86400, and two different such
+    /// quotients differ by at least one part in 5e10, so a wrong numerator or a
+    /// wrong denominator is refused by any allowance under that.
+    fn same_number(got: f64, want: f64, field: &str, id: &str) {
+        let worst = got.abs().max(want.abs());
+        assert!(
+            got == want || (got - want).abs() <= 64.0 * f64::EPSILON * worst,
+            "{id}: {field} is {got:?}, the pin recorded {want:?}"
+        );
+    }
+
+    /// Q370b: every `[SMTP]` case `tools/email-config-oracle` ran the pin's own
+    /// `EmailModule.Initialise` over (`EmailModule.cs` 113-214 at Pin10
+    /// `7dbaf74dd6`), against the two halves of the same read —
+    /// [`email_settings`] for 115-161 and [`settle_email_host`] for 163-213.
+    #[tokio::test]
+    async fn email_settings_match_the_email_config_oracle() {
+        let recorded: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/email-config/observations.json"
+        ))
+        .expect("the email-config fixture parses");
+        assert_eq!(
+            recorded["revision"].as_str(),
+            Some("7dbaf74dd6d4c520d31875b7e37a31fade29323a"),
+            "the fixture was recorded at the row's pin"
+        );
+        assert_eq!(
+            recorded["culture"].as_str(),
+            Some("en-US"),
+            "the fixture records the culture the oracle forced"
+        );
+        let cases = recorded["cases"].as_array().expect("the cases are a list");
+        let mut enabled_cases = 0usize;
+        for case in cases {
+            let id = case["id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("every case carries an id"));
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/email-config/cases")
+                .join(format!("{id}.ini"));
+            let ini = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path:?}: {error}"));
+            let server = Config::parse(&ini).unwrap_or_else(|error| panic!("{id}: {error}"));
+            let mut settings = email_settings(&server);
+            settle_email_host(&mut settings, &server, &FixtureDns).await;
+            let state = &case["state"];
+
+            // The module the fixture reflects is the row's, and the oracle
+            // records no case where `Initialise` threw: every difference below
+            // is a return the pin took, not one the harness raised.
+            assert_eq!(
+                state["moduleName"].as_str(),
+                Some("DefaultEmailModule"),
+                "{id}: the fixture records the row's module"
+            );
+            assert!(
+                state["thrown"].is_null(),
+                "{id}: the pin threw, which this comparison does not cover"
+            );
+
+            let enabled = state["enabled"].as_bool().expect("enabled is a bool");
+            assert_eq!(
+                settings.config.enabled, enabled,
+                "{id}: the module is on or off"
+            );
+            if enabled {
+                enabled_cases += 1;
+            }
+
+            assert_eq!(
+                settings.config.host_name,
+                state["hostName"].as_str().expect("hostName"),
+                "{id}: host_domain_header_from"
+            );
+            assert_eq!(
+                settings.config.inter_object_host,
+                state["interObjectHost"].as_str().expect("interObjectHost"),
+                "{id}: internal_object_host"
+            );
+            assert_eq!(
+                settings.check_spec_name,
+                state["checkSpecName"].as_bool().expect("checkSpecName"),
+                "{id}: m_checkSpecName, computed from the host above"
+            );
+            assert_eq!(
+                settings.config.external_objects,
+                state["externalObjects"].as_bool().expect("externalObjects"),
+                "{id}: enableEmailToExternalObjects"
+            );
+            assert_eq!(
+                settings.config.smtp,
+                state["smtp"].as_bool().expect("smtp"),
+                "{id}: enableEmailToSMTP"
+            );
+            assert_eq!(
+                settings.parse_options,
+                state["parseOptions"].as_str().expect("parseOptions") == "strict",
+                "{id}: the parse options were installed (140-143)"
+            );
+            assert_eq!(
+                settings.smtp_server_hostname.as_deref(),
+                state["serverHostname"].as_str(),
+                "{id}: SMTP_SERVER_HOSTNAME, null where the key is absent"
+            );
+
+            same_number(
+                f64::from(settings.transport.port),
+                recorded_number(state, "serverPort", id),
+                "SMTP_SERVER_PORT",
+                id,
+            );
+            assert_eq!(
+                matches!(settings.transport.tls, Tls::StartTls),
+                state["serverTls"].as_bool().expect("serverTls"),
+                "{id}: SMTP_SERVER_TLS"
+            );
+
+            // The pin's `SMTP_MAIL_FROM` is the parsed mailbox or null, and a
+            // sender MimeKit's strict parser refuses leaves it null and returns
+            // (168-171); [`crate::email::mailbox_strict`] is that parse.
+            let parsed = settings
+                .config
+                .smtp_from
+                .as_deref()
+                .and_then(crate::email::mailbox_strict);
+            assert_eq!(
+                parsed.as_ref().map(|mailbox| mailbox.text.as_str()),
+                state["from"].as_str(),
+                "{id}: MailboxAddress.ToString()"
+            );
+            assert_eq!(
+                parsed.as_ref().map(|mailbox| mailbox.address.as_str()),
+                state["fromAddress"].as_str(),
+                "{id}: MailboxAddress.Address"
+            );
+            // `SMTP_SERVER_LOGIN` is null in the pin's field when the key is
+            // absent and the stored text when it is not; MailKit reads it only
+            // through `IsNullOrEmpty` (497), so an absent key and an empty one
+            // are one answer to the transport and the two agree on every case
+            // the fixture records.
+            assert_eq!(
+                Some(settings.transport.login.as_str()).filter(|text| !text.is_empty()),
+                state["login"].as_str(),
+                "{id}: SMTP_SERVER_LOGIN"
+            );
+            assert_eq!(
+                settings.password_set,
+                state["passwordSet"].as_bool().expect("passwordSet"),
+                "{id}: whether SMTP_SERVER_PASSWORD was set at all"
+            );
+
+            for field in [
+                "maxEmailSize",
+                "maxQueue",
+                "queueTimeout",
+                "ownerPerHour",
+                "primPerHour",
+                "smtpMailsPerDay",
+                "smtpAddrPerHour",
+            ] {
+                same_number(
+                    got_number(&settings.config, field),
+                    recorded_number(state, field, id),
+                    field,
+                    id,
+                );
+            }
+            // The four rates are the caps over their denominators, and
+            // `smtpAddrRate` is the *prim* cap over 3600 (153) — the pin's own
+            // file records that.
+            same_number(
+                f64::from(settings.config.owner_per_hour) / 3600.0,
+                recorded_number(state, "ownerRate", id),
+                "m_MailsFromOwnerRate",
+                id,
+            );
+            same_number(
+                f64::from(settings.config.prim_per_hour) / 3600.0,
+                recorded_number(state, "primRate", id),
+                "m_MailsToPrimAddressRate",
+                id,
+            );
+            same_number(
+                f64::from(settings.config.smtp_per_day) / 86400.0,
+                recorded_number(state, "smtpRate", id),
+                "m_SMTP_MailsRate",
+                id,
+            );
+            same_number(
+                f64::from(settings.config.smtp_addr_rate_per_hour) / 3600.0,
+                recorded_number(state, "smtpAddrRate", id),
+                "m_MailsToSMTPAddressRate",
+                id,
+            );
+
+            let mask = state["sslPolicyMask"].as_i64();
+            assert_eq!(
+                settings.ssl_policy_mask.map(i64::from),
+                mask,
+                "{id}: m_SMTP_SslPolicyErrorsMask, null where the block never ran"
+            );
+
+            // 205-213 runs only on the path that enables the module, so a case
+            // the fixture records as disabled carries the field initials behind
+            // it: the count 0 and both expiries 0. Ferroan builds no module for
+            // a disabled case at all — the pin's `AddRegion` returns before
+            // `RegisterModuleInterface` (216-219), which is the missing-module
+            // answer `llEmail` already gives — so those three are witnessed by
+            // `enabled` above and, for the cases that are on, by the module
+            // below.
+            if enabled {
+                let module = crate::email::EmailModule::new(settings.config.clone())
+                    .unwrap_or_else(|| panic!("{id}: the module builds"));
+                assert!(module.enabled(), "{id}: the module is enabled");
+                assert_eq!(
+                    module.max_email_size(),
+                    settings.config.max_email_size,
+                    "{id}: the clamped size is the module's"
+                );
+                same_number(
+                    f64::from_bits(module.smtp_bits()),
+                    recorded_number(state, "smtpCountAtStart", id),
+                    "m_SMTPCount",
+                    id,
+                );
+                same_number(
+                    settings.config.queue_timeout,
+                    recorded_number(state, "queueExpiryAfter", id),
+                    "m_nextQueuesExpire - m_SMTPLastTime",
+                    id,
+                );
+                same_number(
+                    3600.0,
+                    recorded_number(state, "throttleExpiryAfter", id),
+                    "m_nextOwnerThrottlesExpire - m_SMTPLastTime",
+                    id,
+                );
+            } else {
+                for field in [
+                    "smtpCountAtStart",
+                    "queueExpiryAfter",
+                    "throttleExpiryAfter",
+                ] {
+                    same_number(0.0, recorded_number(state, field, id), field, id);
+                }
+            }
+
+            let got_logs: Vec<String> = settings.logs.iter().map(|log| log.line()).collect();
+            let want_logs: Vec<&str> = state["logs"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{id}: the recorded logs are a list"))
+                .iter()
+                .map(|log| {
+                    log.as_str()
+                        .unwrap_or_else(|| panic!("{id}: a log line is text"))
+                })
+                .collect();
+            assert_eq!(got_logs, want_logs, "{id}: the lines Initialise wrote");
+        }
+        assert!(
+            enabled_cases > 0 && enabled_cases < cases.len(),
+            "the fixture carries cases the module is on for and cases it is off for, \
+             and both were compared"
+        );
+    }
+
+    /// The seven caps and sizes a case records, read out of the settings the
+    /// same way for every one so a field added to `EmailConfig` without a case
+    /// for it fails here rather than going unwitnessed.
+    fn got_number(config: &crate::email::EmailConfig, field: &str) -> f64 {
+        match field {
+            "maxEmailSize" => f64::from(config.max_email_size),
+            "maxQueue" => f64::from(config.max_queue),
+            "queueTimeout" => config.queue_timeout,
+            "ownerPerHour" => f64::from(config.owner_per_hour),
+            "primPerHour" => f64::from(config.prim_per_hour),
+            "smtpMailsPerDay" => f64::from(config.smtp_per_day),
+            "smtpAddrPerHour" => f64::from(config.smtp_addr_per_hour),
+            other => panic!("the fixture records no {other} cap"),
+        }
     }
 }

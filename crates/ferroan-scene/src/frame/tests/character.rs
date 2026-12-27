@@ -321,12 +321,15 @@ fn jolt_scene() -> Scene {
 /// (`JoltScene.cs` 1214-1221) returns `terrainZ + standHalf + feetOffset +
 /// 0.01f` when `TryComputeUnbury` refuses the asked Z, and over this cell that is
 /// terrain 25.0 + stand half 1.05 + feet offset 0.0 + the 0.01 lift, bits
-/// `41d07ae1`, which is what the capture measured as `26.059999465942383`. The
-/// older `fixtures/root-arrival/exchanges.json` records `25.96000099182129` over
-/// a 24.9 m cell at `f67db54399` — one ULP above what an f32 24.9 m cell gives,
-/// a difference in the terrain sample and not in the lift — and is why this test
-/// reads the newer capture. The arrival over a record the frame already holds has
-/// its own test, `an_arrival_over_a_seated_record_answers_the_centre`.
+/// `41d07ae1`, which is what the capture measured as `26.059999465942383`.
+/// `fixtures/root-arrival/exchanges.json` stood at `f67db54399` over a 24.9 m
+/// cell, one ULP above what an f32 24.9 m cell gives — a difference in the terrain
+/// sample and not in the lift — and is why this test reads the newer capture. Q833
+/// regenerated it at this pin with both logins of one run, so its first login now
+/// carries this same centre and its second, which arrives a hair off a cell
+/// corner, carries the blend a hair under this cell's height. The arrival over a
+/// record the frame already holds has its own test,
+/// `an_arrival_over_a_seated_record_answers_the_centre`.
 ///
 /// The region is a Jolt one (Q829): [`jolt_scene`] resolves the owner from an ini
 /// that says `physics = Jolt`, which is the region the pin's `ArrivalCentreZ`
@@ -520,6 +523,149 @@ fn an_arrival_over_a_seated_record_answers_the_centre() {
          the actor's position onto it, as the pin's getter writes the actor \
          onto `m_pos` at the re-read that puts the centre on the wire"
     );
+}
+
+/// Q833: the terrain an arrival reads and the terrain the collision surface is
+/// cooked from are one number. That is the invariant `CreateAvatar`'s own comment
+/// states (`JoltScene.cs` 1180-1188 at Pin10) — "Heights agree with the collision
+/// surface because both come from that one field" — and it is what lets a centre
+/// and the ground the character then stands on be quoted as one fact.
+///
+/// Ferroan reaches that field by two routes, and the test is worth anything only
+/// because they are two. The scene blends the map it holds through
+/// [`ferroan_physics::terrain_height_at`], which clamps each of the four sample
+/// indices to the last real one instead of cooking a padded square; the worker
+/// answers through the square `pad_heightfield` cooked and posted, read by
+/// `Physics::scene_terrain_height_at`. On a slope, at the far edge and past it,
+/// the two agree bit for bit.
+#[test]
+fn the_arrivals_terrain_and_the_workers_cooked_field_are_one_number() {
+    let cells: Vec<f32> = (0..REGION_SIZE[1])
+        .flat_map(|_y| (0..REGION_SIZE[0]).map(move |x| 10.0 + x as f32 * 0.25))
+        .collect();
+    let config = Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n")
+        .expect("the rig's ini");
+    let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
+    physics.set_scene_terrain(&cells).expect("the terrain");
+    let map = Heightmap::from_cells(REGION_SIZE[0] as i32, REGION_SIZE[1] as i32, cells);
+    let last = (REGION_SIZE[0] - 1) as f32;
+    for (x, y) in [
+        (0.0, 0.0),
+        (104.5, 128.25),
+        (128.0 + 1.0e-4, 128.0 + 1.0e-4),
+        (last, 128.0),
+        (last + 0.5, 128.75),
+        (1024.0, -1024.0),
+    ] {
+        let scene_read =
+            ferroan_physics::terrain_height_at(map.width(), map.height(), map.cells(), x, y);
+        let cooked = physics
+            .scene_terrain_height_at(x, y)
+            .expect("the worker answers a terrain read");
+        assert_eq!(
+            scene_read.to_bits(),
+            cooked.to_bits(),
+            "the scene's blend and the worker's cooked field disagree at {x} {y}"
+        );
+    }
+}
+
+/// Q833's fault and its repair on a slope: the centre an arriving character is
+/// created at is `ArrivalCentreZ` over `TerrainHeightAt`'s blend, and the seat
+/// the stand-in's cell would have given is a different number here.
+///
+/// The expected terrain is the blend written out from the four samples the
+/// clamped position falls in (`JoltScene.cs` 269-282 at Pin10) and not read off
+/// the reader under test, and the expected cell seat is
+/// [`crate::walk::terrain_height`]'s — the read the stand-in keeps. A map whose
+/// four samples are all distinct, so a swapped corner moves the number, and
+/// 4 m across so the whole map is the region's edge.
+#[test]
+fn the_arrival_on_a_slope_lifts_to_the_blend_and_not_to_the_cell() {
+    use crate::frame::character::arrival_centre_lifted;
+
+    let cells: Vec<f32> = (0..16)
+        .map(|i| 8.0 + (i % 4) as f32 * 1.5 + (i / 4) as f32 * 0.37)
+        .collect();
+    let map = Heightmap::from_cells(4, 4, cells.clone());
+    let stand_half = stand_half_for(DEFAULT_AVATAR_SIZE);
+    let (extent_x, extent_y) = region_extent(Some(&map));
+    let asked_z = -5.0;
+
+    // Where the two reads answer different heights: a fractional cell, a slope
+    // point, the far edge, a position outside the map that the clamp pulls in, a
+    // hair off a corner — the shape a live run's second login takes — and the
+    // far row at the clamp, where the cooked field's duplicate row is the one
+    // the blend reads.
+    let apart = [
+        [0.5, 0.5, asked_z],
+        [1.25, 2.5, asked_z],
+        [2.999, 3.0, asked_z],
+        [-5.0, 2.5, asked_z],
+        [1.0001, 2.0001, asked_z],
+        [0.5, 3.999, asked_z],
+    ];
+    for position in apart {
+        let centre = arrival_centre_lifted(PoseOwner::Characters, Some(&map), position);
+        let terrain = pin_blend(&cells, position[0], position[1]);
+        assert_eq!(
+            centre,
+            [position[0], position[1], terrain + stand_half + 0.0 + 0.01],
+            "at {position:?} the centre is `ArrivalCentreZ` over the blend"
+        );
+        let cell_seat =
+            crate::walk::terrain_height(Some(&map), position, extent_x, extent_y) + stand_half;
+        assert_ne!(
+            centre[2],
+            cell_seat + 0.0 + 0.01,
+            "at {position:?} the blend and the stand-in's cell answer the same \
+             height, so this position witnesses nothing about Q833"
+        );
+    }
+
+    // Where the two agree, and each for a reason worth stating rather than by
+    // luck: an exact cell corner has no fraction to blend, and the cooked field's
+    // far row and far column both hold the last real sample, so the far corner
+    // and the clamp's own edge collapse the blend onto one cell. A live run's
+    // first login lands on the first of these, which is why its centre did not
+    // move when Q833 changed the read and the second one did.
+    let together = [
+        [0.0, 0.0, asked_z],
+        [3.5, 3.5, asked_z],
+        [3.999, 0.0, asked_z],
+    ];
+    for position in together {
+        let centre = arrival_centre_lifted(PoseOwner::Characters, Some(&map), position);
+        let cell_seat =
+            crate::walk::terrain_height(Some(&map), position, extent_x, extent_y) + stand_half;
+        assert_eq!(
+            centre[2],
+            cell_seat + 0.0 + 0.01,
+            "at {position:?} the blend and the cell answer one height"
+        );
+    }
+}
+
+/// `TerrainHeightAt` (`JoltScene.cs` 269-282 at Pin10) over a 4 m map, written
+/// out from the C# for the test above: the clamp on the cooked side
+/// `max(width, height) + 1`, the truncated cell and fraction, and the four
+/// samples blended left to right. The far row and column of the cooked field
+/// hold the last real sample, which is what the `min` below is.
+fn pin_blend(cells: &[f32], x: f32, y: f32) -> f32 {
+    let side = 5.0f32;
+    let limit = side - 1.001;
+    let x = x.clamp(0.0, limit);
+    let y = y.clamp(0.0, limit);
+    let x0 = x as usize;
+    let y0 = y as usize;
+    let fx = x - x0 as f32;
+    let fy = y - y0 as f32;
+    let at = |column: usize, row: usize| cells[row.min(3) * 4 + column.min(3)];
+    let h00 = at(x0, y0);
+    let h10 = at(x0 + 1, y0);
+    let h01 = at(x0, y0 + 1);
+    let h11 = at(x0 + 1, y0 + 1);
+    h00 * (1.0 - fx) * (1.0 - fy) + h10 * fx * (1.0 - fy) + h01 * (1.0 - fx) * fy + h11 * fx * fy
 }
 
 /// Q829's other half, and the one the merge queue's chat leg turned on: a region

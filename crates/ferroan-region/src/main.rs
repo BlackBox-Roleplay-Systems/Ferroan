@@ -1913,6 +1913,40 @@ fn request_terrain(
     queued(frame.request_terrain(agent, client_filename))
 }
 
+/// The (260) `terrain`/`upload filename` request (Q738, P5.18g): the packet's
+/// gate and the frame call. `LLClientView.cs` 11235-11262 asks
+/// `CanIssueEstateCommand(agentId, false)` at 11236 once for the whole `terrain`
+/// case, and `upload filename` (11252-11255) is one of the three cases of the
+/// switch inside it, so the upload's rights check is the download's, word for
+/// word; a gate failure is the pin's silent return (11262) — no alert, no
+/// `RequestXfer`, and the connection lives.
+///
+/// `HandleUploadTerrain` (`EstateManagementModule.cs` 1826-1856) runs no gate of
+/// its own, unlike the bake's `TerrainModule.cs` 1551. What it does run is the
+/// region's one-upload-at-a-time rule: it drops a place whose viewer left or
+/// whose last chunk is older than `TerrainUploadIdle` (1793, two minutes;
+/// 1831-1836), starts a `RequestXfer` when the place is free (1838-1850), and
+/// answers "Another Terrain Upload is in progress.  Please wait your turn!"
+/// (1853) when it is not. All three are the frame's, because only the frame
+/// thread holds the place and the live heightmap; this function carries the
+/// gate and nothing else. The frame call rides the inbound queue, whose
+/// full-queue refusal is the pin's packet-queue drop (`JobEngine.cs` 206-214)
+/// reported under the bound it already carries, and `queued` answers it as
+/// every frame call's is.
+fn upload_terrain(
+    frame: &TerrainFrame,
+    staff: StaffGate,
+    agent: Uuid,
+    client_filename: String,
+) -> SceneAnswer {
+    // The packet's gate (11236), the same ask the download takes and the
+    // upload's only one.
+    if !staff.can_issue_estate_command(agent) {
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    queued(frame.upload_terrain(agent, client_filename))
+}
+
 /// The (260) `setregiondebug` request (Q741): the gate and the two frame
 /// calls. `LLClientView.cs` 11202-11214 asks `CanIssueEstateCommand` first and
 /// converts the three parameter words; a gate failure is the pin's silent
@@ -2329,6 +2363,14 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         ferroan_client::agent_alert(self.viewer, &text, modal),
                     ));
                 }
+                // `RestartModule.DoOneNotice`'s countdown notice (Q726): the
+                // `SendAlertMessage` whose one `AlertInfo` block carries this
+                // region's name and the seconds to the next rung.
+                ferroan_scene::AvatarPacket::RestartNotice { sim_name, seconds } => {
+                    out.push(ferroan_client::AvatarPacket::Alert(
+                        ferroan_client::restart_notice(&sim_name, seconds),
+                    ));
+                }
                 ferroan_scene::AvatarPacket::SimStats(stats) => {
                     out.push(ferroan_client::AvatarPacket::SimStats(stats));
                 }
@@ -2522,6 +2564,22 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 // hands the packet over as it does `ParcelObjectOwners`.
                 ferroan_scene::AvatarPacket::InitiateDownload(packet) => {
                     out.push(ferroan_client::AvatarPacket::InitiateDownload(packet));
+                }
+                // The terrain upload's three packets (Q738). The frame built all
+                // three whole — `RequestXfer` from the machine's own
+                // `request_start_xfer`, the confirm and the abort from the
+                // packet the viewer sent — and none carries an `AgentData`
+                // block, so as the parcel media packets below there is no
+                // session for the circuit to stamp and the conversion hands each
+                // over as it does `InitiateDownload`.
+                ferroan_scene::AvatarPacket::RequestXfer(packet) => {
+                    out.push(ferroan_client::AvatarPacket::RequestXfer(packet));
+                }
+                ferroan_scene::AvatarPacket::XferConfirm(packet) => {
+                    out.push(ferroan_client::AvatarPacket::XferConfirm(packet));
+                }
+                ferroan_scene::AvatarPacket::XferAbort(packet) => {
+                    out.push(ferroan_client::AvatarPacket::XferAbort(packet));
                 }
                 ferroan_scene::AvatarPacket::ParcelObjectOwners(packet) => {
                     out.push(ferroan_client::AvatarPacket::ParcelObjectOwners(packet));
@@ -4959,6 +5017,694 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// Q726: the (260) `restart` packet on a region whose `[EstateManagement]`
+    /// refuses client restarts. The dispatch arm's estate gate (LLClientView.cs
+    /// 11127) admits the owner the `[Estates]` default names, and
+    /// `HandleEstateRestartSimRequest` (EstateManagementModule.cs 758–785) then
+    /// answers the disabled branch at 762: `Region restart has been disabled on
+    /// this simulator.` to `remoteClient`, the requesting root alone, and not to
+    /// every root as the all-roots notices do (docs/found/Q726.md). The alert is
+    /// the `AlertMessage` `SendAlertMessage` writes (LLClientView.cs
+    /// 3210–3223), read here by `recv_alert`. The delay never builds a ladder:
+    /// restarts are off, so the arm answers before the countdown runs.
+    #[tokio::test]
+    async fn a_260_restart_packet_when_the_region_disables_restarts_alerts_the_owner_alone() {
+        use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+            "[EstateManagement]\nAllowRegionRestartFromClient=false\n".to_owned(),
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"restart".to_vec();
+        // A positive delay: restarts are disabled, so the arm answers the alert
+        // and no ladder is built (762).
+        message.param_list.push(ParamList {
+            parameter: b"120".to_vec(),
+        });
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&socket, &message, 3).await;
+
+        let (text, _reliable, _zerocoded, _info, _id) = recv_alert(&socket).await;
+        assert_eq!(text, "Region restart has been disabled on this simulator.");
+        harness.finish().await.unwrap();
+    }
+
+    /// Q726: the gate is the `restart` case's first statement (LLClientView.cs
+    /// 11127) and its failure is the pin's silent return at 11129 — a stranger's
+    /// packet posts nothing, alerts nothing, and `HandleEstateRestartSimRequest`
+    /// never runs, so even on a region that disables restarts the stranger is not
+    /// told. The window is the path the admitted owner took in the test above, so
+    /// a stray alert would arrive well inside it.
+    #[tokio::test]
+    async fn a_strangers_restart_packet_alerts_nothing_when_restarts_are_disabled() {
+        use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+            "[EstateManagement]\nAllowRegionRestartFromClient=false\n".to_owned(),
+        )
+        .await;
+        let stranger = harness.admit_other().await;
+        let socket = open(&harness, stranger).await;
+        movement(&socket, stranger, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"restart".to_vec();
+        message.param_list.push(ParamList {
+            parameter: b"120".to_vec(),
+        });
+        message.agent_data.agent_id = stranger.agent_id;
+        message.agent_data.session_id = stranger.session_id;
+        send(&socket, &message, 3).await;
+
+        let mut alerts = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == ferroan_protocol::msgs::AlertMessage::ID {
+                    alerts.push(packet.id);
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(
+            alerts.is_empty(),
+            "the gate's silent return answered with {alerts:?}"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// The gate every test in this binary that installs the estate restart worker
+    /// or arms the region's restart door holds (Q726).
+    ///
+    /// Both are process-global slots: `estate_restart::spawn` replaces the one
+    /// command sender and `region_restart::arm` the one request sender, and each
+    /// arm drops the sender the slot held. Libtest runs bodies in parallel in one
+    /// binary, so two of these rows at once would drive each other's ladder and
+    /// read each other's door — and a dropped sender turns the waiting row's
+    /// `changed` into a closed channel rather than a restart, which is why the
+    /// rows below name that outcome instead of reading it as an answer.
+    /// `serve` arms the door on its first statement, so the row that drives
+    /// `serve` holds this gate for the same reason as the wire rows.
+    ///
+    /// A `tokio` mutex and not `std`'s, for the hazard `lock_diag_serial`'s own
+    /// doc records: this guard is held across awaits, and a `std` guard across
+    /// an await point blocks the runtime thread the worker it waits on needs.
+    async fn hold_restart_slots() -> tokio::sync::MutexGuard<'static, ()> {
+        static GATE: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+        GATE.get_or_init(|| tokio::sync::Mutex::new(()))
+            .lock()
+            .await
+    }
+
+    /// The next `AlertMessage` datagram on a socket, decoded whole: the
+    /// countdown notice's readout is its one `AlertInfo` block's `ExtraParams`,
+    /// which `recv_alert` drops. The loop reads and drops every other packet as
+    /// `recv_alert` does, since an arrival's land packets and the throttle's
+    /// retransmits share the socket with the alert.
+    async fn recv_alert_message(
+        socket: &tokio::net::UdpSocket,
+    ) -> ferroan_protocol::msgs::AlertMessage {
+        use ferroan_protocol::msgs::AlertMessage;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == AlertMessage::ID {
+                    return packet.decode::<AlertMessage>().unwrap();
+                }
+            }
+        })
+        .await
+        .expect("the case answers with an alert")
+    }
+
+    /// A frame carrying this region's live name, the shape the pin leaves after
+    /// the settings and the estate are loaded and before any login. The
+    /// countdown notice carries the name the frame reads off its model, and a
+    /// frame that never installed one would make the notice's `NAME` assertion
+    /// vacuous.
+    async fn named_frame(name: &str) -> Arc<TerrainFrame> {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        frame
+            .set_region_info_model(ferroan_scene::region_info::RegionInfoModel {
+                sim_name: name.to_owned(),
+                ..Default::default()
+            })
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+    }
+
+    /// One countdown notice off the wire: both message fields carry
+    /// `RegionRestartSeconds`, the one `AlertInfo` block is filled, and its
+    /// `ExtraParams` are the `{NAME, SECONDS}` document in the pin's insertion
+    /// order — NAME before SECONDS, as the pin's two `osd.Add` calls place them
+    /// (`RestartModule.cs` 203–217) — carrying this region's live name and the
+    /// rung's seconds. Read off the packet and not off the builder, so the
+    /// region's own mapping of the frame's `RestartNotice` onto the
+    /// `SendAlertMessage` is on the path this asserts.
+    fn assert_restart_notice(
+        alert: &ferroan_protocol::msgs::AlertMessage,
+        name: &str,
+        seconds: i32,
+    ) {
+        assert_eq!(
+            alert.alert_data.message, b"RegionRestartSeconds\0",
+            "the alert's own message"
+        );
+        assert_eq!(alert.alert_info.len(), 1, "the one filled AlertInfo block");
+        assert_eq!(
+            alert.alert_info[0].message, b"RegionRestartSeconds\0",
+            "the block's message"
+        );
+        let xml = String::from_utf8_lossy(&alert.alert_info[0].extra_params);
+        let name_at = xml
+            .find("<key>NAME</key>")
+            .unwrap_or_else(|| panic!("the notice has no NAME key: {xml}"));
+        let seconds_at = xml
+            .find("<key>SECONDS</key>")
+            .unwrap_or_else(|| panic!("the notice has no SECONDS key: {xml}"));
+        assert!(name_at < seconds_at, "NAME is added before SECONDS: {xml}");
+        assert!(
+            xml.contains(&format!("<string>{name}</string>")),
+            "the region's live name: {xml}"
+        );
+        assert!(
+            xml.contains(&format!("<integer>{seconds}</integer>")),
+            "the rung's seconds: {xml}"
+        );
+    }
+
+    /// Q726: the `restart` packet on a region that admits client restarts — the
+    /// enabled branch of the dispatch arm (`EstateManagementModule.cs` 783,
+    /// `ScheduleRestart`) — walked end to end through the production worker.
+    /// `estate_restart::spawn` installs the command slot over this region's
+    /// frame, the packet's delay reaches the ladder, the first rung's notice goes
+    /// to **every** root client as `DoOneNotice`'s `ForEachRootClient` walk
+    /// (`RestartModule.cs` 211–213) reaches it, and the ladder's last hop opens
+    /// the region's restart door (`region_restart::request`, the one door the
+    /// pin's `RestartNow` at 180–185 reaches).
+    ///
+    /// The countdown is one second, the only positive delay whose whole ladder
+    /// runs inside a test: `ScheduleRestart` walks a countdown down by 120 above
+    /// 300, by 30 above 30 and by 15 below that (143–156), so every longer delay
+    /// waits at least fifteen seconds for its next rung. One builds the single
+    /// rung `[1]`, whose notice carries `SECONDS=1` and whose interval against
+    /// the empty ladder behind it is that one second; the timer then draws an
+    /// empty ladder, which is the pin's restart.
+    #[tokio::test]
+    async fn a_restart_packet_with_restarts_enabled_notices_every_root_and_opens_the_door() {
+        use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
+
+        let _slots = hold_restart_slots().await;
+        let frame = named_frame("Q726 Restart Region").await;
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let owner_socket = open(&harness, owner).await;
+        movement(&owner_socket, owner, 2).await;
+        wait_arrival(&owner_socket).await;
+        // The second root holds no estate command, and the walk reaches it
+        // anyway: `ForEachRootClient` reads no permission, so a notice sent to
+        // the requester alone would answer nothing here.
+        let other = harness.admit_other().await;
+        let other_socket = open(&harness, other).await;
+        movement(&other_socket, other, 2).await;
+        wait_arrival(&other_socket).await;
+
+        // The door the ladder's last hop asks, armed before the worker so the
+        // request lands on a receiver this row holds.
+        let mut door = ferroan_region::region_restart::arm();
+        ferroan_region::estate_restart::spawn(Some(Arc::clone(&frame)));
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"restart".to_vec();
+        message.param_list.push(ParamList {
+            parameter: b"1".to_vec(),
+        });
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&owner_socket, &message, 3).await;
+
+        for socket in [&owner_socket, &other_socket] {
+            let alert = recv_alert_message(socket).await;
+            assert_restart_notice(&alert, "Q726 Restart Region", 1);
+        }
+
+        // The ladder's last hop, one second after the rung's notice armed it.
+        // A closed read end is a third outcome and not a restart: `changed`
+        // answers `Err` when every sender is gone, which reads here as a row
+        // taking the slot out from under this one rather than as a ladder that
+        // stopped. Naming it keeps the row from reporting a closed channel as
+        // "the countdown reached the door".
+        match tokio::time::timeout(Duration::from_secs(10), door.changed()).await {
+            Err(elapsed) => panic!(
+                "the countdown did not reach the region's restart door in ten seconds: {elapsed:?}"
+            ),
+            Ok(Err(closed)) => {
+                panic!("the restart door's read end closed before the ladder asked it: {closed}")
+            }
+            Ok(Ok(())) => assert!(
+                *door.borrow_and_update(),
+                "the door was asked to restart the region"
+            ),
+        }
+        ferroan_region::region_restart::disarm();
+        harness.finish().await.unwrap();
+    }
+
+    /// Q726: the `-1` delay on the enabled branch
+    /// (`EstateManagementModule.cs` 769–777 into `DelayRestart`,
+    /// `RestartModule.cs` 260–283). A countdown whose first rung stands a thirty
+    /// second timer, so the delay finds one standing and the cap allows it: the
+    /// pin notifies every root client with its own text (267–270, through
+    /// `SendNotificationToUsersInRegion`, `DialogModule.cs` 189–195) and then
+    /// resumes the pristine ladder with the delay's hour added. The notification
+    /// is the delay's only wire effect — the resumed ladder's head is popped
+    /// without a notice (280), which `delay_notifies_and_resumes_the_original_ladder`
+    /// holds in the ladder's own rows — and it reaches every root, where the
+    /// disabled branch's alert reaches the requester alone.
+    #[tokio::test]
+    async fn a_minus_one_restart_packet_notifies_every_root_that_the_restart_is_delayed() {
+        use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
+
+        let _slots = hold_restart_slots().await;
+        let frame = named_frame("Q726 Restart Region").await;
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let owner_socket = open(&harness, owner).await;
+        movement(&owner_socket, owner, 2).await;
+        wait_arrival(&owner_socket).await;
+        let other = harness.admit_other().await;
+        let other_socket = open(&harness, other).await;
+        movement(&other_socket, other, 2).await;
+        wait_arrival(&other_socket).await;
+
+        let mut door = ferroan_region::region_restart::arm();
+        ferroan_region::estate_restart::spawn(Some(Arc::clone(&frame)));
+
+        // `build_ladder(120)` is `[120, 90, 60, 30, 15]`, whose head's interval
+        // against the next rung is thirty seconds, so the timer stands while the
+        // delay is sent and the row reads the first notice first.
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"restart".to_vec();
+        message.param_list.push(ParamList {
+            parameter: b"120".to_vec(),
+        });
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&owner_socket, &message, 3).await;
+        let notice = recv_alert_message(&owner_socket).await;
+        assert_restart_notice(&notice, "Q726 Restart Region", 120);
+
+        // The delay: `-1` is the pin's own argument for it (769).
+        let mut delayed = EstateOwnerMessage::default();
+        delayed.method_data.method = b"restart".to_vec();
+        delayed.param_list.push(ParamList {
+            parameter: b"-1".to_vec(),
+        });
+        delayed.agent_data.agent_id = owner.agent_id;
+        delayed.agent_data.session_id = owner.session_id;
+        send(&owner_socket, &delayed, 4).await;
+
+        let expected = b"/Region restart has been delayed.\0".to_vec();
+        for (expect, socket) in [(owner, &owner_socket), (other, &other_socket)] {
+            let alerts = alert_datagrams(socket, 1).await;
+            assert_eq!(alerts.len(), 1, "one notification to each root");
+            assert_eq!(
+                alerts[0].agent_data.agent_id, expect.agent_id,
+                "the receiving viewer's own id (3240)"
+            );
+            assert!(
+                !alerts[0].alert_data.modal,
+                "SendAgentAlertMessage(message, false)"
+            );
+            assert_eq!(
+                alerts[0].alert_data.message, expected,
+                "the delay's own text, with the slash the builder prepends"
+            );
+        }
+        // The delay pushed the restart out by the hour; it did not run one, so
+        // the door this row armed stays shut. `changed` answers on a send and
+        // not on a value, so a countdown that reached its last hop inside the
+        // window resolves it, and a read end another row closed is neither an
+        // answer nor a silence: `is_err` is true only for the timeout, and the
+        // message carries what the door did answer with.
+        let quiet = tokio::time::timeout(Duration::from_secs(2), door.changed()).await;
+        assert!(
+            quiet.is_err(),
+            "a delayed countdown asks no restart, and the door answered {quiet:?}"
+        );
+        ferroan_region::region_restart::disarm();
+        harness.finish().await.unwrap();
+    }
+
+    /// Q726's review fix, on the wire: the operator's cancel of a standing
+    /// countdown tells every root client. `RemoteAdminPlugin.cs` 331–333 hands
+    /// `AbortRestart` `"Region restart has been aborted\n"`, and
+    /// `RestartModule.cs` 287–292 stops the one `m_CountdownTimer` inside its
+    /// guard and sends that string through `SendNotificationToUsersInRegion`
+    /// (`DialogModule.cs` 189–195) to every root — the pin has one countdown
+    /// timer, so the same call covers a viewer schedule and an admin schedule.
+    ///
+    /// The call is the one `crates/ferroan-region/src/remote_admin.rs`'s cancel
+    /// arm makes, with the admin half's flag `false`: this row arms the countdown
+    /// through the viewer's own door, so the ladder is the half standing. The
+    /// admin half's cancel is read off a seated root's feed in that module's
+    /// round `the_cancel_of_an_admin_scheduled_restart_tells_every_root`.
+    ///
+    /// This row reads its notification off two real viewer sockets: the text
+    /// behind the "/" the feed builder prepends and the terminator
+    /// `StringToBytes256` appends, the pin's own newline inside it, and the
+    /// receiving viewer's own id. The countdown's arming is witnessed by the
+    /// notice the rung posted first, so 287's guard has a timer to find.
+    ///
+    /// The other half of 287's guard — a cancel with nothing standing tells
+    /// nobody — is read on a feed instead, in that module's own round
+    /// `an_operator_cancel_of_a_viewer_countdown_tells_once_and_twice_tells_nobody`,
+    /// and not here: `SendAgentAlertMessage` is reliable
+    /// (`crates/ferroan-client/src/circuit.rs` 2095), so the circuit retransmits
+    /// an alert until the viewer acknowledges it and a socket that never acks
+    /// carries the first cancel's alert again however many cancels follow. That
+    /// is the same reason the (260) routing round runs its refusal before any
+    /// alert exists.
+    #[tokio::test]
+    async fn an_operator_cancel_of_a_standing_countdown_reaches_every_root() {
+        use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
+
+        let _slots = hold_restart_slots().await;
+        let frame = named_frame("Q726 Restart Region").await;
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let owner_socket = open(&harness, owner).await;
+        movement(&owner_socket, owner, 2).await;
+        wait_arrival(&owner_socket).await;
+        let other = harness.admit_other().await;
+        let other_socket = open(&harness, other).await;
+        movement(&other_socket, other, 2).await;
+        wait_arrival(&other_socket).await;
+
+        let mut door = ferroan_region::region_restart::arm();
+        ferroan_region::estate_restart::spawn(Some(Arc::clone(&frame)));
+
+        // A countdown whose first rung stands a thirty second timer, so the
+        // cancel finds one standing — 287's guard reads exactly that.
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"restart".to_vec();
+        message.param_list.push(ParamList {
+            parameter: b"120".to_vec(),
+        });
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&owner_socket, &message, 3).await;
+        let notice = recv_alert_message(&owner_socket).await;
+        assert_restart_notice(&notice, "Q726 Restart Region", 120);
+
+        ferroan_region::estate_restart::abort(ferroan_region::estate_restart::ABORT_MESSAGE, false);
+
+        let expected = b"/Region restart has been aborted\n\0".to_vec();
+        for (expect, socket) in [(owner, &owner_socket), (other, &other_socket)] {
+            let alerts = alert_datagrams(socket, 1).await;
+            assert_eq!(
+                alerts[0].agent_data.agent_id, expect.agent_id,
+                "the receiving viewer's own id (3240)"
+            );
+            assert!(
+                !alerts[0].alert_data.modal,
+                "SendAgentAlertMessage(message, false)"
+            );
+            assert_eq!(
+                alerts[0].alert_data.message, expected,
+                "333's own text, newline and all, behind the slash the builder \
+                 prepends and the terminator StringToBytes256 appends"
+            );
+        }
+
+        // The countdown never ran, so the door this row armed stays shut.
+        let quiet = tokio::time::timeout(Duration::from_secs(2), door.changed()).await;
+        assert!(
+            quiet.is_err(),
+            "a cancelled countdown asks no restart, and the door answered {quiet:?}"
+        );
+        ferroan_region::region_restart::disarm();
+        harness.finish().await.unwrap();
+    }
+
+    /// Q726's command queue bound (`estate.restart-commands`, sixteen deep —
+    /// `docs/limits/estate.restart-commands.md`): the worker's queue admits its
+    /// depth and refuses the next command under that id, the shape the estate
+    /// connector's post queue takes. The body holds no await between the two
+    /// counter reads and none at all after the spawn, so no other row's refusal
+    /// can move either count — the shape
+    /// `the_god_mark_bound_refuses_past_the_cap_and_reports_it` records — and the
+    /// worker is never polled, so the queue it would drain stays full.
+    ///
+    /// The runtime is this row's own declaration and not the default: the crate
+    /// enables `rt-multi-thread`, so a plain `#[tokio::test]` runs the body on one
+    /// worker thread while another is free to poll the spawned worker between two
+    /// sends and drain the queue the bound is read off. A spawned task on a
+    /// current-thread runtime runs only where the body awaits, and this body does
+    /// not await after the spawn, which is what makes the sixteenth command land
+    /// and the seventeenth refuse every time.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_restart_command_queue_refuses_past_its_bound_and_reports_it() {
+        let _slots = hold_restart_slots().await;
+        let _serial = lock_diag_serial();
+        let before = limit_hits(ferroan_diag::ESTATE_RESTART_COMMANDS, "refuse");
+        ferroan_region::estate_restart::spawn(None);
+        for _ in 0..16 {
+            ferroan_region::estate_restart::schedule(120);
+        }
+        assert_eq!(
+            limit_hits(ferroan_diag::ESTATE_RESTART_COMMANDS, "refuse"),
+            before,
+            "the sixteenth command lands without a refusal"
+        );
+        ferroan_region::estate_restart::schedule(120);
+        assert_eq!(
+            limit_hits(ferroan_diag::ESTATE_RESTART_COMMANDS, "refuse"),
+            before + 1,
+            "the seventeenth reports under estate.restart-commands"
+        );
+    }
+
+    /// Q726's countdown bound (`estate.restart-countdown`, 604,800 seconds —
+    /// `docs/limits/estate.restart-countdown.md`), which the pin has no
+    /// counterpart for: `ScheduleRestart` walks any positive countdown, so a
+    /// delay near `i32::MAX` would build a ladder of some eighteen million rungs
+    /// and post each one. A second past the bound is refused with this readout
+    /// and schedules nothing; the bound itself is admitted. Both halves read the
+    /// counter, and the body holds no await between the reads.
+    #[tokio::test]
+    async fn the_restart_countdown_bound_refuses_past_a_week_and_reports_it() {
+        let _slots = hold_restart_slots().await;
+        let _serial = lock_diag_serial();
+        let before = limit_hits(ferroan_diag::ESTATE_RESTART_COUNTDOWN, "refuse");
+        ferroan_region::estate_restart::spawn(None);
+        ferroan_region::estate_restart::schedule(604_801);
+        assert_eq!(
+            limit_hits(ferroan_diag::ESTATE_RESTART_COUNTDOWN, "refuse"),
+            before + 1,
+            "a second past a week reports under estate.restart-countdown"
+        );
+        ferroan_region::estate_restart::schedule(604_800);
+        assert_eq!(
+            limit_hits(ferroan_diag::ESTATE_RESTART_COUNTDOWN, "refuse"),
+            before + 1,
+            "the bound itself is admitted, so the refusal is past it and not at it"
+        );
+    }
+
+    /// Q726: the (260) `kickestate` packet raises the `EstateModule` override
+    /// (EstateModule.cs 239–279) with the override's `kick` set. The owner is the
+    /// estate owner, so the gate (LLClientView.cs 11321) admits it; the prey is a
+    /// second seated avatar and a root presence of this region (258), so the
+    /// override kicks it with the pin's own text (260–261) and returns without
+    /// posting the estate connector (274). The kick sends that session's own
+    /// `CircuitStop::Kick`, which the circuit forwards as the `KickUser` the
+    /// prey's socket reads — the same packet the region's shutdown sends, carrying
+    /// the estate's reason. The recognizer reads the prey from the first block
+    /// (LLClientView.cs 11319–11327).
+    #[tokio::test]
+    async fn a_260_kickestate_packet_kicks_the_prey_the_owner_names() {
+        use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let owner_socket = open(&harness, owner).await;
+        movement(&owner_socket, owner, 2).await;
+        wait_arrival(&owner_socket).await;
+        let prey = harness.admit_other().await;
+        let prey_socket = open(&harness, prey).await;
+        movement(&prey_socket, prey, 2).await;
+        wait_arrival(&prey_socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"kickestate".to_vec();
+        // The override reads the prey from the first block, as the pin's case
+        // does; the recognizer parses it as a UUID.
+        message.param_list.push(ParamList {
+            parameter: prey.agent_id.to_string().into_bytes(),
+        });
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&owner_socket, &message, 3).await;
+
+        let mut buf = [0u8; 4096];
+        let reason = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let len = prey_socket.recv(&mut buf).await.unwrap();
+                let packet = parse_packet(&buf[..len]).unwrap();
+                if packet.id == KickUser::ID {
+                    return packet.decode::<KickUser>().unwrap().user_info.reason;
+                }
+            }
+        })
+        .await
+        .expect("the owner's kickestate reaches the prey as a KickUser");
+        // The pin's own text (EstateModule.cs 260–261), the circuit's
+        // null-terminated form of it.
+        let kicked = String::from_utf8_lossy(&reason);
+        assert_eq!(kicked.trim_end_matches('\0'), "You have been kicked out");
+        harness.finish().await.unwrap();
+    }
+
+    /// Q726: the gate is the `kickestate` case's first statement
+    /// (LLClientView.cs 11321) and its failure is the pin's silent return — a
+    /// stranger's packet posts nothing and kicks no one, so the `EstateModule`
+    /// override (EstateModule.cs 239–279) never runs and the prey is neither
+    /// sent home nor kicked. The stranger is the seated non-owner and it names
+    /// the estate owner, a root presence of this region who would take the kick
+    /// with the pin's own text if the gate let the sender through; the window is
+    /// the one the admitted owner's kick took in the test above, so a stray kick
+    /// would arrive well inside it.
+    #[tokio::test]
+    async fn a_strangers_kickestate_packet_kicks_no_one() {
+        use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        // The target: the estate owner, seated and a root presence of this
+        // region, so it would take the kick if the gate admitted the sender.
+        let target = harness.admit(false, false).await;
+        let target_socket = open(&harness, target).await;
+        movement(&target_socket, target, 2).await;
+        wait_arrival(&target_socket).await;
+        // The sender: a non-owner, so the estate gate refuses it and the arm
+        // returns before the override runs.
+        let stranger = harness.admit_other().await;
+        let stranger_socket = open(&harness, stranger).await;
+        movement(&stranger_socket, stranger, 2).await;
+        wait_arrival(&stranger_socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"kickestate".to_vec();
+        // The override reads the prey from the first block, as the pin's case
+        // does; the recognizer parses it as a UUID.
+        message.param_list.push(ParamList {
+            parameter: target.agent_id.to_string().into_bytes(),
+        });
+        message.agent_data.agent_id = stranger.agent_id;
+        message.agent_data.session_id = stranger.session_id;
+        send(&stranger_socket, &message, 3).await;
+
+        // The gate's silent return: the named target is not kicked, well inside
+        // the window the admitted owner's kick took in the test above.
+        let mut kicks = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = target_socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == KickUser::ID {
+                    kicks.push(packet.id);
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(
+            kicks.is_empty(),
+            "the gate's silent return kicked the target with {kicks:?}"
+        );
+        harness.finish().await.unwrap();
+    }
+
     /// Q740: the case's second check is the world map module's registration
     /// (LLClientView.cs 11293-11298). A region whose `[Map]`/`[Startup]`
     /// key names no module — the config parser resolves it, and the test
@@ -6050,6 +6796,135 @@ mod tests {
             &frame,
             agent,
             SceneCall::RequestTerrain("my terrain".to_owned()),
+        )
+        .reply()
+        .await;
+        assert!(
+            matches!(result, Err(SceneRefused)),
+            "the direct reach refuses rather than queues the post: {result:?}"
+        );
+    }
+
+    /// Q738 end to end: a real 260 `terrain`/`upload filename` packet on an
+    /// admitted circuit reaches the frame through the login-scene closure
+    /// `dispatch_circuits` installs, and the packet's gate
+    /// (`LLClientView.cs` 11236) is the only thing between a connected client
+    /// and the region's one upload place — `HandleUploadTerrain`
+    /// (`EstateManagementModule.cs` 1826-1856) runs no gate of its own, unlike
+    /// the bake's `TerrainModule.cs` 1551. The estate owner's packet begins the
+    /// transfer and answers it with the `RequestXfer` that opens it (1849,
+    /// built by `SendXferRequest` 6047-6057); a stranger's, refused before any
+    /// parameter is read, answers nothing at all — the pin's silent return at
+    /// 11262 — and holds no place, so the owner's upload above is untouched.
+    ///
+    /// The region runs without a terrain map: the ask is decided before the
+    /// load, and the no-map path is the frame's own witness
+    /// (`frame/tests/terrain_upload.rs`). What this test adds is the gate and
+    /// the route, which neither of those can see.
+    #[tokio::test]
+    async fn a_260_terrain_upload_packet_answers_the_owner_and_nothing_for_a_stranger() {
+        use ferroan_protocol::msgs::estate_owner_message::ParamList;
+        use ferroan_protocol::msgs::{AlertMessage, EstateOwnerMessage, RequestXfer};
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"terrain".to_vec();
+        message.param_list.push(ParamList {
+            parameter: b"upload filename".to_vec(),
+        });
+        message.param_list.push(ParamList {
+            parameter: b"my terrain.raw".to_vec(),
+        });
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&socket, &message, 3).await;
+
+        let ask = {
+            let mut bytes = [0; 4096];
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let len = socket.recv(&mut bytes).await.unwrap();
+                    let packet = parse_packet(&bytes[..len]).unwrap();
+                    if packet.id == RequestXfer::ID {
+                        break packet.decode::<RequestXfer>().unwrap();
+                    }
+                }
+            })
+            .await
+            .expect("the upload opens a transfer for the viewer that asked")
+        };
+        assert_eq!(
+            ferroan_protocol::field_str(&ask.xfer_id.filename),
+            "my terrain.raw",
+            "1844's `clientFileName`, through `Utils.StringToBytes` (81)"
+        );
+        assert_eq!(
+            ask.xfer_id.id,
+            ferroan_scene::xfer_upload::FIRST_XFER_ID,
+            "`Util.GetNextXferID`'s first id (`Util.cs` 159, 691-700)"
+        );
+
+        // A stranger under the same words: the packet's gate refuses it (11236)
+        // before it reads a parameter, and the case returns silently (11262).
+        // Held across the window the admitted packet above took, so a wrongly
+        // admitted stranger lands inside it, and the owner's place is still
+        // held — 1853's refusal is the owner's to hear, not the stranger's.
+        let stranger = harness.admit_other().await;
+        let other = open(&harness, stranger).await;
+        movement(&other, stranger, 2).await;
+        wait_arrival(&other).await;
+        message.agent_data.agent_id = stranger.agent_id;
+        message.agent_data.session_id = stranger.session_id;
+        send(&other, &message, 3).await;
+        let mut answers = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = other.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == AlertMessage::ID || packet.id == RequestXfer::ID {
+                    answers.push(packet.id);
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(
+            answers.is_empty(),
+            "the gate's silent return answered with {answers:?}"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// The dispatcher's own arm for the upload (Q738): the packet's gate runs
+    /// in the login-scene closure `dispatch_circuits` installs, which a direct
+    /// reach does not carry, so the arm keeps the match exhaustive and refuses
+    /// — the answer Q737's download, Q739's bake and Q741's debug give the same
+    /// way. Were it to queue the post instead, the region would open a transfer
+    /// and hold its one upload place for a caller that never passed a gate.
+    #[tokio::test]
+    async fn a_direct_terrain_upload_call_is_refused_by_the_dispatcher() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(738);
+        let result = scene_call(
+            &frame,
+            agent,
+            SceneCall::UploadTerrain("my terrain.raw".to_owned()),
         )
         .reply()
         .await;
@@ -9013,6 +9888,27 @@ mod tests {
              experience connector; a fresh holder answers the same missing-store \
              returns as no install at all"
         );
+        // Q370b: the same shape for the email install. `start_email`'s own
+        // behaviour is witnessed in `startup.rs`'s tests; what no test of that
+        // function can see is whether this stage calls it and puts what comes
+        // back on the services, and a stage that did neither would ship a region
+        // whose `[SMTP]` section configured a module no script could reach.
+        assert!(
+            squashed.contains("start_email(config,&now)"),
+            "the email module is built from the region's own read before the \
+             services are built over it, which is the order the pin's module load \
+             takes: `AddRegion` returns before it claims the interface slot when \
+             the read left the module off (`EmailModule.cs` 216-219)"
+        );
+        assert!(
+            squashed.contains(
+                "services=services.with_email(Arc::clone(&installed.module),now.clone())"
+            ),
+            "the module `start_email` built is the one the door holds; dropping \
+             this install leaves every region answering the missing-module \
+             returns for `llEmail`, `llTargetedEmail` and `llGetNextEmail` while \
+             every test stays green"
+        );
         assert!(
             squashed.contains("ScriptServiceDoorSource::new(&services)"),
             "the source the frame installs is over the holder the stage built"
@@ -9035,17 +9931,21 @@ mod tests {
              item, the window the row names and Q460's grid install shares"
         );
         assert!(
-            squashed.contains("environment_module,services,))"),
+            squashed.contains("environment_module,services,email_egress,))"),
             "the stage hands the strong holder back as the fifth element of its \
-             tuple; dropping it there leaves nothing for the driver to hold"
+             tuple and the mail worker's end as the sixth; dropping either there \
+             leaves nothing for the driver to hold"
         );
         let driver_squashed: String = driver.chars().filter(|c| !c.is_whitespace()).collect();
         assert!(
-            driver_squashed.contains("environment_module,_services)=stage_environment("),
+            driver_squashed
+                .contains("environment_module,_services,_email_egress,)=stage_environment("),
             "the driver binds the fifth element as the named `_services`, which \
-             holds the `Arc` the installed doors upgrade weakly for the run; `_` \
-             there drops it at the `let` and the doors answer the pin's \
-             missing-store returns from then on (D240)"
+             holds the `Arc` the installed doors upgrade weakly for the run, and \
+             the sixth as the named `_email_egress`, whose drop ends the mail \
+             worker; `_` in either place drops it at the `let` and the doors \
+             answer the pin's missing-store returns from then on (D240), while \
+             the mail worker outlives the region"
         );
     }
 
@@ -9442,6 +10342,11 @@ mod tests {
     /// so a second caller would take this one's.
     #[tokio::test]
     async fn serve_stops_on_a_remote_connector_that_cannot_name_its_service() {
+        // `serve`'s first statement arms the region's restart door, which is the
+        // process-global slot `hold_restart_slots` serialises: without the gate
+        // this row's arm drops the sender a Q726 wire row's `door.changed()` is
+        // waiting on, and that row reads the closed channel as an answer.
+        let _slots = hold_restart_slots().await;
         let server = ferroan_config::Config::parse(
             "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
              [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
@@ -13347,6 +14252,7 @@ mod tests {
                 estate_handler,
                 None,
                 None,
+                state.clone(),
             ));
             let tasks = vec![
                 mock.abort_handle(),

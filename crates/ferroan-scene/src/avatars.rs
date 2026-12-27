@@ -167,6 +167,14 @@ pub enum AvatarPacket {
     /// The flag rides with the text to the circuit, which builds the packet
     /// the same way [`AgentAlert`] does.
     AgentAlertModal(String, bool),
+    /// `RestartModule.DoOneNotice`'s restart countdown (Q726): the
+    /// `SendAlertMessage(message, info, extra)` (`LLClientView.cs` 3210–3223)
+    /// the pin posts to every root client before each rung
+    /// (`RestartModule.cs` 203–217). The region name and the seconds to the
+    /// next rung ride to the circuit, which builds the `AlertMessage` carrying
+    /// its one filled `AlertInfo` block — unlike [`Alert`], whose `AlertInfo`
+    /// the pin leaves empty.
+    RestartNotice { sim_name: String, seconds: i32 },
     /// `SendSimStats`: the reporter's packet, sequence still 0.
     SimStats(Box<ferroan_protocol::msgs::SimStats>),
     /// `SendInventoryItemCreateUpdate` (Q213): one copied item's reply, built
@@ -335,6 +343,39 @@ pub enum AvatarPacket {
     /// file with a `RequestXfer`, whose chunks ride this same feed as
     /// [`AvatarPacket::Xfer`].
     InitiateDownload(Box<ferroan_protocol::msgs::InitiateDownload>),
+    /// `SendXferRequest` (Q738, P5.18g): the terrain upload's opening ask,
+    /// built by [`crate::xfer_upload::XferUpload::request_start_xfer`] for the
+    /// one viewer who asked to upload. `EstateTerrainXferHandler`
+    /// (`EstateTerrainXferHandler.cs` 78-82) takes the next xfer id from
+    /// `Util.GetNextXferID` and `SendXferRequest` (`LLClientView.cs`
+    /// 6047-6057) writes the five fields it was given, then sets
+    /// `Header.Zerocoded = true` (6055) and writes the packet on the `Asset`
+    /// category. The template already marks 156 `Zerocoded`, so the header the
+    /// pin forces is the circuit's default coding; the pin's `Asset` category is
+    /// one this circuit does not model, so the task outbox carries it as it
+    /// carries [`AvatarPacket::InitiateDownload`]. The viewer answers the ask by
+    /// sending `SendXferPacket` datagrams, whose route to the upload is the
+    /// region's.
+    RequestXfer(ferroan_protocol::msgs::RequestXfer),
+    /// `SendConfirmXfer` (Q738, P5.18g): the ack one uploaded `SendXferPacket`
+    /// earned. `XferReceive` sends it for the packet taken (103, the
+    /// re-confirm of a done upload) and for the packet appended (129), through
+    /// `SendConfirmXfer` (`LLClientView.cs` 6059-6066), which sets
+    /// `Header.Zerocoded = true` (6064) and writes on the `Asset` category. The
+    /// template marks 19 `Unencoded`, so unlike [`AvatarPacket::RequestXfer`]
+    /// the pin's own header field is what makes this zero-coded and the circuit
+    /// follows it rather than the template.
+    XferConfirm(ferroan_protocol::msgs::ConfirmXferPacket),
+    /// `SendAbortXferPacket` (Q738, P5.18g): the abort one refused upload
+    /// ended it with (`EstateTerrainXferHandler.cs` 144). The pin does not send
+    /// a packet here: it hand-builds 22 bytes (`LLClientView.cs` 3040-3060),
+    /// the ten-byte header carrying `Helpers.MSG_RELIABLE` and nothing else,
+    /// then the id at 10 and the reason 0 at 18, and writes them on the `Asset`
+    /// category. The generated `AbortXfer` is those same 22 bytes — a 10-byte
+    /// header, `XferID.ID` and `XferID.Result` — plain and reliable, which is
+    /// what [`ferroan_protocol`]'s coding of template 157 gives, so the circuit
+    /// encodes it as it stands.
+    XferAbort(ferroan_protocol::msgs::AbortXfer),
     /// `SendLandAccessListData` (Q651): one `ParcelAccessListReply` of the
     /// parcel access and ban lists, built by the frame for the requesting
     /// viewer (`LandObject.SendAccessList` 1075-1113,

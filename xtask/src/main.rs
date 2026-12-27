@@ -760,6 +760,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask script-oracle generate|verify   (build alone with `build`; Q810)
        cargo xtask ossl-gate-oracle generate|verify
        cargo xtask npc-oracle generate|verify
+       cargo xtask email-config-oracle generate|verify
+       cargo xtask email-wire-oracle generate|verify
        cargo xtask attachments-oracle generate|verify
        cargo xtask bot-persistence-oracle generate|verify
        cargo xtask access generate|verify
@@ -910,6 +912,18 @@ fn main() -> ExitCode {
         }
         ["npc-oracle", "generate"] => access_oracle::run_into("npc", "NpcOracle", "npc", true),
         ["npc-oracle", "verify"] => access_oracle::run_into("npc", "NpcOracle", "npc", false),
+        ["email-config-oracle", "generate"] => {
+            access_oracle::run_into("email-config", "EmailConfigOracle", "email-config", true)
+        }
+        ["email-config-oracle", "verify"] => {
+            access_oracle::run_into("email-config", "EmailConfigOracle", "email-config", false)
+        }
+        ["email-wire-oracle", "generate"] => {
+            access_oracle::run_into("email-wire", "EmailWireOracle", "email-wire", true)
+        }
+        ["email-wire-oracle", "verify"] => {
+            access_oracle::run_into("email-wire", "EmailWireOracle", "email-wire", false)
+        }
         ["attachments-oracle", "generate"] => {
             access_oracle::run_into("attachments", "AttachmentsOracle", "attachments", true)
         }
@@ -1349,6 +1363,18 @@ fn main() -> ExitCode {
             "wind",
             "WindOracle.csproj",
             &repo_root().join("fixtures/wind"),
+            "verify",
+        ),
+        ["landmark", "generate"] => fixture_oracle::run(
+            "landmark",
+            "LandmarkOracle.csproj",
+            &repo_root().join("fixtures/landmark"),
+            "generate",
+        ),
+        ["landmark", "verify"] => fixture_oracle::run(
+            "landmark",
+            "LandmarkOracle.csproj",
+            &repo_root().join("fixtures/landmark"),
             "verify",
         ),
         ["sound", "generate"] => fixture_oracle::run(
@@ -2163,7 +2189,7 @@ mod tests {
             "       cargo xtask live caps-fixtures <capture-dir>\n",
             "       cargo xtask live login-fixtures <capture-dir>\n",
             "       cargo xtask live region-parity-fixtures <capture-dir>\n",
-            "       cargo xtask live root-arrival-fixtures <capture-dir>\n",
+            "       cargo xtask live root-arrival-fixtures <jolt-run-dir> <basic-run-dir>\n",
             "       cargo xtask live circuit-fixtures <udp-capture>\n",
             "       cargo xtask live arrival-fixtures <udp-capture>\n",
             "       cargo xtask live trailing-fixtures <udp-capture>\n",
