@@ -30,6 +30,7 @@
 //! pair.
 
 use super::*;
+use crate::stored_scene::PhysicsDirty;
 
 /// The cull settings every scene here runs with: interest off, so a call's
 /// answer is the handler's and not the viewer's.
@@ -320,7 +321,7 @@ fn stop_move_to_target_clears_the_flag_and_rides_the_terse_update() {
     );
     assert_eq!(
         scene.objects.take_physics_dirty(),
-        vec![root],
+        vec![(root, PhysicsDirty::Flags)],
         "the stop's terse update stamps the root"
     );
     let state = scene
@@ -367,7 +368,7 @@ fn stop_move_to_target_rides_the_terse_update_without_an_actor() {
     );
     assert_eq!(
         scene.objects.take_physics_dirty(),
-        vec![root],
+        vec![(root, PhysicsDirty::Flags)],
         "the ride runs whatever the root holds"
     );
     assert!(scene.move_forwarded.is_empty(), "no actor, no forward");

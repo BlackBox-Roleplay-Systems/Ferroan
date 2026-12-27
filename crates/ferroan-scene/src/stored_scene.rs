@@ -108,7 +108,7 @@
 
 //! Restored world objects share one set of local IDs and cache revisions across viewers.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use uuid::Uuid;
@@ -936,6 +936,49 @@ pub(crate) struct ScriptForces {
     pub torque: [f32; 3],
 }
 
+/// Why the frame's physics sync was asked for a root, which is the pin's
+/// `applyDynamics` argument to `SceneObjectPart.AddToPhysics` (5039 at Pin10
+/// `7dbaf74dd6`) and nothing else. The pair `pa.Force = Force; pa.Torque =
+/// Torque;` at 5136–5148 is made inside that argument, so a mark that carries
+/// one says which of the pin's two `AddToPhysics` routes placed the actor the
+/// sync is now placing, and the two routes disagree about a root that had no
+/// actor before: the pair is given on one and not on the other. The pin has
+/// those two callers and no third.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PhysicsDirty {
+    /// `UpdatePrimFlags`' missing-actor arm, `AddToPhysics(UsePhysics,
+    /// SetPhantom, building, false)` (`SceneObjectPart.cs` 4990–4992), together
+    /// with every edit, rez, link and removal route, none of which passes
+    /// `applyDynamics`: a new actor is given neither stored vector and starts at
+    /// the worker's zero pair while the part keeps both, so `llGetForce` goes on
+    /// answering a body that never received them. The default, as it is the arm
+    /// the pin's own flag update takes.
+    #[default]
+    Flags,
+    /// `SceneObjectGroup.ApplyPhysics` (3150), which reaches
+    /// `SceneObjectPart.ApplyPhysics` (2335) and passes `isPhysical` for
+    /// `applyDynamics` (2360), so a physical root's new actor is given the part's
+    /// pair at 5143–5146 whether or not it had one before. Its one live caller in
+    /// the pin tree is the ground detach's `so.ApplyPhysics()`
+    /// (`AttachmentsModule.cs` 882), which runs after `AttachToAgent` removed an
+    /// actor from every part at 1138–1142; `SceneObjectGroup.DetachToGround`
+    /// (2816–2842) calls it too and has no caller of its own.
+    ApplyPhysics,
+}
+
+/// Records `reason` for `root` in the sync's dirty map. A root marked twice in
+/// one batch keeps [`PhysicsDirty::ApplyPhysics`], which is the merge
+/// [`RuntimeObjects::physics_dirty`]'s note gives and the reason this is one
+/// function and not ten `insert` calls: the pin's `ApplyPhysics` pushes the pair
+/// onto the actor that exists then, and every later route that keeps that actor
+/// keeps the pair with it, while a later route that destroys the actor leaves the
+/// root with no prims and the sync places nothing.
+fn mark_physics_dirty(dirty: &mut BTreeMap<u32, PhysicsDirty>, root: u32, reason: PhysicsDirty) {
+    if !matches!(dirty.get(&root), Some(PhysicsDirty::ApplyPhysics)) {
+        dirty.insert(root, reason);
+    }
+}
+
 /// One forward a Q464 (P4.G8.1) force handler decided to send to the worker,
 /// recorded test-build only in [`StoredScene::script_force_forwards`]. The
 /// worker keeps its own copy of a constant force and torque
@@ -1224,9 +1267,13 @@ struct RuntimeObjects {
     windows: HashMap<u32, (i64, i64, i64)>,
     /// Root uuids `DeleteFromStorage` still has to remove.
     pending_delete: Vec<Uuid>,
-    /// Roots whose physics bodies the frame has not yet brought up to date.
-    /// At most one entry per live or removed root.
-    physics_dirty: BTreeSet<u32>,
+    /// Roots whose physics bodies the frame has not yet brought up to date, and
+    /// the reason each was marked ([`PhysicsDirty`]), which is the pin's
+    /// `applyDynamics` and so decides whether a new actor is given the stored
+    /// pair. At most one entry per live or removed root. A root marked twice in
+    /// one batch keeps [`PhysicsDirty::ApplyPhysics`], for the reason
+    /// [`mark_physics_dirty`] gives.
+    physics_dirty: BTreeMap<u32, PhysicsDirty>,
     /// An admitted part's keyframed motion, written by its own script
     /// (Q470's `llSetKeyframedMotion`). The admitted group stays immutable, so
     /// a script's motion rides here and [`StoredScene::part_keyframe`] reads it
@@ -5324,7 +5371,7 @@ impl StoredScene {
                 selected,
             },
         );
-        runtime.physics_dirty.insert(local_id);
+        mark_physics_dirty(&mut runtime.physics_dirty, local_id, PhysicsDirty::Flags);
     }
 
     /// Install `members` as the runtime linkset rooted at the first member
@@ -5457,7 +5504,7 @@ impl StoredScene {
         runtime.link_meta.insert(root, meta);
         let window = self.persist_sample();
         self.stamp_changed(&mut runtime, root, window);
-        runtime.physics_dirty.insert(root);
+        mark_physics_dirty(&mut runtime.physics_dirty, root, PhysicsDirty::Flags);
         true
     }
 
@@ -5527,7 +5574,7 @@ impl StoredScene {
         );
         let window = self.persist_sample();
         self.stamp_changed(&mut runtime, id, window);
-        runtime.physics_dirty.insert(id);
+        mark_physics_dirty(&mut runtime.physics_dirty, id, PhysicsDirty::Flags);
         true
     }
 
@@ -5867,7 +5914,7 @@ impl StoredScene {
         let (min, max) = crate::persist::persist_window(window.0, window.1, window.2);
         runtime.windows.insert(root, (first, min, max));
         runtime.dirty.insert(root);
-        runtime.physics_dirty.insert(root);
+        mark_physics_dirty(&mut runtime.physics_dirty, root, PhysicsDirty::Flags);
     }
 
     /// Write a name, a description, or both. A missing part is left alone.
@@ -8442,7 +8489,7 @@ impl StoredScene {
         // (`SceneObjectPart.cs` 2494+). The frame's sync is this port's
         // actor path, and it re-syncs the roots marked dirty; the frame
         // calls it again in the same tick, so the static bodies land there.
-        self.runtime().physics_dirty.insert(root);
+        mark_physics_dirty(&mut self.runtime().physics_dirty, root, PhysicsDirty::Flags);
         Some(effect)
     }
 
@@ -9705,7 +9752,11 @@ impl StoredScene {
                 for id in &members {
                     runtime.parts.remove(id);
                 }
-                runtime.physics_dirty.insert(root_local_id);
+                mark_physics_dirty(
+                    &mut runtime.physics_dirty,
+                    root_local_id,
+                    PhysicsDirty::Flags,
+                );
                 return true;
             }
         }
@@ -9729,7 +9780,11 @@ impl StoredScene {
             self.actor_overrides().forget(root_local_id);
             let removed = runtime.parts.remove(&root_local_id).is_some();
             if removed {
-                runtime.physics_dirty.insert(root_local_id);
+                mark_physics_dirty(
+                    &mut runtime.physics_dirty,
+                    root_local_id,
+                    PhysicsDirty::Flags,
+                );
             }
             return removed;
         };
@@ -9788,7 +9843,11 @@ impl StoredScene {
         runtime.rezzed.remove(&root_local_id);
         // The admitted root's cleared item id leaves with the group (Q571d).
         runtime.from_item_zeroed.remove(&root_local_id);
-        runtime.physics_dirty.insert(root_local_id);
+        mark_physics_dirty(
+            &mut runtime.physics_dirty,
+            root_local_id,
+            PhysicsDirty::Flags,
+        );
         true
     }
 
@@ -9838,8 +9897,12 @@ impl StoredScene {
         self.live_roots()
     }
 
-    /// Roots edited, rezzed or removed since the last call.
-    pub(crate) fn take_physics_dirty(&self) -> Vec<u32> {
+    /// Roots edited, rezzed or removed since the last call, each with the reason
+    /// it was marked ([`PhysicsDirty`]) and in local-id order, as the `BTreeMap`
+    /// the set was. The frame's sync reads the reason to decide whether a root it
+    /// is placing for the first time is given the stored pair; every other reader
+    /// takes the roots and drops it.
+    pub(crate) fn take_physics_dirty(&self) -> Vec<(u32, PhysicsDirty)> {
         std::mem::take(&mut self.runtime().physics_dirty)
             .into_iter()
             .collect()
@@ -10505,9 +10568,12 @@ impl StoredScene {
     /// (SceneObjectPart.cs 3206–3209), which schedules no update of its own.
     ///
     /// The mark the pin's `so.ApplyPhysics()` (882) leaves is the dirty set
-    /// the frame's physics sync reads (`take_physics_dirty`), and the `Rezzed`
-    /// stamp at 884 is [`Self::stamp_rezzed`], which the caller raises beside
-    /// it. `false` is a hidden or unknown root. (Q571d)
+    /// the frame's physics sync reads (`take_physics_dirty`), and it is the one
+    /// mark that carries [`PhysicsDirty::ApplyPhysics`]: 882 is the pin's only
+    /// live `applyDynamics` true route, so a root whose wear removed its actor
+    /// gets the stored pair back on the body this mark places (Q464). The
+    /// `Rezzed` stamp at 884 is [`Self::stamp_rezzed`], which the caller raises
+    /// beside it. `false` is a hidden or unknown root. (Q571d)
     pub(crate) fn detach_to_ground(&self, root: u32, point: u8, pos: [f32; 3]) -> bool {
         if self.hidden(root) {
             return false;
@@ -10552,7 +10618,14 @@ impl StoredScene {
             }
         }
         self.store_edit(back);
-        self.runtime().physics_dirty.insert(root);
+        // 882's `so.ApplyPhysics()`, and the reason the sync's re-push reads:
+        // this is the pin's one live `applyDynamics` true route, so a root the
+        // wear took its actor away from is given the stored pair back here.
+        mark_physics_dirty(
+            &mut self.runtime().physics_dirty,
+            root,
+            PhysicsDirty::ApplyPhysics,
+        );
         true
     }
 
@@ -10594,7 +10667,10 @@ impl StoredScene {
             }
         }
         self.store_edit(back);
-        self.runtime().physics_dirty.insert(root);
+        // The wear asks for no `AddToPhysics` at all — 1138–1142 only removes —
+        // so this mark carries [`PhysicsDirty::Flags`] and the sync finds the
+        // root with no prims and takes its bodies away.
+        mark_physics_dirty(&mut self.runtime().physics_dirty, root, PhysicsDirty::Flags);
         true
     }
 
@@ -13014,7 +13090,7 @@ mod flag_tests {
 mod backup_tests {
     use std::sync::Arc;
 
-    use super::StoredScene;
+    use super::{PhysicsDirty, StoredScene};
     use crate::PhysicsScaleLimits;
     use crate::persist::BackupPolicy;
     use crate::prim_flags::PrimFlagEdit;
@@ -13433,11 +13509,17 @@ mod backup_tests {
         let before = scene.physics_prims(root_id);
         scene.take_physics_dirty();
         scene.schedule_terse_update(root_id);
-        assert_eq!(scene.take_physics_dirty(), vec![root_id]);
+        assert_eq!(
+            scene.take_physics_dirty(),
+            vec![(root_id, PhysicsDirty::Flags)]
+        );
         let after = scene.physics_prims(root_id);
         assert_eq!(before, after, "the ride writes no content");
         scene.schedule_terse_update(4242);
-        assert_eq!(scene.take_physics_dirty(), Vec::<u32>::new());
+        assert_eq!(
+            scene.take_physics_dirty(),
+            Vec::<(u32, PhysicsDirty)>::new()
+        );
     }
 
     /// Q125 (P3.44): the stored `RotationAxisLocks` byte reaches physics on
@@ -13487,7 +13569,10 @@ mod backup_tests {
         assert!(scene.take_physics_dirty().is_empty());
         assert_eq!(scene.physics_prims(root_id).len(), 1);
         assert!(scene.remove_group(root_id));
-        assert_eq!(scene.take_physics_dirty(), vec![root_id]);
+        assert_eq!(
+            scene.take_physics_dirty(),
+            vec![(root_id, PhysicsDirty::Flags)]
+        );
         assert!(scene.take_physics_dirty().is_empty());
         assert!(scene.physics_prims(root_id).is_empty());
         assert!(scene.physics_roots().is_empty());
@@ -17163,8 +17248,15 @@ mod detach_tests {
         assert_eq!(root.flags & crate::prim_flags::TEMPORARY_ON_REZ, 0, "880");
         assert_eq!(root.shape.state, 0, "869, the root");
         assert_eq!(part(&scene, child_id).shape.state, 0, "869, the child");
-        // 882's `ApplyPhysics` leaves the mark the frame's physics sync reads.
-        assert_eq!(scene.take_physics_dirty(), vec![root_id]);
+        // 882's `ApplyPhysics` leaves the mark the frame's physics sync reads,
+        // and it is the one mark that says the pin's route passes
+        // `applyDynamics` true (Q464): the wear took this root's actor away at
+        // `AttachmentsModule.cs` 1138–1142, so the sync places a body it has
+        // no record of and still has to give the stored pair back.
+        assert_eq!(
+            scene.take_physics_dirty(),
+            vec![(root_id, PhysicsDirty::ApplyPhysics)]
+        );
         // 884's `Rezzed` stamp is deliberately not one of this door's writes:
         // `detach_to_ground`'s doc names `stamp_rezzed` as the caller's, and
         // `Scene::detach_single_attachment_to_ground_at` does. The witness is
@@ -17248,7 +17340,11 @@ mod detach_tests {
         assert_eq!(root.shape.state, 0);
         // The stored row stays the admitted seed: the runtime layer holds the
         // write, as every other runtime edit does.
-        assert!(scene.take_physics_dirty().contains(&root_id));
+        assert!(
+            scene
+                .take_physics_dirty()
+                .contains(&(root_id, PhysicsDirty::ApplyPhysics))
+        );
     }
 
     /// The runtime arm over a tree. The root is the group's only part there, so

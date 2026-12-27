@@ -42784,6 +42784,117 @@ mod tests {
         assert_eq!(scene.objects.root_script_torque(root), [0.0, 0.0, 500.0]);
     }
 
+    /// Q464: a root the ground detach places is given the stored pair although
+    /// the wear took its body away. The pin makes the re-push inside
+    /// `applyDynamics`, and its two `AddToPhysics` callers disagree about a root
+    /// that has no actor before: `SceneObjectGroup.ApplyPhysics` passes
+    /// `isPhysical` (`SceneObjectPart.cs` 2360) where `UpdatePrimFlags`'
+    /// missing-actor arm passes `false` (4990–4992). The ground detach is the
+    /// first — `AttachmentsModule.cs` 882, the only live caller of the two — and
+    /// it runs after `AttachToAgent` removed an actor from every part at
+    /// 1138–1142, so the pair comes off the part again onto the body the detach
+    /// places. A test that read the placement record alone could not tell the two
+    /// arms apart: both roots arrive with no entry in `physics_placed`, and the
+    /// test above is the arm that gives nothing. Here the mark carries the reason
+    /// and twelve heartbeats later the dropped box turns and moves in X, where a
+    /// sync that placed it without the re-push leaves both at zero — the loss the
+    /// review reproduced.
+    ///
+    /// The wear is the two scene doors the frame's own seat calls, the registry
+    /// entry `Scene::add_attachment` writes through `StoredScene::set_attachment`
+    /// and `StoredScene::attach_to_agent` for 1144–1150's writes with their mark.
+    /// The drop is `StoredScene::detach_to_ground`, which
+    /// `Scene::detach_single_attachment_to_ground_at` calls for 882 after
+    /// `remove_attachment` lifted the registry entry at 865. The packet-114 door
+    /// that reaches that handler is witnessed in `frame/tests/detach.rs`, which
+    /// reads the reason off the mark a real drop leaves.
+    #[test]
+    fn a_dropped_attachment_body_receives_the_stored_pair() {
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .unwrap();
+        // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
+        let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+        let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+        physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+        let mut group = box_group(0x51D0, Uuid::from_u128(0x51D1), [128.5, 64.5, 40.0]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        sync_prim_bodies(&physics, &mut scene, true);
+        let root = scene.objects.physics_roots()[0];
+        assert!(
+            physics
+                .scene_prim_state(root)
+                .expect("the state read answers")
+                .is_some(),
+            "the box had no body for the wear to take away, so the drop below \
+             would place one it never lacked"
+        );
+        // The pair a script stored, in region axes as the handlers store it. It
+        // lives on the part (`SceneObjectPart.cs` 404–405) and neither door
+        // below writes it.
+        scene.objects.set_root_script_force(root, [500.0, 0.0, 0.0]);
+        scene
+            .objects
+            .set_root_script_torque(root, [0.0, 0.0, 500.0]);
+        // `AttachToAgent`'s two scene halves: the seat's registry entry, which is
+        // what `physics_prims` reads to refuse a worn group, and 1144–1150's
+        // writes with their mark.
+        scene.objects.set_attachment(root, 1);
+        assert!(scene.objects.attach_to_agent(root, [128.5, 64.5, 41.0], 0));
+        sync_prim_bodies(&physics, &mut scene, false);
+        assert!(
+            physics
+                .scene_prim_state(root)
+                .expect("the state read answers")
+                .is_none(),
+            "the worn box still has a body"
+        );
+        // 865's `sp.RemoveAttachment(so)`, whose group-side half is the registry
+        // lift `physics_prims` reads: the handler raises it before 882, and a
+        // root still marked worn would place no body at all below.
+        scene.objects.clear_attachment(root);
+        // 882's `so.ApplyPhysics()`, and the mark the re-push reads its reason
+        // off. The root lands back where it stood, so the only thing this sync
+        // changes for the body is the pair.
+        assert!(scene.objects.detach_to_ground(root, 1, [128.5, 64.5, 40.0]));
+        sync_prim_bodies(&physics, &mut scene, false);
+        for _ in 0..12 {
+            physics.heartbeat(1.0 / 11.0).unwrap();
+        }
+        let state = physics
+            .scene_prim_state(root)
+            .expect("the state read answers")
+            .expect("the worker holds the dropped body");
+        assert!(
+            state.velocity[2] < -1.0,
+            "the placed body never fell, so nothing here witnesses a force: {:?}",
+            state.velocity
+        );
+        assert_ne!(
+            state.angular, [0.0; 3],
+            "the stored torque never reached the body the ground detach placed"
+        );
+        assert_ne!(
+            state.velocity[0], 0.0,
+            "the stored force never reached the body the ground detach placed"
+        );
+        // The re-push reads the overlay and does not consume it.
+        assert_eq!(scene.objects.root_script_force(root), [500.0, 0.0, 0.0]);
+        assert_eq!(scene.objects.root_script_torque(root), [0.0, 0.0, 500.0]);
+    }
+
     /// Q466a: the sync forwards the stored buoyancy, and the body answers it.
     /// A box placed at the restore height and given `llSetBuoyancy` 1.0 before
     /// its first heartbeat has never moved: the sync keeps its body — the keep

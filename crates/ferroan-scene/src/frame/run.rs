@@ -21,6 +21,7 @@
 use super::physics_sit::submit_sit_rays;
 use super::scene_state::FrameBridge;
 use super::*;
+use crate::stored_scene::PhysicsDirty;
 use ferroan_diag::SCRIPT_HTTP_RESPONSE_POST;
 use ferroan_scripting::{HttpResponsePost, POST_HTTP_BODY_BYTES, POST_KEY_BYTES};
 
@@ -47,13 +48,17 @@ pub(super) fn next_tick(due: Instant, started: Instant) -> Instant {
 /// buoyancy keeps the bodies and gives them the new value in place
 /// (`JoltPrim.cs` 1784–1808), as a `llSetBuoyancy`'s stored overlay
 /// reaching a later edit leaves it. Any other changed root loses the bodies
-/// it had and gets the ones its parts make now, and a root the worker then
-/// holds gets the stored force pair pushed into the new bodies where the pin's
-/// hand-off would: `SceneObjectPart.AddToPhysics` 5136–5148 re-pushes
-/// `pa.Force` and `pa.Torque` on a new root actor only under its two guards,
-/// the route's `applyDynamics` and the part not being a vehicle, the pair
-/// surviving the recreate on the part (`SceneObjectPart.cs` 404-405) and not
-/// on the body.
+/// it had and gets the ones its parts make now, and a root that qualifies gets
+/// the stored force pair pushed into the new bodies where the pin's hand-off
+/// would: `SceneObjectPart.AddToPhysics` 5136–5148 re-pushes `pa.Force` and
+/// `pa.Torque` on a new root actor only under its two guards, the route's
+/// `applyDynamics` and the part not being a vehicle, the pair surviving the
+/// recreate on the part (`SceneObjectPart.cs` 404-405) and not on the body. The
+/// first guard is read off the mark's reason and not off the record alone: a
+/// root the worker held a body for qualifies, and so does a root the ground
+/// detach marked, whose `ApplyPhysics` passes `isPhysical` for `applyDynamics`
+/// (2360) although the wear removed its actor; a root placed after any other
+/// route took its body away does not (Q464).
 ///
 /// The placement's own answer corrects the record (Q199a): `physics_placed`
 /// keeps only the parts the worker holds after a sync that placed fewer than
@@ -69,12 +74,22 @@ pub(super) fn next_tick(due: Instant, started: Instant) -> Instant {
 /// the bodies an earlier sync placed under those locals
 /// (docs/found/Q199a.md carries the choice).
 pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) {
-    let roots = if all {
-        scene.objects.physics_roots()
+    // Every live root on the startup sync, and the marks the frame's own doors
+    // raised since the last call otherwise. Each carries the reason it was
+    // raised ([`PhysicsDirty`]), which is the pin's `applyDynamics` and the
+    // second half of the re-push test below: a mark with no previous body to
+    // read is the ground detach's, and that one route does give the pair.
+    let marks = if all {
+        scene
+            .objects
+            .physics_roots()
+            .into_iter()
+            .map(|root| (root, PhysicsDirty::Flags))
+            .collect::<Vec<_>>()
     } else {
         scene.objects.take_physics_dirty()
     };
-    if roots.is_empty() {
+    if marks.is_empty() {
         return;
     }
     let mut remove = Vec::new();
@@ -88,14 +103,18 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
     // keep were vouched for by an earlier sync and the worker still holds
     // them under the same locals.
     let mut placed_roots: Vec<u32> = Vec::new();
-    // Of those, the roots the worker already held a body for, which is the
-    // subset the re-push below reads the stored pair for (Q464): the pin's
-    // hand-off gives a new actor the pair only on a route that reaches it with
-    // the old one, and a root whose body an earlier sync took away is the
-    // `pa == null` arm of `UpdatePrimFlags`, which passes `applyDynamics` false
-    // (`SceneObjectPart.cs` 4990-4992) and so gives nothing.
+    // Of those, the roots the re-push below reads the stored pair for (Q464).
+    // Two qualify, and the pin's two `AddToPhysics` callers are why the test is
+    // not one: a root the worker already held a body for, and a root the ground
+    // detach marked, whose `so.ApplyPhysics()` (`AttachmentsModule.cs` 882)
+    // passes `isPhysical` for `applyDynamics` (`SceneObjectPart.cs` 2360) and so
+    // gives the pair at 5143–5146 even though `AttachToAgent` removed the actor
+    // at 1138–1142 left this root with none. A root whose body an earlier sync
+    // took away through any other route is the `pa == null` arm of
+    // `UpdatePrimFlags`, which passes `applyDynamics` false (4990–4992) and so
+    // gives nothing.
     let mut repush_roots: Vec<u32> = Vec::new();
-    for root in roots {
+    for (root, reason) in marks {
         let prims = scene.objects.physics_prims(root);
         // Read before the record goes: whether the worker held this root's own
         // body is the pin's `PhysActor` at the hand-off, and the record is the
@@ -158,7 +177,10 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
         if !prims.is_empty() {
             scene.physics_placed.insert(root, prims.clone());
             placed_roots.push(root);
-            if held_body {
+            // The pin's `applyDynamics`, read off the mark the door raised: the
+            // record's own body is the first half of the test and the route the
+            // second half is.
+            if held_body || reason == PhysicsDirty::ApplyPhysics {
                 repush_roots.push(root);
             }
         }
@@ -253,15 +275,21 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
         // the loop makes both of them.
         //
         // The first guard is the hand-off's own `applyDynamics`, which is *not*
-        // the part's physics flag. `ApplyPhysics` passes `isPhysical` for it
-        // (2360), so a route that applies physics to a physical root gives the
-        // pair. `UpdatePrimFlags`' missing-actor arm passes `false`
-        // (4990–4992): a root whose body an earlier sync took away — the pin's
-        // `pa == null`, and `physics_placed` is the frame's answer to that
-        // question — is placed again with nothing pushed into it, so its new
-        // body starts at the worker's zero vector while `llGetForce` goes on
-        // answering the part. `repush_roots` above is that test, and the
-        // physics bit below is the other route's.
+        // the part's physics flag and not the record on its own. The pin has two
+        // `AddToPhysics` callers and they disagree about a root with no actor
+        // before. `ApplyPhysics` passes `isPhysical` for it (2360), so that route
+        // gives the pair to a physical root whether or not the wear left it an
+        // actor, and the ground detach is exactly that route
+        // (`AttachmentsModule.cs` 882), running after `AttachToAgent` removed the
+        // actor at 1138–1142: the pair comes off the part again onto the body the
+        // detach places. `UpdatePrimFlags`' missing-actor arm passes `false`
+        // (4990–4992), so a root whose body an earlier sync took away through any
+        // other route is placed again with nothing pushed into it and its new body
+        // starts at the worker's zero vector while `llGetForce` goes on answering
+        // the part. The mark carries which of the two ran ([`PhysicsDirty`]) and
+        // `repush_roots` above reads it beside the record. The physics bit below
+        // is the hand-off's `isPhysical`, which both callers pass the part's
+        // physics flag to (2350, 4992) and so is one test either way.
         //
         // The second is the vehicle test at 5143: a root whose
         // `m_vehicleParams` exists with a type other than `TYPE_NONE` keeps its
