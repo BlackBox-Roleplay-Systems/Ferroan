@@ -2864,6 +2864,7 @@ fn reset_held(
     lane: &mut Lane,
     started: &mut HashMap<Uuid, RegionHeld>,
     host: &mut Host,
+    bridge: Option<&Arc<dyn SceneBridge>>,
     runtime: &SharedRuntime,
     item: Uuid,
     now: u64,
@@ -2885,7 +2886,23 @@ fn reset_held(
     // carries the pause over, and [`ScriptThread::region_state`] keeps reading
     // the session the region holds.
     let paused = held.state.paused;
-    let (mut state, _drive) = executor::region_reset(&held.session).map_err(from_exec)?;
+    // The engine half runs under the session's own scene-call context, the
+    // way [`drive_held`] installs it for a drive. The two frame calls the
+    // pin's `OnScriptReset` reaches — the listen release and the permission
+    // end (`LSLSystemAPI.cs` 691-697) — read the item, the owner and the
+    // bridge off this thread's context, and with none installed each answers
+    // the no-op of a thread outside a drive (`executor.rs`'s
+    // `with_scene_context`), leaving the frame's registrations and the grant
+    // standing while the shim zeroes its own listen count. The guard is
+    // scoped to the engine call, so both frame calls — each a round trip the
+    // frame answers on its own thread — finish before [`apply_reset`] queues
+    // the fresh `state_entry`, whose own `llListen` then arms against an
+    // empty item. A session with no bridge or no owner installs none, and
+    // the two calls stay the no-op they are for it.
+    let (mut state, _drive) = {
+        let _context = drive_context(bridge, held.owner, SessionId::Item(item), Some(item));
+        executor::region_reset(&held.session).map_err(from_exec)?
+    };
     state.paused = paused;
     if parked {
         lane.unpark(item);
@@ -8160,10 +8177,13 @@ fn script_main(
                 // drives with the script resting — the one place the pin's
                 // `ProcessResets` applies one, and the one place the engine's
                 // `!mInExecution` holds without the shim's guard being reached.
+                // The thread's bridge rides along so the reset's two frame
+                // calls reach the frame as they do inside a drive.
                 let _ = reply.send(reset_held(
                     &mut lane,
                     &mut started,
                     &mut region_host,
+                    scene_bridge.as_ref(),
                     &runtime,
                     item,
                     runtime.now_ms(),
