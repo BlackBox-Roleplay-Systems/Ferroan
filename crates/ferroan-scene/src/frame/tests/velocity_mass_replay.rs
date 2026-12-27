@@ -186,6 +186,21 @@ const VELOCITY_MASS_ROOT_MASS: f32 = 1.25;
 const VELOCITY_MASS_CHILD_MASS: f32 = 2.5;
 const VELOCITY_MASS_GROUP_MASS: f32 = 3.75;
 
+// The two stand-in masses are unequal on purpose, and the sum rule the weight
+// fixture asserts is only a sum rule while they are: `scene_grab_replay.rs` 94
+// states the same ground for its own two constants, and a module-level const
+// assertion is a fact of the build rather than a float a test run hopes for.
+// The form is measured rather than chosen for taste. With the pair made equal
+// by hand, `cargo check -p ferroan-scene --tests` and `cargo clippy
+// -p ferroan-scene --all-targets` both refuse this assertion with E0080, where
+// the same assertion written as an inline `const {}` block inside the test
+// passes both and is refused only once the test binary is built.
+const _: () = assert!(
+    VELOCITY_MASS_ROOT_MASS != VELOCITY_MASS_CHILD_MASS,
+    "the two stand-in masses are equal, so this fixture states a sum rule \
+     an equal pair cannot"
+);
+
 /// The base item id of each section's runs: a part carries one running LSL item
 /// per run, as the oracle's `RezScriptInto` rezzes one per run, and the script
 /// thread holds an instance by its item id.
@@ -1054,11 +1069,6 @@ fn the_weight_section_matches_the_phlox_recording_by_relation() {
     let pin_mks = recorded.float(1, "mks");
     let pin_from_root = recorded.float(2, "om-root");
     let pin_from_child = recorded.float(3, "om-child");
-    assert!(
-        VELOCITY_MASS_ROOT_MASS != VELOCITY_MASS_CHILD_MASS,
-        "the two stand-in masses are equal, so this fixture states a sum rule \
-         an equal pair cannot"
-    );
     assert_eq!(
         pin_mass.to_bits(),
         (VELOCITY_MASS_ROOT_MASS + VELOCITY_MASS_CHILD_MASS).to_bits(),
