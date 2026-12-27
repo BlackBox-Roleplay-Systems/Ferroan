@@ -103,10 +103,10 @@
 //! (`SceneObjectPartInventory.cs` 1521-1680) over one prim's stored task
 //! inventory and answers it with the `ReplyTaskInventory` (290)
 //! `SendTaskInventory` (`LLClientView.cs` 2971-2988) writes. `frame.rs`
-//! carries only the `mod` line, the push wrapper and the inbound post,
-//! `frame/inbound.rs` the arm, and this file the text builder, the two string
-//! tables, the part's file cache and the permission gate, per the row's
-//! busy-file rule.
+//! carries the `mod` line, the push wrapper, `part_uuids_of_group` and the
+//! two retains at the group-removal paths, `frame/inbound.rs` the post and
+//! its arm, and this file the text builder, the two string tables, the part's
+//! file cache and the permission gate, per the row's busy-file rule.
 //!
 //! ## The door
 //!
