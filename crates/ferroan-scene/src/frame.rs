@@ -3204,6 +3204,19 @@ pub(crate) enum Request {
         send: crate::estate::EstateDeltaSend,
         reply: oneshot::Sender<crate::estate::EstateDeltaVerdict>,
     },
+    /// One remote-admin edit of the estate allow list (P5.77b, Q698):
+    /// `XmlRpcAccessListClear`, `XmlRpcAccessListAdd` and
+    /// `XmlRpcAccessListRemove` (`RemoteAdminPlugin.cs` 1977–2096) assign
+    /// `Scene.RegionInfo.EstateSettings.EstateAccess` directly and never reach
+    /// `AddEstateUser` or `RemoveEstateUser`, so the pin's route carries none
+    /// of the estate module's cap, skips or ban removal — see
+    /// [`crate::estate::EstateAccessEdit`]. This port carries the cap onto
+    /// the add, D-Q698 recording it; the region resolves user names to ids
+    /// first, the reply is the count the pin's reply carries, and the store is Q723's admission.
+    EstateAccessEdit {
+        edit: crate::estate::EstateAccessEdit,
+        reply: oneshot::Sender<usize>,
+    },
     /// `IDialogModule.SendNotificationToUsersInRegion` (Q663):
     /// `m_scene.ForEachRootClient(client => client.SendAgentAlertMessage(
     /// message, false))` (`DialogModule.cs` 189-195 at Pin10
@@ -6575,6 +6588,21 @@ impl TerrainFrame {
     ) -> Result<Pending<crate::estate::EstateDeltaVerdict>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::EstateAccessDelta { agent, send, reply })?;
+        Ok(answer)
+    }
+
+    /// One remote-admin edit of the estate allow list (P5.77b, Q698):
+    /// [`Scene::estate_access_edit`], the pin's three direct assignments of
+    /// `EstateSettings.EstateAccess` (1991, 2038, 2087) with the estate
+    /// module's skips and ban removal absent, its cap carried on the add as
+    /// D-Q698 records, and Q723's store admission. The answer is the count the
+    /// pin's reply carries while the cap holds. A stopped frame refuses it.
+    pub fn estate_access_edit(
+        &self,
+        edit: crate::estate::EstateAccessEdit,
+    ) -> Result<Pending<usize>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::EstateAccessEdit { edit, reply })?;
         Ok(answer)
     }
 
@@ -11713,6 +11741,9 @@ fn answer(
                 scene.admit_estate_write();
             }
             let _ = reply.send(verdict);
+        }
+        Request::EstateAccessEdit { edit, reply } => {
+            let _ = reply.send(scene.estate_access_edit(&edit));
         }
         Request::EstateAlert { message, reply } => {
             let _ = reply.send(scene.estate_alert(&message));
