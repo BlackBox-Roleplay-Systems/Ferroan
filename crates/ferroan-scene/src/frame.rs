@@ -351,6 +351,14 @@ mod scene_state;
 // carries the `mod` line and the re-export beneath it.
 mod scene_ban_enforcement;
 pub use scene_ban_enforcement::BanLines;
+// Q511c (P4.G14.1c): the script door's own file, per the same busy-file rule.
+// `osLocalTeleportAgent` reaches `ScenePresence.LocalTeleport`
+// (`ScenePresence.cs` 1909-2000 at Pin10) and not the entity-transfer module
+// the six Q511 bodies ride, so the move, the land rule inside it and the spec
+// that carries its one packet all live here, and this file carries the `mod`
+// line, the `SCENE_LOCAL_TELEPORT_AGENT` import and the one dispatch arm below.
+// The rule itself is `scene_ban_enforcement.rs`'s and is not copied.
+mod scene_local_teleport;
 // Q458's own file, not a moved area: the ground textures and terrain edits
 // the P4.G7.6 row names, beside `scene_state` as the row's brief sets.
 mod scene_ground_textures_modify_land;
@@ -13444,7 +13452,9 @@ fn answer(
             // either - the recording's `max-finite` row carries `3.4028235E+38`
             // back through the clamp unchanged - so bounding one here would
             // diverge from the reference rather than match it.
-            // `docs/found/Q511b.md` records the gap as open. The clamp keeps a
+            // `docs/found/Q511c.md` records the readout this now leaves: Q511b
+            // refused the value with no id, and Q511c gave the guard one name and
+            // both doors share it, the route telling them apart. The clamp keeps a
             // `NaN`, so the guard runs on the clamped value and not the request's.
             let clamped = clamp_teleport_velocity(
                 request.velocity,
@@ -13452,11 +13462,8 @@ fn answer(
                 request.size_x,
                 request.size_y,
             );
-            let velocity = if clamped.iter().all(|component| component.is_finite()) {
-                clamped
-            } else {
-                [0.0, 0.0, 0.0]
-            };
+            let velocity =
+                scene_local_teleport::finite_teleport_velocity(clamped, "teleport-local");
             let look_at = flatten_look(request.look_at);
             let mut flags = request.flags;
             if let Some(avatar) = scene.presences.get(&agent)
@@ -23243,6 +23250,12 @@ impl Scene {
             }
             SCENE_TELEPORT_OWNER_GRID => self.scene_os_teleport(call, OsTeleportForm::OwnerGrid),
             SCENE_TELEPORT_OWNER_POS => self.scene_os_teleport(call, OsTeleportForm::OwnerPos),
+            // Q511c's own handler, in its own module `scene_local_teleport`:
+            // the seventh name of the row, and the one whose destination is a
+            // presence move. It takes the map and the physics because
+            // `LocalTeleport`'s Z raise reads the ground and its momentum leg
+            // writes the Jolt character's carry.
+            SCENE_LOCAL_TELEPORT_AGENT => self.scene_local_teleport_agent(call, map, physics),
             SCENE_SET_PRIM_FLOAT_ON_WATER => self.scene_set_prim_float_on_water(call, physics),
             // The two `osMakeNotecard` forms share the pin's one gate name
             // and threat level — `OsslCheck(TlHigh, "osMakeNotecard")` at
@@ -38001,6 +38014,7 @@ mod tests {
     mod iw_notecard_remote_script_replay;
     mod iw_search_replay;
     mod keyframed_replay;
+    mod land_restriction_replay;
     mod link_inventory_getters_replay;
     mod link_inventory_replay;
     mod link_object_message_replay;

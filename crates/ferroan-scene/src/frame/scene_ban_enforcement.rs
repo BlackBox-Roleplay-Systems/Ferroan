@@ -228,6 +228,15 @@ const BAN_LINE_SAFE_HEIGHT: f32 = 100.0;
 /// The `ParcelsNearPoint` sample step and reach (322-324): −8 m to 8 m at
 /// 4 m, five samples an axis.
 const NEAR_SAMPLE_REACH: i32 = 8;
+/// `Scene.TestLandRestrictions` 4598 and 4601: an axis at or past the region's
+/// size comes back `RegionSize − 0.5f`, half a metre inside the edge.
+const CLAMP_EDGE_INSET: f32 = 0.5;
+/// `Scene.cs` 4630: the banned parcel with no parcel to move to. The pin's
+/// literal, which names a region crossing although the same-region caller this
+/// row ports is the one that reaches it;
+/// [docs/found/Q511c.md](../../../docs/found/Q511c.md) records the sentence
+/// and its four callers.
+const BANNED_NO_PARCEL: &str = "Cannot regioncross into banned parcel.";
 
 /// The `[LandManagement]` ban keys `LandManagementModule.Initialise`
 /// (143-148) resolves, at the pin's field initialisers:
@@ -408,6 +417,26 @@ pub(super) fn is_either_banned_or_restricted(
     }
     is_banned_from_land_inner(parcel, agent, now)
         || is_restricted_from_land_inner(parcel, agent, now, facts)
+}
+
+/// What [`Scene::test_land_restrictions`] answers: the pin's `bool` return,
+/// its `out string reason`, and the X and Y its two `ref float` parameters
+/// carry back. Z rides through untouched, as the pin's signature leaves it —
+/// `LocalTeleport` raises it after the call (`ScenePresence.cs` 1943-1957),
+/// which is that caller's own leg and not this rule's.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct LandRestriction {
+    /// The pin's return value: `true` when the avatar may stand at
+    /// `position`, and on the moved leg after the pin wrote the nearest
+    /// allowed point back at 4641-4642.
+    pub allowed: bool,
+    /// `reason`. Empty on every admission and on the no-land refusal, as 4605
+    /// and 4645 leave it, and one of the two sentences at 4630 and 4634-4635
+    /// when a parcel refuses the agent and no parcel answers the move.
+    pub reason: String,
+    /// The position to read back: the clamped X and Y, moved to the nearest
+    /// parcel that admits the agent when the parcel under them does not.
+    pub position: [f32; 3],
 }
 
 impl Scene {
@@ -898,6 +927,161 @@ impl Scene {
         near
     }
 
+    /// `Scene.TestLandRestrictions` (`Scene.cs` 4593-4647 at Pin10
+    /// `7dbaf74dd6`): the land rule for one position and one agent, and the leg
+    /// `ScenePresence.LocalTeleport` runs before it moves an avatar
+    /// (`ScenePresence.cs` 1940-1941). Q511c's row, P4.G14.1c.
+    ///
+    /// Four legs, in the pin's order. The row names the refusal only; the other
+    /// three are parts of the same function and are ported with it, because a
+    /// port that took the `return false` and left the clamp behind would move
+    /// the avatar somewhere the pin never sends it.
+    ///
+    /// * **The clamp** (4595-4603). An axis below 0 becomes 0; one at or past
+    ///   the region's size becomes the size less 0.5; both are written back
+    ///   whatever the rest answers. The pin reads `RegionInfo.RegionSizeX/Y`,
+    ///   which on the frame is [`Scene::sim_geo`]'s size — the same field
+    ///   frame.rs 33932-33933 reads for the same question, and the same one
+    ///   `ScenePresence.LocalTeleport`'s own clamp at 1914-1938 reads, so the
+    ///   two clamps in one call cannot disagree. This is not
+    ///   [`Scene::region_metres`]: that derives the extent from the loaded land
+    ///   grid and answers `Constants.RegionSize` when there is none, while the
+    ///   pin's field is the configured size whatever the land holds. The two
+    ///   agree for a region whose land covers it, which is every region
+    ///   `ferroan-region` builds, and the config field is the one named here.
+    ///   The clamp is observable only on the admitting legs, because
+    ///   `LocalTeleport` returns at 1941 and throws `newpos` away on a refusal.
+    /// * **The god** (4606-4607), answered before the parcel is looked at.
+    ///   `Scene.Permissions.IsGod` (`Scene.Permissions.cs` 883-895) answers
+    ///   `true` when no handler is registered, and [`Scene::is_god`] answers
+    ///   `true` under `PermissionMode::NoModule` for the same reason.
+    /// * **The parcel under the clamped position** (4609-4612).
+    ///   `LandChannel.GetLandObject(posX, posY)` reaches
+    ///   `LandManagementModule.GetLandObject(float, float)`, which truncates to
+    ///   a cell and refuses a point outside the region; [`ParcelMap::at_metres`]
+    ///   is that. A null land object refuses with an empty reason.
+    /// * **The ban and the access list** (4613-4645), read through the same two
+    ///   judgements every other land walk in this module reads —
+    ///   [`is_banned_from_land`] and [`is_restricted_from_land`] — so the rule
+    ///   has one copy and not a second. When either refuses,
+    ///   `GetNearestAllowedParcel` (6216-6248) ranks the parcels and
+    ///   `LandObject.GetNearestPoint` (179-182) marches to the nearest one that
+    ///   lets the agent in, and the call **succeeds on the move**: 4641-4642
+    ///   write the point back and 4645-4646 admit. It refuses only when no
+    ///   parcel answers, and then with the pin's own sentence for the case.
+    ///
+    /// The two sentences are the pin's. 4634-4635's `String.Format` argument is
+    /// spelled here with Rust's named placeholder, which fills the same text
+    /// from the one argument, so the sentence a caller sees is byte for byte
+    /// the pin's; a `const` cannot serve as a `format!` string with arguments.
+    ///
+    /// The pin's four callers, and whether Ferroan reaches this rule from each,
+    /// are listed in [docs/found/Q511c.md](../../../docs/found/Q511c.md).
+    pub(super) fn test_land_restrictions(
+        &self,
+        agent: Uuid,
+        position: [f32; 3],
+    ) -> LandRestriction {
+        // `RegionInfo.RegionSizeX/Y`, through the one read the local-teleport
+        // door shares.
+        let (size_x, size_y) = self.region_size_metres();
+        let mut out = position;
+        // 4595-4603, the pin's two `if`/`else if` chains, one per axis.
+        out[0] = if out[0] < 0.0 {
+            0.0
+        } else if out[0] >= size_x {
+            size_x - CLAMP_EDGE_INSET
+        } else {
+            out[0]
+        };
+        out[1] = if out[1] < 0.0 {
+            0.0
+        } else if out[1] >= size_y {
+            size_y - CLAMP_EDGE_INSET
+        } else {
+            out[1]
+        };
+        if self.is_god(agent) {
+            // 4606-4607: admitted, `reason` as 4605 left it.
+            return LandRestriction {
+                allowed: true,
+                reason: String::new(),
+                position: out,
+            };
+        }
+        // 4609-4612: no land channel answers a null land object, and a point
+        // outside the region is no cell of it. Both refuse with an empty
+        // reason, as 4605 left it.
+        let Some(parcels) = self.parcels.clone() else {
+            return LandRestriction {
+                allowed: false,
+                reason: String::new(),
+                position: out,
+            };
+        };
+        let Some(parcel) = parcels.at_metres(out[0], out[1]) else {
+            return LandRestriction {
+                allowed: false,
+                reason: String::new(),
+                position: out,
+            };
+        };
+        let now = self.ban_now();
+        let facts = self.presence_facts(parcel, agent);
+        let banned = is_banned_from_land(&parcels, parcel, agent, now);
+        let restricted = is_restricted_from_land(&parcels, parcel, agent, now, &facts);
+        if !banned && !restricted {
+            // 4644-4646: the parcel lets the agent in.
+            return LandRestriction {
+                allowed: true,
+                reason: String::new(),
+                position: out,
+            };
+        }
+        // 4618-4624: rank the parcels, then march inside the one that answers.
+        // The pin's three-argument `GetNearestAllowedParcel` (6156-6159)
+        // forwards a null `excludeParcel`, so no parcel is set aside here —
+        // unlike an eject, which refuses the parcel its target stands on.
+        let centres = self.centre_points(&parcels);
+        let moved = self
+            .get_nearest_allowed_parcel(&parcels, agent, out, &centres, None)
+            .and_then(|index| {
+                let chosen = &parcels.parcels()[index];
+                self.nearest_point(&parcels, chosen, [out[0], out[1], 0.0], centres[index])
+            });
+        match moved {
+            // 4639-4643 then 4645-4646: the move succeeded, so the call admits
+            // at the new position and the reason is cleared again.
+            Some(point) => {
+                out[0] = point[0];
+                out[1] = point[1];
+                LandRestriction {
+                    allowed: true,
+                    reason: String::new(),
+                    position: out,
+                }
+            }
+            // 4626-4637: nothing answers. The banned case speaks first, as the
+            // pin's `if (banned)` does, so an agent both banned and off every
+            // access list reads the ban sentence.
+            None => {
+                let name = self.region_info.sim_name.as_str();
+                let reason = if banned {
+                    BANNED_NO_PARCEL.to_owned()
+                } else {
+                    format!(
+                        "Denied access to private region {name}: You are not on the access list for that region."
+                    )
+                };
+                LandRestriction {
+                    allowed: false,
+                    reason,
+                    position: out,
+                }
+            }
+        }
+    }
+
     /// `Scene.GetNearestAllowedPosition` (6156-6201), the walk the forced
     /// branch lands on. `exclude` is the pin's `excludeParcel` argument: the
     /// local id of a parcel the ranking must not answer, or `None`.
@@ -1128,6 +1312,22 @@ impl Scene {
             }
             None => (walk::DEFAULT_EXTENT, walk::DEFAULT_EXTENT),
         }
+    }
+
+    /// `RegionInfo.RegionSizeX/Y` as floats, the two figures
+    /// [`Scene::test_land_restrictions`] narrows a position against at
+    /// `Scene.cs` 4598 and 4602 and `ScenePresence.LocalTeleport` narrows its
+    /// own against at 1920, 1922, 1933 and 1935 (`ScenePresence.cs` 1909-2000).
+    /// Both are metres already (`SimulatorGeo::size`, the default 256,
+    /// `simulator_data.rs` 284-286), so the cast is the C# `uint` to `float`
+    /// promotion the pin's comparisons get for free and carries no scaling —
+    /// unlike [`Scene::region_metres`], which reads the loaded land grid in
+    /// cells and multiplies by [`LAND_UNIT`]. The two are different figures for
+    /// a region whose land grid is not the region's size, and this rule reads
+    /// the region's size. One copy, because the two doors that read it must not
+    /// be able to disagree.
+    pub(super) fn region_size_metres(&self) -> (f32, f32) {
+        (self.sim_geo.size.0 as f32, self.sim_geo.size.1 as f32)
     }
 
     /// `LandObject.CenterPoint` (164-170) over the pin's

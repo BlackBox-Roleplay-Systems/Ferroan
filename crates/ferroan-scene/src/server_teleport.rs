@@ -21,6 +21,13 @@
 //! rides (`crates/ferroan-client/src/circuit.rs` `local_teleport` and
 //! `begin_hop`).
 //!
+//! A fourth entry does not fit that split, and Q511c added its own variant
+//! rather than stretch it: `osLocalTeleportAgent` (`LSLSystemAPI.cs`
+//! 13123-13130) ends at `World.RequestLocalTeleport` (`Scene.cs` 5365-5369),
+//! one line into `ScenePresence.LocalTeleport`, which is a presence move with
+//! no entity-transfer module behind it. The frame owns that move whole and the
+//! circuit owns only the packet it sends — [`ServerTeleport::RequestLocalTeleport`].
+//!
 //! The LSL bodies' own legs — the `IsTeleportAuthorized` and `SlTeleportTarget`
 //! gates, the throttle, the `SendTeleportStart(DisableCancel)` the body sends
 //! before `World.TeleportClientHome`, and the sleeps — belong to the binding
@@ -131,6 +138,39 @@ pub enum ServerTeleport {
         /// one, so it is carried either way.
         position: [f32; 3],
         look_at: [f32; 3],
+    },
+    /// `World.RequestLocalTeleport` (Q511c, P4.G14.1c): the script door, and
+    /// the one variant whose presence move has **already happened**. The frame
+    /// ran `ScenePresence.LocalTeleport` (`ScenePresence.cs` 1909-2000 at
+    /// Pin10 `7dbaf74dd6`) — the clamp, the land-restriction refusal, the stand
+    /// up, the Z raise, the flying and momentum legs — and this spec carries
+    /// only what that method sends at 1988, `SendLocalTeleport(newpos, lookat,
+    /// tpflags)`.
+    ///
+    /// So the circuit's work here is one packet and not the run the other
+    /// variants ride. There is no `SendTeleportStart`: `LocalTeleport` never
+    /// sends one, and the `TeleportStart` the circuit puts in front of every
+    /// other local move (`EntityTransferModule.TeleportAgentWithinRegion` 752)
+    /// belongs to the viewer's door. Nor is there a check — the handle compare,
+    /// the in-transit and child refusals, the movement freeze and the pending
+    /// bound are `teleport_to`'s, and the pin runs none of them on this path:
+    /// `osLocalTeleportAgent` (`LSLSystemAPI.cs` 13123-13130) tests its own
+    /// presence and its own permission, and `LocalTeleport` moves the presence
+    /// with no entity-transfer module behind it. The pending-teleport bound the
+    /// circuit keeps for the other door is applied here too, because a script
+    /// can call this in a loop and the counter would otherwise grow without
+    /// limit; the pin sets no bound and the refusal is silent, as the pin's
+    /// every refusal on this path is.
+    ///
+    /// The flags are the pin's `tpflags` (1962-1964): `ViaLocation`, plus
+    /// `IsFlying` when the avatar flies after the 1957-1960 legs. This variant
+    /// is sent only when `(flags & 0x1e) != 0` admitted the 1955 gate; the
+    /// `else` at 1990-1991 moves the presence and sends nothing, and no spec
+    /// goes to the circuit for it.
+    RequestLocalTeleport {
+        position: [f32; 3],
+        look_at: [f32; 3],
+        flags: u32,
     },
     /// `World.TeleportClientHome`: the agent's stored home region and position
     /// (`GridUserInfo.HomeRegionID`, `HomePosition`, `HomeLookAt`), resolved

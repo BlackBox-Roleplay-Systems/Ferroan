@@ -163,8 +163,12 @@ pub(super) fn scene_call_with_address(
                     // write at 1889 is therefore zero. So this passes zero, as the
                     // move it stands in for does. The velocity this request now
                     // carries belongs to the script door, `ScenePresence.LocalTeleport`
-                    // (1909), which `osLocalTeleportAgent` reaches and Ferroan has not
-                    // bound; see `docs/found/Q511b.md`.
+                    // (1909), which `osLocalTeleportAgent` reaches; Q511c bound that
+                    // door and gave it its own handler and its own
+                    // `ServerTeleport::RequestLocalTeleport` variant rather than
+                    // this request, so the zero stays the viewer's own and
+                    // `docs/found/Q511b.md`'s open gap is closed by a path of its
+                    // own.
                     velocity: [0.0; 3],
                     look_at: request.look_at,
                     half_height: request.half_height,

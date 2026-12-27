@@ -5634,6 +5634,19 @@ impl State {
                 };
                 self.teleport_landmark(sock, to, expect, destination).await
             }
+            ServerTeleportCommand::Request(
+                ferroan_scene::ServerTeleport::RequestLocalTeleport {
+                    position,
+                    look_at,
+                    flags,
+                },
+            ) => {
+                // Q511c, the script door: the presence has already moved and
+                // the frame ran every check this path has. One packet and no
+                // run behind it, for the reason
+                // [`ferroan_scene::ServerTeleport::RequestLocalTeleport`] gives.
+                self.send_local_move(expect, position, look_at, flags).await
+            }
             ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::Home) => {
                 self.teleport_home(sock, to, expect).await
             }
@@ -6275,6 +6288,70 @@ impl State {
             .position
             .lock()
             .unwrap_or_else(|poison| poison.into_inner()) = moved.position;
+        Ok(())
+    }
+
+    /// Q511c's script door, and the one server-teleport command that is a
+    /// packet and not a run: [`ferroan_scene::ServerTeleport::RequestLocalTeleport`].
+    ///
+    /// `ScenePresence.LocalTeleport` (`ScenePresence.cs` 1988 at Pin10
+    /// `7dbaf74dd6`) calls `ControllingClient.SendLocalTeleport(newpos, lookat,
+    /// tpflags)` and nothing else, and `LLClientView.SendLocalTeleport` (2242-2256)
+    /// puts one `TeleportLocal` packet on `ThrottleOutPacketType.Task` — the
+    /// queued category, behind any terse update already built, which is what
+    /// [`Self::enqueue_task`] is and why the pin's own comment there says so
+    /// (the snap-back a skipped throttle caused). So this sends no
+    /// `TeleportStart`: the one in front of [`Self::send_local`] belongs to
+    /// `EntityTransferModule.TeleportAgentWithinRegion` (752), the viewer's door,
+    /// and `LocalTeleport` never reaches the entity-transfer module.
+    ///
+    /// Nor does it run the checks [`Self::teleport_to`] does. The handle compare,
+    /// the `in_transit` and child-agent refusals, the movement freeze and the
+    /// `Godlike` fold are all the module's, and the pin runs none of them on
+    /// this path — `tpflags` is built from `ViaLocation` and `IsFlying` alone
+    /// (1962-1964) and the circuit adds nothing to it. The one bound kept is the
+    /// pending-teleport count, because a script can call `osLocalTeleportAgent`
+    /// in a loop and the queue would otherwise grow without limit; the pin sets
+    /// no bound and the refusal is silent, as every refusal on this path is —
+    /// no `TeleportFailed` packet goes out, and the frame has already written the
+    /// pose, so the viewer's next terse update puts it right.
+    ///
+    /// No socket and no address, which is the only reason this helper's shape
+    /// differs from [`Self::send_local`]'s: the packet is queued and the seat's
+    /// own flush sends it, so nothing leaves here and there is nothing to send
+    /// to.
+    async fn send_local_move(
+        &mut self,
+        expect: &CircuitExpect,
+        position: [f32; 3],
+        look_at: [f32; 3],
+        flags: u32,
+    ) -> Result<(), CircuitError> {
+        if self.pending_teleports >= MAX_PENDING_TELEPORTS {
+            ferroan_diag::refuse(
+                ferroan_diag::UDP_PENDING_TELEPORTS,
+                Kind::Hard,
+                MAX_PENDING_TELEPORTS as u64,
+                self.pending_teleports as u64 + 1,
+                "udp",
+            );
+            return Ok(());
+        }
+        let local = teleport::local_packet(expect.agent_id, position, look_at, flags);
+        self.enqueue_task(&local)?;
+        // The seat's own copy of where the avatar is, and the region's shared
+        // one, both following the pose the frame already wrote. `arrival.teleport`
+        // is `Some` for every seated agent (`circuit_dispatch.rs` 791, and the
+        // source hop's own seat at 1395); a seat without one has no shared
+        // position to keep and still gets its packet, which is the pin's answer.
+        self.arrival.position = position;
+        self.arrival.look_at = look_at;
+        if let Some(region) = self.arrival.teleport.clone() {
+            *region
+                .position
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()) = position;
+        }
         Ok(())
     }
 
