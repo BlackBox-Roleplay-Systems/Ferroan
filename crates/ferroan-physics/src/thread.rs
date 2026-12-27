@@ -4341,7 +4341,11 @@ mod tests {
     /// only a full post drops and counts. The warm-up beats prove the setup
     /// delivers before the drop, so this test reddens on an implementation
     /// that counts the closed post too: the false `physics.collision-deliveries`
-    /// report is the only thing the two implementations differ in.
+    /// report is the only thing the two implementations differ in. The other
+    /// side of the same counter — the report a full post owes — is witnessed
+    /// in another process, `tests/collision_post_overflow.rs`, because the
+    /// absence claimed here and the presence fired there would otherwise
+    /// collide inside one binary's global cell.
     #[test]
     fn a_region_dropped_mid_heartbeat_reports_no_delivery_overflow() {
         let config = Config::parse("[Jolt]\nPhysicsStepRate = 0").expect("the ini parses");
