@@ -152,8 +152,8 @@ pub(super) struct ObservedAvatar {
 /// carried them, and when the sample was taken. The bytes are not normalised,
 /// filtered or rounded on the way out - a region that has not computed a plane
 /// sends `Vector4.UnitW` (`LLClientView.cs` 7283 at Pin10 `7dbaf74dd6`), and
-/// that pattern of sixteen zero bytes and a final `0x80` *is* part of what
-/// witnesses who owns the pose.
+/// that pattern of fourteen zero bytes and then `0x80 0x3f`, `w` = 1.0, *is*
+/// part of what witnesses who owns the pose.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct PoseSample {
     /// Milliseconds since [`ObserverSession::sample_poses`] armed the sampler,
