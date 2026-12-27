@@ -176,6 +176,7 @@ pub(super) async fn serve(
         mut give_drive,
         mut remote_load_drive,
         mut response_drive,
+        mut inventory_ops_drive,
         mut notecard_drive,
         mut account_drive,
         mut landmark_drive,
@@ -325,6 +326,7 @@ pub(super) async fn serve(
         &mut give_drive,
         &mut remote_load_drive,
         &mut response_drive,
+        &mut inventory_ops_drive,
         &mut notecard_drive,
         &mut account_drive,
         &mut landmark_drive,
@@ -1201,6 +1203,7 @@ async fn stage_workers(
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
         Option<tokio::task::JoinHandle<()>>,
+        Option<tokio::task::JoinHandle<()>>,
         ServerTeleportHub,
     ),
     RunError,
@@ -1282,6 +1285,7 @@ async fn stage_workers(
     let mut give_drive = None;
     let mut remote_load_drive = None;
     let mut response_drive = None;
+    let mut inventory_ops_drive = None;
     let mut notecard_drive = None;
     let mut account_drive = None;
     let mut landmark_drive = None;
@@ -1804,6 +1808,41 @@ async fn stage_workers(
                 tracing::warn!("ferroan-region: the response queue was already taken");
             }
         }
+        // The inventory-operations worker (Q854). An admitted move the viewer
+        // itself queued waits here for the inventory service's `MoveItems` and
+        // its read-backs; the frame holds the admit and the worker is the queue's
+        // one receiver. A closed queue — no inventory-operations worker holds the
+        // receiver, a missing inventory URI, or an inbox already taken — is not
+        // the bound: the job drops with its own log line instead and nothing
+        // moves or is sent. Only a full queue reports `region.inventory-op-jobs`
+        // (docs/LIMITS.md).
+        match frame.inventory_op_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                let inventory = http.as_ref().and_then(|http| {
+                    InventoryClient::new(&config.inventory_server_uri, http.clone())
+                });
+                match inventory {
+                    Some(inventory) => {
+                        inventory_ops_drive = Some(ferroan_region::inventory_ops_drive::spawn(
+                            Arc::clone(frame),
+                            inbox,
+                            inventory,
+                        ));
+                    }
+                    None => tracing::warn!(
+                        "ferroan-region: inventory moves will not run; the inventory service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the inventory-operations queue was already taken");
+            }
+        }
         // The notecard fetch worker (Q375). The frame's notecard reads queue
         // their misses here, as the pin queues every miss on the thread pool
         // (`AnswerNotecardRead`, `LSLSystemAPI.cs` 415-439), and the worker
@@ -1997,6 +2036,7 @@ async fn stage_workers(
         give_drive,
         remote_load_drive,
         response_drive,
+        inventory_ops_drive,
         notecard_drive,
         account_drive,
         landmark_drive,
@@ -2651,6 +2691,7 @@ async fn stage_register(
     give_drive: &mut Option<tokio::task::JoinHandle<()>>,
     remote_load_drive: &mut Option<tokio::task::JoinHandle<()>>,
     response_drive: &mut Option<tokio::task::JoinHandle<()>>,
+    inventory_ops_drive: &mut Option<tokio::task::JoinHandle<()>>,
     notecard_drive: &mut Option<tokio::task::JoinHandle<()>>,
     account_drive: &mut Option<tokio::task::JoinHandle<()>>,
     landmark_drive: &mut Option<tokio::task::JoinHandle<()>>,
@@ -2819,6 +2860,13 @@ async fn stage_register(
         // The response worker goes with it (Q665): a decline or task accept in
         // flight is abandoned the way the give worker's is.
         if let Some(task) = response_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        // The inventory-operations worker goes with it (Q854): a move in flight
+        // is abandoned the way the response worker's is, so its read-backs never
+        // reach the mover's queue and the rows stay moved in the store.
+        if let Some(task) = inventory_ops_drive.as_mut() {
             task.abort();
             let _ = task.await;
         }

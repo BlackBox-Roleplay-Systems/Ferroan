@@ -445,9 +445,14 @@ impl InventoryClient {
     /// `ServerUtils.BuildQueryString` encodes as repeated `KEY[]=` pairs the
     /// way `DeleteItems` encodes `ITEMS`. The pin pairs them by slot inside
     /// its own loop and the service re-pairs them the same way
-    /// (`inventory/http.rs` `move_items`); one item per call is what the
-    /// module's arms make (370, 324), so the lists hold one pair each here.
-    /// The answer is the service's `RESULT`, which the pin discards.
+    /// (`inventory/http.rs` `move_items`); one pair per call is what the
+    /// module's own arms make (370, 324). `Scene.MoveInventoryItem`
+    /// (`Scene.Inventory.cs` 1691) hands the viewer's whole list to one call
+    /// and the connector sends it as one request with one `KEY[]=` pair per
+    /// block, so the lists hold as many pairs as the packet carried (Q854):
+    /// the template gives `MoveInventoryItem.InventoryData` a one-byte block
+    /// count, so at most 255. The answer is the service's `RESULT`, which the
+    /// pin discards except for the warning at 1692.
     pub async fn move_items(
         &self,
         principal: Uuid,

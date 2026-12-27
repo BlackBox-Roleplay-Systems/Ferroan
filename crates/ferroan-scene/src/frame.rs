@@ -79,7 +79,8 @@ use ferroan_diag::{
     Action, DYNAMIC_UPDATERS, Hit, Kind, OBJECT_NOTECARD_TEXT_UNITS, OBJECT_TASK_ITEMS,
     PHYSICS_REQUEST_QUEUE, REGION_ACCOUNT_LOOKUP_JOBS, REGION_APPEARANCE_SAVES,
     REGION_ATTACHMENT_SAVE_JOBS, REGION_BUY_JOBS, REGION_CHILD_NOTICES, REGION_CROSS_JOBS,
-    REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_ITEM_DELETE_JOBS,
+    REGION_GIVE_JOBS, REGION_INVENTORY_OP_JOBS, REGION_INVENTORY_REZ_JOBS,
+    REGION_ITEM_DELETE_JOBS,
     REGION_NAME_REQUEST_PLACES, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
     REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS, REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS,
     REGION_SET_HOME_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES,
@@ -3654,6 +3655,15 @@ pub(crate) enum Request {
     MoveForwarded {
         reply: oneshot::Sender<Vec<(u32, MoveWrite)>>,
     },
+    /// One viewer inventory move's answer, posted by the region's inventory
+    /// worker with the job it took (Q854). The frame seats one
+    /// `BulkUpdateInventory` event per read-back row on the mover's own viewer,
+    /// as [`Self::ResponseDone`] seats a decline's packets; the worker does not
+    /// wait.
+    MoveItemsDone {
+        job: crate::inventory_ops::MoveJob,
+        updates: crate::inventory_ops::MoveUpdates,
+    },
     /// `NPCModule.MoveToTarget` (`NPCModule.cs` 246–266) for one NPC (Q629):
     /// the record check, the presence lookup, the seated and ground-sitting
     /// refusals, and `ScenePresence.MoveToTarget` (3229–3306) — the extent
@@ -5345,6 +5355,21 @@ pub const REMOTE_LOAD_JOBS: usize = 16;
 /// that move.
 pub const RESPONSE_JOBS: usize = 16;
 
+/// Viewer inventory operations waiting for the region's inventory worker
+/// (`region.inventory-op-jobs`, Q854). C# runs `Scene.MoveInventoryItem`
+/// (`Scene.Inventory.cs` 1685-1700) to completion on the packet's own handler
+/// thread — the `MoveItems` call and every `GetItem` read-back inside it — so
+/// this is a Ferroan bound like [`RESPONSE_JOBS`]: the frame thread does no I/O
+/// (D39) and the move needs a worker. One job is one packet, not one item: a
+/// packet carries up to 255 blocks (`Reader::block_count` reads the list count
+/// as one byte) and the worker makes the one `MoveItems` call and the
+/// read-backs for all of them, so the queue holds packets and the bound is on
+/// how much inventory work a region has taken on at once, not on how many
+/// items one viewer may move. A full queue refuses the packet before any
+/// service call: nothing moves and the mover hears nothing, which is the pin's
+/// own answer for a move the service refused.
+pub const INVENTORY_OP_JOBS: usize = 16;
+
 /// Notecard fetch jobs the frame has accepted and the region's notecard
 /// worker has not taken yet (`region.notecard-fetch-jobs`, Q375). One job is
 /// one cache-missed notecard read; the pin queues every miss on the
@@ -5534,6 +5559,12 @@ pub struct TerrainFrame {
     /// holds only the dialogs that move a copy.
     response_tx: tokio::sync::mpsc::Sender<inventory_transfer::ResponseJob>,
     response_rx: Mutex<Option<tokio::sync::mpsc::Receiver<inventory_transfer::ResponseJob>>>,
+    /// Inventory operations the viewer sent and the region's inventory worker
+    /// has not taken yet, bounded by [`INVENTORY_OP_JOBS`] (Q854). One is one
+    /// packet's worth of moves. Handed out once by [`Self::inventory_op_inbox`],
+    /// as `response_rx` above is.
+    inventory_op_tx: tokio::sync::mpsc::Sender<crate::inventory_ops::MoveJob>,
+    inventory_op_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::inventory_ops::MoveJob>>>,
     /// Take jobs the frame has accepted and the copy worker has not taken
     /// yet — the `region.take-jobs` count, shared with the frame's
     /// [`Scene::take_waiting`] and handed to [`Self::take_inbox`].
@@ -7733,6 +7764,88 @@ impl TerrainFrame {
         outcome: inventory_transfer::ResponseOutcome,
     ) -> Result<(), TerrainError> {
         self.request(Request::ResponseDone { job, outcome })
+    }
+
+    /// A viewer's `MoveInventoryItem` (id 268, Q854), as the circuit decoded
+    /// it. `agent` is the mover — the circuit's authenticated agent — and is
+    /// the principal every service call in the job carries; nothing in `packet`
+    /// names an agent.
+    ///
+    /// `LLClientView.HandleMoveInventoryItem` (10525-10545) reads the packet's
+    /// blocks into a list of `InventoryItemBase` and raises
+    /// `OnMoveInventoryItem` once for the whole list;
+    /// `Scene.MoveInventoryItem` (`Scene.Inventory.cs` 1685-1700) then makes
+    /// one `MoveItems` call for the list and one `GetItem` read-back per block,
+    /// sending the mover a `BulkUpdateInventory` event for each row that came
+    /// back. All of it runs on the packet's own handler thread at the pin, so
+    /// the frame admits the job onto the region's inventory worker and answers
+    /// [`Self::move_items_done`] when the rows are in hand.
+    ///
+    /// There is no gate here and the pin has none either: the move carries no
+    /// permission test, and who may move what is the inventory service's to
+    /// decide. A packet whose blocks the service refuses moves nothing and
+    /// still answers with whatever the read-backs find, which is the pin's
+    /// order at 1691-1699.
+    pub fn inventory_move_items(
+        &self,
+        agent: Uuid,
+        packet: crate::inventory_ops::MoveItems,
+    ) -> Result<(), TerrainError> {
+        self.enqueue_inventory_op(crate::inventory_ops::MoveJob {
+            actor: agent,
+            items: packet.items,
+        });
+        Ok(())
+    }
+
+    /// Hand one admitted inventory operation to the region's inventory worker.
+    /// A full queue refuses it and reports
+    /// [`ferroan_diag::REGION_INVENTORY_OP_JOBS`]; a closed one, with no worker,
+    /// drops it with a log line. Either way nothing moves and nobody is told,
+    /// which is what a refused move answers at the pin too.
+    fn enqueue_inventory_op(&self, job: crate::inventory_ops::MoveJob) {
+        match self.inventory_op_tx.try_send(job) {
+            Ok(()) => {}
+            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                refuse(
+                    REGION_INVENTORY_OP_JOBS,
+                    Kind::Hard,
+                    INVENTORY_OP_JOBS as u64,
+                    INVENTORY_OP_JOBS as u64 + 1,
+                    "inventory operations",
+                );
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
+                tracing::warn!(
+                    "ferroan-scene: no inventory worker; the {} inventory moves of {} were not made",
+                    job.items.len(),
+                    job.actor
+                );
+            }
+        }
+    }
+
+    /// The region's inventory worker takes this once.
+    pub fn inventory_op_inbox(
+        &self,
+    ) -> Option<tokio::sync::mpsc::Receiver<crate::inventory_ops::MoveJob>> {
+        self.inventory_op_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
+
+    /// One admitted move's answer, posted by the region's inventory worker with
+    /// the job it took: the rows the read-backs found, in packet order. The
+    /// frame seats one `BulkUpdateInventory` event per row on the mover's own
+    /// viewer; the worker does not wait, as [`Self::response_done`] does not. A
+    /// stopped frame refuses the post.
+    pub fn move_items_done(
+        &self,
+        job: crate::inventory_ops::MoveJob,
+        updates: crate::inventory_ops::MoveUpdates,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::MoveItemsDone { job, updates })
     }
 
     /// The region's user-account reach (Q484b), installed before the region's
@@ -12211,6 +12324,9 @@ fn answer(
         #[cfg(test)]
         Request::MoveForwarded { reply } => {
             let _ = reply.send(scene.move_forwarded.clone());
+        }
+        Request::MoveItemsDone { job, updates } => {
+            scene.deliver_move_items(job, updates);
         }
         Request::MoveToTarget {
             agent,
@@ -19331,22 +19447,35 @@ impl Scene {
     }
 
     /// Queue one element on an agent's event queue, as `emit_parcel` does for
-    /// the parcel properties.
-    fn emit_give(&self, agent: Uuid, element: &[u8]) {
+    /// the parcel properties. `dropped` completes the log line below with what
+    /// the agent was going to be told by the element the region could not
+    /// queue: a give's answer and a move's answer are not the same thing to a
+    /// reader of that line, and each caller names its own.
+    fn emit_event(&self, agent: Uuid, element: &[u8], dropped: &str) {
         match &self.give_out {
             Some(send) => send(agent, element),
             // The two docs on `give_out` and `set_give_sender` promise this log,
             // and the state is worth one: the region installs the sink before
-            // logins, so a give that reaches here is a mis-wired region, and the
-            // recipient still gets the instant message at 250-257 telling them of
-            // a copy whose element never reached their queue. `emit_parcel` stays
-            // silent because its own doc says so.
+            // logins, so an element that reaches here is a mis-wired region, and
+            // the agent still gets whatever the caller sends after it without the
+            // element that was meant to precede it. `emit_parcel` stays silent
+            // because its own doc says so.
             None => tracing::warn!(
-                "ferroan-scene: no event-queue sink is installed, so the {}-byte bulk update for {} was dropped and the recipient is told of a copy they cannot see",
+                "ferroan-scene: no event-queue sink is installed, so the {}-byte bulk update for {} was dropped and {}",
                 element.len(),
-                agent
+                agent,
+                dropped
             ),
         }
+    }
+
+    /// One element of a give's answer on the recipient's queue (Q625).
+    fn emit_give(&self, agent: Uuid, element: &[u8]) {
+        self.emit_event(
+            agent,
+            element,
+            "the recipient is told of a copy they cannot see",
+        );
     }
 
     /// An `InventoryAccepted`'s forward (Q665, `InventoryTransferModule.cs`
@@ -19423,6 +19552,37 @@ impl Scene {
             // pin's throw skips the packets and the forward (384-399), and the
             // move the service took stays.
             inventory_transfer::ResponseOutcome::Stopped => {}
+        }
+    }
+
+    /// One viewer inventory move's answer (Q854). `Scene.MoveInventoryItem`
+    /// 1694-1699 sends `SendBulkUpdateInventory(n)` for every block whose
+    /// read-back was not null, in packet order, to the mover's own client and
+    /// with no presence gate — the rule Q665's create-update reply follows
+    /// (`InventoryTransferModule.cs` 371, 325) and not the IAR walk's, which
+    /// [`Self::iar_present_gate`] gates.
+    ///
+    /// `SendBulkUpdateInventory` (2843-2853) routes an `InventoryItemBase` to
+    /// `SendBulkUpdateInventoryItem` (2855-2859), which hands the event queue
+    /// the item, the viewer's own agent id and **no** transaction id, so the
+    /// queue draws one per element (`EventQueueGetHandlers.cs` 474,
+    /// `transationID ?? UUID.Random()`). The element itself is
+    /// [`inventory_transfer::bulk_update_element`], the writer
+    /// `SendBulkUpdateInventoryItem` 466-516 was recorded from, over the row
+    /// the service holds after the move.
+    fn deliver_move_items(
+        &self,
+        job: crate::inventory_ops::MoveJob,
+        updates: crate::inventory_ops::MoveUpdates,
+    ) {
+        for update in &updates {
+            let element =
+                inventory_transfer::bulk_update_element(job.actor, Uuid::new_v4(), update);
+            self.emit_event(
+                job.actor,
+                element.as_bytes(),
+                "the mover is not told the move landed",
+            );
         }
     }
 

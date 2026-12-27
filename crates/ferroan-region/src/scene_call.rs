@@ -350,6 +350,7 @@ pub(super) fn scene_call_with_address(
         )),
         SceneCall::InventoryOffer(offer) => queued(frame.offer_item(agent, offer)),
         SceneCall::InventoryResponse(packet) => queued(frame.response_item(agent, packet)),
+        SceneCall::InventoryMove(items) => queued(frame.inventory_move_items(agent, items)),
         SceneCall::ObjectName(edits) => queued(frame.object_name(agent, edits)),
         SceneCall::ObjectDescription(edits) => queued(frame.object_description(agent, edits)),
         SceneCall::ObjectSaleInfo(blocks) => queued(frame.object_sale_info(agent, blocks)),
