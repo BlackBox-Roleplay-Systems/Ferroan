@@ -1054,7 +1054,7 @@ pub fn blank_part() -> ObjectPart {
         acceleration: [0.0; 3],
         rotation: [0.0, 0.0, 0.0, 1.0],
         sit_target_position: [0.0; 3],
-        sit_target_rotation: [0.0; 4],
+        sit_target_rotation: [0.0, 0.0, 0.0, 1.0], // Quaternion.Identity at SceneObjectPart.cs 370
         sit_target_active: false,
         stand_offset: [0.0; 3],
         sit_active_range: 0.0,

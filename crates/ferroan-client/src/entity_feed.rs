@@ -258,6 +258,32 @@ pub enum AvatarPacket {
     /// rides it (Q213). The frame stamps `AgentData.AgentID`; there is no
     /// session field for the circuit to add.
     InitiateDownload(Box<ferroan_protocol::msgs::InitiateDownload>),
+    /// `SendXferRequest` (Q738, P5.18g): the terrain upload's opening ask, for
+    /// the one viewer whose `terrain`/`upload filename` the region began. C#
+    /// builds it through `RequestXferPacket` and forces
+    /// `Header.Zerocoded = true` (`LLClientView.cs` 6049-6056), then
+    /// `OutPacket`s it on the `Asset` category; the template marks 156
+    /// `Zerocoded`, so the force agrees with the default the circuit gives and
+    /// the payload is zero-coded and reliable. The packet carries no
+    /// `AgentData` — its one block is `XferID`, with the viewer's own file name
+    /// in `Filename` — so there is no session field for the circuit to add.
+    RequestXfer(ferroan_protocol::msgs::RequestXfer),
+    /// `SendConfirmXfer` (Q738, P5.18g): the ack one uploaded `SendXferPacket`
+    /// earned. C# forces `Header.Zerocoded = true` here too
+    /// (`LLClientView.cs` 6061-6065) and the template marks 19 `Unencoded`, so
+    /// unlike `RequestXfer` above this is the one of the three whose coding the
+    /// pin overrides: zero-coded and reliable. `XferID.Packet` carries the
+    /// number the viewer sent with its last-packet bit still on, as
+    /// `XferReceive` (103, 129) passes it.
+    XferConfirm(ferroan_protocol::msgs::ConfirmXferPacket),
+    /// `SendAbortXferPacket` (Q738, P5.18g): the abort one refused upload ended
+    /// it with (`EstateTerrainXferHandler.cs` 144). C# does not build a packet
+    /// here — it hand-copies a 10-byte header whose first byte is
+    /// `Helpers.MSG_RELIABLE` with no zero coding, writes the id and a
+    /// zero result, and sends 22 bytes on the `Asset` category
+    /// (`LLClientView.cs` 3040-3059). The generated `AbortXfer` is those same 22
+    /// bytes, plain and reliable, so `encode_payload`'s defaults are the wire's.
+    XferAbort(ferroan_protocol::msgs::AbortXfer),
     /// `SendLandAccessListData` (Q651): one `ParcelAccessListReply` of the
     /// access or the ban bucket, built by the frame for the requesting viewer.
     /// C# writes it reliable on the task category (`OutPacket`,
