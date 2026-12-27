@@ -1077,6 +1077,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::SetRegionDebug(_)
             | SceneCall::CommitEstateTerrainTexture
             | SceneCall::EstateAccessDelta(_)
+            | SceneCall::EstateExperienceDelta(_)
             | SceneCall::BakeTerrain
             | SceneCall::RequestTerrain(_)
             | SceneCall::UploadTerrain(_)

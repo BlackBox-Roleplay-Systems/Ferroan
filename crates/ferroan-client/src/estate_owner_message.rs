@@ -91,7 +91,8 @@
 //! The estate owner message (260) methods this crate decodes, converted at the circuit:
 //! `setregioninfo` (Q616), the two terrain methods `texturedetail` and `textureheights`
 //! (Q621), `setregionterrain` (Q622), `estatechangecovenantid` (Q724),
-//! `estateaccessdelta` (Q617), `refreshmapvisibility` (Q740), `texturecommit`
+//! `estateaccessdelta` (Q617), `estateexperiencedelta` (Q720),
+//! `refreshmapvisibility` (Q740), `texturecommit`
 //! (Q623), `setregiondebug` (Q741), the `terrain` method's `bake`
 //! parameter (Q739) and the two blue-box methods `simulatormessage` and
 //! `instantmessage` (Q664). `texturecommit` reads nothing beyond the method name and
@@ -129,6 +130,14 @@
 //! with the invoice, the access type and the user. [`estate_access_delta`]
 //! is that conversion; the gates, the owner drop, the manager list and the
 //! `setaccess` reply are the region side's.
+//!
+//! The `estateexperiencedelta` case (LLClientView.cs 11156–11164, Q720) is
+//! the same shape in the same switch — the same gate, the same two parameter
+//! conversions — raising `OnUpdateEstateExperienceDeltaRequest` into the
+//! estate module's own worker (`EstateManagementModule.cs` 1281–1298) with a
+//! bit layout of its own. [`estate_experience_delta`] is that conversion;
+//! the gate, the recheck, the six list arms and the `setexperience` reply are
+//! the region side's.
 //!
 //! The `refreshmapvisibility` case (LLClientView.cs 11290–11316, Q740) reads
 //! nothing else — the name is the whole input, so [`refresh_map_visibility`]
@@ -782,6 +791,67 @@ pub fn estate_access_delta(message: &msgs::EstateOwnerMessage) -> Option<EstateA
         invoice: message.method_data.invoice,
         access_type: to_int16_plain(params[1].parameter.as_slice()).ok()?,
         user: omv_uuid_ctor(&bytes_to_string(&params[2].parameter))?,
+    })
+}
+
+/// One `estateexperiencedelta` message with the arguments the pin reads at
+/// LLClientView.cs 11156–11164: the invoice the `setexperience` reply echoes
+/// (`MethodData.Invoice`), the access type parameter 1 converts with
+/// `Convert.ToInt16` and the experience id parameter 2 the `new UUID(...)`
+/// constructor reads.
+///
+/// The conversion is the `estateaccessdelta` case's (11147–11155) down to the
+/// two parameter reads, and the two cases sit in the same switch with the same
+/// `CanIssueEstateCommand(agentId, false)` gate ahead of them, so a message
+/// carries one method name and never another. What differs is on the region
+/// side: this case raises `OnUpdateEstateExperienceDeltaRequest` into
+/// `handleEstateExperienceDeltaRequest` (`EstateManagementModule.cs`
+/// 1281–1298), which queues into a worker of its own with a bit layout of its
+/// own — 4 and 8 the key list, 16 and 32 the allow list, 64 and 128 the block
+/// list, 1 and 2 the all-estates modifier, 1024 the no-reply bit — and no
+/// owner drop, `HandleEstateAccessDeltaRequest`'s 816–817 having no counterpart
+/// here. The delegate is raised directly and not through `?.Invoke`, so a
+/// region without the estate module would throw; the module subscribes it for
+/// every client unconditionally (`EventManager_OnNewClient` 2346), which is
+/// the state this port assumes as it does the access delta's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EstateExperienceDeltaMessage {
+    /// `MethodData.Invoice`, echoed by the `setexperience` reply (11161).
+    pub invoice: Uuid,
+    /// Parameter 1: `Convert.ToInt16(Utils.BytesToString(...))` (11159), the
+    /// experience access bits the region tests. `Convert.ToInt16` answers a
+    /// `short`, widened into the case's `int estateAccessType`, so the range
+    /// is [`i16`] and the bits above reach the region as the negative numbers
+    /// this type carries.
+    pub access_type: i16,
+    /// Parameter 2: `new UUID(Utils.BytesToString(...))` (11161), the
+    /// experience under the constructor's rules ([`omv_uuid_ctor`]). An all
+    /// zero id is a legal answer here — the case constructs it and the worker
+    /// passes it to `AddKeyExperience` and its siblings, whose zero-id skips
+    /// (`EstateSettings.cs` 484–485, 504–505 and 524–525) drop it.
+    pub experience: Uuid,
+}
+
+/// One `estateexperiencedelta` message converted, or `None` when the pin does
+/// nothing: another method name, fewer than three parameter blocks — the
+/// case reads `ParamList[1]` and `ParamList[2]` and a short list throws
+/// `IndexOutOfRangeException` into the job queue — or a conversion that
+/// throws (`Convert.ToInt16` or the `UUID(string)` constructor, both
+/// `FormatException` or `OverflowException`; see the module docs).
+pub fn estate_experience_delta(
+    message: &msgs::EstateOwnerMessage,
+) -> Option<EstateExperienceDeltaMessage> {
+    if bytes_to_string(&message.method_data.method) != "estateexperiencedelta" {
+        return None;
+    }
+    let params = message.param_list.as_slice();
+    if params.len() < 3 {
+        return None;
+    }
+    Some(EstateExperienceDeltaMessage {
+        invoice: message.method_data.invoice,
+        access_type: to_int16_plain(params[1].parameter.as_slice()).ok()?,
+        experience: omv_uuid_ctor(&bytes_to_string(&params[2].parameter))?,
     })
 }
 

@@ -67,9 +67,9 @@ pub use entity_feed::{
     triggered_sound,
 };
 pub use estate_owner_message::{
-    EstateAccessDeltaMessage, EstateBlueBoxMessage, EstateChangeInfoMessage, RegionDebugMessage,
-    RegionTerrainMessage, SetRegionInfoMessage, SimulatorBlueBoxMessage, TelehubMessage,
-    TerrainHeightsMessage, TerrainTextureMessage,
+    EstateAccessDeltaMessage, EstateBlueBoxMessage, EstateChangeInfoMessage,
+    EstateExperienceDeltaMessage, RegionDebugMessage, RegionTerrainMessage, SetRegionInfoMessage,
+    SimulatorBlueBoxMessage, TelehubMessage, TerrainHeightsMessage, TerrainTextureMessage,
 };
 pub use event_queue::{EventQueueError, windlight_refresh_event};
 pub use group_chat::{

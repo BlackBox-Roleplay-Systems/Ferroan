@@ -1026,6 +1026,16 @@ pub enum SceneCall {
     /// with the alert or the `setaccess` reply the pin sends; a refused post
     /// waits on nothing.
     EstateAccessDelta(crate::estate_owner_message::EstateAccessDeltaMessage),
+    /// `EstateOwnerMessage` with the method `estateexperiencedelta`, the
+    /// invoice, access type and experience converted at the circuit
+    /// (LLClientView.cs 11156–11164, Q720). One post, no answer. The region
+    /// runs the same outer gate as [`SceneCall::EstateAccessDelta`] and the
+    /// estate module's own worker's recheck behind it, has **no owner drop** —
+    /// `HandleEstateAccessDeltaRequest`'s owner return (EstateManagementModule.cs
+    /// 816–817) has no counterpart in `handleEstateExperienceDeltaRequest`
+    /// (1283–1299) — and answers the requesting client with the alert or the
+    /// `setexperience` reply the pin sends; a refused post waits on nothing.
+    EstateExperienceDelta(crate::estate_owner_message::EstateExperienceDeltaMessage),
     /// `EstateOwnerMessage` with the method `terrain` whose first parameter
     /// block is `bake` (Q739, LLClientView.cs 11235–11262): the viewer's
     /// terrain tool asks for the bake. The case carries no field beyond the
@@ -2418,6 +2428,17 @@ impl State {
                 // own session, which the frame does not hold; the frame built
                 // the packet for the viewer whose circuit is open.
                 AvatarPacket::EstateAccessList(packet) => {
+                    let mut stamped = (**packet).clone();
+                    stamped.agent_data.session_id = self.viewer_session;
+                    encode_payload(&stamped)?
+                }
+                // `SendEstateExperiences` (Q720) ends the same way
+                // (`LLClientView.cs` 6617–6618: `Header.Reliable = true` and
+                // `OutPacket(packet, ThrottleOutPacketType.Task)`), and sets
+                // `AgentData.SessionID = SessionId` at 6572 as `SendEstateList`
+                // does at 6519, so the two arms stamp the same field. The reply
+                // is one packet and not a chunk of one (6580–6587).
+                AvatarPacket::EstateExperienceList(packet) => {
                     let mut stamped = (**packet).clone();
                     stamped.agent_data.session_id = self.viewer_session;
                     encode_payload(&stamped)?
@@ -5164,6 +5185,17 @@ impl State {
                 }
                 if let Some(delta) = crate::estate_owner_message::estate_access_delta(&message) {
                     self.post_scene(expect.agent_id, SceneCall::EstateAccessDelta(delta));
+                }
+                // Q720: `estateexperiencedelta` (11156–11164) is the estate
+                // delta case the pin puts next, and reads the same three fields
+                // of the same packet under the same outer gate (11157). Its
+                // post has the same shape as the one above: the pin raises the
+                // delegate directly and it returns void, so the viewer's answer
+                // is the `setexperience` packet the region's own worker queues
+                // and there is no future for `post_scene` to drop.
+                if let Some(delta) = crate::estate_owner_message::estate_experience_delta(&message)
+                {
+                    self.post_scene(expect.agent_id, SceneCall::EstateExperienceDelta(delta));
                 }
                 // Q664: `simulatormessage` (11165–11174) and `instantmessage`
                 // (11175–11201) are the two blue-box cases that follow the
@@ -9675,6 +9707,7 @@ mod tests {
                 | SceneCall::SetRegionDebug(_)
                 | SceneCall::CommitEstateTerrainTexture
                 | SceneCall::EstateAccessDelta(_)
+                | SceneCall::EstateExperienceDelta(_)
                 | SceneCall::BakeTerrain
                 | SceneCall::RequestTerrain(_)
                 | SceneCall::UploadTerrain(_)
