@@ -4075,7 +4075,30 @@ mod tests {
         // row are the gate's whole claim on the feed inside the window, so the
         // window is measured against the frame loop's clock and not against the
         // host's.
-        let before = frames_of(&frame).await;
+        let mut before = frames_of(&frame).await;
+
+        // The control drain and this reading are two moments apart, and a beat
+        // can complete between them: `tick` counts the frame first and then runs
+        // the gate, so such a beat's packet is left on the feed after the drain
+        // while this reading already counts its frame, and the bound below would
+        // not count it. The poll would drain that packet into `seen` and
+        // `coarse.len() <= bound` would redden on the gate's own schedule — the
+        // very flake this row exists to remove. Close the gap: drain once more
+        // and discard, and while a drain comes back not empty re-read the count
+        // and drain again, until a reading is followed by an empty drain. The
+        // feed's queue is mutex-ordered against the gate's push, so an empty
+        // drain here means every packet the poll takes was pushed by a tick that
+        // completed after this reading, and its frame is past the count the bound
+        // is taken from. The gate is the only sender of avatar packets to this
+        // feed in this phase and it runs four and a half seconds apart, so the
+        // loop settles on the turn after the first reading.
+        loop {
+            let stray = feed.take_avatar_packets(usize::MAX);
+            if stray.is_empty() {
+                break;
+            }
+            before = frames_of(&frame).await;
+        }
 
         let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
         let _worker = spawn_write_worker(
@@ -4141,11 +4164,14 @@ mod tests {
         // this row did not authorize.
         //
         // The bound is the gate's beats due inside the window, counted from the
-        // frame loop's own clock, and it is an upper bound and not an equality.
-        // The drain and the frame reading are two readings of two clocks, and a
-        // beat falling between them is counted and never held, so an equality
-        // would redden on the host's schedule; a packet past the bound cannot be
-        // the gate's, because the gate is what the bound counts.
+        // frame loop's own clock, and it is an upper bound and not an equality:
+        // a beat the window counts can leave no packet on the feed, its tick
+        // completing after the drain below or its packet coalescing into the one
+        // already waiting. What makes the bound one the gate cannot exceed is the
+        // close-the-gap drain above the reading: every packet in `seen` was
+        // pushed by a tick that completed after the count the bound is taken
+        // from, so a packet past the bound is not the gate's but a fan-out this
+        // row did not authorize.
         seen.extend(feed.take_avatar_packets(usize::MAX));
         let after = frames_of(&frame).await;
         let pushed = seen;
