@@ -74,6 +74,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use crate::detect::{DetectVars, RestoredDetectRecord};
+use crate::listens::LISTEN_TEXT_BYTES;
 use crate::state_doc::ParamValue;
 
 use ferroan_diag::{
@@ -289,12 +290,33 @@ pub const POST_NAME_BYTES: usize = 255;
 
 /// The cap on a posted listen event's message bytes. As with the name, this is
 /// Ferroan's own bound and not the pin's: `PostListenEvent` passes the message
-/// as `message ?? string.Empty` (`PhloxListenManager.cs` 767), and `CapChatBytes`
-/// is an outbound cap — `llSay` cuts the script's own message with it
-/// (`LSLSystemAPI.cs` 1541, the constant at 1563 and the cut at 1570) — not a
-/// cap on what a script hears. 1,024 is that number reused as an outside-input
-/// bound, the same value `script.chat-bytes` reports.
-pub const POST_MESSAGE_BYTES: usize = 1024;
+/// as `message ?? string.Empty` (`PhloxListenManager.cs` 767 at Pin10), and no
+/// cap of any kind sits on the pin's listen path.
+///
+/// The number is the delivered-text bound and not `CapChatBytes`. The match
+/// admits a line up to [`LISTEN_TEXT_BYTES`] (`listens.rs`, reported under
+/// `script.listen-text-bytes`) before it posts, and that bound is the densest
+/// legal line a wired source can speak — `llRegionSay`'s `CapCharacters` 1024
+/// UTF-16 code units at three UTF-8 bytes each (`LSLSystemAPI.cs` 1585-1591 at
+/// Pin10, the constant at 1564), which bounds no byte count. A post cap under
+/// it loses a line the pin delivers and this crate has already admitted: the
+/// frame logs the refusal and drops the event
+/// (`crates/ferroan-scene/src/frame/scene_listen.rs`), so the 1,024-byte
+/// object-chat cut — `CapChatBytes`, an *outbound* cap on `llSay`
+/// (`LSLSystemAPI.cs` 1541, 1563, 1570) and not a cap on what a script hears —
+/// would drop the 3,072-byte region say the manager let through. The two are
+/// therefore one number and one id: the tie is compile-time below, `ferroan-scene`
+/// ties `REGION_SAY_CHARACTERS * 3` to it, and the engine head carries the same
+/// value across the boundary as `FERROAN_EXECUTOR_POST_MESSAGE_BYTES`
+/// (`ferroan_executor.h` 93), which refuses a longer head at the shim.
+pub const POST_MESSAGE_BYTES: usize = LISTEN_TEXT_BYTES;
+
+// One number by definition, and asserted so that an edit replacing the alias
+// with a figure of its own fails the build here rather than at a listen in a
+// running region: `LISTEN_TEXT_BYTES` is the bound the match admits to and
+// `POST_MESSAGE_BYTES` the bound the post carries, and a post under the first
+// drops a line the pin delivers.
+const _: () = assert!(POST_MESSAGE_BYTES == LISTEN_TEXT_BYTES);
 
 /// The five values one posted `remote_data` event carries beside the script
 /// item it belongs to: the event's type, the channel, the message id and the

@@ -838,7 +838,7 @@ mod tests {
     /// arguments a match carries — the channel, the NPC's name, its agent id
     /// and the message (`PhloxListenManager.PostListenEvent`, 581) — are
     /// proved through the frame in `ferroan-scene`, by
-    /// `an_npcs_words_reach_a_listen_and_one_past_the_post_cap_reaches_none` in
+    /// `an_npcs_words_reach_a_listen_and_one_past_the_text_bound_reaches_none` in
     /// `src/frame/tests/listen_delivery_replay.rs`, which creates an NPC, speaks
     /// it through the frame's own door and reads all four back.
     #[test]
@@ -889,20 +889,27 @@ mod tests {
     /// `cut_message`. The seam is the cut: a port that dropped it from
     /// `publish_agent` fails here.
     ///
-    /// Q836 moved the listen half out, and the two bounds on it do not meet.
-    /// `PhloxListenManager`'s `DeliverChat` cuts nothing (485–583) and the
-    /// store's bound `script.listen-text-bytes` is 3072 UTF-8 bytes — the
-    /// densest line `llRegionSay`'s `CapCharacters` leaves (Q365) — so a
-    /// 1101-byte line is admitted; but the posted event is bounded by
-    /// `script.chat-bytes` at 1024 bytes, which the engine boundary refuses as
-    /// well, so this line is refused at the post and no listen hears it. The pin
-    /// bounds no message on that path (`PhloxListenManager.cs` 751–778) and
-    /// delivers it whole; the divergence is recorded in `docs/found/Q836.md` and
-    /// pinned end to end by the frame's own NPC run, which hears a short line
-    /// and hears nothing for one byte past the post cap. A line past 3072 bytes
-    /// still drops at the listen bound before its filters; its readout is pinned
-    /// in `tests/npc_chat_drop_readout.rs`, a separate test binary with one test
-    /// inside it, where the delta across the one call is exactly that call's.
+    /// Q836 moved the listen half out, and the review's first fix closed the
+    /// gap between the two bounds on it. The pin cuts nothing on that path:
+    /// `DeliverChat` copies the message as the scene holds it (485–583) and
+    /// `PostListenEvent` bounds no message (751–778). Ferroan's store bound is
+    /// `script.listen-text-bytes` at 3072 UTF-8 bytes — the densest line
+    /// `llRegionSay`'s `CapCharacters` leaves (Q365) — and the posted event now
+    /// carries that same number, `POST_MESSAGE_BYTES` being `LISTEN_TEXT_BYTES`
+    /// and tied to it at compile time in `ferroan-scripting`'s `events.rs`, so a
+    /// 1101-byte line is admitted and posted whole and a listen hears it.
+    /// `script.chat-bytes`'s 1024 is `CapChatBytes`, the cut `llSay` takes on the
+    /// way out (`LSLSystemAPI.cs` 1570–1582), and it bounds no inbound delivery;
+    /// the post used to carry it beside the store's bound and dropped every line
+    /// between the two. The frame's own runs hold both sides:
+    /// `an_npcs_words_reach_a_listen_and_one_past_the_text_bound_reaches_none`
+    /// hears a short line and nothing for one byte past 3072, and
+    /// `a_wide_region_say_reaches_the_listen_through_the_post` hears the 1026-byte
+    /// line the pin's `regioncut` section delivers and the densest 3072-byte one.
+    /// A line past 3072 bytes still drops at the store's bound before its
+    /// filters; its readout is pinned in `tests/npc_chat_drop_readout.rs`, a
+    /// separate test binary with one test inside it, where the delta across the
+    /// one call is exactly that call's.
     #[test]
     fn an_npc_line_past_1100_utf16_units_is_cut_for_the_viewer() {
         let hub = RegionChat::new();

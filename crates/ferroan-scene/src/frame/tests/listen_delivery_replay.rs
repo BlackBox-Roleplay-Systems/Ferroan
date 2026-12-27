@@ -59,11 +59,25 @@
 //! one and speaks it through the frame's own NPC door. Two things are witnessed
 //! there and nowhere else. The four arguments a match posts for an NPC line —
 //! the channel, the NPC's name, its agent id and the message — are compared, so
-//! a wrong name or key in the door's line fails here. And the line one byte
-//! past the post cap reaches no listener although the store's text bound admits
-//! it, which is Ferroan's own bound and not the pin's: `PostListenEvent` bounds
-//! no message and delivers it whole (`PhloxListenManager.cs` 751-778 at Pin10),
-//! a divergence `docs/found/Q836.md` records.
+//! a wrong name or key in the door's line fails here. And the line one byte past
+//! the delivered-text bound reaches no listener, which is Ferroan's own bound and
+//! not the pin's: `PostListenEvent` bounds no message and delivers it whole
+//! (`PhloxListenManager.cs` 751-778 at Pin10).
+//!
+//! The module's sixth run is the line the other recording delivers and no replay
+//! in this crate crossed the post with: `region-say-owner-say.txt`'s `regioncut`
+//! section carries a `heard` row of 1026 bytes, a legal `llRegionSay` wider than
+//! the object-chat cut, and the run speaks two of those lines through the
+//! region's own arm — the pin's emoji-fit case and the densest 3072-byte one —
+//! with the listener reporting the message's unit count and its last four units
+//! rather than the message itself, because `llSay` cuts what it says at 1024
+//! bytes and a report of the whole line cannot be read back through it.
+//!
+//! The module's seventh run is the two type bytes no script route produces and
+//! only an avatar's packet carries: `DebugChannel`, heard at say range and not at
+//! its own, and `Direct` with no destination, which is unaddressed and reaches
+//! the whole region. The file's own `Inside` and `Edge` speakers are the avatars
+//! and their own distance pair is the discriminator, as the second run reads it.
 //!
 //! The chain the run reproduces is the pin's own and in its order:
 //! `PhloxListenManager.DeliverChat` 485-583 at Pin10 `7dbaf74dd6` — the exact
@@ -72,7 +86,7 @@
 //! queue, never as a reply the frame waits for.
 
 use super::*;
-use ferroan_scripting::{CHAT_SAY, RegionNote};
+use ferroan_scripting::{CHAT_DEBUG_CHANNEL, CHAT_DIRECT, CHAT_SAY, RegionNote};
 use std::sync::mpsc;
 
 const LISTENS_RECORDING: &str = include_str!("../../../../../fixtures/script-oracle/listens.txt");
@@ -155,6 +169,28 @@ const LISTENS_SPEAKING_SCRIPT: ListensScript = ListensScript {
     asset: LISTENS_SPEAKING_ASSET,
 };
 
+/// The two literals the sixth run's speaker holds, interpolated into its script
+/// rather than written in it: a raw string carries no escape, and both are
+/// characters a reader cannot see in a terminal. The first is the pin's own
+/// supplementary character from `region-say-owner-say-regioncut.lsl`, two code
+/// units and four UTF-8 bytes; the second is four code units outside the
+/// surrogate range, three UTF-8 bytes each, which is the density
+/// `ferroan_scripting::LISTEN_TEXT_BYTES` is grounded on.
+const LISTENS_FIT_CHARACTER: &str = "\u{1F600}";
+const LISTENS_DENSE_UNITS: &str = "\u{4E00}\u{4E01}\u{4E02}\u{4E03}";
+/// How many times the speaker appends those four units: 256 of them is 1024 code
+/// units, the count `llRegionSay`'s `CapCharacters` cut leaves whole, and 3072
+/// UTF-8 bytes.
+const LISTENS_DENSE_COPIES: i32 = 256;
+/// How many ASCII characters the speaker builds before the supplementary one:
+/// 1022 of them plus the character's two units is the pin's `emoji-fit` case at
+/// 1024 code units and 1026 bytes.
+const LISTENS_FIT_FILL: i32 = 1022;
+/// The index `llGetSubString` reads from in the wide report, and the count of
+/// units it reads: the four a line of 1024 ends with.
+const LISTENS_TAIL_FROM: i32 = 1020;
+const LISTENS_TAIL_TO: i32 = 1023;
+
 /// The families the file may open a line with. A line outside this set fails
 /// instead of passing unseen.
 const LISTENS_FAMILIES: &[&str] = &[
@@ -205,6 +241,22 @@ struct ListensHeard {
     name: String,
     key: String,
     message: String,
+}
+
+/// One wide line, read back as the four arguments the pin posts plus the two
+/// numbers that carry the message's width (Q836's sixth run). `llStringLength`
+/// counts UTF-16 code units (`LSLSystemAPI.cs` 15568 at Pin10) and
+/// `llGetSubString(message, 1020, 1023)` reads the four units a line of 1024 ends
+/// with (15588-15601), so the pair tells a whole line from a cut one without
+/// carrying the line itself through `llSay`, which cuts what it says at 1024
+/// bytes and would report neither.
+#[derive(Debug, PartialEq, Eq)]
+struct ListensWide {
+    channel: i32,
+    name: String,
+    key: String,
+    units: i32,
+    tail: String,
 }
 
 /// The recording, parsed strictly.
@@ -574,6 +626,32 @@ fn listens_reports(notes: &[RegionNote]) -> Vec<ListensHeard> {
                 name: parts[1].to_owned(),
                 key: parts[2].to_owned(),
                 message: parts[3].to_owned(),
+            }
+        })
+        .collect()
+}
+
+/// Those lines read as the sixth run's five fields, in the order the sink
+/// carried them. Its reporting line is `channel|name|key|units|tail` and nothing
+/// else, so a line that does not split into five is a script that ran something
+/// other than the report; the tail is the only field that may hold a character
+/// the report's own cut would not carry, and it holds at most four code units.
+fn listens_wide_reports(notes: &[RegionNote]) -> Vec<ListensWide> {
+    listens_says(notes)
+        .iter()
+        .map(|line| {
+            let parts: Vec<&str> = line.split('|').collect();
+            assert_eq!(
+                parts.len(),
+                5,
+                "the listener said {line:?}, which is not the wide reported shape"
+            );
+            ListensWide {
+                channel: listens_number("wide report", parts[0]),
+                name: parts[1].to_owned(),
+                key: parts[2].to_owned(),
+                units: listens_number("wide report", parts[3]),
+                tail: parts[4].to_owned(),
             }
         })
         .collect()
@@ -1055,18 +1133,20 @@ fn a_region_say_reaches_the_listen_through_the_frames_own_arm() {
 /// all four back out of what the listener said, so a door that named the wrong
 /// speaker or keyed the wrong id fails here and not only in the manager.
 ///
-/// The middle line is the bound the pin does not have. The store's text bound is
-/// `script.listen-text-bytes` at 3072 UTF-8 bytes and the posted event's is
-/// `script.chat-bytes` at 1024, so a line between the two is admitted by the
-/// store and refused at the post, and the listener hears nothing where the pin
-/// delivers it whole — the divergence `docs/found/Q836.md` records. The cap is
-/// pinned where it lives, by
+/// The middle line is past the one bound the pin does not have. The store's text
+/// bound is `script.listen-text-bytes` at 3072 UTF-8 bytes and the posted
+/// event's cap is that same number — `POST_MESSAGE_BYTES` is `LISTEN_TEXT_BYTES`,
+/// tied at compile time in `events.rs` — so a line one byte past it is refused
+/// before the channel walk and the listener hears nothing. The post used to carry
+/// `CapChatBytes`'s 1024 beside it and dropped every line between the two, which
+/// the pin delivers whole; `a_wide_region_say_reaches_the_listen_through_the_post`
+/// hears those. The cap is pinned where it lives, by
 /// `an_oversize_listen_post_is_refused_before_it_is_queued` in
 /// `ferroan-scripting`'s `thread.rs`; what this run adds is that the region's own
-/// path posts the line and the silence is the post's and not a path that stopped,
-/// which the two short lines either side of it hold open.
+/// path refuses the line and the silence is the bound's and not a path that
+/// stopped, which the two short lines either side of it hold open.
 #[test]
-fn an_npcs_words_reach_a_listen_and_one_past_the_post_cap_reaches_none() {
+fn an_npcs_words_reach_a_listen_and_one_past_the_text_bound_reaches_none() {
     let recording = listens_recording();
     let listener = &recording.listener;
     let channel = recording
@@ -1138,16 +1218,12 @@ fn an_npcs_words_reach_a_listen_and_one_past_the_post_cap_reaches_none() {
         LISTENS_LISTENER_SCRIPT,
     );
 
-    // One byte past the post cap and well under the store's text bound: the
-    // window the middle line lives in. Asserted on the numbers so a bound moving
-    // out of that window reddens here and not only on the silence below.
-    let past_the_post = ferroan_scripting::POST_MESSAGE_BYTES + 1;
-    assert!(
-        past_the_post < ferroan_scripting::LISTEN_TEXT_BYTES,
-        "the post cap and the store's text bound have swapped places: {past_the_post} \
-         against {}",
-        ferroan_scripting::LISTEN_TEXT_BYTES
-    );
+    // One byte past the store's text bound, which is the post's: the two are one
+    // number, so the middle line is refused before the channel walk and the
+    // silence below is the bound's and not a post's. The line used to be one byte
+    // past the post cap and well under the bound, and the window between the two
+    // is what the old cap dropped.
+    let past_the_text = ferroan_scripting::LISTEN_TEXT_BYTES + 1;
 
     let speak = |text: &str| {
         let verdict = frame
@@ -1164,7 +1240,7 @@ fn an_npcs_words_reach_a_listen_and_one_past_the_post_cap_reaches_none() {
         );
     };
     speak("the npc spoke");
-    speak(&"c".repeat(past_the_post));
+    speak(&"c".repeat(past_the_text));
     speak("the npc spoke again");
 
     let notes = listens_notes(&rx);
@@ -1187,8 +1263,353 @@ fn an_npcs_words_reach_a_listen_and_one_past_the_post_cap_reaches_none() {
             },
         ],
         "the listens the NPC's door posted are not the ones the pin's chain would \
-         post, and the line past the post cap should have posted none, out of the {} \
+         post, and the line past the text bound should have posted none, out of the {} \
          notes the run made",
+        notes.len()
+    );
+}
+
+/// The two legal `llRegionSay` lines wider than the object-chat cut, through the
+/// frame's own region-say arm and through the post that carries them to a
+/// listening script.
+///
+/// `fixtures/script-oracle/region-say-owner-say.txt`'s `regioncut` section is the
+/// evidence and this run reproduces two of its cases: `cut emoji-fit in 1026 out
+/// 1026` (line 34) is 1022 ASCII characters and one supplementary character —
+/// 1024 UTF-16 code units, which `CapCharacters` (`LSLSystemAPI.cs` 1585-1591 at
+/// Pin10) keeps whole, and 1026 UTF-8 bytes — and its `heard` row (line 39)
+/// carries all 1026 bytes into `RsoCutListener`'s `listen` on channel 8, because
+/// on a channel that is neither 0 nor `DEBUG_CHANNEL` the listen *is* the whole
+/// delivery (`ChatModule.cs` 192) and `PostListenEvent` bounds no message and
+/// copies the text as it stands (`PhloxListenManager.cs` 751-778). The second
+/// line is the densest a cut of 1024 code units can leave: 1024 three-byte units
+/// is 3072 bytes, which is the width `script.listen-text-bytes` is grounded on.
+///
+/// What the run turns on is the bound between that cut and the handler. The
+/// store admits a line to `LISTEN_TEXT_BYTES` and the posted event's cap is that
+/// same number, so both lines cross. The post's cap used to be `CapChatBytes`'s
+/// 1024 — an outbound cut on `llSay` (`LSLSystemAPI.cs` 1570-1582), not a bound on
+/// what a script hears — and it dropped both, which is the defect this run is the
+/// witness against; `an_npcs_words_reach_a_listen_and_one_past_the_text_bound_
+/// reaches_none` covers the line past the bound and this covers the two the pin
+/// delivers.
+///
+/// The listener reports the message's unit count and its last four units and not
+/// the message itself, because `llSay` cuts what it says at 1024 bytes and a
+/// report of a 3072-byte line cannot be read back through it: a whole line is 1024
+/// units, where a 1024-byte cut leaves 341 of the dense one and 1022 of the
+/// emoji-fit one, and the tail is present in neither.
+#[test]
+fn a_wide_region_say_reaches_the_listen_through_the_post() {
+    let recording = listens_recording();
+    let listener = &recording.listener;
+    let speaking = listens_speaker(&recording, "Other");
+
+    // As the fourth run's: a channel the file's own `listen` rows name and 0 is
+    // not, because `llRegionSay` refuses 0 as a `ShoutError` before it builds any
+    // line, and a run on 0 would fail on the refusal and witness nothing.
+    let channel = recording
+        .heard
+        .iter()
+        .map(|row| row.channel)
+        .find(|heard| *heard != 0)
+        .expect(
+            "every channel the file's listen rows name is 0, and the run needs one that is not",
+        );
+
+    let frame = listens_frame(
+        &listens_ini(&recording),
+        vec![
+            listens_scripted_group(listener, Some(LISTENS_LISTENER_SCRIPT)),
+            listens_scripted_group(speaking, Some(LISTENS_SPEAKING_SCRIPT)),
+        ],
+    );
+
+    // The listener registers on that channel alone, as the fourth run's does, and
+    // reports the four posted arguments plus the two numbers that carry the
+    // message's width.
+    let rx = listens_start(
+        &frame,
+        &format!(
+            r#"default
+{{
+    state_entry()
+    {{
+        llListen({channel}, "", NULL_KEY, "");
+    }}
+    listen(integer channel, string name, key id, string message)
+    {{
+        llSay(0, (string)channel + "|" + name + "|" + (string)id + "|" + (string)llStringLength(message) + "|" + llGetSubString(message, {LISTENS_TAIL_FROM}, {LISTENS_TAIL_TO}));
+    }}
+}}
+"#,
+            channel = channel,
+            LISTENS_TAIL_FROM = LISTENS_TAIL_FROM,
+            LISTENS_TAIL_TO = LISTENS_TAIL_TO,
+        ),
+        listener.key,
+        LISTENS_LISTENER_SCRIPT,
+    );
+
+    // The two wide lines, each built in the script the way the pin's own script
+    // builds it: 1022 appended characters and the supplementary one, then four
+    // units appended 256 times. Both are built by a loop rather than written as a
+    // literal because a literal of that width in this file would be unreadable and
+    // would carry the same characters a reader cannot see.
+    listens_start(
+        &frame,
+        &format!(
+            r#"default
+{{
+    state_entry()
+    {{
+        integer i = 0;
+        string fill = "";
+        string wide = "";
+        for (i = 0; i < {LISTENS_FIT_FILL}; i++)
+        {{
+            fill += "a";
+        }}
+        llRegionSay({channel}, fill + "{fit}");
+        for (i = 0; i < {LISTENS_DENSE_COPIES}; i++)
+        {{
+            wide += "{dense}";
+        }}
+        llRegionSay({channel}, wide);
+    }}
+}}
+"#,
+            channel = channel,
+            LISTENS_FIT_FILL = LISTENS_FIT_FILL,
+            LISTENS_DENSE_COPIES = LISTENS_DENSE_COPIES,
+            fit = LISTENS_FIT_CHARACTER,
+            dense = LISTENS_DENSE_UNITS,
+        ),
+        speaking.key,
+        LISTENS_SPEAKING_SCRIPT,
+    );
+
+    // The two lines the script builds, in Rust, so the rows below are grounded on
+    // their shape and not typed beside it.
+    let fit = format!(
+        "{}{LISTENS_FIT_CHARACTER}",
+        "a".repeat(LISTENS_FIT_FILL as usize)
+    );
+    assert_eq!(
+        fit.len(),
+        1026,
+        "the emoji-fit line is {} bytes, and the recording's `cut emoji-fit` case is \
+         1026 in and 1026 out",
+        fit.len()
+    );
+    assert_eq!(
+        fit.encode_utf16().count(),
+        1024,
+        "the emoji-fit line is {} code units, and the cut leaves 1024 whole",
+        fit.encode_utf16().count()
+    );
+    let dense = LISTENS_DENSE_UNITS.repeat(LISTENS_DENSE_COPIES as usize);
+    assert_eq!(
+        dense.len(),
+        ferroan_scripting::LISTEN_TEXT_BYTES,
+        "the densest line is {} bytes and the delivered-text bound is {}",
+        dense.len(),
+        ferroan_scripting::LISTEN_TEXT_BYTES
+    );
+    assert_eq!(
+        dense.encode_utf16().count(),
+        ferroan_scripting::LISTEN_TEXT_BYTES / 3,
+        "the densest line is not three UTF-8 bytes to the code unit"
+    );
+    assert!(
+        fit.len() > 1024 && dense.len() > 1024,
+        "neither line is wider than the object-chat cut the old post cap sat at, \
+         so the run would witness nothing of it"
+    );
+
+    let notes = listens_notes(&rx);
+    let name = speaking.name.clone();
+    let key = speaking.key.to_string();
+    let (fit_units, fit_tail) = listens_width(&fit);
+    let (dense_units, dense_tail) = listens_width(&dense);
+    assert_ne!(
+        fit_tail, dense_tail,
+        "the two lines end the same way, so the tail field tells a whole line from a \
+         cut one for only one of them"
+    );
+    assert_eq!(
+        listens_wide_reports(&notes),
+        vec![
+            ListensWide {
+                channel,
+                name: name.clone(),
+                key: key.clone(),
+                units: fit_units,
+                tail: fit_tail,
+            },
+            ListensWide {
+                channel,
+                name,
+                key,
+                units: dense_units,
+                tail: dense_tail,
+            },
+        ],
+        "the two wide lines the pin delivers whole are not the two the run's \
+         listener heard, out of the {} notes the run made",
+        notes.len()
+    );
+}
+
+/// The two numbers the wide report carries, read off the line the way the pin's
+/// two string bodies read it: `llStringLength` is `str?.Length ?? 0`
+/// (`LSLSystemAPI.cs` 15568 at Pin10), the UTF-16 unit count, and
+/// `llGetSubString(message, 1020, 1023)` (15588-15601) is the pin's range rule
+/// over those units — an end past the string clamps to its length and a start at
+/// or past the end answers the empty string, which is what a line shorter than
+/// 1024 units gives.
+fn listens_width(line: &str) -> (i32, String) {
+    let units = line.encode_utf16().collect::<Vec<u16>>();
+    let from = LISTENS_TAIL_FROM.min(units.len() as i32);
+    let to = (LISTENS_TAIL_TO + 1).min(units.len() as i32);
+    let tail = if from >= to {
+        String::new()
+    } else {
+        String::from_utf16_lossy(&units[from as usize..to as usize])
+    };
+    (units.len() as i32, tail)
+}
+
+/// The two type bytes no script route produces and only an avatar's packet
+/// carries, through the frame's own viewer door: `DebugChannel`, heard at say
+/// range and not at its own, and `Direct` with no destination, which is
+/// unaddressed and reaches the whole region.
+///
+/// `PhloxEngine.OnChatFromClient` 1048 at Pin10 delivers a viewer's chat with
+/// `UUID.Zero` as the destination and the packet's own type byte, and the engine
+/// hears that line through `TriggerOnChatFromClient` (`ChatModule.cs` 164 at
+/// Pin10), ahead of `DeliverChatToAvatars`' rewrite of the shared message on
+/// `DEBUG_CHANNEL` (212) — so the type the manager is handed from that door is
+/// the byte the packet carried and not one the chat module chose. Two of those
+/// bytes have no script route beside them: a Ferroan script's line carries the
+/// type it spoke (`ferroan-scene`'s `build_chat` and `spoken_line` take whisper,
+/// say, shout, region, direct and owner, and `object_chat_packet`'s rewrite is
+/// the viewer packet's alone), so both arms are reached from a region only
+/// through an avatar's packet.
+///
+/// `DebugChannel` is heard at say range and not at its own, the pin's
+/// `SpokenType ?? ChatTypeEnum.Say` (497-498) with the field null on this route.
+/// The file's own `Inside` and `Edge` speakers are the avatars and their own
+/// distance pair is the discriminator, read out of the file as the second run
+/// reads it: the inside speaker hears the line and the edge speaker, which the
+/// say range's `>=` at 557 puts outside, does not. That pair is what tells the
+/// say arm from the region arm, a rewrite to `Region` hearing the edge too, and
+/// `ferroan-scripting`'s `a_debug_channel_line_is_heard_at_say_range` holds the
+/// same claim over four distances beside the switch.
+///
+/// `Direct` with no destination is unaddressed rather than refused: the type's
+/// range is positive infinity (506-507) and the pin's host block runs only for a
+/// ranged chat or a non-zero destination (540), so with both false the walk
+/// skips it and posts the event to every listen on the channel (581). The edge
+/// speaker is the witness again — it is outside the say range, so a line answered
+/// at say range refuses it and a region-wide one hears it. `llRegionSayTo` never
+/// produces that line, the pin refusing a key that does not parse or is
+/// `NULL_KEY` before the call (`LSLSystemAPI.cs` 1649 at Pin10), but a packet's
+/// type byte is the viewer's to send.
+#[test]
+fn a_packet_type_byte_reaches_the_listen_the_pin_gives_it() {
+    let recording = listens_recording();
+    let listener = &recording.listener;
+    let inside = listens_speaker(&recording, "Inside");
+    let edge = listens_speaker(&recording, "Edge");
+
+    // The file's own pair is the range discriminator, as the second run reads
+    // it: one speaker inside the say range and one at the exact range, which the
+    // pin's `>=` at 557 puts outside it.
+    let say_sq = (recording.ranges.1 * recording.ranges.1) as f32;
+    assert!(
+        listens_squared(listener.at, inside.at) < say_sq,
+        "the file's {} speaker is not inside the say range this run turns on",
+        inside.name
+    );
+    assert!(
+        listens_squared(listener.at, edge.at) >= say_sq,
+        "the file's {} speaker is not outside the say range this run turns on",
+        edge.name
+    );
+
+    let frame = listens_frame(
+        &listens_ini(&recording),
+        vec![listens_group(listener, true)],
+    );
+    // The second run's script: it registers on channel 0 and on a private
+    // channel and reports the four posted arguments, which is the shape
+    // `listens_reports` reads.
+    let rx = listens_start(
+        &frame,
+        LISTENS_AVATAR_LSL,
+        listener.key,
+        LISTENS_LISTENER_SCRIPT,
+    );
+
+    let near = Uuid::from_u128(LISTENS_NEAR);
+    let far = Uuid::from_u128(LISTENS_FAR);
+    for (agent, prim) in [(near, inside), (far, edge)] {
+        let pose = pose_at(prim.at);
+        login(&frame, agent, pose);
+        frame
+            .arrive(agent, pose, EAST)
+            .expect("the arrival opens")
+            .blocking_wait()
+            .expect("the arrival answers");
+    }
+
+    // Three lines on the private channel the fixture's own script registers: the
+    // debug byte from inside the say range, the same byte from the speaker the
+    // range puts outside it, and the direct byte from that speaker with no
+    // destination — which is what the viewer door always passes, `UUID.Zero` at
+    // `PhloxEngine.cs` 1048.
+    for (speaker, prim, kind, message) in [
+        (near, inside, CHAT_DEBUG_CHANNEL, "debug from inside"),
+        (far, edge, CHAT_DEBUG_CHANNEL, "debug from the edge"),
+        (far, edge, CHAT_DIRECT, "direct from the edge"),
+    ] {
+        frame
+            .viewer_chat(
+                crate::chat::ViewerChat {
+                    speaker,
+                    name: prim.name.clone(),
+                    kind,
+                    channel: 5,
+                    message: message.to_owned(),
+                },
+                &[near, far],
+            )
+            .expect("the door answers")
+            .blocking_wait()
+            .expect("the door runs");
+    }
+
+    let notes = listens_notes(&rx);
+    assert_eq!(
+        listens_reports(&notes),
+        vec![
+            ListensHeard {
+                channel: 5,
+                name: inside.name.clone(),
+                key: inside.key.to_string(),
+                message: "debug from inside".to_owned(),
+            },
+            ListensHeard {
+                channel: 5,
+                name: edge.name.clone(),
+                key: edge.key.to_string(),
+                message: "direct from the edge".to_owned(),
+            },
+        ],
+        "the listener did not hear the two lines the pin's chain posts for these \
+         type bytes, and heard the debug byte from the speaker the say range puts \
+         outside it, out of the {} notes the run made",
         notes.len()
     );
 }

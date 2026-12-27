@@ -119,9 +119,9 @@ use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
 use ferroan_diag::{
-    Action, Hit, Kind, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_CHUNK_BYTES,
-    SCRIPT_COMMAND_QUEUE, SCRIPT_DATASERVER_POST, SCRIPT_HTTP_RESPONSE_POST,
-    SCRIPT_LINK_MESSAGE_POST, SCRIPT_LINKSET_DATA_POST, SCRIPT_MIN_DELAY_EVENTS,
+    Action, Hit, Kind, SCRIPT_CHAT_NAME, SCRIPT_CHUNK_BYTES, SCRIPT_COMMAND_QUEUE,
+    SCRIPT_DATASERVER_POST, SCRIPT_HTTP_RESPONSE_POST, SCRIPT_LINK_MESSAGE_POST,
+    SCRIPT_LINKSET_DATA_POST, SCRIPT_LISTEN_TEXT_BYTES, SCRIPT_MIN_DELAY_EVENTS,
     SCRIPT_OBJECT_POST_DETECT, SCRIPT_PERMS_SESSIONS, SCRIPT_POSTED_EVENTS, SCRIPT_REGION_HELD,
     SCRIPT_REGION_PUMP_DRIVES, SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES,
     SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED, SCRIPT_RUN_QUEUE, SCRIPT_SAVE_BOUND,
@@ -5586,10 +5586,18 @@ impl ScriptThread {
     /// The name and the message are the engine's own event caps —
     /// `FERROAN_EXECUTOR_POST_NAME_BYTES` and `FERROAN_EXECUTOR_POST_MESSAGE_BYTES`
     /// in `ferroan_executor.h` 92-93, which the shim refuses a longer event at —
-    /// and a longer one is refused before the copy and reported under
-    /// `script.chat-name` / `script.chat-bytes`. The pin bounds nothing on the
-    /// listen path; these two are Ferroan's bounds on outside input and the
-    /// only two numbers the engine's own head can carry.
+    /// and a longer one is refused before the copy. The pin bounds nothing on
+    /// the listen path; these two are Ferroan's bounds on outside input and the
+    /// only two numbers the engine's own head can carry. They report under
+    /// different ids because they are not the same number: the name is the
+    /// pin's 255-byte chat name field (`script.chat-name`), and the message is
+    /// the delivered-text bound the match admits to, `LISTEN_TEXT_BYTES`, so a
+    /// line past it is past the bound `script.listen-text-bytes` already reports
+    /// and one id holds both halves of it. The message cap is not
+    /// `CapChatBytes`'s 1,024: that cuts an outbound `llSay`
+    /// (`LSLSystemAPI.cs` 1541, 1563, 1570 at Pin10) and not what a script
+    /// hears, and a post at it drops the 3,072-byte region say `llRegionSay`'s
+    /// `CapCharacters` leaves legal while the pin delivers it.
     pub fn post_listen(
         &self,
         item: Uuid,
@@ -5614,7 +5622,7 @@ impl ScriptThread {
         let message_len = u64::try_from(message.len()).unwrap_or(u64::MAX);
         if message_len > count(POST_MESSAGE_BYTES) {
             refuse(
-                SCRIPT_CHAT_BYTES,
+                SCRIPT_LISTEN_TEXT_BYTES,
                 Kind::Hard,
                 count(POST_MESSAGE_BYTES),
                 message_len,
@@ -12563,11 +12571,12 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
-    /// The listen-post caps refuse before the copy: the name and the message
-    /// are the chat caps the limits table records (`script.chat-name`,
-    /// `script.chat-bytes`), reported on the `listen-post` route, and an
-    /// over-long one is refused before the command is queued. The engine
-    /// boundary refuses the same caps.
+    /// The listen-post caps refuse before the copy: the name is the chat name
+    /// cap the limits table records (`script.chat-name`) and the message is the
+    /// delivered-text bound (`script.listen-text-bytes`, tied to
+    /// [`POST_MESSAGE_BYTES`] in `events.rs`), both reported on the
+    /// `listen-post` route, and an over-long one is refused before the command
+    /// is queued. The engine boundary refuses the same caps.
     #[test]
     fn an_oversize_listen_post_is_refused_before_it_is_queued() {
         let mut thread = ScriptThread::start().unwrap();
