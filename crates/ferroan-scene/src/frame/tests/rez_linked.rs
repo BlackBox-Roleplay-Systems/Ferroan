@@ -463,24 +463,12 @@ fn the_rezzed_linkset_reaches_the_backup_and_comes_back() {
     );
 }
 
-/// The scripts of **every** part, not only the root's.
-///
-/// The recording cannot witness this clause: `DescribePart` writes both of the
-/// `linked-single` parts' empty task inventories, and the oracle's task-item
-/// flag adds a notecard to the root alone (`Program.cs` 455–519). So this test
-/// builds the two parts itself — with `to_original_xml`, which
-/// `ferroan_writes_the_assets_the_csharp_rez_read` proves writes back the
-/// recording's own two-part asset byte for byte — and reads the seeds off the
-/// answer the real path gives. It is wiring evidence, not a recording.
-#[test]
-fn every_part_s_scripts_are_seeded_for_on_rez() {
-    let _limits = crate::parcels::limits_lock();
-    let owner = Uuid::from_u128(0x512);
-    let frame = link_test_frame(estate(owner), vec![]);
-    let (_id, _feed, _seeds) = attach(&frame, owner);
-    login(&frame, owner, pose_at([128.0, 130.0, 23.0]));
-
-    let script = |item_id: u128, asset_id: u128, owner: Uuid| InventoryItem {
+/// The two scripted parts `to_original_xml` writes: a root and a child, each
+/// carrying one LSL item — an asset `linked-single` cannot be, both of whose
+/// parts carry an empty task inventory. `owner` is the rezzer, who the items
+/// name as owner and last owner.
+fn scripted_two_part_asset(owner: Uuid) -> Vec<u8> {
+    let script = |item_id: u128, asset_id: u128| InventoryItem {
         item_id: Uuid::from_u128(item_id),
         parent_part_id: Uuid::nil(),
         asset_id: Uuid::from_u128(asset_id),
@@ -510,19 +498,40 @@ fn every_part_s_scripts_are_seeded_for_on_rez() {
     root.uuid = Uuid::from_u128(0x5121);
     root.name = "Scripted Root".into();
     root.link_num = 1;
-    root.items = vec![script(0x5131, 0x5141, owner)];
+    root.items = vec![script(0x5131, 0x5141)];
     let mut child = crate::xml::blank_part();
     child.uuid = Uuid::from_u128(0x5122);
     child.name = "Scripted Child".into();
     child.link_num = 2;
     child.offset = [0.0, 0.0, 1.5];
-    child.items = vec![script(0x5132, 0x5142, owner)];
-    let asset = crate::xml::to_original_xml(&ObjectGroup {
+    child.items = vec![script(0x5132, 0x5142)];
+    crate::xml::to_original_xml(&ObjectGroup {
         from_item_id: Uuid::nil(),
         rez_parameter: None,
         parts: vec![root, child],
     })
-    .into_bytes();
+    .into_bytes()
+}
+
+/// The scripts of **every** part, not only the root's.
+///
+/// The recording cannot witness this clause: `DescribePart` writes both of the
+/// `linked-single` parts' empty task inventories, and the oracle's task-item
+/// flag adds a notecard to the root alone (`Program.cs` 455–519). So this test
+/// builds the two parts itself — with `to_original_xml`, which
+/// `ferroan_writes_the_assets_the_csharp_rez_read` proves writes back the
+/// recording's own two-part asset byte for byte — and reads the seeds off the
+/// answer the real path gives. It is wiring evidence, not a recording. The seat
+/// takes the same asset below; this one drives the ground path.
+#[test]
+fn every_part_s_scripts_are_seeded_for_on_rez() {
+    let _limits = crate::parcels::limits_lock();
+    let owner = Uuid::from_u128(0x512);
+    let frame = link_test_frame(estate(owner), vec![]);
+    let (_id, _feed, _seeds) = attach(&frame, owner);
+    login(&frame, owner, pose_at([128.0, 130.0, 23.0]));
+
+    let asset = scripted_two_part_asset(owner);
 
     let answer = frame
         .rez_from_inventory(
@@ -609,6 +618,128 @@ fn every_part_s_scripts_are_seeded_for_on_rez() {
         seeded[0].2, seeded[1].2,
         "the two seeds name two different parts"
     );
+}
+
+/// A scripted group rezzed **into a hand** answers with every part's seed too.
+///
+/// The pin's 1114 `CreateScriptInstances` sits inside `if (!attachment)`, so
+/// its rez starts nothing on this path and the attach's own `ResumeScripts` —
+/// what 1359's `resumeScripts` true asks for, at 730–735 — does. Ferroan has no
+/// asynchronous door for `ResumeScripts` on the frame thread (D6), so the seeds
+/// the insert pushes ride the worker after this answer, and the pin's order —
+/// seat, then create — holds exactly as the single-part arm's does (Q571e).
+///
+/// The recording cannot witness this: `linked-single`'s parts carry `items: []`,
+/// so `a_linked_object_rezzed_into_a_hand_seats_as_one_worn_linkset` rezzes a
+/// group with nothing to seed. This drives the asset the test above builds with
+/// the packet's attachment bit set — the only difference — and reads the seeds
+/// back off the seat's answer. Moving the seed loop below the attachment branch
+/// empties the answer and reddens this; the seat's refusal is not driven here,
+/// for the reason `tests/attach.rs`'s refusal witness gives, and the root's
+/// parent below is what says the seat took the group rather than lifted it.
+#[test]
+fn a_scripted_group_seated_in_a_hand_seeds_every_part() {
+    let _limits = crate::parcels::limits_lock();
+    let owner = Uuid::from_u128(0x512);
+    let frame = link_test_frame(estate(owner), vec![]);
+    let (wearer_view, _feed, _seeds) = attach(&frame, owner);
+    login(&frame, owner, pose_at([128.0, 130.0, 23.0]));
+
+    let answer = frame
+        .rez_from_inventory(
+            owner,
+            RezFromInventory {
+                // `AttachmentPt` 1 (Chest) with the append bit clear, as the
+                // seat test below drives.
+                attachment: Some(crate::inventory_rez::AttachmentRez {
+                    point: 1,
+                    append: false,
+                }),
+                item: RezItem {
+                    id: Uuid::from_u128(0x5150),
+                    asset_id: Uuid::from_u128(0x5151),
+                    folder: Uuid::nil(),
+                    owner,
+                    name: "Scripted Attachment".into(),
+                    description: String::new(),
+                    current_permissions: ferroan_types::PERM_ALL_AND_EXPORT,
+                    base_permissions: ferroan_types::PERM_ALL_AND_EXPORT,
+                    next_permissions: 0,
+                    everyone_permissions: 0,
+                    group_permissions: 0,
+                    flags: 0,
+                    sale_type: 0,
+                    sale_price: 0,
+                },
+                asset: RezAsset::Data(scripted_two_part_asset(owner)),
+                ray_start: [128.0, 130.0, 40.0],
+                ray_end: [128.0, 130.0, 22.0],
+                ray_target: Uuid::nil(),
+                ray_end_is_intersection: false,
+                rez_selected: false,
+                group: Uuid::nil(),
+                propagate: true,
+                bypass: false,
+                region_name: "Fixture".to_owned(),
+            },
+        )
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+
+    wait_frames(&frame, 2);
+    let (root_id, root, child_id, _child) = shape(&frame, &frame.objects.runtime_ids());
+    assert_eq!(
+        root.parent_id, wearer_view,
+        "the seat took the group and re-parented its root, so the seeds below \
+         are a seated group's and not a lifted one's"
+    );
+    assert!(
+        frame.objects.is_attachment(child_id),
+        "the child reads the group's attachment mark through its root"
+    );
+
+    let mut seeded: Vec<(String, Uuid)> = answer
+        .seeds
+        .iter()
+        .map(|seed| {
+            // `ResetIDs` (1082) gives every part and every task item a new
+            // uuid, so the seed is read back through the part it names and the
+            // asset it holds, as the test above does.
+            let local_id = frame
+                .objects
+                .runtime_ids()
+                .into_iter()
+                .find(|&id| {
+                    frame.objects.view(id).expect("a landed part").part.uuid == seed.part_id
+                })
+                .unwrap_or_else(|| panic!("a seed names a part the seat did not take"));
+            let part = frame.objects.view(local_id).expect("a landed part").part;
+            let item = part
+                .items
+                .iter()
+                .find(|item| item.asset_id == seed.asset_id)
+                .unwrap_or_else(|| panic!("the seeded part holds no such script"));
+            assert_eq!(
+                item.item_id, seed.item_id,
+                "the seed names the item on the part it belongs to"
+            );
+            (part.name.clone(), seed.asset_id)
+        })
+        .collect();
+    seeded.sort();
+    assert_eq!(
+        seeded,
+        vec![
+            // The root takes the inventory item's name (924) and the child
+            // keeps its own, on this path exactly as on the ground path.
+            ("Scripted Attachment".to_owned(), Uuid::from_u128(0x5141)),
+            ("Scripted Child".to_owned(), Uuid::from_u128(0x5142)),
+        ],
+        "the seat answers with every part's script seeded, so the worker has \
+         both to start after 1359's `ResumeScripts`"
+    );
+    assert_ne!(root_id, child_id, "the group seated as two parts");
 }
 
 /// The region's object bound counts **every part** of the rez, not every

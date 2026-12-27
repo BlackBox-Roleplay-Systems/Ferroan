@@ -163,9 +163,16 @@ impl Scene {
         // scheduling a full update here makes some clients fail to display the
         // attachment, because the seat sends the group's own update later. So
         // the attachment arm takes no offer, as the single-part arm above it
-        // does, and the pin's 1114 `CreateScriptInstances` sits inside
-        // `if (!attachment)`: the seeds ride the attach's own `resumeScripts`
-        // instead (Q571e).
+        // does.
+        //
+        // The seed loop above runs on this path too, and that is the pin's own
+        // order and not a divergence: the pin's 1114 `CreateScriptInstances`
+        // sits inside `if (!attachment)`, so its rez starts nothing here and the
+        // attach's `ResumeScripts` — what 1359's `resumeScripts` true asks for,
+        // at 735 — does. `ResumeScripts` has no asynchronous door for the frame
+        // thread (D6), so the seeds ride the worker after this answer instead,
+        // and the order the pin keeps — seat, then create — holds exactly as the
+        // single-part arm's does (Q571e).
         let Some(attachment) = attachment else {
             self.offer_scheduled(&parts, &schedules);
             return true;
