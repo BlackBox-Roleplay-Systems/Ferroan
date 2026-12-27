@@ -480,6 +480,35 @@ fn actor_clamps_scale(
     (!phantom || physical || volume) && !attachment && part.shape.path_curve != FLEXIBLE
 }
 
+/// `AddToPhysics` → `ClampScale` for one part that would receive an actor, with
+/// the **group's** flags and attachment state. `ApplyPhysicsToParts`
+/// (`SceneObjectGroup.cs` 3163–3188 at Pin10 `7dbaf74dd6`) hands a group of
+/// more than one part `m_rootPart.GetEffectiveObjectFlags()` to the root and to
+/// every member, and `ClampScale` (3252, reached at 5042) picks its bound from
+/// that same flag, so a child's own physics flag never reaches the choice: a
+/// physical root clamps a collidable child with the physical bounds whether or
+/// not the child is physical itself. `is_root` is the part's role in the group,
+/// not a fact about its shape.
+fn clamp_actor_scale(
+    part: &mut ObjectPart,
+    is_root: bool,
+    root_flags: u32,
+    attachment: bool,
+    collidable: bool,
+    physics: PhysicsScaleLimits,
+) {
+    if !actor_clamps_scale(part, is_root, root_flags, attachment, collidable) {
+        return;
+    }
+    let physical = root_flags & PHYSICS != 0;
+    let (min, max) = if physical {
+        (physics.phys_min, physics.phys_max)
+    } else {
+        (physics.nonphys_min, physics.nonphys_max)
+    };
+    clamp_scale(&mut part.shape.scale, min, max);
+}
+
 /// `SceneObjectPart.ApplyPhysics` then `AddPrimShape` for one part, with
 /// what `CookPrimShape` builds (`JoltScene.cs` 1217–1290). A part that gets
 /// no actor has no body. An uncut box, sphere or cylinder is the analytic
@@ -2695,15 +2724,14 @@ impl StoredScene {
                 if let Some(limits) = limits {
                     limits.apply(&mut part.shape.scale);
                 }
-                if actor_clamps_scale(part, index == 0, root_flags, attachment, collidable_prims) {
-                    let physical = root_flags & PHYSICS != 0;
-                    let (min, max) = if physical {
-                        (physics.phys_min, physics.phys_max)
-                    } else {
-                        (physics.nonphys_min, physics.nonphys_max)
-                    };
-                    clamp_scale(&mut part.shape.scale, min, max);
-                }
+                clamp_actor_scale(
+                    part,
+                    index == 0,
+                    root_flags,
+                    attachment,
+                    collidable_prims,
+                    physics,
+                );
                 let (mesh_flags, probe) =
                     crate::xml::shape_update_entries(&part.shape.extra_params);
                 if index == 0 {
@@ -5175,6 +5203,49 @@ impl StoredScene {
         runtime.physics_dirty.insert(local_id);
     }
 
+    /// The live store one arriving root carries, seeded from the `LinksetData`
+    /// element its asset XML held.
+    ///
+    /// The pin turns that element into the part's store when it reads the XML,
+    /// not when it reads the region store's cell:
+    /// `SceneObjectSerializer.ProcessLinksetData` 923–936 at Pin10
+    /// `7dbaf74dd6` calls `SceneObjectPart.DeserializeLinksetData` 6209–6215,
+    /// which assigns `LinksetData` on the part, and every script read then goes
+    /// to the root's (`LSL_Api.cs` 21401, `m_host.ParentGroup.RootPart`). A part
+    /// that arrives by asset therefore already holds what the asset carried, and
+    /// the overlay is where the read looks — so a commit that installed the
+    /// parsed parts and left the overlay empty lost the key to every
+    /// `llLinksetData*` call, and the backup wrote a null cell for it
+    /// (`SQLiteSimulationData.cs` 2391–2394, which serialises the live field).
+    ///
+    /// Only the root is seeded. A script read resolves to the root
+    /// ([`Self::linkset_root`]), so a member's own payload is unreachable
+    /// through any call, and the backup stamps the root's cell alone for the
+    /// reason [`Self::stamp_linkset_column`] gives: a member's cell is not
+    /// addressable, and seeding members would move their keys onto the root
+    /// through the merge below — a merge the pin runs on `LinkObjects`, not on
+    /// the rez path, which never reaches it: the private `LinkPartsToGroup`
+    /// 4277 has one caller, `LinkToGroup` 4269, and that is reached only from
+    /// `LinkObjects` (`SceneGraph.cs` 1986), the upload link
+    /// (`UploadObjectAssetModule.cs` 289) and the script link APIs
+    /// (`LSL_Api.cs` 4983 and 5077).
+    ///
+    /// Seeded only where the overlay holds no store for the root, so a store
+    /// the scripts already wrote is never rolled back to the asset's text: the
+    /// part's payload is what its asset said once, and the overlay is what the
+    /// session has since made of it.
+    fn seed_root_linkset(&self, runtime: &mut RuntimeObjects, root: u32, part: &ObjectPart) {
+        let Some(payload) = part.linkset.as_ref() else {
+            return;
+        };
+        if runtime.linkset.contains_key(&root) {
+            return;
+        }
+        if let Some(store) = LinksetStore::from_payload(payload) {
+            runtime.linkset.insert(root, store);
+        }
+    }
+
     /// Install `members` as the runtime linkset rooted at the first member
     /// (`SceneGraph.LinkObjects` merging whole groups, Q71). The list is link
     /// order, root first, with at least two members, and it must carry every
@@ -5215,6 +5286,12 @@ impl StoredScene {
         let mut runtime = self.runtime();
         for id in &ids {
             runtime.dissolve(*id);
+        }
+        // The root's own store, from the `LinksetData` element its asset held,
+        // seeded before the merge below so a member's keys join it and the
+        // root's cell carries both.
+        if let Some(first) = members.first() {
+            self.seed_root_linkset(&mut runtime, root, &first.part);
         }
         // The pin's `LinkPartsToGroup` 4335-4350 merge, on the overlay
         // (Q440): the root keeps its own store, and an absorbed member's
@@ -5321,6 +5398,11 @@ impl StoredScene {
         }
         let mut runtime = self.runtime();
         runtime.dissolve(id);
+        // The store is not retired (Q440), and this seeds one only where the
+        // overlay holds none. A solo part is its own root, so a part arriving by
+        // asset takes its `LinksetData` element the same way `commit_link`
+        // gives its root, and [`Self::seed_root_linkset`] records why.
+        self.seed_root_linkset(&mut runtime, id, &member.part);
         runtime.changed.remove(&id);
         runtime.dirty.remove(&id);
         runtime.windows.remove(&id);
@@ -5377,23 +5459,70 @@ impl StoredScene {
         self.runtime().parts.get(&local_id).map(|prim| prim.flags)
     }
 
-    /// `ClampPrimSize`, then `ClampScale` for a part that would receive an actor.
+    /// The update a runtime part carries, as the drain hands it to one viewer.
+    /// Tests read it to pin the one-shot `CreateSelected` bit
+    /// (`LLClientView.cs` 7580–7587) without queueing a second full update:
+    /// `block_for` is what `CreatePrimUpdateBlock` reaches, and the `swap`
+    /// inside it is the pin's `part.CreateSelected = false`.
+    #[cfg(test)]
+    pub(crate) fn runtime_update(
+        &self,
+        local_id: u32,
+    ) -> Option<Arc<Result<StoredPrimUpdate, PrimUpdateError>>> {
+        self.runtime()
+            .parts
+            .get(&local_id)
+            .map(|prim| Arc::clone(&prim.update))
+    }
+
+    /// `ClampPrimSize`, then `ClampScale` for a part that would receive an
+    /// actor. The part is its own group's root here, so its flags are the
+    /// group's flags.
     pub(crate) fn clamp_new_part(&self, part: &mut ObjectPart) {
         if let Some(limits) = self.prim_limits {
             limits.apply(&mut part.shape.scale);
         }
         let attachment = part.shape.pcode == 9 && part.shape.state != 0;
-        if actor_clamps_scale(part, true, part.flags, attachment, self.collidable_prims) {
-            let physical = part.flags & PHYSICS != 0;
-            let (min, max) = if physical {
-                (self.physics_limits.phys_min, self.physics_limits.phys_max)
-            } else {
-                (
-                    self.physics_limits.nonphys_min,
-                    self.physics_limits.nonphys_max,
-                )
-            };
-            clamp_scale(&mut part.shape.scale, min, max);
+        clamp_actor_scale(
+            part,
+            true,
+            part.flags,
+            attachment,
+            self.collidable_prims,
+            self.physics_limits,
+        );
+    }
+
+    /// The same pair for a group of several parts, and the two halves are the
+    /// pin's two and in the pin's order: `SceneGraph.AddSceneObject`'s
+    /// `m_clampPrimSize` loop (474–487) clamps **every** part with the
+    /// non-physical bounds and only then calls `AttachToScene`, which reaches
+    /// `ApplyPhysicsToParts` (`SceneObjectGroup.cs` 3163–3188) and clamps each
+    /// part that would receive an actor from the **root's** flags and the
+    /// group's attachment state. `parts[0]` is the root, as on every runtime
+    /// add path: the local ids are allocated from it right after this call.
+    pub(crate) fn clamp_new_group(&self, parts: &mut [ObjectPart]) {
+        let Some(root) = parts.first() else {
+            return;
+        };
+        let root_flags = root.flags;
+        // `IsAttachmentCheckFull`, as admission reads it: the group's state and
+        // not the part's, so a worn group clamps no member at all.
+        let attachment = root.shape.pcode == 9 && root.shape.state != 0;
+        if let Some(limits) = self.prim_limits {
+            for part in parts.iter_mut() {
+                limits.apply(&mut part.shape.scale);
+            }
+        }
+        for (index, part) in parts.iter_mut().enumerate() {
+            clamp_actor_scale(
+                part,
+                index == 0,
+                root_flags,
+                attachment,
+                self.collidable_prims,
+                self.physics_limits,
+            );
         }
     }
 
@@ -11113,6 +11242,7 @@ impl StoredScene {
             let rewritten = self.rewrite_attach_state(root, &mut group);
             crate::persist::stamp_backup_copy(&mut group, &mut *clock);
             self.stamp_linkset_column(root, &mut group);
+            self.stamp_media_columns(&mut group);
             prepared.full.extend(rewritten);
             prepared.batch.save.push(group);
             prepared.roots.push(root);
@@ -11187,6 +11317,37 @@ impl StoredScene {
         };
         if let Some(part) = group.parts.first_mut() {
             part.raw.linkset_data = column;
+        }
+    }
+
+    /// The `shapes.media` cell every part of this group writes from its live
+    /// face list, as [`Self::stamp_linkset_column`] does for the root's
+    /// `prims.linksetdata`.
+    ///
+    /// The pin serialises the live shape field for every prim it writes
+    /// (`SQLiteSimulationData.cs` 2666–2667 at Pin10 `7dbaf74dd6`) and reads that
+    /// cell back into the shape at 2613–2614, so a group that arrives by asset
+    /// and is written without ever being re-loaded would lose a populated face
+    /// list: the asset's `<Media>` element is parsed into
+    /// `shape.media_entries` (`crates/ferroan-scene/src/xml_read.rs` 616, from
+    /// `SceneObjectSerializer.ProcessShpMedia` 1577–1589, which assigns the live
+    /// `shp.Media`), while `ObjectRaw.media` — the text the row writer binds at
+    /// `crates/ferroan-scene/src/persist.rs` 1339, and `persist_pgsql.rs` 451
+    /// for the other backend — is only ever filled by a load. Every part is
+    /// stamped and not only the root, because media is a per-part field and the
+    /// shape row is built per part.
+    ///
+    /// A part with no live list keeps the text its load read. That is the pin's
+    /// figure and not only a keep: `MediaList.FromXml` 1631–1638 answers null for
+    /// an empty list, so the pin's `s.Media` is null and its row keeps DBNull
+    /// exactly where Ferroan's `media_entries` is `None` and `raw.media` stays
+    /// what the load read — including a document the parse refused, which a
+    /// deletion would turn into a loss (Q668).
+    fn stamp_media_columns(&self, group: &mut crate::ObjectGroup) {
+        for part in group.parts.iter_mut() {
+            if let Some(text) = crate::xml::media_column(part.shape.media_entries.as_deref()) {
+                part.raw.media = Some(text);
+            }
         }
     }
 
