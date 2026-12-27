@@ -1331,6 +1331,27 @@ pub const PHYSICS_SCENE_HEIGHTS: &str = "physics.scene-heights";
 pub const PHYSICS_HOVER_GROUND: &str = "physics.hover-ground";
 pub const PHYSICS_REQUEST_QUEUE: &str = "physics.request-queue";
 pub const PHYSICS_CAMERA_RAY_BACKLOG: &str = "physics.camera-ray-backlog";
+/// Collidables one heartbeat's dispatch may hand the frame before the post is
+/// dropped (Q842b1, P4.20d2a). The pin has no such leg: `DispatchContacts`
+/// invokes `part.PhysicsCollision` synchronously on the heartbeat thread
+/// (`JoltScene.cs` 3392 → `PhysicsActor.cs` 358-361 at Pin9
+/// `41f18f983bb2bfc82e033fed410d361ba57d5aa4`), so the frame's own tick is the
+/// only queue and it cannot grow. Ferroan's frame thread and physics worker
+/// are separate threads (D6) and the frame must not wait on a leg it did not
+/// ask a question on, so the deliveries cross a bounded post the frame drains
+/// once per tick and never waits on.
+///
+/// The bound is one heartbeat's worth with room for the region's own prim cap.
+/// The tracker's repeat window (`CollisionFrameTracker.MinRepeatSeconds`, 0.13 s,
+/// opened only for the prim path) is what limits the rate: a resting prim is
+/// delivered at most every 0.13 s, so `region.linkset-prims` (10,000) prims all
+/// in contact ask for about 7,000 deliveries per heartbeat at the 11 Hz frame
+/// time, and a region at that cap with every prim resting on another drops and
+/// is counted here. A region below it — the measured 300 resting boxes ask for
+/// about 210 — never reaches the bound. What is dropped first is the newest
+/// delivery the post cannot hold, which is the rule [`PHYSICS_CONTACTS`] states
+/// for the ring behind it.
+pub const PHYSICS_COLLISION_DELIVERIES: &str = "physics.collision-deliveries";
 pub const PHYSICS_MAX_BODIES: &str = "physics.max-bodies";
 /// Entries one material-setter batch may carry: the scene's box slots.
 pub const PHYSICS_MATERIAL_BATCH: &str = "physics.material-batch";

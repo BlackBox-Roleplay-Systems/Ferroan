@@ -198,6 +198,7 @@ pub struct Delivery {
     pub colliders: Vec<(u32, KeptContact)>,
 }
 
+#[derive(Default)]
 pub struct FrameOutput {
     pub sends: Vec<Delivery>,
     /// The collision plane each avatar this frame told now carries, by local id
