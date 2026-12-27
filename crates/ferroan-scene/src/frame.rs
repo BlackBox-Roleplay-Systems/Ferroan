@@ -226,7 +226,9 @@ use crate::stored_scene::PartCameraState;
 // that posts the events from a physics update is P5.47b's and P4.G26.8's, so
 // this row's frame holds the filter walk and the routing alone and the test
 // posts through `ScriptThread::post_object`, as the detected-pose replay does.
-use crate::chat::{ChatViewers, DEBUG_CHANNEL, DEBUG_CHAT_TYPE, ScriptChat, ScriptChatSink};
+use crate::chat::{
+    ChatViewers, DEBUG_CHANNEL, DEBUG_CHAT_TYPE, ScriptChat, ScriptChatSink, ViewerChat,
+};
 use crate::money::{BuyAction, MoneyAction, PayPriceAction};
 use crate::motion::{
     Body, Motion, MotionUpdate, NORMAL_SPEED, ReturnData, clock_ms, usable_rotation,
@@ -3526,13 +3528,18 @@ pub(crate) enum Request {
         legacy_sit_offsets: bool,
         reply: oneshot::Sender<()>,
     },
-    /// One region chat delivered through the region's listens, and the script
-    /// each post it made named. Tests only: the frame's manager is the one the
-    /// four listen calls register in and nothing else on the frame's thread
-    /// reads it, so the request channel cannot show what `llListenControl` did
-    /// to a registration without this. The delivery is the region-chat kind,
-    /// whose unlimited range skips the distance test and the speaker's position
-    /// lookup, as the manager's own cases deliver it.
+    /// One region chat delivered through the region's listens into a counting
+    /// sink, and the script each post it made named. Tests only, and beside the
+    /// production route rather than in place of it: since Q836 (P4.F3.3a) the
+    /// frame's thread runs the match itself for every chat kind and posts
+    /// through [`ListenSink`](ferroan_scripting::ListenSink), so what this adds
+    /// is a read of the one store's answer that neither a viewer packet nor a
+    /// script's own say carries — the registered item behind a handle, which is
+    /// how `llListenControl`, the key text and the caps are read. The delivery is
+    /// the region-chat kind, whose unlimited range skips the distance test and
+    /// the speaker's position lookup, as the manager's own cases deliver it; the
+    /// production route over a real registration and a real script is
+    /// `src/frame/tests/listen_delivery_replay.rs`.
     #[cfg(test)]
     ListenDeliver {
         channel: i32,
@@ -4748,6 +4755,20 @@ pub(crate) enum Request {
     ViewerAddress {
         agent: Uuid,
         reply: oneshot::Sender<Option<std::net::SocketAddr>>,
+    },
+    /// One `ChatFromViewer` line raised for the region's listens before the
+    /// avatars are served (Q836, P4.F3.3a), as the pin raises it
+    /// (`ChatModule.cs` 160-187 at Pin10: the trigger at 164, the channel
+    /// return at 167, the fan-out at 185). The match runs on this thread — the
+    /// registrations are scene state (D39) and both resolvers read the scene —
+    /// and the seated agents' poses answer after it, so one round trip carries
+    /// both halves and the script hears the line before the viewers do.
+    /// `places` are the ids the caller wants poses for; an agent the scene does
+    /// not hold is omitted, as [`Request::Places`] omits it.
+    ViewerChat {
+        chat: ViewerChat,
+        places: Vec<Uuid>,
+        reply: oneshot::Sender<HashMap<Uuid, [f32; 3]>>,
     },
     /// Install the region's viewer-time wiring (Q569e): the two closures the
     /// per-tick delivery reads and the scene crate cannot build, as
@@ -10014,6 +10035,27 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// One forwarded `ChatFromViewer`, listen half first (Q836, P4.F3.3a): the
+    /// frame runs the region's registration store over the line on every
+    /// channel, in the pin's order with the script engine ahead of the avatars
+    /// (`ChatModule.cs` 160-187 at Pin10), and answers the poses `agents`
+    /// names for the viewer fan-out. A stopped frame is [`TerrainError::Stopped`]
+    /// and the line reaches neither half, the fail-closed side of a region that
+    /// is going away.
+    pub fn viewer_chat(
+        &self,
+        chat: ViewerChat,
+        agents: &[Uuid],
+    ) -> Result<Pending<HashMap<Uuid, [f32; 3]>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ViewerChat {
+            chat,
+            places: agents.to_vec(),
+            reply,
+        })?;
+        Ok(answer)
+    }
+
     /// The serve for this agent ended. Every post already queued applies
     /// first, then the presence and its viewer go. The answer is where the
     /// presence was and its look, or `None` when there was none. A full
@@ -12202,7 +12244,16 @@ fn answer(
             message,
             reply,
         } => {
-            let _ = reply.send(scene.build_chat(source, kind, channel, &message));
+            // The line runs through the region's one registration store here,
+            // on the thread that owns it (Q836), before the caller publishes
+            // it to the viewers: the pin raises `OnChatFromWorld`, which is
+            // what the script engine's `DeliverChat` answers, inside
+            // `Scene.SimChat` (`PhloxEngine.cs` 1042-1046 at Pin10).
+            let chat = scene.build_chat(source, kind, channel, &message);
+            if let Some(chat) = chat.as_ref() {
+                scene.deliver_script_chat(chat);
+            }
+            let _ = reply.send(chat);
         }
         Request::ObjectMedia { reply, .. } => {
             let _ = reply.send(media);
@@ -13548,6 +13599,23 @@ fn answer(
                     .get(&agent)
                     .and_then(|avatar| avatar.viewer_address),
             );
+        }
+        Request::ViewerChat {
+            chat,
+            places,
+            reply,
+        } => {
+            // The pin raises the script engine's chat event before it serves
+            // the avatars (`ChatModule.cs` 160-187 at Pin10), so the match
+            // runs first and the poses answer behind it.
+            scene.deliver_viewer_chat(&chat);
+            let mut found = HashMap::new();
+            for agent in places {
+                if let Some(avatar) = scene.presences.get(&agent) {
+                    found.insert(agent, avatar.pose.position);
+                }
+            }
+            let _ = reply.send(found);
         }
         Request::ViewerDelivery { delivery, reply } => {
             scene.viewer_delivery = Some(delivery);
@@ -16718,14 +16786,21 @@ impl Scene {
             return crate::npc::NpcChatVerdict::Raised(crate::npc::NpcChatRaised::NoEntity);
         };
         let name = format!("{} {}", record.first_name, record.last_name);
-        crate::npc::NpcChatVerdict::Raised(crate::npc::send_on_chat_from_client(
+        let raised = crate::npc::send_on_chat_from_client(
             channel,
             text,
             kind,
             &name,
             agent,
             avatar.pose.position,
-        ))
+        );
+        // The region's own line runs through the one registration store before
+        // the verdict answers, as the pin raises the script engine's event
+        // ahead of the avatars (`ChatModule.cs` 160–187 at Pin10).
+        if let crate::npc::NpcChatRaised::Line(line) = &raised {
+            self.deliver_npc_chat(line);
+        }
+        crate::npc::NpcChatVerdict::Raised(raised)
     }
 
     /// `HandleAgentRequestSit` (`ScenePresence.cs` 3569–3605): the server-side
@@ -23783,10 +23858,11 @@ impl Scene {
         // battery that measured both.
         let encoded = ferroan_scripting::strict_utf8_text(msg);
         let message = String::from_utf8_lossy(&encoded);
-        if let Some(chat) = self.build_chat(source, kind, *channel, &message)
-            && let Some(sink) = self.chat_sink.as_ref()
-        {
-            sink.deliver(chat);
+        if let Some(chat) = self.build_chat(source, kind, *channel, &message) {
+            self.deliver_script_chat(&chat);
+            if let Some(sink) = self.chat_sink.as_ref() {
+                sink.deliver(chat);
+            }
         }
         void()
     }
@@ -23848,9 +23924,11 @@ impl Scene {
             &text,
             ChatViewers::Audience,
             Uuid::nil(),
-        ) && let Some(sink) = self.chat_sink.as_ref()
-        {
-            sink.deliver(chat);
+        ) {
+            self.deliver_script_chat(&chat);
+            if let Some(sink) = self.chat_sink.as_ref() {
+                sink.deliver(chat);
+            }
         }
         void()
     }
@@ -23939,6 +24017,7 @@ impl Scene {
             // field is the speaking prim and not the part's `OwnerID`, which
             // is what the chat module's packet carries. TB174.
             chat.owner = source;
+            self.deliver_script_chat(&chat);
             if let Some(sink) = self.chat_sink.as_ref() {
                 sink.deliver(chat);
             }
@@ -24013,6 +24092,7 @@ impl Scene {
             // both the prim, so the packet's owner field is not the part's
             // `OwnerID`. TB174.
             chat.owner = source;
+            self.deliver_script_chat(&chat);
             if let Some(sink) = self.chat_sink.as_ref() {
                 sink.deliver(chat);
             }
@@ -37936,6 +38016,7 @@ mod tests {
     mod link_replay;
     mod link_unlink_replay;
     mod linkset_data_replay;
+    mod listen_delivery_replay;
     mod listen_handles_replay;
     mod local_teleport_replay;
     mod lookat_replay;
