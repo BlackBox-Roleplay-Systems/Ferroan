@@ -464,6 +464,157 @@ fn a_stopped_scripts_saved_row_restores_frozen() {
     thread.stop().unwrap();
 }
 
+/// Q799's review FIX, the restored sleeper: a row saved stopped at the
+/// beginning of a sleep keeps the rest of that sleep across the restore, and
+/// the owner's start arms it at the restoring clock's reading instead of
+/// running the script on.
+///
+/// The pin rebases the saved wake onto the restoring process's clock in
+/// `SerializedRuntimeState.ToRuntimeState` (`SerializedRuntimeState.cs`
+/// 317-320, `relativeNextWakeup = currentTickCount + (NextWakeup -
+/// StateCapturedOn)`, clamped at zero) and its restore tracks that wake only
+/// for an enabled row (`PhloxExecutionScheduler.cs` 456-462). A stopped row's
+/// wake stays in the state — "Its RunState, frame and timer's time left are
+/// kept for `StartAfterStop`" (440-445) — and `StartAfterStop` 2121-2124
+/// re-tracks it when the owner ticks Running.
+///
+/// The clock moves 2 s between the stop and the restore on purpose: the wake
+/// has to be the payload's rest added to the *restoring* reading, not the
+/// deadline the stopped session had. The three assertions after the start fail
+/// on an implementation that keeps no rest across the restore — the enable
+/// queues the session, the next drive's `region_continue` clears the engine's
+/// sleep on the premise that the host served it, and `b` arrives with the start
+/// — and the `wake` figure fails on one that keeps the old absolute deadline
+/// instead of rebasing it, that deadline being already past and so firing at
+/// once.
+#[test]
+fn a_restored_stopped_sleeper_waits_out_its_rebased_wake() {
+    let src = source(&format!(
+        "{{ llSay(0, \"a\"); llSleep({SLEEP}); llSay(0, \"b\"); }}"
+    ));
+    let mut thread = ScriptThread::start().unwrap();
+    let item = Uuid::from_u128(0x28811);
+    let (sink, _notes) = channel_sink();
+    // The stop's own reading, with the sleep armed 300 ms past it.
+    let stopped_at = 10_000u64;
+    thread.set_region_clock(Some(stopped_at)).unwrap();
+    let start = thread
+        .region_start(
+            item,
+            asset(31),
+            &src,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            test_routing(),
+            None,
+        )
+        .unwrap();
+    assert!(start.sleep > 0.0, "the start stops at the sleep");
+    assert_eq!(
+        thread
+            .session_state(item)
+            .unwrap()
+            .expect("the session is held")
+            .wake,
+        Some(stopped_at + 300),
+        "the start arms the sleep at its own reading"
+    );
+
+    // The owner stops it, and the clock moves on before the save: the region
+    // down and up is the gap the pin's rebase exists for.
+    assert!(
+        thread.region_set_enabled(item, false).unwrap(),
+        "the session was there to stop"
+    );
+    let later = 12_000u64;
+    thread.set_region_clock(Some(later)).unwrap();
+
+    let saved = thread.save_scripts().unwrap();
+    assert_eq!(saved.len(), 1, "the one held script is saved");
+    assert!(
+        !saved[0].lifecycle.general_enable,
+        "the stop's flag is what the row carries"
+    );
+
+    // The restart restores the row frozen, off every list, and nothing is said.
+    let restored_item = Uuid::from_u128(0x28812);
+    let (sink2, notes2) = channel_sink();
+    let restored = thread
+        .restore_script(
+            restored_item,
+            asset(32),
+            &src,
+            &saved[0].state,
+            saved[0].lifecycle.clone(),
+            sink2,
+            None,
+        )
+        .unwrap();
+    assert!(
+        restored.sleep > 0.0,
+        "the payload still holds the sleep: {}",
+        restored.sleep
+    );
+    assert_eq!(
+        thread
+            .session_state(restored_item)
+            .unwrap()
+            .expect("the frozen session is held")
+            .runstate,
+        ferroan_scripting::RunState::Waiting,
+        "a frozen restore is on no scheduler list"
+    );
+    no_notes(&notes2);
+
+    // The owner ticks Running. The rest of the sleep comes back at the rebased
+    // deadline, the session is not queued, and nothing is said.
+    assert!(
+        thread
+            .region_set_enabled(restored_item, true)
+            .unwrap(),
+        "the restored session was there to start"
+    );
+    thread.set_region_clock(Some(later)).unwrap();
+    let armed = thread
+        .session_state(restored_item)
+        .unwrap()
+        .expect("the restored session is held");
+    assert_eq!(
+        armed.runstate,
+        ferroan_scripting::RunState::Sleeping,
+        "the start arms the sleep it kept instead of queueing the session"
+    );
+    assert_eq!(
+        armed.wake,
+        Some(later + 300),
+        "the wake is the payload's rest added to the restoring reading, not \
+         the stopped session's own deadline"
+    );
+    no_notes(&notes2);
+
+    // The sleep's own deadline says it: the restored handler resumes after the
+    // sleep and says `b`, and never says `a` again.
+    thread.set_region_clock(Some(later + 400)).unwrap();
+    let says = says_then_settle(&notes2, 1);
+    assert_eq!(
+        says.iter().map(|s| s.message.clone()).collect::<Vec<_>>(),
+        vec![b"b".to_vec()],
+        "the restored sleeper resumes inside the handler when its wake falls due"
+    );
+    assert_eq!(
+        thread
+            .session_state(item)
+            .unwrap()
+            .expect("the stopped original is still held")
+            .runstate,
+        ferroan_scripting::RunState::Waiting,
+        "the restore's start left the stopped original alone"
+    );
+
+    thread.stop().unwrap();
+}
+
 /// Q799's FIX 5, the engine's half: a kill's row carries the reason, and the
 /// restored session is born terminated, so a region restart neither runs a
 /// script the engine killed nor hides why it is stopped. A reset is the way

@@ -1985,10 +1985,13 @@ struct RegionHeld {
     /// held fresh (`PhloxExecutionScheduler.cs` 395-405, `m_HeldFresh`),
     /// and a load with the flag off answers `held_fresh` at
     /// [`ApplyEnableDisable`]'s 2043-2060. Ferroan's frame refuses such an
-    /// item before the start instead, so no session this thread holds is
-    /// born stopped and the fresh-hold set stays empty; the row that
-    /// replaces that refusal with the pin's loaded-and-held branch carries
-    /// the flag in and the set with it.
+    /// item before the start instead, so no session a start builds is born
+    /// stopped and the fresh-hold set stays empty; the row that replaces that
+    /// refusal with the pin's loaded-and-held branch carries the flag in and
+    /// the set with it. A row that restores stopped is the other way in —
+    /// [`ScriptThread::restore_script`] holds it born stopped, and the pin's
+    /// restore arm does not add it to `m_HeldFresh` either (440-465) — so its
+    /// first enable takes [`StartAfterStop`]'s arm and not the held-fresh one.
     general_enable: bool,
     /// Why the engine ended the script, the pin's
     /// `RuntimeState.TerminatedReason` (`RuntimeState.cs` 342). `Some` is
@@ -2040,6 +2043,13 @@ struct RegionHeld {
     /// one whose start already read the rest back — and a reset drops it, as
     /// `UnregisterFromNotifications` 3251 and `RuntimeState.Reset`'s
     /// `NextWakeup = 0` (`RuntimeState.cs` 425) do in the pin.
+    ///
+    /// A row that restores stopped fills it too, from the sleep its payload
+    /// carries rebased onto the restoring clock: the pin keeps the rebased
+    /// wake in the state for the same start
+    /// (`SerializedRuntimeState.cs` 317-320, `PhloxExecutionScheduler.cs`
+    /// 440-445 and 2121-2124), and the restore's own `Sleeping` arm tracks it
+    /// only for an enabled row (456-462).
     stopped: Option<StoppedRest>,
     /// The reset throttle's per-script state (Q245, P4.11): the pin's
     /// `ThrottleScriptResets` counter on the engine clock's seconds, its
@@ -3272,9 +3282,15 @@ fn apply_enable_disable(held: &mut RegionHeld, host: &mut Host, now: u64, enable
     let was_on = held.general_enable;
     held.general_enable = enable;
     if enable {
-        // `ApplyEnableDisable` 2043-2060: a script the hold set is born
-        // fresh and owes nothing, and Ferroan holds no session born stopped,
-        // so the only arm here is the one the pin's `StartAfterStop` takes.
+        // `ApplyEnableDisable` 2043-2060: the held-fresh arm is for a script
+        // the load set born stopped (`m_HeldFresh`, 401), and Ferroan holds no
+        // session a start builds that way — the frame refuses a stored item
+        // whose flag is off before the fetch, which is Q799's FIX 1 and still
+        // open — so the only arm here is the one the pin's `StartAfterStop`
+        // takes. A row that restores stopped reaches it too: the pin's restore
+        // arm does not add to `m_HeldFresh` either (440-465), and the wake it
+        // leaves in the state is the rebased figure
+        // `SerializedRuntimeState.cs` 317-320 wrote.
         if !was_on {
             start_after_stop(held, host, now);
         }
@@ -8984,6 +9000,42 @@ fn script_main(
                                     // both figures together), and the drive's
                                     // own head guard would skip it in any case.
                                     let enabled = lifecycle.general_enable;
+                                    let now = runtime.now_ms();
+                                    // Q799's review FIX: the rest a stopped row's
+                                    // sleep owes, kept while the session is frozen.
+                                    // The pin rebases the saved wake onto the
+                                    // restoring process's clock in
+                                    // `SerializedRuntimeState.ToRuntimeState`
+                                    // (`Source/InWorldz.Phlox/Serialization/SerializedRuntimeState.cs`
+                                    // 317-320: `relativeNextWakeup =
+                                    // currentTickCount + (NextWakeup -
+                                    // StateCapturedOn)`, clamped at zero) and the
+                                    // restore's `Sleeping` arm tracks it only when
+                                    // the row is enabled
+                                    // (`PhloxExecutionScheduler.cs` 456-462), the
+                                    // stopped row's wake staying in the state for
+                                    // `StartAfterStop` 2121-2124 to re-track when
+                                    // the owner ticks Running (440-445: "Its
+                                    // RunState, frame and timer's time left are
+                                    // kept for StartAfterStop").
+                                    //
+                                    // The payload carries the figure: the engine's
+                                    // `serializeState` writes its sleep and
+                                    // `region_restore` reports it back
+                                    // (`executor.cpp`'s restore entry, which also
+                                    // marks a restored sleep the script's own park
+                                    // so the first drive serves it). Ferroan's
+                                    // sleep field is the remaining seconds and not
+                                    // the pin's absolute `NextWakeup`, so the
+                                    // rebase is this clock reading plus the rest,
+                                    // the same figure [`schedule_held`] arms for an
+                                    // enabled row. Without it the enable below
+                                    // finds no rest, [`start_after_stop`] queues
+                                    // the session and the drive's `region_continue`
+                                    // clears the engine's sleep on the premise that
+                                    // the host served it, so the rest of the sleep
+                                    // is finished at once.
+                                    let mut stopped_rest = None;
                                     if enabled {
                                         // The scheduler drives the restored
                                         // session from where its payload left
@@ -8994,15 +9046,27 @@ fn script_main(
                                         // state, so the queue the session opens
                                         // with is empty and no head is pending.
                                         schedule_held(
-                                            &mut region_host,
-                                            held_id,
-                                            false,
-                                            &state,
-                                            runtime.now_ms(),
-                                            false,
+                                            &mut region_host, held_id, false, &state, now, false,
                                         );
                                     } else {
                                         region_host.forget(held_id);
+                                        if state.sleep > 0.0 {
+                                            stopped_rest = Some(StoppedRest {
+                                                sleep_until: Some(
+                                                    now.saturating_add(sleep_ms(state.sleep)),
+                                                ),
+                                                // The pin keeps the timer's time
+                                                // left for the same start (465-470,
+                                                // `m_StoppedTimerLeft`), but the
+                                                // interval lives in host state the
+                                                // save payload does not carry, so a
+                                                // restored session has no timer to
+                                                // arm and there is no figure to
+                                                // keep. The stop's own arm reads it
+                                                // off the heap; nothing here can.
+                                                timer_left: None,
+                                            });
+                                        }
                                     }
                                     started.insert(
                                         item,
@@ -9064,7 +9128,11 @@ fn script_main(
                                             facts: routing.as_ref().and_then(|r| r.facts),
                                             posted: PostedQueue::new(),
                                             timer: TimerState::default(),
-                                            stopped: None,
+                                            // Q799's review FIX: a stopped row's
+                                            // sleep rest, rebased onto this clock
+                                            // above, kept while the session is
+                                            // frozen for the owner's start to arm.
+                                            stopped: stopped_rest,
                                             // The restored session starts
                                             // with an empty minimum event
                                             // delay state (P4.10): the
