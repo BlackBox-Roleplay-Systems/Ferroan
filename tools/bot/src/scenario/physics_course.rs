@@ -27,13 +27,14 @@
 //! `finish_observed_walk`, which logs both circuits out whatever that verdict
 //! says.
 //!
-//! A piece whose confirm timed out is still a piece the region made, and the one
-//! circuit that saw it carries the local id, which is the only handle on a prim:
-//! `ObjectAdd` carries no identity the sender chose. Such a wait hands that id
-//! back beside its failure, so the cleanup deletes the piece instead of leaving
-//! it standing, while the two-circuit confirmation still fails and still says so.
-//! A wait that matched more than one distinct prim keeps nothing, because then no
-//! single id is the one the caller meant and deleting either would be a guess.
+//! A piece whose confirm timed out, or whose circuit errored on the drive, is
+//! still a piece the region made, and the one circuit that saw it carries the
+//! local id, which is the only handle on a prim: `ObjectAdd` carries no identity
+//! the sender chose. Such a wait hands that id back beside its failure, so the
+//! cleanup deletes the piece instead of leaving it standing, while the
+//! two-circuit confirmation still fails and still says so. A wait that matched
+//! more than one distinct prim keeps nothing, because then no single id is the
+//! one the caller meant and deleting either would be a guess.
 //!
 //! The two sides' files are evidence and not a comparison. Whether a walking
 //! avatar's collision plane is the one D38's analytic walker computes or the
@@ -316,8 +317,9 @@ fn ray_endpoint(place: Vec3) -> Vec3 {
 /// Returns the pieces confirmed, in course order, and the first failure. A
 /// caller handed two of four still has two ids to delete, which is the point of
 /// returning them separately rather than propagating. A piece whose wait timed
-/// out is appended too when exactly one prim matched, so the failure the caller
-/// gets is still a failure and the list it is handed is still one it can delete.
+/// out, or whose circuit errored on the drive, is appended too when exactly one
+/// prim matched, so the failure the caller gets is still a failure and the list
+/// it is handed is still one it can delete.
 async fn rez_course(
     walker: &mut Session,
     watcher: &mut Session,

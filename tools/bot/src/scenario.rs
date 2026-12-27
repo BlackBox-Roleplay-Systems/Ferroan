@@ -2479,7 +2479,9 @@ fn logout_requests(path: &Path, name: &str) -> Result<usize, String> {
 /// threw that id away, so a run whose confirmation timed out could not delete
 /// what it had created and left the piece standing in the region. The failure
 /// travels with the one piece that is uniquely identified, and the caller both
-/// fails the confirmation and cleans up with it.
+/// fails the confirmation and cleans up with it. A circuit that errored on its
+/// drive ends the wait the same way a timeout does, for the same reason: the
+/// error is the verdict and the id is still the region's prim.
 #[derive(Debug)]
 pub(crate) struct ObjectWait {
     /// What went wrong, in the words the run reports.
@@ -2492,10 +2494,24 @@ pub(crate) struct ObjectWait {
 }
 
 impl ObjectWait {
-    fn plain(message: impl Into<String>) -> Self {
+    /// The failure a two-circuit wait ends on, with the one prim it can still
+    /// name.
+    ///
+    /// Both ways out carry the same partial: the fifteen seconds running out,
+    /// and a circuit erroring on its drive. The error is why the confirmation
+    /// failed and the id is still a prim the region made, so both travel beside
+    /// each other. A wait that dropped the partial on its error exits handed the
+    /// caller a failure with nothing to delete, and the piece stood in the
+    /// region after a run that had been given the only handle on it.
+    fn ended(
+        message: impl Into<String>,
+        distinct: &WaitMatches,
+        from_owner: Option<SeenObject>,
+        from_other: Option<SeenObject>,
+    ) -> Self {
         Self {
             message: message.into(),
-            partial: None,
+            partial: distinct.partial(from_owner, from_other),
         }
     }
 }
@@ -2527,7 +2543,8 @@ impl WaitMatches {
         }
     }
 
-    /// The piece to delete when a two-circuit object wait timed out.
+    /// The piece to delete when a two-circuit object wait ended, on a timeout or
+    /// on a circuit erroring its drive.
     ///
     /// `None` unless exactly one distinct prim matched, because then no single id
     /// is the one the caller meant and deleting either would be a guess. A prim
@@ -2567,14 +2584,15 @@ where
     // number of them.
     let mut distinct = WaitMatches::default();
     while std::time::Instant::now() < deadline {
-        owner
-            .drive(STEP)
-            .await
-            .map_err(|error| ObjectWait::plain(error.to_string()))?;
-        other
-            .drive(STEP)
-            .await
-            .map_err(|error| ObjectWait::plain(error.to_string()))?;
+        // Each circuit is driven and then read before the next one is driven. A
+        // drive that errors ends the wait on the match in hand, and the region
+        // made the prim whichever circuit raised it: reading the owner's inbox
+        // only after the watcher had been driven would hand the failure back with
+        // the id still sitting in it, which is the piece the caller cannot then
+        // delete.
+        owner.drive(STEP).await.map_err(|error| {
+            ObjectWait::ended(error.to_string(), &distinct, from_owner, from_other)
+        })?;
         while let Some(packet) = owner.poll_inbox() {
             for object in world::objects_in(&packet) {
                 if pred(object) {
@@ -2583,6 +2601,9 @@ where
                 }
             }
         }
+        other.drive(STEP).await.map_err(|error| {
+            ObjectWait::ended(error.to_string(), &distinct, from_owner, from_other)
+        })?;
         while let Some(packet) = other.poll_inbox() {
             for object in world::objects_in(&packet) {
                 if pred(object) {
@@ -2599,7 +2620,6 @@ where
             return Ok(left);
         }
     }
-    let partial = distinct.partial(from_owner, from_other);
     let seen = match (from_owner, from_other) {
         (Some(left), Some(right)) => format!(
             "the two bots did not see the same object update: {} at {:?} against {} at {:?}",
@@ -2609,10 +2629,7 @@ where
         (None, Some(_)) => "the other bot saw the object and the owner did not".to_string(),
         (None, None) => "the two bots did not see the same object update".to_string(),
     };
-    Err(ObjectWait {
-        message: seen,
-        partial,
-    })
+    Err(ObjectWait::ended(seen, &distinct, from_owner, from_other))
 }
 
 async fn wait_name(
@@ -3413,6 +3430,161 @@ mod tests {
             matched(&[7, 7, 8]).partial(Some(prim(727)), Some(prim(728))),
             None,
             "a repeat before the second prim does not make one distinct"
+        );
+    }
+
+    /// A session connected to a socket of this test's own, standing in for the
+    /// region. `Session::connect` binds a circuit and sends `UseCircuitCode` at
+    /// the address it is handed, and nothing has to answer for that circuit to
+    /// exist and to receive.
+    async fn loopback_session() -> (Session, tokio::net::UdpSocket) {
+        let sim = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let session = Session::connect(
+            sim.local_addr().unwrap(),
+            Agent {
+                agent_id: Uuid::from_u128(1),
+                session_id: Uuid::from_u128(2),
+                circuit_code: 42,
+            },
+        )
+        .await
+        .unwrap();
+        (session, sim)
+    }
+
+    /// One full update for a prim of `local_id`, from the region's socket to the
+    /// session's, in the shape `world::objects_in` reads back: a 60-byte object
+    /// data block carries the position as three floats at its head.
+    async fn send_full_update(
+        sim: &tokio::net::UdpSocket,
+        peer: SocketAddr,
+        local_id: u32,
+        sequence: u32,
+    ) {
+        use ferroan_protocol::msgs::object_update::ObjectData;
+        let mut packed = vec![0u8; 60];
+        packed[0..4].copy_from_slice(&128.0f32.to_le_bytes());
+        packed[4..8].copy_from_slice(&128.0f32.to_le_bytes());
+        packed[8..12].copy_from_slice(&25.2f32.to_le_bytes());
+        let mut object = ObjectUpdate::default();
+        object.object_data.push(ObjectData {
+            id: local_id,
+            full_id: Uuid::from_u128(u128::from(local_id)),
+            p_code: world::PCODE_PRIM,
+            scale: Vec3::new(1.0, 2.0, 0.4),
+            object_data: packed,
+            ..ObjectData::default()
+        });
+        let mut bytes = Vec::new();
+        ferroan_protocol::build_packet(&object, sequence, true, false, &[], &mut bytes);
+        sim.send_to(&bytes, peer).await.unwrap();
+    }
+
+    /// The two prims a course wait names, and nothing else: the flood below is
+    /// made of prims outside this pair, so a circuit that fills its capture and
+    /// errors cannot also match.
+    fn a_course_prim(object: SeenObject) -> bool {
+        object.pcode == world::PCODE_PRIM && (object.local_id == 727 || object.local_id == 728)
+    }
+
+    /// Fill one circuit's armed capture up to its bound and leave one more update
+    /// on the wire, so that circuit's next receive is the capture-full error the
+    /// review forced. Every packet is a prim [`a_course_prim`] refuses, so
+    /// filling the capture cannot also match the wait and turn two prims into a
+    /// guess.
+    ///
+    /// The flood goes a chunk at a time with the circuit drained between chunks.
+    /// Sent whole, the kernel drops datagrams once the receive queue is full and
+    /// the capture never reaches its bound: what has to fill is the capture and
+    /// not the queue. The last one is left undrained, because the error is raised
+    /// on a receive and an empty queue would only run the wait out.
+    async fn flood_past_the_capture(
+        sim: &tokio::net::UdpSocket,
+        peer: SocketAddr,
+        watcher: &mut Session,
+    ) {
+        let bound = crate::session::OBSERVER_HISTORY as u32;
+        let mut index = 0u32;
+        while index < bound {
+            let end = (index + 32).min(bound);
+            while index < end {
+                send_full_update(sim, peer, 9000 + index, 500 + index).await;
+                index += 1;
+            }
+            watcher.drive(STEP).await.unwrap();
+        }
+        send_full_update(sim, peer, 9000 + index, 500 + index).await;
+    }
+
+    /// Drive the wait far enough that a fifteen-second run cannot pass for it.
+    async fn drive_to_the_error(owner: &mut Session, watcher: &mut Session) -> ObjectWait {
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            wait_object(owner, watcher, a_course_prim),
+        )
+        .await
+        .expect("the circuit error ends the wait and not its fifteen seconds")
+        .expect_err("a capture-full error fails the confirmation")
+    }
+
+    /// A circuit error keeps the prim the wait had already matched, exactly as a
+    /// timeout does.
+    ///
+    /// The review's probe: the owner matched local id 727, the watcher's next
+    /// receive returned its capture-full error, and the confirmation came back
+    /// with no id at all - so the course's cleanup list omitted the piece the
+    /// region had made and its owner was never asked to delete it. The timeout
+    /// exit beside these two kept the id and they dropped it.
+    ///
+    /// Driven over a real circuit and not over the accumulator, because the
+    /// defect was in the exit and not in the decision the exit takes. The
+    /// watcher's capture is filled to its bound and one update is left on the
+    /// wire, so its first receive is the error; the owner's prim is waiting on
+    /// its own circuit at the same time. The assertion on the message is what
+    /// stops a timeout, which keeps the same id, from passing for it.
+    #[tokio::test]
+    async fn a_circuit_error_keeps_the_prim_the_wait_already_matched() {
+        let (mut owner, owner_sim) = loopback_session().await;
+        let (mut watcher, watcher_sim) = loopback_session().await;
+        watcher.capture_prim_arrival(PrimTrace::Arrival(8000.0));
+        let watcher_addr = watcher.local_addr().unwrap();
+        flood_past_the_capture(&watcher_sim, watcher_addr, &mut watcher).await;
+        send_full_update(&owner_sim, owner.local_addr().unwrap(), 727, 11).await;
+        let failure = drive_to_the_error(&mut owner, &mut watcher).await;
+        assert!(
+            failure.message.contains("prim arrival capture is full"),
+            "the wait has to end on the circuit error and not on a timeout, which keeps \
+             the same id and would answer this test without the fix: {}",
+            failure.message
+        );
+        assert_eq!(
+            failure.partial.map(|found| found.local_id),
+            Some(727),
+            "the prim the owner matched travels beside the error"
+        );
+    }
+
+    /// The same exit still drops a guess. Preserving the id on an error must not
+    /// preserve one when two distinct prims matched, because then no single id is
+    /// the one the caller meant and deleting either would be a guess.
+    #[tokio::test]
+    async fn a_circuit_error_still_drops_a_guess() {
+        let (mut owner, owner_sim) = loopback_session().await;
+        let (mut watcher, watcher_sim) = loopback_session().await;
+        watcher.capture_prim_arrival(PrimTrace::Arrival(8000.0));
+        let watcher_addr = watcher.local_addr().unwrap();
+        flood_past_the_capture(&watcher_sim, watcher_addr, &mut watcher).await;
+        send_full_update(&owner_sim, owner.local_addr().unwrap(), 727, 11).await;
+        send_full_update(&owner_sim, owner.local_addr().unwrap(), 728, 12).await;
+        let failure = drive_to_the_error(&mut owner, &mut watcher).await;
+        assert!(
+            failure.message.contains("prim arrival capture is full"),
+            "the wait has to end on the circuit error: {}",
+            failure.message
+        );
+        assert_eq!(
+            failure.partial, None,
+            "two distinct prims are no single id, on an error exit as on a timeout"
         );
     }
 }
