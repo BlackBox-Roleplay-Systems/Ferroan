@@ -90,12 +90,19 @@ const CHANGED_OWNER: i32 = 128;
 pub(super) enum TransferVerdict {
     /// The pin's answer code, published now.
     Value(i32),
-    /// The copy is queued: `root` keys the parked call and the verdict that
-    /// answers it, `item` is the script's own session — which the pin's two
-    /// failure shouts post to, and whose script end the successful TAKE has to
-    /// publish before the value lands — and `take` says whether the leg deletes
-    /// the group once the copy ran.
-    Pending { root: u32, item: Uuid, take: bool },
+    /// The copy is queued. `call` is the frame's identifier of this one call,
+    /// which keys the parked entry and the verdict that answers it; `root` is
+    /// the group the leg parks on and the successful TAKE deletes; `item` is
+    /// the script's own session — which the pin's two failure shouts post to,
+    /// and whose script end the successful TAKE has to publish before the
+    /// value lands; and `take` says whether the leg deletes the group once the
+    /// copy ran.
+    Pending {
+        call: u64,
+        root: u32,
+        item: Uuid,
+        take: bool,
+    },
 }
 
 impl Scene {
@@ -605,6 +612,14 @@ impl Scene {
         } else {
             crate::take::DerezAction::TakeCopy
         };
+        // One identifier per parked call, taken before the job rides. The pin
+        // checks each call's own returned items at 10642 and deletes only for
+        // that call's successful TAKE at 10650, so two calls on one root — a
+        // COPY and a TAKE from two scripts of one host, both held on the
+        // queue — are two entries the frame answers separately and not one
+        // that replaces the other's reply.
+        let call = self.next_transfer_call;
+        self.next_transfer_call += 1;
         match self.enqueue_derez_copies(
             agent_id,
             action,
@@ -612,9 +627,10 @@ impl Scene {
             Uuid::nil(),
             vec![facts.root_local_id],
             // The verdict is the answer: the call is parked on the lane.
-            true,
+            Some(call),
         ) {
             Ok(()) => TransferVerdict::Pending {
+                call,
                 root: facts.root_local_id,
                 item,
                 take,
@@ -678,51 +694,59 @@ impl Scene {
     /// statement after its own deletion. [`Scene::publish_deferred_transfers`]
     /// runs that retry on the frame loop.
     ///
-    /// A verdict for a root no call waits for is dropped: the viewer's own
+    /// A verdict for a call no entry waits for is dropped: the viewer's own
     /// derez door asks for none, and a transfer that was refused or answered
-    /// inside the call leaves nothing here.
-    pub(super) fn take_verdict(&mut self, roots: Vec<u32>, copied: bool) {
-        for root in roots {
-            let Some(pending) = self.pending_transfers.remove(&root) else {
-                continue;
-            };
-            let PendingTransfer {
-                item, take, reply, ..
-            } = pending;
-            if !copied {
-                // 10647: the object stays and the call is refused.
-                self.shout_transfer_refusal(
-                    item,
-                    "llTransferOwnership: the object could not be put in the agent's inventory",
-                );
-                let _ = reply.send(TRANSFER_NO_PERMS);
-                continue;
-            }
-            if !take {
-                // 10650's `if (take)`: a copy leaves the group in the region.
-                let _ = reply.send(TRANSFER_OK);
-                continue;
-            }
-            // 10650: the delete, with the group's script ends (Q841).
-            self.delete_without_trash(root);
-            super::script_ends::drain_script_ends(self);
-            if self.objects.script_end_held(item) {
-                // The post was refused and the ends are back in the store for
-                // a later frame. The session is still held, so the value waits
-                // with it — and the entry says so, because the delete has run.
-                self.pending_transfers.insert(
-                    root,
-                    PendingTransfer {
-                        item,
-                        take,
-                        deleted: true,
-                        reply,
-                    },
-                );
-                continue;
-            }
-            let _ = reply.send(TRANSFER_OK);
+    /// inside the call leaves nothing here. The key is the call's own
+    /// identifier and not its root, so one call's verdict never runs another's
+    /// leg: the pin checks each call's own returned items at 10642 and deletes
+    /// only for that call's successful TAKE at 10650.
+    pub(super) fn take_verdict(&mut self, call: u64, copied: bool) {
+        let Some(pending) = self.pending_transfers.remove(&call) else {
+            return;
+        };
+        let PendingTransfer {
+            root,
+            item,
+            take,
+            // The delete has not run: only a verdict that reaches this point
+            // can run it, and the entry it re-inserts below says so.
+            deleted: _,
+            reply,
+        } = pending;
+        if !copied {
+            // 10647: the object stays and the call is refused.
+            self.shout_transfer_refusal(
+                item,
+                "llTransferOwnership: the object could not be put in the agent's inventory",
+            );
+            let _ = reply.send(TRANSFER_NO_PERMS);
+            return;
         }
+        if !take {
+            // 10650's `if (take)`: a copy leaves the group in the region.
+            let _ = reply.send(TRANSFER_OK);
+            return;
+        }
+        // 10650: the delete, with the group's script ends (Q841).
+        self.delete_without_trash(root);
+        super::script_ends::drain_script_ends(self);
+        if self.objects.script_end_held(item) {
+            // The post was refused and the ends are back in the store for
+            // a later frame. The session is still held, so the value waits
+            // with it — and the entry says so, because the delete has run.
+            self.pending_transfers.insert(
+                call,
+                PendingTransfer {
+                    root,
+                    item,
+                    take,
+                    deleted: true,
+                    reply,
+                },
+            );
+            return;
+        }
+        let _ = reply.send(TRANSFER_OK);
     }
 
     /// The frame loop's retry for a TAKE whose teardown the script thread's
@@ -739,14 +763,14 @@ impl Scene {
         if self.pending_transfers.is_empty() {
             return;
         }
-        let ready: Vec<u32> = self
+        let ready: Vec<u64> = self
             .pending_transfers
             .iter()
             .filter(|(_, pending)| pending.deleted && !self.objects.script_end_held(pending.item))
-            .map(|(root, _)| *root)
+            .map(|(call, _)| *call)
             .collect();
-        for root in ready {
-            if let Some(pending) = self.pending_transfers.remove(&root) {
+        for call in ready {
+            if let Some(pending) = self.pending_transfers.remove(&call) {
                 let _ = pending.reply.send(TRANSFER_OK);
             }
         }

@@ -4750,14 +4750,15 @@ pub(crate) enum Request {
         reply: oneshot::Sender<Option<SavedScript>>,
     },
     /// The region's copy worker's verdict on one admitted derez job (Q451),
-    /// for the parked `llTransferOwnership` that asked for it: `roots` are the
-    /// job's root local ids and `copied` whether every bundle copied. The
-    /// frame answers it by running the pin's 10643-10651 leg — a failed copy
-    /// keeps the group and posts 10647's shout, a successful TAKE deletes the
-    /// group and ends the caller's scripts before the answer goes out. A
-    /// verdict no call waits for is dropped.
+    /// for the parked `llTransferOwnership` that asked for it: `call` is the
+    /// identifier [`Scene::enqueue_derez_copies`] put on the job and `copied`
+    /// whether every bundle copied. The frame answers it by running the pin's
+    /// 10643-10651 leg on that one call — a failed copy keeps the group and
+    /// posts 10647's shout, a successful TAKE deletes the group and ends the
+    /// caller's scripts before the answer goes out. A verdict no call waits
+    /// for is dropped.
     TakeVerdict {
-        roots: Vec<u32>,
+        call: u64,
         copied: bool,
     },
     /// Tests only: hold the region's target walk off, or raise it once by hand
@@ -6027,8 +6028,8 @@ impl TerrainFrame {
     /// `llTransferOwnership` that asked for it. A stopped frame refuses it,
     /// and the parked call's own reply falls back with it, as every request's
     /// does. A verdict no call waits for is dropped.
-    pub fn take_verdict(&self, roots: Vec<u32>, copied: bool) -> Result<(), TerrainError> {
-        self.request(Request::TakeVerdict { roots, copied })
+    pub fn take_verdict(&self, call: u64, copied: bool) -> Result<(), TerrainError> {
+        self.request(Request::TakeVerdict { call, copied })
     }
 
     /// `UpdateClientWithLoadedNodes`' gate for one agent (Q683): the
@@ -13511,8 +13512,8 @@ fn answer(
                 .and_then(|store| store.take(item));
             let _ = reply.send(saved);
         }
-        Request::TakeVerdict { roots, copied } => {
-            scene.take_verdict(roots, copied);
+        Request::TakeVerdict { call, copied } => {
+            scene.take_verdict(call, copied);
         }
         #[cfg(test)]
         Request::TargetWalk { hold, run, reply } => {
@@ -13694,11 +13695,19 @@ fn answer(
                 }
                 // Q451's TAKE and COPY legs are on the copy worker: the reply
                 // waits for its verdict, and the lane's own fallback covers a
-                // frame that stops before it arrives.
-                TransferVerdict::Pending { root, item, take } => {
+                // frame that stops before it arrives. The entry is held under
+                // the call's own identifier and not under its root, so a
+                // second call on the same root keeps its own reply.
+                TransferVerdict::Pending {
+                    call,
+                    root,
+                    item,
+                    take,
+                } => {
                     scene.pending_transfers.insert(
-                        root,
+                        call,
                         PendingTransfer {
+                            root,
                             item,
                             take,
                             // The copy has not run: only the verdict can
@@ -37191,7 +37200,7 @@ impl Scene {
         if !admitted.is_empty() {
             // The viewer's own door: nothing is parked on the verdict, so the
             // groups leave with the send and a refusal answers nobody.
-            let _ = self.enqueue_derez_copies(agent, action, destination, admitted, false);
+            let _ = self.enqueue_derez_copies(agent, action, destination, admitted, None);
         }
         // The `deleteGroups` loop runs after the enqueues, as C# orders them
         // (3015–3030), and a refused job above does not stop it.
@@ -37210,14 +37219,15 @@ impl Scene {
     /// viewer. A refused send leaves the prims in the world; the slot frees on
     /// the return.
     ///
-    /// `parked` is Q451's: a `llTransferOwnership` TAKE or COPY leg answers a
+    /// `call` is Q451's: a `llTransferOwnership` TAKE or COPY leg answers a
     /// script that is waiting, and the pin's body waits for the copy itself —
     /// `CopyToInventory` (10642) is synchronous, a failed copy keeps the object
     /// (10645-10648) and only a successful one reaches the delete (10650). A
-    /// parked job therefore asks the worker for its verdict
-    /// ([`crate::take::TakeJob::report`]) and leaves every group in the region
-    /// until it arrives; [`Scene::take_verdict`] runs the delete then. The
-    /// viewer's own door passes `false` and deletes with the send, as C# does.
+    /// parked job therefore carries the frame's identifier of that one call
+    /// ([`crate::take::TakeJob::call`]) and leaves every group in the region
+    /// until the worker's verdict arrives; [`Scene::take_verdict`] runs the
+    /// delete then. The viewer's own door passes `None` and deletes with the
+    /// send, as C# does.
     ///
     /// The `Result` answers whether the job rode, and a refusal says which of
     /// the pin's two shouts it is ([`DerezRefusal`]).
@@ -37227,7 +37237,7 @@ impl Scene {
         action: crate::take::DerezAction,
         destination: Uuid,
         admitted: Vec<u32>,
-        parked: bool,
+        call: Option<u64>,
     ) -> Result<(), DerezRefusal> {
         // The slot is reserved before any group is copied: a full queue
         // refuses here, so a refused caller allocates nothing. The adjust's
@@ -37260,7 +37270,7 @@ impl Scene {
                 .iter()
                 .map(|(_, prepare)| prepare.group.clone())
                 .collect(),
-            report: parked,
+            call,
         };
         match self.take_tx.try_send(job) {
             Ok(()) => {
@@ -37301,7 +37311,7 @@ impl Scene {
                 return Err(DerezRefusal::NoModule);
             }
         }
-        if !parked && action != crate::take::DerezAction::TakeCopy {
+        if call.is_none() && action != crate::take::DerezAction::TakeCopy {
             for root in roots {
                 // A Take without a copy, or a Delete with trash, deletes the
                 // group here, as `DeleteSceneObject` does, and the wind
@@ -37540,7 +37550,7 @@ impl Scene {
                 crate::take::DerezAction::Return,
                 Uuid::nil(),
                 admitted,
-                false,
+                None,
             )
             .is_ok()
         {
@@ -38497,6 +38507,7 @@ mod tests {
             nav_poll_next: Instant::now() + Duration::from_millis(crate::bot::NAV_POLL_INTERVAL_MS),
             temp_expiry: HashMap::new(),
             pending_transfers: HashMap::new(),
+            next_transfer_call: 0,
             default_landing: DEFAULT_NPC_LANDING,
             groups: Arc::clone(&objects.groups),
             parcel_seq: HashMap::new(),
@@ -63529,6 +63540,7 @@ mod tests {
             nav_poll_next: Instant::now() + Duration::from_millis(crate::bot::NAV_POLL_INTERVAL_MS),
             temp_expiry: HashMap::new(),
             pending_transfers: HashMap::new(),
+            next_transfer_call: 0,
             default_landing: DEFAULT_NPC_LANDING,
             groups: Arc::default(),
             parcel_seq: HashMap::new(),

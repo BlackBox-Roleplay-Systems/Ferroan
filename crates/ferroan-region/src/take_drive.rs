@@ -106,12 +106,11 @@ async fn run(
     propagate: bool,
 ) {
     while let Some(job) = inbox.recv().await {
-        // The roots are read before the job is moved into the copy: they are
-        // the keys the frame's parked transfers wait on, and `plan_bundles`
-        // inside the copy may coalesce or drop groups.
-        let roots = job.root_ids();
-        let report = job.report;
-        let count = roots.len();
+        // The call identifier and the root count are read before the job is
+        // moved into the copy: `plan_bundles` inside the copy may coalesce or
+        // drop groups, and the verdict rides the identifier and not the roots.
+        let count = job.root_ids().len();
+        let call = job.call;
         let copied = copy_job(
             job,
             &inventory,
@@ -121,7 +120,9 @@ async fn run(
             propagate,
         )
         .await;
-        if report && let Err(error) = frame.take_verdict(roots, copied) {
+        if let Some(call) = call
+            && let Err(error) = frame.take_verdict(call, copied)
+        {
             // The frame is stopped or its channel is gone: the parked script
             // call is behind the same stop, so nothing has to be said here.
             tracing::error!(
@@ -150,8 +151,8 @@ async fn copy_job(
         action,
         destination,
         groups,
-        // The roots and the flag were read before the move; the copy itself
-        // needs neither.
+        // The roots and the call identifier were read before the move; the
+        // copy itself needs neither.
         ..
     } = job;
     let bundles = ferroan_scene::plan_bundles(agent, action, destination, groups, propagate);
@@ -1623,7 +1624,7 @@ mod tests {
                 destination: Uuid::nil(),
                 groups: vec![root],
                 // A viewer's derez door asks for no verdict.
-                report: false,
+                call: None,
             })
             .await
             .unwrap();

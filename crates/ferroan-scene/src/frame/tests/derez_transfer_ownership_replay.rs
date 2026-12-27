@@ -145,6 +145,8 @@
 //! 6024); the frame loop's own frame running that sweep on its 180th frame and
 //! on no other (`Scene.cs` 1857, 391), the expired unoccupied box leaving
 //! there, a box whose clock has not run out and one a sitter sits on staying;
+//! two parked calls on one root answering their own verdicts, so a COPY's
+//! success leaves the host for a TAKE's failure (10642-10650);
 //! the flags-0 leg deeding the object to the recipient's own active
 //! group, an NPC's rather than nil (3981 over 3928); and a successful TAKE
 //! holding its 0 while the deleted object's script end still waits for the
@@ -195,6 +197,11 @@ const DTO_SEATED_BOX: u128 = 0x4527;
 /// ones: the recording never prints an item id.
 const DTO_ITEM: u128 = 0x451_0000_0000_0000_0100;
 
+/// A second script's own item, for the two parked calls on one root (Q451).
+/// The pin's body reads `m_itemID` off the per-script `LSLSystemAPI`, so two
+/// calls on one host are two scripts' calls and not one script twice.
+const DTO_ITEM_TWO: u128 = 0x451_0000_0000_0000_0101;
+
 /// The three texts the fixtures embed, tied to the keys above in
 /// [`dto_recording`].
 const DTO_OWNER_TEXT: &str = "00000000-0000-0000-0000-000000004510";
@@ -223,6 +230,12 @@ const DTO_MASKS_NO_COPY: u32 = DTO_MASKS_ALL & !ferroan_types::PERM_COPY;
 /// tests name the codes the way the pin's body returns them.
 const DTO_ANSWER_OK: i32 = 0;
 const DTO_ANSWER_NO_PERMS: i32 = -6;
+/// The three-argument form's two derez flags (10622-10623 at Pin10
+/// `7dbaf74dd6`), as the wire carries them. The row's own constants are private
+/// to its module, so these tests name the codes the way the pin's body reads
+/// them.
+const DTO_FLAG_TAKE: i32 = 2;
+const DTO_FLAG_COPY: i32 = 4;
 /// The wiki flag's MAKE_TEMP value (21636's `DEREZ_MAKE_TEMP`), as the wire
 /// carries it.
 const DTO_DEREF_MAKE_TEMP: i32 = 1;
@@ -1139,11 +1152,15 @@ impl<'a> DtoCopier<'a> {
         }
     }
 
-    /// Post one job's verdict on the frame's request channel.
+    /// Post one job's verdict on the frame's request channel. A job with no
+    /// identifier is the viewer's own derez door's, which asks for none, and
+    /// the frame drops its verdict; only a parked transfer's is answered.
     fn verdict(&self, job: &crate::take::TakeJob, copied: bool) {
-        let roots = job.root_ids();
+        let Some(call) = job.call else {
+            return;
+        };
         self.frame
-            .take_verdict(roots, copied)
+            .take_verdict(call, copied)
             .unwrap_or_else(|error| panic!("the frame refused the copy verdict: {error}"));
     }
 
@@ -1803,6 +1820,18 @@ fn the_one_argument_write_carries_the_last_owner_quirk() {
 /// region's worker answers nothing until its verdict arrives, so the receiver is
 /// the witness of whether the call was answered inside the request or parked.
 fn dto_transfer(frame: &TerrainFrame, agent: &str, flags: i32) -> mpsc::Receiver<i32> {
+    dto_transfer_from(frame, agent, flags, Uuid::from_u128(DTO_ITEM))
+}
+
+/// The same request from a named script's own item (Q451): two parked calls on
+/// one root are two scripts' calls, and the frame tells them apart by the
+/// identifier it gives each, not by the root they park on.
+fn dto_transfer_from(
+    frame: &TerrainFrame,
+    agent: &str,
+    flags: i32,
+    item: Uuid,
+) -> mpsc::Receiver<i32> {
     let (tx, rx) = mpsc::channel();
     frame
         .request(Request::TransferOwnership {
@@ -1810,11 +1839,117 @@ fn dto_transfer(frame: &TerrainFrame, agent: &str, flags: i32) -> mpsc::Receiver
             agent: agent.as_bytes().to_vec(),
             flags,
             options_nonempty: false,
-            item: Uuid::from_u128(DTO_ITEM),
+            item,
             reply: tx,
         })
         .expect("the frame is running");
     rx
+}
+
+/// Two parked calls on one root (Q451's first review point): a COPY and then a
+/// TAKE, each from its own script's item, both held on the region's queue. The
+/// pin checks each call's own returned items at 10642 and deletes only for that
+/// call's successful TAKE at 10650, so the COPY's success answers 0 and leaves
+/// the object under its own owner, and the TAKE's failure answers -6 and leaves
+/// it there too.
+///
+/// Keying the parked call by its root instead lets the second replace the
+/// first: the COPY's reply disconnects, the TAKE answers on the COPY's verdict,
+/// and the delete 10650 owes the TAKE runs for a call whose copy never landed —
+/// the object goes while the script that asked for it is told the copy worked.
+#[test]
+fn two_calls_on_one_root_answer_their_own_verdicts() {
+    let frame = dto_side_frame(Some(DTO_MASKS_ALL), &[]);
+    let host = Uuid::from_u128(DTO_HOST_PART);
+    let host_local = frame
+        .objects
+        .local_id_of_uuid(host)
+        .expect("the scripted prim entered the scene");
+    let _feed = dto_rooted(&frame, dto_target(), DTO_AT_TARGET);
+    let mut copier = DtoCopier::install(&frame);
+
+    // The COPY first and the TAKE after it. Neither is answered: the object is
+    // with both calls until their own verdicts land.
+    let copy_rx = dto_transfer_from(
+        &frame,
+        DTO_TARGET_TEXT,
+        DTO_FLAG_COPY,
+        Uuid::from_u128(DTO_ITEM),
+    );
+    let take_rx = dto_transfer_from(
+        &frame,
+        DTO_TARGET_TEXT,
+        DTO_FLAG_TAKE,
+        Uuid::from_u128(DTO_ITEM_TWO),
+    );
+    assert!(
+        copy_rx.recv_timeout(DTO_SETTLE).is_err(),
+        "the parked COPY answered before any verdict arrived"
+    );
+    assert!(
+        take_rx.recv_timeout(DTO_SETTLE).is_err(),
+        "the parked TAKE answered before any verdict arrived"
+    );
+
+    // Two jobs, two legs, and two identifiers: the witness that the frame did
+    // not fold the second call into the first's.
+    let first = copier.job("a parked transfer");
+    let second = copier.job("the other parked transfer");
+    let (copy_job, take_job) = if first.action == crate::take::DerezAction::TakeCopy {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert_eq!(
+        copy_job.action,
+        crate::take::DerezAction::TakeCopy,
+        "the COPY leg did not put a copy job on the queue"
+    );
+    assert_eq!(
+        take_job.action,
+        crate::take::DerezAction::Take,
+        "the TAKE leg did not put a take job on the queue"
+    );
+    assert_ne!(
+        copy_job.call, take_job.call,
+        "the frame gave two parked calls on one root the same identifier, so the second replaced the first's reply"
+    );
+
+    // The COPY's copy ran and the TAKE's did not (10642, per call).
+    copier.verdict(&copy_job, true);
+    copier.verdict(&take_job, false);
+
+    assert_eq!(
+        copy_rx
+            .recv_timeout(DTO_WAIT)
+            .expect("the COPY's verdict did not answer the parked COPY"),
+        DTO_ANSWER_OK,
+        "10650's `if (take)` leaves a successful COPY at 0"
+    );
+    assert_eq!(
+        take_rx
+            .recv_timeout(DTO_WAIT)
+            .expect("the TAKE's verdict did not answer the parked TAKE"),
+        DTO_ANSWER_NO_PERMS,
+        "10647 refuses the TAKE whose copy did not land, and the COPY's success is not the TAKE's answer"
+    );
+    assert!(
+        frame.objects.local_id_of_uuid(host).is_some(),
+        "the object left the region while a call parked on it was still unanswered (10642 before 10650)"
+    );
+    assert!(
+        frame.objects.describe(host_local).is_some(),
+        "the object stopped being described while both calls were still parked on it"
+    );
+    let (_part, root) = frame
+        .objects
+        .parts_of(host_local)
+        .expect("the kept host's parts");
+    assert_eq!(
+        root.owner_id,
+        Uuid::from_u128(DTO_OWNER),
+        "the COPY's success moved the object's owner, which 10650's `if (take)` does not"
+    );
 }
 
 /// A TAKE whose copy ran (Q451's first review point): the pin's body waits for
@@ -1883,8 +2018,8 @@ fn a_failed_copy_keeps_the_object_and_answers_the_pins_no_perms() {
     let rx = dto_transfer(&frame, DTO_TARGET_TEXT, 2);
     let job = copier.job("a failed copy");
     assert!(
-        job.report,
-        "a parked transfer's job did not ask for the verdict the call answers on"
+        job.call.is_some(),
+        "a parked transfer's job did not carry the identifier the call answers on"
     );
     copier.verdict(&job, false);
     assert_eq!(
@@ -2424,15 +2559,19 @@ fn the_flags_zero_leg_deeds_the_object_to_the_recipients_own_group() {
 fn a_successful_take_holds_its_answer_while_the_teardown_waits_for_the_queue() {
     let mut scene = bare_scene();
     let item = Uuid::from_u128(DTO_ITEM);
-    /// The root a parked TAKE is held under. The withhold reads the item alone,
-    /// and a hand-built scene holds no object to name one after.
+    /// The identifier the parked TAKE is held under. The withhold reads the
+    /// item alone, and a hand-built scene holds no object to name one after.
+    const CALL: u64 = 7;
+    /// The root that call's delete would have taken, which the withhold has
+    /// already run.
     const ROOT: u32 = 7;
     let (tx, rx) = mpsc::channel();
     scene.pending_transfers.insert(
-        ROOT,
+        CALL,
         // The delete has run and the post it recorded was refused, which is
         // the only state the retry answers on.
         PendingTransfer {
+            root: ROOT,
             item,
             take: true,
             deleted: true,
@@ -2449,7 +2588,7 @@ fn a_successful_take_holds_its_answer_while_the_teardown_waits_for_the_queue() {
         "the parked call was answered while its object's script end still waited for the thread's command queue, so the continuation could run the statement after its own deletion"
     );
     assert!(
-        scene.pending_transfers.contains_key(&ROOT),
+        scene.pending_transfers.contains_key(&CALL),
         "the withheld transfer left the frame's register of parked transfers"
     );
 

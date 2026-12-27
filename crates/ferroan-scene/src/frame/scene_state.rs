@@ -1034,11 +1034,21 @@ pub(super) struct Scene {
     /// [`Self::clean_temp_objects`] deletes what the clock has reached.
     pub(super) temp_expiry: HashMap<u32, Instant>,
     /// Q451: the parked three-argument transfers whose copy leg is on the
-    /// region's copy worker, keyed by the root's local id — the key the
-    /// worker's verdict carries. An entry holds the lane's reply from the call
-    /// until [`Scene::take_verdict`] answers it, and stays past the verdict
-    /// when a TAKE's delete recorded script ends the store still holds.
-    pub(super) pending_transfers: HashMap<u32, PendingTransfer>,
+    /// region's copy worker, keyed by the frame's identifier of the **call**
+    /// and not of its root — the key the worker's verdict carries. Two calls
+    /// on one root are two entries, each answered by its own verdict, as the
+    /// pin answers each call's own returned items (10642-10649). An entry
+    /// holds the lane's reply from the call until [`Scene::take_verdict`]
+    /// answers it, and stays past the verdict when a TAKE's delete recorded
+    /// script ends the store still holds.
+    pub(super) pending_transfers: HashMap<u64, PendingTransfer>,
+    /// The next identifier [`Scene::ll_transfer_ownership`] gives a parked
+    /// three-argument call (Q451). The frame thread is the only writer, and the
+    /// counter advances once per parked call: an identifier is a key between
+    /// two posts on one channel, never leaves the frame, and `u64` is past any
+    /// number of calls a region makes, so the arithmetic is unchecked and no
+    /// bound of its own is needed.
+    pub(super) next_transfer_call: u64,
     /// `AvatarFactoryModule.m_sendqueue` and `m_savequeue`: one entry per agent
     /// with an `AgentSetAppearance` change still awaiting its deferred broadcast
     /// or row write. An entry leaves when both its instants have fired.
@@ -1280,6 +1290,10 @@ impl Drop for RezTicket {
 /// caller's scripts (10650) before the reply goes out, so the session that
 /// made the call cannot run the statement after it.
 pub(super) struct PendingTransfer {
+    /// The group the call parked on, which a successful TAKE deletes when the
+    /// verdict lands. The map's key is the call's own identifier and not this,
+    /// so two calls on one root each carry their own.
+    pub(super) root: u32,
     /// The script's own inventory item: the session the pin's two failure
     /// shouts (10638, 10647) post to, and the end the stored scene's script
     /// queue reads to tell a posted teardown from a refused one.
