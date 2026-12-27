@@ -78,10 +78,11 @@
 //! controller at the attach and the frame carries it on the viewer's link, so
 //! the flag the hide checks read moves with the viewer's own toggle (Q858).
 //! [`Self::is_god_mode`] is the constructor's other flag,
-//! `ScenePresence.IsGod`, which the god mark reads (`LandManagementModule.cs`
-//! 2398) and the force owner does not (1731 reads `Permissions.IsGod`,
-//! [`Self::is_administrator`]); it stays at the constructor's value, and the
-//! child `GodData` sync stays unported.
+//! `ScenePresence.IsGod`, the one the god mark reads in the pin
+//! (`LandManagementModule.cs` 2398) and the force owner does not (1731 reads
+//! `Permissions.IsGod`, [`Self::is_administrator`]); it stays at the
+//! constructor's value, the mark no longer reads it, and the child `GodData`
+//! sync stays unported.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -908,12 +909,17 @@ impl StaffGate {
     ///
     /// This is the answer for an agent the region has not attached, so before
     /// the toggle can have moved anything: it builds [`Self::god_controller`]'s
-    /// controller and reads the flag off it, so one spelling answers it and the
-    /// region's group-profile override (`group_bridge.rs`) reads the pin's
-    /// initial value rather than a second copy of the arithmetic. Once a viewer
-    /// is attached the live answer is the controller's own
-    /// [`ferroan_scene::GodController::viewer_ui_god`] on that viewer's link,
-    /// which the toggle moves and this does not.
+    /// controller and reads the flag off it, so the region spells the
+    /// constructor's value once and not as a second copy of the arithmetic. It
+    /// has no caller left, in production or in the tests. FIX 4 moved the
+    /// group-profile override onto the frame's `LiveGodFlags` mirror
+    /// (`group_bridge.rs` 262-265), the frame's hide checks read the
+    /// controller on the viewer's link, and every test below reads
+    /// [`ferroan_scene::GodController::viewer_ui_god`] off a controller it
+    /// builds with [`Self::god_controller`] rather than off this predicate.
+    /// What it answers is still the pin's initial `IsViewerUIGod`, and once a
+    /// viewer is attached the live answer is that controller's own flag, which
+    /// the toggle moves and this does not.
     pub fn viewer_ui_god(&self, agent: Uuid, level: Option<i32>) -> bool {
         self.god_controller(agent, level).viewer_ui_god()
     }
@@ -936,21 +942,27 @@ impl StaffGate {
     ///
     /// Q858 ports that packet, and the controller it moves is
     /// [`Self::god_controller`]'s, which the frame carries on the viewer's
-    /// link. This predicate still answers the *constructor's* value, because
-    /// the two readers of `IsGod` outside the frame — the god mark's gate
-    /// (2398) and [`god_mark_post`]'s pre-check — are installed once with a
-    /// clone of this gate and have no route to a viewer's link. What the
-    /// toggle does to the flag they read is recorded in
-    /// [docs/found/Q858.md](../../../docs/found/Q858.md).
+    /// link. This predicate still answers the *constructor's* value, and
+    /// neither reader the pin's `IsGod` has outside the frame goes through it
+    /// any more: FIX 3 put the god mark's gate (2398) on the viewer's own
+    /// controller inside `Scene::apply_god_mark`, and [`god_mark_post`]'s
+    /// pre-check on the frame's `LiveGodFlags` mirror (`main.rs` 1434-1437).
+    /// What is left is the rule `install_agent_rules` installs on the parcel
+    /// map (`main.rs` 320) and the object-owner walk that reads it, at
+    /// `scene_object_owner.rs` 197 for the pin's `sp.IsGod` at 1214. That walk
+    /// answers the constructor's value where the pin answers the live one;
+    /// [docs/found/Q858.md](../../../docs/found/Q858.md) names the divergence
+    /// and records what the toggle does to the flag.
     ///
     /// The other flag, `IsViewerUIGod`, is [`Self::viewer_ui_god`]: the same
     /// rights level under `automatic_gods` alone at the constructor, and the
     /// toggle's answer from there on.
     ///
     /// A missing level falls back to the shared admission cache, as
-    /// [`Self::is_administrator`] does, so the region's pre-check and the
-    /// frame's installed rule read one answer; the attach path passes the
-    /// level it fetched, which is the one the pin's controller was built with.
+    /// [`Self::is_administrator`] does, so the rule installed on the parcel map
+    /// and the controller the frame builds read one level; the attach path
+    /// passes the level it fetched, which is the one the pin's controller was
+    /// built with.
     pub fn is_god_mode(&self, agent: Uuid, level: Option<i32>) -> bool {
         let level = level.or_else(|| self.cached_level(agent));
         (self.implicit_gods || self.automatic_gods)
