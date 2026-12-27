@@ -7501,7 +7501,7 @@ mod p575c_rules {
             found.extend(
                 feed.take_avatar_packets(usize::MAX)
                     .into_iter()
-                    .filter(|packet| wanted(packet)),
+                    .filter(wanted),
             );
             if !found.is_empty() || tokio::time::Instant::now() >= deadline {
                 return found;
