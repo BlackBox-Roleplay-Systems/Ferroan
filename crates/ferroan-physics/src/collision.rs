@@ -960,6 +960,7 @@ mod tests {
                 );
                 assert_eq!(got, expected, "case {name}");
                 assert_case_shape(name, &input, &output);
+                assert_send_avatars(name, &input, &output);
             }
         }
         // Q144's cases must be in the recording. A regeneration that dropped one
@@ -1104,6 +1105,33 @@ mod tests {
             probes += 1;
         }
         assert!(probes > 8);
+    }
+
+    /// Q842b2 (P4.20d2b): the flag the frame's drain routes a delivery on agrees
+    /// with the recording's own classification of the actor, over every recorded
+    /// case. `Delivery.avatar` has no column in the recording and cannot have
+    /// one: the pin's `DispatchContacts` hands a `ContactPoint` dictionary to
+    /// `ScenePresence.PhysicsCollisionUpdate` or to `SceneObjectPart.PhysicsCollision`
+    /// and never names the door on the delivery, because at the pin there is no
+    /// delivery — the call is synchronous. What the recording does carry is the
+    /// actor rows, whose last word is whether the id resolves through
+    /// `JoltScene._frameAvatars` (`JoltScene.cs` 3285-3293 at Pin9, the
+    /// subscribed characters only), and that is the set the pin's own dispatch
+    /// tells through the avatar's door. So a rule that flagged a prim's delivery
+    /// as an avatar's, or dropped the flag off an avatar's, reddens here over the
+    /// recorded cases and not only over a hand-built input.
+    fn assert_send_avatars(name: &str, input: &FrameInput, output: &FrameOutput) {
+        for send in &output.sends {
+            let frame_avatar = input
+                .actors
+                .iter()
+                .any(|actor| actor.id == send.prim && actor.avatar && actor.subscribed);
+            assert_eq!(
+                send.avatar, frame_avatar,
+                "case {name}: the delivery for {} is flagged for the wrong door",
+                send.prim
+            );
+        }
     }
 
     fn assert_case_shape(name: &str, input: &FrameInput, output: &FrameOutput) {
