@@ -478,9 +478,11 @@ pub struct AdminServices {
     pub grid: crate::grid::GridClient,
     /// `[InventoryService] InventoryServerURI`, behind
     /// [`crate::inventory::InventoryClient`], which posts `CreateUserInventory`
-    /// (2612). `None` when the key is empty, which is the pin's
-    /// `Scene.InventoryService` being null: `CreateUser` guards it at 2610 and
-    /// skips the step without a warning.
+    /// (2612). `None` when the key is empty, which is the scene `CreateUser`'s
+    /// read at 2568 fails on: `Scene.InventoryService` throws when no module
+    /// registered one (`Scene.cs` 636–652) rather than answering null, so the
+    /// guard at 2610 never runs and the create fails before the account lookup
+    /// at 2570 stores anything. [`crate::create_user`] carries that throw.
     pub inventory: Option<crate::inventory::InventoryClient>,
     /// `Scene.RegionInfo.RegionID` — `[RegionInfo] RegionID`, the region this
     /// request was made to. `CreateUser` falls to it at 2603–2604 when the home

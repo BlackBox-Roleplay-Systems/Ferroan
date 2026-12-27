@@ -27,6 +27,7 @@
 //   Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs
 //   Source/OpenSim.Services.Interfaces/IUserAccountService.cs
 //   Source/OpenSim.Services.Interfaces/IGridService.cs
+//   Source/OpenSim.Region.Framework/Scenes/Scene.cs
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
@@ -56,7 +57,8 @@
 //! its `SetPassword` is the pin connector's own faithful answer of false, so a
 //! scene with an authentication service always warns and one without skips the
 //! step. Every divergence this row takes — `UpdateUserAppearance` left to Q695,
-//! the request lock, the always-present grid service — is recorded in
+//! the request lock, the always-present grid service, and the .NET text of a
+//! failed inventory post, which the fixture masks — is recorded in
 //! [docs/found/Q694c.md](../../../docs/found/Q694c.md).
 
 use uuid::Uuid;
@@ -74,6 +76,15 @@ const LOG: &str = "ferroan::remote-admin";
 
 /// `UUID.Zero.ToString()` (1224), the avatar the catch answers on every throw.
 const ZERO_UUID: &str = "00000000-0000-0000-0000-000000000000";
+
+/// `Scene.InventoryService`'s throw (`Scene.cs` 636–652), verbatim. The getter
+/// throws when no module registered an inventory service instead of answering
+/// null, so `CreateUser`'s guard at 2610 never runs and the read at 2568 — which
+/// precedes the account lookup at 2570 and the store at 2582 — fails the whole
+/// create. Ferroan's `None` is that scene: the key is optional (`config.rs` 922)
+/// and `InventoryClient::new` builds no client for an empty URI
+/// (`inventory.rs` 135–141).
+const NO_INVENTORY_SERVICE: &str = "No IInventoryService available. This could happen if the config_include folder doesn't exist or if the OpenSim.ini [Architecture] section isn't set.  Please also check that you have the correct version of your inventory service dll.  Sometimes old versions of this dll will still exist.  Do a clean checkout and re-create the opensim.ini from the opensim.ini.example.";
 
 /// The three service URLs the fresh account carries, empty (`CreateUser`
 /// 2576–2579), which `ToKeyValuePairs` (189–194) concatenates as the pin does:
@@ -173,8 +184,12 @@ async fn create_user_body(
             "No region at {region_x},{region_y} for the home of new user account {first} {last}; the default home is used"
         );
     }
-    // 1207: the account, or null when the name is taken or the store refuses.
-    let account = create_account(services, first, last, password, email, home.ok().flatten()).await;
+    // 1207: the account, or null when the name is taken or the store refuses. An
+    // `Err` is a throw the body does not answer — the scene's own inventory
+    // service (2568) or the inventory post's rethrow (2612) — and the catch at
+    // 1222–1226 answers the zero avatar for it.
+    let account =
+        create_account(services, first, last, password, email, home.ok().flatten()).await?;
     // 1209–1211: a null account throws.
     let Some(account) = account else {
         return Err(format!("failed to create new user {first} {last}"));
@@ -197,7 +212,10 @@ async fn create_user_body(
 
 /// `CreateUser` (2561–2629): the principal the flow stores, or `None` when the
 /// name is taken (2624–2628) or the store refuses (2620–2622). `home` is the
-/// region id the request named, `None` when no region was there.
+/// region id the request named, `None` when no region was there. An `Err` is an
+/// exception the pin lets escape: the scene's inventory service (2568) or the
+/// inventory post's own rethrow (2612), both of which reach the catch at
+/// 1222–1226 with the account either unstored or already stored.
 async fn create_account(
     services: &AdminServices,
     first: &str,
@@ -205,7 +223,13 @@ async fn create_account(
     password: &str,
     email: Option<String>,
     home: Option<Uuid>,
-) -> Option<Uuid> {
+) -> Result<Option<Uuid>, String> {
+    // 2568: the inventory service is the last of the five `CreateUser` reads off
+    // the scene, and the read is what fails when no module registered one — the
+    // getter throws (`Scene.cs` 636–652) rather than answering null, so the
+    // guard at 2610 never runs. The create therefore fails before the lookup at
+    // 2570 and stores no account row, a name that is already taken included.
+    let inventory = services.inventory.as_ref().ok_or(NO_INVENTORY_SERVICE)?;
     let scope = services.scope_id;
     // 2570: the by-name lookup. A name already taken is the pin's `LogError` and
     // a null account; a failed call reads as a null too, the connector's catch
@@ -214,7 +238,7 @@ async fn create_account(
     if let Ok(Some(_)) = existing {
         // 2626: the name is taken.
         tracing::error!(target: LOG, "A user with the name {first} {last} already exists!");
-        return None;
+        return Ok(None);
     }
     // 2573: a fresh account, `UUID.Random()` (a v4) and `Created` at the epoch's
     // seconds (`Util.cs` 1143–1147). The recording normalizes both.
@@ -228,7 +252,7 @@ async fn create_account(
     {
         // 2621: the store refused.
         tracing::error!(target: LOG, "Account creation failed for account {first} {last}");
-        return None;
+        return Ok(None);
     }
     // 2585–2591: the password step. The pin's `AuthenticationServicesConnector`
     // answers `SetPassword` false without posting (155–159), which
@@ -270,20 +294,27 @@ async fn create_account(
             "Unable to set home {home_region} for account {first} {last}."
         );
     }
-    // 2610–2616: `CreateUserInventory`, when the scene carries an inventory
-    // service. A false — which a failed call also answers — warns.
-    if let Some(inventory) = &services.inventory
-        && !inventory
-            .create_user_inventory(principal)
-            .await
-            .unwrap_or(false)
-    {
-        tracing::warn!(target: LOG, "Unable to create inventory for account {first} {last}.");
+    // 2610–2616: `CreateUserInventory`, on the service 2568 already answered. A
+    // `CheckReturn` false warns and the method still succeeds, and a zero-length
+    // body is that face: the pin's helper answers an empty dictionary for it
+    // (`XInventoryServicesConnector.cs` 838–862) and `CheckReturn` (132–146) is
+    // false on it. A transport failure or a non-success status is the other face
+    // and not a false — the helper rethrows it (835–847), `CreateUser` does not
+    // catch it, and the account is already stored when the catch at 1222–1226
+    // answers the zero avatar.
+    match inventory.create_user_inventory(principal).await {
+        Ok(true) => {}
+        Ok(false) => {
+            tracing::warn!(target: LOG, "Unable to create inventory for account {first} {last}.");
+        }
+        // The pin's message here is its HTTP client's own, which no port can
+        // spell, so Ferroan answers the client's (docs/found/Q694c.md).
+        Err(error) => return Err(error.to_string()),
     }
     // 2618: the account is created.
     tracing::info!(target: LOG, "Account {first} {last} created successfully");
     // 2619: the account.
-    Some(principal)
+    Ok(Some(principal))
 }
 
 /// The `setaccount` cells: `UserAccount.ToKeyValuePairs`
