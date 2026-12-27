@@ -107,7 +107,13 @@ impl Scene {
             let was_god = god.viewer_ui_god();
             let was_is_god = god.is_god();
             let level = god.request_god_mode(godlike);
-            (was_god, was_is_god, god.viewer_ui_god(), god.is_god(), level)
+            (
+                was_god,
+                was_is_god,
+                god.viewer_ui_god(),
+                god.is_god(),
+                level,
+            )
         };
         // Publish the new flags to the mirror the region reads.
         self.live_god_flags.set(agent, now_is_god, now_god);

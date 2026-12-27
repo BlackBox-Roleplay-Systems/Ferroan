@@ -20013,10 +20013,16 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         let groups = seeded_groups(&scratch).await;
         let east = Uuid::from_u128(10);
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
-        let result = group_profile(groups.clone(), plain_staff(), frame, Uuid::from_u128(1), east)
-            .reply()
-            .await
-            .unwrap();
+        let result = group_profile(
+            groups.clone(),
+            plain_staff(),
+            frame,
+            Uuid::from_u128(1),
+            east,
+        )
+        .reply()
+        .await
+        .unwrap();
         let SceneReply::GroupProfile(profile) = result else {
             panic!("the profile request was not answered");
         };
@@ -20043,10 +20049,16 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         let groups = seeded_groups(&scratch).await;
         let east = Uuid::from_u128(10);
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
-        let result = group_profile(groups.clone(), plain_staff(), frame, Uuid::from_u128(3), east)
-            .reply()
-            .await
-            .unwrap();
+        let result = group_profile(
+            groups.clone(),
+            plain_staff(),
+            frame,
+            Uuid::from_u128(3),
+            east,
+        )
+        .reply()
+        .await
+        .unwrap();
         let SceneReply::GroupProfile(profile) = result else {
             panic!("the profile request was not answered");
         };
@@ -20067,9 +20079,15 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         let groups = seeded_groups(&scratch).await;
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
         for group in [Uuid::from_u128(0x0c), Uuid::nil()] {
-            let result = group_profile(groups.clone(), plain_staff(), frame.clone(), Uuid::from_u128(1), group)
-                .reply()
-                .await;
+            let result = group_profile(
+                groups.clone(),
+                plain_staff(),
+                frame.clone(),
+                Uuid::from_u128(1),
+                group,
+            )
+            .reply()
+            .await;
             assert!(
                 matches!(result, Ok(SceneReply::Missing)),
                 "{group:?} has no row and must answer nothing"
@@ -20107,10 +20125,16 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         assert_eq!(stored.membership_fee, 250, "the stored fee");
         assert!(!stored.open_enrollment, "the stored flag");
 
-        let result = group_profile(groups.clone(), god_staff(outsider), frame.clone(), outsider, east)
-            .reply()
-            .await
-            .unwrap();
+        let result = group_profile(
+            groups.clone(),
+            god_staff(outsider),
+            frame.clone(),
+            outsider,
+            east,
+        )
+        .reply()
+        .await
+        .unwrap();
         let SceneReply::GroupProfile(overridden) = result else {
             panic!("the god's profile was not answered");
         };

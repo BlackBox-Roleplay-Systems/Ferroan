@@ -2543,7 +2543,10 @@ impl LiveGodFlags {
     /// or the lock is poisoned.
     #[must_use]
     pub fn get(&self, agent: Uuid) -> Option<(bool, bool)> {
-        self.flags.lock().ok().and_then(|map| map.get(&agent).copied())
+        self.flags
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&agent).copied())
     }
 }
 
@@ -11413,7 +11416,11 @@ fn answer(
             // Q858 FIX 3 and FIX 4: publish the live god flags at attach so the
             // region's god-mark pre-check and group profile override read the
             // controller's current state, not the initial settings.
-            scene.live_god_flags.set(agent, scene.viewers[&agent].link.god.is_god(), scene.viewers[&agent].link.god.viewer_ui_god());
+            scene.live_god_flags.set(
+                agent,
+                scene.viewers[&agent].link.god.is_god(),
+                scene.viewers[&agent].link.god.viewer_ui_god(),
+            );
             let _ = reply.send(local_id);
         }
         Request::AttachmentWalk { agent, reply } => {
