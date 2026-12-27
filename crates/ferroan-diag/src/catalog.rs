@@ -310,6 +310,23 @@ pub const TERRAIN_TERRAGEN_EDGE: &str = "terrain.terragen-edge";
 /// `terrain-download`.
 pub const TERRAIN_DOWNLOAD_NAME_BYTES: &str = "terrain.download-name-bytes";
 pub const PHYSICS_CONTACTS: &str = "physics.contacts";
+/// The contact reports the dispatch holds for a reader of the raw door that has
+/// not taken them yet (Q842b1, P4.20d2a), counted apart from `physics.contacts`
+/// because the two bounds have different causes and different remedies. That id
+/// counts a report the *engine* could not keep — one past the resolved contact
+/// buffer or past the region scene's report ring. This one counts the other place
+/// a report can be lost: the dispatch drains the ring on every heartbeat, as the
+/// pin's `ReportStep` drains it, so what a reader of `Physics::scene_contacts`
+/// has not taken is held beside the dispatch until it does, bounded by the ring's
+/// own cap and refusing the newest past it, the end `JoltContactListener.Push`
+/// (`JoltPhysicsBackend.cs` 5351-5359 at Pin9) refuses and counts. A hit here
+/// says nobody opened the door rather than that the region's contacts outran a
+/// buffer the pin sizes, and a region that never opens it reaches the cap and
+/// then refuses every report after it, once per heartbeat, throttled to one line
+/// per interval by the diagnostics helper's own rate. The reports retained stop
+/// at the cap, so the cost is bounded and the readout names the bound reached
+/// instead of turning the ring's counter into a permanent report.
+pub const PHYSICS_CONTACT_HOLD: &str = "physics.contact-hold";
 pub const PHYSICS_COMPLEXITY_REFUSALS: &str = "physics.complexity-refusals";
 pub const PHYSICS_MESH_POINTS: &str = "physics.mesh-points";
 pub const PHYSICS_PRIM_POINTS: &str = "physics.prim-points";

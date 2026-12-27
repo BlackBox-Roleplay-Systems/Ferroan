@@ -43,7 +43,7 @@ use std::time::{Duration, Instant};
 
 use ferroan_config::Config;
 use ferroan_diag::{
-    Kind, PHYSICS_CAMERA_RAY_BACKLOG, PHYSICS_COLLISION_DELIVERIES, PHYSICS_CONTACTS,
+    Kind, PHYSICS_CAMERA_RAY_BACKLOG, PHYSICS_COLLISION_DELIVERIES, PHYSICS_CONTACT_HOLD,
     PHYSICS_REQUEST_QUEUE, drop_bound, refuse,
 };
 
@@ -809,7 +809,9 @@ struct Engine {
     /// the thirty beats' reports, which is the contract the door states and the
     /// one the review of `99f3f6325e` found a whole-heartbeat replacement had
     /// broken. A worker whose frame never reads the door fills this and then
-    /// refuses what is past the cap, counted as a `physics.contacts` drop.
+    /// refuses what is past the cap, counted as a `physics.contact-hold` drop —
+    /// its own id, and not `physics.contacts`, because the two bounds lose a
+    /// report for different reasons.
     last_reports: Vec<crate::SceneContactReport>,
     /// `JoltScene.TimeDilation`. Starts at 1. The first heartbeat does not
     /// sample, matching `NoteHeartbeatGap` when no earlier simulate exists.
@@ -2560,8 +2562,9 @@ impl Physics {
     /// then nothing, and a caller that reads after thirty heartbeats gets the
     /// thirty beats' reports in push order. The hold is bounded by
     /// `CONTACT_RING_CAP`, the cap this doc documents, and a report the bound
-    /// refuses is counted as a `physics.contacts` drop rather than discarded in
-    /// silence — which a region whose frame never reads this door does reach.
+    /// refuses is counted as a `physics.contact-hold` drop rather than discarded
+    /// in silence — which a region whose frame never reads this door does reach,
+    /// and which is that id's own report and not `physics.contacts`'s.
     pub fn scene_contacts(&self) -> Result<Vec<crate::SceneContactReport>, NativeError> {
         self.with_engine(|engine| Ok(std::mem::take(&mut engine.last_reports)))
     }
@@ -3467,28 +3470,33 @@ fn dispatch_collisions(engine: &mut Engine, frame_seconds: f64, steps: i32) -> c
 /// yet, in push order and bounded by `CONTACT_RING_CAP` — the ring's own cap and
 /// the bound [`Physics::scene_contacts`] documents (Q842b1).
 ///
-/// The bound is the ring's because the reports came out of it. What the ring
-/// could not hold in one update was already counted as a `physics.contacts`
-/// drop at the drain, and what this hold cannot keep past the cap is the same
-/// kind of loss — a reader later than the cap — so it is counted under the same
-/// id, and the newest report is the one refused, exactly as `ReportRing::push`
-/// refuses and as `docs/limits/physics.contacts.md` states.
+/// The bound is the ring's because the reports came out of it. The end refused is
+/// the ring's too: `ReportRing::push` counts and drops the newest report a full
+/// ring cannot take, and this hold refuses and counts the newest past its cap for
+/// the same reason, so a reader that arrives late gets the reports in push order
+/// up to the cap.
 ///
-/// A region whose frame never reads the door reaches that bound and then refuses
-/// every report after it. That is what a bound is for: the loss is reported
-/// through its own limit id rather than discarded in silence, which is the
-/// difference the review of `99f3f6325e` asked to see.
+/// The count is `physics.contact-hold` and not `physics.contacts`. That id counts
+/// a report the *engine* could not keep, past a buffer the pin sizes; this one
+/// counts a report no reader has taken, and the two have different causes and
+/// different remedies. Sharing the id would turn the ring's readout into a
+/// permanent report for every region that has any contact at all and never opens
+/// the door, which is worse than the silent discard it replaces. A region that
+/// never reads the door reaches the cap and then refuses every report after it,
+/// once per heartbeat, throttled to one line per interval by the diagnostics
+/// helper's own rate; what it retains stops at the cap, and the readout says
+/// which of the two bounds was reached.
 fn hold_unread(held: &mut Vec<crate::SceneContactReport>, reports: Vec<crate::SceneContactReport>) {
     let cap = super::native::CONTACT_RING_CAP;
     let room = cap.saturating_sub(held.len());
     let refused = reports.len().saturating_sub(room);
     if refused > 0 {
         drop_bound(
-            PHYSICS_CONTACTS,
+            PHYSICS_CONTACT_HOLD,
             Kind::Hard,
             cap as u64,
             (cap as u64).saturating_add(u64::try_from(refused).unwrap_or(u64::MAX)),
-            "physics.contacts",
+            "physics.contact-hold",
         );
     }
     held.extend(reports.into_iter().take(room));
@@ -3725,7 +3733,7 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
             // region whose worker has stopped reads nothing. A full post drops the
             // newest delivery — the one the frame would have read last — and the
             // count is reported once for the heartbeat, the shape
-            // `PHYSICS_CONTACTS` gives the contact ring behind this one. A closed
+            // `physics.contacts` gives the contact ring behind this one. A closed
             // post is not an overflow and is not counted: [`Physics::drop`] sets
             // the stop flag, detaches this thread and takes the receiving half
             // with it, and a heartbeat the region had already posted still runs
@@ -5874,10 +5882,25 @@ mod tests {
         );
     }
 
-    /// The `physics.contacts` drop count, read the way `native.rs`'s contact-log
-    /// and scene-ring cases read it: the crate's shared limit lock serialises the
-    /// tests that report this id, so a delta taken inside one is exact.
-    fn contact_drops() -> u64 {
+    /// The `physics.contact-hold` drop count, read the way `native.rs`'s
+    /// contact-log and scene-ring cases read `physics.contacts`: the crate's
+    /// shared limit lock serialises the tests that report an id, so a delta taken
+    /// inside one is exact. The two ids are read apart because they count two
+    /// different losses, and this helper names the one the hold reports.
+    fn hold_drops() -> u64 {
+        let needle = "ferroan_limit_hits_total{limit=\"physics.contact-hold\",action=\"drop\"} ";
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(needle)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The `physics.contacts` drop count — the contact ring's own readout, and the
+    /// one this id was kept apart from. The hold's case reads it beside its own
+    /// and asserts it does not move, which is the separation the two ids exist
+    /// for: a refusal of the hold says nobody took a report the drain kept, and
+    /// must not read as a report the engine could not keep.
+    fn ring_drops() -> u64 {
         let needle = "ferroan_limit_hits_total{limit=\"physics.contacts\",action=\"drop\"} ";
         ferroan_diag::metrics()
             .lines()
@@ -5914,15 +5937,19 @@ mod tests {
     /// and the drain still reports it in the order it filled. The hold is the
     /// second place one report can be lost — the drain takes the report out of the
     /// ring on every heartbeat, so a reader later than the cap would never see it
-    /// — and it is bounded by the same cap, refused at the same end and counted
-    /// under the same id, which is what `docs/limits/physics.contacts.md` states
-    /// for the two.
+    /// — and it is bounded by the same cap and refused at the same end. The count
+    /// is its own id, `physics.contact-hold`, and not the `physics.contacts` the
+    /// ring reports: a region that never opens the door would otherwise fill the
+    /// hold and then turn the ring's readout into a permanent report, so the two
+    /// losses say their own names. `docs/limits/physics.contact-hold.md` states
+    /// the bound, the end refused and what a hit on it means.
     #[test]
     fn the_unread_hold_is_bounded_by_the_ring_cap_and_counts_what_it_refuses() {
         // The crate's shared limit lock, for the reason `native.rs`'s contact-log
         // case names beside it.
         let _limits = crate::terrain::test_refusal_lock();
-        let before = contact_drops();
+        let before = hold_drops();
+        let ring_before = ring_drops();
         let cap = crate::native::CONTACT_RING_CAP;
         let mut held = Vec::new();
         // A heartbeat's worth inside the cap is held whole and in push order, and
@@ -5936,6 +5963,11 @@ mod tests {
         );
         assert_eq!(std::mem::take(&mut held).len(), 7);
         assert!(held.is_empty(), "the read left reports behind");
+        assert_eq!(
+            hold_drops(),
+            before,
+            "a hold inside its cap was counted as a refusal"
+        );
         // Past the cap, the cap's worth already held survives and the newest
         // reports are refused, counted once.
         hold_unread(&mut held, reports(cap + 5));
@@ -5950,15 +5982,24 @@ mod tests {
             Some(u32::try_from(cap - 1).expect("the cap fits a local id")),
             "the hold did not keep the reports up to its cap"
         );
-        assert_eq!(contact_drops(), before + 1, "the refusal was not counted");
+        assert_eq!(hold_drops(), before + 1, "the refusal was not counted");
         // A second batch against a full hold refuses all of it and counts again,
         // leaving what was held untouched.
         hold_unread(&mut held, reports(3));
         assert_eq!(held.len(), cap, "a full hold took more reports");
         assert_eq!(
-            contact_drops(),
+            hold_drops(),
             before + 2,
             "the second refusal was not counted"
+        );
+        // The separation the two ids exist for. Neither refusal moved the ring's
+        // own readout, so `physics.contacts` still says only what the engine could
+        // not keep and a region that never opens the door cannot make it say
+        // otherwise forever.
+        assert_eq!(
+            ring_drops(),
+            ring_before,
+            "a refusal of the hold moved the contact ring's readout"
         );
     }
 
