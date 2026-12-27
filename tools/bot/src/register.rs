@@ -140,8 +140,10 @@ pub enum Compare {
     ParcelProperties,
     ObjectCross,
     /// A C# run writes `attach/attach.json` under the run directory. A Ferroan
-    /// run builds the same document from its own capture and requires it to
-    /// equal `fixtures/attach/attach.json`.
+    /// run builds the same document from its own capture and requires the two
+    /// to compare equal under `attach_capture`'s own reading: the exact repeats
+    /// of the `12` and the `16` left out of both sides, and the `counts`
+    /// readout not part of what it compares.
     Attach,
     SeatedCross,
     /// A C# run finishes the seeded sit-target capture in
