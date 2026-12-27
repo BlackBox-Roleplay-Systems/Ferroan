@@ -1,0 +1,5 @@
+# `client.group-requests`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `client.group-requests` | 8 group request bridges per circuit | `crates/ferroan-client/src/{circuit,circuit_groups}.rs` | hard | no | C# registers the 368 activate, the 375 title list and the 351 profile async (`LLClientView.cs` 8680-8682) and runs them on the client's `m_asyncPacketProcess` job queue, bounded at 5000 jobs per client and dropped past that with a warning (`JobEngine.cs` 66, 182-215). Ferroan spawns each bridge off the circuit loop and caps the in-flight bridges at 8 per circuit, because every one holds one or two group-service calls with 30-second timeouts and 1 MiB reply bounds; a request past the cap is dropped with a readout and that packet gets no reply. A finished answer past the channel's 8 slots is dropped with the same readout. This counts a different queue from `client.group-updates`, which is the 386's and whose bound Q745 chose, and the two are never added together. |
