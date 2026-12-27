@@ -166,8 +166,12 @@ mod tests {
 
     use std::time::Duration;
 
+    use ferroan_client::{ChatAudience, ChatListener};
     use ferroan_scene::script_rez::{Refusal, ScriptRezRequest};
-    use ferroan_scene::{ASSET_TYPE_OBJECT, INV_TYPE_OBJECT, ObjectGroup, blank_part};
+    use ferroan_scene::{
+        ASSET_TYPE_OBJECT, AvatarLook, DeleteRights, INV_TYPE_OBJECT, ObjectGroup, Presence,
+        ViewerLink, blank_part,
+    };
     use ferroan_scripting::SceneOwner;
     use ferroan_types::PERM_ALL_EFFECTIVE;
     use uuid::Uuid;
@@ -177,6 +181,24 @@ mod tests {
     const ITEM: u128 = 0x6103;
     const ASSET: u128 = 0x6104;
     const AT: [f32; 3] = [128.0, 128.0, 25.0];
+
+    /// The agent the one test that hears the rezzed object's script seats: the
+    /// region's chat route delivers to a listener only for an agent the frame
+    /// holds, so a say a rezzed object's script raises needs one attached.
+    const AGENT: Uuid = Uuid::from_u128(0x6106);
+
+    /// `AssetType.LSLText`, the type the pin stores a script's asset under and
+    /// the code [`crate::rez_drive`]'s mock serves. The walk reads an asset's
+    /// `data` and nothing else (`remote_asset.rs` 112–113), so the code is
+    /// there for the document a reader of the mock's log sees, not for the walk.
+    const ASSET_TYPE_LSL_TEXT: i32 = 10;
+
+    /// [`crate::rez_drive`]'s script source, verbatim, so the two crates'
+    /// assertions read the same script: `state_entry` says `entered`, `on_rez`
+    /// says the integer its load carried and `changed` says a change code. The
+    /// packet rez's walk hears `0` out of it; this crate's hears the script
+    /// rez's own parameter.
+    const SCRIPT_SOURCE: &[u8] = b"default { state_entry() { llSay(0, \"entered\"); } on_rez(integer param) { llSay(0, (string)param); } changed(integer change) { llSay(0, (string)change); } }";
 
     /// One prim holding one object item, the shape [`TerrainFrame::script_rez`]
     /// admits, so the call reaches the queue and this worker owns what happens
@@ -389,12 +411,15 @@ mod tests {
         keyed.into_bytes()
     }
 
-    /// A mock asset service holding one document under [`ASSET`]'s id and
-    /// 404-ing every other, with every id asked for recorded in order. The
-    /// order is the observation: a worker that placed the object and stopped
-    /// asks for one asset, and the worker that walked the hand-off asks for the
-    /// seed's next.
-    async fn asset_server(document: Vec<u8>) -> (AssetClient, Arc<Mutex<Vec<Uuid>>>) {
+    /// A mock asset service holding one document under [`ASSET`]'s id,
+    /// `script` under [`SCRIPT_ASSET`]'s when the caller names one, and 404-ing
+    /// every other, with every id asked for recorded in order. The order is the
+    /// observation: a worker that placed the object and stopped asks for one
+    /// asset, and the worker that walked the hand-off asks for the seed's next.
+    async fn asset_server(
+        document: Vec<u8>,
+        script: Option<Vec<u8>>,
+    ) -> (AssetClient, Arc<Mutex<Vec<Uuid>>>) {
         let asked = Arc::new(Mutex::new(Vec::<Uuid>::new()));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -403,13 +428,16 @@ mod tests {
         // Both captures are `Arc`s, so the handler is `Clone` as axum's
         // `Handler` bound asks and every request reads the one document.
         let document = Arc::new(document);
+        let script = Arc::new(script);
         let served = {
             let asked = Arc::clone(&asked);
             let document = Arc::clone(&document);
+            let script = Arc::clone(&script);
             axum::routing::get(
                 move |axum::extract::Path(path): axum::extract::Path<String>| {
                     let asked = Arc::clone(&asked);
                     let document = Arc::clone(&document);
+                    let script = Arc::clone(&script);
                     async move {
                         let Ok(id) = Uuid::parse_str(&path) else {
                             return (axum::http::StatusCode::NOT_FOUND, Vec::new());
@@ -418,19 +446,26 @@ mod tests {
                             .lock()
                             .unwrap_or_else(|poison| poison.into_inner())
                             .push(id);
-                        if id != Uuid::from_u128(ASSET) {
+                        let (name, type_code, data) = if id == Uuid::from_u128(ASSET) {
+                            ("box", ASSET_TYPE_OBJECT as i8, (*document).clone())
+                        } else if id == Uuid::from_u128(SCRIPT_ASSET) {
+                            match script.as_deref() {
+                                Some(bytes) => ("note", ASSET_TYPE_LSL_TEXT as i8, bytes.to_vec()),
+                                None => return (axum::http::StatusCode::NOT_FOUND, Vec::new()),
+                            }
+                        } else {
                             return (axum::http::StatusCode::NOT_FOUND, Vec::new());
-                        }
+                        };
                         let asset = ferroan_services::Asset {
                             id,
-                            name: "box".to_owned(),
+                            name: name.to_owned(),
                             description: String::new(),
-                            type_code: ASSET_TYPE_OBJECT as i8,
+                            type_code,
                             local: false,
                             temporary: false,
                             creator_id: Uuid::from_u128(OWNER).to_string(),
                             flags: 0,
-                            data: (*document).clone(),
+                            data,
                             upload_attempts: 0,
                         };
                         (
@@ -507,15 +542,13 @@ mod tests {
     /// skip (`SceneObjectPartInventory.cs` 536–544), the branch the walk takes
     /// with a script asset the service lacks.
     ///
-    /// The parameter's arrival at the door is not witnessed here and cannot be:
-    /// it is observable only through a script the engine started, and this
-    /// crate's frames that start scripts do so through the region-start walk.
-    /// What witnesses it is the frame's own hand-off test, which reads the 7 off
-    /// the answer and off the hand-off alike, and Q450b's door, whose parameter
-    /// reaches `on_rez`.
+    /// The parameter's arrival at the door is not what this test witnesses: it
+    /// stops at the seed's fetch, because the mock serves nothing under it.
+    /// [`the_rezzed_objects_script_is_handed_the_calls_own_parameter`] is the
+    /// test that hears the 7, and it needs the engine to run.
     #[tokio::test]
     async fn the_worker_walks_the_scripts_the_hand_off_carries() {
-        let (assets, asked) = asset_server(lsl_carrying_object()).await;
+        let (assets, asked) = asset_server(lsl_carrying_object(), None).await;
         let frame = rez_frame();
         let inbox = frame
             .script_rez_inbox()
@@ -564,6 +597,164 @@ mod tests {
             seen,
             vec![Uuid::from_u128(ASSET), Uuid::from_u128(SCRIPT_ASSET)],
             "the object asset and then the seed the hand-off named"
+        );
+        worker.abort();
+    }
+
+    /// Seat an agent in the frame, as [`crate::rez_drive`]'s viewer does. The
+    /// region's chat route delivers to a seated listener only for an agent the
+    /// frame holds, so the says a rezzed object's script raises need one here
+    /// before they can be heard.
+    async fn attach_viewer(frame: &TerrainFrame, agent: Uuid) {
+        let feed = frame.new_feed();
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            look: Arc::new(AvatarLook {
+                first_name: "Rez".into(),
+                last_name: "Resident".into(),
+                title: String::new(),
+                visual_params: vec![1],
+                texture: vec![2],
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+            rights: DeleteRights::default(),
+            viewer_god: false,
+        };
+        frame.attach(agent, link).unwrap().wait().await.unwrap();
+        let pose = Presence {
+            position: AT,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0, 0.0, 0.0],
+            control_flags: 0,
+            draw_distance: 255.0,
+        };
+        frame
+            .post_login(agent, pose, Uuid::nil())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+    }
+
+    /// Wait until the delivery thread has built `count` channel-0 packets, then
+    /// a short window that must add none, as [`crate::rez_drive`]'s wait does:
+    /// a say delivered twice, or a `changed` the rez should not have posted,
+    /// fails the assertion that follows.
+    async fn wait_built(chat: &Arc<Mutex<StartChat>>, count: usize) {
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while chat
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .built()
+            < count
+        {
+            assert!(
+                std::time::Instant::now() < until,
+                "only {} packets were built",
+                chat.lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .built()
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            chat.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .built(),
+            count,
+            "the delivery thread built more than the two says"
+        );
+    }
+
+    /// The call's own parameter at the rezzed object's `on_rez`, end to end:
+    /// the frame places the group, answers the caller and hands the script items
+    /// and the parameter over, this worker walks them through
+    /// [`crate::rez_drive::start_rez_scripts`] and Q450b's door, and the shipped
+    /// engine runs [`SCRIPT_SOURCE`] out of the mock.
+    ///
+    /// This is the test that reddens when any link in that chain hands the door
+    /// a constant. The frame's own hand-off test reads the 7 off the answer and
+    /// off the hand-off alike without crossing the channel, and
+    /// [`crate::rez_drive`]'s hears a `0` out of a real `on_rez` on the packet
+    /// rez's side of the same door, so neither of them fails if this worker
+    /// passed `REZ_START_PARAMETER` or a literal instead of the parameter the
+    /// hand-off carried. What is heard is the pin's post order on the rezzed
+    /// object's own script — `state_entry` first, then `on_rez` with the
+    /// parameter — and the absence of a `changed` line, for the reason
+    /// [`crate::rez_drive`]'s test names: a rez's arrival posts none.
+    #[tokio::test]
+    async fn the_rezzed_objects_script_is_handed_the_calls_own_parameter() {
+        let (assets, _asked) =
+            asset_server(lsl_carrying_object(), Some(SCRIPT_SOURCE.to_vec())).await;
+        let frame = rez_frame();
+        let inbox = frame
+            .script_rez_inbox()
+            .expect("the frame has a script-rez queue");
+
+        // The region's chat route, seated for the agent the viewer holds, before
+        // the worker can start anything: the says ride it as the packet rez's
+        // do.
+        let chat = Arc::new(Mutex::new(StartChat::new(&frame)));
+        let seats: Arc<Mutex<Option<ChatListener>>> = Arc::new(Mutex::new(None));
+        {
+            let seats = Arc::clone(&seats);
+            chat.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .set_audience(Arc::new(move || {
+                    seats
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .as_ref()
+                        .map_or_else(ChatAudience::empty, ChatListener::audience)
+                }));
+        }
+        attach_viewer(&frame, AGENT).await;
+        *seats.lock().unwrap_or_else(|poison| poison.into_inner()) =
+            Some(ChatListener::seat(AGENT, "Rez"));
+        let observer = Arc::clone(&chat);
+
+        let worker = spawn(
+            Arc::clone(&frame),
+            inbox,
+            assets,
+            shipped_engines(),
+            false,
+            Some(chat),
+        );
+
+        let call = frame
+            .script_rez(request())
+            .expect("the call is made on a live frame");
+        let answer = tokio::time::timeout(Duration::from_secs(60), call.wait())
+            .await
+            .expect("the worker answers rather than leaving the caller waiting")
+            .expect("a live frame answers its own call");
+        assert!(
+            answer.rezzed(),
+            "the recorded object rezzed nothing: {answer:?}"
+        );
+        assert_eq!(answer.start_parameter, 7, "the call's parameter");
+
+        wait_built(&observer, 2).await;
+        let heard = seats
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .as_mut()
+            .expect("the seat")
+            .take();
+        let messages: Vec<String> = heard
+            .iter()
+            .map(|packet| ferroan_protocol::field_str(&packet.chat_data.message))
+            .collect();
+        assert_eq!(
+            messages,
+            ["entered", "7"],
+            "the rezzed object's `state_entry`, then its `on_rez` carrying the call's own parameter"
         );
         worker.abort();
     }
