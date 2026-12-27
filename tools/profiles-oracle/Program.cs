@@ -5,7 +5,8 @@
 // BaseHttpServer, the caller-state observations of that same server (its empty
 // handler table and the two keys a body must not answer with), one IProfilesData
 // call against a database Tranquillity already migrated, the OSD member forms of
-// the six model classes, or the OSD scalar forms the wire layer writes and reads.
+// the six model classes, the OSD scalar forms the wire layer writes and reads,
+// or the `Vector3d.TryParse` grammar a pick's `GlobalPos` column is read with.
 // stdout is one JSON object; the connection string stays in the environment.
 
 using System.Text.Json;
@@ -57,6 +58,19 @@ if (args.Length == 1 && args[0] == "scalars")
     try
     {
         return ScalarCases.Run();
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(Scrub(error.GetType().Name + ": " + error.Message));
+        return 1;
+    }
+}
+
+if (args.Length == 1 && args[0] == "global-pos")
+{
+    try
+    {
+        return GlobalPosCases.Run();
     }
     catch (Exception error)
     {
@@ -143,7 +157,7 @@ if (args.Length == 1 && args[0] == "mysql-fill")
 if (args.Length != 1 || args[0] is not ("get" or "store"))
 {
     Console.Error.WriteLine(
-        "usage: ProfilesOracle get|store|dump|conv|mysql-fill|members|scalars, or service|service-mysql|service-postgres|trust generate|verify <pin> <port> <fixture>");
+        "usage: ProfilesOracle get|store|dump|conv|mysql-fill|members|scalars|global-pos, or service|service-mysql|service-postgres|trust generate|verify <pin> <port> <fixture>");
     return 2;
 }
 

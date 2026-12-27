@@ -7,9 +7,11 @@ compare those replies and rows. The program is a C# exception in
 own HTTP server. Nothing from that checkout is copied into this repository.
 
 `OpenMetaverse` is a NuGet package at this revision with no source in the pin,
-so `OSD.SerializeMembers`, `OSD.DeserializeMembers`, `OSDParser.SerializeJsonString`
-and the LitJson reader are read here only by running them. That is what
-[`fixtures/profiles/service.json`](../../fixtures/profiles/service.json) holds.
+so `OSD.SerializeMembers`, `OSD.DeserializeMembers`, `OSDParser.SerializeJsonString`,
+the LitJson reader and `Vector3d.TryParse` are read here only by running them.
+That is what [`fixtures/profiles/service.json`](../../fixtures/profiles/service.json)
+and [`fixtures/profiles/global-pos.json`](../../fixtures/profiles/global-pos.json)
+hold.
 
 ## Commands
 
@@ -170,6 +172,48 @@ bodies through `classified_delete` and compares each whole reply.
 pin's own writer from `OSD.FromString(AsString)`. It is recorded separately
 because the two texts differ: `1e400`'s `AsString` is U+221E and the wire carries
 the escape for it.
+
+```sh
+# The Vector3d.TryParse grammar a pick's GlobalPos column is read with.
+dotnet .scratch/profiles-oracle/artifacts/bin/ProfilesOracle/release/ProfilesOracle.dll global-pos
+```
+
+`global-pos` writes one JSON object with three arrays and, like `scalars`, needs
+no database, no server and no stdin: every value is a literal in
+`GlobalPosCases.cs`, so the run is deterministic and
+[`fixtures/profiles/global-pos.json`](../../fixtures/profiles/global-pos.json) is
+its stdout byte for byte. It is here because `Vector3d` is a NuGet assembly with
+no source in the pin, and `UserProfileModule` reads a pick's stored position
+through it four times (`UserProfileModule.cs` 1040 and 1068 inside
+`PickInfoRequest`, 1157 inside `GetPick`, 1334 inside a write path) at Pin10
+`7dbaf74dd6d4c520d31875b7e37a31fade29323a`. The column is text, the parse decides
+whether the viewer gets a (184) at all, and the position it parsed is that
+packet's `PosGlobal`, so the grammar is wire behaviour.
+
+`culture` records `Utils.EnUsCulture`'s name, its two separators, its signs and
+the two `NumberStyles.Float` bits the refusals rest on — `AllowHexSpecifier` and
+`AllowThousands` both false. That is what makes `0x10` and `1,000` refusals
+rather than numbers, and it is the culture the port has to assume rather than the
+invariant one.
+
+`doubles` gives, for each of the fifty-one components, whether
+`double.TryParse(text, NumberStyles.Float, Utils.EnUsCulture)` took it and the
+`bits` of the value when it did. Nine rows are the infinity word in every case
+and sign, which the invariant culture takes and en-US refuses; five are the `nan`
+word, all five recorded as `fff8000000000000`, which is .NET's `Double.NaN` — the
+**negative** quiet NaN — and not the positive one Rust's parser answers. Those
+five are the reason the port matches the word itself rather than the parse.
+
+`rows` gives, for each of the eighty texts, whether `Vector3d.TryParse` took it
+and the three components' bits. Each row also carries `units`, the UTF-16
+code-unit count the pin's scan and its five length guards are arithmetic on,
+beside `runes`, the count a character-counting port would use. Two rows differ —
+`😀<1,2,3>` at nine units and eight runes, which the pin takes, and `<😀,1,2>` at
+eight and seven, which it refuses — and they are recorded because they show the
+choice between the two counts is not observable here: every guard compares two
+indices the same scan produced, and every separator the scan looks for is ASCII,
+so no slice ever lands inside a surrogate pair. `crates/ferroan-region/src/global_pos.rs`
+is matched against all eighty rows and all fifty-one grammars, by bits.
 
 ```sh
 # One IProfilesData call against a database Tranquillity already migrated.

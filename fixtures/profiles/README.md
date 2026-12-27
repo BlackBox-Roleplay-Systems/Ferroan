@@ -353,3 +353,20 @@ body from `trust.json` and compares the whole reply the pin answers, checking
 the reply also carries the row's message; every array in `members.json` and
 `scalars.json` is read by a test, and one that is not would be a column nobody
 checks.
+
+`global-pos.json` is the odd one of the eight and the same shape: not a service
+reply but a grammar, recorded by `ProfilesOracle.dll global-pos` at
+`7dbaf74dd6d4c520d31875b7e37a31fade29323a`, because `Vector3d` is a NuGet
+assembly with no source in the pin. It holds three arrays — `culture` (nine
+fields of `Utils.EnUsCulture`, the culture the scan forces before it parses
+anything), `doubles` (fifty-one components and what
+`double.TryParse(text, NumberStyles.Float, EnUsCulture)` makes of each) and
+`rows` (eighty texts and what `Vector3d.TryParse` makes of each, with the three
+components by IEEE-754 bits so `NaN`, both infinities and `-0.0` survive the
+record). It is read by the six tests in
+`crates/ferroan-region/src/global_pos.rs` through `include_str!`, which match all
+eighty rows and all fifty-one grammars by bits against
+`ferroan_region::global_pos::parse_global_pos`. Two of the eighty rows carry an
+astral character and record both its UTF-16 unit count and its rune count,
+because the pin's scan and its five length guards are arithmetic on units and the
+fixture is what shows the difference is not observable here.
