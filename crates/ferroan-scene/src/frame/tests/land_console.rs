@@ -1,0 +1,537 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q703: `land clear` end to end through the frame's own door — the request the
+//! region's console handler posts, the reset `Scene::apply_land_clear` swaps in,
+//! the two queues it offers the writer, the sends a viewer standing on the
+//! region gets, and the rows a restart reads back out of a copied SQLite
+//! fixture.
+//!
+//! The evidence is the pin's own. `tools/oar-parcels-oracle` ran
+//! `LandChannel.Clear(setupDefaultParcel: true)` over a `FixtureScene` and wrote
+//! what the region was left holding into `fixtures/oar-parcels/parcels.json`
+//! under `expected.install`. The `no-land` case is the one whose archive held no
+//! land parcel, so its record is the reset alone and not a reset followed by an
+//! install: the same reset `land clear` runs. `ResetSimLandObjects`
+//! (`LandManagementModule.cs` 291-306) replaces the grid and empties the land
+//! list, so what the region held before never reaches the answer, and that is
+//! what lets this file start from a region holding two parcels and still compare
+//! against a record taken from a different start.
+//!
+//! `crate::parcels::oar::tests::every_install_matches_pin8` compares the same
+//! record field for field against `installed_oar`, the archive path. It cannot
+//! see this one, because [`ParcelMap::cleared`] is a different function behind a
+//! different door, so the comparison is repeated here over the fields a reset
+//! can get wrong: the owner, the flags, the landing type, the two areas, the
+//! grid and the bitmap bytes.
+
+use super::*;
+use base64::Engine as _;
+use serde_json::Value;
+
+use crate::parcels::{Parcel, ParcelMap};
+
+/// The pin's recording of a land channel's `Clear(true)`.
+const FIXTURE: &str = include_str!("../../../../../fixtures/oar-parcels/parcels.json");
+
+/// The region's name, the text `m_scene.Name` (2723, 2728, 2732) puts in the
+/// pin's question and its two answers and the text the frame's answer carries.
+const REGION: &str = "Q703 Land Console";
+
+/// The region handle the restart case writes its rows under. A handle of its
+/// own, so the fixture store's own rows are not part of what reads back.
+const RESTARTED: Uuid = Uuid::from_u128(0x703);
+
+/// The claim time the reset stamps, which is not the recording's: the pin's
+/// record spells a generated parcel's `ClaimDate` as `"generated"` (323), and
+/// the comparison goes around that one field the way `every_install_matches_pin8`
+/// does.
+const CLAIM: i32 = 1_800_000_000;
+
+/// The estate owner the recording names, read from the recording and not typed
+/// in, so the comparison cannot drift from it.
+fn pin_estate_owner(record: &Value) -> Uuid {
+    let text = record["parcels"][0]["ownerId"]
+        .as_str()
+        .expect("the recording names the default parcel's owner");
+    Uuid::parse_str(text).expect("the recording's owner is a UUID")
+}
+
+/// The `no-land` case's install record: the pin's `Clear(true)` over a region
+/// whose archive held no land parcel, which is the reset alone.
+fn pin_reset() -> Value {
+    let fixture: Value = serde_json::from_str(FIXTURE).expect("the recording parses");
+    assert_eq!(
+        fixture["revision"].as_str(),
+        Some(ferroan_diag::TRANQUILLITY_PIN),
+        "the recording is of another revision than the pin this crate ports against"
+    );
+    let case = fixture["cases"]
+        .as_array()
+        .expect("the recording holds cases")
+        .iter()
+        .find(|case| case["input"]["name"].as_str() == Some("no-land"))
+        .expect("the recording holds the no-land case");
+    let record = &case["expected"]["install"];
+    assert_eq!(
+        record["setupDefaultParcel"].as_bool(),
+        Some(true),
+        "the case is a clear that set a default parcel up"
+    );
+    assert_eq!(
+        record["offered"].as_u64(),
+        Some(0),
+        "and an archive that offered no parcel, so the record is the reset alone"
+    );
+    assert_eq!(
+        record["events"].as_array().map(Vec::len),
+        Some(1),
+        "one land event: the add, with nothing to remove"
+    );
+    record.clone()
+}
+
+/// A 256 m region holding the two parcels [`ParcelMap::test_east_west`] makes,
+/// over the estate owner the recording names, and a hand-driven frame with a
+/// viewer attached to it and standing inside the west half.
+///
+/// The arrival's own packets leave the feed and the recorder before this returns,
+/// so what a test reads afterwards is what the clear sent and nothing else.
+fn scene_before_the_clear(estate: Uuid) -> (Scene, ParcelRecords, Arc<ViewerFeed>, Arc<ParcelMap>) {
+    let map = ParcelMap::test_east_west(default_parcel_owner(), 0);
+    map.set_estate(Some(estate), Vec::new(), false);
+    let parcels = Arc::new(map);
+    let mut scene = scene_with(&parcels);
+    scene.region_info.sim_name = REGION.to_owned();
+    let sent = record_parcels_by_agent(&mut scene);
+    let (feed, _open) = open_viewer_flags(&mut scene, default_parcel_owner(), true, 1 << 7);
+    arrive_in(&mut scene, default_parcel_owner(), [64.0, 64.0, 25.0]);
+    let _ = overlays(&feed);
+    sent.lock().unwrap().clear();
+    (scene, sent, feed, parcels)
+}
+
+/// `land clear` through the frame's own request arm, which is the door
+/// [`TerrainFrame::land_clear`] posts through. The arm is synchronous and sends
+/// the reply before it returns, so the answer is already in the channel and no
+/// await collects it.
+fn run_land_clear(scene: &mut Scene) -> crate::land_console::LandCleared {
+    let (reply, mut done) = oneshot::channel();
+    assert!(answer(
+        Request::LandClear { reply },
+        scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None
+    ));
+    done.try_recv().expect("the frame answered the clear")
+}
+
+/// `land show <local-land-id>`'s lookup: the frame's `ParcelKnown` arm, which is
+/// the same `m_landList.TryGetValue` (2751-2757) the handler makes.
+fn run_parcel_known(scene: &mut Scene, local_id: i32) -> bool {
+    let (reply, mut done) = oneshot::channel();
+    assert!(answer(
+        Request::ParcelKnown { local_id, reply },
+        scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None
+    ));
+    done.try_recv().expect("the frame answered the lookup")
+}
+
+/// One number the recording's parcel names.
+fn number(parcel: &Value, name: &str) -> i64 {
+    parcel[name]
+        .as_i64()
+        .unwrap_or_else(|| panic!("the recording's {name} is a number"))
+}
+
+/// One string the recording's parcel names.
+fn text<'a>(parcel: &'a Value, name: &str) -> &'a str {
+    parcel[name]
+        .as_str()
+        .unwrap_or_else(|| panic!("the recording's {name} is a string"))
+}
+
+/// One boolean the recording's parcel names.
+fn flag(parcel: &Value, name: &str) -> bool {
+    parcel[name]
+        .as_bool()
+        .unwrap_or_else(|| panic!("the recording's {name} is a boolean"))
+}
+
+/// Q703: `land clear` leaves the parcel the pin's recording names, offers the
+/// writer the store and the removals in `Clear`'s own order, and tells the avatar
+/// standing on the region about it.
+///
+/// The two messages' shapes are the order witness. `Clear` stores the default
+/// parcel at 888 and only then fires the removals at 890-895, and each queue
+/// call flushes what it is given, so the row leaves alone and the deletions leave
+/// after it. A clear that queued its removals first would hand back the reverse —
+/// a message with deletions and no row, then one with a row and none — and
+/// `first.removals.is_empty()` with `second.land.is_none()` below is what reddens
+/// that mutation.
+#[tokio::test]
+async fn a_clear_leaves_the_parcel_the_recording_names_and_offers_its_events() {
+    let record = pin_reset();
+    let estate = pin_estate_owner(&record);
+    let (mut scene, sent, feed, seeded) = scene_before_the_clear(estate);
+    let held: Vec<Parcel> = seeded.parcels().to_vec();
+    assert_eq!(held.len(), 2, "the region starts holding two parcels");
+
+    let cleared = run_land_clear(&mut scene);
+
+    // The five fields the console handler prints its line from.
+    assert_eq!(cleared.region, REGION, "`m_scene.Name` (2728)");
+    assert!(cleared.reset, "a scene holding a map resets it");
+    assert_eq!(cleared.parcels, 1, "one parcel after the reset");
+    assert_eq!(
+        cleared.local_id, 1,
+        "`m_lastLandLocalID = START_LAND_LOCAL_ID - 1` (302), so the next add is 1"
+    );
+    assert_eq!(
+        cleared.removed,
+        held.iter().map(|parcel| parcel.id).collect::<Vec<_>>(),
+        "every global id 876-882 collected, in the map's own order"
+    );
+
+    // The map the frame swapped in, against the recording's one parcel.
+    let map = scene.parcels.as_ref().expect("the scene holds a map");
+    assert_eq!(map.parcels().len(), 1, "one parcel, not two halves");
+    let land = &map.parcels()[0];
+    let want = &record["parcels"][0];
+    assert_eq!(land.local_id as i64, number(want, "localId"));
+    assert_eq!(land.name.as_str(), text(want, "name"));
+    assert_eq!(land.description.as_str(), text(want, "description"));
+    assert_eq!(
+        land.owner, estate,
+        "`ldata.OwnerID = EstateSettings.EstateOwner` (322), and not the owner the two seeded parcels carried"
+    );
+    assert_eq!(land.owner.to_string(), text(want, "ownerId"));
+    assert_eq!(land.group, Uuid::nil());
+    assert_eq!(land.group.to_string(), text(want, "groupId"));
+    assert_eq!(land.group_owned, flag(want, "isGroupOwned"));
+    assert_eq!(land.auth_buyer, Uuid::nil());
+    assert_eq!(land.auth_buyer.to_string(), text(want, "authBuyerId"));
+    assert_eq!(land.area as i64, number(want, "area"));
+    assert_eq!(land.simwide_area as i64, number(want, "simwideArea"));
+    assert_eq!(land.auction as i64, number(want, "auctionId"));
+    assert_eq!(land.category as i64, number(want, "category"));
+    assert_eq!(land.claim_price as i64, number(want, "claimPrice"));
+    assert_eq!(land.sale_price as i64, number(want, "salePrice"));
+    assert_eq!(land.status as i64, number(want, "status"));
+    assert_eq!(land.flags as i64, number(want, "flags"));
+    assert_eq!(land.landing_type as i64, number(want, "landingType"));
+    assert_eq!(land.media_auto_scale as i64, number(want, "mediaAutoScale"));
+    assert_eq!(land.media_id.to_string(), text(want, "mediaId"));
+    assert_eq!(land.media_url.as_str(), text(want, "mediaUrl"));
+    assert_eq!(land.music_url.as_ref(), text(want, "musicUrl"));
+    assert_eq!(land.pass_price as i64, number(want, "passPrice"));
+    assert_eq!(land.snapshot.to_string(), text(want, "snapshotId"));
+    assert_eq!(land.media_type.as_str(), text(want, "mediaType"));
+    assert_eq!(
+        land.media_description.as_str(),
+        text(want, "mediaDescription")
+    );
+    assert_eq!(land.media_size[0] as i64, number(want, "mediaWidth"));
+    assert_eq!(land.media_size[1] as i64, number(want, "mediaHeight"));
+    assert_eq!(land.media_loop, flag(want, "mediaLoop"));
+    assert_eq!(land.obscure_media, flag(want, "obscureMedia"));
+    assert_eq!(land.obscure_music, flag(want, "obscureMusic"));
+    assert_eq!(land.see_avs, flag(want, "seeAvs"));
+    assert_eq!(land.any_av_sounds, flag(want, "anyAvSounds"));
+    assert_eq!(land.group_av_sounds, flag(want, "groupAvSounds"));
+    assert_eq!(land.other_clean_time as i64, number(want, "otherCleanTime"));
+    assert_eq!(
+        land.environment_version as i64,
+        number(want, "environmentVersion")
+    );
+    assert_eq!(
+        f64::from(land.dwell),
+        want["dwell"].as_f64().expect("the recording's dwell")
+    );
+    assert_eq!(
+        f64::from(land.pass_hours),
+        want["passHours"]
+            .as_f64()
+            .expect("the recording's pass hours")
+    );
+    for (name, got) in [
+        ("userLocation", land.location),
+        ("userLookAt", land.look_at),
+    ] {
+        let recorded = want[name]
+            .as_array()
+            .unwrap_or_else(|| panic!("the recording's {name}"));
+        assert_eq!(recorded.len(), got.len(), "{name}");
+        for (component, value) in recorded.iter().zip(got) {
+            assert_eq!(component.as_f64(), Some(f64::from(value)), "{name}");
+        }
+    }
+    assert!(
+        land.access.is_empty(),
+        "the recording's access list is empty: `CreateDefaultParcel` (312-325) sets no access entry"
+    );
+    // 323 stamps `Util.UnixTimeSinceEpoch`, which the recording spells
+    // `"generated"` because the pin's clock is not a fixed field. What the reset
+    // stamps is this region's clock, so the witness is that it is now and not
+    // either seeded parcel's claim time.
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("the clock is set")
+            .as_secs(),
+    )
+    .expect("the seconds fit an i64");
+    assert!(
+        (i64::from(land.claim_date) - now).unsigned_abs() <= 120,
+        "the reset stamped this region's clock: {} against {now}",
+        land.claim_date
+    );
+    assert!(
+        held.iter()
+            .all(|parcel| parcel.claim_date != land.claim_date),
+        "and not the claim time either parcel it replaced carried"
+    );
+    assert_eq!(text(want, "claimDate"), "generated");
+    // The grid: one run, local id 1, every one of the 4096 cells.
+    let runs = record["grid"].as_array().expect("the recording's grid");
+    assert_eq!(runs.len(), 1, "one run of cells");
+    assert_eq!(runs[0][0].as_u64(), Some(1), "the run is local id 1");
+    assert_eq!(runs[0][1].as_u64(), Some(4096), "and it covers every cell");
+    // The recording's grid is one run of 4096 cells at local id 1, which is
+    // every cell of a 64 x 64 grid read row by row. `ParcelMap::cells` is
+    // private to `crate::parcels`, so the run is witnessed through the lookup
+    // the pin's own `ContainsPoint` and the overlay both make.
+    for y in 0..64i32 {
+        for x in 0..64i32 {
+            assert!(
+                map.contains_point(1, x * 4, y * 4),
+                "cell ({x}, {y}) is not the new parcel"
+            );
+        }
+    }
+
+    // The two messages off the writer's channel, in the order `Clear` fires them.
+    let first = take_queued(&mut scene).expect("888's store reaches the writer");
+    assert!(
+        first.removals.is_empty(),
+        "888 stores before 890-895 removes, so the row leaves with no deletion on it"
+    );
+    let store = first.land.as_ref().expect("the default parcel is stored");
+    assert!(
+        !store.parcel.id.is_nil(),
+        "`LandData`'s `_globalID = UUID.Random()` (LandData.cs 748)"
+    );
+    assert!(
+        !cleared.removed.contains(&store.parcel.id),
+        "the stored parcel is not one of the removals, so 890-895 deletes no row 888 wrote"
+    );
+    let second = take_queued(&mut scene).expect("890-895's removals reach the writer");
+    assert!(
+        second.land.is_none(),
+        "the removal loop stores nothing of its own"
+    );
+    assert_eq!(
+        second.removals, cleared.removed,
+        "the ids 876-882 collected, once each, in their order"
+    );
+    assert!(
+        take_queued(&mut scene).is_none(),
+        "two parcels' worth of events and nothing else"
+    );
+    assert!(
+        scene.land_queue.pending.is_empty() && scene.land_queue.removals.is_empty(),
+        "and the frame's own queue is empty again"
+    );
+    let bitmap = base64::engine::general_purpose::STANDARD
+        .decode(text(want, "bitmap"))
+        .expect("the recording's bitmap is base64");
+    assert_eq!(
+        store.bitmap.as_deref(),
+        Some(bitmap.as_slice()),
+        "the row carries the whole-region bytes `SetLandBitmap(GetSquareLandBitmap(...))` set (317)"
+    );
+
+    // The avatar standing on the region hears the new parcel once and gets the
+    // overlay 4096 cells make: four packets of 1024.
+    let heard: Vec<String> = sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(to, _)| *to == default_parcel_owner())
+        .map(|(_, element)| String::from_utf8(element.clone()).expect("a parcel element is UTF-8"))
+        .collect();
+    assert_eq!(
+        heard.len(),
+        1,
+        "one send to the root standing over the parcel"
+    );
+    assert!(
+        heard[0].contains("<key>LocalID</key><integer>1</integer>"),
+        "{}",
+        heard[0]
+    );
+    assert!(
+        heard[0].contains("<key>Area</key><integer>65536</integer>"),
+        "{}",
+        heard[0]
+    );
+    let (chunks, _alerts) = drain(&feed);
+    assert_eq!(
+        chunk_sequences(&chunks),
+        vec![0, 1, 2, 3],
+        "four overlay packets for 4096 cells"
+    );
+}
+/// Q703, the row's second half: after a restart the region holds the one parcel
+/// the clear left. The messages are the frame's own; the rows are written by
+/// `store_land_object` and `remove_land_object`, the two statements `write_land`
+/// runs in `ferroan-region`, in its order — a message's removals before its
+/// store — and read back by the loader the region's startup uses.
+///
+/// The row count is the witness the map alone cannot give. `ParcelMap::insert`
+/// answers an overlapping row by dropping it, so a restart that read three rows
+/// back could still hand a map holding one, and that one would be whichever the
+/// loader reached first — a parcel the clear had removed. Counting the region's
+/// own `land` rows is what says the removals ran.
+#[tokio::test]
+async fn a_restart_reads_back_the_one_parcel_the_clear_left() {
+    let record = pin_reset();
+    let estate = pin_estate_owner(&record);
+    let (mut scene, _sent, _feed, seeded) = scene_before_the_clear(estate);
+    run_land_clear(&mut scene);
+
+    let dir = ferroan_testkit::TempDir::new("ferroan-scene-land-console-restart");
+    let path = dir.path().join("store.db");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/persist/seeded.db"),
+        &path,
+    )
+    .expect("the fixture store copied");
+    let connection = format!("Data Source={};Version=3", path.display());
+    let pool = ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+        .await
+        .expect("the pool opens");
+
+    // The rows the region held before the clear, stored through the frame's own
+    // writer so each carries its own cells and not the fallback bytes a `None`
+    // payload goes out as. Without these the removals would delete nothing and
+    // the test would not witness one.
+    for local_id in [1, 2] {
+        let land = Scene::stored_land_write(&seeded, local_id).expect("a held parcel stores");
+        crate::persist::store_land_object(&pool, RESTARTED, &land)
+            .await
+            .expect("the row the region held stores");
+    }
+    let sqlite = pool.sqlite().expect("the pool is SQLite");
+    assert_eq!(
+        land_rows(sqlite, RESTARTED).await,
+        2,
+        "the region starts holding the two rows the clear will remove"
+    );
+
+    // The messages the clear offered, applied the way the region's writer applies
+    // each: in the order the frame sent them, and within one message its removals
+    // before its store.
+    let mut messages = 0;
+    while let Some(queued) = take_queued(&mut scene) {
+        messages += 1;
+        for removed in &queued.removals {
+            crate::persist::remove_land_object(&pool, *removed)
+                .await
+                .expect("the removal runs");
+        }
+        if let Some(store) = &queued.land {
+            crate::persist::store_land_object(&pool, RESTARTED, store)
+                .await
+                .expect("the store runs");
+        }
+    }
+    assert_eq!(
+        messages, 2,
+        "888's store and 890-895's removals, both applied"
+    );
+    assert_eq!(land_rows(sqlite, RESTARTED).await, 1, "one row left");
+
+    let reloaded = crate::parcels::open_stored_parcels_at(
+        Some(&connection),
+        crate::objects::ObjectStoreKind::Sqlite,
+        RESTARTED,
+        [256, 256],
+        estate,
+        CLAIM,
+    )
+    .await
+    .expect("the store loads");
+
+    assert_eq!(reloaded.parcels().len(), 1, "one row, so one parcel");
+    let parcel = &reloaded.parcels()[0];
+    let want = &record["parcels"][0];
+    assert_eq!(parcel.local_id as i64, number(want, "localId"));
+    assert_eq!(parcel.owner.to_string(), text(want, "ownerId"));
+    assert_eq!(parcel.name.as_str(), text(want, "name"));
+    assert_eq!(parcel.area as i64, number(want, "area"));
+    assert_eq!(parcel.simwide_area as i64, number(want, "simwideArea"));
+    assert_eq!(parcel.flags as i64, number(want, "flags"));
+    for y in 0..64i32 {
+        for x in 0..64i32 {
+            assert!(
+                reloaded.contains_point(1, x * 4, y * 4),
+                "cell ({x}, {y}) is not the row's parcel"
+            );
+        }
+    }
+}
+
+/// How many `land` rows one region holds, counted the way
+/// [`crate::persist::store_default_parcel_if_absent`] counts them: the column
+/// holds the hyphenated text and the comparison is case-insensitive.
+async fn land_rows(sqlite: &sqlx::sqlite::SqlitePool, region: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM land WHERE RegionUUID = ?1 COLLATE NOCASE")
+        .bind(crate::persist::uuid_text(region))
+        .fetch_one(sqlite)
+        .await
+        .expect("the count runs")
+}
+
+/// Q703, `land show <local-land-id>`'s leg this item ports: the lookup the
+/// handler makes at 2751-2757 against the live map. Before the clear the region
+/// holds two local ids and answers both; after it, local id 1 is the parcel the
+/// clear left and local id 2 is the one its `No parcel found with local ID` leg
+/// (2755) names.
+#[tokio::test]
+async fn land_show_reads_the_live_map_before_and_after_a_clear() {
+    let record = pin_reset();
+    let estate = pin_estate_owner(&record);
+    let (mut scene, _sent, _feed, _seeded) = scene_before_the_clear(estate);
+    assert!(run_parcel_known(&mut scene, 1), "the west half");
+    assert!(run_parcel_known(&mut scene, 2), "the east half");
+    assert!(
+        !run_parcel_known(&mut scene, 3),
+        "an id the region never held"
+    );
+    run_land_clear(&mut scene);
+    assert!(run_parcel_known(&mut scene, 1), "the parcel the clear left");
+    assert!(
+        !run_parcel_known(&mut scene, 2),
+        "the id the clear removed: `m_landList.TryGetValue` answers nothing"
+    );
+    // The id the lookup answers for is the recording's and not one this file
+    // typed: `ResetSimLandObjects` (302) puts `m_lastLandLocalID` back at
+    // `START_LAND_LOCAL_ID - 1` (`LandChannel.cs` 72, so 0), `CreateDefaultParcel`
+    // takes the next one, and a region that read the same recording back would ask
+    // for the id the recording names.
+    let local_id = i32::try_from(number(&record["parcels"][0], "localId"))
+        .expect("the recording's local id fits an i32");
+    assert!(
+        run_parcel_known(&mut scene, local_id),
+        "the local id the pin's recording names is the one the clear left"
+    );
+}
