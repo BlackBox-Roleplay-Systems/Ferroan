@@ -279,10 +279,14 @@ fn uint_to_hex_string(value: u32) -> String {
 /// no GLTF item in practice, so the divergence needs a stored object crafted to
 /// carry one, and [docs/found/Q856.md](../../../../docs/found/Q856.md) records
 /// it. The match below is on the whole `i32` the item carries and not on its low
-/// byte: the pin casts `item.Type`, declared `int` at `TaskInventoryItem.cs`
-/// 105, to the package's `AssetType` at 1643 and hands the enum to the array, so
-/// a stored 263 is 263 there and throws, while a match on the low byte would
-/// answer `notecard` — 7's name, and not a name the package gives for 263.
+/// byte, and that is a decision rather than a reading of the pin: the package
+/// `Directory.Build.props` 31 names declares `AssetType` on `sbyte`, read by
+/// reflection out of its restored `OpenMetaverse.Types.dll`, so the cast at 1643
+/// of `item.Type`, an `int` at `TaskInventoryItem.cs` 105, truncates a stored
+/// 263 to 7 and `Utils.AssetTypeToString` answers `notecard` — 7's name, and not
+/// a name the package gives for 263. Ferroan answers empty there instead, the
+/// truncation being silent loss no viewer's upload can produce; the found file
+/// carries the measurement and the decision.
 /// `Utils.UIntToHexString` and `StringToBytes` beside it are the package's too,
 /// read at the same revision.
 fn asset_type_to_string(asset_type: i32) -> String {
