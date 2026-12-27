@@ -421,10 +421,30 @@ pub trait DialogDoor: Send + Sync {
     /// 1259-1260 at Pin10) — `llDialog`'s send, texture the zero key.
     fn send_dialog(&self, request: &DialogRequest) -> Result<(), DoorError>;
 
-    /// `IDialogModule.SendTextBoxToUser(avatarid, message, chatChannel, name,
-    /// objectid, ownerid)` (`IDialogModule.cs` 201-202 at Pin10) —
-    /// `llTextBox`'s send, the message after the cut.
-    fn send_text_box_to_user(&self, request: &TextBoxRequest) -> Result<(), DoorError>;
+    /// `IClientAPI.SendTextBoxRequest(message, chatChannel, name, objectID,
+    /// ownerID, ownerFirstName, ownerLastName, objectid)` (`IClientAPI.cs`
+    /// 13455-13484 at Pin10) — `llTextBox`'s send, the message after the cut,
+    /// written to `session`.
+    ///
+    /// The session is the target's own feed, and the caller hands it over rather
+    /// than the door resolving one: the pin's gated
+    /// `DialogModule.SendTextBoxToUser` (166-178) reads `GetScenePresence` at
+    /// 169 and writes through **that** `sp.ControllingClient` at 174-175, so the
+    /// presence is settled before the owner-name lookup at 172 and the send
+    /// reaches the client it found, not whichever one holds the key later.
+    /// Q368's review round found the other shape: a call issued with its target
+    /// absent queued a job, and a viewer seated while the lookup ran was chosen
+    /// by uuid on the answer and received a box Pin10 sends to no one
+    /// (`DialogModule.cs` 169-175). `Scene::scene_text_box` therefore gates on
+    /// the seat registry at the call and carries the feed it found to
+    /// [`crate::owner_names::OwnerNameJob`]'s answer, and this is the write that
+    /// reaches it. The other three family sends run inside their call, where the
+    /// pin resolves and writes in one body, and keep taking no session.
+    fn send_text_box_request(
+        &self,
+        request: &TextBoxRequest,
+        session: &std::sync::Arc<crate::terse::ViewerFeed>,
+    ) -> Result<(), DoorError>;
 
     /// `IDialogModule.SendUrlToUser(avatarID, objectName, objectID, ownerID,
     /// groupOwned, message, url)` (`IDialogModule.cs` 165-166 at Pin10) —

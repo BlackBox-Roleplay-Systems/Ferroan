@@ -29,10 +29,13 @@
 //! cut at 1023, or replaced a split character, hashes differently. Their send
 //! no longer runs on the call's frame: Q368 moves the owner-name lookup the pin
 //! makes at 1786 off the frame thread (D39), so the call posts a job carrying
-//! the deferred send and is answered with the pin's 1 s, and the box lands on a
-//! later frame when the region answers. The recording's `tbox` lines carry no
-//! owner name pair, so the pair these tests answer with is the one
-//! `dialog-present` recorded for the same owner key. The three URL sections
+//! the deferred send, **parks** — its reply leaves the `ScriptScene` arm and
+//! waits with the target's session — and is answered with the pin's 1 s once the
+//! region answers, which is what puts 1787's sleep after the send and not after
+//! the queueing (`LSLSystemAPI.cs` 1786-1787, `DialogModule.cs` 169-175). The
+//! recording's `tbox` lines carry no owner name pair, so the pair these tests
+//! answer with is the one `dialog-present` recorded for the same owner key. The
+//! three URL sections
 //! carry the 100 ms on every path, including the missing module and the bad key,
 //! and the send's `groupOwned false`.
 //!
@@ -46,8 +49,11 @@
 //! empty for the deferred `dialog-empty-list` section, whose branch this replay
 //! answers inline. `llDialog` reads the owner's name off the presence itself
 //! (1749-1762) and only then falls back to the account service on the script
-//! thread, so the seat stands in for that fallback; the text-box family seats
-//! nobody, because Q368's lookup reads neither (docs/found/Q367.md, F1).
+//! thread, so the seat stands in for that fallback. The text-box family seats its
+//! target too, and for a different reason: the pin reads the target's presence
+//! before the lookup (`DialogModule.cs` 169-170), so Q368's gate turns a call to
+//! an unseated avatar away without queueing anything, and the seat's feed travels
+//! to the answer as the session the box is written to (docs/found/Q367.md, F1).
 //! The pin's `SendDialog` capture carries no avatar id — the recipient is the
 //! client the body reaches (1764-1773), not a field of the call — so the send
 //! sections also assert the request's avatar is that key: the one field the
@@ -56,13 +62,17 @@
 //! The rules the recording cannot carry are tested beside the replay, on the
 //! frame's own request channel: the calls without their arguments, the gone
 //! part's null-host answers, the child avatar the presence gate turns away,
-//! doors whose bound refusal stops the script, and Q368's own five — the job's
+//! doors whose bound refusal stops the script, and Q368's own eight — the job's
 //! two keys and the deferred send's six fields, a child prim's keys coming from
-//! its root and not from itself, a lookup answered with no pair, the queue's
-//! depth and the `region.owner-name-jobs` readout it reports, and the bound
-//! refusal that now drops the box instead of stopping the script. The
-//! pin's module bounds nothing and its lookup never fails for want of a bound,
-//! so those last ones are Ferroan's own bounds and not the pin's.
+//! its root and not from itself, a lookup answered with no pair, a second call
+//! while one lookup is parked, the bound refusal that now drops the box and
+//! still owes the script its second, a call to a viewer with no seat, the script
+//! resuming after the lookup and not after the queue, and a box issued before a
+//! viewer arrived never reaching them. The pin's module bounds nothing and its
+//! lookup never fails for want of a bound, so the bound refusal is Ferroan's own
+//! bound and not the pin's; the other seven are the pin's own ordering, which a
+//! recording cannot carry because a recording is a list of frames and not a
+//! timeline.
 //!
 //! `dialog-*.lsl`, `textbox-*.lsl` and `loadurl-*.lsl` are the fifteen scripts
 //! the recording is of — `textbox-no-module` re-runs `textbox-bad-key` and
@@ -85,6 +95,16 @@ const DLG_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
 /// the same channel.
 const DLG_WAIT: Duration = Duration::from_secs(30);
 const DLG_SETTLE: Duration = Duration::from_millis(500);
+/// How often a thread waiting on the owner-name queue looks at it. The wait is
+/// the region worker's own polling shape (`owner_name_drive.rs`), not a walk's.
+const DLG_TICK: Duration = Duration::from_millis(5);
+
+/// The avatar the recording's text-box sections name, and the key a witness
+/// seats: `dlg_text_box_call`'s first argument and the fixture's `tbox avatar`
+/// are the same key, and since FIX 2's presence gate at `DialogModule.cs` 169
+/// the call answers the pin's null-presence branch for a target this region
+/// holds no viewer for, so every text-box witness seats it.
+const DLG_TARGET: &str = "00000000-0000-0000-0000-000036700001";
 
 /// The item the recording's scripts run as, and the part id the gone-part rule
 /// names, distinct from every other test's.
@@ -767,7 +787,11 @@ impl DialogDoor for SpyDoor {
             .push(request.clone());
         Ok(())
     }
-    fn send_text_box_to_user(&self, request: &TextBoxRequest) -> Result<(), DialogDoorError> {
+    fn send_text_box_request(
+        &self,
+        request: &TextBoxRequest,
+        _session: &Arc<crate::terse::ViewerFeed>,
+    ) -> Result<(), DialogDoorError> {
         self.boxes
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -799,7 +823,11 @@ impl DialogDoor for BoundDoor {
     fn send_dialog(&self, _request: &DialogRequest) -> Result<(), DialogDoorError> {
         Err(DialogDoorError::Bound)
     }
-    fn send_text_box_to_user(&self, _request: &TextBoxRequest) -> Result<(), DialogDoorError> {
+    fn send_text_box_request(
+        &self,
+        _request: &TextBoxRequest,
+        _session: &Arc<crate::terse::ViewerFeed>,
+    ) -> Result<(), DialogDoorError> {
         Err(DialogDoorError::Bound)
     }
     fn send_url_to_user(&self, _request: &UrlRequest) -> Result<(), DialogDoorError> {
@@ -817,7 +845,12 @@ impl DialogDoor for BoundDoor {
 /// section's own `scene` line records installed, with **no** door installed over
 /// it: the production door Q368 opens every scene with, and so what a shipped
 /// region runs. [`dlg_frame`] puts a door on one of these.
-fn dlg_bare_frame(section: &DlgSection) -> TerrainFrame {
+///
+/// Held in an `Arc` because the text box's call parks and a parked call needs a
+/// responder thread to answer the job that unblocks it, which is the region's
+/// owner-name worker's own shape (`owner_name_drive.rs`'s `run` takes the same
+/// `Arc`).
+fn dlg_bare_frame(section: &DlgSection) -> Arc<TerrainFrame> {
     let mut part = crate::xml::blank_part();
     part.uuid = section.prim;
     part.owner_id = section.owner;
@@ -830,29 +863,31 @@ fn dlg_bare_frame(section: &DlgSection) -> TerrainFrame {
     row.running = true;
     part.items.push(row);
 
-    TerrainFrame::with_object_settings(
-        None,
-        None,
-        Arc::new(vec![ObjectGroup {
-            from_item_id: Uuid::nil(),
-            rez_parameter: None,
-            parts: vec![part],
-        }]),
-        None,
-        crate::PhysicsScaleLimits::default(),
-        true,
-        true,
-        String::new(),
-        ferroan_config::Config::parse(DLG_INI).unwrap(),
+    Arc::new(
+        TerrainFrame::with_object_settings(
+            None,
+            None,
+            Arc::new(vec![ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            true,
+            String::new(),
+            ferroan_config::Config::parse(DLG_INI).unwrap(),
+        )
+        .unwrap(),
     )
-    .unwrap()
 }
 
 /// A frame holding the section's prim on the shipped layout, with the scene the
 /// section's own `scene` line records installed and the door the section ran
 /// behind — `None` for the moduleless sections, which Q368's production door
 /// would otherwise answer for.
-fn dlg_frame(section: &DlgSection, door: Option<Arc<dyn DialogDoor>>) -> TerrainFrame {
+fn dlg_frame(section: &DlgSection, door: Option<Arc<dyn DialogDoor>>) -> Arc<TerrainFrame> {
     let frame = dlg_bare_frame(section);
     // Q368 installs the production door at scene open, so `None` here is the
     // test asking for the pin's moduleless stance and has to say so: the setter
@@ -872,7 +907,7 @@ fn dlg_frame(section: &DlgSection, door: Option<Arc<dyn DialogDoor>>) -> Terrain
 /// `parent_id` pointing at it (`stored_scene.rs` 2704-2712), so the child
 /// resolves to the root through [`StoredScene::root_local`]'s admitted branch
 /// without a link ever being run.
-fn dlg_linked_frame(door: Option<Arc<dyn DialogDoor>>) -> TerrainFrame {
+fn dlg_linked_frame(door: Option<Arc<dyn DialogDoor>>) -> Arc<TerrainFrame> {
     let owner = Uuid::from_u128(DLG_LINK_OWNER);
     let mut root = crate::xml::blank_part();
     root.uuid = Uuid::from_u128(DLG_LINK_ROOT);
@@ -888,22 +923,24 @@ fn dlg_linked_frame(door: Option<Arc<dyn DialogDoor>>) -> TerrainFrame {
     child.owner_id = owner;
     child.group_id = Uuid::nil();
     child.group_position = [13.5, 40.0, 23.0];
-    let frame = TerrainFrame::with_object_settings(
-        None,
-        None,
-        Arc::new(vec![ObjectGroup {
-            from_item_id: Uuid::nil(),
-            rez_parameter: None,
-            parts: vec![root, child],
-        }]),
-        None,
-        crate::PhysicsScaleLimits::default(),
-        true,
-        true,
-        String::new(),
-        ferroan_config::Config::parse(DLG_INI).unwrap(),
-    )
-    .unwrap();
+    let frame = Arc::new(
+        TerrainFrame::with_object_settings(
+            None,
+            None,
+            Arc::new(vec![ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }]),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            true,
+            String::new(),
+            ferroan_config::Config::parse(DLG_INI).unwrap(),
+        )
+        .unwrap(),
+    );
     frame
         .set_dialog_door(door)
         .unwrap()
@@ -913,7 +950,7 @@ fn dlg_linked_frame(door: Option<Arc<dyn DialogDoor>>) -> TerrainFrame {
 }
 
 /// One `llTextBox` call naming `prim` as the part its script runs on: the key,
-/// a message and a channel, in the shape the queue-depth witness builds.
+/// a message and a channel, in the shape the collision-guard witness builds.
 fn dlg_text_box_call(prim: Uuid) -> SceneCall {
     SceneCall {
         func: SCENE_TEXT_BOX,
@@ -921,10 +958,7 @@ fn dlg_text_box_call(prim: Uuid) -> SceneCall {
         owner: SceneOwner::Part(prim),
         item: None,
         args: SceneArgs {
-            texts: vec![
-                b"00000000-0000-0000-0000-000036700001".to_vec(),
-                b"the message".to_vec(),
-            ],
+            texts: vec![DLG_TARGET.as_bytes().to_vec(), b"the message".to_vec()],
             ints: vec![5],
             ..SceneArgs::default()
         },
@@ -1035,6 +1069,174 @@ fn dlg_scene_call(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
     rx.recv_timeout(DLG_WAIT).expect("the frame did not answer")
 }
 
+/// The call posted on the frame's request channel and the receiver its answer
+/// lands on, without waiting for the answer — the shape a **parked** call needs,
+/// because the answer is owed by the lookup and not by the call.
+fn dlg_post_scene_call(frame: &TerrainFrame, call: SceneCall) -> mpsc::Receiver<SceneAnswer> {
+    let (tx, rx) = mpsc::channel();
+    frame
+        .request(Request::ScriptScene { call, reply: tx })
+        .expect("the frame is running");
+    rx
+}
+
+/// The job the queue holds by the deadline. A parked call posts its job and
+/// answers nothing, so a test that reads the queue straight away races the
+/// frame's loop for it; the wait is the region worker's own polling shape.
+fn dlg_job(inbox: &mut OwnerNameInbox, name: &str) -> OwnerNameJob {
+    let deadline = Instant::now() + DLG_WAIT;
+    loop {
+        match inbox.try_recv() {
+            Ok(job) => return job,
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                assert!(
+                    Instant::now() < deadline,
+                    "{name}: the call posted no owner-name job for the region to answer"
+                );
+                std::thread::sleep(DLG_TICK);
+            }
+            Err(other) => panic!("{name}: the owner-name queue {other:?}"),
+        }
+    }
+}
+
+/// One parked text-box call end to end, in the order the pin runs it: the call
+/// posts its lookup and answers nothing, the region's worker takes the job and
+/// posts the answer back, and only then does the parked call get `LSLSystemAPI.cs`
+/// 1787's second — whatever the lookup gave and whatever the send did.
+///
+/// The receiver is read **after** the answer, which is what FIX 4 witnesses: a
+/// script that resumed at the queueing would be running its own next statement
+/// before the viewer saw the prompt, and this function cannot express that
+/// ordering because the answer it returns is the one the frame sent last. The
+/// ordering itself is [`the_script_resumes_after_the_lookup_and_not_after_the_queue`]'s.
+fn dlg_parked_text_box_call(
+    frame: &TerrainFrame,
+    call: SceneCall,
+    inbox: &mut OwnerNameInbox,
+    answer: Option<(String, String)>,
+    name: &str,
+) -> SceneAnswer {
+    let rx = dlg_post_scene_call(frame, call);
+    let job = dlg_job(inbox, name);
+    frame
+        .owner_name_resolved(job, answer)
+        .expect("the frame is running");
+    rx.recv_timeout(DLG_WAIT)
+        .unwrap_or_else(|error| panic!("{name}: the parked call was not answered: {error}"))
+}
+
+/// What a run with the owner-name worker's thread beside it gives back.
+struct DlgRun {
+    outcome: RegionScriptOutcome,
+    notes: Vec<RegionNote>,
+    /// The queue, back for the caller to drain: the responder thread took it for
+    /// the run's length and hands it back whole.
+    inbox: OwnerNameInbox,
+    /// Every job the run posted, forwarded before the thread answered it, so a
+    /// test can read a job's fields without racing the thread for them.
+    jobs: Vec<OwnerNameJob>,
+}
+
+/// [`dlg_start`], with the region's owner-name worker's own shape running beside
+/// it: a thread that takes each job the queue holds and posts the answer back on
+/// the frame, which is what sends the deferred box and releases the parked call.
+///
+/// [`dlg_start`] alone **deadlocks** on every text-box section now that the call
+/// parks (FIX 4): the start's hold lands when the first drive completes, and a
+/// drive that blocks completes only after whatever unblocks it — the deadlock
+/// `docs/found/Q376.md` records, which is why the notecard replay answers its
+/// own synchronous reads from a thread too (`notecard_sync_replay.rs`
+/// 1092-1130). The thread is the frame's `Arc`, for the same reason the builders
+/// hand back an `Arc<TerrainFrame>`: the worker holds one (`owner_name_drive.rs`'s
+/// `run` takes the same `Arc`).
+fn dlg_start_answering(
+    frame: &Arc<TerrainFrame>,
+    section: &DlgSection,
+    inbox: OwnerNameInbox,
+    answer: Option<(String, String)>,
+    name: &str,
+) -> DlgRun {
+    let _limits = crate::parcels::limits_lock();
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let (job_tx, job_rx) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let name = name.to_owned();
+    let responder = {
+        let frame = Arc::clone(frame);
+        let stop = Arc::clone(&stop);
+        let answer = answer.clone();
+        let name = name.clone();
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + DLG_WAIT;
+            let mut inbox = inbox;
+            loop {
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                match inbox.try_recv() {
+                    Ok(job) => {
+                        let _ = job_tx.send(job.clone());
+                        frame
+                            .owner_name_resolved(job, answer.clone())
+                            .expect("the frame is running");
+                    }
+                    Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                        assert!(
+                            Instant::now() < deadline,
+                            "{name}: the run posted no owner-name job for the region to answer"
+                        );
+                        std::thread::sleep(DLG_TICK);
+                    }
+                    Err(other) => panic!("{name}: the owner-name queue {other:?}"),
+                }
+            }
+            inbox
+        })
+    };
+    let outcome = frame
+        .start_region_script(
+            RegionScriptItem {
+                item_id: Uuid::from_u128(DLG_ITEM),
+                part_id: section.prim,
+                asset_id: Uuid::nil(),
+            },
+            section.source().as_bytes(),
+            true,
+            sink,
+            shipped_layout(),
+        )
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    stop.store(true, Ordering::Release);
+    let inbox = responder.join().expect("the responder ran");
+    let mut jobs = Vec::new();
+    while let Ok(job) = job_rx.try_recv() {
+        jobs.push(job);
+    }
+    // The send runs on the frame's loop when the answer lands, and the parked
+    // call's reply is what releases the script; both are behind the drive that
+    // the start's hold waited for, but the frame's own frames are what put the
+    // packet on the door, and a test reading the door next has to see it there.
+    wait_frames(frame, 3);
+    let mut notes = Vec::new();
+    let mut wait = DLG_WAIT;
+    while let Ok(note) = rx.recv_timeout(wait) {
+        notes.push(note);
+        wait = DLG_SETTLE;
+    }
+    DlgRun {
+        outcome,
+        notes,
+        inbox,
+        jobs,
+    }
+}
+
 /// The owner's name the recording carries, as the pair the region's owner-name
 /// worker would have resolved for the recording's one root.
 ///
@@ -1060,40 +1262,6 @@ fn dlg_owner_pair(recording: &[DlgSection]) -> (String, String) {
         name(send.owner_first.clone()),
         name(send.owner_last.clone()),
     )
-}
-
-/// Drain the frame's owner-name queue and answer every job with `answer`, the
-/// way the region's worker does with the job it took.
-///
-/// Q368's send leaves the frame as a job and lands on a later frame, so a replay
-/// that reads the door has to answer the queue first. The call was already
-/// answered with the pin's 1 s by the time a job is in the queue: the bridge
-/// answers one call at a time and has no shape for a call held open across an
-/// I/O wait (`ferroan_scripting::scene::SceneBridge`), so what this witnesses is
-/// the pair the answer carries and not the sleep's ordering.
-///
-/// The inbox is the caller's and stays alive for the run — dropping it would
-/// close the queue every later call in the test posts to — and the count is
-/// returned so a caller can say how many jobs the run posted.
-fn dlg_answer_owners(
-    frame: &TerrainFrame,
-    inbox: &mut OwnerNameInbox,
-    answer: Option<(String, String)>,
-    name: &str,
-) -> usize {
-    let mut answered = 0;
-    while let Ok(job) = inbox.try_recv() {
-        frame
-            .owner_name_resolved(job, answer.clone())
-            .expect("the frame is running");
-        answered += 1;
-    }
-    assert!(
-        answered > 0,
-        "{name}: the call posted no owner-name job for the region to answer"
-    );
-    wait_frames(frame, 3);
-    answered
 }
 
 /// A reach the frame holds and nothing calls. These witnesses answer the jobs
@@ -1742,20 +1910,25 @@ fn the_absent_avatar_is_neither_sent_nor_shouted() {
 
 /// The text box's send: the module's capture compared field for field — the
 /// avatar, the message, the channel, the prim's name and id and the part's
-/// owner — with nobody seated. The capture records those six fields of what the
-/// module handed `LLClientView.SendTextBoxRequest` and no owner name pair
-/// (`tools/script-oracle/Sets/Dialog.cs` 217, 707-713), so the pair this test
-/// answers with is the one `dialog-present` recorded for the same owner key —
-/// the only place in the recording a resolved pair appears — and the bytes it
-/// encodes to are witnessed by `fixtures/dialog-bytes/dialog-bytes.txt`'s
+/// owner — with the recording's target seated. The capture records those six
+/// fields of what the module handed `LLClientView.SendTextBoxRequest` and no
+/// owner name pair (`tools/script-oracle/Sets/Dialog.cs` 217, 707-713), so the
+/// pair this test answers with is the one `dialog-present` recorded for the same
+/// owner key — the only place in the recording a resolved pair appears — and the
+/// bytes it encodes to are witnessed by `fixtures/dialog-bytes/dialog-bytes.txt`'s
 /// `ll-textbox-basic`.
 ///
-/// The absent seat is Q368's fix and not an omission. The pin's `GetOwnerName`
-/// (`SceneObjectGroup.cs` 6973-6998 at Pin10) reads the group record for a
-/// group-owned root and the account service otherwise and never the presence,
-/// so an owner this region holds no viewer for still gets its box; the gate the
-/// frame used to run read that presence and dropped the box, which is the
-/// divergence the review's FIX names.
+/// The seat is the **target's** and not the owner's, and the two are different
+/// questions. The target is seated because `DialogModule.SendTextBoxToUser`
+/// (166-178 at Pin10) reads `GetScenePresence(avatarid)` at 169 and returns on a
+/// null before the lookup at 172, so a call naming a viewer this region holds no
+/// presence for sends nothing and still takes 1787's second — FIX 2's gate, and
+/// the probe the review ran measured it. The owner is deliberately **not**
+/// seated: the pin's `GetOwnerName` (`SceneObjectGroup.cs` 6973-6998) reads the
+/// group record for a group-owned root and the account service otherwise and
+/// never the presence, so an owner this region holds no viewer for still gets
+/// its box; the gate the frame used to run read that presence and dropped it,
+/// which is the divergence Q368's first round fixed.
 #[test]
 fn the_text_box_send_section_matches_the_phlox_recording() {
     let recording = dlg_recording();
@@ -1763,23 +1936,30 @@ fn the_text_box_send_section_matches_the_phlox_recording() {
     assert!(section.module, "textbox-send: the pin ran without a module");
     let door = Arc::new(SpyDoor::default());
     let frame = dlg_frame(section, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
-    let mut inbox = dlg_owner_inbox(&frame);
-    let (outcome, notes) = dlg_start(&frame, section);
-    dlg_assert("textbox-send", &outcome, section);
-    dlg_assert_alive("textbox-send", &notes);
-    assert!(
-        door.taken_boxes().is_empty(),
-        "textbox-send: the box went before the region answered the lookup"
-    );
-    let answered = dlg_answer_owners(
+    let pair = dlg_owner_pair(&recording);
+    // The seat's look is not read on this path — `llTextBox` takes the owner's
+    // pair from the lookup and not from the presence — so the family's usual
+    // test pair stands in for the recording's owner.
+    dlg_seat(
         &frame,
-        &mut inbox,
-        Some(dlg_owner_pair(&recording)),
+        Uuid::parse_str(DLG_TARGET).expect("the recording's target key"),
+        "testfirstname",
+        "testlastname",
+    );
+    let run = dlg_start_answering(
+        &frame,
+        section,
+        dlg_owner_inbox(&frame),
+        Some(pair.clone()),
         "textbox-send",
     );
+    dlg_assert("textbox-send", &run.outcome, section);
+    dlg_assert_alive("textbox-send", &run.notes);
     assert_eq!(
-        answered, 1,
-        "textbox-send: one call posted {answered} owner-name jobs, and the script calls once"
+        run.jobs.len(),
+        1,
+        "textbox-send: one call posted {} owner-name jobs, and the script calls once",
+        run.jobs.len()
     );
     let sent = door.taken_boxes();
     assert_eq!(
@@ -1793,7 +1973,6 @@ fn the_text_box_send_section_matches_the_phlox_recording() {
         send,
         section.tbox.as_ref().expect("textbox-send: no record"),
     );
-    let pair = dlg_owner_pair(&recording);
     assert_eq!(
         (send.owner_first.as_str(), send.owner_last.as_str()),
         (pair.0.as_str(), pair.1.as_str()),
@@ -1809,21 +1988,44 @@ fn the_text_box_send_section_matches_the_phlox_recording() {
 /// 1024-1037 records — and the same branch is the one it takes: no send, no
 /// shout, and the script parks exactly as long. What the branch is no longer
 /// decided by is the owner's presence.
+///
+/// The **target** is seated, as the send section's is: the miss is 172's and not
+/// 169's, and a call the presence gate turned away would take the same silent
+/// branch for a different reason and pass without witnessing it.
 #[test]
 fn a_lookup_miss_sends_no_text_box_and_still_sleeps() {
     let recording = dlg_recording();
     let section = dlg_section(&recording, "textbox-send");
     let door = Arc::new(SpyDoor::default());
     let frame = dlg_frame(section, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
-    let mut inbox = dlg_owner_inbox(&frame);
-    let (outcome, notes) = dlg_start(&frame, section);
-    dlg_assert("textbox-send", &outcome, section);
-    dlg_assert_alive("textbox-send", &notes);
+    // The seat's look is not read on this path — `llTextBox` takes the owner's
+    // pair from the lookup and not from the presence — so the family's usual
+    // test pair stands in for the recording's owner.
+    dlg_seat(
+        &frame,
+        Uuid::parse_str(DLG_TARGET).expect("the recording's target key"),
+        "testfirstname",
+        "testlastname",
+    );
+    let run = dlg_start_answering(
+        &frame,
+        section,
+        dlg_owner_inbox(&frame),
+        None,
+        "textbox-send",
+    );
+    dlg_assert("textbox-send", &run.outcome, section);
+    dlg_assert_alive("textbox-send", &run.notes);
     assert_eq!(
         section.wake, "1000",
         "textbox-send: the recording does not carry the send's sleep"
     );
-    dlg_answer_owners(&frame, &mut inbox, None, "textbox-send");
+    assert_eq!(
+        run.jobs.len(),
+        1,
+        "textbox-send: the miss was not a lookup at all ({} jobs)",
+        run.jobs.len()
+    );
     assert!(
         door.taken_boxes().is_empty(),
         "a lookup the region answered with no pair was sent a text box"
@@ -1847,14 +2049,30 @@ fn a_lookup_miss_sends_no_text_box_and_still_sleeps() {
 /// region never opened, so a job would sit in it, and a queue that fills reports
 /// `region.owner-name-jobs` about a region that installed nothing — a bound read
 /// as a fault rather than as a stance.
+///
+/// The target is seated, and the call still parks on nothing: the reach gate
+/// stands **after** FIX 2's presence gate at `DialogModule.cs` 169, so a call
+/// this region holds no viewer for answers there and this test would pass without
+/// ever reaching the stance it names.
 #[test]
 fn a_region_with_no_owner_reach_sends_no_box_and_still_sleeps() {
     let recording = dlg_recording();
     let section = dlg_section(&recording, "textbox-send");
     let door = Arc::new(SpyDoor::default());
     let frame = dlg_frame(section, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
+    // The seat's look is not read on this path — `llTextBox` takes the owner's
+    // pair from the lookup and not from the presence — so the family's usual
+    // test pair stands in for the recording's owner.
+    dlg_seat(
+        &frame,
+        Uuid::parse_str(DLG_TARGET).expect("the recording's target key"),
+        "testfirstname",
+        "testlastname",
+    );
     // No `set_owner_names` and no `dlg_owner_inbox`: the frame's reach stays
-    // `None`, which is the stance a start with neither service installs.
+    // `None`, which is the stance a start with neither service installs. The
+    // call answers with 1787's second and queues nothing, so no responder thread
+    // is needed and `dlg_start` does not deadlock.
     let (outcome, notes) = dlg_start(&frame, section);
     dlg_assert("textbox-send", &outcome, section);
     dlg_assert_alive("textbox-send", &notes);
@@ -1882,30 +2100,52 @@ fn a_region_with_no_owner_reach_sends_no_box_and_still_sleeps() {
     );
 }
 
-/// What leaves the frame on a text box, read before anything answers it: the
-/// job's two keys and the deferred send's six fields. The region reads the keys
-/// off the job — `SceneObjectGroup.GetOwnerName` (6973-6998 at Pin10) takes the
-/// **root**'s `OwnerID` and `GroupID` and runs the group record for a
-/// group-owned root, the recording's one prim being its own root, so its pair is
-/// the pair a child's root would supply
+/// What leaves the frame on a text box: the job's two keys and the deferred
+/// send's six fields. The region reads the keys off the job — `SceneObjectGroup.GetOwnerName`
+/// (6973-6998 at Pin10) takes the **root**'s `OwnerID` and `GroupID` and runs the
+/// group record for a group-owned root, the recording's one prim being its own
+/// root, so its pair is the pair a child's root would supply
 /// (`a_child_prims_lookup_keys_come_from_its_root`) — and the send carries the
 /// host's fields the part gave at 1786, so a part deleted or renamed while the
 /// lookup runs still sends what the recording says was sent, as the pin's
-/// already-queued packet does. The door has seen nothing at this point: the send
-/// is the answer's and not the call's.
+/// already-queued packet does. The job is read off the run's own record of what
+/// it posted, forwarded before the responder answered it; the run answers with no
+/// pair, so the door has seen nothing and the send is witnessed as the answer's
+/// and not the call's.
 #[test]
 fn the_owner_name_job_carries_the_part_s_keys_and_the_deferred_send() {
     let recording = dlg_recording();
     let section = dlg_section(&recording, "textbox-send");
     let door = Arc::new(SpyDoor::default());
     let frame = dlg_frame(section, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
-    let mut inbox = dlg_owner_inbox(&frame);
-    let (outcome, notes) = dlg_start(&frame, section);
-    dlg_assert("textbox-send", &outcome, section);
-    dlg_assert_alive("textbox-send", &notes);
-    let job = inbox
-        .try_recv()
-        .expect("textbox-send: the call posted no owner-name job");
+    // The seat's look is not read on this path — `llTextBox` takes the owner's
+    // pair from the lookup and not from the presence — so the family's usual
+    // test pair stands in for the recording's owner.
+    dlg_seat(
+        &frame,
+        Uuid::parse_str(DLG_TARGET).expect("the recording's target key"),
+        "testfirstname",
+        "testlastname",
+    );
+    let run = dlg_start_answering(
+        &frame,
+        section,
+        dlg_owner_inbox(&frame),
+        None,
+        "textbox-send",
+    );
+    dlg_assert("textbox-send", &run.outcome, section);
+    dlg_assert_alive("textbox-send", &run.notes);
+    let [job] = run.jobs.as_slice() else {
+        panic!(
+            "textbox-send: one call posted {} owner-name jobs",
+            run.jobs.len()
+        );
+    };
+    assert!(
+        door.taken_boxes().is_empty(),
+        "a lookup the region answered with no pair was sent a text box"
+    );
     let want = section.tbox.as_ref().expect("textbox-send: no record");
     assert_eq!(
         job.owner, section.owner,
@@ -1953,6 +2193,12 @@ fn the_owner_name_job_carries_the_part_s_keys_and_the_deferred_send() {
 /// ran. The packet's three fields stay the calling part's, because 1786 passes
 /// `m_host`'s name, UUID and owner: the child names itself and the root
 /// supplies the identity.
+///
+/// The call is posted and not waited on, because it **parks** (FIX 4) and the
+/// job it posted is what this test reads: the answer comes last, after the job,
+/// which is the order the pin runs in. The target is seated for FIX 2's gate,
+/// which stands before the lookup and would post no job at all for a viewer this
+/// frame holds no seat for.
 #[test]
 fn a_child_prims_lookup_keys_come_from_its_root() {
     let owner = Uuid::from_u128(DLG_LINK_OWNER);
@@ -1960,18 +2206,14 @@ fn a_child_prims_lookup_keys_come_from_its_root() {
     let door = Arc::new(SpyDoor::default());
     let frame = dlg_linked_frame(Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
     let mut inbox = dlg_owner_inbox(&frame);
-    assert_eq!(
-        dlg_scene_call(&frame, dlg_text_box_call(child)),
-        SceneAnswer::ValueDelayed {
-            value: SceneValue::Void,
-            sleep_ms: 1000,
-            shout: None,
-        },
-        "the child's call was not answered with the pin's 1 s"
+    dlg_seat(
+        &frame,
+        Uuid::parse_str(DLG_TARGET).expect("the recording's target key"),
+        "testfirstname",
+        "testlastname",
     );
-    let job = inbox
-        .try_recv()
-        .expect("the child's call posted no owner-name job");
+    let rx = dlg_post_scene_call(&frame, dlg_text_box_call(child));
+    let job = dlg_job(&mut inbox, "the child's call");
     assert_eq!(
         job.owner, owner,
         "the job's owner key is not the calling part's owner"
@@ -1999,123 +2241,150 @@ fn a_child_prims_lookup_keys_come_from_its_root() {
         door.taken_boxes().is_empty(),
         "the box went before the region answered the lookup"
     );
-}
-
-/// The queue's depth and its readout. `OWNER_NAME_JOBS` jobs in flight and the
-/// next call refused: the refusal is Ferroan's bound and not the pin's, whose
-/// module bounds nothing, and it reports through `ferroan_diag::refuse` with the
-/// id's own row under `docs/limits/region.owner-name-jobs.md` — the shape every
-/// other off-frame queue in this frame takes. The script still takes its 1 s on
-/// the refused call, because 1787's sleep follows whatever the send answered and
-/// a refused send is the pin's false branch. The jobs stay in the queue: nobody
-/// answers them here, so the depth is reached by posting and not by waiting.
-#[test]
-fn the_owner_name_queue_refuses_at_its_depth_and_reports_the_limit() {
-    let recording = dlg_recording();
-    let section = dlg_section(&recording, "textbox-send");
-    let door = Arc::new(SpyDoor::default());
-    let frame = dlg_frame(section, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
-    let mut inbox = dlg_owner_inbox(&frame);
-    let before = dlg_owner_name_refusals();
-    let call = || SceneCall {
-        func: SCENE_TEXT_BOX,
-        session: SessionId::Item(Uuid::nil()),
-        owner: SceneOwner::Part(section.prim),
-        item: None,
-        args: SceneArgs {
-            texts: vec![
-                b"00000000-0000-0000-0000-000036700001".to_vec(),
-                b"the message".to_vec(),
-            ],
-            ints: vec![5],
-            ..SceneArgs::default()
-        },
-    };
-    for _ in 0..OWNER_NAME_JOBS {
-        assert_eq!(
-            dlg_scene_call(&frame, call()),
-            SceneAnswer::ValueDelayed {
-                value: SceneValue::Void,
-                sleep_ms: 1000,
-                shout: None,
-            },
-            "a call under the depth was not answered with the pin's 1 s"
-        );
-    }
+    frame
+        .owner_name_resolved(job, None)
+        .expect("the frame is running");
     assert_eq!(
-        dlg_owner_name_refusals(),
-        before,
-        "a call under the depth reported the bound"
-    );
-    assert_eq!(
-        dlg_scene_call(&frame, call()),
+        rx.recv_timeout(DLG_WAIT)
+            .expect("the parked call was not answered"),
         SceneAnswer::ValueDelayed {
             value: SceneValue::Void,
             sleep_ms: 1000,
             shout: None,
         },
-        "the call at the bound stopped the script's sleep"
+        "the child's call was not answered with the pin's 1 s"
+    );
+}
+
+/// One deferral at a time — which is also why the queue's depth is no longer
+/// reachable through `llTextBox`. FIX 4 parks the call, the region runs one
+/// script thread (D6) and the bridge refuses a second concurrent caller
+/// (`ferroan_scripting::scene::FrameBridge::in_flight`), so a frame holds at most
+/// one parked text box and the queue at most one job: `OWNER_NAME_JOBS` is now
+/// defence in depth and not a bound a script can reach, and
+/// `docs/limits/region.owner-name-jobs.md` records that. The `Full` arm's
+/// readout stays in the frame beside the `Closed` arm's — no worker holds the
+/// queue, which a region shutdown can reach — because `try_send` has to be
+/// answered either way and a bound that reports nothing is a bound nobody can
+/// see hit.
+///
+/// What the guard answers is the pin's own false branch: a second `llTextBox`
+/// arriving while the first one's lookup is parked gets no send and no queueing
+/// behind it, and 1787's second — the pin's own second call would find the module
+/// busy and not queue behind the first.
+#[test]
+fn a_second_text_box_while_one_lookup_is_parked_queues_nothing() {
+    let recording = dlg_recording();
+    let section = dlg_section(&recording, "textbox-send");
+    let door = Arc::new(SpyDoor::default());
+    let frame = dlg_frame(section, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
+    let mut inbox = dlg_owner_inbox(&frame);
+    dlg_seat(
+        &frame,
+        Uuid::parse_str(DLG_TARGET).expect("the recording's target key"),
+        "testfirstname",
+        "testlastname",
+    );
+    let before = dlg_owner_name_refusals();
+    let parked = dlg_post_scene_call(&frame, dlg_text_box_call(section.prim));
+    let job = dlg_job(&mut inbox, "the parked call");
+    assert_eq!(
+        dlg_scene_call(&frame, dlg_text_box_call(section.prim)),
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: 1000,
+            shout: None,
+        },
+        "the call behind a parked one was not answered with the pin's 1 s"
     );
     assert_eq!(
         dlg_owner_name_refusals(),
-        before + 1,
-        "the bound at the queue's depth reported nothing through ferroan-diag"
+        before,
+        "the collision reported the queue's depth, which it did not reach"
     );
-    let mut admitted = 0;
-    while let Ok(_job) = inbox.try_recv() {
-        admitted += 1;
-    }
-    assert_eq!(
-        admitted, OWNER_NAME_JOBS,
-        "the queue holds {admitted} jobs and not the {} it was built for",
-        OWNER_NAME_JOBS
+    assert!(
+        matches!(
+            inbox.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ),
+        "a second job queued behind a parked call, and the landing answer would \
+         reply to the wrong script"
     );
     assert!(
         door.taken_boxes().is_empty(),
-        "the queue's depth sent a text box with nobody to answer it"
+        "the collision sent a text box with nobody to answer it"
+    );
+    frame
+        .owner_name_resolved(job, Some(dlg_owner_pair(&recording)))
+        .expect("the frame is running");
+    assert_eq!(
+        parked
+            .recv_timeout(DLG_WAIT)
+            .expect("the parked call was not answered"),
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: 1000,
+            shout: None,
+        },
+        "the parked call was not answered with the pin's 1 s"
+    );
+    assert_eq!(
+        door.taken_boxes().len(),
+        1,
+        "the parked call's own box did not go when its lookup was answered"
     );
 }
 
 /// The bound's new place. The text box's door refusal used to stop the script,
-/// because the send ran inside the call; the call is now answered with the pin's
-/// 1 s before the lookup leaves, so a refusal on the answer can only drop the
-/// box and leave the script running. `Bound` is Ferroan's own bound — the pin's
-/// module bounds nothing, and the production door answers `Ok(())` on every
-/// path, its `deliver` sending nothing to an unseated avatar and reporting no
-/// error — so what this witnesses is the frame surviving the refusal and the
-/// next call still being answered.
+/// because the send ran inside the call. The send is now the **answer's** (FIX
+/// 4), so a refusal on it can only drop the box: the parked call is owed
+/// `LSLSystemAPI.cs` 1787's second whatever the send did, which is the pin's own
+/// null-client case at `DialogModule.cs` 174-175 — the module writes through a
+/// `ControllingClient` it holds no bound on, and the script goes on. `Bound` is
+/// Ferroan's own bound and not the pin's: the production door answers `Ok(())`
+/// on every path, its `deliver_to` writing to the session it is handed and
+/// reporting no error — so what this witnesses is the frame surviving the
+/// refusal and the next call still being answered and parked.
 #[test]
 fn a_bound_refusal_after_the_lookup_leaves_the_frame_running() {
     let recording = dlg_recording();
     let section = dlg_section(&recording, "textbox-send");
     let frame = dlg_frame(section, Some(Arc::new(BoundDoor) as Arc<dyn DialogDoor>));
-    let mut inbox = dlg_owner_inbox(&frame);
-    let (outcome, notes) = dlg_start(&frame, section);
-    dlg_assert("textbox-send", &outcome, section);
-    dlg_assert_alive("textbox-send", &notes);
-    dlg_answer_owners(
+    let pair = dlg_owner_pair(&recording);
+    dlg_seat(
         &frame,
-        &mut inbox,
-        Some(dlg_owner_pair(&recording)),
+        Uuid::parse_str(DLG_TARGET).expect("the recording's target key"),
+        "testfirstname",
+        "testlastname",
+    );
+    let run = dlg_start_answering(
+        &frame,
+        section,
+        dlg_owner_inbox(&frame),
+        Some(pair.clone()),
         "textbox-send",
     );
+    dlg_assert("textbox-send", &run.outcome, section);
+    dlg_assert_alive("textbox-send", &run.notes);
+    let [job] = run.jobs.as_slice() else {
+        panic!(
+            "textbox-send: one call posted {} owner-name jobs",
+            run.jobs.len()
+        );
+    };
     assert_eq!(
-        dlg_scene_call(
+        job.send.avatar,
+        Uuid::parse_str(DLG_TARGET).expect("the recording's target key"),
+        "the refused send does not name the seated target"
+    );
+    let mut inbox = run.inbox;
+    assert_eq!(
+        dlg_parked_text_box_call(
             &frame,
-            SceneCall {
-                func: SCENE_TEXT_BOX,
-                session: SessionId::Item(Uuid::nil()),
-                owner: SceneOwner::Part(section.prim),
-                item: None,
-                args: SceneArgs {
-                    texts: vec![
-                        b"00000000-0000-0000-0000-000036700001".to_vec(),
-                        b"the message".to_vec(),
-                    ],
-                    ints: vec![5],
-                    ..SceneArgs::default()
-                },
-            },
+            dlg_text_box_call(section.prim),
+            &mut inbox,
+            Some(pair),
+            "the refused send",
         ),
         SceneAnswer::ValueDelayed {
             value: SceneValue::Void,
@@ -2123,6 +2392,189 @@ fn a_bound_refusal_after_the_lookup_leaves_the_frame_running() {
             shout: None,
         },
         "the bound refusal on the answer took the frame's loop down"
+    );
+}
+
+/// The review's probe, from the frame's end (FIX 2). It issued the call with its
+/// target absent, seated the target, completed the lookup, and measured a viewer
+/// receiving one dialog where Pin10 sends zero: `DialogModule.SendTextBoxToUser`
+/// reads `GetScenePresence(avatarid)` at 169 and returns on a null **before**
+/// the owner-name lookup at 172, so a call naming a viewer this region holds no
+/// presence for never reaches the module's body, queues no lookup, and owes only
+/// `LSLSystemAPI.cs` 1787's second.
+///
+/// The owner is seated beside the absent target on purpose. Seating the owner is
+/// what Q368's first round fixed — the pin's `GetOwnerName` never reads the
+/// presence, so an owner with no viewer still gets its box — and leaving the
+/// target out is what this test measures: the two presences are different
+/// questions and the frame used to read the wrong one. Seating the target *after*
+/// the call changes nothing, because the pin's `sp` was null at 169 and its body
+/// returned.
+#[test]
+fn a_text_box_to_a_viewer_with_no_seat_is_neither_sent_nor_queued() {
+    let recording = dlg_recording();
+    let section = dlg_section(&recording, "textbox-send");
+    let door = Arc::new(SpyDoor::default());
+    let frame = dlg_frame(section, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
+    dlg_seat(&frame, section.owner, "testfirstname", "testlastname");
+    let mut inbox = dlg_owner_inbox(&frame);
+    let before = dlg_owner_name_refusals();
+    assert_eq!(
+        dlg_scene_call(&frame, dlg_text_box_call(section.prim)),
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: 1000,
+            shout: None,
+        },
+        "the absent target's call was not answered with the pin's 1 s"
+    );
+    assert!(
+        matches!(
+            inbox.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ),
+        "a call the presence gate turned away still queued an owner-name lookup"
+    );
+    assert_eq!(
+        dlg_owner_name_refusals(),
+        before,
+        "the presence gate reported the queue's bound"
+    );
+    let late = dlg_seat_with_feed(
+        &frame,
+        Uuid::parse_str(DLG_TARGET).expect("the recording's target key"),
+        "testfirstname",
+        "testlastname",
+    );
+    wait_frames(&frame, 3);
+    assert!(
+        dlg_dialogs_on(&late).is_empty(),
+        "a viewer seated after the call took the box the pin sends to no one"
+    );
+    assert!(
+        door.taken_boxes().is_empty(),
+        "a viewer seated after the call took the box the pin sends to no one"
+    );
+}
+
+/// FIX 4's ordering on a parked call: the script resumes after the send or the
+/// lookup miss and not after the queueing.
+///
+/// `LSLSystemAPI.cs` 1786-1787 at Pin10 `7dbaf74dd6` calls the module and only
+/// then sleeps, and the module's own send is the lookup's answer
+/// (`DialogModule.cs` 170-175), so a frame that answered the call when it took
+/// the job let the script run its next statement — and, on a lookup slower than a
+/// second, remove its reply listener — before the viewer saw the prompt. The
+/// frame now parks the call and the answer is owed when the worker's reply lands,
+/// which is the shape Q376's synchronous notecard read takes and the one
+/// `SyscallShim.cs` 1145-1150 at Pin10 parks a script with for a synchronous read.
+///
+/// The witness needs no timing: the job landing in the queue proves the frame
+/// took the call, and the receiver proving empty at that instant proves the call
+/// was not answered while the lookup was still outstanding.
+#[test]
+fn the_script_resumes_after_the_lookup_and_not_after_the_queue() {
+    let recording = dlg_recording();
+    let section = dlg_section(&recording, "textbox-send");
+    let door = Arc::new(SpyDoor::default());
+    let frame = dlg_frame(section, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
+    let mut inbox = dlg_owner_inbox(&frame);
+    dlg_seat(
+        &frame,
+        Uuid::parse_str(DLG_TARGET).expect("the recording's target key"),
+        "testfirstname",
+        "testlastname",
+    );
+    let rx = dlg_post_scene_call(&frame, dlg_text_box_call(section.prim));
+    let job = dlg_job(&mut inbox, "the parked call");
+    assert!(
+        matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+        "the call was answered while its lookup was still in the queue, so the \
+         script resumed before the viewer saw the prompt"
+    );
+    assert!(
+        door.taken_boxes().is_empty(),
+        "the box went before the region answered the lookup"
+    );
+    frame
+        .owner_name_resolved(job, Some(dlg_owner_pair(&recording)))
+        .expect("the frame is running");
+    assert_eq!(
+        rx.recv_timeout(DLG_WAIT)
+            .expect("the parked call was not answered"),
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: 1000,
+            shout: None,
+        },
+        "the parked call did not take the pin's 1 s once the lookup answered"
+    );
+    wait_frames(&frame, 3);
+    assert_eq!(
+        door.taken_boxes().len(),
+        1,
+        "the send the parked call was answered for never reached the door"
+    );
+}
+
+/// FIX 2's binding on a parked call, on the production door and the review's own
+/// probe: the target leaves while the lookup runs and a different viewer takes
+/// its key — a re-attach — and the box goes to the feed the seat held at the
+/// call and not to the one that holds the key on the answer.
+///
+/// The pin never reaches the second viewer. `sp` was the departing presence at
+/// `DialogModule.cs` 169 and 174-175 write through `sp.ControllingClient`, the
+/// client the module captured when it settled the viewer, so a viewer who arrives
+/// during the lookup is a viewer the pin sends nothing to. Reading the registry
+/// again on the answer — which is what the frame used to do — names whichever
+/// viewer holds the key then, and that is the box the review measured.
+#[test]
+fn a_box_issued_before_a_viewer_arrived_never_reaches_them() {
+    let recording = dlg_recording();
+    let section = dlg_section(&recording, "textbox-send");
+    // The production door, the one `scene_open` opens every scene with: the
+    // subject here is which feed a send lands on, and a spy door has no feeds.
+    let frame = dlg_bare_frame(section);
+    let target = Uuid::parse_str(DLG_TARGET).expect("the recording's target key");
+    let first = dlg_seat_with_feed(&frame, target, "testfirstname", "testlastname");
+    let mut inbox = dlg_owner_inbox(&frame);
+    let rx = dlg_post_scene_call(&frame, dlg_text_box_call(section.prim));
+    let job = dlg_job(&mut inbox, "the parked call");
+    // The target leaves and a different viewer takes its key, both while the
+    // lookup is still outstanding.
+    frame
+        .remove(target)
+        .unwrap()
+        .blocking_wait()
+        .expect("the frame is running");
+    let late = dlg_seat_with_feed(&frame, target, "testfirstname", "testlastname");
+    assert!(
+        !Arc::ptr_eq(&first, &late),
+        "the re-attached viewer holds the feed the call resolved, and the test \
+         would witness nothing"
+    );
+    frame
+        .owner_name_resolved(job, Some(dlg_owner_pair(&recording)))
+        .expect("the frame is running");
+    assert_eq!(
+        rx.recv_timeout(DLG_WAIT)
+            .expect("the parked call was not answered"),
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: 1000,
+            shout: None,
+        },
+        "the parked call did not take the pin's 1 s once the lookup answered"
+    );
+    wait_frames(&frame, 3);
+    assert_eq!(
+        dlg_dialogs_on(&first).len(),
+        1,
+        "the feed the seat held at the call took no box"
+    );
+    assert!(
+        dlg_dialogs_on(&late).is_empty(),
+        "a viewer seated after the call took the box the pin sends to no one"
     );
 }
 
@@ -2164,15 +2616,26 @@ fn the_zero_key_sleeps_without_sending() {
 #[test]
 fn the_cut_sections_hash_their_message() {
     let recording = dlg_recording();
+    let pair = dlg_owner_pair(&recording);
     for name in ["textbox-1024", "textbox-1025"] {
         let section = dlg_section(&recording, name);
         let door = Arc::new(SpyDoor::default());
         let frame = dlg_frame(section, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
-        let mut inbox = dlg_owner_inbox(&frame);
-        let (outcome, notes) = dlg_start(&frame, section);
-        dlg_assert(name, &outcome, section);
-        dlg_assert_alive(name, &notes);
-        dlg_answer_owners(&frame, &mut inbox, Some(dlg_owner_pair(&recording)), name);
+        dlg_seat(
+            &frame,
+            Uuid::parse_str(DLG_TARGET).expect("the recording's target key"),
+            "testfirstname",
+            "testlastname",
+        );
+        let run = dlg_start_answering(
+            &frame,
+            section,
+            dlg_owner_inbox(&frame),
+            Some(pair.clone()),
+            name,
+        );
+        dlg_assert(name, &run.outcome, section);
+        dlg_assert_alive(name, &run.notes);
         let sent = door.taken_boxes();
         assert_eq!(sent.len(), 1, "{name}: the handler did not send");
         let want = section.tbox.as_ref().expect("{name}: no record");
@@ -2443,9 +2906,9 @@ fn a_child_avatar_is_not_sent_a_dialog() {
 /// Each family's own send reaches its own handler's bound.
 ///
 /// The text box is not one of the three any more. Q368 moves its send off the
-/// call and onto the answer, so by the time a bound can refuse it the script has
-/// already been answered with the pin's 1 s and cannot be stopped: that refusal
-/// drops the box and is
+/// call and onto the answer, and the call now **parks** across the lookup, so by
+/// the time a bound can refuse it the script is parked on the reply and the
+/// refusal drops the box and still owes the script its 1 s: that refusal is
 /// [`a_bound_refusal_after_the_lookup_leaves_the_frame_running`].
 #[test]
 fn a_bound_refusal_stops_the_script() {

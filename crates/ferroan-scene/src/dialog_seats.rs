@@ -25,6 +25,18 @@
 //! send wakes the circuit, and no send runs under a lock the frame thread also
 //! takes.
 //!
+//! The text box is the one send that does not look its seat up at send time.
+//! `DialogModule.SendTextBoxToUser` (166-178 at Pin10) reads `GetScenePresence`
+//! at 169, resolves the owner's name at 172 and writes through **that**
+//! `sp.ControllingClient` at 174-175, so the viewer is settled before the lookup
+//! and the send reaches the client the lookup started with. Q368 runs the lookup
+//! off the frame thread, which puts the deferral between 169 and 174; the frame
+//! therefore takes the feed out of this registry at the call — where the pin
+//! reads the presence — carries it to the answer, and the door writes to it
+//! ([`ViewerDoor::deliver_to`]). A uuid resolved again on the answer names
+//! whichever viewer holds the key then, which is how a target seated while the
+//! lookup ran came to receive a box the pin sends to no one.
+//!
 //! An unseated avatar answers `Ok(())` and sends nothing, and no packet is
 //! built for it. That is the pin's own case rather than a refusal: the null
 //! `ControllingClient` throws inside the bodies' `NullReferenceException`
@@ -69,10 +81,21 @@ impl ViewerSeats {
     }
 
     /// The seated viewer's feed, and nothing for an avatar the region holds no
-    /// viewer for. The only reader in production is [`ViewerDoor::deliver`];
-    /// the tests read it the same way, so a seat's presence or absence is what
+    /// viewer for.
+    ///
+    /// Two readers in production. [`ViewerDoor::deliver`] takes it for the three
+    /// family sends that run inside their call, where the pin resolves the
+    /// presence and writes in one body. [`crate::frame::Scene::scene_text_box`]
+    /// takes it as the gate at the call and carries the feed it found to the
+    /// answer, because the pin's `SendTextBoxToUser` reads `GetScenePresence`
+    /// (169 at Pin10) before the owner-name lookup (172) and writes through that
+    /// same `sp.ControllingClient` (174-175): a uuid looked up again on the
+    /// answer names whichever viewer holds the key then, and a target seated
+    /// while the lookup ran would be sent a box the pin sends to no one.
+    ///
+    /// The tests read it the same way, so a seat's presence or absence is what
     /// every claim here is about and no count of them is owed.
-    fn feed(&self, agent: &Uuid) -> Option<Arc<ViewerFeed>> {
+    pub(crate) fn feed(&self, agent: &Uuid) -> Option<Arc<ViewerFeed>> {
         self.lock().get(agent).cloned()
     }
 
@@ -112,7 +135,21 @@ impl ViewerDoor {
         let Some(feed) = self.seats.feed(avatar) else {
             return Ok(());
         };
-        feed.send_avatar_packet(build());
+        self.deliver_to(&feed, build)
+    }
+
+    /// One send to one session the caller resolved before it deferred, which is
+    /// the pin's `sp.ControllingClient.Send...` (174-175 at Pin10): the client
+    /// the presence found at 169 carries, and not whichever one holds the key
+    /// when the send runs. There is nothing to look up and nothing to refuse —
+    /// the feed is the seat's own value, held by the caller for as long as the
+    /// lookup takes.
+    fn deliver_to(
+        &self,
+        session: &Arc<ViewerFeed>,
+        build: impl FnOnce() -> AvatarPacket,
+    ) -> Result<(), DoorError> {
+        session.send_avatar_packet(build());
         Ok(())
     }
 }
@@ -125,9 +162,15 @@ impl DialogDoor for ViewerDoor {
         })
     }
 
-    /// `SendTextBoxRequest` (13455-13484) for the avatar `llTextBox` named.
-    fn send_text_box_to_user(&self, request: &TextBoxRequest) -> Result<(), DoorError> {
-        self.deliver(&request.avatar, || {
+    /// `SendTextBoxRequest` (13455-13484) for the avatar `llTextBox` named,
+    /// written to the session the gate at `DialogModule.cs` 169 resolved rather
+    /// than to a seat looked up again.
+    fn send_text_box_request(
+        &self,
+        request: &TextBoxRequest,
+        session: &Arc<ViewerFeed>,
+    ) -> Result<(), DoorError> {
+        self.deliver_to(session, || {
             AvatarPacket::ScriptDialog(Box::new(text_box_dialog(request)))
         })
     }
@@ -289,7 +332,7 @@ mod tests {
         );
         assert!(door.send_dialog(&dialog_request(avatar)).is_ok());
         assert!(
-            door.send_text_box_to_user(&text_box_request(avatar))
+            door.send_text_box_request(&text_box_request(avatar), &feed)
                 .is_ok()
         );
         assert!(door.send_url_to_user(&url_request(avatar)).is_ok());
@@ -372,19 +415,68 @@ mod tests {
     /// nothing: the pin's null `ControllingClient` inside its
     /// `NullReferenceException` guard, which leaves the handler's sleep due and
     /// reports no refusal.
+    ///
+    /// The text box is not one of the three any more. Its send is bound to the
+    /// session the caller resolved before it deferred, so there is no unseated
+    /// case left for the door to answer here —
+    /// [`the_text_box_writes_to_the_session_it_is_given`] carries the shape that
+    /// replaced it, and `Scene::scene_text_box` gates on this registry at the
+    /// call, so a target the region holds no viewer for never queues a job.
     #[test]
     fn an_unseated_avatar_answers_ok_and_sends_nothing() {
         let door = ViewerDoor::new(Arc::new(ViewerSeats::default()));
         let avatar = Uuid::from_u128(999);
         assert!(door.send_dialog(&dialog_request(avatar)).is_ok());
-        assert!(
-            door.send_text_box_to_user(&text_box_request(avatar))
-                .is_ok()
-        );
         assert!(door.send_url_to_user(&url_request(avatar)).is_ok());
         assert!(
             door.send_script_teleport_request(&teleport_request(avatar))
                 .is_ok()
+        );
+    }
+
+    /// The text box writes to the session it is handed and not to a seat looked
+    /// up on the answer, which is `DialogModule.SendTextBoxToUser`'s own shape:
+    /// `GetScenePresence` at 169 at Pin10 `7dbaf74dd6` settles the viewer, the
+    /// owner-name lookup runs at 172, and 174-175 write through **that**
+    /// `sp.ControllingClient`.
+    ///
+    /// The review's probe reached the same claim from the frame's end and
+    /// measured a viewer receiving a box the pin sends to no one: a call issued
+    /// with its target absent, the target seated, the lookup completed, and the
+    /// new viewer chosen by uuid on the answer. A registry read again at that
+    /// point names whichever viewer holds the key then, so this drives the door
+    /// with the session the gate found and then turns the registry over — the
+    /// target leaves and a different viewer takes its key, the re-attach half of
+    /// the same probe.
+    #[test]
+    fn the_text_box_writes_to_the_session_it_is_given() {
+        let (seats, feed, avatar) = seated();
+        let door = ViewerDoor::new(Arc::clone(&seats));
+        let session = seats.feed(&avatar).expect("the seat the call found");
+        seats.unseat(&avatar);
+        let late = Arc::new(ViewerFeed::new(AvatarBoard::default()));
+        seats.seat(avatar, Arc::clone(&late));
+
+        let boxes = |on: &ViewerFeed| {
+            on.take_avatar_packets(4)
+                .into_iter()
+                .filter(|packet| matches!(packet, AvatarPacket::ScriptDialog(_)))
+                .count()
+        };
+        assert_eq!(boxes(&feed), 0, "a fresh feed holds nothing");
+        assert!(
+            door.send_text_box_request(&text_box_request(avatar), &session)
+                .is_ok()
+        );
+        assert_eq!(
+            boxes(&feed),
+            1,
+            "the session the gate resolved at the call took no box"
+        );
+        assert_eq!(
+            boxes(&late),
+            0,
+            "a viewer seated after the call took the box the pin sends to no one"
         );
     }
 

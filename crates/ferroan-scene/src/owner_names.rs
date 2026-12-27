@@ -44,6 +44,25 @@
 //! [`crate::name_requests`], and on its own queue for the reason that queue's
 //! row records.
 //!
+//! Two things the pin settles inside `SendTextBoxToUser` settle before the job
+//! leaves and travel with it. The **target's presence** does (`DialogModule.cs`
+//! 169-170: `GetScenePresence(avatarid)` is read at 169 and tested for null at
+//! 170, *before* the lookup at 172), so a call naming a viewer the region holds
+//! no seat for queues nothing at all, and the seat's feed travels to the answer
+//! — 174-175
+//! write through the `ControllingClient` the module captured at 169, not through
+//! one it resolves again. And the **lookup keys** come off the link's root
+//! (`SceneObjectPart.cs` 6217-6225 into `SceneObjectGroup.cs` 6973-6998), while
+//! the packet's three fields stay the calling part's, because 1786 passes
+//! `m_host`'s name, UUID and owner.
+//!
+//! The call then **parks**: its reply leaves the frame's `ScriptScene` arm and
+//! waits with the session until the worker's answer lands, which is what puts
+//! `LSLSystemAPI.cs` 1787's second after the send or the miss rather than after
+//! the queueing. That is Q376's synchronous notecard read's own shape, and the
+//! pin parks its script thread the same way for a synchronous read
+//! (`SyscallShim.cs` 1145-1150).
+//!
 //! # The trait
 //!
 //! [`OwnerNames`] is the pin's `GetOwnerName` for the one call site that reads
@@ -65,6 +84,13 @@
 //! it is refused and answered the way a lookup miss is answered, and a closed
 //! queue — no worker took the inbox, which is shutdown — is logged and answered
 //! the same way.
+//!
+//! The depth is **not reachable** through `llTextBox` since the call began to
+//! park: one deferral at a time, one script thread per region and one call in
+//! flight per bridge leave the queue holding at most one job, so
+//! `OWNER_NAME_JOBS` is defence in depth and the `Closed` arm is the one a
+//! shutdown can reach. Both arms stay, because `try_send` has to be answered
+//! either way and a bound that reports nothing is a bound nobody can see hit.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -137,10 +163,15 @@ pub struct DeferredTextBox {
 
 /// One owner identity the frame asked the region for (Q368).
 ///
-/// The job carries the send it defers, so the frame holds no table of parked
-/// text boxes and the answer needs no correlation id: the worker posts back the
-/// job it took and the frame sends from it. That is what keeps the only new
-/// bound the queue's depth.
+/// The job carries the send it defers, so the answer needs no correlation id:
+/// the worker posts back the job it took and the frame sends from it. What the
+/// frame does hold beside it is **one** parked call — `Scene::pending_text_box` —
+/// carrying the reply to answer and the viewer's session to send through, which
+/// is what puts `LSLSystemAPI.cs` 1787's second after the send rather than after
+/// the queueing and binds the box to the seat the call found. One parked call,
+/// not a table, for the reason `Scene::pending_sync_reply` gives: the region runs
+/// one script thread and the bridge has one call in flight, so a second deferral
+/// would have nowhere to land.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnerNameJob {
     /// `RegionInfo.ScopeID`, the individual leg's scope.

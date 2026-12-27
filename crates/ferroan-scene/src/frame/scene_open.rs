@@ -544,6 +544,7 @@ impl TerrainFrame {
             scene_reply_slot: None,
             pending_sync_reply: None,
             pending_name_reply: None,
+            pending_text_box: None,
             account_names: None,
             account_tx: account_tx.clone(),
             _account_hold: None,

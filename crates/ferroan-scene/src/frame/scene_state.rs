@@ -974,6 +974,26 @@ pub(super) struct Scene {
     /// the bridge's one-call-in-flight rule, and `None` again once the answer
     /// lands or the frame drops it.
     pub(super) pending_name_reply: Option<Sender<SceneAnswer>>,
+    /// The one `llTextBox` call whose owner-name lookup is in flight (Q368),
+    /// parked the way Q376's synchronous notecard read parks one: the handler
+    /// takes the arm's sender out of the scene reply slot and holds it here with
+    /// the target's session, so the script thread waits for the region's
+    /// owner-name worker instead of for the call and takes its 1 s after the
+    /// send — or the lookup miss — has run, which is `LSLSystemAPI.cs` 1786-1787
+    /// at Pin10 `7dbaf74dd6`.
+    ///
+    /// The session is the feed `DialogModule.SendTextBoxToUser`'s presence gate
+    /// (169 at Pin10) found at the call, and the answer writes through it rather
+    /// than through a seat looked up again: a uuid resolved on the answer names
+    /// whichever viewer holds the key then, so a target seated while the lookup
+    /// ran would be sent a box the pin sends to no one.
+    ///
+    /// At most one entry, for the bridge's one-call-in-flight rule and the
+    /// region's one script thread, and `None` again once the answer lands or the
+    /// frame drops it. A second call that arrives while one is parked is answered
+    /// with the pin's false branch and queues no job — the same one-deferral rule
+    /// [`Self::pending_sync_reply`] takes, for the same reason.
+    pub(super) pending_text_box: Option<(Arc<crate::terse::ViewerFeed>, Sender<SceneAnswer>)>,
     /// The region's user-account reach (Q484b), installed before the region's
     /// scripts start: `Option<Arc<dyn AccountNames>>`, `None` for a region with
     /// no `[UserAccountService] UserAccountServerURI`, which answers the pin's

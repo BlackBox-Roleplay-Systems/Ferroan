@@ -487,9 +487,10 @@ impl DialogDoor for SpyDoor {
     fn send_dialog(&self, _request: &crate::dialog::DialogRequest) -> Result<(), DialogDoorError> {
         Err(DialogDoorError::Bound)
     }
-    fn send_text_box_to_user(
+    fn send_text_box_request(
         &self,
         _request: &crate::dialog::TextBoxRequest,
+        _session: &Arc<crate::terse::ViewerFeed>,
     ) -> Result<(), DialogDoorError> {
         Err(DialogDoorError::Bound)
     }
@@ -520,9 +521,10 @@ impl DialogDoor for BoundDoor {
     fn send_dialog(&self, _request: &crate::dialog::DialogRequest) -> Result<(), DialogDoorError> {
         Err(DialogDoorError::Bound)
     }
-    fn send_text_box_to_user(
+    fn send_text_box_request(
         &self,
         _request: &crate::dialog::TextBoxRequest,
+        _session: &Arc<crate::terse::ViewerFeed>,
     ) -> Result<(), DialogDoorError> {
         Err(DialogDoorError::Bound)
     }

@@ -27941,9 +27941,19 @@ impl Scene {
     /// no sleep and no shout, before the key is read (1778-1780), so a bad
     /// key with no module shouts nothing — then the parse refusal, the zero
     /// key's sleep-without-send (1783-1784), the message's cut (1785), the
-    /// owner's name the module resolves and gates on (1786 →
-    /// `DialogModule.cs` 166-178) and the send's 1 s (1787).
-    fn scene_text_box(&self, call: &SceneCall) -> SceneAnswer {
+    /// target's presence and the owner's name the module resolves and gates on
+    /// (1786 → `DialogModule.cs` 166-178), and the send's 1 s (1787).
+    ///
+    /// The lookup the name needs is I/O the frame thread may not run (D39), so
+    /// it leaves as a job and the **call parks**: the arm's sender comes out of
+    /// [`Self::scene_reply_slot`] and waits in [`Self::pending_text_box`] for the
+    /// region's worker, which is Q376's synchronous notecard read's own shape
+    /// (`SyscallShim.cs` 1145-1150 at Pin10 parks the script the same way). That
+    /// is what puts 1787's second after the send rather than after the queueing
+    /// — the pin calls the module and only then sleeps — and it is what lets
+    /// 169's presence gate hand its session to the answer instead of the answer
+    /// resolving a uuid again.
+    fn scene_text_box(&mut self, call: &SceneCall) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
         // The null module (1778-1780): the door absent is the module absent.
         // Q368 opens every scene with a door, so this is the stance the
@@ -27974,11 +27984,7 @@ impl Scene {
         };
         // 1784: the zero key sends nothing and still takes the 1 s.
         if avatar.is_nil() {
-            return SceneAnswer::ValueDelayed {
-                value: SceneValue::Void,
-                sleep_ms: 1000,
-                shout: None,
-            };
+            return Self::text_box_silent_sleep();
         }
         // 1785: the cut, with its own bound's readout; the pin cuts silently.
         let message = cap_text_box_message(&strict_text(message)).into_owned();
@@ -27991,24 +27997,33 @@ impl Scene {
         let Some(part) = self.objects.script_part(local_id) else {
             return gone;
         };
-        // 1786 reaches the gated overload: `DialogModule.SendTextBoxToUser`
-        // (166-178 at Pin10 `7dbaf74dd6`) sends only when the target presence
-        // exists *and* `GetOwnerName` (120-129, over `SceneObjectGroup.
-        // GetOwnerName` 6973-6998) resolves the owner's name, and
-        // `SendTextBoxRequest` (13463-13464) writes that pair. The pin's lookup
-        // runs the group record for a group-owned root and the account service
-        // otherwise and **never reads the presence**, so an offline owner and a
-        // group both send; the presence here is the target avatar's, which
-        // `SendTextBoxToUser`'s own `GetScenePresence` gate reads and the door
-        // holds a seat for. The lookup itself is I/O the frame thread may not
-        // run (D39), so it leaves as a job carrying the send it defers and comes
+        // 1786 reaches the gated overload, and its gate is the target's presence
+        // and not the owner's: `DialogModule.SendTextBoxToUser` (166-178 at
+        // Pin10 `7dbaf74dd6`) reads `GetScenePresence(avatarid)` at 169 and
+        // returns on a null **before** the owner-name lookup at 172, then writes
+        // through that presence's `ControllingClient` at 174-175. So the viewer
+        // is settled at the call, and the feed the seat registry holds for it
+        // travels to the answer with the job.
+        //
+        // The registry is the presence here: `Request::Attach` seats the viewer
+        // and `Request::Remove` takes the seat out, and the production door
+        // writes to the same feed. A target the region holds no viewer for
+        // answers the pin's null-presence branch — no job, no send, no shout,
+        // and 1787's second still due — and a target seated *while* the lookup
+        // runs is a different call as far as the pin is concerned, because the
+        // pin never reaches it: `sp` was null at 169 and the body returned.
+        let Some(session) = self.dialog_seats.feed(&avatar) else {
+            return Self::text_box_silent_sleep();
+        };
+        // `GetOwnerName` (120-129, over `SceneObjectGroup.GetOwnerName`
+        // 6973-6998) runs the group record for a group-owned root and the
+        // account service otherwise, and `SendTextBoxRequest` (13463-13464)
+        // writes the pair. It **never reads the presence**, so an offline owner
+        // and a group both send. The lookup is I/O the frame thread may not run
+        // (D39), so it leaves as a job carrying the send it defers and comes
         // back to [`Scene::deliver_text_box_owner_name`], which sends the box or
-        // answers the pin's silent false branch. The 1 s at 1787 is due on every
-        // path here — refusal included, because the pin's sleep follows whatever
-        // the send answered — and the bridge answers one call at a time
-        // (`ferroan_scripting::scene::SceneBridge`), so a lookup that has not
-        // landed cannot hold this one open, and the ordering divergence is
-        // `docs/decisions/D-Q368-the-text-box-owner-name-leaves-the-frame.md`.
+        // takes the miss and answers the parked call with 1787's second either
+        // way.
         //
         // No reach installed is the region's own false branch and is answered
         // here rather than queued. A start that finds neither a registered
@@ -28023,11 +28038,7 @@ impl Scene {
         // queue that fills reports `region.owner-name-jobs` about a region that
         // installed nothing: a bound read as a fault rather than as a stance.
         if self.owner_names.is_none() {
-            return SceneAnswer::ValueDelayed {
-                value: SceneValue::Void,
-                sleep_ms: 1000,
-                shout: None,
-            };
+            return Self::text_box_silent_sleep();
         }
         // The job's two lookup keys are the ROOT's, not the calling part's.
         // `SceneObjectPart.GetOwnerName` (`SceneObjectPart.cs` 6216-6223 at
@@ -28051,11 +28062,7 @@ impl Scene {
             // is still due. A child's own pair is not the fallback — it is the
             // wrong service, which is what this line exists to not do.
             let Some(root) = self.objects.script_part(root_id) else {
-                return SceneAnswer::ValueDelayed {
-                    value: SceneValue::Void,
-                    sleep_ms: 1000,
-                    shout: None,
-                };
+                return Self::text_box_silent_sleep();
             };
             (root.owner_id, root.group_id)
         };
@@ -28073,8 +28080,42 @@ impl Scene {
                 owner_id: part.owner_id,
             },
         };
+        // One deferral at a time, for the reason
+        // [`Self::pending_sync_reply`] gives: the parked reply is the only thing
+        // that can unblock the script thread that made the first call, and a
+        // second deferral would leave the landing job answering the wrong call.
+        // The region's one script thread blocks in `SceneBridge::call`, so
+        // production does not reach this; the answer is what makes it harmless
+        // if it ever does, and it is the pin's false branch — no send, and 1787's
+        // second — rather than a refusal, because the pin's own second `llTextBox`
+        // would find the module busy and not queue behind it.
+        if self.pending_text_box.is_some() {
+            log::warn!(
+                "ferroan-scene: an llTextBox arrived while another one's owner-name lookup was \
+                 parked; answering it with the miss and queueing no second job"
+            );
+            return Self::text_box_silent_sleep();
+        }
+        // The reply the frame's `ScriptScene` arm left for this call, and the
+        // call's own session: 1787's second is owed when the answer lands, not
+        // now, so the arm must find an empty slot and send nothing. A call with
+        // no reply — a test driving `scene_call` itself — answers now and queues
+        // no job, the same rule Q376's synchronous read takes: a job whose answer
+        // has nowhere to land would find the next call parked and answer the
+        // wrong one.
+        let Some(reply) = self.scene_reply_slot.take() else {
+            return Self::text_box_silent_sleep();
+        };
         match self.owner_name_tx.try_send(job) {
-            Ok(()) => {}
+            Ok(()) => {
+                self.pending_text_box = Some((session, reply));
+                // The call's answer is the lookup's, so the frame's
+                // `ScriptScene` arm finds an empty slot and sends nothing. This
+                // value is unreachable, and a bug that dropped the parked reply
+                // would stop the script with this line rather than let it sleep
+                // for a send that never ran.
+                SceneAnswer::Failed("a deferred text box has no answer of its own".into())
+            }
             Err(tokio::sync::mpsc::error::TrySendError::Full(_job)) => {
                 refuse(
                     REGION_OWNER_NAME_JOBS,
@@ -28087,14 +28128,26 @@ impl Scene {
                     "ferroan-scene: an llTextBox owner-name lookup was refused at the queue's \
                      depth; the box is not sent and the script takes its 1 s"
                 );
+                self.scene_reply_slot = Some(reply);
+                Self::text_box_silent_sleep()
             }
             Err(tokio::sync::mpsc::error::TrySendError::Closed(_job)) => {
                 log::warn!(
                     "ferroan-scene: an llTextBox owner-name lookup was dropped; no owner-name \
                      worker holds the queue"
                 );
+                self.scene_reply_slot = Some(reply);
+                Self::text_box_silent_sleep()
             }
         }
+    }
+
+    /// `LSLSystemAPI.cs` 1787's second, the answer every false branch of
+    /// `llTextBox` owes: no send, no shout, and the script parks a second. The
+    /// pin's sleep follows whatever `SendTextBoxToUser` answered, including the
+    /// two returns inside it that send nothing (169's null presence and 172's
+    /// unresolved name), so the branch is silent and the second is still due.
+    fn text_box_silent_sleep() -> SceneAnswer {
         SceneAnswer::ValueDelayed {
             value: SceneValue::Void,
             sleep_ms: 1000,
@@ -28110,42 +28163,55 @@ impl Scene {
     /// (13463-13464) and this is that send. `None` is its false branch — the
     /// group leg's null record or null module, the individual leg's unknown
     /// user, a region with neither service installed — and the false branch is
-    /// silent: 172 sends nothing and `LSLSystemAPI.cs` 1787 sleeps whatever the
-    /// send answered, which the call was already answered with.
+    /// silent: 172 sends nothing.
+    ///
+    /// The parked call is answered with `LSLSystemAPI.cs` 1787's second whatever
+    /// the lookup gave and whatever the send did, which is the ordering the pin
+    /// has: the body calls the module at 1786 and sleeps at 1787, so the script
+    /// resumes after the prompt reached the viewer and not after the queue took
+    /// the job. A viewer who leaves during the lookup takes their seat with
+    /// them, and the send reaches the feed the gate at 169 found — the pin's
+    /// captured `sp.ControllingClient` — so nothing lands on a viewer who arrived
+    /// after the call, which is what the review's probe measured.
     ///
     /// The host's three fields were read off the part at the call, before the
     /// job left, because the part may be gone by now and the pin reads them
     /// inside the send it has already made; a box whose object has since been
-    /// deleted still goes, as the pin's queued packet would. The target's seat
-    /// is the door's own gate and is read here, not at the call, so a viewer
-    /// who leaves during the lookup answers the pin's null-client case.
-    fn deliver_text_box_owner_name(&self, job: OwnerNameJob, answer: Option<(String, String)>) {
-        let Some((owner_first, owner_last)) = answer else {
+    /// deleted still goes, as the pin's queued packet would.
+    fn deliver_text_box_owner_name(&mut self, job: OwnerNameJob, answer: Option<(String, String)>) {
+        let Some((session, reply)) = self.pending_text_box.take() else {
+            // Nothing parked this job: the frame stopped, or a call answered
+            // without a reply to park. Dropping the box is the honest answer —
+            // there is no session to write to and no script waiting on it.
+            log::warn!(
+                "ferroan-scene: an llTextBox owner-name lookup came back with no parked call to \
+                 answer; the box is dropped"
+            );
             return;
         };
-        let Some(door) = self.dialog_door.as_ref() else {
-            return;
-        };
-        let send = job.send;
-        let request = TextBoxRequest {
-            avatar: send.avatar,
-            message: send.message,
-            channel: send.channel,
-            object_name: send.object_name,
-            object_id: send.object_id,
-            owner_id: send.owner_id,
-            owner_first,
-            owner_last,
-        };
-        if let Err(error) = door.send_text_box_to_user(&request) {
-            // The pin's module bounds nothing, so a bound is Ferroan's own and
-            // the production door never answers one: `ViewerDoor::deliver`
-            // sends nothing for an unseated avatar and answers `Ok`. The call
-            // was answered with the pin's 1 s before the lookup could land, so
-            // no script is left to stop; the refusal is logged and the box
-            // dropped, which is the pin's own null-client case.
-            log::warn!("ferroan-scene: the deferred llTextBox send was refused ({error})");
+        if let (Some((owner_first, owner_last)), Some(door)) = (answer, self.dialog_door.as_ref()) {
+            let send = job.send;
+            let request = TextBoxRequest {
+                avatar: send.avatar,
+                message: send.message,
+                channel: send.channel,
+                object_name: send.object_name,
+                object_id: send.object_id,
+                owner_id: send.owner_id,
+                owner_first,
+                owner_last,
+            };
+            if let Err(error) = door.send_text_box_request(&request, &session) {
+                // The pin's module bounds nothing, so a bound is Ferroan's own
+                // and the production door never answers one: its `deliver_to`
+                // writes to the session it is handed and answers `Ok`. The
+                // script is parked on this reply, so the refusal is logged and
+                // the box dropped and the second still owed, which is the pin's
+                // own null-client case.
+                log::warn!("ferroan-scene: the deferred llTextBox send was refused ({error})");
+            }
         }
+        let _ = reply.send(Self::text_box_silent_sleep());
     }
 
     /// `llLoadURL` (17539-17547): the module and the key parse gate the send
@@ -38625,6 +38691,7 @@ mod tests {
             scene_reply_slot: None,
             pending_sync_reply: None,
             pending_name_reply: None,
+            pending_text_box: None,
             account_names: None,
             account_tx,
             _account_hold: Some(account_rx),
@@ -63286,6 +63353,7 @@ mod tests {
             scene_reply_slot: None,
             pending_sync_reply: None,
             pending_name_reply: None,
+            pending_text_box: None,
             account_names: None,
             account_tx,
             _account_hold: Some(account_rx),
