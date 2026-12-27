@@ -4132,6 +4132,19 @@ mod tests {
         let after = frames_of(&frame).await;
         let pushed: Vec<AvatarPacket> = feed.take_avatar_packets(usize::MAX);
         let coarse = coarse_among(&pushed);
+        // The kinds are named before the number is counted. A count of coarse
+        // packets alone would let a fan-out of any other kind through, and the
+        // check it repairs asked for an empty feed: the frame's gate is the only
+        // sender this window authorizes, so a packet that is not the gate's does
+        // not belong here whatever it is called.
+        assert_eq!(
+            pushed.len(),
+            coarse.len(),
+            "the covenant write's window left {} packet(s) on the feed of a viewer \
+             the write must not fan out to, and they are not coarse locations; \
+             everything on the feed was {pushed:?}",
+            pushed.len() - coarse.len(),
+        );
         let beats = coarse_beats_due(before, after);
         assert_eq!(
             coarse.len(),
