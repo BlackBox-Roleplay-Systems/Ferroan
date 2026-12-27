@@ -1801,13 +1801,20 @@ fn ossl_attach_drop_at_lands_where_the_recording_landed() {
 /// not `Quaternion.Identity` (875), so an identity drop writes no orientation at
 /// all and a handler that dropped the script's rotation would match it. This one
 /// asks for a quarter turn about +Z and expects the group to carry it.
+///
+/// The turn's words live once, as the text a script writes, and the expectation
+/// parses them back with [`oa_drop_rot`] rather than restating them as a Rust
+/// float: the two spellings of 1/√2 are the same number to a script and two
+/// literals to the compiler, and only one of them is the pin's.
+const OA_QUARTER_TURN: &str = "0.0, 0.0, 0.7071068, 0.7071068";
+
 #[test]
 fn ossl_attach_drop_at_writes_a_rotation_that_is_not_identity() {
     let (recording, _seen) = oa_recording();
     let pos = oa_drop_pos(&recording.drop_at);
-    let rot = [0.0_f32, 0.0, 0.707_106_8, 0.707_106_8];
+    let rot = oa_drop_rot(OA_QUARTER_TURN);
     let body = format!(
-        "        osDropAttachmentAt({}, <0, 0, 0.7071068, 0.7071068>);\n        llSay(0, \"done\");",
+        "        osDropAttachmentAt({}, <{OA_QUARTER_TURN}>);\n        llSay(0, \"done\");",
         recording.drop_at
     );
     let local = oa_local_drive(
