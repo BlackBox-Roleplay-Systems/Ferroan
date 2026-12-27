@@ -1483,8 +1483,13 @@ impl FetchCaps {
         // both run — and **neither return value is read**: 419 answers
         // `asset.FullID` whatever the two services did. A viewer is therefore
         // told a save completed when either service refused it, and an item
-        // whose write was refused keeps pointing at the asset it had.
-        // `docs/found/Q857.md` records the client-visible difference.
+        // whose write was refused keeps pointing at the asset it had. Both
+        // discards below cover a refusal *and* a failure, the second being the
+        // one outcome the pin answers differently — a bare 500 at
+        // `SimpleBinaryHandler.cs` 147-150, by which time `Stop()` (418) has
+        // already consumed the path.
+        // [D-Q857](../../../docs/decisions/D-Q857-a-save-the-services-refuse-still-answers-the-new-asset-id.md)
+        // records why the failure is discarded with the refusal.
         let asset = Asset {
             id: pending.asset_id,
             name: item.name.clone(),
@@ -5522,13 +5527,26 @@ mod tests {
         }
     }
 
-    /// A save neither service refused (`InventoryAccessModule.cs` 412-419).
-    /// The asset is created and the item repointed at it (413), then `Store`
-    /// (414) and `UpdateItem` (416) both run and **neither result is read**:
-    /// 419 answers `asset.FullID` whatever either returned. A save whose store
-    /// refused still answers `complete` with the asset id, and so does one
+    /// What 412-419 answers when a service refuses (`InventoryAccessModule.cs`
+    /// 412-419). The asset is created and the item repointed at it (413), then
+    /// `Store` (414) and `UpdateItem` (416) both run and **neither result is
+    /// read**: 419 answers `asset.FullID` whatever either returned. A save whose
+    /// store refused still answers `complete` with the asset id, and so does one
     /// whose inventory write did — which is why the item can keep pointing at
     /// the asset it had while the viewer is told the save completed.
+    ///
+    /// The mock's refusal is the one the pin's two services return when they
+    /// refuse (`AssetService.cs` 177-180, `XInventoryService.cs` 659-675 and
+    /// 678-704), which the region's clients report as `Ok(false)`. A service
+    /// that *fails* is a different outcome and no case here drives one: at the
+    /// pin a database fault throws past 419 and past `process`'s unguarded
+    /// `OnUpLoad` (440) to `SimpleBinaryHandler.Handle` 147-150, which answers a
+    /// bare 500 with the path already consumed by `Stop()` (418), while
+    /// Ferroan's clients report it as `Err` and the row discards it with the
+    /// refusal. Nothing replays that outcome, because no recorded case at the
+    /// pin drives a fault either.
+    /// [D-Q857](../../../docs/decisions/D-Q857-a-save-the-services-refuse-still-answers-the-new-asset-id.md)
+    /// is the record of the decision.
     #[tokio::test]
     async fn a_save_answers_the_asset_id_whether_the_services_admit_it_or_not() {
         let loopback = std::net::IpAddr::from([127, 0, 0, 1]);
