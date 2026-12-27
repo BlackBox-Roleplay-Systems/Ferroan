@@ -57,7 +57,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -116,7 +128,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -175,7 +199,19 @@
         "canDeleteById": true,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -238,7 +274,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -297,7 +345,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -356,7 +416,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -415,7 +487,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -474,7 +558,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -533,7 +629,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -592,7 +700,19 @@
         "canDeleteById": true,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -651,7 +771,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -710,7 +842,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -769,7 +913,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -828,7 +984,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -887,7 +1055,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -946,7 +1126,19 @@
         "canDeleteById": false,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1005,7 +1197,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1064,7 +1268,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1123,7 +1339,29 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 220
+              }
+            ],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "off": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 0
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1182,7 +1420,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1241,7 +1491,29 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 210
+              }
+            ],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "off": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 0
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1300,7 +1572,29 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 210
+              }
+            ],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "off": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 0
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1359,7 +1653,29 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 200
+              }
+            ],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "off": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 0
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1418,7 +1734,29 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 200
+              }
+            ],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "off": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 0
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1477,7 +1815,29 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 200
+              }
+            ],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "off": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 0
+              }
+            ],
+            "isGod": true,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1536,7 +1896,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1595,7 +1967,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1654,7 +2038,29 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 200
+              }
+            ],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "off": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 0
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1713,7 +2119,29 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 200
+              }
+            ],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "off": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 0
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1772,7 +2200,29 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 200
+              }
+            ],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "off": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 0
+              }
+            ],
+            "isGod": true,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1831,7 +2281,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1890,7 +2352,29 @@
         "canDeleteById": true,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 200
+              }
+            ],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "off": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 0
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -1949,7 +2433,19 @@
         "canDeleteById": false,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2008,7 +2504,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2067,7 +2575,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2126,7 +2646,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2185,7 +2717,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2244,7 +2788,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2303,7 +2859,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2362,7 +2930,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2421,7 +3001,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2480,7 +3072,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2539,7 +3143,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2598,7 +3214,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2657,7 +3285,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2716,7 +3356,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2775,7 +3427,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2834,7 +3498,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2893,7 +3569,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -2952,7 +3640,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3011,7 +3711,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3070,7 +3782,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3129,7 +3853,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3188,7 +3924,29 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 200
+              }
+            ],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "off": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 0
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3247,7 +4005,19 @@
         "canDeleteById": false,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3306,7 +4076,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3365,7 +4147,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3424,7 +4218,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3487,7 +4293,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3551,7 +4369,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3611,7 +4441,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3671,7 +4513,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3740,7 +4594,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3809,7 +4675,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3886,7 +4764,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -3963,7 +4853,19 @@
         "canDeleteById": true,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4035,7 +4937,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4107,7 +5021,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4166,7 +5092,19 @@
         "canDeleteById": true,
         "canDelink": false,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4225,7 +5163,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4284,7 +5234,29 @@
         "canDeleteById": false,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 200
+              }
+            ],
+            "isGod": true,
+            "isViewerUIGod": true
+          },
+          "off": {
+            "sent": [
+              {
+                "token": "00000000-0000-0000-0000-000000000000",
+                "level": 0
+              }
+            ],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4357,7 +5329,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4429,7 +5413,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4488,7 +5484,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4547,7 +5555,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4606,7 +5626,19 @@
         "canDeleteById": true,
         "canDelink": false,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4678,7 +5710,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4750,7 +5794,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4822,7 +5878,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4894,7 +5962,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -4966,7 +6046,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5038,7 +6130,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5110,7 +6214,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5169,7 +6285,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5241,7 +6369,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5301,7 +6441,19 @@
         "canDeleteById": false,
         "canDelink": false,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5373,7 +6525,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": false,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5445,7 +6609,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": null
+        "deedCanDeed": null,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5509,7 +6685,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": true
+        "deedCanDeed": true,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5573,7 +6761,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": false
+        "deedCanDeed": false,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5637,7 +6837,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": false
+        "deedCanDeed": false,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5701,7 +6913,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": false
+        "deedCanDeed": false,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5778,7 +7002,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": true
+        "deedCanDeed": true,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5842,7 +7078,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": false
+        "deedCanDeed": false,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5919,7 +7167,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": false,
-        "deedCanDeed": false
+        "deedCanDeed": false,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -5996,7 +7256,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": false,
-        "deedCanDeed": false
+        "deedCanDeed": false,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     },
     {
@@ -6060,7 +7332,19 @@
         "canDeleteById": true,
         "canDelink": true,
         "canSelectObject": true,
-        "deedCanDeed": true
+        "deedCanDeed": true,
+        "god": {
+          "on": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          },
+          "off": {
+            "sent": [],
+            "isGod": false,
+            "isViewerUIGod": false
+          }
+        }
       }
     }
   ]

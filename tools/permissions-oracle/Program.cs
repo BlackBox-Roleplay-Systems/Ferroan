@@ -357,6 +357,20 @@ static class Program
             throw new InvalidOperationException("DefaultPermissionsModule did not register");
 
         ScenePresence presence = null;
+        // Q858: what `SendAdminResponse` carries, in the order the pin sends
+        // it. `GodController` holds the only two callers in the tree —
+        // `RequestGodMode` (219) and `SyncViewerState` (210), and the latter is
+        // reached only from `CompleteMovement` (`ScenePresence.cs` 2478), which
+        // this fixture does not run — and both pass `UUID.Zero` and
+        // `(uint)m_viewergodlevel`. `RequestGodMode` sends only when the level
+        // moved from the one the viewer was last told, so an empty list is the
+        // recording of a refusal and not of a missing observation.
+        var adminResponses = new List<(UUID Token, uint Level)>();
+        object RecordAdminResponse(UUID token, uint level)
+        {
+            adminResponses.Add((token, level));
+            return null;
+        }
         var client = InputProxy.For<IClientAPI>((m, a) => m switch
         {
             "get_AgentId" => Agent, "get_SceneAgent" => presence,
@@ -365,6 +379,7 @@ static class Program
             "get_FirstName" => "Fixture", "get_LastName" => "User",
             "get_StartPos" => Position, "get_StartFar" => 128f,
             "RefreshGroupMembership" => null,
+            "SendAdminResponse" => RecordAdminResponse((UUID)a[0], (uint)a[1]),
             _ when m.StartsWith("add_", StringComparison.Ordinal) => null,
             _ => throw Unexpected(m)
         });
@@ -449,8 +464,44 @@ static class Program
             deedCanDeed = c.Deed is { } deed
                 ? (bool?)p.CanDeedObject(deed.NullPresenceClient ? orphan : connection, target,
                     deed.NilTarget ? UUID.Zero : deed.OtherGroup ? OtherGroup : objectGroup)
-                : null
+                : null,
+            // Q858's god toggle, recorded last and run last. Every probe above
+            // reads `sp.IsGod` — `PermissionsModule.cs` 776, 999, 1214, 1272,
+            // 1692, 1936, 1980, 2014 and 2380 — so the toggle has to follow
+            // them all; and `isGod` and `isViewerUIGod` above are read before
+            // it, which is what makes those two the constructor's answer and
+            // this one the toggle's. C# evaluates an object initializer's
+            // members in source order, so the two reads and this call cannot
+            // swap places.
+            god = RecordGodToggle(presence, adminResponses)
         };
+    }
+
+    /// Q858's god toggle: the viewer's own `RequestGodlikePowers`, which
+    /// `GodsModule.RequestGodlikePowers` (167) answers with
+    /// `ScenePresence.GrantGodlikePowers(token, godLike)` (5122-5131). The
+    /// token the viewer packs is dropped there — `GodController.RequestGodMode`
+    /// (213-222) sends `UUID.Zero` whatever it was given — so both steps pass
+    /// the zero UUID. The order is on then off, the order a viewer toggles: the
+    /// second step is the one that proves the levels come back down, and the
+    /// pair is what tells a region whose `implicit_gods` key keeps
+    /// `m_godlevel` at the rights level from one that moves both together.
+    static object RecordGodToggle(ScenePresence presence, List<(UUID Token, uint Level)> log)
+    {
+        object Step(bool god)
+        {
+            int mark = log.Count;
+            presence.GrantGodlikePowers(UUID.Zero, god);
+            return new
+            {
+                sent = log.Skip(mark)
+                    .Select(answer => new { token = answer.Token.ToString(), level = answer.Level })
+                    .ToArray(),
+                isGod = presence.IsGod,
+                isViewerUIGod = presence.IsViewerUIGod,
+            };
+        }
+        return new { on = Step(true), off = Step(false) };
     }
 
     static void RestoreItem(SceneObjectPart part, ItemMasks masks)
