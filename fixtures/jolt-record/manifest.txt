@@ -33,6 +33,7 @@ camera-unlink
 hull-cells
 scene-contacts
 avatar-contacts
+prim-contacts
 linkset
 linkset-cyl
 prim-cells
