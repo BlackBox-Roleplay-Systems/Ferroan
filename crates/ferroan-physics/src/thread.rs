@@ -43,8 +43,8 @@ use std::time::{Duration, Instant};
 
 use ferroan_config::Config;
 use ferroan_diag::{
-    Kind, PHYSICS_CAMERA_RAY_BACKLOG, PHYSICS_COLLISION_DELIVERIES, PHYSICS_REQUEST_QUEUE,
-    drop_bound, refuse,
+    Kind, PHYSICS_CAMERA_RAY_BACKLOG, PHYSICS_COLLISION_DELIVERIES, PHYSICS_CONTACTS,
+    PHYSICS_REQUEST_QUEUE, drop_bound, refuse,
 };
 
 use crate::camera_ray::{
@@ -801,14 +801,15 @@ struct Engine {
     /// (`JoltScene.cs` 3392 at Pin9), and this is the post that carries the same
     /// hand-off across Ferroan's two threads.
     collision_sink: SyncSender<crate::collision::Delivery>,
-    /// The reports the last heartbeat's dispatch drained, held for
-    /// [`Physics::scene_contacts`] (Q842b1). One heartbeat's worth and replaced
-    /// whole, never appended to, so a worker that runs for an hour holds no more
-    /// than the ring held at the moment it drained: the reports left the ring
-    /// into this and the ring is empty. Before Q842b1 a region with no avatar in
-    /// it drained nothing at all and the ring filled to `CONTACT_RING_CAP` and
-    /// counted every push past the cap as a `physics.contacts` drop, so this is
-    /// less the worker holds than what the ring used to.
+    /// The reports the dispatch has drained that no reader of
+    /// [`Physics::scene_contacts`] has taken yet (Q842b1), in push order and
+    /// bounded by `CONTACT_RING_CAP`, the ring's own cap and the bound that
+    /// door documents. Appended to by [`hold_unread`] and emptied by a read,
+    /// never replaced whole: a door that reads once after thirty heartbeats gets
+    /// the thirty beats' reports, which is the contract the door states and the
+    /// one the review of `99f3f6325e` found a whole-heartbeat replacement had
+    /// broken. A worker whose frame never reads the door fills this and then
+    /// refuses what is past the cap, counted as a `physics.contacts` drop.
     last_reports: Vec<crate::SceneContactReport>,
     /// `JoltScene.TimeDilation`. Starts at 1. The first heartbeat does not
     /// sample, matching `NoteHeartbeatGap` when no earlier simulate exists.
@@ -2529,7 +2530,7 @@ impl Physics {
 
     /// The backend contact reports the region scene pushed during the
     /// heartbeats since the last drain, in push order (`PushContact`,
-    /// `JoltPhysicsBackend.cs` 1607–1680, Pin9). A drain empties the ring;
+    /// `JoltPhysicsBackend.cs` 1607–1680, Pin9). A drain empties the hold;
     /// a report past its cap is counted as `physics.contacts` and not held.
     ///
     /// Since Q814 (P3.14c2) the ring also carries a character's own reports:
@@ -2552,13 +2553,15 @@ impl Physics {
     /// the pin's `ReportStep` calls `DispatchContacts` unconditionally
     /// (`JoltScene.cs` 3076 at Pin9) and a region with no presence in it still
     /// has prims resting on prims. Every heartbeat therefore empties the ring,
-    /// so this door answers from the reports the last heartbeat's dispatch
-    /// drained and holds for it (`Engine::last_reports`) rather than from the
-    /// ring, which would be empty after any step. A caller that reads twice in a
-    /// row gets the reports once and then nothing, as before; a caller that
-    /// reads after thirty heartbeats gets the thirtieth heartbeat's reports and
-    /// not the thirty before it, which is what the ring itself would have given
-    /// it since Q153e and is the one thing this door cannot now answer.
+    /// so this door answers from what the dispatch has drained and no reader has
+    /// taken yet (`Engine::last_reports`, kept by `hold_unread`) rather than from
+    /// the ring, which would be empty after any step. The contract holds across
+    /// heartbeats: a caller that reads twice in a row gets the reports once and
+    /// then nothing, and a caller that reads after thirty heartbeats gets the
+    /// thirty beats' reports in push order. The hold is bounded by
+    /// `CONTACT_RING_CAP`, the cap this doc documents, and a report the bound
+    /// refuses is counted as a `physics.contacts` drop rather than discarded in
+    /// silence — which a region whose frame never reads this door does reach.
     pub fn scene_contacts(&self) -> Result<Vec<crate::SceneContactReport>, NativeError> {
         self.with_engine(|engine| Ok(std::mem::take(&mut engine.last_reports)))
     }
@@ -2701,8 +2704,8 @@ impl Physics {
 
     /// `Self::with_scene` against the whole engine, for the readouts that
     /// are the worker's own state and not the region's: `scene_contacts` answers
-    /// from the reports the last heartbeat's dispatch drained, which the worker
-    /// holds and not the scene.
+    /// from the reports the dispatch has drained and no reader has taken yet,
+    /// which the engine holds and not the scene.
     fn with_engine<T: Send + 'static>(
         &self,
         work: impl FnOnce(&mut Engine) -> Result<T, NativeError> + Send + 'static,
@@ -3426,23 +3429,69 @@ fn worker_cast(
 /// the door over each one, so `sends` is what a prim's script event is built
 /// from and the dispatch costs a region with nothing to tell one drain of an
 /// empty ring and an actor list none of whose members is subscribed.
-fn dispatch_collisions(engine: &mut Engine, frame_seconds: f64) -> crate::FrameOutput {
+///
+/// **A heartbeat that took no step dispatches nothing** (Q842b1, the review of
+/// `99f3f6325e`). `Simulate` adds the heartbeat to `SimTime` (`JoltScene.cs`
+/// 2930) and then hands it to `SimulateSubsteps`, which returns at 3262 when the
+/// accumulator took no step — before `ReportStep` (3300) and so before
+/// `DispatchContacts` — with the pin's own reason on that line: "nothing stepped:
+/// no reports, and no collision_end for contacts that were not re-checked". An
+/// empty dispatch over a live contact ends it, and a contact that was not
+/// re-checked has not ended, so the tracker keeps the frame it last built and
+/// the part keeps the land state the frame gave it. The clock still advances
+/// here, because the pin advanced it at 2930 before the branch. `steps` is the
+/// count the accumulator handed out; the single-step path always steps once and
+/// always reports (`StepOnce`, 3024-3035), so it never passes zero.
+fn dispatch_collisions(engine: &mut Engine, frame_seconds: f64, steps: i32) -> crate::FrameOutput {
     let Some(scene) = engine.scene.as_mut() else {
         // A worker that holds no region scene pushed no contact, so there is
         // nothing to dispatch and nobody to tell.
         return crate::FrameOutput::default();
     };
     engine.simulate_time += frame_seconds.max(0.0);
+    if steps <= 0 {
+        return crate::FrameOutput::default();
+    }
     // The drain and the dispatch form are one read and one map over it, and the
     // reports themselves are kept for [`Physics::scene_contacts`] rather than
     // dropped with the form (Q842b1). Every heartbeat drains now, so a door that
-    // reads the ring after a step would otherwise always find it empty; the
-    // reports are held whole and replaced whole, which costs the worker no more
-    // than the ring cost a region with no avatar in it, where nothing drained at
-    // all and the ring filled to its cap.
+    // reads the ring after a step would otherwise always find it empty; what the
+    // drain took is therefore held until a reader takes it, in push order and
+    // bounded by the ring's own cap, which is the bound that door documents.
     let (reports, contacts) = report_forms(scene);
-    engine.last_reports = reports;
+    hold_unread(&mut engine.last_reports, reports);
     dispatch_frame(scene, &mut engine.sets, contacts, engine.simulate_time)
+}
+
+/// Keep one heartbeat's drained reports for the door that has not taken them
+/// yet, in push order and bounded by `CONTACT_RING_CAP` — the ring's own cap and
+/// the bound [`Physics::scene_contacts`] documents (Q842b1).
+///
+/// The bound is the ring's because the reports came out of it. What the ring
+/// could not hold in one update was already counted as a `physics.contacts`
+/// drop at the drain, and what this hold cannot keep past the cap is the same
+/// kind of loss — a reader later than the cap — so it is counted under the same
+/// id, and the newest report is the one refused, exactly as `ReportRing::push`
+/// refuses and as `docs/limits/physics.contacts.md` states.
+///
+/// A region whose frame never reads the door reaches that bound and then refuses
+/// every report after it. That is what a bound is for: the loss is reported
+/// through its own limit id rather than discarded in silence, which is the
+/// difference the review of `99f3f6325e` asked to see.
+fn hold_unread(held: &mut Vec<crate::SceneContactReport>, reports: Vec<crate::SceneContactReport>) {
+    let cap = super::native::CONTACT_RING_CAP;
+    let room = cap.saturating_sub(held.len());
+    let refused = reports.len().saturating_sub(room);
+    if refused > 0 {
+        drop_bound(
+            PHYSICS_CONTACTS,
+            Kind::Hard,
+            cap as u64,
+            (cap as u64).saturating_add(u64::try_from(refused).unwrap_or(u64::MAX)),
+            "physics.contacts",
+        );
+    }
+    held.extend(reports.into_iter().take(room));
 }
 
 /// The ring's reports and the dispatch's form of them, from one drain
@@ -3654,7 +3703,13 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
             // post of their own now, so the call leaves the job and the job reads
             // what it still needs. It still runs after the step and the two drains
             // and before the frame reads the answer, which is the pin's order.
-            let dispatched = dispatch_collisions(engine, frame_seconds);
+            // "Every heartbeat" is every heartbeat that stepped: the pin's
+            // `SimulateSubsteps` returns at `JoltScene.cs` 3262 on a heartbeat
+            // whose accumulator handed out no step, before `ReportStep` and so
+            // before `DispatchContacts`, so `step.count` goes in and a heartbeat
+            // that stepped nothing dispatches nothing and keeps the tracker's last
+            // frame. An avatar this heartbeat did not tell keeps the plane it had.
+            let dispatched = dispatch_collisions(engine, frame_seconds, step.count);
             if let Some(job) = character_job {
                 // `DispatchContacts` (Q153e), which is where an avatar's collision
                 // plane comes from: it runs before the frame reads the answer, so
@@ -5816,6 +5871,94 @@ mod tests {
         assert!(
             landed.is_some(),
             "the character never came back to the ground it jumped from"
+        );
+    }
+
+    /// The `physics.contacts` drop count, read the way `native.rs`'s contact-log
+    /// and scene-ring cases read it: the crate's shared limit lock serialises the
+    /// tests that report this id, so a delta taken inside one is exact.
+    fn contact_drops() -> u64 {
+        let needle = "ferroan_limit_hits_total{limit=\"physics.contacts\",action=\"drop\"} ";
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(needle)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// `count` reports, each naming its own index in `a`, so a test can tell which
+    /// end of the list a bound kept.
+    fn reports(count: usize) -> Vec<crate::SceneContactReport> {
+        (0..count)
+            .map(|index| crate::SceneContactReport {
+                a: u32::try_from(index).expect("an index fits a local id"),
+                b: 1,
+                phase: crate::SceneContactPhase::Begin,
+                point: [0.0; 3],
+                normal: [0.0, 0.0, 1.0],
+                relative_speed: 0.0,
+                impulse: 0.0,
+                user_a: 0,
+                child_user_a: 0,
+                user_b: 0,
+                child_user_b: 0,
+            })
+            .collect()
+    }
+
+    /// Q842b1, the review of `99f3f6325e`: the hold the dispatch keeps for
+    /// `Physics::scene_contacts` is bounded by the ring's own cap, keeps what it
+    /// can hold in push order, and counts what it refuses.
+    ///
+    /// `ReportRing::push` is the precedent this follows: a report a full ring
+    /// cannot take is counted and dropped, the ring keeps what it already holds,
+    /// and the drain still reports it in the order it filled. The hold is the
+    /// second place one report can be lost — the drain takes the report out of the
+    /// ring on every heartbeat, so a reader later than the cap would never see it
+    /// — and it is bounded by the same cap, refused at the same end and counted
+    /// under the same id, which is what `docs/limits/physics.contacts.md` states
+    /// for the two.
+    #[test]
+    fn the_unread_hold_is_bounded_by_the_ring_cap_and_counts_what_it_refuses() {
+        // The crate's shared limit lock, for the reason `native.rs`'s contact-log
+        // case names beside it.
+        let _limits = crate::terrain::test_refusal_lock();
+        let before = contact_drops();
+        let cap = crate::native::CONTACT_RING_CAP;
+        let mut held = Vec::new();
+        // A heartbeat's worth inside the cap is held whole and in push order, and
+        // a read empties it — the other half of "since the last drain".
+        hold_unread(&mut held, reports(7));
+        assert_eq!(held.len(), 7);
+        assert_eq!(
+            held.iter().map(|report| report.a).collect::<Vec<u32>>(),
+            (0..7).collect::<Vec<u32>>(),
+            "the hold reordered the reports it took"
+        );
+        assert_eq!(std::mem::take(&mut held).len(), 7);
+        assert!(held.is_empty(), "the read left reports behind");
+        // Past the cap, the cap's worth already held survives and the newest
+        // reports are refused, counted once.
+        hold_unread(&mut held, reports(cap + 5));
+        assert_eq!(held.len(), cap, "the hold grew past the ring's own cap");
+        assert_eq!(
+            held.first().map(|report| report.a),
+            Some(0),
+            "the hold kept the newest reports and dropped the oldest"
+        );
+        assert_eq!(
+            held.last().map(|report| report.a),
+            Some(u32::try_from(cap - 1).expect("the cap fits a local id")),
+            "the hold did not keep the reports up to its cap"
+        );
+        assert_eq!(contact_drops(), before + 1, "the refusal was not counted");
+        // A second batch against a full hold refuses all of it and counts again,
+        // leaving what was held untouched.
+        hold_unread(&mut held, reports(3));
+        assert_eq!(held.len(), cap, "a full hold took more reports");
+        assert_eq!(
+            contact_drops(),
+            before + 2,
+            "the second refusal was not counted"
         );
     }
 

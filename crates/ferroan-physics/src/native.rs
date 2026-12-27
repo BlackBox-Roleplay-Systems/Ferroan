@@ -30206,6 +30206,167 @@ mod tests {
         );
     }
 
+    /// Q842b1, the review of `99f3f6325e`: a heartbeat that took no physics step
+    /// dispatches nothing, so the part it was telling keeps what it was told.
+    ///
+    /// The sequence is the reviewer's — a physical part over level terrain at the
+    /// 16 Hz step rate, one 1/16 s heartbeat that steps and tells the part the
+    /// ground under it, then a 1 ms heartbeat inside the same beat, which the
+    /// accumulator hands no step. The pin advances `SimTime` at `JoltScene.cs`
+    /// 2930 and then returns from `SimulateSubsteps` at 3262 on zero substeps,
+    /// before `ReportStep` (3300) and so before `DispatchContacts`, with its own
+    /// reason on that line: "nothing stepped: no reports, and no collision_end
+    /// for contacts that were not re-checked". An empty collider set is what ends
+    /// a live contact at the part door (`SceneObjectPart.cs` 3128), and a contact
+    /// that was not re-checked has not ended, so this heartbeat posts nothing at
+    /// all rather than an empty set.
+    ///
+    /// The middle assertion is the one that reddens a worker which dispatches
+    /// anyway: the part was colliding on the heartbeat before, so a dispatch over
+    /// an empty ring ends it and posts the empty update. The last one reads the
+    /// tracker's own answer — the frame it last built is still there, so the next
+    /// heartbeat that steps tells the part the same ground. The step counts are
+    /// asserted on every beat, so neither beat can pass for a step it did not
+    /// take and the zero-step case cannot be vacuous.
+    #[test]
+    fn a_heartbeat_that_took_no_step_posts_no_delivery_and_keeps_the_land_contact() {
+        let _hold = hold_jolt();
+        let config = ferroan_config::Config::parse("[Jolt]\nPhysicsStepRate = 16").unwrap();
+        let physics = crate::Physics::start(&config, (1.0 / HEARTBEAT_HZ) as f32).expect("physics");
+        physics.set_scene_terrain(&level_map(25.0)).unwrap();
+        physics
+            .sync_scene_prims(Vec::new(), vec![contact_box(1, [128.0, 128.0, 30.5], true)])
+            .expect("the part is placed");
+        let beat = 1.0 / 16.0f64;
+        let mut deliveries = Vec::new();
+        // Every 1/16 s beat takes the one step the rate allows and the part falls
+        // until it rests on the terrain; the first beat that tells it is the land
+        // contact the short heartbeat must not undo.
+        let mut landed: Option<(usize, Vec<u32>)> = None;
+        for index in 0..40 {
+            let step = physics.heartbeat(beat).expect("the beat");
+            assert_eq!(step.count, 1, "beat {index} took {} steps", step.count);
+            deliveries.clear();
+            physics.collision_deliveries(&mut deliveries);
+            if let Some(send) = deliveries.iter().find(|send| send.prim == 1) {
+                landed = Some((index, send.colliders.iter().map(|(id, _)| *id).collect()));
+                break;
+            }
+        }
+        let (index, keys) = landed.expect("the falling part never told the ground under it");
+        // Land is collider 0, the terrain's, and a set naming nothing else is the
+        // one the part's land flag reads.
+        assert!(
+            keys == vec![0],
+            "beat {index} told the part {keys:?} instead of the ground under it"
+        );
+        // The 1 ms heartbeat inside the same 62.5 ms beat takes no step. The
+        // clock still advances — the pin advanced `SimTime` at 2930 before the
+        // branch — and nothing is dispatched, so the post stays empty instead of
+        // carrying the empty set that would end the contact.
+        let short = physics.heartbeat(0.001).expect("the short beat");
+        assert_eq!(short.count, 0, "the short beat took {} steps", short.count);
+        deliveries.clear();
+        let posted = physics.collision_deliveries(&mut deliveries);
+        let named: Vec<u32> = deliveries.iter().map(|send| send.prim).collect();
+        assert!(
+            named.is_empty(),
+            "the heartbeat that took no step posted {posted} deliveries: {named:?}"
+        );
+        assert_eq!(
+            posted,
+            named.len(),
+            "the drain disagrees with its own count"
+        );
+        // The tracker's last frame is intact, so the next heartbeat that steps
+        // still tells the part the ground: what the part's land flag reads on
+        // every heartbeat the region rests.
+        deliveries.clear();
+        let stepped = physics.heartbeat(beat).expect("the next beat");
+        assert_eq!(
+            stepped.count, 1,
+            "the next beat took {} steps",
+            stepped.count
+        );
+        let _ = physics.collision_deliveries(&mut deliveries);
+        let told_again: Option<Vec<u32>> = deliveries
+            .iter()
+            .find(|send| send.prim == 1)
+            .map(|send| send.colliders.iter().map(|(id, _)| *id).collect());
+        assert_eq!(
+            told_again,
+            Some(vec![0]),
+            "the part was not told the ground after the short beat"
+        );
+    }
+
+    /// The reviewer's drop, run twice: one unwatched 1 m box from a centre height
+    /// of 30.5 m onto 25 m terrain, thirty heartbeats at 11 per second and no
+    /// avatar — the scene `the_worker_path_delivers_contact_reports` places.
+    /// `read_every_beat` is the read schedule, thirty drains one per heartbeat or
+    /// one after the thirtieth, and the answer is every report the door gave back
+    /// in the order it gave them. The drain after the loop is empty in both
+    /// schedules, which is the other half of "since the last drain": a read empties
+    /// the hold rather than copying it.
+    fn drop_reports(read_every_beat: bool) -> Vec<SceneContactReport> {
+        let _hold = hold_jolt();
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse("[Jolt]\nPhysicsStepRate = 0").unwrap();
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics.set_scene_terrain(&level_map(25.0)).unwrap();
+        physics
+            .add_scene_box([0.5; 3], [128.0, 128.0, 30.5], true, 1.0)
+            .unwrap();
+        let mut reports = Vec::new();
+        for _ in 0..30 {
+            physics.heartbeat(f64::from(dt)).unwrap();
+            if read_every_beat {
+                reports.extend(physics.scene_contacts().unwrap());
+            }
+        }
+        reports.extend(physics.scene_contacts().unwrap());
+        assert!(
+            physics.scene_contacts().unwrap().is_empty(),
+            "the drain after thirty heartbeats returned reports again"
+        );
+        reports
+    }
+
+    /// Q842b1, the review of `99f3f6325e`: the raw-contact door answers from what
+    /// the dispatch has drained and no reader has taken yet, and it answers the
+    /// same whatever the read schedule is.
+    ///
+    /// The reviewer dropped the same unwatched box twice: reading on each of the
+    /// thirty heartbeats yielded three `Begin` reports, and reading once after the
+    /// thirtieth yielded none, because every dispatch replaced the previous
+    /// heartbeat's reports and the reader took only that replacement. The two
+    /// schedules below are those two runs. They must agree report for report —
+    /// the same phases, the same pairs, the same order — and neither may report a
+    /// phase this scene never raises, which is the claim
+    /// `the_worker_path_delivers_contact_reports` makes beat by beat.
+    #[test]
+    fn the_raw_contact_door_keeps_what_no_reader_has_taken() {
+        let every_beat = drop_reports(true);
+        let once_at_the_end = drop_reports(false);
+        assert!(
+            !every_beat.is_empty(),
+            "the drop reported no contact on either schedule"
+        );
+        assert_eq!(
+            every_beat,
+            once_at_the_end,
+            "the two read schedules disagreed: {} reports read every beat, {} read once",
+            every_beat.len(),
+            once_at_the_end.len()
+        );
+        assert!(
+            every_beat
+                .iter()
+                .all(|report| report.phase == SceneContactPhase::Begin),
+            "a read schedule reported a phase the drop did not raise"
+        );
+    }
+
     /// Q814 (P3.14c2): one avatar's descriptor for the contact-report tests.
     /// The tuning is the shipping avatar's and each test names the one field it
     /// varies — the position, the user data the reports name the avatar by, and
@@ -47078,6 +47239,11 @@ mod tests {
             2
         );
         physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        // This heartbeat's reports are read and dropped, because the door answers
+        // "since the last drain" and the question below is only about the body
+        // the rebuild left: the compound that was resting on the terrain reported
+        // it, and that report names the body the rebuild takes away.
+        physics.scene_contacts().expect("contacts");
         let resting_body =
             compare_resize_rays(&physics, &fixture, "link", "resting", filter, false);
         compare_resize_pose(&fixture, "link", "root");
