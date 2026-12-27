@@ -226,6 +226,7 @@ fn a_script_asleep_inside_a_handler_resumes_inside_that_handler() {
             &src,
             &saved[0].state,
             SavedLifecycle::fresh(),
+            None,
             sink2,
             None,
         )
@@ -398,6 +399,7 @@ fn a_stopped_scripts_saved_row_restores_frozen() {
             &src,
             &saved[0].state,
             saved[0].lifecycle.clone(),
+            saved[0].sleep_rest_ms,
             sink2,
             None,
         )
@@ -441,6 +443,7 @@ fn a_stopped_scripts_saved_row_restores_frozen() {
             &src,
             &saved[0].state,
             SavedLifecycle::fresh(),
+            None,
             sink3,
             None,
         )
@@ -464,29 +467,34 @@ fn a_stopped_scripts_saved_row_restores_frozen() {
     thread.stop().unwrap();
 }
 
-/// Q799's review FIX, the restored sleeper: a row saved stopped at the
-/// beginning of a sleep keeps the rest of that sleep across the restore, and
-/// the owner's start arms it at the restoring clock's reading instead of
-/// running the script on.
+/// Q799's review FIX, the restored sleeper with time still to serve: a row
+/// saved 200 ms into a 300 ms sleep carries the 100 ms it has not served, and
+/// the owner's start arms the sleep at the restoring clock's reading plus that
+/// remainder instead of running the script on.
 ///
-/// The pin rebases the saved wake onto the restoring process's clock in
-/// `SerializedRuntimeState.ToRuntimeState` (`SerializedRuntimeState.cs`
-/// 317-320, `relativeNextWakeup = currentTickCount + (NextWakeup -
-/// StateCapturedOn)`, clamped at zero) and its restore tracks that wake only
-/// for an enabled row (`PhloxExecutionScheduler.cs` 456-462). A stopped row's
-/// wake stays in the state — "Its RunState, frame and timer's time left are
-/// kept for `StartAfterStop`" (440-445) — and `StartAfterStop` 2121-2124
-/// re-tracks it when the owner ticks Running.
+/// The pin saves the wake's remainder, clamped at the capture time when the
+/// wake has passed (`SerializedRuntimeState.cs` 228-236) and rebased onto the
+/// restoring process's clock in `ToRuntimeState` (317-320,
+/// `relativeNextWakeup = currentTickCount + (NextWakeup - StateCapturedOn)`,
+/// clamped at zero); its restore tracks that wake for an enabled row
+/// (`PhloxExecutionScheduler.cs` 456-462) and a stopped row's stays in the
+/// state for `StartAfterStop` 2121-2124 to re-track when the owner ticks
+/// Running (440-445: "Its RunState, frame and timer's time left are kept for
+/// `StartAfterStop`").
 ///
-/// The clock moves 2 s between the stop and the restore on purpose: the wake
-/// has to be the payload's rest added to the *restoring* reading, not the
-/// deadline the stopped session had. The three assertions after the start fail
-/// on an implementation that keeps no rest across the restore — the enable
-/// queues the session, the next drive's `region_continue` clears the engine's
-/// sleep on the premise that the host served it, and `b` arrives with the start
-/// — and the `wake` figure fails on one that keeps the old absolute deadline
-/// instead of rebasing it, that deadline being already past and so firing at
-/// once.
+/// These are the review's own probe figures: the sleep begins at 10 000 ms and
+/// is due at 10 300 ms, and the row is saved and restored at 10 100 ms, so the
+/// pin's rule gives 10 300 ms. The engine's payload cannot give it — its sleep
+/// field is the whole 300 ms duration and is never counted down — so an
+/// implementation that adds the payload's figure to the restoring reading
+/// schedules 10 400 ms and this test's `sleep_rest_ms` and `wake` assertions
+/// are both red. The run at the end is red on an implementation that keeps no
+/// rest across the restore at all: the enable queues the session, the next
+/// drive's `region_continue` clears the engine's sleep on the premise that the
+/// host served it, and `b` arrives with the start.
+///
+/// The expired half of the same rule — a wake that passed before the save — is
+/// `a_restored_stopped_sleeper_whose_wake_passed_is_due_at_once`.
 #[test]
 fn a_restored_stopped_sleeper_waits_out_its_rebased_wake() {
     let src = source(&format!(
@@ -522,12 +530,13 @@ fn a_restored_stopped_sleeper_waits_out_its_rebased_wake() {
     );
 
     // The owner stops it, and the clock moves on before the save: the region
-    // down and up is the gap the pin's rebase exists for.
+    // down and up is the gap the pin's rebase exists for. 100 ms of the 300 ms
+    // sleep is served by then, which is the review probe's 10 100 ms reading.
     assert!(
         thread.region_set_enabled(item, false).unwrap(),
         "the session was there to stop"
     );
-    let later = 12_000u64;
+    let later = 10_100u64;
     thread.set_region_clock(Some(later)).unwrap();
 
     let saved = thread.save_scripts().unwrap();
@@ -535,6 +544,14 @@ fn a_restored_stopped_sleeper_waits_out_its_rebased_wake() {
     assert!(
         !saved[0].lifecycle.general_enable,
         "the stop's flag is what the row carries"
+    );
+    // The figure the save keeps is the sleep's *remainder*, read off the stop's
+    // own kept deadline, and not the payload's whole 300 ms duration: 10 300
+    // due, 10 100 served, 200 left.
+    assert_eq!(
+        saved[0].sleep_rest_ms,
+        Some(200),
+        "the row carries the sleep's remaining time at the capture"
     );
 
     // The restart restores the row frozen, off every list, and nothing is said.
@@ -547,6 +564,7 @@ fn a_restored_stopped_sleeper_waits_out_its_rebased_wake() {
             &src,
             &saved[0].state,
             saved[0].lifecycle.clone(),
+            saved[0].sleep_rest_ms,
             sink2,
             None,
         )
@@ -585,9 +603,10 @@ fn a_restored_stopped_sleeper_waits_out_its_rebased_wake() {
     );
     assert_eq!(
         armed.wake,
-        Some(later + 300),
-        "the wake is the payload's rest added to the restoring reading, not \
-         the stopped session's own deadline"
+        Some(later + 200),
+        "the wake is the row's remaining sleep added to the restoring reading: \
+         10 100 restored, 200 left, 10 300 due — not the payload's whole 300 ms \
+         duration, which would schedule 10 400"
     );
     no_notes(&notes2);
 
@@ -608,6 +627,105 @@ fn a_restored_stopped_sleeper_waits_out_its_rebased_wake() {
             .runstate,
         ferroan_scripting::RunState::Waiting,
         "the restore's start left the stopped original alone"
+    );
+
+    thread.stop().unwrap();
+}
+
+/// Q799's review FIX, the expired half: a row saved after the sleep's wake
+/// passed carries **zero** remaining time, not the payload's whole duration,
+/// and the owner's start does not buy the script a further sleep.
+///
+/// The pin clamps the capture: `NextWakeup` in the past becomes
+/// `StateCapturedOn` (`SerializedRuntimeState.cs` 228-236), so the rebase at
+/// 317-320 adds nothing and `StartAfterStop` 2121-2124 tracks a wake that is
+/// already due. The engine's payload still answers the whole 300 ms here, so
+/// an implementation that keeps no remainder across a save of a stopped
+/// session falls back to that duration and schedules the sleep 300 ms past the
+/// restore. The region clock stays frozen at the restoring reading for the rest
+/// of the test, so the difference is not a matter of waiting long enough: the
+/// correct wake is due *at* that reading and the drive that follows the start
+/// resumes the handler, while the payload's duration keeps the script asleep at
+/// a clock that never moves.
+///
+/// The `sleep_rest_ms` figure is the other half of the witness: `Some(0)` is
+/// what the clamp leaves, and `None` — what a save that reads only the sleep
+/// heap leaves for a session the owner stopped, the stop having taken its wake
+/// off the heap — sends the restore to the payload's duration instead.
+#[test]
+fn a_restored_stopped_sleeper_whose_wake_passed_is_due_at_once() {
+    let src = source(&format!(
+        "{{ llSay(0, \"a\"); llSleep({SLEEP}); llSay(0, \"b\"); }}"
+    ));
+    let mut thread = ScriptThread::start().unwrap();
+    let item = Uuid::from_u128(0x28821);
+    let (sink, _notes) = channel_sink();
+    // The sleep begins at 10 000 ms and is due at 10 300 ms.
+    let stopped_at = 10_000u64;
+    thread.set_region_clock(Some(stopped_at)).unwrap();
+    let start = thread
+        .region_start(
+            item,
+            asset(41),
+            &src,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            test_routing(),
+            None,
+        )
+        .unwrap();
+    assert!(start.sleep > 0.0, "the start stops at the sleep");
+
+    // The owner stops it, and the save runs 1 900 ms later — past the wake.
+    assert!(
+        thread.region_set_enabled(item, false).unwrap(),
+        "the session was there to stop"
+    );
+    let later = 12_000u64;
+    thread.set_region_clock(Some(later)).unwrap();
+
+    let saved = thread.save_scripts().unwrap();
+    assert_eq!(saved.len(), 1, "the one held script is saved");
+    assert_eq!(
+        saved[0].sleep_rest_ms,
+        Some(0),
+        "the clamp leaves zero remaining time for a wake that passed before the \
+         save, not the payload's whole 300 ms duration"
+    );
+
+    // The restart restores the row frozen and the owner ticks Running.
+    let restored_item = Uuid::from_u128(0x28822);
+    let (sink2, notes2) = channel_sink();
+    thread
+        .restore_script(
+            restored_item,
+            asset(42),
+            &src,
+            &saved[0].state,
+            saved[0].lifecycle.clone(),
+            saved[0].sleep_rest_ms,
+            sink2,
+            None,
+        )
+        .unwrap();
+    no_notes(&notes2);
+
+    // The owner ticks Running at the reading the row was saved at. The wake the
+    // clamp left is already due there, so the drive that follows the start
+    // resumes the handler and says `b`; a row that bought the payload's whole
+    // duration is asleep until 12 300 on a clock frozen at 12 000, and says
+    // nothing at all here.
+    assert!(
+        thread.region_set_enabled(restored_item, true).unwrap(),
+        "the restored session was there to start"
+    );
+    thread.set_region_clock(Some(later)).unwrap();
+    let says = says_then_settle(&notes2, 1);
+    assert_eq!(
+        says.iter().map(|s| s.message.clone()).collect::<Vec<_>>(),
+        vec![b"b".to_vec()],
+        "an expired sleep is served at once instead of repeating its duration"
     );
 
     thread.stop().unwrap();
@@ -680,6 +798,7 @@ fn a_killed_scripts_saved_row_restores_terminated_until_a_reset() {
             &src,
             &saved[0].state,
             saved[0].lifecycle.clone(),
+            saved[0].sleep_rest_ms,
             sink2,
             None,
         )
@@ -896,6 +1015,7 @@ fn save_scripts_saves_every_held_scripts_thread() {
             &src_a,
             &payload_a.state,
             SavedLifecycle::fresh(),
+            None,
             sink_a2,
             None,
         )
@@ -907,6 +1027,7 @@ fn save_scripts_saves_every_held_scripts_thread() {
             &src_b,
             &payload_b.state,
             SavedLifecycle::fresh(),
+            None,
             sink_b2,
             None,
         )
@@ -976,6 +1097,7 @@ fn a_save_while_the_thread_is_busy_restores_cleanly() {
             &src,
             &saved[0].state,
             SavedLifecycle::fresh(),
+            None,
             sink2,
             None,
         )
@@ -1029,6 +1151,7 @@ fn restore_refuses_an_item_already_held() {
             &src,
             &saved[0].state,
             SavedLifecycle::fresh(),
+            None,
             sink2,
             None,
         )
@@ -1051,6 +1174,7 @@ fn restore_refuses_an_item_already_held() {
             &src,
             &saved[0].state,
             SavedLifecycle::fresh(),
+            None,
             sink3,
             None,
         )
@@ -1074,6 +1198,7 @@ fn restore_refuses_a_source_or_state_past_its_cap() {
             &long_source,
             &state,
             SavedLifecycle::fresh(),
+            None,
             channel_sink().0,
             None,
         )
@@ -1092,6 +1217,7 @@ fn restore_refuses_a_source_or_state_past_its_cap() {
             b"default {}",
             &long_state,
             SavedLifecycle::fresh(),
+            None,
             channel_sink().0,
             None,
         )
@@ -1176,6 +1302,7 @@ fn restore_refuses_a_payload_above_the_default_memory_limit() {
             &src,
             &raised,
             SavedLifecycle::fresh(),
+            None,
             sink2,
             None,
         )
@@ -1211,6 +1338,7 @@ fn restore_refuses_a_payload_above_the_default_memory_limit() {
             &src,
             &saved[0].state,
             SavedLifecycle::fresh(),
+            None,
             sink3,
             None,
         )
@@ -1483,6 +1611,7 @@ fn an_async_restore_returns_while_the_command_loop_is_parked() {
         &src,
         &saved[0].state,
         SavedLifecycle::fresh(),
+        None,
         sink_c,
         None,
         Box::new(move |result| {
@@ -1583,6 +1712,7 @@ fn a_routed_restore_seats_the_service_body_and_publishes_a_fresh_mark() {
             &src,
             &saved[0].state,
             SavedLifecycle::fresh(),
+            None,
             sink2,
             Some(ferroan_scripting::RestoreRouting {
                 object: Uuid::from_u128(0x28713),
@@ -1618,6 +1748,7 @@ fn a_routed_restore_seats_the_service_body_and_publishes_a_fresh_mark() {
             &src,
             &saved[0].state,
             SavedLifecycle::fresh(),
+            None,
             sink3,
             None,
         )

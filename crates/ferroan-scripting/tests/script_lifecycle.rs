@@ -59,11 +59,13 @@
 mod trace_fixture;
 
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ferroan_scripting::{
     CHANGED_REGION_START, DEBUG_CHANNEL, EngineLayout, RegionEvent, RegionNote, RegionSink,
-    RegionStart, ScriptLifecycle, ScriptThread, StartRouting,
+    RegionStart, SceneAnswer, SceneBridge, SceneCall, SceneOwner, ScriptLifecycle, ScriptThread,
+    StartRouting,
 };
 use trace_fixture::{Scenario, scenario};
 use uuid::Uuid;
@@ -786,5 +788,183 @@ fn an_item_the_thread_holds_no_session_for_answers_the_pins_falses() {
         "a reset of an item with no session answered as if it had one"
     );
     assert!(thread.region_state(absent).unwrap().is_none());
+    thread.stop().unwrap();
+}
+
+/// One control call the bridge below recorded, in the order it landed (Q799's
+/// review FIX 3). The record is what tells the stop's release and the start's
+/// retake apart, the same shape `reset_outside_run.rs`'s `BridgeCall` keeps for
+/// the reset's two frame calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ControlCall {
+    /// `ReleaseControlsOnUnload` (`LSLSystemAPI.cs` 761-773 at Pin10
+    /// `7dbaf74dd6`), reached from `ApplyEnableDisable`'s disable arm through
+    /// `OnScriptStopped` (2071, 720-725).
+    Release { item: Option<Uuid> },
+    /// `OnScriptInjected(false)`'s `Control` arm (910-936, the take at
+    /// 927-932 over `TakeControlsInternal` 1323-1340), reached from
+    /// `StartAfterStop`'s last line (2133).
+    Retake {
+        owner: SceneOwner,
+        item: Option<Uuid>,
+    },
+}
+
+/// A bridge that records the two control calls and answers nothing else.
+///
+/// `call` refuses with this row's text and stops the script if it is ever
+/// reached: no script here makes a scene call, so one that did would be a drive
+/// this test cannot read, and the pin's own convention for a call with no frame
+/// behind it is the refusal. The two overrides stand in for the frame's own
+/// calls — the real ones are `ferroan-scene`'s `FrameBridge`, and
+/// `frame/tests/controls_state.rs` holds those end to end over a started region
+/// script.
+#[derive(Default)]
+struct ControlsBridge {
+    calls: Mutex<Vec<ControlCall>>,
+}
+
+impl ControlsBridge {
+    /// Every call recorded so far, in order.
+    fn calls(&self) -> Vec<ControlCall> {
+        self.calls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
+impl SceneBridge for ControlsBridge {
+    fn call(&self, _call: SceneCall) -> SceneAnswer {
+        SceneAnswer::Failed("a lifecycle run with no frame makes no scene call".into())
+    }
+
+    fn release_controls(&self, item: Option<Uuid>) {
+        self.calls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(ControlCall::Release { item });
+    }
+
+    fn retake_controls(&self, owner: SceneOwner, item: Option<Uuid>) {
+        self.calls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(ControlCall::Retake { owner, item });
+    }
+}
+
+/// Q799's review FIX 3, the script thread's half: a stop releases the item's
+/// taken controls and a start takes them again, each one a blocking round trip
+/// to the frame, and neither happens for a script the parcel pauses.
+///
+/// The pin raises both from the scheduler, not from a drive: `ApplyEnableDisable`
+///'s disable arm runs `api.OnScriptStopped` when the script was enabled
+/// (`PhloxExecutionScheduler.cs` 2063 and 2071 at Pin10 `7dbaf74dd6`), whose
+/// third leg is `ReleaseControlsOnUnload` (761-773), and `StartAfterStop` ends
+/// with `script.OnScriptInjected(false)` (2133-2134) whose `Control` arm takes
+/// the record's three words back (910-936). The pin's own comment on 2069-2070
+/// states the pair: "the async handlers stop and taken controls are let go.
+/// Their records stay, so a start takes them up again (StartAfterStop)."
+///
+/// Two gates are held beside the pair, because both are the pin's and neither is
+/// visible from the frame's side alone: a second stop of a script already off
+/// raises nothing (`else if (script.ScriptState.GeneralEnable)`, 2061), and a
+/// stop or a start of a script the parcel pauses raises nothing either — the
+/// first through `wasEnabled` (2063, 2071), the second through `StartAfterStop`'s
+/// `if (!st.Enabled) return` (2108), which sits before the retake at 2133.
+///
+/// What this cannot hold is the frame's half: that the release really
+/// unregisters and really recomputes the ignore union, that the retake really
+/// re-registers the three words, and that the grant survives both. That is
+/// `crates/ferroan-scene`'s, and `frame/tests/controls_state.rs` holds it over a
+/// started region script whose `llTakeControls` ran for real.
+#[test]
+fn a_stop_releases_the_taking_scripts_controls_and_a_start_retakes_them() {
+    let recorder = Arc::new(ControlsBridge::default());
+    let bridge: Arc<dyn SceneBridge> = recorder.clone();
+    let mut thread = ScriptThread::start().unwrap();
+    thread.set_scene_bridge(Arc::clone(&bridge)).unwrap();
+
+    // A born-running script: the take it would have made is the frame's business
+    // and none of this run's, so what is held is the pair of calls the owner's
+    // checkbox raises. The source is the capture's `stopped` scenario's own — a
+    // plain `state_entry` and nothing else, which is what this run needs:
+    // `Side::drain` holds every say to channel 0, and the capture's
+    // `fresh-both`, whose name this run first reached for, has a `changed`
+    // handler that says on channel 1, the fact `region_trace.rs` compares and
+    // this file refuses. None of the scenario's recorded facts is read here.
+    let trace = scenario("stopped");
+    let mut run = Side::start(&thread, trace.source_text(), 0x0799_0070);
+    let item = run.item;
+    assert_eq!(
+        recorder.calls(),
+        Vec::<ControlCall>::new(),
+        "a start of a script already running is not a start after a stop"
+    );
+
+    run.set_enabled(&thread, false);
+    assert_eq!(
+        recorder.calls(),
+        vec![ControlCall::Release { item: Some(item) }],
+        "the stop released the controls the script had taken"
+    );
+
+    // 2061: a second stop of a script already off changes nothing, and so
+    // raises nothing.
+    run.set_enabled(&thread, false);
+    assert_eq!(
+        recorder.calls().len(),
+        1,
+        "a second stop raised a second release"
+    );
+
+    run.set_enabled(&thread, true);
+    assert_eq!(
+        recorder.calls(),
+        vec![
+            ControlCall::Release { item: Some(item) },
+            ControlCall::Retake {
+                owner: SceneOwner::Part(Uuid::nil()),
+                item: Some(item),
+            },
+        ],
+        "the start took the controls back from the record the release kept"
+    );
+    thread.stop().unwrap();
+}
+
+/// The parcel's half of the same pair: neither call is raised for a script the
+/// parcel pauses, on either side of the pair.
+///
+/// The stop's gate is the pin's `wasEnabled` — `st.Enabled` read before the flag
+/// turned, the owner's flag conjoined with the parcel's (`RuntimeState.cs`
+/// 347-353) — so a stop of a paused script raises no release, exactly as it keeps
+/// no timer figure (`ApplyEnableDisable` 2066). The start's gate is
+/// `StartAfterStop`'s `if (!st.Enabled) return` (2108), which sits before the
+/// retake at 2133; the kept figure is spent by it the same way the pin spends
+/// `m_StoppedTimerLeft` (2107). Without both, a parcel pause would let go of
+/// controls the script never lost and take back controls nobody asked for.
+#[test]
+fn a_parcel_paused_script_releases_nothing_and_retakes_nothing() {
+    let recorder = Arc::new(ControlsBridge::default());
+    let bridge: Arc<dyn SceneBridge> = recorder.clone();
+    let mut thread = ScriptThread::start().unwrap();
+    thread.set_scene_bridge(Arc::clone(&bridge)).unwrap();
+
+    let trace = scenario("parcel-paused");
+    let mut run = Side::start_paused(&thread, trace.source_text(), 0x0799_0080);
+
+    run.set_enabled(&thread, false);
+    run.set_enabled(&thread, true);
+    assert_eq!(
+        recorder.calls(),
+        Vec::<ControlCall>::new(),
+        "a script the parcel pauses raised a control call"
+    );
+    assert!(
+        run.lifecycle(&thread).parcel_paused,
+        "the run was not the parcel-paused start this test names"
+    );
     thread.stop().unwrap();
 }

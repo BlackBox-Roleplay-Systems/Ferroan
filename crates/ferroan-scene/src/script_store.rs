@@ -50,11 +50,12 @@
 //! count is what `object.task-items` caps — `region.objects` times
 //! `MAX_TASK_ITEMS` (`objects.rs`'s `note_region_items`) — and the retained
 //! bytes are it times `STATE_BYTES` (8 MiB, `script.state-bytes`), plus, per
-//! entry, the lifecycle figure the save wrote beside the payload (Q799): one
-//! flag and the engine's kill text. That text is the engine's own message,
-//! which the shim cuts at its fixed 512-byte buffer (`script.regex-kill-bytes`)
-//! before it reaches the session at all, so it adds no bound the store does not
-//! already carry.
+//! entry, the three figures the save wrote beside the payload (Q799): the
+//! owner's flag, the engine's kill text and the sleep's remaining milliseconds.
+//! The text is the engine's own message, which the shim cuts at its fixed
+//! 512-byte buffer (`script.regex-kill-bytes`) before it reaches the session at
+//! all, and the remainder is one whole-millisecond figure read off the sleep
+//! heap, so neither adds a bound the store does not already carry.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -143,6 +144,7 @@ mod tests {
             asset: Uuid::from_u128(asset),
             state: vec![item as u8; 4],
             lifecycle: SavedLifecycle::fresh(),
+            sleep_rest_ms: None,
         }
     }
 

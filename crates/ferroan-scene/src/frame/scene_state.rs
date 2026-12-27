@@ -27,6 +27,37 @@ use std::collections::VecDeque;
 
 use ferroan_scripting::ListenManager;
 
+/// The three words one `llTakeControls` call arrived with, the Ferroan home of
+/// the pin's `MiscAttributes[(int)MiscAttr.Control]` record
+/// (`LSLSystemAPI.cs` 3443 at Pin10 `7dbaf74dd6`, written by the call itself
+/// and read back by `ReleaseControlsOnUnload` 761-773, `OnScriptInjected`
+/// 910-936 and `OnGroupCrossedAvatarReady` 1341-1350).
+///
+/// The pin keeps the record on the inventory item, so it dies with the item and
+/// survives the avatar that held the registration. Ferroan's [`Scene`] keeps it
+/// per item beside the presences for the same two reasons — a stop releases the
+/// registration and must leave something to take up again (Q799's review FIX
+/// 3), and the granter can go and come back in between — and the registration
+/// itself stays on the presence, where [`ControlState`] keeps it.
+///
+/// The entry count is the count of LSL items that took controls and had no end
+/// drop their record: the pin's is the same count, bounded by the region's
+/// stored items, and [`Request::PruneSavedScripts`]'s `keep` set drops one for
+/// every item the restart's walk passed over. A record whose item was removed
+/// or derezzed mid-run outlives it until that prune, the deferral
+/// `crate::controls` already states for a stale registration
+/// (`RemoveScriptsPermissions`, `XMRInstRun.cs` 923).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ControlTake {
+    /// `controls`, the mask the script asked for, as `u32` — the words
+    /// [`ControlState::register`] takes and the registration derives from.
+    pub(super) controls: u32,
+    /// `accept`: whether the script hears the control events.
+    pub(super) accept: i32,
+    /// `pass_on`: whether the avatar's movement passes through.
+    pub(super) pass_on: i32,
+}
+
 /// The presences, the attached viewers and the board their blocks read.
 pub(super) struct Scene {
     pub(super) presences: HashMap<Uuid, Avatar>,
@@ -1095,6 +1126,15 @@ pub(super) struct Scene {
     /// the inbound queue and is applied in frame order, and the question it
     /// matches is the one this map held when the answer was applied.
     pub(super) perms_questions: HashMap<Uuid, PermsQuestion>,
+    /// The `Control` records the region's `llTakeControls` calls left
+    /// (Q799's review FIX 3), keyed by the calling script's inventory item.
+    /// [`ControlTake`] states what the record is, why it is here rather than on
+    /// the presence, what bounds its count and what drops an entry: the call
+    /// writes one, a stop's release keeps it, the start's retake consumes it,
+    /// an `EndPermissions` that forgets drops it and the restart's prune drops
+    /// one for an item the walk passed over. The frame thread owns the map alone
+    /// (D39), as it owns [`Self::perms_questions`].
+    pub(super) control_records: HashMap<Uuid, ControlTake>,
     /// Remote-load starts bound for the region's remote-load worker (Q452),
     /// bounded by [`REMOTE_LOAD_JOBS`]. The frame's `llRemoteLoadScriptPin`
     /// handler posts one per admitted start, after the copied item has
@@ -1495,6 +1535,14 @@ impl SceneBridge for FrameBridge {
     fn end_permissions(&self, owner: SceneOwner, item: Option<Uuid>) {
         self.deliver_end_permissions(owner, item);
     }
+
+    fn release_controls(&self, item: Option<Uuid>) {
+        self.deliver_controls_release(item);
+    }
+
+    fn retake_controls(&self, owner: SceneOwner, item: Option<Uuid>) {
+        self.deliver_controls_retake(owner, item);
+    }
 }
 
 /// The scene-call refusal for a session with no run-time mark (Q510): the
@@ -1585,6 +1633,58 @@ impl FrameBridge {
         if self
             .tx
             .send(Request::PermsEnd {
+                owner,
+                item,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return;
+        }
+        let _ = reply_rx.recv();
+    }
+
+    /// One control release on the frame's request channel, blocked until it has
+    /// landed (Q799's review FIX 3). The shape is [`Self::deliver_release`]'s and
+    /// the reason is the holder's registration and the ignore union being scene
+    /// state the frame thread owns alone (D39); the wait is also what keeps a
+    /// stop and a start in the same tick in the pin's order, the release landing
+    /// before the retake that reads the record it kept.
+    ///
+    /// Unlike the permission end above this leaves the grant alone: the pin's
+    /// `ReleaseControlsOnUnload` unregisters and keeps `MiscAttributes[Control]`,
+    /// and dropping either the words or the permission would make the start's
+    /// retake take nothing.
+    ///
+    /// It takes no part in the one-in-flight rule [`SceneBridge::call`] keeps,
+    /// for the reason that rule's refusal states. A closed channel or a dropped
+    /// reply means the frame has stopped and the region is closing, so this
+    /// returns nothing and reports nothing, as [`Self::deliver_release`] does; the
+    /// pin's `ReleaseControlsOnUnload` answers void too.
+    pub(super) fn deliver_controls_release(&self, item: Option<Uuid>) {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self
+            .tx
+            .send(Request::ControlsRelease {
+                item,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return;
+        }
+        let _ = reply_rx.recv();
+    }
+
+    /// One control retake on the frame's request channel, blocked until it has
+    /// landed (Q799's review FIX 3): the words the stop's release kept, taken
+    /// again for the started script. Everything above applies, the record and the
+    /// grant's gates being the two things the frame reads here.
+    pub(super) fn deliver_controls_retake(&self, owner: SceneOwner, item: Option<Uuid>) {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self
+            .tx
+            .send(Request::ControlsRetake {
                 owner,
                 item,
                 reply: reply_tx,

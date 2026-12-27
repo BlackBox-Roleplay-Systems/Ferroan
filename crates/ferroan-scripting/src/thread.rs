@@ -510,6 +510,28 @@ pub struct SavedScript {
     /// The owner's flag and the engine's reason, the two figures the pin's
     /// saved state carries and the engine's own payload does not (Q799).
     pub lifecycle: SavedLifecycle,
+    /// The time the session's plain sleep had left when this row was written,
+    /// in whole milliseconds, clamped at zero once the wake had passed
+    /// (Q799's review FIX). It is read off the sleep heap for a session that
+    /// is asleep and off [`RegionHeld::stopped`]'s kept figure for one the
+    /// owner stopped, which is the pin's one `NextWakeup` surviving
+    /// `UnregisterFromNotifications`. `None` when neither holds a figure —
+    /// every row but a sleeping or a stopped-with-a-sleep-kept script's: the
+    /// engine's own sleep field then stands as the figure, as it always has.
+    ///
+    /// The engine's payload cannot carry this figure. Its sleep field is a
+    /// **duration** the drive writes and nothing decrements — `Script::mSleep`
+    /// is set at `Executor/src/Script.cpp` 224, 321 and 886, written into the
+    /// payload at 696 and read at 923, and the slowness punishment only ever
+    /// adds to it (1076, 1109) — so a payload saved 200 ms into a 300 ms sleep
+    /// still answers 300 ms and a restore that adds it to the new reading
+    /// repeats the 200 ms already spent. The pin does not have this problem
+    /// because it saves an absolute wake: `SerializedRuntimeState` writes
+    /// `NextWakeup` clamped to the capture time when the wake is in the past
+    /// (`Source/InWorldz.Phlox/Serialization/SerializedRuntimeState.cs`
+    /// 228-236) and rebases the remainder on restore (317-320). This is that
+    /// clamped remainder, read off the sleep heap at the save.
+    pub sleep_rest_ms: Option<u64>,
 }
 
 /// The two lifecycle figures a saved script carries beside the engine's
@@ -983,13 +1005,14 @@ enum Command {
     /// Restore one saved script as a held session, driven by the scheduler
     /// from where its payload left it. `asset` is the script asset's UUID
     /// the pin's kill shout carries, as the region start's is (Q336). The
-    /// body carries the source, the payload and the saved lifecycle the row
-    /// was written with (Q799); the caller copies them only after the queue
-    /// admits it.
+    /// body carries the source, the payload, the saved lifecycle the row was
+    /// written with (Q799) and the wake's remainder that row saved beside it
+    /// (Q799's review FIX); the caller copies them only after the queue admits
+    /// it.
     Restore {
         item: Uuid,
         asset: Uuid,
-        body: Receiver<(Vec<u8>, Vec<u8>, SavedLifecycle)>,
+        body: Receiver<(Vec<u8>, Vec<u8>, SavedLifecycle, Option<u64>)>,
         sink: RegionSink,
         /// The routing a region's restart carries for the session (Q802):
         /// the part, the gate facts and the local id the session seats its
@@ -3257,7 +3280,7 @@ fn process_enable_disable(
         let Some(held) = started.get_mut(&item) else {
             continue;
         };
-        apply_enable_disable(held, host, now, enable);
+        apply_enable_disable(held, host, now, enable, bridge, item);
     }
 }
 
@@ -3269,31 +3292,46 @@ fn process_enable_disable(
 /// not here. `api.OnScriptStopped` (2071) is `LSLSystemAPI.OnScriptStopped`
 /// (`LSLSystemAPI.cs` 720-725), not the attachment event's inbound of the
 /// same name: it pauses the sensor repeat, clears the item's pending
-/// dataserver completions and runs `ReleaseControlsOnUnload` (761-773),
-/// which unregisters the avatar and leaves the `Control` record for
-/// `OnScriptInjected` to take up again. Ferroan's registrations live on the
-/// frame's thread (D39) and this thread's only way to them is a drive's
-/// installed context, so the stop's release has no door yet and the row
-/// that builds one carries all three. `StateManager.ScriptChanged` (2072)
-/// asks for the stop's save, which is Q802's (#1099) and the row that
+/// dataserver completions and runs `ReleaseControlsOnUnload` (761-773). The
+/// release is the third of those and Q799's review FIX 3 gives it a door —
+/// [`SceneBridge::release_controls`] below — while the sensor repeat waits on
+/// Q242's parcel and the pending dataserver completions have no Ferroan
+/// counterpart, a session owing no query id. `StateManager.ScriptChanged`
+/// (2072) asks for the stop's save, which is Q802's (#1099) and the row that
 /// carries the saved enable across a restart. `script.SetScriptEventFlags`
 /// (2075) re-derives the part's event mask from the script's state, which
 /// is the scene's to re-derive.
-fn apply_enable_disable(held: &mut RegionHeld, host: &mut Host, now: u64, enable: bool) {
+///
+/// `bridge` and `item` ride along for that release and for the start's
+/// retake, which is the same hook's other half in [`start_after_stop`]. The
+/// bridge is optional for the reason [`reset_held`] takes it optionally: a
+/// thread with no bridge installed has no frame to release from, exactly as the
+/// pin's `m_Apis.TryGetValue` failing at 2071 does. The release asks for no
+/// owner while the retake asks for one — the grant it gates on is keyed by the
+/// part — so a session with no owner, a restore outside a region before Q802's
+/// routing wires one in, still lets go of what it took and takes nothing back.
+fn apply_enable_disable(
+    held: &mut RegionHeld,
+    host: &mut Host,
+    now: u64,
+    enable: bool,
+    bridge: Option<&Arc<dyn SceneBridge>>,
+    item: Uuid,
+) {
     let was_on = held.general_enable;
     held.general_enable = enable;
     if enable {
         // `ApplyEnableDisable` 2043-2060: the held-fresh arm is for a script
         // the load set born stopped (`m_HeldFresh`, 401), and Ferroan holds no
         // session a start builds that way — the frame refuses a stored item
-        // whose flag is off before the fetch, which is Q799's FIX 1 and still
-        // open — so the only arm here is the one the pin's `StartAfterStop`
-        // takes. A row that restores stopped reaches it too: the pin's restore
-        // arm does not add to `m_HeldFresh` either (440-465), and the wake it
-        // leaves in the state is the rebased figure
+        // whose flag is off before the fetch, which is Q799's FIX 1 and is
+        // Q878's now — so the only arm here is the one the pin's
+        // `StartAfterStop` takes. A row that restores stopped reaches it too:
+        // the pin's restore arm does not add to `m_HeldFresh` either
+        // (440-465), and the wake it leaves in the state is the rebased figure
         // `SerializedRuntimeState.cs` 317-320 wrote.
         if !was_on {
-            start_after_stop(held, host, now);
+            start_after_stop(held, host, now, bridge, item);
         }
         return;
     }
@@ -3336,6 +3374,27 @@ fn apply_enable_disable(held: &mut RegionHeld, host: &mut Host, now: u64, enable
     host.forget(held.held_id);
     held.timer.armed = false;
     held.timer.armed_at = None;
+    // 2069-2071, the third of `OnScriptStopped`'s three legs and the one Q799's
+    // review FIX 3 gives a door: the taken controls go, the record beside them
+    // stays, and the start takes them up again. The pin's comment says as much —
+    // "the async handlers stop and taken controls are let go. Their records stay,
+    // so a start takes them up again (StartAfterStop)" — and the harm without it
+    // is the one the review names: with passing disabled the registration puts
+    // the script's bits into the holder avatar's ignored word, the word the
+    // movement filter subtracts, and a stop that left it standing suppressed the
+    // avatar's movement for as long as the script stayed stopped.
+    //
+    // The gate is the pin's `wasEnabled` at 2063 and 2071, the flag conjoined
+    // with the parcel rule — the same reading `timer_left` above takes — so a
+    // stop of a script the parcel pauses releases nothing, as it keeps no timer
+    // figure either. It runs last, after `UnregisterFromNotifications` (2067) and
+    // the kept figures (2066-2068), in the pin's order; nothing here reads the
+    // registration, so the order is the pin's rather than Ferroan's need.
+    if was_on && !held.paused {
+        if let Some(bridge) = bridge {
+            bridge.release_controls(Some(item));
+        }
+    }
 }
 
 /// The pin's `StartAfterStop` (`PhloxExecutionScheduler.cs` 2104-2135): a
@@ -3360,7 +3419,24 @@ fn apply_enable_disable(held: &mut RegionHeld, host: &mut Host, now: u64, enable
 /// The pin's `Syscall` arm does nothing and the call's return queues the
 /// script; Ferroan's lane owns that return, so the enqueue below is the same
 /// answer.
-fn start_after_stop(held: &mut RegionHeld, host: &mut Host, now: u64) {
+///
+/// The last thing it does is the pin's 2133, `script.OnScriptInjected(false)`
+/// (`LSLSystemAPI.cs` 910-936): the `Control` arm of that walk is
+/// `TakeControlsInternal(controls, accept, pass_on, UUID.Zero)` (1323-1340), the
+/// controls taken back from the record the stop's release kept — Q799's review
+/// FIX 3, through [`SceneBridge::retake_controls`]. It sits after the run-state
+/// arms and after the enabled-and-not-paused guard at 2108, in the pin's order,
+/// so a start of a script the parcel still pauses takes nothing back. The pin's
+/// other two legs of that walk have no Ferroan counterpart: the sensor repeat
+/// waits on Q242's parcel, and the owed dataserver query id is not one a session
+/// keeps.
+fn start_after_stop(
+    held: &mut RegionHeld,
+    host: &mut Host,
+    now: u64,
+    bridge: Option<&Arc<dyn SceneBridge>>,
+    item: Uuid,
+) {
     // 2106-2108: the kept figure comes out of the map before the enabled
     // check, so a start of a script the parcel still pauses spends it
     // without restoring it, and `ResumeForParcel` — the door that starts
@@ -3392,9 +3468,19 @@ fn start_after_stop(held: &mut RegionHeld, host: &mut Host, now: u64) {
     // wake.
     if let Some(until) = rest.and_then(|kept| kept.sleep_until) {
         let _ = host.sleep(held.held_id, until, Wake::None);
-        return;
+    } else {
+        let _ = host.enqueue(held.held_id);
     }
-    let _ = host.enqueue(held.held_id);
+    // 2133: the controls come back from the record the stop's release kept, and
+    // they come back after the run-state arms — a sleeping script is re-armed
+    // above and still takes them, as the pin's `Sleeping` case breaks out of the
+    // switch to this line. The pin wraps the call in a `try`/`catch` that logs and
+    // carries on (2134), which is what [`SceneBridge::retake_controls`] answering
+    // nothing on a closed channel already is: a frame that stopped has no
+    // registration to take and the started script runs either way.
+    if let (Some(bridge), Some(owner)) = (bridge, held.owner) {
+        bridge.retake_controls(owner, Some(item));
+    }
 }
 
 /// Arm the session's timer wake at the time the stop kept, as
@@ -3477,6 +3563,13 @@ fn hand_says(sink: &mut RegionSink, state: &RegionStart) {
 /// session then waits on the run queue. A drive that left work without
 /// sleeping stopped at [`REGION_START_SLICES`]; that delay is reported once
 /// per drive as `script.region-start-slices`.
+///
+/// `saved_rest_ms` is the wake a saved row carries for this session
+/// ([`SavedScript::sleep_rest_ms`], Q799's review FIX). Only a restore has
+/// one: a live drive leaves its sleep in the engine's own field and the
+/// payload's duration is the figure. When a row carries one, it replaces that
+/// duration, because the duration is what the sleep *started* at and not what
+/// is left of it.
 fn schedule_held(
     host: &mut Host,
     held_id: u64,
@@ -3484,6 +3577,7 @@ fn schedule_held(
     state: &RegionStart,
     now: u64,
     posted_pending: bool,
+    saved_rest_ms: Option<u64>,
 ) {
     if paused {
         host.forget(held_id);
@@ -3497,8 +3591,14 @@ fn schedule_held(
         // until the answer resumes the drive, and the fired wake does not
         // make a lane-held session runnable.
         host.settle(held_id);
-    } else if state.sleep > 0.0 {
-        let ready = now.saturating_add(sleep_ms(state.sleep));
+    } else if let Some(rest) = saved_rest_ms.or((state.sleep > 0.0).then(|| sleep_ms(state.sleep)))
+    {
+        // A restored row's own remainder wins over the payload's duration: the
+        // duration is what the sleep started at, and a restore that adds it to
+        // the new reading repeats every millisecond the process already spent
+        // before the save. The pin has one figure and it is the remainder
+        // (`SerializedRuntimeState.cs` 228-236, 317-320).
+        let ready = now.saturating_add(rest);
         if host.sleep(held_id, ready, Wake::None).is_err() {
             let _ = host.enqueue(held_id);
         }
@@ -4032,7 +4132,15 @@ fn drive_held(
                 held.state = state;
                 return;
             }
-            schedule_held(host, held_id, false, &state, now, !held.posted.is_empty());
+            schedule_held(
+                host,
+                held_id,
+                false,
+                &state,
+                now,
+                !held.posted.is_empty(),
+                None,
+            );
             held.state = state;
             // The pin's drain runs right behind a drive that left the
             // script idle with nothing to sleep on (Q244): the window's
@@ -4402,7 +4510,15 @@ fn run_delivery(
             // drain gate.
             let queued = !held.posted.is_empty();
             if sleep > 0.0 || !idle || queued {
-                schedule_held(host, held_id, false, &held.state, runtime.now_ms(), queued);
+                schedule_held(
+                    host,
+                    held_id,
+                    false,
+                    &held.state,
+                    runtime.now_ms(),
+                    queued,
+                    None,
+                );
             }
             idle && sleep <= 0.0
         }
@@ -7075,6 +7191,12 @@ impl ScriptThread {
     /// is born with it, so a restart does not run a script the owner had
     /// stopped or the engine had killed. [`SavedLifecycle::fresh`] is what a
     /// restore with no saved row passes.
+    /// `sleep_rest_ms` is the row's own wake figure
+    /// ([`SavedScript::sleep_rest_ms`], Q799's review FIX): the time the
+    /// saved sleep had left, clamped at zero. `None` — a restore with no
+    /// saved row, or one whose host held no wake — leaves the engine's own
+    /// sleep field as the figure, which is the reading every restore took
+    /// before this one.
     /// Q432c made the restore asynchronous for the frame's restart (Q802),
     /// so this synchronous form rides the same completion and waits for it.
     #[allow(clippy::too_many_arguments)]
@@ -7085,6 +7207,7 @@ impl ScriptThread {
         source: &[u8],
         state: &[u8],
         lifecycle: SavedLifecycle,
+        sleep_rest_ms: Option<u64>,
         sink: RegionSink,
         routing: Option<RestoreRouting>,
     ) -> Result<RegionStart, ScheduleError> {
@@ -7095,6 +7218,7 @@ impl ScriptThread {
             source,
             state,
             lifecycle,
+            sleep_rest_ms,
             sink,
             routing,
             Box::new(move |result| {
@@ -7121,6 +7245,7 @@ impl ScriptThread {
         source: &[u8],
         state: &[u8],
         lifecycle: SavedLifecycle,
+        sleep_rest_ms: Option<u64>,
         sink: RegionSink,
         routing: Option<RestoreRouting>,
         done: Box<dyn FnOnce(Result<RegionStart, ScheduleError>) + Send>,
@@ -7144,7 +7269,7 @@ impl ScriptThread {
         // than swallowing it, so the frame answers its own hold with the
         // refusal instead of leaving the reply to be dropped.
         if body_tx
-            .send((source.to_vec(), state.to_vec(), lifecycle))
+            .send((source.to_vec(), state.to_vec(), lifecycle, sleep_rest_ms))
             .is_err()
         {
             return Err(ScheduleError::Closed);
@@ -8269,6 +8394,7 @@ fn script_main(
                                                 &held.state,
                                                 now,
                                                 false,
+                                                None,
                                             );
                                         }
                                         started.insert(item, held);
@@ -8744,6 +8870,7 @@ fn script_main(
                                                     &held.state,
                                                     now,
                                                     false,
+                                                    None,
                                                 );
                                             }
                                             started.insert(item, held);
@@ -8899,10 +9026,33 @@ fn script_main(
                 let mut saved = Vec::with_capacity(items.len());
                 let mut buf = Vec::new();
                 let mut failure = None;
+                // One reading for the whole save, so every row's rest is
+                // measured against the same clock the pin's capture reads once
+                // (`SerializedRuntimeState.cs` 227: `tickCountNow` before the
+                // figures it clamps against).
+                let now = runtime.now_ms();
                 for item in items {
                     let Some(held) = started.get_mut(&item) else {
                         continue;
                     };
+                    // Q799's review FIX: the pin saves the wake's *remainder*
+                    // and clamps it at the capture time when the wake has
+                    // passed (`SerializedRuntimeState.cs` 228-236), so a
+                    // restart cannot repeat time the process already spent.
+                    // Two readings of "the session's plain sleep" feed it, and
+                    // they are the pin's one `NextWakeup`: the heap's absolute
+                    // deadline for a session that is asleep, and the figure the
+                    // stop kept for `StartAfterStop` (3333) for one that is not
+                    // — `UnregisterFromNotifications` takes the handle off the
+                    // heap and leaves `st.NextWakeup` alone, which is why the
+                    // pin's saved figure survives the stop. The remainder
+                    // against this reading is what the restore re-adds, and
+                    // `saturating_sub` is the pin's clamp: a wake that passed
+                    // before the save leaves zero, not a negative.
+                    let sleep_rest_ms = region_host
+                        .deadline(held.held_id, Wake::None)
+                        .or(held.stopped.as_ref().and_then(|kept| kept.sleep_until))
+                        .map(|ready_on| ready_on.saturating_sub(now));
                     buf.clear();
                     match executor::region_save(&held.session, &mut buf) {
                         Ok(()) => saved.push(SavedScript {
@@ -8921,6 +9071,7 @@ fn script_main(
                                 general_enable: held.general_enable,
                                 terminated: held.terminated.clone(),
                             },
+                            sleep_rest_ms,
                         }),
                         Err(error) => {
                             failure = Some(from_exec(error));
@@ -8953,7 +9104,7 @@ fn script_main(
                 done,
             } => {
                 let result = match body.recv() {
-                    Ok((source, state, lifecycle)) => {
+                    Ok((source, state, lifecycle, sleep_rest_ms)) => {
                         if started.contains_key(&item) {
                             Err(ScheduleError::Engine(
                                 "the item is already held on the script thread".to_owned(),
@@ -9038,22 +9189,28 @@ fn script_main(
                                     // RunState, frame and timer's time left are
                                     // kept for StartAfterStop").
                                     //
-                                    // The payload carries the figure: the engine's
-                                    // `serializeState` writes its sleep and
-                                    // `region_restore` reports it back
-                                    // (`executor.cpp`'s restore entry, which also
-                                    // marks a restored sleep the script's own park
-                                    // so the first drive serves it). Ferroan's
-                                    // sleep field is the remaining seconds and not
-                                    // the pin's absolute `NextWakeup`, so the
-                                    // rebase is this clock reading plus the rest,
-                                    // the same figure [`schedule_held`] arms for an
-                                    // enabled row. Without it the enable below
-                                    // finds no rest, [`start_after_stop`] queues
-                                    // the session and the drive's `region_continue`
-                                    // clears the engine's sleep on the premise that
-                                    // the host served it, so the rest of the sleep
-                                    // is finished at once.
+                                    // The figure is the row's own
+                                    // `sleep_rest_ms` (Q799's review FIX); the
+                                    // payload's sleep field is only the fallback
+                                    // for a row that carries none. The engine
+                                    // writes a **duration** and nothing ever
+                                    // decrements it (`Executor/src/Script.cpp`
+                                    // 224, 321 and 886 set it, 696 writes it,
+                                    // 923 reads it), so a payload saved 200 ms
+                                    // into a 300 ms sleep still answers 300 ms,
+                                    // and adding that to the new reading repeats
+                                    // the 200 ms the process already spent. The
+                                    // pin saves the clamped remainder instead
+                                    // (`SerializedRuntimeState.cs` 228-236) and
+                                    // this save reads that remainder off the heap
+                                    // the way the stop does (3333). A row with no
+                                    // figure behaves as every restore before
+                                    // this one did: the enable finds no rest,
+                                    // [`start_after_stop`] queues the session and
+                                    // the drive's `region_continue` clears the
+                                    // engine's sleep on the premise that the host
+                                    // served it, so the rest of the sleep is
+                                    // finished at once.
                                     let mut stopped_rest = None;
                                     if enabled {
                                         // The scheduler drives the restored
@@ -9071,14 +9228,27 @@ fn script_main(
                                             &state,
                                             now,
                                             false,
+                                            sleep_rest_ms,
                                         );
                                     } else {
                                         region_host.forget(held_id);
-                                        if state.sleep > 0.0 {
+                                        // The enabled arm's figure, the same one:
+                                        // the row's remainder when it carries one
+                                        // and the payload's duration otherwise.
+                                        // A sleep whose wake passed before the
+                                        // save leaves a remainder of zero and the
+                                        // wake lands on the restoring reading —
+                                        // the pin's clamp at capture
+                                        // (`SerializedRuntimeState.cs` 228-236)
+                                        // rebased at 317-320, `NextWakeup` equal
+                                        // to the current tick and tracked as a
+                                        // sleep that is due at once — rather than
+                                        // a whole further sleep counted from it.
+                                        let rest = sleep_rest_ms
+                                            .or((state.sleep > 0.0).then(|| sleep_ms(state.sleep)));
+                                        if let Some(rest) = rest {
                                             stopped_rest = Some(StoppedRest {
-                                                sleep_until: Some(
-                                                    now.saturating_add(sleep_ms(state.sleep)),
-                                                ),
+                                                sleep_until: Some(now.saturating_add(rest)),
                                                 // The pin keeps the timer's time
                                                 // left for the same start (465-470,
                                                 // `m_StoppedTimerLeft`), but the

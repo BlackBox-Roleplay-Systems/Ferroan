@@ -156,6 +156,11 @@ impl TerrainFrame {
     /// enable nor the engine's reason, and the pin saves both into its row
     /// (Q799). A restore with no saved row passes
     /// [`SavedLifecycle::fresh`](ferroan_scripting::SavedLifecycle::fresh).
+    /// `sleep_rest_ms` is the row's third figure, the wake's remainder the
+    /// save clamped at zero (`ferroan_scripting::SavedScript::sleep_rest_ms`,
+    /// Q799's review FIX): the engine's payload holds the sleep's whole
+    /// duration and never counts it down, so a row that carries no remainder
+    /// is the only case where the payload's own figure is the best there is.
     #[allow(clippy::too_many_arguments)]
     pub fn restore_region_script(
         &self,
@@ -163,6 +168,7 @@ impl TerrainFrame {
         source: &[u8],
         state: &[u8],
         lifecycle: SavedLifecycle,
+        sleep_rest_ms: Option<u64>,
         parcel_allows: bool,
         sink: RegionSink,
         layout: EngineLayout,
@@ -184,6 +190,7 @@ impl TerrainFrame {
             source: source.to_vec(),
             state: state.to_vec(),
             lifecycle,
+            sleep_rest_ms,
             parcel_allows,
             sink,
             layout,
@@ -195,9 +202,10 @@ impl TerrainFrame {
 
 /// The `Request::RestoreRegionScript` arm's body (Q802, P4.27c): the
 /// restart's restore of one loaded prim's LSL item from the stop's save.
-/// Nine arguments, each naming a different part of the walk's view of one
+/// Ten arguments, each naming a different part of the walk's view of one
 /// item: the scene, the item, its fetched source, the payload the store held
-/// for it, that entry's lifecycle figure (Q799), the parcel's answer (the
+/// for it, that entry's lifecycle figure (Q799) and the wake remainder it
+/// saved beside it (Q799's review FIX), the parcel's answer (the
 /// fresh-start fallthrough's), the sink, the engine layout and the reply.
 ///
 /// The re-read runs as the fresh start's does (Q450b's live layers): a stopped
@@ -224,6 +232,7 @@ pub(super) fn restore_at_restart(
     source: &[u8],
     state: &[u8],
     lifecycle: SavedLifecycle,
+    sleep_rest_ms: Option<u64>,
     parcel_allows: bool,
     sink: RegionSink,
     layout: EngineLayout,
@@ -310,6 +319,7 @@ pub(super) fn restore_at_restart(
                             source,
                             state,
                             lifecycle,
+                            sleep_rest_ms,
                             sink,
                             Some(routing),
                             Box::new(move |result| {
@@ -508,6 +518,7 @@ mod tests {
                 &long_source,
                 b"",
                 ferroan_scripting::SavedLifecycle::fresh(),
+                None,
                 true,
                 Box::new(|_| {}),
                 layout(),
@@ -531,6 +542,7 @@ mod tests {
                 b"default {}",
                 &long_state,
                 ferroan_scripting::SavedLifecycle::fresh(),
+                None,
                 true,
                 Box::new(|_| {}),
                 layout(),

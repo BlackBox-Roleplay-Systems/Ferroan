@@ -1218,3 +1218,300 @@ fn a_pass_on_without_accept_retake_releases_the_live_registration() {
         "the release's third packet carries pass_to_agent for pass_on 1 (6510), got {packets:?}"
     );
 }
+
+/// Pump the script thread until two consecutive passes are quiet, so a request
+/// the stop or the start raised has been applied on the frame before the read
+/// that follows. Both control calls are blocking round trips the frame answers on
+/// its own thread (D39), so a quiet pass is a landed call and not an argument
+/// about the channel's ordering.
+fn pump_quiet(thread: &ScriptThread) {
+    let deadline = Instant::now() + CTRL_WAIT;
+    let mut quiet_rounds = 0;
+    loop {
+        let report = thread.set_region_clock(None).expect("the clock was set");
+        assert!(!report.capped, "the pump hit a cap");
+        quiet_rounds = if report.drives == 0 {
+            quiet_rounds + 1
+        } else {
+            0
+        };
+        if quiet_rounds >= 2 {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the script thread never settled after {} passes",
+            report.passes
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Pump until the started script's `llTakeControls` has written its
+/// registration, and answer the presence's control state once it has.
+fn wait_taken(frame: &TerrainFrame, agent: Uuid, thread: &ScriptThread) -> AgentControlState {
+    let deadline = Instant::now() + CTRL_WAIT;
+    loop {
+        pump_quiet(thread);
+        let state = ctrl_state(frame, agent).expect("the agent is logged in");
+        if !state.registrations.is_empty() {
+            return state;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the started script never took its controls"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The frame's own answer to a control request, raised the way the script
+/// thread's bridge raises it (Q799's review FIX 3) and waited for the way the
+/// frame answers it. The two cases below reach the frame this way because the
+/// guards they hold — the record's absence, a grant already ended — are not ones
+/// a started region script can be put in without a second item.
+fn ctrl_control_request(frame: &TerrainFrame, item: Option<Uuid>, release: bool) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let request = if release {
+        Request::ControlsRelease { item, reply: tx }
+    } else {
+        Request::ControlsRetake {
+            owner: SceneOwner::Part(part_uuid()),
+            item,
+            reply: tx,
+        }
+    };
+    frame.request(request).expect("the frame is running");
+    rx.recv_timeout(CTRL_WAIT)
+        .expect("the frame did not answer");
+}
+
+/// Q799's review FIX 3, end to end over the real path: a started region
+/// script's `llTakeControls` registration is let go at the owner's stop and
+/// taken again at its start, and the observable is the avatar's movement — the
+/// ignored word the movement filter subtracts, and the presence's control flags
+/// it leaves.
+///
+/// The route is the owner's checkbox, not a hand-raised request:
+/// `region_set_enabled` posts the request, the frame's own script thread applies
+/// it through `ProcessEnableDisable` → `ApplyEnableDisable`
+/// (`PhloxExecutionScheduler.cs` 2038-2075 at Pin10 `7dbaf74dd6`), whose disable
+/// arm runs `api.OnScriptStopped` (2071) → `ReleaseControlsOnUnload`
+/// (`LSLSystemAPI.cs` 720-725, 761-773), and whose start arm runs `StartAfterStop`
+/// (2104-2135) ending in `OnScriptInjected(false)` (2133) → `TakeControlsInternal`
+/// (1323-1340). The bridge between them is the frame's own `FrameBridge`, so the
+/// registration, the ignore union, the record and the grant are all the real
+/// ones.
+///
+/// The harm the review names is the first half: with passing disabled the take
+/// puts FORWARD into the holder's ignored word, and a stop that left the
+/// registration standing suppressed the avatar's movement for as long as the
+/// script stayed stopped. The second half is the pair's other door — without the
+/// retake, a script the owner stopped and started again would have lost the
+/// capture until it called `llTakeControls` once more.
+#[test]
+fn a_stopped_scripts_take_is_released_and_its_start_takes_it_again() {
+    let frame = ctrl_frame(PERM_TAKE);
+    let agent = agent_uuid();
+    let feed = rooted(&frame, agent);
+    let (rx, thread) = held_forward_script(&frame);
+
+    // The script's `state_entry` took FORWARD with accept and no pass-on, so
+    // FORWARD is in the ignore union and the registration is live.
+    let state = wait_taken(&frame, agent, &thread);
+    assert_eq!(
+        state.registrations,
+        vec![(item_uuid(), CONTROL_FWD, CONTROL_FWD)],
+        "the started script's take registered (6464-6503)"
+    );
+    assert_eq!(state.ignored_controls, CONTROL_FWD);
+    // The negative control the movement half is read against: with the word
+    // ignored the presence's control flags go clear on the same raw update.
+    let base = clock_ms(Instant::now());
+    frame
+        .agent_update(agent, walking_update(base, 1, CONTROL_AT_POS))
+        .expect("the frame is running");
+    wait_frames(&frame, 2);
+    assert_eq!(
+        ctrl_state(&frame, agent)
+            .expect("the state")
+            .pose_control_flags,
+        0,
+        "the taken forward is ignored while the script runs: the avatar's movement is suppressed"
+    );
+    control_says(&thread, &rx);
+    feed.take_avatar_packets(usize::MAX);
+
+    // The owner's stop, through the frame's own script thread.
+    assert!(
+        thread.region_set_enabled(item_uuid(), false).unwrap(),
+        "the frame held no session for the started script"
+    );
+    pump_quiet(&thread);
+
+    let state = ctrl_state(&frame, agent).expect("the state");
+    assert!(
+        state.registrations.is_empty(),
+        "the stop released the take (761-773 unregisters at 766-771)"
+    );
+    assert_eq!(
+        state.ignored_controls, 0,
+        "the ignore union recomputed empty (6660-6672), which is what un-suppresses the avatar"
+    );
+    // The grant survives the stop, which is what separates this from
+    // `llReleaseControls`: the start's retake gates on it (1324-1332).
+    assert_eq!(
+        ctrl_grant(&frame),
+        (agent_uuid(), PERM_TAKE),
+        "a stop ends no permission (761-773 touches neither word)"
+    );
+    assert_eq!(
+        ctrl_packets(&feed),
+        vec![(false, CONTROL_FWD, false), (false, CONTROL_FWD, true)],
+        "the release sent the pin's two packets with the removed event word (6663-6664)"
+    );
+
+    // The stopped script's take no longer suppresses the avatar: the same raw
+    // forward word now rides through to the presence.
+    frame
+        .agent_update(agent, walking_update(base + 25, 2, CONTROL_AT_POS))
+        .expect("the frame is running");
+    wait_frames(&frame, 2);
+    assert_eq!(
+        ctrl_state(&frame, agent)
+            .expect("the state")
+            .pose_control_flags,
+        CONTROL_AT_POS,
+        "the stopped script's take leaves the avatar's movement free"
+    );
+    feed.take_avatar_packets(usize::MAX);
+
+    // And the owner's start takes the three words back from the record the
+    // release kept — no second `llTakeControls`, the script's handler never ran.
+    assert!(
+        thread.region_set_enabled(item_uuid(), true).unwrap(),
+        "the frame held no session for the stopped script"
+    );
+    pump_quiet(&thread);
+
+    let state = ctrl_state(&frame, agent).expect("the state");
+    assert_eq!(
+        state.registrations,
+        vec![(item_uuid(), CONTROL_FWD, CONTROL_FWD)],
+        "the start retakes the record's three words (910-936, 1323-1340)"
+    );
+    assert_eq!(
+        state.ignored_controls, CONTROL_FWD,
+        "the retake's ignore word is the take's own"
+    );
+    assert_eq!(
+        ctrl_packets(&feed),
+        vec![
+            (false, CONTROL_FWD, false),
+            (false, CONTROL_FWD, true),
+            (true, CONTROL_FWD, false),
+        ],
+        "the retake sent the pin's three packets, pass_on 0 marking the third false (6461-6462, 6510)"
+    );
+
+    // And the suppression is back, which is the whole point of the pair.
+    frame
+        .agent_update(agent, walking_update(base + 50, 3, CONTROL_AT_POS))
+        .expect("the frame is running");
+    wait_frames(&frame, 2);
+    assert_eq!(
+        ctrl_state(&frame, agent)
+            .expect("the state")
+            .pose_control_flags,
+        0,
+        "the retaken forward is ignored again"
+    );
+}
+
+/// The record is the gate both new requests read, and the two guards it gives
+/// are the pin's: nothing to release and nothing to take for an item that never
+/// took, and nothing to take once `EndPermissions` has forgotten the record
+/// (3479-3485) — which is the case a started script cannot be put in, since the
+/// pin's own `llReleaseControls` (3449) is the door that ends the grant and the
+/// record together.
+///
+/// Without the record's drop at the permission end, a retake after
+/// `llReleaseControls` would re-register controls whose permission the item no
+/// longer holds: `register_taken_controls` checks the granter and the mask, and
+/// the mask is exactly what that call ended.
+#[test]
+fn a_control_request_for_an_item_with_no_record_does_nothing() {
+    let frame = ctrl_frame(PERM_TAKE);
+    let agent = agent_uuid();
+    let feed = rooted(&frame, agent);
+
+    // An item the part holds no row for, and no item at all: the pin's
+    // `MiscAttributes` has no entry for either (762-763, 912-913).
+    let absent = Uuid::from_u128(0x4750_0099);
+    for item in [Some(absent), None] {
+        ctrl_control_request(&frame, item, true);
+        ctrl_control_request(&frame, item, false);
+    }
+    let state = ctrl_state(&frame, agent).expect("the state");
+    assert!(
+        state.registrations.is_empty(),
+        "a request with no record registered something"
+    );
+    assert_eq!(
+        ctrl_packets(&feed),
+        Vec::<(bool, u32, bool)>::new(),
+        "a request with no record sent a packet"
+    );
+
+    // The granted take writes the record, and `llReleaseControls` ends the grant
+    // and forgets it (3449, 3472-3502).
+    ctrl_answer(
+        &frame,
+        ctrl_call(
+            SCENE_TAKE_CONTROLS,
+            SceneArgs {
+                ints: vec![CONTROL_FWD as i32, 1, 0],
+                ..SceneArgs::default()
+            },
+        ),
+    );
+    assert_eq!(
+        ctrl_state(&frame, agent)
+            .expect("the state")
+            .ignored_controls,
+        CONTROL_FWD,
+        "the granted take registered the item"
+    );
+    feed.take_avatar_packets(usize::MAX);
+    ctrl_answer(
+        &frame,
+        ctrl_call(SCENE_RELEASE_CONTROLS, SceneArgs::default()),
+    );
+    assert_eq!(
+        ctrl_grant(&frame),
+        (Uuid::nil(), 0),
+        "the release ended the grant"
+    );
+    feed.take_avatar_packets(usize::MAX);
+
+    // The stop's release then finds no registration to unregister, and the
+    // start's retake finds no record to read: the permission end forgot it.
+    ctrl_control_request(&frame, Some(item_uuid()), true);
+    ctrl_control_request(&frame, Some(item_uuid()), false);
+    let state = ctrl_state(&frame, agent).expect("the state");
+    assert!(
+        state.registrations.is_empty(),
+        "a retake after the permission end registered controls whose grant ended"
+    );
+    assert_eq!(state.ignored_controls, 0);
+    assert_eq!(
+        ctrl_packets(&feed),
+        Vec::<(bool, u32, bool)>::new(),
+        "a request after the permission end sent a packet"
+    );
+    assert_eq!(
+        ctrl_grant(&frame),
+        (Uuid::nil(), 0),
+        "the requests after the permission end wrote the grant"
+    );
+}
