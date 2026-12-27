@@ -1247,6 +1247,14 @@ mod tests {
     /// for it is in [`ScriptOutboundDoors::install`]'s doc.
     #[test]
     fn the_resolver_reaches_the_wire_lookup_and_never_the_doors() {
+        // The lock over the shared resolver thread. This test asks the host's own
+        // resolver about a name that cannot resolve, and on a host that
+        // black-holes the query rather than answering it that lookup runs past
+        // [`DNS_WAIT`] and counts a refusal under `region.script-outbound-dns`.
+        // The two bounded tests read that same counter, so the three must not run
+        // at once: the lock is what keeps one test's question from moving another
+        // test's reading of the shared thread and the shared count.
+        let _hold = resolver_lock();
         let wire = Dns::default().with_resolver(system_resolver());
         assert!(wire.has_resolver());
         assert_eq!(
@@ -1508,10 +1516,13 @@ mod tests {
 
     /// The process's one resolver thread, held by one test at a time.
     ///
-    /// [`bounded_answers`] puts every question on one shared thread, so a test
-    /// whose question deliberately runs past its wait would otherwise queue the
-    /// next test's question behind it and burn that test's own wait. `ferroan-log`'s
-    /// OTLP resolver tests take a lock for the same reason.
+    /// [`bounded_answers`] puts every question on one shared thread and counts a
+    /// wait that ran out under one process-wide id, so a test whose question
+    /// deliberately runs past its wait would otherwise queue the next test's
+    /// question behind it, burn that test's own wait, and move the counter a test
+    /// reading `region.script-outbound-dns` has just snapshotted. Every test that
+    /// puts a question on the thread takes this lock. `ferroan-log`'s OTLP
+    /// resolver tests take one for the same reason.
     static RESOLVER: Mutex<()> = Mutex::new(());
 
     fn resolver_lock() -> MutexGuard<'static, ()> {
