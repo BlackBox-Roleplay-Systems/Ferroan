@@ -2981,6 +2981,13 @@ async fn stage_circuits(
     let (stop_circuits, stopped_circuits) = watch::channel(false);
     let hop = HopEnv::from_region(&config, caps.clone(), HopPresence::live(simulation.clone()));
     let terrain_hold = terrain.clone();
+    // Q726: the viewer restart ladder's worker for this start, reached through
+    // the process-wide command slot the (260) `restart` raise and the
+    // remote-admin cancel send into. One start stands one worker; a later
+    // start's spawn replaces the slot, and this start's worker returns once its
+    // queue drains. The frame is this start's region, the same the circuits post
+    // their notices through.
+    ferroan_region::estate_restart::spawn(terrain_hold.clone());
     let mut circuits = tokio::spawn(dispatch_circuits(
         circuit,
         config.clone(),
@@ -2995,6 +3002,7 @@ async fn stage_circuits(
         estate_handler,
         estate_connector,
         estate_fanout,
+        simulation.clone(),
     ));
     let mut circuits_consumed = false;
     let mut restart_requested = false;
