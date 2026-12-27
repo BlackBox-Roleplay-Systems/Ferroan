@@ -36938,6 +36938,7 @@ mod tests {
     mod scale_replay;
     mod scene_admin;
     mod script_accounting_replay;
+    mod script_end_post_replay;
     mod script_rez_queue;
     mod set_home;
     mod simulator_data_replay;

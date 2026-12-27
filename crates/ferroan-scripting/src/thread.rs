@@ -1265,7 +1265,8 @@ enum Command {
     /// of every pass, so a wake the command queue refuses is picked up on the
     /// next pass anyway.
     LaneWake,
-    #[cfg(test)]
+    /// Park the worker inside one command (`test-hooks`, Q841).
+    #[cfg(any(test, feature = "test-hooks"))]
     Hold {
         entered: Sender<()>,
         release: Receiver<()>,
@@ -4570,7 +4571,7 @@ impl ScriptThread {
 
     fn submit(&self, command: Command) -> Result<(), ScheduleError> {
         let slot = match command {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-hooks"))]
             Command::Hold { .. } => Slot::Mailbox,
             _ => Slot::Command,
         };
@@ -4581,9 +4582,21 @@ impl ScriptThread {
         }
     }
 
-    /// Hold the worker inside one command so another caller can fill the mailbox.
-    #[cfg(test)]
-    fn park_until(&self, entered: Sender<()>, release: Receiver<()>) -> Result<(), ScheduleError> {
+    /// Hold the worker inside one command so another caller can fill the
+    /// mailbox or the command queue while it is held.
+    ///
+    /// Test-only, behind the crate's `test-hooks` feature as `ferroan-physics`'s
+    /// `test-support` is behind `ferroan-scene`'s dev-dependency: an ordinary
+    /// library consumer reaches no way to park the worker. The worker answers on
+    /// `entered` once it is inside the command and then waits on `release`, so
+    /// the caller that holds it must send on `release` before the test ends — a
+    /// receiver that drops ends the hold, and a thread left parked never joins.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn hold_worker(
+        &self,
+        entered: Sender<()>,
+        release: Receiver<()>,
+    ) -> Result<(), ScheduleError> {
         self.submit(Command::Hold { entered, release })
     }
 
@@ -6754,7 +6767,7 @@ fn is_mailbox(command: &Command) -> bool {
         | Command::Fault { .. } => true,
         #[cfg(feature = "conformance")]
         Command::Conformance { .. } => true,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-hooks"))]
         Command::Hold { .. } => true,
         _ => false,
     }
@@ -8848,7 +8861,7 @@ fn script_main(
                 let existed = perms_sessions.remove(&id).is_some();
                 let _ = reply.send(existed);
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-hooks"))]
             Command::Hold { entered, release } => {
                 let _ = entered.send(());
                 let _ = release.recv();
@@ -15429,7 +15442,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let worker = std::sync::Arc::new(ScriptThread::start().unwrap());
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
-        worker.park_until(entered_tx, release_rx).unwrap();
+        worker.hold_worker(entered_tx, release_rx).unwrap();
         entered_rx
             .recv_timeout(std::time::Duration::from_secs(2))
             .unwrap();
@@ -15522,7 +15535,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let worker = std::sync::Arc::new(ScriptThread::start().unwrap());
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
-        worker.park_until(entered_tx, release_rx).unwrap();
+        worker.hold_worker(entered_tx, release_rx).unwrap();
         entered_rx
             .recv_timeout(std::time::Duration::from_secs(2))
             .unwrap();
