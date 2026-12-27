@@ -8432,6 +8432,14 @@ impl TerrainFrame {
     /// and the collider set P3.18a's dispatch named for it, terrain included
     /// as id 0. One inbound slot, no answer: the pin's collision dispatch
     /// replies to nothing, so a refused post is lost.
+    ///
+    /// `delivery.avatar` routes it to the door its flag names, through
+    /// [`Scene::apply_collision_delivery`], so an avatar's delivery posted here
+    /// runs `ScenePresence.PhysicsCollisionUpdate`'s sound half (Q842b3,
+    /// P4.20d2c) and a prim's runs `PhysicsCollision`'s. Nothing outside this
+    /// crate's tests calls it: in a running region the deliveries come from the
+    /// physics worker's own post and [`drain_collision_deliveries`] runs them,
+    /// and this door exists for a caller the frame does not own.
     pub fn collision_sound(&self, delivery: ferroan_physics::Delivery) -> Result<(), TerrainError> {
         self.push(Inbound::CollisionSound(delivery))
     }
@@ -14607,14 +14615,7 @@ fn drain_collision_deliveries(physics: &Physics, scene: &mut Scene) {
         return;
     }
     for delivery in &deliveries {
-        if delivery.avatar {
-            // Q842b2 (P4.20d2b): avatar deliveries go to PhysicsCollisionUpdate,
-            // which raises collision script events for the avatar's attachments.
-            scene.avatar_collision_update(delivery);
-        } else {
-            // Prim deliveries go to PhysicsCollision (the sound gate).
-            scene.collision_sound(delivery);
-        }
+        scene.apply_collision_delivery(delivery);
     }
 }
 
@@ -15629,6 +15630,27 @@ impl Scene {
         }
     }
 
+    /// One delivery to the door its own flag names: an avatar's to
+    /// [`Scene::avatar_collision_update`] (Q842b2, P4.20d2b) and a prim's to
+    /// [`Scene::collision_sound`] (Q611, P5.72a).
+    ///
+    /// Both callers run the same value through here, so the flag means one thing
+    /// wherever a delivery arrives: [`drain_collision_deliveries`] for what the
+    /// physics worker posted, and the `Inbound::CollisionSound` arm for what a
+    /// caller outside the frame posts through [`TerrainFrame::collision_sound`].
+    /// Before Q842b3 the second of those called the prim door directly and
+    /// ignored the flag, so an avatar-flagged delivery posted through the public
+    /// door was read as a part whose local id is the avatar's — which names no
+    /// part, so it resolved to nothing and the avatar heard nothing at all, in
+    /// silence and with no diagnostic.
+    fn apply_collision_delivery(&mut self, delivery: &ferroan_physics::Delivery) {
+        if delivery.avatar {
+            self.avatar_collision_update(delivery);
+        } else {
+            self.collision_sound(delivery);
+        }
+    }
+
     /// `SceneObjectPart.PhysicsCollision` (2982-3129) on one P3.18a delivery:
     /// the guard, the empty-update state clear, the started and land-start
     /// reads that gate the sound list, and the state the next delivery reads.
@@ -15900,10 +15922,7 @@ impl Scene {
                 } else {
                     this_hit_colliders.push(*id);
                     let started = !avatar.last_colliders.contains(id);
-                    if ferroan_physics::collision_sound(
-                        contact.relative_speed.to_bits(),
-                        started,
-                    ) {
+                    if ferroan_physics::collision_sound(contact.relative_speed.to_bits(), started) {
                         sound_infos.push(crate::collision_sounds::SoundInfo {
                             collider_id: *id,
                             position: contact.position,
@@ -15932,10 +15951,8 @@ impl Scene {
                     volume: other.collision_sound_volume,
                 })
             };
-            let sends = crate::collision_sounds::avatar_collision_sound(
-                &sound_infos,
-                &resolve_other,
-            );
+            let sends =
+                crate::collision_sounds::avatar_collision_sound(&sound_infos, &resolve_other);
             for send in sends {
                 self.send_collision_sound(send);
             }

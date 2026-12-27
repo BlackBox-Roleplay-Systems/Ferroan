@@ -1450,7 +1450,7 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
         }
         Inbound::SoundTrigger(sound) => scene.trigger_sound(&sound),
         Inbound::SoundTriggerLimited(limited) => scene.trigger_sound_limited(&limited),
-        Inbound::CollisionSound(delivery) => scene.collision_sound(&delivery),
+        Inbound::CollisionSound(delivery) => scene.apply_collision_delivery(&delivery),
         Inbound::LoopSound(sound) => scene.loop_sound(&sound),
         Inbound::SendSound(sound) => scene.send_sound(&sound),
         Inbound::AdjustSoundGain(change) => scene.adjust_sound_gain(&change),

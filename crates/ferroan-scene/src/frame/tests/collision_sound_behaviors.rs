@@ -17,12 +17,15 @@
 //! door the recording cannot reach at all: the oracle builds its presence with
 //! `RuntimeHelpers.GetUninitializedObject`, so `parcelLock`'s field initializer
 //! never ran and the property's own `catch` answers true — the gate stands open
-//! for every probe of `case avatar-collision-sound`.
+//! for every probe of `case avatar-collision-sound`. The same row added the
+//! public door's routing, which the recording cannot reach either: the pin has no
+//! second caller, so nothing there records what `TerrainFrame::collision_sound`
+//! does with a delivery whose flag says avatar.
 
 use super::collision_sound_replay::AVATAR_LOCAL_ID;
 use super::*;
 
-use crate::collision_sounds::{tick_mask, PartSoundState};
+use crate::collision_sounds::{PartSoundState, tick_mask};
 use ferroan_physics::{Actor, ActorSets, ContactPhase, ContactReport, FrameInput};
 
 /// The frozen clock the window tests hold (see the replay's `T0_MS`).
@@ -699,11 +702,11 @@ fn avatar_parcel_scene(any: bool, group: bool) -> (Scene, Arc<ViewerFeed>, Uuid)
         },
     );
 
-    // `Parcel::estate_land` (parcels.rs 218-229) carries all three avatar-sound
-    // fields true, so the cover is the allowing side and the test turns two of
+    // `Parcel::estate_land` (parcels.rs 218, its three avatar-sound fields at
+    // 227-229) true, so the cover is the allowing side and the test turns two of
     // them off through the store's own replace path rather than by building a
     // `Parcel` by hand and hoping it matches.
-    let mut map = crate::parcels::test_parcel_cover(Uuid::from_u128(0x6200), 0);
+    let map = crate::parcels::test_parcel_cover(Uuid::from_u128(0x6200), 0);
     let mut parcel = map.parcels()[0].clone();
     parcel.any_av_sounds = any;
     parcel.group_av_sounds = group;
@@ -711,7 +714,10 @@ fn avatar_parcel_scene(any: bool, group: bool) -> (Scene, Arc<ViewerFeed>, Uuid)
     let map = map
         .replaced(local_id, parcel)
         .expect("the parcel the cover handed out");
-    assert!(map.at_metres(2.0, 3.0).is_some(), "the avatar stands on land");
+    assert!(
+        map.at_metres(2.0, 3.0).is_some(),
+        "the avatar stands on land"
+    );
     scene.parcels = Some(Arc::new(map));
 
     let agent = Uuid::from_u128(0x6210);
@@ -780,5 +786,122 @@ fn a_parcel_that_disallows_avatar_sounds_sends_nothing_and_commits_nothing() {
     assert!(
         sounds_in(&feed).is_empty(),
         "GroupAVSounds with no membership of the parcel's group does not allow"
+    );
+}
+
+// --- Q842b3 (P4.20d2c): the public door's routing ---------------------------
+
+/// [`TerrainFrame::collision_sound`] is the delivery dispatch's second caller and
+/// the only one a caller outside the frame can reach. Before Q842b3 its inbound
+/// arm called [`Scene::collision_sound`] whatever the delivery's flag said, so an
+/// avatar-flagged delivery posted through it was read as a part whose local id is
+/// the avatar's — an id that names no part — and dropped in silence, with no
+/// diagnostic and no sound. The frame's own drain has always routed on the flag,
+/// so the two callers disagreed and only one of them could hear an avatar.
+///
+/// Both halves are here because only the pair tells a routing apart from either
+/// door standing alone: the delivery whose flag is cleared names an id that is no
+/// part's and must be silent, and the same delivery with the flag set names the
+/// seat and must be heard.
+///
+/// The silent half runs first, and the order carries weight. The struck part's
+/// 200 ms send window is unstamped until something actually sends through it, so a
+/// frame that always took the avatar door sends here and reddens; did the heard
+/// half run first, that frame would stamp the window on the way past and the
+/// silent half would then pass on the window alone, and the pair would witness
+/// nothing at all about the routing. A frame that always took the prim door fails
+/// the heard half in either order.
+///
+/// The seat's local id is the region's one counter's next draw and the counter
+/// lives on the frame thread, so the test seeds it after the viewer's own draw
+/// and before the login: [`TerrainFrame::seed_local_ids`] puts the counter at
+/// 720000 and the seat the reconcile asks for on the first tick after the login
+/// carries 720001. A frame that drew an id between the seed and the seat answers
+/// no sound at all here — the failure this test exists to show rather than hide —
+/// and the seed is a literal and not `first_local_id`, whose time-based base
+/// moves every run. The frame opens through the region's own ini door because
+/// that is the one door whose pose owner runs the character leg, and the leg is
+/// what asks for the seat at all (D38's stand-in never does).
+///
+/// The sound is the recording's flesh-against-stone row, `table flesh`'s first
+/// cell and the `flesh-row-stone` probe's own send, at the 0.2 the avatar door's
+/// cap leaves an 8 m/s contact with.
+#[test]
+fn the_public_door_routes_on_the_delivery_flag() {
+    let owner = Uuid::from_u128(0x6500);
+    let mut group = box_group(0x6501, owner, [130.0, 128.0, 25.0]);
+    // Stone, so the avatar door's fixed flesh row reads `m_PartPart[28]`. The
+    // physics flag is the prim door's 123 guard and this door has no such guard,
+    // so the part is left without one: a frame that grew one here would fail this
+    // test rather than pass it for the wrong reason.
+    group.parts[0].material = 0;
+    let frame = TerrainFrame::with_region_ini(
+        None,
+        Some(crate::parcels::test_parcel_cover(owner, 0)),
+        Arc::new(vec![group]),
+        None,
+        crate::PhysicsScaleLimits::default(),
+        true,
+        true,
+        String::new(),
+        crate::frame::default_jolt_config().expect("the rig's config"),
+    )
+    .expect("the region's ini door opens");
+    let collider = frame.stored_groups()[0].parts[0].local_id;
+    let agent = Uuid::from_u128(0x6502);
+    let feed = attach(&frame, agent).1;
+    // The viewer's own draw, so the seed below is the seat's and not the
+    // viewer's.
+    frame.seed_local_ids(720000);
+    login(&frame, agent, pose_at([2.0, 3.0, 4.0]));
+    reuse(&frame, agent);
+    frame
+        .set_sound(100.0, 0x611_0000_0003, true)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    // The seat is asked for on the first tick after the login.
+    wait_frames(&frame, 3);
+
+    const AVATAR_SEAT: u32 = 720001;
+
+    // The flag cleared first, while the part's send window is still unstamped. The
+    // id names no part, so the prim door's 2984 guard returns and nothing is
+    // heard, and `Scene::collision_sound` takes `&self` and returns before it
+    // touches any state, so this half leaves nothing for the one after it.
+    let mut quiet = delivery(AVATAR_SEAT, vec![(collider, contact(8.0, [4.0, 5.0, 6.0]))]);
+    quiet.avatar = false;
+    frame.collision_sound(quiet).unwrap();
+    wait_frames(&frame, 2);
+    assert!(
+        sounds_in(&feed).is_empty(),
+        "the prim-flagged delivery names no part and sends nothing"
+    );
+
+    // The same delivery with the flag set: it names the seat, the seat answers, and
+    // the flesh row against the struck part's stone goes out.
+    let mut loud = delivery(AVATAR_SEAT, vec![(collider, contact(8.0, [4.0, 5.0, 6.0]))]);
+    loud.avatar = true;
+    frame.collision_sound(loud).unwrap();
+    wait_frames(&frame, 2);
+
+    let heard = sounds_in(&feed);
+    assert_eq!(
+        heard.len(),
+        1,
+        "the avatar-flagged delivery was heard through the public door, so the \
+         arm routed it on the flag and the seat answered {AVATAR_SEAT}"
+    );
+    assert_eq!(
+        heard[0].sound_id,
+        Uuid::from_u128(0xbe72_95c0_a158_11e1_b3dd_0800_204c_9a66),
+        "the flesh row against the struck part's stone"
+    );
+    assert_eq!(heard[0].owner_id, owner, "the struck part's owner");
+    assert_eq!(heard[0].handle, 0x611_0000_0003, "the region's handle");
+    assert_eq!(heard[0].position, [4.0, 5.0, 6.0], "the contact's position");
+    assert_eq!(
+        heard[0].gain, 0.2,
+        "the avatar door's cap, before any volmod"
     );
 }
