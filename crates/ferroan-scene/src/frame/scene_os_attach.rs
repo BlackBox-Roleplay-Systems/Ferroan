@@ -70,7 +70,7 @@ use super::scene_permissions::PERM_ATTACH;
 impl Scene {
     // ── The Q512 attach bindings ───────────────────────────────────────────
     //
-    // Each body cites the pin's lines under its own name. Three of the seven
+    // Each body cites the pin's lines under its own name. Four of the seven
     // share one leg — the four ground drops all read the part's owner and not
     // the wearer — and that leg is one helper below, because the pin's four
     // bodies carry it four times word for word.
