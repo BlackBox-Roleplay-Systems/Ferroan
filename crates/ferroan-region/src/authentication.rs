@@ -410,8 +410,8 @@ mod tests {
     /// nobody listens on, and that number used to be a bind of port 0 whose
     /// socket was dropped — port 0 on every test, on the reasoning that keeps
     /// the stubs apart. It does not keep two draws apart: an operating system
-    /// offers a dropped number to the next bind, and these tests run sixty-four
-    /// at a time in one binary (#297's race, and a loaded host makes it common).
+    /// offers a dropped number to the next bind, and a run of this binary runs its
+    /// tests at the same time (#297's race, and a loaded host makes it common).
     ///
     /// It goes wrong from either end. A stub of another test can be given the
     /// drawn number, so the connect succeeds and the missing-service face reads
@@ -453,8 +453,13 @@ mod tests {
     }
 
     /// A one-path stub that answers what a queue hands it and keeps every
-    /// request it took. Port 0 on every test, so no two lanes and no two tests
-    /// in a run contend for one port.
+    /// request it took. Port 0 on every test, and the listener it bound stays
+    /// with the task that serves it, so the number it drew is not released
+    /// while that task runs.
+    ///
+    /// That does not keep two *draws* apart. A test which binds port 0 and
+    /// drops the socket hands its number to the next bind, and this stub can be
+    /// given one: [`closed_upstream`] holds against both ends of that.
     struct Stub {
         base: String,
         posted: std::sync::Arc<std::sync::Mutex<Vec<Posted>>>,
