@@ -403,6 +403,10 @@ internal sealed class ChildProcess
                 Process.Kill(entireProcessTree: true);
             }
             Process.WaitForExit(5000);
+            // A child that had already ended on its own has an exit code the run owes
+            // an account of, and this is the last hold on the handle: a disposed
+            // process gives no code, and `Gather` answers for every child from one.
+            if (Process.HasExited) ExitCode ??= Process.ExitCode;
         }
         catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
         {
@@ -1009,10 +1013,11 @@ internal static class ParentRun
         // the queue (Q853's review). The queue records what a *set* did; a child
         // records nothing about how it ended. In a fault-injection run the only
         // child staged `expr` and then exited 23, the parent logged the 23, printed
-        // that the fixtures matched and answered 0 from the set markers alone. Two
+        // that the fixtures matched and answered 0 from the set markers alone. Three
         // endings the queue cannot see: a child that ends itself with a code of its
-        // own, and a child the parent stopped after the shutdown grace, which never
-        // answers at all.
+        // own; a child the parent stopped after the shutdown grace, which never
+        // answers at all; and a child that ends inside that grace, after `Watch`'s
+        // reap pass has run and while the run still holds its handle.
         foreach (ChildProcess child in started)
         {
             if (child.StoppedWhile is not null)
@@ -1025,10 +1030,26 @@ internal static class ParentRun
                         + $"({child.StoppedWhile}) and no recorded failure names it");
                 continue;
             }
+            // A child that ended inside the shutdown grace was never reaped by
+            // `Watch`'s pass, which runs before the grace, and the run still holds
+            // its handle. Its code is read here rather than answered for as one
+            // nobody read, which would fail a clean run.
             int? code = child.ExitCode;
+            if (code is null && !child.Reaped)
+            {
+                try
+                {
+                    if (child.Process.HasExited) code = child.Process.ExitCode;
+                }
+                catch (InvalidOperationException)
+                {
+                }
+            }
             if (code is null)
             {
-                problems.Add($"script oracle: child {child.Index} (pid {child.Pid}) ended and the parent never read its exit code");
+                problems.Add(child.Running
+                    ? $"script oracle: child {child.Index} (pid {child.Pid}) was still running when the run answered"
+                    : $"script oracle: child {child.Index} (pid {child.Pid}) ended and the parent never read its exit code");
             }
             else if (code == HostLock.ContentionExitCode)
             {
