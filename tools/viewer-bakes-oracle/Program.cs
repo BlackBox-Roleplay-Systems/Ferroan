@@ -1574,6 +1574,13 @@ static class Program
         SaveRig seated = SaveRig.Open(true, false, 0x857_1000);
         SaveRig unseated = SaveRig.Open(false, false, 0x857_2000);
         SaveRig bypassed = SaveRig.Open(true, true, 0x857_3000);
+        // The two rigs the script arm's other two reads need: one whose
+        // `allowed_script_editors` admits no one but an administrator and whose
+        // agent is not one, and one whose agent's account level is a god's. Both
+        // run with permissions enforced, so neither decision can come from the
+        // bypass flag the `bypassed` rig carries.
+        SaveRig editors = SaveRig.Open(true, false, 0x857_4000, "Administrators", 0);
+        SaveRig administrator = SaveRig.Open(true, false, 0x857_5000, "Administrators", 200);
         var cases = new JsonArray
         {
             SaveCase(seated, new() { Name = "notecard" }),
@@ -1624,6 +1631,36 @@ static class Program
             {
                 Name = "a-script-without-modify-or-copy", Cap = "UpdateScriptAgent",
                 InvType = InventoryType.LSL, Asset = AssetType.LSLText,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            // The four cases that separate the two arms beyond the item's own
+            // bits. The first two run on a region whose `allowed_script_editors`
+            // is `Administrators` and whose agent is not one: 1426-1427 refuses
+            // the script whatever its bits say, and 1443-1518 never reads the
+            // setting, so the notecard on the same region and with the same bits
+            // is saved. The last two run on a region whose agent's account level
+            // is 200 under `allow_grid_gods`, so `IsAdministrator` (617-631)
+            // answers true: 2089-2090 admits the script the bits refuse, and the
+            // notecard arm has no such read and refuses it.
+            SaveCase(editors, new()
+            {
+                Name = "a-script-the-configured-editor-set-refuses", Cap = "UpdateScriptAgent",
+                InvType = InventoryType.LSL, Asset = AssetType.LSLText
+            }),
+            SaveCase(editors, new()
+            {
+                Name = "a-notecard-the-configured-editor-set-does-not-refuse"
+            }),
+            SaveCase(administrator, new()
+            {
+                Name = "a-script-an-administrator-saves-what-the-bits-refuse",
+                Cap = "UpdateScriptAgent",
+                InvType = InventoryType.LSL, Asset = AssetType.LSLText,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            SaveCase(administrator, new()
+            {
+                Name = "a-notecard-an-administrator-cannot-save-what-the-bits-refuse",
                 Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
             }),
             SaveCase(bypassed, new()
@@ -1751,6 +1788,11 @@ static class Program
             ["cap"] = s.Cap,
             ["seated"] = rig.Seated,
             ["bypass"] = rig.Bypass,
+            // The two configuration facts the rig was built with, so a replay can
+            // run the case on a region that reads the same editor set and the same
+            // account level. `null` is the shipped default, `UserSet.All` (102).
+            ["script_editors"] = rig.ScriptEditors,
+            ["account_level"] = rig.AccountLevel,
             ["request"] = s.Raw ?? Encoding.UTF8.GetString(request),
             ["item"] = rig.Item is null ? null : rig.Describe(rig.Item),
             ["offer_method"] = s.OfferMethod,
@@ -1839,7 +1881,14 @@ static class Program
     /// <summary>
     /// One scene with its presence, its own listener and the items the cases
     /// save. `bypass` is a `DefaultPermissionsModule.Initialise` reading, so a
-    /// region that bypasses needs a scene of its own.
+    /// region that bypasses needs a scene of its own. `scriptEditors` names the
+    /// `allowed_script_editors` value `PermissionsModule.Initialise` (177-178)
+    /// reads and `CanEditScript` (1426) applies, and `accountLevel` is the
+    /// saving agent's account level, which `ScenePresence` (1209-1212) carries
+    /// into the presence's `GodController` and `IsGridAdministrator` (648-652)
+    /// compares against 200 under `allow_grid_gods`; both are the two reads the
+    /// script arm makes that the item's own bits do not answer, so a rig that
+    /// needs one of them needs a scene of its own.
     /// </summary>
     sealed class SaveRig
     {
@@ -1853,11 +1902,14 @@ static class Program
         public bool Seated;
         public bool Bypass;
         public long Base;
+        public string ScriptEditors;
+        public int AccountLevel;
         int Serial = 1;
         readonly List<string> Alerts = new();
         readonly List<(string Message, bool Modal)> AgentAlerts = new();
 
-        public static SaveRig Open(bool seated, bool bypass, long itemBase)
+        public static SaveRig Open(
+            bool seated, bool bypass, long itemBase, string scriptEditors = null, int accountLevel = 0)
         {
             var config = new IniConfigSource();
             config.AddConfig("Startup")
@@ -1869,12 +1921,37 @@ static class Program
             // module and every save answers the transport's failure untouched.
             config.AddConfig("Modules")
                 .Set("InventoryAccessModule", "BasicInventoryAccessModule");
+            // Both keys are read through `Util.GetConfigVarFromSections` over the
+            // sections 155 names, `[Startup]` and `[Permissions]`, and
+            // `[Permissions]` is the one the shipped ini documents, so one section
+            // is added once and carries both.
+            if (scriptEditors is not null || accountLevel >= 200)
+            {
+                IConfig permissions = config.AddConfig("Permissions");
+                if (scriptEditors is not null)
+                    permissions.Set("allowed_script_editors", scriptEditors);
+                // `IsGridAdministrator` (648-652) reads the presence's level only
+                // while `allow_grid_gods` is on (157), and `IsAdministrator`
+                // (617-631) is the read `CanEditScript` (1426) and `CanViewScript`
+                // (2089) make.
+                if (accountLevel >= 200)
+                    permissions.Set("allow_grid_gods", "true");
+            }
             Scene scene = new SceneHelpers().SetupScene("save-asset", SaveRegion, 1000, 1000, config);
             SceneHelpers.SetupSceneModules(
                 new[] { scene }, config,
                 new OpenSim.Region.CoreModules.World.Permissions.DefaultPermissionsModule(),
                 new OpenSim.Region.CoreModules.Framework.InventoryAccess.BasicInventoryAccessModule());
-            UserAccountHelpers.CreateUserWithInventory(scene, Agent);
+            // `UserAccountHelpers.CreateUserWithInventory`'s own account, the
+            // chain 123-137 reaches into 150-155, with the level a rig names: the
+            // store keeps it (`UserAccountService.cs` 332-348) and `ScenePresence`
+            // reads it back into the `GodController` (1209-1212) when the presence
+            // is added below.
+            UserAccount account = new UserAccount(Agent)
+            {
+                FirstName = "Bill", LastName = "Bailey", UserLevel = accountLevel
+            };
+            UserAccountHelpers.CreateUserWithInventory(scene, account, "troll");
             var server = new OracleServer();
             var caps = new OpenSim.Framework.Capabilities.Caps(
                 server, "127.0.0.1", 9000, "/CAPS/oracle/", Agent, "Oracle");
@@ -1885,7 +1962,9 @@ static class Program
                 Caps = caps,
                 Seated = seated,
                 Bypass = bypass,
-                Base = itemBase
+                Base = itemBase,
+                ScriptEditors = scriptEditors,
+                AccountLevel = accountLevel
             };
             rig.Bunch = new OpenSim.Region.ClientStack.LindenCaps.BunchOfCaps(
                 scene, Agent, caps, new OpenSim.Region.ClientStack.LindenCaps.BunchOfCapsConfigOptions());

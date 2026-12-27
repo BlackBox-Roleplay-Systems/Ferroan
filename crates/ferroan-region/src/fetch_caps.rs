@@ -6522,6 +6522,23 @@ mod tests {
     /// the one `IsAdministrator` (617-631) reads. Both roles are in the table
     /// because the override is a role read and not an item read, and neither
     /// role can be left to the other's case.
+    ///
+    /// Every expected text and type number below is a literal, never one of the
+    /// module's own constants: the four alerts are the strings
+    /// `InventoryAccessModule.cs` 343, 347, 354 and 358 send, and the two asset
+    /// types are `AssetType.Notecard` and `AssetType.LSLText`, which the
+    /// recording's `constants` block carries as 7 and 10. A constant that says
+    /// something else than the pin does therefore reddens here, where the other
+    /// save tests read their expectations off the recording.
+    ///
+    /// The editor-set and administrator rows have a recorded witness too:
+    /// `a-script-the-configured-editor-set-refuses`,
+    /// `a-notecard-the-configured-editor-set-does-not-refuse`,
+    /// `a-script-an-administrator-saves-what-the-bits-refuse` and
+    /// `a-notecard-an-administrator-cannot-save-what-the-bits-refuse`, which
+    /// `every_pinned_saved_item_case_replays_over_the_listener` replays over
+    /// rigs the oracle configured with `allowed_script_editors` and a god's
+    /// account level.
     #[tokio::test]
     async fn a_save_asks_the_permission_its_inventory_type_asks_for() {
         let loopback = std::net::IpAddr::from([127, 0, 0, 1]);
@@ -6531,7 +6548,7 @@ mod tests {
                 "UpdateScriptAgent",
                 ScriptEditors::All,
                 false,
-                SaveDecision::Refuse(SAVE_REFUSE_SCRIPT),
+                SaveDecision::Refuse("Insufficient permissions to edit script"),
                 "the bits refuse and nothing else is read",
             ),
             (
@@ -6547,7 +6564,7 @@ mod tests {
                 "UpdateScriptAgent",
                 ScriptEditors::Administrators,
                 false,
-                SaveDecision::Refuse(SAVE_REFUSE_SCRIPT),
+                SaveDecision::Refuse("Insufficient permissions to edit script"),
                 "1426-1427: the configured set admits no one but an administrator",
             ),
             (
@@ -6563,7 +6580,7 @@ mod tests {
                 "UpdateScriptAgent",
                 ScriptEditors::Administrators,
                 false,
-                SaveDecision::Refuse(SAVE_REFUSE_SCRIPT),
+                SaveDecision::Refuse("Insufficient permissions to edit script"),
                 "1426-1427 overrides the bits, which one bit test would admit",
             ),
             (
@@ -6571,7 +6588,7 @@ mod tests {
                 "UpdateNotecardAgentInventory",
                 ScriptEditors::All,
                 true,
-                SaveDecision::Refuse(SAVE_REFUSE_NOTECARD),
+                SaveDecision::Refuse("Insufficient permissions to edit notecard"),
                 "1443-1518 reads the bits alone: no override reaches this arm",
             ),
             (
@@ -6579,7 +6596,7 @@ mod tests {
                 "UpdateNotecardAgentInventory",
                 ScriptEditors::Administrators,
                 true,
-                SaveDecision::Refuse(SAVE_REFUSE_NOTECARD),
+                SaveDecision::Refuse("Insufficient permissions to edit notecard"),
                 "the configured set is a script setting (102)",
             ),
             (
@@ -6620,8 +6637,8 @@ mod tests {
                 SaveDecision::Admit => {
                     assert_eq!(reply.get("state").as_str(), "complete", "{why}");
                     let text = match item {
-                        SaveItem::Script | SaveItem::NoEditScript => SAVE_ALERT_SCRIPT,
-                        _ => SAVE_ALERT_NOTECARD,
+                        SaveItem::Script | SaveItem::NoEditScript => "Script updated",
+                        _ => "Notecard updated",
                     };
                     assert_eq!(
                         alerts,
@@ -6631,8 +6648,8 @@ mod tests {
                     assert_eq!(
                         rig.mock.stored_asset().type_code,
                         match item {
-                            SaveItem::Script | SaveItem::NoEditScript => SAVE_ASSET_LSL_TEXT,
-                            _ => SAVE_ASSET_NOTECARD,
+                            SaveItem::Script | SaveItem::NoEditScript => 10,
+                            _ => 7,
                         },
                         "{why}: 412 stores under the item's own asset type"
                     );
@@ -6996,13 +7013,14 @@ mod tests {
     /// recipient, the text and the modal flag the recording names. The compile
     /// target is ported with them and is the one difference the recording
     /// cannot witness: `Scene.StoreScriptCompileTarget` (`Scene.Inventory.cs`
-    /// 721-731) keeps the editor's target in the item's flags, and both
-    /// recorded script cases — one carrying `target` "mono", one none — record
-    /// flags 0 and the same reply, the pin's rule having found nothing to
-    /// change in either. The write's `Flags` is compared against the recorded
-    /// item flags below, so a case that moved them would fail here, and the
-    /// tests here drive a target that does. `a-task-item` is
-    /// the row's second part rather than a divergence. `another-address` and
+    /// 721-731) keeps the editor's target in the item's flags, and every
+    /// recorded script case the module admits — one carrying `target` "mono",
+    /// the others none — records flags 0 and the same reply, the pin's rule
+    /// having found nothing to change in any of them. The write's `Flags` is
+    /// compared against the recorded item flags below, so a case that moved
+    /// them would fail here, and the tests here drive a target that does.
+    /// `a-task-item` is the row's second part rather than a divergence.
+    /// `another-address` and
     /// `mapped-address` cannot be replayed at all, because a connection's
     /// source address is the one the listener records;
     /// `a_save_from_another_address_is_unauthorized` covers both through
@@ -7020,7 +7038,7 @@ mod tests {
             serde_json::from_str(&document).expect("the fixture is json");
         let section = &fixture["saved_item_asset"];
         let cases = section["cases"].as_array().expect("the recording");
-        assert!(cases.len() >= 23, "every recorded case is replayed");
+        assert!(cases.len() >= 29, "every recorded case is replayed");
         let bound = section["max_data_size"].as_u64().expect("a bound") as usize;
         assert_eq!(
             bound, MAX_SAVE_BODY,
@@ -7035,9 +7053,24 @@ mod tests {
         // is unseated after its names were exchanged and before any upload.
         let unseated = save_rig(Vec::new()).await;
         unseated.unseat(save_agent()).await;
+        // The two rigs the script arm's other two reads need, each built the way
+        // the oracle built its own: a region whose `allowed_script_editors` is
+        // `Administrators` and whose agent is not one, and one whose agent's
+        // account level is a god's, which is the level `IsGridAdministrator`
+        // (`PermissionsModule.cs` 648-652) compares against 200 under
+        // `allow_grid_gods`. Both run with permissions enforced, so neither
+        // decision can come from the bypass flag.
+        let editors = save_rig_editors(Vec::new(), false, ScriptEditors::Administrators).await;
+        let administrator =
+            save_rig_editors(Vec::new(), false, ScriptEditors::Administrators).await;
+        administrator
+            .gate
+            .note_level(save_agent(), crate::staff::GOD_USER_LEVEL);
         let served_paths = served.names(&http).await;
         let bypassed_paths = bypassed.names(&http).await;
         let unseated_paths = unseated.names(&http).await;
+        let editors_paths = editors.names(&http).await;
+        let administrator_paths = administrator.names(&http).await;
         let mut replayed = 0usize;
 
         for case in cases {
@@ -7046,11 +7079,30 @@ mod tests {
                 continue;
             }
             replayed += 1;
-            let wants_bypass = case["bypass"].as_bool().unwrap_or(false);
-            let (rig, paths) = match (name, wants_bypass) {
-                ("absent-presence", _) => (&unseated, &unseated_paths),
-                (_, true) => (&bypassed, &bypassed_paths),
-                (_, false) => (&served, &served_paths),
+            // The rig a case runs on is the one its own recorded configuration
+            // names — the bypass flag, whether the agent is seated, the account
+            // level and the configured editor set — and not its name, so a case
+            // the oracle adds on another configuration cannot run on the wrong
+            // region and pass. A configuration no rig here was built for stops
+            // the test rather than falling back to the default region, which is
+            // the one region every decision could come from by accident.
+            let bypass = case["bypass"].as_bool().unwrap_or(false);
+            let seated = case["seated"].as_bool().unwrap_or(true);
+            let god =
+                case["account_level"].as_i64().unwrap_or(0) >= crate::staff::GOD_USER_LEVEL as i64;
+            let editor_set = case["script_editors"].as_str();
+            let (rig, paths) = match (bypass, seated, god, editor_set) {
+                (_, false, _, _) => (&unseated, &unseated_paths),
+                (true, _, _, _) => (&bypassed, &bypassed_paths),
+                (false, true, false, None | Some("All")) => (&served, &served_paths),
+                (false, true, false, Some("Administrators")) => (&editors, &editors_paths),
+                (false, true, true, Some("Administrators")) => {
+                    (&administrator, &administrator_paths)
+                }
+                _ => panic!(
+                    "{name}: the recording names a configuration no rig was built for, \
+                     and the case would run on the wrong region"
+                ),
             };
             let row = case
                 .get("item")
