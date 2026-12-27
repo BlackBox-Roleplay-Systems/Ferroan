@@ -2595,7 +2595,9 @@ fn ferroan_jolt_log_ok(text: &str) -> bool {
 /// stdout.
 pub(crate) fn require_ferroan_jolt_physics(log: &Path, region: &str) -> Result<(), String> {
     let mut budget = PHYSICS_LOG_BYTES;
-    let capture = read_evidence(log, &mut budget)?;
+    // The capture is not windowed: every spawn truncates it, so all of it is
+    // this start's and the read begins at zero.
+    let capture = read_evidence(log, 0, &mut budget)?;
     let text = String::from_utf8_lossy(&capture);
     if ferroan_jolt_log_ok(&text) {
         Ok(())
@@ -2620,8 +2622,28 @@ const PHYSICS_LOG_BYTES: u64 = 32 * 1024 * 1024;
 /// the budget's remaining bytes plus one and charges what it read, and a refusal
 /// names `live.physics-log-bytes`.
 fn physics_log_text(log: &Path, cwd: &Path, window: &RegionLogWindow) -> Result<String, String> {
-    let mut budget = PHYSICS_LOG_BYTES;
-    let capture = read_evidence(log, &mut budget)?;
+    physics_log_text_within(log, cwd, window, PHYSICS_LOG_BYTES)
+}
+
+/// [`physics_log_text`] with the budget as a parameter, the way
+/// [`read_evidence`]'s cap is: the bound itself then runs in the tests on small
+/// files, which is what tells the review's two shapes apart without a 32 MiB
+/// fixture. The charge is this start's bytes and no others: each file is read
+/// from the length its snapshot recorded, so a retained log this start never
+/// wrote to charges nothing and cannot refuse a start whose own evidence is
+/// small, while a file that outgrows the budget in one start still refuses.
+/// An empty suffix contributes nothing at all - not even its separator - and
+/// the separator between two nonempty contributions is evidence too: one byte,
+/// charged like the rest, so the count of matching files cannot grow the
+/// buffer past the bound.
+fn physics_log_text_within(
+    log: &Path,
+    cwd: &Path,
+    window: &RegionLogWindow,
+    room: u64,
+) -> Result<String, String> {
+    let mut budget = room;
+    let capture = read_evidence(log, 0, &mut budget)?;
     let mut text = String::from_utf8_lossy(&capture).into_owned();
     for dir in physics_log_dirs(log, cwd) {
         let entries = match fs::read_dir(&dir) {
@@ -2637,42 +2659,85 @@ fn physics_log_text(log: &Path, cwd: &Path, window: &RegionLogWindow) -> Result<
             let name = entry.file_name();
             let name = name.to_string_lossy();
             if is_region_server_log(&name) {
-                let bytes = read_evidence(&entry.path(), &mut budget)?;
-                // The bytes from the snapshot's length are this start's. A file the
-                // snapshot never recorded starts at zero and is read whole; one that
-                // shrank under it is clamped to its new length and reads as nothing,
-                // the bytes it now holds not being this start's, and a whole read
-                // admitting another start's - the false green the window refuses. A
-                // fragment of a line the previous run left unfinished is *not* dropped:
-                // a process that appends without seeking writes its first line at the
-                // old file's end, so seeking to the next newline would discard a line
-                // this start wrote. The fragment cannot complete a phrase the old bytes
-                // began, because a match inside `bytes[start..]` lies wholly inside it.
-                let start = window.length_of(&entry.path()).min(bytes.len());
-                text.push('\n');
-                text.push_str(&String::from_utf8_lossy(&bytes[start..]));
+                // The offset is the snapshot's length and the read starts
+                // there: the bytes before it are an earlier start's, however
+                // large the file is. A file the snapshot never recorded starts
+                // at zero and is read whole; one that shrank under the offset
+                // reads as nothing from it, the bytes it now holds not being
+                // this start's, and a whole read admitting another start's -
+                // the false green the window refuses. A fragment of a line the
+                // previous run left unfinished is *not* dropped: a process that
+                // appends without seeking writes its first line at the old
+                // file's end, so seeking to the next newline would discard a
+                // line this start wrote. The fragment cannot complete a phrase
+                // the old bytes began, because a match inside the appended
+                // bytes lies wholly inside them.
+                let start = u64::try_from(window.length_of(&entry.path())).unwrap_or(u64::MAX);
+                let appended = read_evidence(&entry.path(), start, &mut budget)?;
+                // An empty suffix is not evidence and adds no separator: forty
+                // empty logs would otherwise grow the buffer by forty bytes it
+                // never charged, with the outside file count alone.
+                if appended.is_empty() {
+                    continue;
+                }
+                // The separator is charged because it is a byte of the text
+                // the predicates read, and dropping it instead of charging it
+                // would let two files join into one line - a `joltc for`
+                // record split across the seam is a false match the bound
+                // exists to refuse. At an exhausted budget the run refuses
+                // through the limit rather than grow the text past it.
+                if !text.is_empty() {
+                    if budget == 0 {
+                        ferroan_diag::refuse(
+                            ferroan_diag::LIVE_PHYSICS_LOG_BYTES,
+                            ferroan_diag::Kind::Hard,
+                            room,
+                            text.len() as u64 + 1,
+                            "physics witness evidence separator",
+                        );
+                        return Err(format!(
+                            "the physics witness evidence is at its {} bound: {} bytes of it are in hand and the separator before the next file would pass it",
+                            ferroan_diag::LIVE_PHYSICS_LOG_BYTES,
+                            text.len()
+                        ));
+                    }
+                    budget -= 1;
+                    text.push('\n');
+                }
+                text.push_str(&String::from_utf8_lossy(&appended));
             }
         }
     }
     Ok(text)
 }
 
-/// One file of the evidence, bounded **before** it allocates (Q842c): the read
-/// takes at most the budget's remaining bytes plus one and refuses past it, so
-/// a runaway log is never allocated whole and the refusal leaves its
-/// `live.physics-log-bytes` readout. The budget is the caller's and shrinks as
-/// files are read, which is what bounds the text [`physics_log_text`] builds
-/// rather than each file alone; the cap is a parameter so the oversize refusal
-/// runs in the tests on a small file. A file that is not there reads as nothing:
-/// the snapshot measures it before the start and the region may not have rolled
-/// one yet.
-fn read_evidence(path: &Path, budget: &mut u64) -> Result<Vec<u8>, String> {
-    use std::io::Read;
-    let file = match fs::File::open(path) {
+/// One file of the evidence from `start`, bounded **before** it allocates
+/// (Q842c): the read takes at most the budget's remaining bytes plus one and
+/// refuses past it, so a runaway log is never allocated whole and the refusal
+/// leaves its `live.physics-log-bytes` readout. The budget is the caller's and
+/// shrinks as files are read, which is what bounds the text
+/// [`physics_log_text`] builds rather than each file alone; the cap is a
+/// parameter so the oversize refusal runs in the tests on a small file.
+///
+/// `start` is the byte the read begins at - the length
+/// [`snapshot_region_logs`] recorded for the file, or zero for the capture and
+/// for a file the snapshot never saw - and only the bytes read from there are
+/// charged, so a retained log this start never wrote to costs the budget
+/// nothing however large it is. A file that is not there reads as nothing: the
+/// snapshot measures it before the start and the region may not have rolled one
+/// yet. A file shorter than `start` reads as nothing from the offset - it
+/// shrank under the window and what it holds now is not this start's.
+fn read_evidence(path: &Path, start: u64, budget: &mut u64) -> Result<Vec<u8>, String> {
+    use std::io::{Read, Seek};
+    let mut file = match fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(format!("could not read {}: {error}", path.display())),
     };
+    if start > 0 {
+        file.seek(std::io::SeekFrom::Start(start))
+            .map_err(|error| format!("could not seek {}: {error}", path.display()))?;
+    }
     let mut bytes = Vec::new();
     file.take(budget.saturating_add(1))
         .read_to_end(&mut bytes)
@@ -3733,29 +3798,155 @@ mod tests {
         let log = dir.path().join("region.log");
         fs::write(&log, b"0123456789").unwrap();
         let mut budget = 10;
-        assert_eq!(read_evidence(&log, &mut budget).unwrap(), b"0123456789");
+        assert_eq!(read_evidence(&log, 0, &mut budget).unwrap(), b"0123456789");
         assert_eq!(budget, 0, "the read charged what it took");
 
         let mut budget = 9;
-        let error = read_evidence(&log, &mut budget).unwrap_err();
+        let error = read_evidence(&log, 0, &mut budget).unwrap_err();
         assert!(
             error.contains(ferroan_diag::LIVE_PHYSICS_LOG_BYTES),
             "{error}"
         );
+
+        // The window's offset (Q842c's second FIX): the bytes before it are an
+        // earlier start's, neither read nor charged, and an offset at or past
+        // the end - the file shrank under the window - reads as nothing.
+        let mut budget = 10;
+        assert_eq!(read_evidence(&log, 6, &mut budget).unwrap(), b"6789");
+        assert_eq!(budget, 6, "only the four bytes from the offset are charged");
+        let mut budget = 10;
+        assert!(read_evidence(&log, 10, &mut budget).unwrap().is_empty());
+        assert!(read_evidence(&log, 11, &mut budget).unwrap().is_empty());
+        assert_eq!(budget, 10, "an empty read charges nothing");
 
         // Two files that each fit alone do not fit the evidence together: the
         // second read is the one that stops the witness.
         let side = dir.path().join("OpenSim.Server.RegionServer20261226.log");
         fs::write(&side, b"abcdefghij").unwrap();
         let mut budget = 12;
-        assert!(read_evidence(&log, &mut budget).is_ok());
-        assert!(read_evidence(&side, &mut budget).is_err());
+        assert!(read_evidence(&log, 0, &mut budget).is_ok());
+        assert!(read_evidence(&side, 0, &mut budget).is_err());
 
         // A file the snapshot measured and the region never rolled reads as
         // nothing and charges nothing.
         let mut budget = 4;
-        assert!(read_evidence(&dir.path().join("absent.log"), &mut budget).is_ok());
+        assert!(read_evidence(&dir.path().join("absent.log"), 0, &mut budget).is_ok());
         assert_eq!(budget, 4);
+        dir.assert_removed();
+    }
+
+    /// Q842c's second FIX, the review's own reproduction in miniature: two
+    /// unchanged region logs far larger than the budget's remainder and a fresh
+    /// 21-byte capture carrying the witness line. Reading each file whole and
+    /// slicing after - the shape the review reproduced with two unchanged
+    /// 16 MiB logs and a 21-byte capture - charges the old bytes against the
+    /// start and refuses it with `live.physics-log-bytes` although this start's
+    /// evidence is the 21 bytes. The read now begins at the snapshot's length,
+    /// so the unchanged files charge nothing, the bytes a file did append are
+    /// read and charged, and an append that outgrows the budget still refuses.
+    #[test]
+    fn retained_logs_the_window_measured_cannot_refuse_a_small_start() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q842c-retained-logs");
+        let cwd = dir.path();
+        let log = cwd.join("region.log");
+        // The review's capture: 21 bytes carrying the scene name, and the
+        // whole of this start's evidence while both files stand still.
+        let capture = "basicphysics/Example\n";
+        assert_eq!(capture.len(), 21, "the review's 21-byte capture");
+        fs::write(&log, capture).unwrap();
+        // Two unchanged logs of 40 bytes of an earlier start each - together
+        // more than twice the 32-byte budget below, so a whole read refuses.
+        let old = "0123456789".repeat(4);
+        assert_eq!(old.len(), 40);
+        let first = cwd.join("OpenSim.Server.RegionServer20261225.log");
+        let second = cwd.join("OpenSim.Server.RegionServer20261226.log");
+        fs::write(&first, &old).unwrap();
+        fs::write(&second, &old).unwrap();
+        let window = snapshot_region_logs(&log, cwd).unwrap();
+
+        // Unchanged: nothing appended, nothing charged, nothing refused.
+        let text = physics_log_text_within(&log, cwd, &window, 32).unwrap();
+        assert_eq!(text, capture, "the old bytes entered the evidence");
+        assert!(
+            basic_physics_log_ok(&text, "Example"),
+            "the start's own line did not reach the gate: {text}"
+        );
+
+        // A file that did append gives its bytes to the evidence and charges
+        // them, separator included: 21 + 1 + 11 is the whole budget.
+        fs::write(&first, format!("{old}this start\n")).unwrap();
+        let text = physics_log_text_within(&log, cwd, &window, 33).unwrap();
+        assert_eq!(text, format!("{capture}\nthis start\n"), "{text}");
+        assert!(
+            !text.contains("0123456789"),
+            "an earlier start's bytes entered the evidence: {text}"
+        );
+
+        // An append that outgrows the budget still refuses, and names the id:
+        // 21 bytes of capture leave 11 and the append is 12.
+        fs::write(&first, &old).unwrap();
+        fs::write(&second, format!("{old}this start!\n")).unwrap();
+        let error = physics_log_text_within(&log, cwd, &window, 32).unwrap_err();
+        assert!(
+            error.contains(ferroan_diag::LIVE_PHYSICS_LOG_BYTES),
+            "{error}"
+        );
+        dir.assert_removed();
+    }
+
+    /// Q842c's third FIX: forty empty logs grow nothing, and the separator
+    /// between two nonempty contributions is charged like the rest. The shape
+    /// the review reproduced pushed a newline for every matching entry, so
+    /// forty empty files put forty bytes of evidence into the buffer from zero
+    /// input bytes - growth the outside file count alone could drive, past the
+    /// 32 MiB bound. An empty suffix now contributes nothing at all, a first
+    /// contribution after an empty capture carries no leading separator, and a
+    /// budget one byte short of the text refuses through the id rather than
+    /// join two files without their separator.
+    #[test]
+    fn empty_logs_add_no_evidence_and_the_separator_is_charged() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q842c-empty-logs");
+        let cwd = dir.path();
+        let log = cwd.join("region.log");
+        let capture = "INITIALIZATION COMPLETE FOR Ferroan Test - LOGINS ENABLED\n";
+        fs::write(&log, capture).unwrap();
+        // The count the review reproduced with: forty empty region logs.
+        for index in 0..40 {
+            let name = format!("OpenSim.Server.RegionServer2026{:04}.log", index);
+            fs::write(cwd.join(name), "").unwrap();
+        }
+        let window = snapshot_region_logs(&log, cwd).unwrap();
+
+        // The evidence is exactly the capture: forty empty files add forty
+        // bytes of nothing under the old shape and none under this one.
+        let text = physics_log_text_within(&log, cwd, &window, capture.len() as u64).unwrap();
+        assert_eq!(
+            text, capture,
+            "an empty log's separator entered the evidence"
+        );
+        assert_eq!(text.len(), capture.len());
+
+        // An empty capture and a first nonempty file: no leading separator,
+        // the file's bytes exactly.
+        fs::write(&log, "").unwrap();
+        fs::write(cwd.join("OpenSim.Server.RegionServer20260000.log"), "x\n").unwrap();
+        let text = physics_log_text_within(&log, cwd, &window, 2).unwrap();
+        assert_eq!(text, "x\n", "{text}");
+
+        // Two nonempty contributions and the separator between them, charged
+        // to the byte: the capture is empty and both files carry two bytes, so
+        // 2 + 1 + 2 = 5 fits exactly and 4 refuses the separator through the
+        // id. The order `read_dir` gives the two files is not this test's to
+        // assume, so the text is matched by length and membership, not exactly.
+        fs::write(cwd.join("OpenSim.Server.RegionServer20260001.log"), "y\n").unwrap();
+        let text = physics_log_text_within(&log, cwd, &window, 5).unwrap();
+        assert_eq!(text.len(), 5, "the separators were not charged: {text}");
+        assert!(text.contains("x\n") && text.contains("y\n"), "{text}");
+        let error = physics_log_text_within(&log, cwd, &window, 4).unwrap_err();
+        assert!(
+            error.contains(ferroan_diag::LIVE_PHYSICS_LOG_BYTES),
+            "{error}"
+        );
         dir.assert_removed();
     }
 
