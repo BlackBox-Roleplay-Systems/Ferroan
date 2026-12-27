@@ -1273,6 +1273,13 @@ pub const MUTELIST_ROW_BYTES: &str = "mutelist.row-bytes";
 
 pub const CHILD_POSITION_ENDPOINTS: &str = "region.child-position-endpoints";
 pub const NEIGHBOUR_DNS: &str = "region.neighbour-dns";
+/// One name lookup the two outbound script doors make (Q843): the host's
+/// resolver is given a bounded wait and no more, on either of the two paths
+/// `ferroan-region`'s `system_resolver` is attached to — the region start, which
+/// resolves the hostnames the operator's `[Network]` lists carry, and the HTTP
+/// wire's worker, which resolves each request's own host. A lookup that runs
+/// past the wait answers the pin's lookup failure and reports here.
+pub const SCRIPT_OUTBOUND_DNS: &str = "region.script-outbound-dns";
 pub const LIVE_PORT_BASE: &str = "live.port-base";
 pub const CAPTURE_WRITER_QUEUE: &str = "capture.writer-queue";
 pub const CAPTURE_FILE_BYTES: &str = "capture.file-bytes";

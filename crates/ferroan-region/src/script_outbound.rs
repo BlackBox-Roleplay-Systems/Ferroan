@@ -128,13 +128,19 @@
 use std::net::IpAddr;
 use std::net::SocketAddr;
 use std::net::ToSocketAddrs;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc;
 use std::time::Duration;
 
 use ferroan_config::Config;
+use ferroan_diag::Kind;
+use ferroan_diag::SCRIPT_OUTBOUND_DNS;
+use ferroan_diag::refuse;
 use ferroan_outbound::Dns;
 use ferroan_outbound::IpAnswer;
 use ferroan_outbound::Resolver;
@@ -157,6 +163,12 @@ use crate::xmlrpc::XmlRpcModule;
 use crate::xmlrpc::port_from;
 use crate::xmlrpc_door::XmlRpcDoor;
 
+/// One lookup's wait, reported under `region.script-outbound-dns`. The pin puts
+/// no deadline on the lookup on either path this covers, and the four DNS bounds
+/// already in the workspace — `region.neighbour-dns`, `login.endpoint-dns`,
+/// `otlp.dns` and `hypergrid.dns-seconds` — all carry this figure.
+pub const DNS_WAIT: Duration = Duration::from_secs(2);
+
 /// The system name lookup, in the shape the filter's [`Resolver`] takes.
 ///
 /// The pin's filter calls `Dns.GetHostAddressesAsync` itself
@@ -174,17 +186,29 @@ use crate::xmlrpc_door::XmlRpcDoor;
 /// operator's map alone: the frame loop answers the script thread's scene calls
 /// and the filter's pre-check runs there, so a resolver on a door's lookup would
 /// put `getaddrinfo` on the frame loop (D6, AGENTS.md §6).
+///
+/// Both of those places are threads a region cannot afford to lose to a resolver
+/// that does not answer — the start's own task, which resolves every hostname the
+/// operator's `[Network]` lists carry before `stage_listeners` binds, and the one
+/// wire worker every request's host is resolved on — so the lookup runs under
+/// [`DNS_WAIT`] and not bare. A name that runs past the wait answers the pin's
+/// lookup failure and reports `region.script-outbound-dns`; the divergence from
+/// the pin, which bounds neither path, is [D-Q843](../../../docs/decisions/D-Q843-outbound-dns-is-bounded.md).
 #[must_use]
 pub fn system_resolver() -> Resolver {
-    Arc::new(|host: &str| resolve_answers(host))
+    Arc::new(|host: &str| bounded_answers(host, DNS_WAIT, system_lookup))
 }
 
-/// The host's own resolver: every address `getaddrinfo` returns for `host`, in
-/// the answer order the filter walks. An empty answer list is the pin's lookup
-/// failure, which [`Dns::lookup`] turns into `Err(())` — .NET's
-/// `GetHostAddresses` throws rather than returning an empty list, and the two
-/// readings differ below the filter.
-fn resolve_answers(host: &str) -> Vec<IpAnswer> {
+/// The host's own resolver, with no wait on it: every address `getaddrinfo`
+/// returns for `host`, in the answer order the filter walks. An empty answer list
+/// is the pin's lookup failure, which [`Dns::lookup`] turns into `Err(())` —
+/// .NET's `GetHostAddresses` throws rather than returning an empty list, and the
+/// two readings differ below the filter.
+///
+/// This is the unbounded half of [`system_resolver`] and nothing else calls it:
+/// [`bounded_answers`] runs it on the shared resolver thread and gives it
+/// [`DNS_WAIT`].
+fn system_lookup(host: &str) -> Vec<IpAnswer> {
     let Ok(iter) = (host, 0u16).to_socket_addrs() else {
         return Vec::new();
     };
@@ -202,6 +226,104 @@ fn resolve_answers(host: &str) -> Vec<IpAnswer> {
         });
     }
     answers
+}
+
+/// One question to the host's resolver, run on the shared resolver thread.
+type DnsJob = Box<dyn FnOnce() + Send>;
+
+/// The process's one resolver thread, started on the first question and living
+/// for the region's life.
+///
+/// One thread and not one per question: `Resolver` is a synchronous `Fn` called
+/// from threads that are not inside an async context — the wire worker is a plain
+/// `std::thread`, and `install` is an `async fn` whose module construction is
+/// synchronous — so a `spawn_blocking` awaited under a `timeout` is not available
+/// to either caller, and a thread per lookup would leave one running past every
+/// wait that ran out. This is the shape `ferroan-log`'s OTLP endpoint already
+/// takes (`crates/ferroan-log/src/otlp.rs`, `ferroan-otlp-dns`) and D6 keeps the
+/// region's own work on the region's own threads.
+///
+/// `None` when the OS refuses the thread, which the caller answers as a lookup it
+/// could not make.
+fn resolver_tx() -> Option<&'static mpsc::Sender<DnsJob>> {
+    static WORKER: OnceLock<mpsc::Sender<DnsJob>> = OnceLock::new();
+    if let Some(tx) = WORKER.get() {
+        return Some(tx);
+    }
+    let (tx, rx) = mpsc::channel::<DnsJob>();
+    let started = std::thread::Builder::new()
+        .name("ferroan-outbound-dns".to_owned())
+        .spawn(move || {
+            while let Ok(job) = rx.recv() {
+                // A lookup that panics must not take the thread with it: the
+                // sender is still owed an answer, and the next question is still
+                // waiting for this thread.
+                let _ = std::panic::catch_unwind(AssertUnwindSafe(job));
+            }
+        });
+    if started.is_err() {
+        return None;
+    }
+    // A racing starter keeps the stored sender. Dropping this one disconnects the
+    // spare resolver thread so it exits.
+    if let Err(spare) = WORKER.set(tx) {
+        drop(spare);
+    }
+    WORKER.get()
+}
+
+/// The answers for `host`, with `wait` on the question and
+/// `region.script-outbound-dns` when it runs out.
+///
+/// The answer is the pin's lookup failure — an empty list, which [`Dns::lookup`]
+/// reports as `Err(())` — when the question cannot be put, when the resolver
+/// thread answers nothing, and when it does not answer in time. All three are the
+/// shape the pin's own `CheckAllowed` catch allows ("If there is a DNS error, we
+/// can't stop the script!", `OutboundUrlFilter.cs` 445-449), so a resolver that
+/// is slow, broken or refused degrades to what a resolver that throws degrades
+/// to, and the request goes on to the connect gate rather than hanging.
+///
+/// The wait releases the caller and **not** the question: `getaddrinfo` has no
+/// cancellation, so a lookup that runs past the wait keeps the resolver thread
+/// until the OS answers or fails, and the next question waits for that thread
+/// while its own caller waits out its own `wait`. That is why the thread is
+/// shared and serial and why every caller carries its own wait rather than
+/// joining one already running.
+fn bounded_answers(
+    host: &str,
+    wait: Duration,
+    lookup: impl FnOnce(&str) -> Vec<IpAnswer> + Send + 'static,
+) -> Vec<IpAnswer> {
+    let Some(tx) = resolver_tx() else {
+        tracing::error!(
+            "ferroan-region: the outbound resolver thread did not start; \
+             {host} will not be resolved"
+        );
+        return Vec::new();
+    };
+    let owned = host.to_owned();
+    let (answer_tx, answer_rx) = mpsc::channel();
+    let job: DnsJob = Box::new(move || {
+        let answers = lookup(&owned);
+        // A caller whose wait ran out has dropped its end; the answer is owed to
+        // nobody and the thread goes on to the next question.
+        let _ = answer_tx.send(answers);
+    });
+    if tx.send(job).is_err() {
+        return Vec::new();
+    }
+    match answer_rx.recv_timeout(wait) {
+        Ok(answers) => answers,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            let waited = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+            refuse(SCRIPT_OUTBOUND_DNS, Kind::Hard, waited, waited, "outbound");
+            tracing::warn!("the outbound script lookup for {host} ran past its wait");
+            Vec::new()
+        }
+        // The resolver thread ended under the question. Nothing else can answer
+        // it, and the empty list is the failure shape above.
+        Err(mpsc::RecvTimeoutError::Disconnected) => Vec::new(),
+    }
 }
 
 /// The two modules' configuration, as the region reads it.
@@ -407,6 +529,13 @@ impl WireTransport {
         // every other name answers empty without a lookup. `connect`'s two
         // judgements then agree on one set of answers, which is what the pin's
         // second judgement is for anyway.
+        //
+        // The lookup is under [`DNS_WAIT`] and not bare, and it has to be: this
+        // call sits **above** the client `fetch` builds, so `RequestsTimeOut` —
+        // which bounds the request and nothing before it — does not reach it. A
+        // name the host cannot answer inside the wait answers empty here, which
+        // is the pin's lookup failure and reads as `Connect::Proxy`/`None` below,
+        // the 499 a transport failure gives.
         let answers = self.dns.lookup(&parts.host).unwrap_or_default();
         let host = parts.host.clone();
         let judged = self.dns.clone().with_resolver(Arc::new(move |name: &str| {
@@ -718,7 +847,10 @@ impl ScriptOutboundDoors {
         // both pass it to `Filter::new` and hold only what it parsed — so this is
         // the one use of a resolver outside the wire, and it runs on the start's
         // own task before `stage_listeners` binds, the way the pin resolves its
-        // lists at `Initialise`.
+        // lists at `Initialise`. Every one of those lookups is under [`DNS_WAIT`]:
+        // this is the one place a name the operator's own configuration carries
+        // can hold a region's start, and a hostname its resolver does not answer
+        // costs one list entry and two seconds rather than the start.
         let resolved = match resolver {
             Some(resolver) => dns.clone().with_resolver(resolver),
             None => dns.clone(),
@@ -845,9 +977,14 @@ impl ScriptOutboundDoors {
     /// start a new request against a door on its way out. Then the stop flag goes
     /// up, and every transport answer after it is the pin's failure shape without
     /// a socket, so a queued job ends where it stands. A request already on the
-    /// wire runs to the client's own timeout, which is the configured
-    /// `RequestsTimeOut` and the only thing that keeps the worker's join — when
-    /// the last handle goes, with the frame — a wait rather than a hang.
+    /// wire runs to the client's own timeout, the configured `RequestsTimeOut`,
+    /// and the join it waits for — when the last handle goes, with the frame — is
+    /// kept by that timeout and by [`DNS_WAIT`] on the name lookup that runs
+    /// before it, so it is a wait rather than a hang on both halves of the
+    /// worker's job. `RequestsTimeOut` alone would not: `WireTransport::run`
+    /// resolves the host **before** it builds the client, so a lookup that never
+    /// answers is outside the request's timeout and would hold the join for as
+    /// long as the resolver takes.
     ///
     /// This is stricter than the pin's `Close()`, which is empty
     /// (`HttpRequestModule.cs` 250-253) and leaves the job engine's threads to
@@ -894,6 +1031,7 @@ impl Drop for ScriptOutboundDoors {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::MutexGuard;
 
     /// The pin's own defaults, which is what a region with none of these keys
     /// reads: the field initials at `HttpRequestModule.cs` 72-77 and the filter's
@@ -1361,6 +1499,118 @@ mod tests {
                 message: String::new(),
             },
             "a send that starts after the close answers the pin's failure shape"
+        );
+    }
+
+    /// The process's one resolver thread, held by one test at a time.
+    ///
+    /// [`bounded_answers`] puts every question on one shared thread, so a test
+    /// whose question deliberately runs past its wait would otherwise queue the
+    /// next test's question behind it and burn that test's own wait. `ferroan-log`'s
+    /// OTLP resolver tests take a lock for the same reason.
+    static RESOLVER: Mutex<()> = Mutex::new(());
+
+    fn resolver_lock() -> MutexGuard<'static, ()> {
+        RESOLVER.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn outbound_dns_refusals() -> u64 {
+        let prefix =
+            "ferroan_limit_hits_total{limit=\"region.script-outbound-dns\",action=\"refuse\"} ";
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// A name the host's resolver does not answer inside the wait is the pin's
+    /// lookup failure and not a region that stops: the caller is back with an
+    /// empty list, the wait that ran out reports under its own id, and the
+    /// question is still running on the resolver thread.
+    ///
+    /// This is the claim no end-to-end run can make. A test's resolver answers in
+    /// no time at all, and a real one answers or fails well inside two seconds, so
+    /// only an injected question that outlasts its wait reddens the bound.
+    #[test]
+    fn a_lookup_that_runs_past_its_wait_is_refused_and_reported() {
+        let _hold = resolver_lock();
+        let before = outbound_dns_refusals();
+        let (done_tx, done_rx) = mpsc::channel();
+        let started = std::time::Instant::now();
+        let answers = bounded_answers("stuck.example", Duration::from_millis(60), move |_| {
+            std::thread::sleep(Duration::from_millis(250));
+            let _ = done_tx.send(());
+            // The address the question would have answered, which the wait
+            // discards: a lookup that ran out answers nothing rather than
+            // something arrived after the caller left.
+            vec![IpAnswer::V4(0x0100_007F)]
+        });
+        let waited = started.elapsed();
+        assert!(
+            answers.is_empty(),
+            "a lookup past its wait answered {answers:?}, so the wait did not bound it"
+        );
+        assert!(
+            waited < Duration::from_millis(200),
+            "the caller came back after {waited:?}, past the wait it was given"
+        );
+        assert!(
+            outbound_dns_refusals() > before,
+            "the wait that ran out reported nothing under region.script-outbound-dns"
+        );
+        // The wait released the caller and not the question: the resolver thread
+        // is still holding it. Let it finish before returning, so the lock above
+        // is released over a free thread and the next test's question is not
+        // queued behind this one's.
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the resolver thread finishes the question it was given");
+    }
+
+    /// The same question answered inside the wait carries its answers, so the
+    /// bound is a wait and not a refusal. A `bounded_answers` that always
+    /// answered empty would pass the test above and redden this one.
+    #[test]
+    fn a_lookup_answered_in_time_carries_its_answers() {
+        let _hold = resolver_lock();
+        let before = outbound_dns_refusals();
+        let answers = bounded_answers("answered.example", Duration::from_secs(5), |_| {
+            vec![IpAnswer::V4(0x0200_007F), IpAnswer::V6]
+        });
+        assert_eq!(
+            answers,
+            vec![IpAnswer::V4(0x0200_007F), IpAnswer::V6],
+            "an answer inside the wait was dropped, so the bound refuses rather than bounds"
+        );
+        assert_eq!(
+            outbound_dns_refusals(),
+            before,
+            "an answer inside the wait reported a refusal"
+        );
+    }
+
+    /// The bound is on the path a region ships and not only on a helper a test
+    /// drives. [`system_resolver`] is the resolver [`ScriptOutboundDoors::install`]
+    /// attaches to the wire's lookup and to the two module filters, so it has to
+    /// run the question under [`DNS_WAIT`]; the bare `getaddrinfo` belongs in
+    /// [`system_lookup`] and nowhere a caller reaches directly. No run witnesses
+    /// this — see the test above — so the source says it, the way the install's
+    /// own threading rules are witnessed.
+    #[test]
+    fn the_system_resolver_runs_its_lookup_under_the_wait() {
+        let source = include_str!("script_outbound.rs");
+        let (_, below) = source
+            .split_once("pub fn system_resolver() -> Resolver {")
+            .expect("system_resolver");
+        let end = below.find("\n}\n").expect("system_resolver's close");
+        let body = code(&below[..end]);
+        assert!(
+            body.contains("bounded_answers(host,DNS_WAIT,system_lookup)"),
+            "the resolver a region ships does not put its lookup under the wait: {body}"
+        );
+        assert!(
+            !body.contains("to_socket_addrs"),
+            "the resolver a region ships calls the host's resolver bare: {body}"
         );
     }
 }
