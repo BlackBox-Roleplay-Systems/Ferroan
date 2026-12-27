@@ -81,6 +81,8 @@ static class NpcOracle
     const string MovementDigestFile = "movement-digest.txt";
     const string BotActionsFile = "bot-actions.txt";
     const string BotActionsDigestFile = "bot-actions-digest.txt";
+    const string BotAnimProfileFile = "bot-anim-profile.txt";
+    const string BotAnimProfileDigestFile = "bot-anim-profile-digest.txt";
 
     static int Main(string[] args)
     {
@@ -122,6 +124,7 @@ static class NpcOracle
         string navigation = RenderNavigation(revision);
         string movement = RenderMovement(revision);
         string botActions = RenderBotActions(revision);
+        string botAnimProfile = RenderBotAnimProfile(revision);
         string scratch = directory + ".partial";
         if (Directory.Exists(scratch))
             Directory.Delete(scratch, true);
@@ -135,7 +138,8 @@ static class NpcOracle
             say,
             navigation,
             movement,
-            botActions);
+            botActions,
+            botAnimProfile);
         Publish(scratch, directory);
         Directory.Delete(scratch, true);
         Console.WriteLine(
@@ -145,8 +149,9 @@ static class NpcOracle
             + SessionScenarios().Count + " bot session scenarios, "
             + SayScenarios().Count + " say, shout and whisper scenarios, "
             + NavigationScenarios().Count + " navigation and follow scenarios, "
-            + MovementScenarios().Count + " wander, pause, speed and teleport scenarios and "
-            + BotActionsScenarios().Count + " chat, instant message, sit, stand and touch scenarios");
+            + MovementScenarios().Count + " wander, pause, speed and teleport scenarios, "
+            + BotActionsScenarios().Count + " chat, instant message, sit, stand and touch scenarios and "
+            + BotAnimProfileScenarios().Count + " bot animation and profile scenarios");
     }
 
     static void Verify(string directory, string revision)
@@ -179,6 +184,12 @@ static class NpcOracle
             BotActionsDigestFile,
             ReadBotActions(directory),
             RenderBotActions(revision));
+        Compare(
+            directory,
+            BotAnimProfileFile,
+            BotAnimProfileDigestFile,
+            ReadBotAnimProfile(directory),
+            RenderBotAnimProfile(revision));
         Console.WriteLine(
             "verify: " + Variants().Count + " NPC configuration variants, "
             + CreateScenarios().Count + " create and delete scenarios, "
@@ -187,9 +198,11 @@ static class NpcOracle
             + SayScenarios().Count + " say, shout and whisper scenarios, "
             + NavigationScenarios().Count + " navigation and follow scenarios, "
             + MovementScenarios().Count
-            + " wander, pause, speed and teleport scenarios and "
+            + " wander, pause, speed and teleport scenarios, "
             + BotActionsScenarios().Count
-            + " chat, instant message, sit, stand and touch scenarios match the pin");
+            + " chat, instant message, sit, stand and touch scenarios and "
+            + BotAnimProfileScenarios().Count
+            + " bot animation and profile scenarios match the pin");
     }
 
     /// <summary>
@@ -226,7 +239,8 @@ static class NpcOracle
         string say,
         string navigation,
         string movement,
-        string botActions)
+        string botActions,
+        string botAnimProfile)
     {
         File.WriteAllText(Path.Combine(directory, ConfigFile), config);
         File.WriteAllText(Path.Combine(directory, DigestFile), Sha256Line(config));
@@ -244,6 +258,9 @@ static class NpcOracle
         File.WriteAllText(Path.Combine(directory, MovementDigestFile), Sha256Line(movement));
         File.WriteAllText(Path.Combine(directory, BotActionsFile), botActions);
         File.WriteAllText(Path.Combine(directory, BotActionsDigestFile), Sha256Line(botActions));
+        File.WriteAllText(Path.Combine(directory, BotAnimProfileFile), botAnimProfile);
+        File.WriteAllText(
+            Path.Combine(directory, BotAnimProfileDigestFile), Sha256Line(botAnimProfile));
     }
 
     static string Sha256Line(string text)
@@ -292,6 +309,11 @@ static class NpcOracle
         return File.ReadAllText(Path.Combine(directory, BotActionsFile));
     }
 
+    static string ReadBotAnimProfile(string directory)
+    {
+        return File.ReadAllText(Path.Combine(directory, BotAnimProfileFile));
+    }
+
     static void Publish(string scratch, string directory)
     {
         Directory.CreateDirectory(directory);
@@ -314,6 +336,8 @@ static class NpcOracle
                 MovementDigestFile,
                 BotActionsFile,
                 BotActionsDigestFile,
+                BotAnimProfileFile,
+                BotAnimProfileDigestFile,
             }
         )
         {
@@ -5165,6 +5189,23 @@ static class NpcOracle
         => world.Npc.GetNPC(botId, world.Scene) as NPCAvatar;
 
     /// <summary>
+    /// The four state lines every bot-door scenario records: the session's
+    /// record (`GetBot`, 267-274, which `GetBotWithPermission`, 276-282, reads
+    /// first), the session's own `IsBot` (576-580), the module's dictionary
+    /// (`NPCModule.GetNPC`, 406-415) and the scene's presence list. Q636's five
+    /// doors and Q637's four read the same state, so the four lines are one
+    /// helper and not two copies that could drift apart; the order they are
+    /// written in is the order Q636's fixture already carries.
+    /// </summary>
+    static void AppendBotGateVerdicts(CreateRun run, BotWorld world, UUID botId)
+    {
+        run.Flag("record_present", BotDataOf(world.Bots, botId) != null);
+        run.Flag("is_bot", world.Bots.IsBot(botId));
+        run.Flag("module_record_present", world.Npc.GetNPC(botId, world.Scene) is not null);
+        run.Flag("presence_present", world.Scene.GetScenePresence(botId) != null);
+    }
+
+    /// <summary>
     /// The verdict lines every Q636 scenario records: the three gates read — the
     /// session's record (`GetBot`, 267-274, through `GetBotWithPermission`,
     /// 276-282), the module's dictionary (`NPCModule.cs` 303, 318, 333, 353,
@@ -5178,10 +5219,7 @@ static class NpcOracle
     static void AppendBotActionVerdicts(
         CreateRun run, BotWorld world, UUID botId, NPCAvatar held, ScenePresence presence)
     {
-        run.Flag("record_present", BotDataOf(world.Bots, botId) != null);
-        run.Flag("is_bot", world.Bots.IsBot(botId));
-        run.Flag("module_record_present", world.Npc.GetNPC(botId, world.Scene) is not null);
-        run.Flag("presence_present", world.Scene.GetScenePresence(botId) != null);
+        AppendBotGateVerdicts(run, world, botId);
         run.Num("chat_calls", held?.Chats.Count ?? 0);
         run.Num("broadcast_calls", world.Scene.Events.ChatBroadcast.Count);
         run.Num("im_calls", world.Scene.Events.InstantMessages.Count);
@@ -6276,6 +6314,889 @@ static class NpcOracle
         text.Append("sender BotManager.BotChat BotManager.SendInstantMessageForBot BotManager.SitBotOnObject BotManager.StandBotUp BotManager.BotTouchObject NPCModule.Say NPCModule.Whisper NPCModule.Shout NPCModule.Sit NPCModule.Stand NPCModule.Touch\n");
         text.Append("module-section [NPC]\n");
         foreach ((string id, Action<CreateRun> run) in BotActionsScenarios())
+        {
+            var verdicts = new CreateRun();
+            run(verdicts);
+            text.Append("scenario ").Append(id).Append('\n');
+            foreach (string line in verdicts.Lines)
+                text.Append(line).Append('\n');
+        }
+        return text.ToString();
+    }
+
+    // --- Q637 (P5.47a): the bot animation and profile doors -------------------
+
+    /// <summary>
+    /// The four values `BotManager.GetBotProfile` (1565-1588) answers through its
+    /// `out` parameters. The pin writes the three empty strings and the zero id
+    /// into them at 1568-1569, before its first return, so they are never null
+    /// and a read that answers false still leaves the initials.
+    /// </summary>
+    struct BotProfileOuts
+    {
+        public string About;
+        public string Email;
+        public UUID Image;
+        public string Url;
+    }
+
+    /// <summary>
+    /// One read through the pinned `GetBotProfile`. The outs are filled with
+    /// sentinels before the call, so the initials 1568-1569 writes are a
+    /// measurement and not the C# default: a door that returned before writing
+    /// them would leave `untouched` and a random id where the pin leaves the
+    /// empty string and the zero id.
+    /// </summary>
+    static BotProfileOuts ReadBotProfile(BotManager bots, UUID botId, out bool answered)
+    {
+        var outs = new BotProfileOuts
+        {
+            About = "untouched",
+            Email = "untouched",
+            Image = UUID.Random(),
+            Url = "untouched",
+        };
+        answered = bots.GetBotProfile(botId, out outs.About, out outs.Email, out outs.Image, out outs.Url);
+        return outs;
+    }
+
+    /// <summary>
+    /// What the two animation doors left on the presence's animator, under
+    /// `anim`: the two counts, and for every call the id it carried against the
+    /// id the order named and — for an add — the host the order named, which is
+    /// the second argument the pin passes at 1523 under the name `objectID`
+    /// (`ScenePresenceAnimator.cs` 81). For a remove the flag is recorded too:
+    /// the pin passes the literal `false` at 1534 and its own doc (117-121) says
+    /// `false` resets the default animation to `STAND` where `true` would remove
+    /// it entirely, so a port passing `true` changes what a viewer is sent.
+    ///
+    /// The three arrays are what the scenario **expects the animator to hold**
+    /// afterwards and not what the order asked for, so a scenario whose door is
+    /// refused at the gate (1518, 1529), whose presence is gone (1520, 1532) or
+    /// whose presence is a child (82-83, 123-124) passes empty arrays and
+    /// `anim_added_all_in_order` then reads true beside `anim_added_calls 0`. The
+    /// four state lines say why the count is zero, and a port that added anyway
+    /// fails the count.
+    ///
+    /// The real animator's child guard (82-83, 123-124) is in the double
+    /// (`BotStubs.cs`), and the presence is read after the door ran rather than
+    /// held from before it: `GetBotSP` (317-321) resolves through the scene's own
+    /// presence list, and a scenario that removed the presence must record what
+    /// the scene then answers.
+    /// </summary>
+    static void AppendBotAnimationVerdicts(
+        CreateRun run, BotWorld world, UUID botId,
+        UUID[] expected, UUID[] expectedHosts, UUID[] expectedRemoved)
+    {
+        ScenePresence presence = world.Scene.GetScenePresence(botId);
+        run.Flag("presence_is_child", presence?.IsChildAgent == true);
+        ScenePresenceAnimator animator = presence?.Animator;
+        List<UUID> added = animator?.Added ?? new List<UUID>();
+        List<UUID> removed = animator?.Removed ?? new List<UUID>();
+        run.Num("anim_added_calls", added.Count);
+        run.Num("anim_removed_calls", removed.Count);
+        bool addedAll = added.Count == expected.Length;
+        bool removedAll = removed.Count == expectedRemoved.Length;
+        for (int index = 0; index < added.Count; index++)
+        {
+            if (index >= expected.Length)
+            {
+                addedAll = false;
+                continue;
+            }
+            run.Flag($"anim_added{index}_is_the_order_id", added[index] == expected[index]);
+            run.Flag(
+                $"anim_added{index}_host_is_the_order_host",
+                animator.AddHosts[index] == expectedHosts[index]);
+            addedAll &= added[index] == expected[index]
+                && animator.AddHosts[index] == expectedHosts[index];
+        }
+        for (int index = 0; index < removed.Count; index++)
+        {
+            if (index >= expectedRemoved.Length)
+            {
+                removedAll = false;
+                continue;
+            }
+            run.Flag($"anim_removed{index}_is_the_order_id", removed[index] == expectedRemoved[index]);
+            run.Flag($"anim_removed{index}_reset_is_false", !animator.RemoveResetFlags[index]);
+            removedAll &= removed[index] == expectedRemoved[index]
+                && !animator.RemoveResetFlags[index];
+        }
+        run.Flag("anim_added_all_in_order", addedAll);
+        run.Flag("anim_removed_all_in_order", removedAll);
+        if (added.Count > 0)
+            run.Flag("anim_host_differs_from_the_anim_id", animator.AddHosts[0] != added[0]);
+    }
+
+    /// <summary>
+    /// What one profile door left and what a read then answered, under `profile`
+    /// and `data` and `npc`. The read's four outs are compared against what the
+    /// scenario asked the write for, and each of the two stores the pin reads is
+    /// read beside it: the session's `BotData` fields (69-72) under `data`, and
+    /// the module's `INPC` pair under `npc`. `record_and_npc_agree_on_about` and
+    /// `..._on_image` are the pair that tells the two apart, because
+    /// `GetBotProfile` lets the NPC's two win over the record's at 1585-1586
+    /// without testing them, so a record holding a text and an NPC holding an
+    /// empty one answers empty and the two disagree.
+    ///
+    /// `npc_about_length` is the door's pass-through and not the cap. The cut to
+    /// the first 255 code units is `NPCAvatar.profileAbout`'s setter
+    /// (`NPCAvatar.cs` 101-111), `NPCAvatar.cs` is not compiled here, and the
+    /// double's property has no setter body, so `profile-about-past-255-is-passed-
+    /// whole` records the whole text the door handed over and the cut is cited in
+    /// the fixture README and pinned by Ferroan's own test.
+    /// </summary>
+    static void AppendBotProfileVerdicts(
+        CreateRun run, BotWorld world, UUID botId, bool answered, BotProfileOuts outs,
+        string about, string email, UUID image, string url)
+    {
+        run.Flag("profile_returns", answered);
+        run.Flag("profile_about_matches_order", outs.About == about);
+        run.Flag("profile_email_matches_order", outs.Email == email);
+        run.Flag("profile_image_matches_order", outs.Image == image);
+        run.Flag("profile_url_matches_order", outs.Url == url);
+        run.Flag("profile_about_is_empty", outs.About.Length == 0);
+        run.Flag("profile_email_is_empty", outs.Email.Length == 0);
+        run.Flag("profile_url_is_empty", outs.Url.Length == 0);
+        run.Flag("profile_image_is_zero", outs.Image == UUID.Zero);
+        run.Num("profile_about_length", outs.About.Length);
+
+        object data = BotDataOf(world.Bots, botId);
+        bool hasData = data is not null;
+        run.Flag("data_about_matches_order", hasData && (string)BotDataField(data, "AboutText") == about);
+        run.Flag("data_email_matches_order", hasData && (string)BotDataField(data, "Email") == email);
+        run.Flag("data_image_matches_order", hasData && BotDataUuid(data, "ImageID") == image);
+        run.Flag("data_url_matches_order", hasData && (string)BotDataField(data, "ProfileURL") == url);
+        run.Num("data_about_length", hasData ? ((string)BotDataField(data, "AboutText")).Length : -1);
+
+        NPCAvatar avatar = BotAvatar(world, botId);
+        bool hasNpc = avatar is not null;
+        run.Flag("npc_about_matches_order", hasNpc && avatar.profileAbout == about);
+        run.Flag("npc_image_matches_order", hasNpc && avatar.profileImage == image);
+        run.Flag("npc_about_is_empty", hasNpc && avatar.profileAbout.Length == 0);
+        run.Flag("npc_image_is_zero", hasNpc && avatar.profileImage == UUID.Zero);
+        run.Num("npc_about_length", hasNpc ? avatar.profileAbout.Length : -1);
+        run.Flag("record_and_npc_agree_on_about",
+            hasData && hasNpc && (string)BotDataField(data, "AboutText") == avatar.profileAbout);
+        run.Flag("record_and_npc_agree_on_image",
+            hasData && hasNpc && BotDataUuid(data, "ImageID") == avatar.profileImage);
+    }
+
+    /// <summary>
+    /// The Q637 scenarios: the pinned `BotManager`'s two animation doors
+    /// (1515-1524, 1526-1537) and its two profile doors (1541-1563,
+    /// 1565-1588) over the doubled region.
+    ///
+    /// The give is not here. `IBotManager.cs` declares no give door, nothing in
+    /// the pin calls `NPCAvatar.GiveMoney` (163-166), and `NPCAvatar.cs` is not
+    /// compiled into this oracle, so no recording can witness it; Ferroan's door
+    /// and its five arguments are cited in
+    /// `crates/ferroan-scene/src/frame/scene_bot_give_anim_profile.rs` and pinned
+    /// by `the_bot_give_raises_the_transfer_the_avatar_would_raise` there.
+    ///
+    /// The two profile families are asymmetric on purpose and the fixture says
+    /// so: `SetBotProfile` gates at 1543-1544 through `GetBotWithPermission`
+    /// while `GetBotProfile` reads `GetBot` (1570) and takes no caller at all,
+    /// so `profile-read-stranger-caller` reads a profile `profile-write-stranger`
+    /// could not write. That is the pin's own asymmetry and is reproduced.
+    /// </summary>
+    static List<(string Id, Action<CreateRun> Run)> BotAnimProfileScenarios() => new()
+    {
+        // --- animation: BotManager.StartBotAnimation 1515-1524 -----------------
+
+        // The owner's start over a seated bot: the gate admits (1518), `GetBotSP`
+        // (317-321) resolves the presence and 1523 hands the animator the two
+        // ids the order named. The animation name (1515) is declared and never
+        // read, so no line records it.
+        ("anim-start-owner", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID anim = UUID.Random();
+                UUID host = UUID.Random();
+                Probe(() => world.Bots.StartBotAnimation(bot, anim, "walk", host, owner));
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotAnimationVerdicts(run, world, bot, new[] { anim }, new[] { host }, new UUID[0]);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // Two animations in call order: the list keeps the order the door made
+        // them in, so a port that added only the last, or swapped the two, fails
+        // `anim_added0_is_the_order_id` and `anim_added1_is_the_order_id`.
+        ("anim-start-two-animations", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID first = UUID.Random();
+                UUID second = UUID.Random();
+                UUID host = UUID.Random();
+                Probe(() => world.Bots.StartBotAnimation(bot, first, "walk", host, owner));
+                Probe(() => world.Bots.StartBotAnimation(bot, second, "sit", host, owner));
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotAnimationVerdicts(
+                    run, world, bot, new[] { first, second }, new[] { host, host }, new UUID[0]);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // A nil host reaches the animator: 1523 passes `hostID` through whatever
+        // it is and the door tests neither it nor the animation id.
+        ("anim-start-host-is-zero", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID anim = UUID.Random();
+                Probe(() => world.Bots.StartBotAnimation(bot, anim, "walk", UUID.Zero, owner));
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotAnimationVerdicts(run, world, bot, new[] { anim }, new[] { UUID.Zero }, new UUID[0]);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("anim-start-anim-id-is-zero", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID host = UUID.Random();
+                Probe(() => world.Bots.StartBotAnimation(bot, UUID.Zero, "walk", host, owner));
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotAnimationVerdicts(run, world, bot, new[] { UUID.Zero }, new[] { host }, new UUID[0]);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // `GetBotSP` answering null (1520-1522): the door returns without adding
+        // anything, and the presence list is what says so. Ferroan's door answers
+        // `true` here — the door ran — and the animator stays empty, which is the
+        // same outcome read two ways.
+        ("anim-start-without-presence", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                world.Scene.RemoveClient(bot, false);
+                Probe(() => world.Bots.StartBotAnimation(bot, UUID.Random(), "walk", UUID.Random(), owner));
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotAnimationVerdicts(run, world, bot, new UUID[0], new UUID[0], new UUID[0]);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The animator's own guard: a child presence adds nothing
+        // (ScenePresenceAnimator.cs 82-83), and the door above it does not test
+        // the child flag. The double carries the guard, so this block records the
+        // drop and Ferroan's `Motion::add_bot_animation` is measured against it.
+        ("anim-start-child-presence", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                world.Scene.GetScenePresence(bot).IsChildAgent = true;
+                Probe(() => world.Bots.StartBotAnimation(bot, UUID.Random(), "walk", UUID.Random(), owner));
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotAnimationVerdicts(run, world, bot, new UUID[0], new UUID[0], new UUID[0]);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The gate's refusal, the two admissions and the two unknowns, each
+        // repeated per door because each door runs its own gate (1518, 1529).
+        ("anim-start-stranger", run =>
+        {
+            var (world, bot, _, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.StartBotAnimation(bot, UUID.Random(), "walk", UUID.Random(), UUID.Random()));
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotAnimationVerdicts(run, world, bot, new UUID[0], new UUID[0], new UUID[0]);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("anim-start-nil-caller", run =>
+        {
+            var (world, bot, _, _, _) = BotActionsScene();
+            try
+            {
+                UUID anim = UUID.Random();
+                UUID host = UUID.Random();
+                Probe(() => world.Bots.StartBotAnimation(bot, anim, "walk", host, UUID.Zero));
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotAnimationVerdicts(run, world, bot, new[] { anim }, new[] { host }, new UUID[0]);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("anim-start-unknown-bot", run =>
+        {
+            var (world, _, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID ghost = UUID.Random();
+                Probe(() => world.Bots.StartBotAnimation(ghost, UUID.Random(), "walk", UUID.Random(), owner));
+                AppendBotGateVerdicts(run, world, ghost);
+                AppendBotAnimationVerdicts(run, world, ghost, new UUID[0], new UUID[0], new UUID[0]);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The gate refuses before any scene read (1518-1519), so a removed bot
+        // adds nothing whatever its presence still is.
+        ("anim-start-after-remove", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.RemoveBot(bot, owner));
+                Probe(() => world.Bots.StartBotAnimation(bot, UUID.Random(), "walk", UUID.Random(), owner));
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotAnimationVerdicts(run, world, bot, new UUID[0], new UUID[0], new UUID[0]);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // --- animation: BotManager.StopBotAnimation 1526-1537 ------------------
+
+        // Started, then stopped: the two counts are each other's evidence, and
+        // the flag is the pin's literal `false` (1534).
+        ("anim-stop-owner", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID anim = UUID.Random();
+                UUID host = UUID.Random();
+                Probe(() => world.Bots.StartBotAnimation(bot, anim, "walk", host, owner));
+                Probe(() => world.Bots.StopBotAnimation(bot, anim, "walk", owner));
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotAnimationVerdicts(run, world, bot, new[] { anim }, new[] { host }, new[] { anim });
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The stop does not test the animator's set: stopping an animation never
+        // started still reaches `RemoveAnimation` (1534), and the pin's own set
+        // then answers false at 137 so nothing is sent. What is recorded here is
+        // the door's half.
+        ("anim-stop-without-start", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID anim = UUID.Random();
+                Probe(() => world.Bots.StopBotAnimation(bot, anim, "walk", owner));
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotAnimationVerdicts(run, world, bot, new UUID[0], new UUID[0], new[] { anim });
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("anim-stop-without-presence", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                world.Scene.RemoveClient(bot, false);
+                Probe(() => world.Bots.StopBotAnimation(bot, UUID.Random(), "walk", owner));
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotAnimationVerdicts(run, world, bot, new UUID[0], new UUID[0], new UUID[0]);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // Started while a root, then made a child: the add landed and the remove
+        // is the animator's guard's (123-124), so the set keeps the animation and
+        // the two counts read one and zero.
+        ("anim-stop-child-presence", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID anim = UUID.Random();
+                UUID host = UUID.Random();
+                Probe(() => world.Bots.StartBotAnimation(bot, anim, "walk", host, owner));
+                world.Scene.GetScenePresence(bot).IsChildAgent = true;
+                Probe(() => world.Bots.StopBotAnimation(bot, anim, "walk", owner));
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotAnimationVerdicts(run, world, bot, new[] { anim }, new[] { host }, new UUID[0]);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("anim-stop-stranger", run =>
+        {
+            var (world, bot, _, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.StopBotAnimation(bot, UUID.Random(), "walk", UUID.Random()));
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotAnimationVerdicts(run, world, bot, new UUID[0], new UUID[0], new UUID[0]);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("anim-stop-unknown-bot", run =>
+        {
+            var (world, _, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID ghost = UUID.Random();
+                Probe(() => world.Bots.StopBotAnimation(ghost, UUID.Random(), "walk", owner));
+                AppendBotGateVerdicts(run, world, ghost);
+                AppendBotAnimationVerdicts(run, world, ghost, new UUID[0], new UUID[0], new UUID[0]);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("anim-stop-after-remove", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.RemoveBot(bot, owner));
+                Probe(() => world.Bots.StopBotAnimation(bot, UUID.Random(), "walk", owner));
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotAnimationVerdicts(run, world, bot, new UUID[0], new UUID[0], new UUID[0]);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // --- profile: BotManager.SetBotProfile 1541-1563 -----------------------
+
+        // All four given: the record takes all four (1547-1550) and the module's
+        // record takes its two (1561-1562).
+        ("profile-set-all-owner", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                string about = "about the bot";
+                string email = "probe@example.test";
+                UUID image = UUID.Random();
+                string url = "https://example.test/probe";
+                Probe(() => world.Bots.SetBotProfile(bot, about, email, image, url, owner));
+                bool answered;
+                BotProfileOuts outs = ReadBotProfile(world.Bots, bot, out answered);
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotProfileVerdicts(run, world, bot, answered, outs, about, email, image, url);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // A null argument leaves its field as it was (1547, 1549): the email and
+        // the url stay empty on the record and the image stays zero on the NPC,
+        // while the about text is written to both.
+        ("profile-set-about-only", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                string about = "about only";
+                Probe(() => world.Bots.SetBotProfile(bot, about, null, null, null, owner));
+                bool answered;
+                BotProfileOuts outs = ReadBotProfile(world.Bots, bot, out answered);
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotProfileVerdicts(run, world, bot, answered, outs, about, "", UUID.Zero, "");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("profile-set-image-only", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID image = UUID.Random();
+                Probe(() => world.Bots.SetBotProfile(bot, null, null, image, null, owner));
+                bool answered;
+                BotProfileOuts outs = ReadBotProfile(world.Bots, bot, out answered);
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotProfileVerdicts(run, world, bot, answered, outs, "", "", image, "");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The gate's refusal, its two admissions and the two unknowns, each
+        // repeated per door. A refused write leaves every field as it was, so the
+        // read below answers the initials.
+        ("profile-write-stranger", run =>
+        {
+            var (world, bot, _, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.SetBotProfile(bot, "stranger", "s@example.test", UUID.Random(), "u", UUID.Random()));
+                bool answered;
+                BotProfileOuts outs = ReadBotProfile(world.Bots, bot, out answered);
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotProfileVerdicts(run, world, bot, answered, outs, "", "", UUID.Zero, "");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("profile-write-nil-caller", run =>
+        {
+            var (world, bot, _, _, _) = BotActionsScene();
+            try
+            {
+                string about = "nil caller";
+                UUID image = UUID.Random();
+                Probe(() => world.Bots.SetBotProfile(bot, about, null, image, null, UUID.Zero));
+                bool answered;
+                BotProfileOuts outs = ReadBotProfile(world.Bots, bot, out answered);
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotProfileVerdicts(run, world, bot, answered, outs, about, "", image, "");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("profile-write-unknown-bot", run =>
+        {
+            var (world, _, owner, _, _) = BotActionsScene();
+            try
+            {
+                UUID ghost = UUID.Random();
+                Probe(() => world.Bots.SetBotProfile(ghost, "ghost", null, UUID.Zero, null, owner));
+                bool answered;
+                BotProfileOuts outs = ReadBotProfile(world.Bots, ghost, out answered);
+                AppendBotGateVerdicts(run, world, ghost);
+                AppendBotProfileVerdicts(run, world, ghost, answered, outs, "", "", UUID.Zero, "");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("profile-write-after-remove", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.RemoveBot(bot, owner));
+                Probe(() => world.Bots.SetBotProfile(bot, "after", null, UUID.Zero, null, owner));
+                bool answered;
+                BotProfileOuts outs = ReadBotProfile(world.Bots, bot, out answered);
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotProfileVerdicts(run, world, bot, answered, outs, "", "", UUID.Zero, "");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // --- profile: BotManager.GetBotProfile 1565-1588 -----------------------
+
+        // Nothing was ever set: the four initials (1568-1569) and the record's own
+        // initials (69-72), which agree, and the module's record too.
+        ("profile-read-never-set", run =>
+        {
+            var (world, bot, _, _, _) = BotActionsScene();
+            try
+            {
+                bool answered;
+                BotProfileOuts outs = ReadBotProfile(world.Bots, bot, out answered);
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotProfileVerdicts(run, world, bot, answered, outs, "", "", UUID.Zero, "");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // **No gate runs on the read.** 1570 calls `GetBot` (267-274) and not
+        // `GetBotWithPermission`, and the method takes no caller at all, so any
+        // caller in the region reads any bot's profile while the write beside it
+        // (1543) gates. `profile-write-stranger` above is the refusal this one
+        // reads past, and the pair is the whole of the asymmetry.
+        ("profile-read-stranger-caller", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                string about = "the owner wrote this";
+                string email = "owner@example.test";
+                UUID image = UUID.Random();
+                string url = "https://example.test/owner";
+                Probe(() => world.Bots.SetBotProfile(bot, about, email, image, url, owner));
+                bool answered;
+                BotProfileOuts outs = ReadBotProfile(world.Bots, bot, out answered);
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotProfileVerdicts(run, world, bot, answered, outs, about, email, image, url);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("profile-read-unknown-bot", run =>
+        {
+            var (world, _, _, _, _) = BotActionsScene();
+            try
+            {
+                UUID ghost = UUID.Random();
+                bool answered;
+                BotProfileOuts outs = ReadBotProfile(world.Bots, ghost, out answered);
+                AppendBotGateVerdicts(run, world, ghost);
+                AppendBotProfileVerdicts(run, world, ghost, answered, outs, "", "", UUID.Zero, "");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        ("profile-read-after-remove", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                Probe(() => world.Bots.SetBotProfile(bot, "gone", null, UUID.Zero, null, owner));
+                Probe(() => world.Bots.RemoveBot(bot, owner));
+                bool answered;
+                BotProfileOuts outs = ReadBotProfile(world.Bots, bot, out answered);
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotProfileVerdicts(run, world, bot, answered, outs, "", "", UUID.Zero, "");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The cap the door does not apply. `NPCAvatar.profileAbout`'s setter cuts
+        // to the first 255 code units (101-111) and `NPCAvatar.cs` is not
+        // compiled here, so this records the door's pass-through whole and the
+        // cut is cited: Ferroan's `cap_profile_about` is measured against 101-111
+        // and not against this block.
+        ("profile-about-past-255-is-passed-whole", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                string about = new string('a', 300);
+                Probe(() => world.Bots.SetBotProfile(bot, about, null, null, null, owner));
+                bool answered;
+                BotProfileOuts outs = ReadBotProfile(world.Bots, bot, out answered);
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotProfileVerdicts(run, world, bot, answered, outs, about, "", UUID.Zero, "");
+                run.Num("about_characters", about.Length);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // A text drawn with a non-ASCII run, so the cut's unit is the code unit
+        // and not the byte: the record holds the whole text and the NPC would
+        // hold its first 255 code units, which for this string is fewer than its
+        // UTF-8 bytes.
+        ("profile-about-non-ascii-past-255", run =>
+        {
+            var (world, bot, owner, _, _) = BotActionsScene();
+            try
+            {
+                string about = string.Concat(Enumerable.Repeat("café ✓ — ü", 60));
+                Probe(() => world.Bots.SetBotProfile(bot, about, null, null, null, owner));
+                bool answered;
+                BotProfileOuts outs = ReadBotProfile(world.Bots, bot, out answered);
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotProfileVerdicts(run, world, bot, answered, outs, about, "", UUID.Zero, "");
+                run.Num("about_characters", about.Length);
+                run.Num("about_utf8_bytes", Encoding.UTF8.GetByteCount(about));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // --- the two stores against each other ---------------------------------
+
+        // The LSL profile setters write only the NPC's fields, so the NPC's about
+        // text wins over the record's at 1585 while the record still holds what
+        // `SetBotProfile` wrote (1547). The two disagree and the read answers the
+        // NPC's.
+        ("profile-read-lets-the-npc-about-win", run =>
+        {
+            var (world, bot, owner, avatar, _) = BotActionsScene();
+            try
+            {
+                string recordAbout = "from the record";
+                string npcAbout = "from the npc";
+                Probe(() => world.Bots.SetBotProfile(bot, recordAbout, null, null, null, owner));
+                Probe(() => avatar.profileAbout = npcAbout);
+                bool answered;
+                BotProfileOuts outs = ReadBotProfile(world.Bots, bot, out answered);
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotProfileVerdicts(run, world, bot, answered, outs, recordAbout, "", UUID.Zero, "");
+                run.Flag("npc_about_is_the_script_value", avatar.profileAbout == npcAbout);
+                run.Flag("profile_about_is_the_npc_value", outs.About == npcAbout);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The overwrite is unconditional (1585-1586): an NPC holding an empty
+        // about text answers empty even where the record holds a text, and the
+        // same pair for the image id.
+        ("profile-read-lets-an-empty-npc-win", run =>
+        {
+            var (world, bot, owner, avatar, _) = BotActionsScene();
+            try
+            {
+                string recordAbout = "from the record";
+                UUID recordImage = UUID.Random();
+                Probe(() => world.Bots.SetBotProfile(bot, recordAbout, null, recordImage, null, owner));
+                Probe(() =>
+                {
+                    avatar.profileAbout = "";
+                    avatar.profileImage = UUID.Zero;
+                });
+                bool answered;
+                BotProfileOuts outs = ReadBotProfile(world.Bots, bot, out answered);
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotProfileVerdicts(run, world, bot, answered, outs, recordAbout, "", recordImage, "");
+                run.Flag("profile_about_is_empty_over_a_record", outs.About.Length == 0);
+                run.Flag("profile_image_is_zero_over_a_record", outs.Image == UUID.Zero);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // All four doors over one bot, in one world: the animation's two counts
+        // and the profile's two stores are each other's evidence, because a port
+        // that wired the start door to the stop or let the record win over the
+        // NPC would show here and nowhere else.
+        ("all-four-over-one-bot", run =>
+        {
+            var (world, bot, owner, avatar, _) = BotActionsScene();
+            try
+            {
+                UUID anim = UUID.Random();
+                UUID host = UUID.Random();
+                string about = "all four";
+                UUID image = UUID.Random();
+                Probe(() => world.Bots.StartBotAnimation(bot, anim, "walk", host, owner));
+                Probe(() => world.Bots.StopBotAnimation(bot, anim, "walk", owner));
+                Probe(() => world.Bots.SetBotProfile(bot, about, "all@example.test", image, "https://example.test/all", owner));
+                bool answered;
+                BotProfileOuts outs = ReadBotProfile(world.Bots, bot, out answered);
+                AppendBotGateVerdicts(run, world, bot);
+                AppendBotAnimationVerdicts(run, world, bot, new[] { anim }, new[] { host }, new[] { anim });
+                AppendBotProfileVerdicts(run, world, bot, answered, outs, about, "all@example.test", image, "https://example.test/all");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+    };
+
+    /// <summary>
+    /// The Q637 fixture's text: the stack, the doubled world, the senders, and
+    /// one block per scenario. The four `BotManager` doors and the four
+    /// `NPCModule`-backed stores are compiled or read from the pin, while
+    /// `NPCAvatar.cs`, `ScenePresence.cs`, `Scene.cs` and
+    /// `Animation/ScenePresenceAnimator.cs` are not, so the block records what the
+    /// doors decided and what they handed the doubles. The give has no block:
+    /// `IBotManager.cs` declares no give door and nothing in the pin calls
+    /// `NPCAvatar.GiveMoney` (163-166), so there is no compiled path for a
+    /// recording to run. docs/found/Q637.md names which is which.
+    /// </summary>
+    static string RenderBotAnimProfile(string revision)
+    {
+        var text = new StringBuilder();
+        text.Append("pin ").Append(revision).Append('\n');
+        text.Append("nini 0.9.2.16\n");
+        text.Append("openmetaverse 1.2.9\n");
+        text.Append("source Source/OpenSim.Region.OptionalModules/World/NPC/BotManager.cs\n");
+        text.Append("source Source/OpenSim.Region.Framework/Interfaces/IBotManager.cs\n");
+        text.Append("source Source/OpenSim.Region.OptionalModules/World/NPC/NPCModule.cs\n");
+        text.Append("source Source/OpenSim.Region.Framework/Interfaces/INPCModule.cs\n");
+        text.Append("doubles Scene ScenePresence ScenePresenceAnimator NPCAvatar AuthenticateHandler AvatarAppearance IAttachmentsModule IAvatarFactoryModule KillObserver CallLog PhysicsActor StubPhysicsActor SceneObjectPart SceneObjectGroup EntityIntersection scriptEvents EventManager MainConsole ICommandConsole BotPersistenceManager IScriptModule IAvatarService AvatarData StubAvatarService StubConsole ITerrainChannel StubTerrain IScene\n");
+        text.Append("sender BotManager.StartBotAnimation BotManager.StopBotAnimation BotManager.SetBotProfile BotManager.GetBotProfile NPCModule.GetNPC\n");
+        text.Append("module-section [NPC]\n");
+        foreach ((string id, Action<CreateRun> run) in BotAnimProfileScenarios())
         {
             var verdicts = new CreateRun();
             run(verdicts);
