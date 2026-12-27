@@ -26,8 +26,8 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.Framework/Scenes/GodController.cs
 //     (the level fields 53-60, the constructor's fold 114-129,
-//      CanBeGod 156-159, UpdateGodLevels 161-198 and RequestGodMode
-//      213-222)
+//      CanBeGod 156-159, UpdateGodLevels 161-198, RequestGodMode
+//      213-222 and SyncViewerState 200-211)
 // at Pin10 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
@@ -63,14 +63,15 @@
 //! (163-170) and to the threshold result in the other (196-197), and a level
 //! below 200 gives `false` from the threshold either way.
 //!
-//! Four of the controller's methods are not ported on this row, and none of
-//! them has a caller here: `SyncViewerState` (200-211), the arrival-time
-//! resend `ScenePresence.cs` 2478 makes once a movement completes;
-//! `State`/`SetState` (224-246), the child-agent hand-off's OSD;
-//! `HasMovedAway` (248-256), the reset `ScenePresence.cs` 7611 makes when a
-//! presence leaves the region; and the `UserLevel` setter (261), which
-//! nothing in the pin calls. `docs/found/Q858.md` records what each would
-//! change and what the row ships instead.
+//! Three of the controller's methods are not ported on this row, and none of
+//! them has a caller here: `State`/`SetState` (224-246), the child-agent
+//! hand-off's OSD; `HasMovedAway` (248-256), the reset `ScenePresence.cs`
+//! 7611 makes when a presence leaves the region; and the `UserLevel` setter
+//! (261), which nothing in the pin calls. `docs/found/Q858.md` records what
+//! each would change and what the row ships instead. `SyncViewerState`
+//! (200-211), the arrival-time resend `ScenePresence.cs` 2478 makes once a
+//! movement completes, is ported as [`GodController::sync_viewer_state`] and
+//! called from the arrival arm.
 
 /// The level a viewer must reach for either flag to be true
 /// (`GodController.cs` 128-129, 157, 196-197).
@@ -216,6 +217,36 @@ impl GodController {
         self.last_level_to_viewer = self.viewer_god_level;
         Some(self.viewer_god_level)
     }
+
+    /// `GodController.SyncViewerState` (200-211): the arrival-time resend.
+    ///
+    /// `ScenePresence.CompleteMovement` calls this once a movement completes
+    /// (`ScenePresence.cs` 2478), after `MakeRootAgent` has cleared
+    /// `IsChildAgent` (1484) and before the layer data and initial avatar
+    /// sends (2482, 2492). The viewer is told the level its controller
+    /// already holds: `automatic_gods` fills both levels with the rights
+    /// level at construction (122-126), so a region owner or grid god
+    /// arrives at their level without asking for it, and
+    /// `m_lastLevelToViewer` starts at zero (60), so the first sync always
+    /// answers.
+    ///
+    /// The answer is the level to send, or `None` when the viewer was already
+    /// told this one — the pin's own guard at 202. `m_lastLevelToViewer` is
+    /// moved before the child-agent check (205 before 207), as the pin moves
+    /// it: a child agent still marks the level as sent but sends nothing.
+    /// Ferroan's only caller is the arrival arm, where the viewer is always
+    /// root, so `child` is always `false` there; the parameter keeps the
+    /// port's shape and the pin's ordering.
+    pub fn sync_viewer_state(&mut self, child: bool) -> Option<i32> {
+        if self.last_level_to_viewer == self.viewer_god_level {
+            return None;
+        }
+        self.last_level_to_viewer = self.viewer_god_level;
+        if child {
+            return None;
+        }
+        Some(self.viewer_god_level)
+    }
 }
 
 #[cfg(test)]
@@ -294,6 +325,41 @@ mod tests {
         assert_eq!(god.request_god_mode(false), Some(0));
         assert_eq!(god.request_god_mode(false), None);
         assert_eq!(god.request_god_mode(true), Some(220));
+    }
+
+    /// `SyncViewerState` (200-211): the arrival-time resend. The guard at
+    /// 202 makes a second identical sync silent, and the ordering at 205
+    /// before 207 moves `m_lastLevelToViewer` before the child-agent check,
+    /// so a child still marks the level as sent.
+    #[test]
+    fn sync_answers_the_arrival_level_once_and_marks_a_child_silent() {
+        // automatic_gods fills both levels with the rights level at
+        // construction (122-126), and m_lastLevelToViewer starts at zero, so
+        // the first sync answers the rights level.
+        let mut automatic = GodController::new(200, false, true);
+        assert_eq!(automatic.sync_viewer_state(false), Some(200));
+        assert_eq!(automatic.last_level_to_viewer(), 200);
+        // A second sync is silent: the viewer was already told 200.
+        assert_eq!(automatic.sync_viewer_state(false), None);
+        // After the viewer toggles off and back on, the sync answers again.
+        automatic.request_god_mode(false);
+        assert_eq!(automatic.last_level_to_viewer(), 0);
+        assert_eq!(automatic.sync_viewer_state(false), Some(200));
+
+        // implicit_gods fills only m_godlevel (116-120), leaving
+        // m_viewergodlevel at zero. The sync compares 0 to 0 and is silent.
+        let mut implicit = GodController::new(200, true, false);
+        assert_eq!(implicit.sync_viewer_state(false), None);
+        assert_eq!(implicit.last_level_to_viewer(), 0);
+
+        // A child agent marks the level as sent but sends nothing (205
+        // before 207): the guard at 202 passes, the assignment runs, then the
+        // child check returns before the send.
+        let mut child = GodController::new(200, false, true);
+        assert_eq!(child.sync_viewer_state(true), None);
+        assert_eq!(child.last_level_to_viewer(), 200);
+        // A follow-up sync is now silent: the child already marked 200 sent.
+        assert_eq!(child.sync_viewer_state(false), None);
     }
 
     /// A rights level under 200 clears both levels whatever the viewer asks

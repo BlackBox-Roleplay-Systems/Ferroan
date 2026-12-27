@@ -181,10 +181,8 @@ pub(super) async fn dispatch_circuits(
         let terrain_caps = caps;
         // The god mark's two existence tests (Q706): the account service and
         // the groups connector, neither of which the frame thread can reach;
-        // the administrator rule that gates them, which is the frame's own;
         // and the cap on the resolutions in flight.
         let mark_services = GodMarkServices {
-            staff: staff.clone(),
             land: config.land_management.clone(),
             account_uri: config.user_account_server_uri.clone(),
             scope: config.scope_id,
@@ -249,7 +247,7 @@ pub(super) async fn dispatch_circuits(
                 return group_names(groups.clone(), agent, ids);
             }
             if let SceneCall::GroupProfile(group) = call {
-                return group_profile(groups.clone(), profile_staff.clone(), agent, group);
+                return group_profile(groups.clone(), profile_staff.clone(), Arc::clone(&frame), agent, group);
             }
             if let SceneCall::GroupTitles(group) = call {
                 return group_titles(groups.clone(), agent, group);

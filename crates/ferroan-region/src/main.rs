@@ -1378,7 +1378,6 @@ const MAX_GOD_MARKS: usize = 8;
 /// none apart, so the split eight parameters would want is not one.
 #[derive(Clone)]
 struct GodMarkServices {
-    staff: StaffGate,
     land: ferroan_scene::parcels::god::LandManagementConfig,
     account_uri: String,
     scope: Uuid,
@@ -1423,7 +1422,14 @@ fn god_mark_post(
     agent: Uuid,
     local_id: i32,
 ) -> SceneAnswer {
-    if !services.staff.is_god_mode(agent, None) {
+    // Q858 FIX 3: read the live god flag from the frame's mirror, not the
+    // settings-based rule. The pin reads `sp.IsGod` at the time of the mark,
+    // which is the controller's current level, not the initial one.
+    let is_god = frame
+        .live_god_flags()
+        .get(agent)
+        .is_some_and(|(is_god, _)| is_god);
+    if !is_god {
         return queued(frame.parcel_god_mark(agent, local_id, services.land.clone(), false, false));
     }
     if services.land.god_parcel_owner.is_nil() && services.land.god_parcel_group.is_nil() {
@@ -3020,18 +3026,6 @@ mod tests {
     /// turns it into one.
     fn estate_gate(owner: Uuid) -> StaffGate {
         staff_gate(owner, false)
-    }
-
-    /// A gate whose estate owner is both an administrator and a god, for the
-    /// god mark's own tests: that one agent admitted by each of the two rules
-    /// and nobody else by either. `region_owner_is_god`
-    /// (`PermissionsModule.cs` 622) makes the owner an administrator for 1731,
-    /// and `implicit_gods` (`GodController.cs` 116-120) fills the
-    /// constructor's `m_godlevel` from the rights level, so 2398's `sp.IsGod`
-    /// is true for that owner at the implicit level 220 and false for a
-    /// stranger, who has neither the identity nor an account level.
-    fn god_gate(agent: Uuid) -> StaffGate {
-        staff_gate_with_permissions(agent, "region_owner_is_god=true\nimplicit_gods=true\n")
     }
 
     /// The shipped `[Permissions]` section: `allow_grid_gods` true and both
@@ -19745,8 +19739,9 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             group_titles(off.clone(), agent, east).reply().await,
             Ok(SceneReply::Missing)
         ));
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
         assert!(matches!(
-            group_profile(off.clone(), plain_staff(), agent, east)
+            group_profile(off.clone(), plain_staff(), frame, agent, east)
                 .reply()
                 .await,
             Ok(SceneReply::Missing)
@@ -20017,7 +20012,8 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge");
         let groups = seeded_groups(&scratch).await;
         let east = Uuid::from_u128(10);
-        let result = group_profile(groups.clone(), plain_staff(), Uuid::from_u128(1), east)
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let result = group_profile(groups.clone(), plain_staff(), frame, Uuid::from_u128(1), east)
             .reply()
             .await
             .unwrap();
@@ -20046,7 +20042,8 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge");
         let groups = seeded_groups(&scratch).await;
         let east = Uuid::from_u128(10);
-        let result = group_profile(groups.clone(), plain_staff(), Uuid::from_u128(3), east)
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let result = group_profile(groups.clone(), plain_staff(), frame, Uuid::from_u128(3), east)
             .reply()
             .await
             .unwrap();
@@ -20068,8 +20065,9 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
     async fn the_profile_of_a_group_with_no_row_is_unanswered() {
         let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge");
         let groups = seeded_groups(&scratch).await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
         for group in [Uuid::from_u128(0x0c), Uuid::nil()] {
-            let result = group_profile(groups.clone(), plain_staff(), Uuid::from_u128(1), group)
+            let result = group_profile(groups.clone(), plain_staff(), frame.clone(), Uuid::from_u128(1), group)
                 .reply()
                 .await;
             assert!(
@@ -20097,8 +20095,9 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         let member = Uuid::from_u128(1);
         let owner = Uuid::from_u128(2);
         let outsider = Uuid::from_u128(3);
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
 
-        let result = group_profile(groups.clone(), plain_staff(), member, east)
+        let result = group_profile(groups.clone(), plain_staff(), frame.clone(), member, east)
             .reply()
             .await
             .unwrap();
@@ -20108,7 +20107,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         assert_eq!(stored.membership_fee, 250, "the stored fee");
         assert!(!stored.open_enrollment, "the stored flag");
 
-        let result = group_profile(groups.clone(), god_staff(outsider), outsider, east)
+        let result = group_profile(groups.clone(), god_staff(outsider), frame.clone(), outsider, east)
             .reply()
             .await
             .unwrap();
@@ -20120,7 +20119,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
 
         // Agent two holds East's owners role, so the membership test at 11923
         // is false for a god that holds it.
-        let result = group_profile(groups.clone(), god_staff(owner), owner, east)
+        let result = group_profile(groups.clone(), god_staff(owner), frame.clone(), owner, east)
             .reply()
             .await
             .unwrap();
@@ -20205,9 +20204,6 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             ..Default::default()
         };
         let services = GodMarkServices {
-            // The gate admits this agent, so the mark reaches the cap check
-            // rather than being refused by the pin's first test.
-            staff: god_gate(Uuid::from_u128(1)),
             land,
             account_uri: "http://127.0.0.1:9".to_owned(),
             scope: Uuid::nil(),
@@ -20492,7 +20488,6 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
 
             let marks = Arc::new(AtomicUsize::new(0));
             let services = GodMarkServices {
-                staff: god_gate(god),
                 // All three fields of the config, spelled out: the struct has
                 // no others, so a `..Default::default()` here is needless.
                 land: ferroan_scene::parcels::god::LandManagementConfig {
@@ -20550,7 +20545,6 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             )
             .unwrap();
             let services = GodMarkServices {
-                staff: god_gate(Uuid::from_u128(1)),
                 land: ferroan_scene::parcels::god::LandManagementConfig {
                     god_parcel_owner,
                     god_parcel_group,
@@ -20604,7 +20598,6 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         )
         .unwrap();
         let services = GodMarkServices {
-            staff: god_gate(Uuid::from_u128(1)),
             // One id configured, so the mark resolves instead of taking the
             // fast path; the owner is the configured one and the group is not.
             land: ferroan_scene::parcels::god::LandManagementConfig {
@@ -20652,8 +20645,6 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         )
         .unwrap();
         let services = GodMarkServices {
-            // The gate admits `0xc0`, and the mark is from `0xc1`.
-            staff: god_gate(Uuid::from_u128(0xc0)),
             // Both ids configured, so an ungated mark would resolve.
             land: ferroan_scene::parcels::god::LandManagementConfig {
                 god_parcel_owner: Uuid::from_u128(0xc0),
@@ -20714,7 +20705,6 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             "2398's does not, and it reads the same cached level"
         );
         let services = GodMarkServices {
-            staff,
             // Both ids configured, so an admitted mark would resolve.
             land: ferroan_scene::parcels::god::LandManagementConfig {
                 god_parcel_owner: Uuid::from_u128(0xc0),

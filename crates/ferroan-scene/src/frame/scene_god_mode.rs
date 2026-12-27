@@ -61,10 +61,9 @@
 //!
 //! `ScenePresence.GrantGodlikePowers` 5129-5130 reads `wasgod` — the flag
 //! before the toggle — and runs `parcelGodCheck` (7396-7413) when it moved.
-//! That sweep is not ported on this row: it walks every presence in the
-//! region and sends `SendViewTo`/`SendKillTo` to the ones that hide this
-//! avatar, which needs the parcel-hide map and a second viewer walk. The
-//! toggle's own answer is unaffected, so nothing here reads the old flag.
+//! That sweep walks every presence in the region and sends `SendViewTo` or
+//! `SendKillTo` to the ones that hide this avatar on a different parcel. It
+//! is ported as [`Scene::parcel_god_check`] below.
 
 use super::*;
 
@@ -95,20 +94,34 @@ impl Scene {
         }
         // 5128: `GodController.RequestGodMode` (213-222), which answers the
         // level to send or nothing when the viewer was already told this one.
-        // The borrow ends here so the two sends below can take `&self`.
-        let (now_god, level) = {
+        // The borrow ends here so the sends below can take `&self`.
+        // 5123: `wasgod` is the viewer god flag before the toggle, which
+        // 5129-5130 compares to the flag after to decide whether to sweep.
+        // Q858 FIX 3 and FIX 4: also capture `is_god` before and after so the
+        // mirror can be updated with both flags.
+        let (was_god, _was_is_god, now_god, now_is_god, level) = {
             let Some(viewer) = self.viewers.get_mut(&agent) else {
                 return;
             };
             let god = &mut viewer.link.god;
+            let was_god = god.viewer_ui_god();
+            let was_is_god = god.is_god();
             let level = god.request_god_mode(godlike);
-            (god.viewer_ui_god(), level)
+            (was_god, was_is_god, god.viewer_ui_god(), god.is_god(), level)
         };
+        // Publish the new flags to the mirror the region reads.
+        self.live_god_flags.set(agent, now_is_god, now_god);
         // 219: `SendAdminResponse(UUID.Zero, (uint)m_viewergodlevel)`, the
         // client view's own agent and session and a nil token, which the
-        // circuit stamps. 5129-5130's `parcelGodCheck` is not ported.
+        // circuit stamps.
         if let Some(level) = level {
             self.send(&agent, AvatarPacket::GrantGodlikePowers { level });
+        }
+        // Q858 FIX 2: 5129-5130's `parcelGodCheck` sweep. The pin compares the
+        // viewer god flag before and after the toggle and, when it moved, sends
+        // views or kills for avatars hidden on other parcels.
+        if was_god != now_god {
+            self.parcel_god_check(agent, now_god);
         }
         // 169-170: the request was for god mode and the viewer is still not a
         // god, so it hears why. `SendAlertToUser` (DialogModule.cs 94-98)
@@ -117,6 +130,53 @@ impl Scene {
         // the level answer went down a moment ago.
         if godlike && !now_god {
             self.send(&agent, AvatarPacket::AgentAlert(DENIED.to_owned()));
+        }
+    }
+
+    /// `ScenePresence.parcelGodCheck` (7396-7413): the sweep that refreshes
+    /// parcel visibility when the toggler's viewer god mode changes. For each
+    /// other root presence on a different parcel that hides the toggler, send
+    /// its view to the toggler if they are now god, or kill it on the toggler
+    /// if they are not.
+    ///
+    /// The pin skips deleted presences, child agents, the toggler itself, and
+    /// presences with no active client. In Ferroan, deleted presences are
+    /// removed from the map, the toggler is skipped by the `!=` check, and
+    /// [`Scene::is_open`] covers the client check. Child agents are not
+    /// checked here; the toggle handler runs after arrival, when all viewers
+    /// with open circuits are root.
+    fn parcel_god_check(&self, toggler: Uuid, now_god: bool) {
+        let Some(toggler_avatar) = self.presences.get(&toggler) else {
+            return;
+        };
+        let toggler_parcel = toggler_avatar.parcel;
+
+        for (other_agent, other_avatar) in &self.presences {
+            // Skip the toggler itself (7402: `p == this`).
+            if other_agent == &toggler {
+                continue;
+            }
+            // Skip if no open circuit (7402: `ControllingClient == null ||
+            // !ControllingClient.IsActive`).
+            if !self.is_open(other_agent) {
+                continue;
+            }
+            // 7405: `p.ParcelHideThisAvatar && p.currentParcelUUID !=
+            // currentParcelID`. The subject must be hidden and on a different
+            // parcel than the toggler.
+            if !other_avatar.parcel_hide {
+                continue;
+            }
+            if other_avatar.parcel == toggler_parcel {
+                continue;
+            }
+            // 7407-7410: if the toggler is now god, send the subject's view to
+            // them; otherwise kill the subject on the toggler.
+            if now_god {
+                self.send_view_to(*other_agent, toggler);
+            } else {
+                self.kill_hidden(*other_agent, toggler);
+            }
         }
     }
 }
