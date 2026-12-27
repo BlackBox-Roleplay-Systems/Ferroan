@@ -215,6 +215,47 @@ carrying the option answers 2000 ms and the wander over it answers the default
 60000 — since a reset is distinguishable from a bound the wander never saw only
 beside the bound it replaced.
 
+`bot-actions.txt` is Q636's: forty-nine scenarios that run the pinned
+`BotManager`'s five doors — `BotChat` (1411–1447), `SendInstantMessageForBot`
+(1449–1467), `SitBotOnObject` (1470–1477), `StandBotUp` (1479–1486) and
+`BotTouchObject` (1488–1493) — over the Q634 doubles, extended with a doubled
+`NPCAvatar` that records the parts the pinned `NPCModule.Touch` handed it at
+388, each with the answer the double gave, behind a settable touch answer, a
+doubled `ScenePresence` that records the sit and the stand it receives — the
+module hands a touch to the avatar and never to the presence, 388 against 338
+and 373 — and a doubled `Scene` whose object-part list a scenario can read.
+Every stage records the four gate flags first — the session's record, the
+module's, the scene's presence and whether the id is a bot at all —
+because a port that reached the body without the gate, or the gate without the
+body, shows there and nowhere else; then the chat keys (the channel, the kind,
+the text and its byte length), the twelve instant-message fields, the five call
+counters, and the sit, stand and touch verdicts the module and the avatar
+returned. `all-five-over-one-bot` runs all five doors over one bot in one world
+so the counters are each other's evidence. Four scenarios have no Ferroan
+counterpart and are kept as reasons rather than values: the three typing
+scenarios run the switch's cases at 1430–1446, which build an `OSChatMessage`
+and raise `EventManager.TriggerOnChatBroadcast`, an event Ferroan has no
+counterpart for, and `chat-other-types-have-no-case` runs `DebugChannel` (6) and
+`Direct` (9), neither of them a `NpcChatKind` variant. Three shapes work around
+the doubles. The console route's instant message sends `Vector3.Zero` and a
+`UUID.Random()` session where the avatar sends `Position` and `UUID.Zero`, so
+`im0_position_zero`, `im0_session_id_nonzero` and `im_session_ids_distinct`
+record the route the row does not follow; the fixture's sit and touch parts are
+`UUID.Random()` ids the doubled scene holds none of, so no key witnesses which
+part either resolved and the counterpart is the verdict, which two dedicated
+tests measure against a rezzed sit-target part and a rezzed linkset; and the
+doubled avatar's `Touch` answer is a double's own field, so `touch0_answer`,
+`module_answer_is_the_avatar_answer` and `avatar_touch_calls` are premises about
+the pin's object graph and not verdicts.
+`bot_actions_match_the_bot_actions_oracle` in `crates/ferroan-scene/src/frame.rs`
+runs all forty-nine through the Ferroan doors and compares every recorded verdict
+that has a counterpart, its doc comment naming the keys that do not and why; six
+tests beside it carry what the fixture cannot record — the instant message's
+twelve fields, the `NoEntity` refusal where the pin throws, the sit and stand
+against the seat Q629's row already stores and clears, the touch against a
+rezzed linkset whose child names a scripted root, the chat bound at the door and
+the character-border cut the instant message runs.
+
 The Rust side compares against these files, never a Ferroan round trip:
 `npc_verdicts_match_the_npc_oracle` in `crates/ferroan-region/src/config.rs`
 runs every resolvable section through the `[NPC]` resolver and compares
@@ -289,5 +330,6 @@ findings
 these rows recorded are [docs/found/Q627.md](../../docs/found/Q627.md),
 [docs/found/Q628.md](../../docs/found/Q628.md), [docs/found/Q629.md](../../docs/found/Q629.md),
 [docs/found/Q631.md](../../docs/found/Q631.md), [docs/found/Q630.md](../../docs/found/Q630.md),
-[docs/found/Q634.md](../../docs/found/Q634.md) and
-[docs/found/Q635.md](../../docs/found/Q635.md).
+[docs/found/Q634.md](../../docs/found/Q634.md),
+[docs/found/Q635.md](../../docs/found/Q635.md) and
+[docs/found/Q636.md](../../docs/found/Q636.md).

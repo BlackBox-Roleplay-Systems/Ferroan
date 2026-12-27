@@ -144,6 +144,19 @@ pub const CLIENT_SERVER_TELEPORT_HOME_READS: &str = "client.server-teleport-home
 /// `Util.FireAndForget`'s thread, so Ferroan's circuit runs it off its own
 /// loop and the seat queue's bound does not bound it either.
 pub const CLIENT_SERVER_TELEPORT_NAME_READS: &str = "client.server-teleport-name-reads";
+/// A server-initiated teleport command dropped for an agent whose circuit
+/// already runs its sixteen landmark reads in flight (Q482e). The same
+/// argument as the name reads one step further along the pin's path:
+/// `EntityTransferModule.RequestTeleportLandmark` runs
+/// `GridService.GetRegionByUUID(UUID.Zero, lm.RegionID)` synchronously
+/// (`EntityTransferModule.cs` 1652 at Pin10 `7dbaf74dd6`), and its caller is
+/// the viewer's own packet thread — the module subscribes the method to
+/// `OnTeleportLandmarkRequest` (539) and `HandleTeleportLandmarkRequest`
+/// invokes it (`LLClientView.cs` 10754) — so only that one viewer's packets
+/// can be reading at once. Ferroan's seat decouples the frame's push from the
+/// loop's drain, so the seat queue's bound does not bound a drained read
+/// either.
+pub const CLIENT_SERVER_TELEPORT_LANDMARK_READS: &str = "client.server-teleport-landmark-reads";
 pub const EVENT_BYTES: &str = "event.bytes";
 pub const EVENT_QUEUE: &str = "event.queue";
 pub const EVENT_QUEUE_BYTES: &str = "event.queue-bytes";
@@ -789,6 +802,28 @@ pub const REGION_GIVE_WALK_FOLDERS: &str = "region.give-walk-folders";
 /// (`region.give-walk-items`, Q626): the rows the walk's packets accumulate
 /// before the frame delivers them. The same stop as the walk-folder ceiling's.
 pub const REGION_GIVE_WALK_ITEMS: &str = "region.give-walk-items";
+/// Group ids one region's group chat session dictionaries track (Q753). The
+/// pin's two dictionaries (`GroupsMessagingModule.cs` 78-79) have no bound and
+/// their keys never leave: `ResetAgentGroupChatSessions` (815-822) removes an
+/// agent from every list and leaves every group key behind, so the count grows
+/// with every distinct group any agent in the region ever opened a session in,
+/// until the process restarts. A group over the bound is not tracked and is
+/// invited nowhere, with this reported once; the events the viewer sees are
+/// unaffected.
+pub const REGION_GROUP_CHAT_SESSIONS: &str = "region.group-chat-sessions";
+/// Agents one group's group chat session lists hold (Q753). The pin has no
+/// bound. Both lists hold only agents who opened or sent in a session in this
+/// region. An agent over the bound is not tracked, so a later `SessionSend`
+/// to them re-invites instead of delivering; this is reported once.
+pub const REGION_GROUP_CHAT_MEMBERS: &str = "region.group-chat-members";
+/// Group chat session packets one region holds in flight (Q753). The pin runs
+/// `GroupsMessagingModule.OnInstantMessage` (649-725) on the client's async
+/// job queue, whose two connector calls are synchronous there, and bounds the
+/// queue at 5000 jobs per client (`JobEngine.cs` 66, 182-216). Ferroan's two
+/// calls are async, so the packet rides a spawned task and this bounds the
+/// tasks. A packet past the bound is dropped with this reported: the viewer
+/// gets no answer from the pin either, so nothing it can read changes.
+pub const REGION_GROUP_CHAT_POSTS: &str = "region.group-chat-posts";
 /// Remote-load starts the frame's queue holds (`region.remote-load-jobs`,
 /// Q452). One job is one admitted `llRemoteLoadScriptPin` start whose copied
 /// item has landed; the pin rez's on the calling run itself
@@ -1129,6 +1164,20 @@ pub const REGION_ATTACHMENT_WEAR_POSTS: &str = "region.attachment-wear-posts";
 /// runs on its own task (D6), so the hand-off is bounded and a job past the
 /// bound is refused and reported while the map keeps its save flag.
 pub const REGION_TERRAIN_SAVES: &str = "region.terrain-saves";
+/// Decodes the frame has handed off and the region's decode worker has not
+/// taken yet (`region.terrain-decode-jobs`, Q738). One job is one assembled
+/// terrain upload file — at most `xfer-upload.max-bytes` of it — on its way to
+/// the one loader row its name selects. The pin decodes inside the call that
+/// received the last packet (`EstateManagementModule.cs` 1750-1751,
+/// `TerrainModule.LoadFromStream` 450-478) on the thread that received it and
+/// cannot queue; Ferroan's frame thread does no such work (D6), so the decode
+/// runs on its own task and the hand-off is bounded at one job. The region
+/// takes one upload at a time (1838-1855) and frees its place when the file is
+/// complete (1737-1739), before the hand-off, so a second upload can be begun
+/// and finished inside one decode; that is the only way this queue fills, and
+/// the bound refuses and reports it rather than growing. A closed queue — no
+/// worker — abandons the file with its own log line instead.
+pub const REGION_TERRAIN_DECODE_JOBS: &str = "region.terrain-decode-jobs";
 /// Terrain patch `LayerData` packets a viewer's terrain check has produced
 /// and the viewer's circuit has not taken yet (`region.terrain-patches`,
 /// Q624). The pin writes each tainted patch straight out
@@ -1567,6 +1616,53 @@ pub const EMAIL_MAILBOXES: &str = "email.mailboxes";
 /// a region that admits no more parts than the cap answers the pin's own
 /// membership for every prim it holds.
 pub const EMAIL_LOCAL_PRIMS: &str = "email.local-prims";
+/// Outbound mails the region's egress queue holds at once (Q370b). The pin
+/// hands every message to MailKit on the thread that called `SendEmail`
+/// (`EmailModule.cs` 491-506 at Pin10 `7dbaf74dd6`) and bounds nothing, so a
+/// server that accepts the connection and then stalls holds a script; Ferroan
+/// queues the message for one transport task and reports the refusal when the
+/// queue is full, which drops the mail and logs it.
+pub const EMAIL_EGRESS_QUEUE: &str = "email.egress-queue";
+/// Bytes of outbound message text the egress queue holds at once (Q370b). The
+/// depth bound alone does not bound the memory: one message may carry
+/// `email.message-chars`' whole ceiling, so the queue carries a second bound on
+/// what it buffers and reports the refusal under this id.
+pub const EMAIL_EGRESS_BYTES: &str = "email.egress-bytes";
+/// Seconds one outbound connect may take (Q370b). The pin gives `SmtpClient`
+/// no deadline of its own, so a name that does not answer holds the script
+/// thread; Ferroan bounds the connect and reports the refusal under this id,
+/// the readout's observed value being the elapsed milliseconds.
+pub const EMAIL_CONNECT_SECONDS: &str = "email.connect-seconds";
+/// Seconds one outbound mail's whole dialogue may take (Q370b), connect
+/// included. The pin bounds no dialogue, so a server that answers `220` and
+/// then stalls holds the script thread for as long as its socket does;
+/// Ferroan bounds the dialogue and reports the refusal under this id, the
+/// readout's observed value being the elapsed milliseconds.
+pub const EMAIL_SEND_SECONDS: &str = "email.send-seconds";
+/// Bytes one inbound SMTP reply line may occupy (Q370b), the reply code, the
+/// separator and the text together. Every line the mail host writes is outside
+/// input and the pin reads them through MailKit with no line cap of its own
+/// (`Source/OpenSim.Region.CoreModules/Scripting/EMailModules/EmailModule.cs`
+/// 491-506 at Pin10 `7dbaf74dd6`), so Ferroan caps the read and reports the
+/// refusal under this id, the readout's observed value being the bytes read
+/// without a terminator.
+pub const EMAIL_REPLY_LINE_BYTES: &str = "email.reply-line-bytes";
+/// Bytes one whole inbound SMTP reply may occupy, its lines together (Q370b).
+/// `email.reply-line-bytes` caps one line and says nothing about how many lines
+/// a reply holds: a host answering `250-a` forever never ends the reply, so the
+/// continuation lines Ferroan keeps would grow until the dialogue bound ran
+/// out. The reply carries a bound of its own and reports the refusal under this
+/// id, the readout's observed value being the bytes of every line read so far.
+pub const EMAIL_REPLY_BYTES: &str = "email.reply-bytes";
+/// Challenges one `AUTH LOGIN` dialogue answers (Q370b). The LOGIN mechanism
+/// answers the host's first `334` with the configured login and its second with
+/// the password and is then authenticated, so a third challenge is past what it
+/// has to say. MailKit's own driver keeps asking the mechanism while the reply
+/// stays `334` and puts an empty line on the wire for each answer past the two,
+/// never a credential again; Ferroan refuses at the third instead and reports
+/// the refusal under this id, the readout's observed value being the count of
+/// challenges the host sent.
+pub const EMAIL_LOGIN_CHALLENGES: &str = "email.login-challenges";
 pub const SCRIPT_HTTP_URL_BYTES: &str = "script-http.url-bytes";
 pub const SCRIPT_HTTP_REQUEST_BYTES: &str = "script-http.request-bytes";
 pub const SCRIPT_HTTP_HEADER_COUNT: &str = "script-http.header-count";
@@ -1601,6 +1697,17 @@ pub const SCRIPT_LANE_EVENTS: &str = "script.lane-events";
 pub const SCRIPT_LANE_ANSWER_BYTES: &str = "script.lane-answer-bytes";
 pub const SCRIPT_LANE_EVENT_BYTES: &str = "script.lane-event-bytes";
 pub const SCRIPT_LANE_JOIN: &str = "script.lane-join";
+/// The region stop's bound on the script save (`script.save-bound`, Q802): the
+/// stop waits this long for the script thread's command loop to answer the
+/// save, the pin's master-scheduler stop waiting its 5 s join
+/// (`PhloxMasterScheduler.cs:93`). A script still inside an execute call holds
+/// that loop, and a wait past the bound is this readout **and a give-up**: the
+/// hook returns, so the region's teardown and the frame worker's exit are held
+/// on no script that may never come back to its command loop, and the command
+/// stays queued with the store as its writer, so the loop still writes every
+/// held session's state when the drive in flight returns. A drive that never
+/// returns writes nothing. The observed value is the elapsed milliseconds.
+pub const SCRIPT_SAVE_BOUND: &str = "script.save-bound";
 pub const SCRIPT_REZ_REQUESTS: &str = "script.rez-requests";
 pub const SCRIPT_QUANTA_RESUMES: &str = "script.quanta-resumes";
 pub const SCRIPT_REFUSAL_REASON_BYTES: &str = "script.refusal-reason-bytes";

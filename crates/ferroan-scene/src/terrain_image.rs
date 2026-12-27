@@ -140,8 +140,13 @@
 //! The loader table itself, `LoadFromStream`'s `Merge` and `SaveToStream`'s
 //! `SupportedHeight > MaxHeight()` gate are P5.18i (Q733), and the download and
 //! upload that feed these bytes are P5.18e (Q737) and P5.18g (Q738). Nothing
-//! here calls them and nothing here is called by production yet, as
-//! [`crate::raw32::load_raw32_section`] is not.
+//! here calls them. The upload is [`load_terrain_image`]'s and
+//! [`load_terrain_jpeg`]'s first production caller —
+//! [`crate::terrain_formats::decode_from_stream`] walks the table and the eight image
+//! rows answer them — while the savers have no row a production name selects:
+//! they are called from [`crate::terrain_formats::save_to_stream`]'s table, and
+//! that function's one production caller, the download, names `terrain.raw`. As
+//! [`crate::raw32::load_raw32_section`] is called by no production path.
 
 use std::io::Cursor;
 

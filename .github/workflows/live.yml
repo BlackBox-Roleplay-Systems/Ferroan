@@ -270,6 +270,7 @@ jobs:
           cargo xtask parcel-freeze-eject verify
           cargo xtask object-media verify
           cargo xtask wind verify
+          cargo xtask landmark verify
           cargo xtask sit-oracle verify
           cargo xtask sit-height verify
           cargo xtask sit-pose verify
@@ -305,6 +306,19 @@ jobs:
     # added step leaves the estimate under the 30-minute floor; the figure
     # is a local measurement on a warm NuGet cache with the pin checkout
     # already present, not a CI one, and is recorded in docs/found/Q813.md.
+    # Q370b adds the email oracles' two verifies to the step below. The 16.9
+    # min estimate above already carries two builds of the pin's
+    # `OpenSim.Region.CoreModules` on this runner, for `http verify` and
+    # `viewer-bakes verify`, each under its own artifacts path, so a third is
+    # one more of the builds the estimate already pays for and not a new class
+    # of cost, and the package cache is warm by the time either runs because
+    # `http verify` restores it first. Measured on the build host with the
+    # artifacts path removed: 97 s cold and 14 s warm for
+    # `email-config-oracle`, 6 s and 3 s for `email-wire-oracle`, and 113 s
+    # for the config oracle with an empty package cache as well, which is the
+    # pessimistic end if the cache is not warm. That host has 64 cores against
+    # this runner's 4, so all of them are lower bounds, and no CI run is
+    # measured here.
     timeout-minutes: 30
     steps:
       - name: Check out source
@@ -344,6 +358,8 @@ jobs:
           cargo xtask xmlrpc verify
           cargo xtask offlineim parsers-verify
           cargo xtask useraccount service-verify
+          cargo xtask email-config-oracle verify
+          cargo xtask email-wire-oracle verify
       - name: Upload live logs and diagnostic dumps
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

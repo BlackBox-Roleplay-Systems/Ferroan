@@ -42,19 +42,40 @@ pub enum TerrainError {
     InboundFull,
     #[error("an object say is already in flight")]
     SayInFlight,
+    /// RAW32 terrain could not be decoded, and the pin's loader throws no
+    /// `IOException` for it: a dimension that will not cast to an `int`, a cell
+    /// count that will not multiply, a negative section edge, or a changed
+    /// sample whose taint bit lands in a word `TerrainTaintsArray` never
+    /// allocated — an `IndexOutOfRangeException` there, which
+    /// `fixtures/oar-raw32`'s `taint.txt` records. A body that runs out of
+    /// stream is [`TerrainError::Raw32Truncated`].
     #[error("RAW32 terrain could not be decoded")]
     Raw32,
-    /// LLRAW terrain could not be decoded: the file runs out of stream at a
-    /// cell's `ReadByte` (`LLRAW.cs` 164-176, where the pin's `BinaryReader`
-    /// answers `EndOfStreamException` and `fixtures/llraw` records it), or the
-    /// length cannot name a square. A body one to eleven bytes under the full
-    /// square does not run out there: the last cell's `ReadBytes(11)` (173)
-    /// short-reads and the pin answers a complete channel, as this loader
-    /// does. A length whose square root will not cast to an `int` is
-    /// refused here, as the RAW32 guard is, and a square trimmed above 4096
-    /// reports `terrain.edge` before the allocation the pin makes.
+    /// The body ran out of stream at a cell's `ReadSingle` (`RAW32.cs`
+    /// 122-141), where the pin's `BinaryReader` answers `EndOfStreamException`
+    /// — which derives from `IOException` — and `fixtures/oar-raw32`'s
+    /// `short.txt` records it. [`TerrainError::is_io_exception`] is why this is
+    /// not [`TerrainError::Raw32`].
+    #[error("RAW32 terrain ran out of stream at a cell read")]
+    Raw32Truncated,
+    /// LLRAW terrain could not be decoded, and the pin's loader throws no
+    /// `IOException` for it: a length whose square root will not cast to an
+    /// `int`, which the guard refuses where the C# cast is undefined, as the
+    /// RAW32 guard does, or one of this loader's unrepresentable-index guards.
+    /// A body that runs out of stream is [`TerrainError::LlrawTruncated`], and
+    /// a square trimmed above 4096 reports `terrain.edge` before the allocation
+    /// the pin makes.
     #[error("LLRAW terrain could not be decoded")]
     Llraw,
+    /// The body ran out of stream at a cell's `ReadByte` (`LLRAW.cs` 164-176),
+    /// where the pin's `BinaryReader` answers `EndOfStreamException` and
+    /// `fixtures/llraw` records it. A body one to eleven bytes under the full
+    /// square does not run out there: the last cell's `ReadBytes(11)` (173)
+    /// short-reads and the pin answers a complete channel, as this loader does.
+    /// [`TerrainError::is_io_exception`] is why this is not
+    /// [`TerrainError::Llraw`].
+    #[error("LLRAW terrain ran out of stream at a cell read")]
+    LlrawTruncated,
     /// The file-level load's path held no file. `TerrainModule.LoadFromFile`
     /// (355-400 at Pin10) opens through the loaders' `LoadFile` — `RAW32.cs`
     /// 48-57's `FileInfo.Open`, and the Terragen and LLRAW rows likewise — so
@@ -207,6 +228,55 @@ pub enum TerrainError {
     /// at `LSLSystemAPI.cs` 466-485), and the region does not start (Q375).
     #[error("notecard configuration: {0}")]
     Notecard(#[from] crate::notecard::NotecardConfigError),
+}
+
+impl TerrainError {
+    /// Whether the pin's own loader throws an exception assignable to
+    /// `IOException` for the body this variant refuses, and so
+    /// `HandleTerrainApplication`'s first catch (`EstateManagementModule.cs`
+    /// 1756-1762) takes it and sends 1759's alert rather than 1777's general
+    /// one at 1780.
+    ///
+    /// Four variants answer `true`, and each is the pin's `IOException` or a
+    /// subclass of it, measured on .NET 10:
+    ///
+    /// * [`TerrainError::ImageDecode`] — `GenericSystemDrawing.LoadStream`
+    ///   throws `new IOException("Failed to decode image from stream")` when
+    ///   `SKBitmap.Decode` answers null (106-107). `TerrainModule`'s catch at
+    ///   465-469 is a `NotImplementedException` alone, so that `IOException`
+    ///   leaves the lock and is caught at 1756.
+    /// * [`TerrainError::LlrawTruncated`] and [`TerrainError::Raw32Truncated`] —
+    ///   `BinaryReader`'s typed reads past the end of a stream answer
+    ///   `System.IO.EndOfStreamException`, whose base is `System.IO.IOException`
+    ///   (`LLRAW.cs` 164-176, `RAW32.cs` 122-141). `ReadBytes` is the exception:
+    ///   it returns the bytes a stream has instead, which is why a body one to
+    ///   eleven bytes under a full `.raw` square loads at the pin and refuses
+    ///   here.
+    /// * [`TerrainError::TerragenTruncated`] — a `.ter` body that entered the
+    ///   chunk walk throws the same `EndOfStreamException` from `ReadInt16` or
+    ///   `ReadInt32` (`Terragen.cs` 178-205).
+    ///
+    /// Everything else answers `false` and reaches the general catch. The two
+    /// that matter most are the ones this predicate must *not* take: a
+    /// `TerrainException`, which `TerrainModule` throws at 468 and 477 and which
+    /// derives from `Exception` alone (`TerrainException.cs` 30), and the
+    /// loader's own length, edge and taint-word refusals, which at the pin are
+    /// `IndexOutOfRangeException`, `OverflowException` or an undefined cast —
+    /// all `SystemException` and no `IOException`.
+    ///
+    /// .NET's `SecurityException` (1763) and `UnauthorizedAccessException`
+    /// (1770) sit between the two catches and derive from `SystemException`, so
+    /// neither takes an `EndOfStreamException`; neither can fire from a load
+    /// whose bytes are already in memory, at the pin as much as here.
+    pub fn is_io_exception(&self) -> bool {
+        matches!(
+            self,
+            Self::ImageDecode
+                | Self::LlrawTruncated
+                | Self::Raw32Truncated
+                | Self::TerragenTruncated
+        )
+    }
 }
 
 #[derive(Debug, Error)]

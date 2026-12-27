@@ -3368,33 +3368,71 @@ fn worker_cast(
 /// `capacity` is [`CONTACT_RING_CAP`], the ring's own cap and therefore the
 /// outside bound on what one drain can return: a production frame admits every
 /// report it is given, and the dispatch's `physics.contacts` count can only fire
-/// if the ring ever holds more than its cap, which it cannot. The actors are the
-/// scene's avatars and no prim, for the reason [`RegionScene::frame_avatars`]
-/// gives.
+/// if the ring ever holds more than its cap, which it cannot.
+///
+/// The actors are both halves of the pin's frame map: the scene's characters
+/// ([`RegionScene::frame_avatars`]) and the prims this frame's ids resolve to
+/// ([`RegionScene::frame_prims`]), which is what lets a continuing pair be
+/// reported at all. What the dispatch does with a prim's delivery is Q842b
+/// (P4.20d2) and this returns the planes and nothing else, so a prim is now
+/// tracked, held asleep and scored and still reaches no script.
 fn dispatch_avatar_planes(engine: &mut Engine, frame_seconds: f64) -> Vec<(u32, [f32; 4])> {
-    let (actors, contacts) = match engine.scene.as_mut() {
-        Some(scene) => {
-            let contacts: Vec<crate::ContactReport> = scene
-                .drain_contacts()
-                .iter()
-                .map(crate::SceneContactReport::dispatch_form)
-                .collect();
-            (scene.frame_avatars(), contacts)
-        }
+    let Some(scene) = engine.scene.as_mut() else {
         // A worker that holds no region scene pushed no contact, so there is
         // nothing to dispatch and no avatar to tell.
-        None => return Vec::new(),
+        return Vec::new();
     };
     engine.simulate_time += frame_seconds.max(0.0);
-    let frame = crate::FrameInput {
-        time: engine.simulate_time,
+    let contacts = contact_reports(scene);
+    dispatch_frame(scene, &mut engine.sets, contacts, engine.simulate_time).planes
+}
+
+/// The ring's reports in the dispatch's own form: one drain per heartbeat, so a
+/// pair several substeps reported arrives once and the dispatch deduplicates it
+/// by its two child ids. [`dispatch_avatar_planes`] carries the pin's
+/// `mergeSubsteps` reading this follows.
+///
+/// [`dispatch_avatar_planes`] is the worker's only caller, and
+/// `the_frame_names_the_parts_a_contact_reports` in `native.rs` calls it beside
+/// [`dispatch_frame`], so the sequence the shipping path runs is the sequence a
+/// test reads and a mutation in either half cannot pass for green.
+pub(crate) fn contact_reports(scene: &mut RegionScene) -> Vec<crate::ContactReport> {
+    scene
+        .drain_contacts()
+        .iter()
+        .map(crate::SceneContactReport::dispatch_form)
+        .collect()
+}
+
+/// One `DispatchContacts` call over the reports [`contact_reports`] drained:
+/// the frame's ids, the actor list they resolve to beside the avatars, and the
+/// dispatch itself.
+///
+/// `_frameIds` (`JoltScene.cs` 3420-3435, Pin10) is built before `BeginFrame`,
+/// so it reads the tracker's own last-frame state beside this frame's reports,
+/// and `_framePrims` (3436-3443) resolves it against the placed parts. Both
+/// lists go in as one actor map, because the dispatch's lookups read the pin's
+/// two maps through one `TryGetValue` each.
+///
+/// `now` is the time the worker has simulated, which is what the pin's tracker
+/// reads for the 0.13 s repeat window (`CollisionFrameTracker.cs` 45).
+pub(crate) fn dispatch_frame(
+    scene: &mut RegionScene,
+    sets: &mut crate::collision::ActorSets,
+    contacts: Vec<crate::ContactReport>,
+    now: f64,
+) -> crate::FrameOutput {
+    let ids = sets.frame_ids(&contacts);
+    let mut actors = scene.frame_avatars();
+    actors.extend(scene.frame_prims(&ids));
+    sets.dispatch(&crate::FrameInput {
+        time: now,
         merge_substeps: true,
         overflow: false,
         capacity: super::native::CONTACT_RING_CAP,
         actors,
         contacts,
-    };
-    engine.sets.dispatch(&frame).planes
+    })
 }
 
 fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
