@@ -279,7 +279,7 @@ pub struct FetchCaps {
     /// permission checks answer `m_bypassPermissionsValue`, which defaults to
     /// true (82), so a save of an item the agent may not edit is admitted.
     /// Ferroan resolves the same flag as the rez and buy workers do
-    /// (`startup.rs` 1347): anything but `StaffPermissions::Enforce`. The
+    /// (`startup.rs`'s `stage_workers`): anything but `StaffPermissions::Enforce`. The
     /// runtime-settable `m_bypassPermissionsValue` (483) has no door here and
     /// stays at its default.
     permissions_bypass: bool,
@@ -324,7 +324,8 @@ pub struct FetchCaps {
     /// whether `AddRegion` (107-117) registers `IInventoryAccessModule` — the
     /// module `Scene.CapsUpdateItemAsset` (753-754) asks the scene for. `false`
     /// is the pin's null module: the save answers `UUID.Zero` and writes
-    /// nothing. `config.rs` 498-508 records the key and the shipped ini.
+    /// nothing. `config.rs` 514-526 records the key and the shipped ini, and
+    /// 1131-1132 reads it.
     inventory_access: bool,
 }
 
@@ -1435,7 +1436,7 @@ impl FetchCaps {
         // 745: `!TryGetScenePresence(avatarId, out avatar)` logs and answers
         // zero. The scene's presence list is the frame's presence map, read
         // through the queued lookup `TerrainFrame::presence`
-        // (`frame.rs` 10048, answered at 12536), so an upload that arrives
+        // (`frame.rs` 10148, answered at 12651), so an upload that arrives
         // after the avatar left is refused here rather than stored. A frame
         // that is not up has no scene to look in, and a read the frame cannot
         // answer is the same absence: the pin's lookup does not throw, it
@@ -1452,7 +1453,7 @@ impl FetchCaps {
         // module's own work here, so the gate is the config key that decides
         // whether the pin registers the module at all
         // (`BasicInventoryAccessModule.Initialise` 76-91, read at `config.rs`
-        // 498-508).
+        // 1131-1132).
         if !self.inventory_access {
             tracing::warn!(
                 "ferroan-region: [CapsUpdateItemAsset]: no inventory access module for {}",
@@ -4745,7 +4746,7 @@ mod tests {
         /// refusal, so a further read fails the way the pin's service would.
         answers: std::sync::Mutex<Vec<SaveAnswer>>,
         /// Whether the asset store admits the document. A refusal is
-        /// `Ok(false)` from `AssetClient::store` (`remote_asset.rs` 127-135).
+        /// `Ok(false)` from `AssetClient::store` (`remote_asset.rs` 127-136).
         store: std::sync::atomic::AtomicBool,
         /// Whether `UPDATEITEM` admits the write, which `check_return`
         /// reports as `Ok(false)`.
@@ -4997,7 +4998,7 @@ mod tests {
     }
 
     /// Seat `agent` and open its viewer circuit, and hand back the feed the
-    /// module's alerts land on. `Scene::send` (`frame.rs` 17856) reaches the
+    /// module's alerts land on. `Scene::send` (`frame.rs` 17960) reaches the
     /// feed of the agent's own viewer, so an agent with no circuit open is the
     /// pin's send to a closed client, which reaches nobody. The attach's own
     /// full update is drained, so a test reads only what the save queued.
@@ -5044,7 +5045,7 @@ mod tests {
 
     /// The pose `post_login` stores. The frame's presence map keys on the
     /// agent and holds the pose, so a seated agent is one the map answers a
-    /// pose for (`frame.rs` 12428, read at 12536).
+    /// pose for (`frame.rs` 12543, read at 12651).
     fn save_presence() -> ferroan_scene::Presence {
         ferroan_scene::Presence {
             position: [128.0, 128.0, 25.0],
