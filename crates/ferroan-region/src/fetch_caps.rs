@@ -97,7 +97,10 @@ use ferroan_diag::{
     REGION_SAVE_TASK_REQUESTS, REGION_SAVE_UPLOAD_BYTES,
 };
 use ferroan_llsd::{Llsd, from_xml, to_xml};
-use ferroan_scene::money::{MoneyModule, UploadMoney};
+use ferroan_scene::{
+    ViewerAlert,
+    money::{MoneyModule, UploadMoney},
+};
 use ferroan_services::{Asset, content_type};
 use ferroan_types::{PERM_COPY, PERM_MODIFY};
 use uuid::Uuid;
@@ -151,6 +154,15 @@ const SAVE_ASSET_LSL_TEXT: i8 = 10;
 /// (`InventoryAccessModule.cs` 339 and 350).
 const SAVE_INV_NOTECARD: i32 = 7;
 const SAVE_INV_LSL: i32 = 10;
+/// The four alerts `InventoryAccessModule.CapsUpdateInventoryItemAsset` sends
+/// the saving avatar (341-358): two refusals behind `m_bypassPermissions`, each
+/// `SendAgentAlertMessage(text, false)` before it answers `UUID.Zero`, and two
+/// `SendAlertMessage(text)` before 412 stores the asset. The switch's four
+/// other arms send alerts of their own and belong to the row's second part.
+const SAVE_REFUSE_NOTECARD: &str = "Insufficient permissions to edit notecard";
+const SAVE_REFUSE_SCRIPT: &str = "Insufficient permissions to edit script";
+const SAVE_ALERT_NOTECARD: &str = "Notecard updated";
+const SAVE_ALERT_SCRIPT: &str = "Script updated";
 const LSL_ON_LUAU: u32 = 0x0100_0000;
 const FLAGS_FETCH2: u32 = 0xff;
 const PERM_ALL: u32 = 0x8e000;
@@ -1425,21 +1437,44 @@ impl FetchCaps {
         //
         // The two arms this part serves check behind `m_bypassPermissions`
         // (`PermissionsModule.cs` 1446 and 2086), which `permissions_bypass`
-        // carries. A notecard refusal sends `SendAgentAlertMessage("Insufficient
-        // permissions to edit notecard", false)` and returns `UUID.Zero`
-        // (341-345); a script's sends the same with "script" (352-356). The
-        // two successes send `SendAlertMessage("Notecard updated")` and
-        // `SendAlertMessage("Script updated")` (347 and 358), which Ferroan
-        // has no public door for and so does not send;
-        // `docs/found/Q857.md` records both. The switch's four other arms —
-        // AnimationSet (361), Gesture (379), Settings (390) and Material
-        // (401) — belong to the row's second part and, like the pin's default,
-        // fall through.
-        if matches!(item.inv_type, SAVE_INV_NOTECARD | SAVE_INV_LSL)
-            && !self.permissions_bypass
-            && !can_edit_item(&item)
-        {
-            return save_error("Failed to update inventory item asset", pending.item_id);
+        // carries, and between them send the saving avatar one of four alerts
+        // (341-358): a refusal `SendAgentAlertMessage(text, false)` before it
+        // answers `UUID.Zero` (341-345, 352-356), and an item whose permissions
+        // carry the bit `SendAlertMessage(text)` before 412 stores (347, 358).
+        // Both go to the avatar's own client, which the frame queues on its
+        // viewer circuit. The switch's four other arms — AnimationSet (361),
+        // Gesture (379), Settings (390) and Material (401) — belong to the row's
+        // second part and, like the pin's default, fall through with no alert.
+        match item.inv_type {
+            SAVE_INV_NOTECARD | SAVE_INV_LSL
+                if !self.permissions_bypass && !can_edit_item(&item) =>
+            {
+                self.alert(
+                    &pending.agent_id,
+                    ViewerAlert::Dialog(
+                        if item.inv_type == SAVE_INV_NOTECARD {
+                            SAVE_REFUSE_NOTECARD.to_owned()
+                        } else {
+                            SAVE_REFUSE_SCRIPT.to_owned()
+                        },
+                        false,
+                    ),
+                );
+                return save_error("Failed to update inventory item asset", pending.item_id);
+            }
+            SAVE_INV_NOTECARD => {
+                self.alert(
+                    &pending.agent_id,
+                    ViewerAlert::Chat(SAVE_ALERT_NOTECARD.to_owned()),
+                );
+            }
+            SAVE_INV_LSL => {
+                self.alert(
+                    &pending.agent_id,
+                    ViewerAlert::Chat(SAVE_ALERT_SCRIPT.to_owned()),
+                );
+            }
+            _ => {}
         }
         // 412-419: `CreateAsset` takes the item's own name and description,
         // its asset type and the agent as creator, and the bytes are the
@@ -1513,6 +1548,22 @@ impl FetchCaps {
                 );
                 false
             }
+        }
+    }
+
+    /// Queue one of the module's alerts on the saving avatar's viewer circuit
+    /// (`InventoryAccessModule.cs` 341-358). A region with no frame up has no
+    /// circuit to queue it on, and the pin's own send to a client whose circuit
+    /// is closed reaches nobody, so the alert is dropped and the save carries
+    /// on: neither call's answer is read.
+    fn alert(&self, agent: &Uuid, alert: ViewerAlert) {
+        let Some(frame) = self.frame.get() else {
+            return;
+        };
+        if let Err(error) = frame.viewer_alert(*agent, alert) {
+            tracing::warn!(
+                "ferroan-region: the saved-item alert for {agent} was not queued: {error}"
+            );
         }
     }
 
@@ -4549,6 +4600,11 @@ mod tests {
         /// The frame the save's presence lookup reads, with `save_agent()`
         /// seated unless the test unseated it.
         frame: Arc<ferroan_scene::TerrainFrame>,
+        /// The agent's viewer feed, which is where the module's alerts land.
+        feed: Arc<ferroan_scene::terse::ViewerFeed>,
+        /// The other registered agent's feed, which carries none of them: the
+        /// module sends to the saving avatar and to nobody else.
+        stranger_feed: Arc<ferroan_scene::terse::ViewerFeed>,
     }
 
     impl SaveRig {
@@ -4600,6 +4656,79 @@ mod tests {
                 .await
                 .expect("the frame answers the removal");
         }
+
+        /// Every alert packet the save queued on the agent's viewer, in the
+        /// order the frame sent them.
+        fn alerts(&self) -> Vec<ferroan_scene::AvatarPacket> {
+            queued_alerts(&self.feed)
+        }
+
+        /// The other registered agent's alerts, which the save must leave alone.
+        fn stranger_alerts(&self) -> Vec<ferroan_scene::AvatarPacket> {
+            queued_alerts(&self.stranger_feed)
+        }
+    }
+
+    /// The alert packets on one viewer's feed, in the order the frame sent them,
+    /// and nothing else.
+    fn queued_alerts(feed: &ferroan_scene::terse::ViewerFeed) -> Vec<ferroan_scene::AvatarPacket> {
+        feed.take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter(|packet| {
+                matches!(
+                    packet,
+                    ferroan_scene::AvatarPacket::Alert(_)
+                        | ferroan_scene::AvatarPacket::AgentAlert(_)
+                        | ferroan_scene::AvatarPacket::AgentAlertModal(_, _)
+                )
+            })
+            .collect()
+    }
+
+    /// Seat `agent` and open its viewer circuit, and hand back the feed the
+    /// module's alerts land on. `Scene::send` (`frame.rs` 17856) reaches the
+    /// feed of the agent's own viewer, so an agent with no circuit open is the
+    /// pin's send to a closed client, which reaches nobody. The attach's own
+    /// full update is drained, so a test reads only what the save queued.
+    async fn save_viewer(
+        frame: &Arc<ferroan_scene::TerrainFrame>,
+        agent: Uuid,
+        name: &str,
+    ) -> Arc<ferroan_scene::terse::ViewerFeed> {
+        frame
+            .post_login(agent, save_presence(), agent)
+            .expect("a frame that is up takes a request")
+            .wait()
+            .await
+            .expect("the frame answers the login pose");
+        let feed = frame.new_feed();
+        frame
+            .attach(
+                agent,
+                ferroan_scene::ViewerLink {
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                    look: Arc::new(ferroan_scene::AvatarLook {
+                        first_name: name.to_owned(),
+                        last_name: "Resident".to_owned(),
+                        title: String::new(),
+                        visual_params: vec![1, 2, 3],
+                        texture: vec![4, 5],
+                        height: 1.9,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: 1 << 7,
+                    rights: ferroan_scene::DeleteRights::default(),
+                    viewer_god: false,
+                },
+            )
+            .expect("a frame that is up takes a request")
+            .wait()
+            .await
+            .expect("the frame answers the attach");
+        feed.take_avatar_packets(usize::MAX);
+        feed
     }
 
     /// The pose `post_login` stores. The frame's presence map keys on the
@@ -4724,18 +4853,14 @@ mod tests {
         let assets = crate::remote_asset::AssetClient::new(&services_base, http)
             .expect("the mock's own address builds an asset client");
         // The frame the completion reads the agent's presence from
-        // (`Scene.Inventory.cs` 745), with the rig's agent seated. A test that
-        // wants the pin's absent-presence answer unseats it.
+        // (`Scene.Inventory.cs` 745). Both agents carry a viewer circuit, so a
+        // test can tell the saver's alerts from a stranger's.
         let frame = Arc::new(
             ferroan_scene::TerrainFrame::start_without_map()
                 .expect("a region with no heightmap still starts a frame"),
         );
-        frame
-            .post_login(save_agent(), save_presence(), save_agent())
-            .expect("a frame that is up takes a request")
-            .wait()
-            .await
-            .expect("the frame answers the login pose");
+        let feed = save_viewer(&frame, save_agent(), "Saver").await;
+        let stranger_feed = save_viewer(&frame, save_stranger(), "Stranger").await;
         let caps = Arc::new(FetchCaps {
             inventory: Some(inventory),
             assets: Some(assets),
@@ -4792,6 +4917,8 @@ mod tests {
             base: caps_base,
             seed: seed.to_owned(),
             frame,
+            feed,
+            stranger_feed,
         }
     }
 
@@ -5937,16 +6064,16 @@ mod tests {
     /// Pin10, and writes what they answered. Nothing below is produced by
     /// Ferroan's own encoder, so nothing here proves Ferroan to itself.
     ///
-    /// The one divergence `docs/found/Q857.md` still records is asserted here
-    /// rather than skipped: the viewer alerts, asserted as the set Ferroan does
-    /// not send. Three were divergences until this row ported them:
+    /// Every divergence `docs/found/Q857.md` recorded is compared against the
+    /// recording here rather than skipped. Four were ported by this row:
     /// `absent-presence`, whose scene presence the frame's queued lookup now
     /// answers (`Scene.Inventory.cs` 745-749); `an-inconsistent-item`, whose
-    /// inventory type the defaultless switch at 337 stores; and
+    /// inventory type the defaultless switch at 337 stores;
     /// `at-the-bound` and `one-byte-over-the-bound`, whose bodies the listener
     /// now reads past this cap's ten-million-byte bound so that the handler
-    /// answers each side of it. A fourth difference has no
-    /// witness: `Scene.StoreScriptCompileTarget`
+    /// answers each side of it; and the four viewer alerts, compared as the
+    /// recipient, the text and the modal flag the recording names. A fifth
+    /// difference has no witness: `Scene.StoreScriptCompileTarget`
     /// (`Scene.Inventory.cs` 720-731) keeps the editor's compile target in the
     /// item's flags, Ferroan reads the field and drops it, and both recorded
     /// script cases — one carrying `target` "mono", one none — record flags 0
@@ -6008,6 +6135,10 @@ mod tests {
                 .filter(|item| !item.is_null())
                 .map(recorded_row);
             rig.mock.forget();
+            // What the previous case queued on the viewer, so this case
+            // compares only the alerts of its own.
+            rig.feed.take_avatar_packets(usize::MAX);
+            rig.stranger_feed.take_avatar_packets(usize::MAX);
             rig.mock.requeue(match &row {
                 Some(row) => vec![
                     SaveAnswer::Recorded(row.clone()),
@@ -6150,6 +6281,67 @@ mod tests {
                 }
             }
 
+            // ---- the alerts the module sent the saving avatar ----
+            // 341-358: `SendAgentAlertMessage(text, false)` on a permission
+            // refusal, before the zero it answers, and `SendAlertMessage(text)`
+            // on an item whose permissions carry the bit, before 412 stores.
+            // The recording carries both lists in order, and the ten cases that
+            // refuse at the offer carry no alerts block at all: the module never
+            // runs for them.
+            if let Some(recorded) = case.get("alerts") {
+                let queued = rig.alerts();
+                let chat: Vec<String> = queued
+                    .iter()
+                    .filter_map(|packet| match packet {
+                        ferroan_scene::AvatarPacket::Alert(text) => Some(text.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                let dialogs: Vec<String> = queued
+                    .iter()
+                    .filter_map(|packet| match packet {
+                        ferroan_scene::AvatarPacket::AgentAlertModal(text, modal) => {
+                            Some(format!("{text} modal={modal}"))
+                        }
+                        ferroan_scene::AvatarPacket::AgentAlert(text) => {
+                            Some(format!("{text} modal=false"))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let expected = |key: &str, read: fn(&serde_json::Value) -> String| -> Vec<String> {
+                    recorded
+                        .get(key)
+                        .and_then(|list| list.as_array())
+                        .map(|list| list.iter().map(read).collect())
+                        .unwrap_or_default()
+                };
+                assert_eq!(
+                    chat,
+                    expected("alerts", |alert| alert
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned()),
+                    "{name}: the SendAlertMessage texts"
+                );
+                assert_eq!(
+                    dialogs,
+                    expected("agent_alerts", |alert| format!(
+                        "{} modal={}",
+                        alert["message"].as_str().unwrap_or_default(),
+                        alert["modal"].as_bool().unwrap_or_default()
+                    )),
+                    "{name}: the SendAgentAlertMessage texts, none of them modal"
+                );
+            }
+            // The recipient: `remoteClient` is the saving avatar's own client
+            // (341-358), and the other registered agent's circuit carries none
+            // of it.
+            assert!(
+                rig.stranger_alerts().is_empty(),
+                "{name}: the module sends to the saving avatar and to nobody else"
+            );
+
             // ---- what the two services were asked to do ----
             let writes: Vec<String> = rig
                 .mock
@@ -6279,57 +6471,6 @@ mod tests {
             replayed,
             cases.len() - 2,
             "every case but the two addresses"
-        );
-
-        // ---- the alerts the pin sends and these handlers cannot ----
-        // `CapsUpdateInventoryItemAsset` sends `SendAlertMessage` on every
-        // stored save and `SendAgentAlertMessage` on every permission refusal;
-        // a caps handler has no presence to send either to (D6), so it sends
-        // none. Both lists are asserted in the recording's order, so a case that
-        // grows one fails here rather than going unnoticed.
-        let mut object_alerts = Vec::new();
-        let mut agent_alerts = Vec::new();
-        for case in cases {
-            let Some(alerts) = case.get("alerts") else {
-                continue;
-            };
-            // `SendAlertMessage`'s text, on its own.
-            if let Some(list) = alerts.get("alerts").and_then(|list| list.as_array()) {
-                object_alerts.extend(
-                    list.iter()
-                        .filter_map(|alert| alert.as_str().map(str::to_owned)),
-                );
-            }
-            // `SendAgentAlertMessage`'s message and whether it is modal.
-            if let Some(list) = alerts.get("agent_alerts").and_then(|list| list.as_array()) {
-                for alert in list {
-                    agent_alerts.push(format!(
-                        "{} modal={}",
-                        alert["message"].as_str().unwrap_or_default(),
-                        alert["modal"].as_bool().unwrap_or_default()
-                    ));
-                }
-            }
-        }
-        assert_eq!(
-            object_alerts,
-            vec![
-                "Notecard updated",
-                "Script updated",
-                "Script updated",
-                "Notecard updated",
-                "Notecard updated",
-            ],
-            "the alerts a stored save sends"
-        );
-        assert_eq!(
-            agent_alerts,
-            vec![
-                "Insufficient permissions to edit notecard modal=false",
-                "Insufficient permissions to edit notecard modal=false",
-                "Insufficient permissions to edit script modal=false",
-            ],
-            "the alerts a permission refusal sends, none of them modal"
         );
     }
 

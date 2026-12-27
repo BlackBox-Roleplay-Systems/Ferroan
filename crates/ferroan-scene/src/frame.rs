@@ -2653,6 +2653,25 @@ pub(crate) struct InertiaObservation {
     pub(crate) forwarded: Vec<(u32, ferroan_physics::InertiaData)>,
 }
 
+/// One alert a region module sends to one viewer's client: the two forms
+/// `IClientAPI` declares (1240 and 1243) and `LLClientView` builds, an
+/// `AlertMessage` packet and an `AgentAlertMessage` packet, which are two
+/// different packets and not two texts of one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ViewerAlert {
+    /// `SendAlertMessage(text)`: `LLClientView.cs` 3186-3192 builds an
+    /// `AlertMessage` packet whose `AlertInfo` is empty, carried here as
+    /// [`AvatarPacket::Alert`].
+    Chat(String),
+    /// `SendAgentAlertMessage(text, modal)`: `LLClientView.cs` 3232-3244
+    /// stamps the receiving viewer's own agent id and carries the caller's
+    /// `modal`, prepending the "/" a non-modal message keeps unless it is one
+    /// of the four the method excludes; `ferroan_client::agent_alert` writes
+    /// that rule on the circuit's side. The module's save refusals pass
+    /// `false`.
+    Dialog(String, bool),
+}
+
 pub(crate) enum Request {
     /// One account lookup's answer, posted by the region's account worker with
     /// the job it took (Q484b). The frame fans the `ByKey` answer out to the
@@ -3333,6 +3352,13 @@ pub(crate) enum Request {
     GiveAlert {
         agent: Uuid,
         text: String,
+    },
+    /// One module's alert to one viewer, with no answer: the packet is queued
+    /// on the viewer's own circuit and the caller carries on, as
+    /// `InventoryAccessModule.cs` 341-358 does.
+    ViewerAlert {
+        agent: Uuid,
+        alert: ViewerAlert,
     },
     /// One admitted offer's answer, posted by the region's give worker with the
     /// job it took. No answer: the worker does not wait on the delivery, as
@@ -5759,6 +5785,17 @@ impl TerrainFrame {
         let (reply, answer) = pending();
         self.request(Request::AdminDialog { message, reply })?;
         Ok(answer)
+    }
+
+    /// One module's alert to one viewer: the pin's `IClientAPI.SendAlertMessage`
+    /// and `IClientAPI.SendAgentAlertMessage` (1240 and 1243), which are two
+    /// packets and not two texts of one. No answer, because neither call waits
+    /// on the delivery — `InventoryAccessModule.cs` 341-358 sends and carries
+    /// on — and a viewer with no circuit open simply does not receive it, as
+    /// `Scene.send` reaches nobody when the agent has no viewer attached. A
+    /// stopped frame refuses the question.
+    pub fn viewer_alert(&self, agent: Uuid, alert: ViewerAlert) -> Result<(), TerrainError> {
+        self.request(Request::ViewerAlert { agent, alert })
     }
 
     /// `Scene.GetRootAgentCount` (Q691, `RemoteAdminPlugin.cs` 2377–2400), the
@@ -11868,6 +11905,12 @@ fn answer(
         Request::GiveAlert { agent, text } => {
             scene.send(&agent, AvatarPacket::AgentAlert(text));
         }
+        Request::ViewerAlert { agent, alert } => match alert {
+            ViewerAlert::Chat(text) => scene.send(&agent, AvatarPacket::Alert(text)),
+            ViewerAlert::Dialog(text, modal) => {
+                scene.send(&agent, AvatarPacket::AgentAlertModal(text, modal))
+            }
+        },
         Request::GiveDone { job, outcome } => {
             scene.deliver_give(job, outcome);
         }
