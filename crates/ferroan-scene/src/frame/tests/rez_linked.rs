@@ -13,27 +13,27 @@
 //! insert half, which refused every group of more than one part. These tests
 //! hand [`TerrainFrame::rez_from_inventory`] the item and the asset bytes the
 //! pinned `BasicInventoryAccessModule.RezObject` read, and then compare what
-//! landed — the runtime linkset, the open viewers' blocks, the physics scene
-//! and the saved group — field by field with what `Scene.GetObjectsToRez`,
-//! `SceneGraph.AddSceneObject` and `SceneObjectGroup.AttachToScene` left
-//! (`InventoryAccessModule.cs` 944–1135 at Pin10 `7dbaf74dd6`).
+//! landed — the runtime linkset, the open viewers' blocks, the prims the frame
+//! would give a body and the saved group — field by field with what
+//! `Scene.GetObjectsToRez`, `SceneGraph.AddSceneObject` and
+//! `SceneObjectGroup.AttachToScene` left (`InventoryAccessModule.cs`
+//! 944–1135 at Pin10 `7dbaf74dd6`).
 //!
-//! Three clauses of the row the recording cannot witness, said here so no test
+//! Two clauses of the row the recording cannot witness, said here so no test
 //! claims them: its two parts carry an empty task inventory, so the `on_rez`
-//! seeds of **every** part are witnessed by a last test that builds the asset
-//! with the writer the recording proves; no case here is a coalesced asset
-//! whose member is a linkset, and none is an attachment of several parts. Both
-//! are written down as pending.
+//! seeds of **every** part are witnessed by a test that builds the asset with
+//! the writer the recording proves, and no case is an attachment, so the seat
+//! is witnessed by a test that sets the packet's own attachment bit. Neither
+//! replays a recording; both say so. What stays pending is a coalesced asset
+//! whose member is a linkset, which no case and no test here reaches.
 
 use super::*;
 use crate::inventory_rez::{RezAsset, RezFromInventory, RezItem};
 
 /// The recording, as it stands on this branch.
 fn fixture() -> serde_json::Value {
-    serde_json::from_str(include_str!(
-        "../../../../../fixtures/rez/cases.json"
-    ))
-    .expect("the rez fixture is JSON")
+    serde_json::from_str(include_str!("../../../../../fixtures/rez/cases.json"))
+        .expect("the rez fixture is JSON")
 }
 
 fn case_named(name: &str) -> serde_json::Value {
@@ -91,8 +91,7 @@ fn vector_of(value: &serde_json::Value) -> [f32; 3] {
 fn rez_of(case: &serde_json::Value) -> RezFromInventory {
     let input = &case["input"]["rez"];
     let item = &case["expected"]["item"];
-    let asset = &fixture()["assets"]
-        [case["expected"]["asset"].as_str().expect("an asset key")];
+    let asset = &fixture()["assets"][case["expected"]["asset"].as_str().expect("an asset key")];
     let mut data = asset["xml"]
         .as_str()
         .expect("the asset holds xml")
@@ -150,27 +149,23 @@ fn check_recorded_part(part: &ObjectPart, want: &serde_json::Value, label: &str)
         want["linkNum"].as_i64().expect("link number") as i32,
         "{label} link number"
     );
-    assert_eq!(part.name, want["name"].as_str().expect("name"), "{label} name");
+    assert_eq!(
+        part.name,
+        want["name"].as_str().expect("name"),
+        "{label} name"
+    );
     assert_eq!(
         part.description,
         want["description"].as_str().expect("description"),
         "{label} description"
     );
-    assert_eq!(
-        part.owner_id,
-        uuid_of(&want["ownerId"]),
-        "{label} owner"
-    );
+    assert_eq!(part.owner_id, uuid_of(&want["ownerId"]), "{label} owner");
     assert_eq!(
         part.last_owner_id,
         uuid_of(&want["lastOwnerId"]),
         "{label} last owner"
     );
-    assert_eq!(
-        part.rezzer_id,
-        uuid_of(&want["rezzerId"]),
-        "{label} rezzer"
-    );
+    assert_eq!(part.rezzer_id, uuid_of(&want["rezzerId"]), "{label} rezzer");
     assert_eq!(part.group_id, uuid_of(&want["groupId"]), "{label} group");
     assert_eq!(
         part.base_mask,
@@ -232,11 +227,7 @@ fn check_recorded_part(part: &ObjectPart, want: &serde_json::Value, label: &str)
         vector_of(&want["offsetPosition"]),
         "{label} offset"
     );
-    assert_eq!(
-        part.shape.scale,
-        vector_of(&want["scale"]),
-        "{label} scale"
-    );
+    assert_eq!(part.shape.scale, vector_of(&want["scale"]), "{label} scale");
     let rotation = want["rotation"].as_array().expect("a rotation");
     assert_eq!(
         part.rotation,
@@ -252,6 +243,19 @@ fn check_recorded_part(part: &ObjectPart, want: &serde_json::Value, label: &str)
 
 /// Two local ids read as one linkset: the root first, the child under it.
 fn pair(frame: &TerrainFrame, ids: &[u32]) -> (u32, Arc<ObjectPart>, u32, Arc<ObjectPart>) {
+    let group = shape(frame, ids);
+    assert_eq!(
+        group.1.parent_id, 0,
+        "the root's parent is 0 (AttachToScene), nothing wearing it"
+    );
+    group
+}
+
+/// The same two ids with the shape only: two parts, the child under the root.
+/// The root's own parent belongs to the caller, because a seat re-parents it to
+/// the wearer (`AttachmentsModule.cs` 1144's `sp.LocalId`) and a group the
+/// region rezzed onto the ground has 0 there.
+fn shape(frame: &TerrainFrame, ids: &[u32]) -> (u32, Arc<ObjectPart>, u32, Arc<ObjectPart>) {
     assert_eq!(
         ids.len(),
         2,
@@ -266,7 +270,6 @@ fn pair(frame: &TerrainFrame, ids: &[u32]) -> (u32, Arc<ObjectPart>, u32, Arc<Ob
     assert_eq!(parts[1].1.link_num, 2, "the child is link number two");
     let (root_id, root) = &parts[0];
     let (child_id, child) = &parts[1];
-    assert_eq!(root.parent_id, 0, "the root's parent is 0 (AttachToScene)");
     assert_eq!(
         child.parent_id, *root_id,
         "the child's parent is the new root"
@@ -281,10 +284,7 @@ fn landed(frame: &TerrainFrame) -> (u32, Arc<ObjectPart>, u32, Arc<ObjectPart>) 
 
 /// The same two parts in a region stood up from the save, under the ids the
 /// store gives them after the restart.
-fn restored(
-    frame: &TerrainFrame,
-    uuids: &[Uuid],
-) -> (u32, Arc<ObjectPart>, u32, Arc<ObjectPart>) {
+fn restored(frame: &TerrainFrame, uuids: &[Uuid]) -> (u32, Arc<ObjectPart>, u32, Arc<ObjectPart>) {
     let ids: Vec<u32> = uuids
         .iter()
         .filter_map(|uuid| frame.objects.local_id_of_uuid(*uuid))
@@ -294,8 +294,10 @@ fn restored(
 
 /// Q851's first evidence clause: the case Q73 recorded and refused now lands.
 /// The whole group is one runtime linkset carrying every field the recording
-/// left, both open viewers get both parts in one pass, and the physics scene
-/// holds one compound covering both.
+/// left, both open viewers get both parts in one pass, and the prims the frame
+/// gives a body are both parts off the root's one mark. The compound itself is
+/// `ferroan-physics`' and not built here; what this test reads is the list
+/// `sync_prim_bodies` takes.
 #[test]
 fn the_recorded_linked_object_lands_as_one_linkset() {
     let _limits = crate::parcels::limits_lock();
@@ -305,7 +307,13 @@ fn the_recorded_linked_object_lands_as_one_linkset() {
     let (_owner_id, owner_feed, _owner_seeds) = attach(&frame, owner);
     let stranger = Uuid::from_u128(0x511);
     let (_stranger_id, stranger_feed, _stranger_seeds) = attach(&frame, stranger);
-    login(&frame, owner, pose_at(vector_of(&case["expected"]["groups"][0]["absolutePosition"])));
+    login(
+        &frame,
+        owner,
+        pose_at(vector_of(
+            &case["expected"]["groups"][0]["absolutePosition"],
+        )),
+    );
     // Clear anything the presence queued, so the counts below are the rez's.
     let _ = wire_fulls_and_kills(&owner_feed);
     let _ = wire_fulls_and_kills(&stranger_feed);
@@ -352,7 +360,10 @@ fn the_recorded_linked_object_lands_as_one_linkset() {
     // `ScheduleGroupForUpdate` (4096–4115) marks the root and every child and
     // `SceneObjectGroup.Update` sends `RootPart` first: one full update per
     // part, to every open viewer, in the one pass the commit offers.
-    for (feed, who) in [(&owner_feed, "the rezzer"), (&stranger_feed, "a second client")] {
+    for (feed, who) in [
+        (&owner_feed, "the rezzer"),
+        (&stranger_feed, "a second client"),
+    ] {
         let fulls = wait_fulls(feed, 2);
         assert_eq!(
             sorted_full_ids(&fulls),
@@ -368,15 +379,16 @@ fn the_recorded_linked_object_lands_as_one_linkset() {
         }
     }
 
-    // One mark on the root, and the sync builds the one compound from every
-    // member: `ApplyPhysicsToParts` (3150–3189) gives a multi-part group's
-    // children no independent body.
+    // One mark on the root, and every member of the linkset answers it:
+    // `ApplyPhysicsToParts` (3150–3189) gives a multi-part group's children no
+    // independent body, and `physics_prims` is the list the frame's sync takes
+    // to build the group's one compound.
     let prims = frame.objects.physics_prims(root_id);
     let mut locals: Vec<u32> = prims.iter().map(|prim| prim.local).collect();
     locals.sort_unstable();
     assert_eq!(
         locals, both,
-        "physics holds a body for every part, from the root's one mark"
+        "the root's one mark puts a body's worth of prims behind every part"
     );
     let (_, link_root, children) = frame.objects.link_children(child_id).expect("the linkset");
     assert_eq!(
@@ -564,15 +576,7 @@ fn every_part_s_scripts_are_seeded_for_on_rez() {
             .objects
             .runtime_ids()
             .into_iter()
-            .find(|&id| {
-                frame
-                    .objects
-                    .view(id)
-                    .expect("a landed part")
-                    .part
-                    .uuid
-                    == seed.part_id
-            })
+            .find(|&id| frame.objects.view(id).expect("a landed part").part.uuid == seed.part_id)
             .unwrap_or_else(|| panic!("a seed names a part the region did not land"));
         let part = frame.objects.view(local_id).expect("a landed part").part;
         let item = part
@@ -618,7 +622,13 @@ fn the_region_bound_counts_every_part_of_the_linked_group() {
     let case = linked_case();
     let owner = uuid_of(&case["expected"]["item"]["owner"]);
     let frame = link_test_frame(estate(owner), vec![]);
-    login(&frame, owner, pose_at(vector_of(&case["expected"]["groups"][0]["absolutePosition"])));
+    login(
+        &frame,
+        owner,
+        pose_at(vector_of(
+            &case["expected"]["groups"][0]["absolutePosition"],
+        )),
+    );
     let hits = || crate::parcels::limit_hits("region.objects", "refuse");
     frame.objects.set_object_cap(1);
 
@@ -678,4 +688,116 @@ fn the_region_bound_counts_every_part_of_the_linked_group() {
     group_ids.sort_unstable();
     let (root_id, _root, child_id, _child) = pair(&frame, &group_ids);
     assert_ne!(root_id, child_id, "the group landed as two parts");
+}
+
+/// The row's attachment clause: a linked asset rezzed into a hand comes
+/// through as **one worn linkset**, both parts under the seat.
+///
+/// No recorded case is an attachment — the oracle never sets `isAttachment`,
+/// and `tools/rez-oracle/README.md` says so — so this drives the very request
+/// the test above drives with the packet's attachment bit set, which is the
+/// only difference, and reads what the seat left. The seat's refusal is not
+/// driven here and the reason is recorded at
+/// `tests/attach.rs`'s `a_refused_seat_lifts_the_group_and_leaves_the_scene`:
+/// every refusal a seat can make reports a bound whose ring line
+/// `ferroan_diag::RATE_INTERVAL` holds once a minute on a key that does not
+/// name the agent, so a second driver of that id in this binary would
+/// suppress the line `a_point_above_last_valid_is_refused_and_reports` reads,
+/// which is that bound's witness.
+#[test]
+fn a_linked_object_rezzed_into_a_hand_seats_as_one_worn_linkset() {
+    let _limits = crate::parcels::limits_lock();
+    let case = linked_case();
+    let owner = uuid_of(&case["expected"]["item"]["owner"]);
+    let frame = link_test_frame(estate(owner), vec![]);
+    let (wearer_view, owner_feed, _owner_seeds) = attach(&frame, owner);
+    let stranger = Uuid::from_u128(0x513);
+    let (_stranger_id, stranger_feed, _stranger_seeds) = attach(&frame, stranger);
+    login(
+        &frame,
+        owner,
+        pose_at(vector_of(
+            &case["expected"]["groups"][0]["absolutePosition"],
+        )),
+    );
+    let _ = wire_fulls_and_kills(&owner_feed);
+    let _ = wire_fulls_and_kills(&stranger_feed);
+
+    let mut rez = rez_of(&case);
+    // `AttachmentPt` 1 (Chest) with the append bit clear: the point the chain
+    // at `AttachmentsModule.cs` 632–675 leaves, and not the default 0 that
+    // falls back to the stored point.
+    rez.attachment = Some(crate::inventory_rez::AttachmentRez {
+        point: 1,
+        append: false,
+    });
+
+    frame
+        .rez_from_inventory(owner, rez)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    // Let every offer the seat queues land before the feeds are read, so the
+    // counts below are the whole rez's and not a partial pass.
+    wait_frames(&frame, 2);
+    let (root_id, root, child_id, _child) = shape(&frame, &frame.objects.runtime_ids());
+    let mut both = [root_id, child_id];
+    both.sort_unstable();
+
+    // `AttachToScene`'s id block on the attachment path too: one group of two
+    // parts, the child under the new root. The root's own parent is the seat's
+    // and not 0, because 1144 writes `sp.LocalId` onto it.
+    assert_eq!(
+        root.parent_id, wearer_view,
+        "the seat re-parented the root to the wearer, as 1144's `sp.LocalId` \
+         does, and the child stayed under it"
+    );
+    assert!(
+        frame.objects.is_attachment(child_id),
+        "the child reads the group's attachment mark through its root, the \
+         only part `SceneObjectGroup.IsAttachment`'s setter writes"
+    );
+    // The seat's point, and the item the group came from: 1307–1308's
+    // `if (isAttachment) so.FromItemID = item.ID`, which is what makes 725–726's
+    // inventory add write a row for that item instead of taking a copy of the
+    // group it just rezzed. A plain rez leaves the id nil, as the test above
+    // reads off the recording.
+    assert_eq!(
+        frame.objects.attachment(child_id),
+        Some(crate::prim_update::Attachment {
+            point: 1,
+            from_item: uuid_of(&case["expected"]["item"]["id"]),
+        }),
+        "the seat took the root at the asked point and the plan wrote the \
+         item onto it"
+    );
+
+    // A worn group has no body: `physics_prims`' attachment refusal is where
+    // the frame's next sync pass finds the seat's `RemoveFromPhysics`
+    // (1133–1142). The plain rez above holds both parts at the same read, so
+    // this is the fact that separates the two arms.
+    assert!(
+        frame.objects.physics_prims(root_id).is_empty(),
+        "a worn group answers no prims"
+    );
+
+    // Both parts reach both open viewers, and that is all the count witnesses:
+    // the feed holds one slot per part and `EntityUpdateQueue::enqueue` merges a
+    // repeat into the waiting entry, so a second offer for a part already queued
+    // cannot be counted here. What the pin asks for at 1101–1107 — scheduling a
+    // full update in the rez makes some clients fail to display the attachment —
+    // is therefore taken on the pin's word and not measured; what is measured is
+    // that the seat's 1175 `ScheduleGroupForUpdate` at 1142 covers every member,
+    // root first, and that a client which is not the wearer sees the worn set.
+    for (feed, who) in [
+        (&owner_feed, "the wearer"),
+        (&stranger_feed, "a second client"),
+    ] {
+        let fulls = wait_fulls(feed, 2);
+        assert_eq!(
+            sorted_full_ids(&fulls),
+            both,
+            "{who} saw both parts of the worn linkset and nothing else"
+        );
+    }
 }

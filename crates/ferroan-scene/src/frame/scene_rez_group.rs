@@ -169,7 +169,13 @@ impl Scene {
             self.offer_scheduled(&parts, &schedules);
             return true;
         };
-        self.objects.set_from_item(root_id, from_item_id);
+        // No `set_from_item` as the single-part arm has one, and the id the
+        // seat reads back is already there: that arm's `insert_runtime` carries
+        // no group metadata, while `commit_new_group` above wrote
+        // `(from_item_id, rez_parameter)` through `commit_link`'s
+        // `link_meta.insert(root, meta)`. A second write of the same pair is
+        // what `1307–1308`'s `so.FromItemID = item.ID` asks the *plan* for, and
+        // [`crate::inventory_rez::plan_rez`] ran it.
         if !self.attach_object_internal(
             agent,
             root_id,

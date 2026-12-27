@@ -783,8 +783,8 @@ pub use scene_grab::GrabSurface;
 // the clamp, the local ids in link order, the arrival schedule, the commit, the
 // `Rezzed` and selection writes, the seeds of every part and the seat an
 // attachment takes — lives in its own `impl Scene` from the start. This file
-// carries the declaration and the two call sites in `rez_inventory`, whose
-// linked-group refusal the row takes away.
+// carries the declaration and the one call site in `rez_inventory` that sends
+// such a group there in place of the refusal the row takes away.
 mod scene_rez_group;
 
 #[cfg(test)]
