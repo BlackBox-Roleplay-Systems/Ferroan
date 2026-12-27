@@ -3435,16 +3435,17 @@ fn worker_cast(
 ///
 /// **A heartbeat that took no step dispatches nothing** (Q842b1, the review of
 /// `99f3f6325e`). `Simulate` adds the heartbeat to `SimTime` (`JoltScene.cs`
-/// 2930) and then hands it to `SimulateSubsteps`, which returns at 3262 when the
-/// accumulator took no step — before `ReportStep` (3300) and so before
-/// `DispatchContacts` — with the pin's own reason on that line: "nothing stepped:
-/// no reports, and no collision_end for contacts that were not re-checked". An
-/// empty dispatch over a live contact ends it, and a contact that was not
-/// re-checked has not ended, so the tracker keeps the frame it last built and
-/// the part keeps the land state the frame gave it. The clock still advances
-/// here, because the pin advanced it at 2930 before the branch. `steps` is the
-/// count the accumulator handed out; the single-step path always steps once and
-/// always reports (`StepOnce`, 3024-3035), so it never passes zero.
+/// 2793 at Pin9) and then hands it to `SimulateSubsteps`, which returns at 3117
+/// when the accumulator took no step — before `ReportStep` (3154) and so before
+/// `DispatchContacts` (3076) — with the pin's own reason on that line: "nothing
+/// stepped: no reports, and no collision_end for contacts that were not
+/// re-checked". An empty dispatch over a live contact ends it, and a contact
+/// that was not re-checked has not ended, so the tracker keeps the frame it last
+/// built and the part keeps the land state the frame gave it. The clock still
+/// advances here, because the pin advanced it at 2793 before the branch. `steps`
+/// is the count the accumulator handed out; the single-step path always steps
+/// once and always reports (`StepOnce`, 2880-2892, whose `ReportStep` at 2891 is
+/// unconditional), so it never passes zero.
 fn dispatch_collisions(engine: &mut Engine, frame_seconds: f64, steps: i32) -> crate::FrameOutput {
     let Some(scene) = engine.scene.as_mut() else {
         // A worker that holds no region scene pushed no contact, so there is
@@ -3539,7 +3540,7 @@ pub(crate) fn contact_reports(scene: &mut RegionScene) -> Vec<crate::ContactRepo
 ///
 /// `_frameIds` (`JoltScene.cs` 3420-3435, Pin10) is built before `BeginFrame`,
 /// so it reads the tracker's own last-frame state beside this frame's reports,
-/// and `_framePrims` (3436-3443) resolves it against the placed parts. Both
+/// and `_framePrims` (3436-3442) resolves it against the placed parts. Both
 /// lists go in as one actor map, because the dispatch's lookups read the pin's
 /// two maps through one `TryGetValue` each.
 ///
@@ -3703,7 +3704,7 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
             // that carries characters (Q842b1, P4.20d2a). The pin's step has no
             // avatar in it: `ReportStep` calls it unconditionally
             // (`JoltScene.cs` 3076 at Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`,
-            // the same `ReportStep` that drains the characters at 3203-3215), and a
+            // the same `ReportStep` that drains the characters at 3060-3072), and a
             // region with no presence in it still has prims resting on prims whose
             // continuing `collision` the tracker's 0.13 s window lets through.
             // Q153e hung this call on the character job because the plane was its
@@ -3712,11 +3713,12 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
             // what it still needs. It still runs after the step and the two drains
             // and before the frame reads the answer, which is the pin's order.
             // "Every heartbeat" is every heartbeat that stepped: the pin's
-            // `SimulateSubsteps` returns at `JoltScene.cs` 3262 on a heartbeat
-            // whose accumulator handed out no step, before `ReportStep` and so
-            // before `DispatchContacts`, so `step.count` goes in and a heartbeat
-            // that stepped nothing dispatches nothing and keeps the tracker's last
-            // frame. An avatar this heartbeat did not tell keeps the plane it had.
+            // `SimulateSubsteps` returns at `JoltScene.cs` 3117 at Pin9 on a
+            // heartbeat whose accumulator handed out no step, before `ReportStep`
+            // (3154) and so before `DispatchContacts` (3076), so `step.count` goes
+            // in and a heartbeat that stepped nothing dispatches nothing and keeps
+            // the tracker's last frame. An avatar this heartbeat did not tell keeps
+            // the plane it had.
             let dispatched = dispatch_collisions(engine, frame_seconds, step.count);
             if let Some(job) = character_job {
                 // `DispatchContacts` (Q153e), which is where an avatar's collision

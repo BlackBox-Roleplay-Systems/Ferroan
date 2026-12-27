@@ -30213,12 +30213,13 @@ mod tests {
     /// 16 Hz step rate, one 1/16 s heartbeat that steps and tells the part the
     /// ground under it, then a 1 ms heartbeat inside the same beat, which the
     /// accumulator hands no step. The pin advances `SimTime` at `JoltScene.cs`
-    /// 2930 and then returns from `SimulateSubsteps` at 3262 on zero substeps,
-    /// before `ReportStep` (3300) and so before `DispatchContacts`, with its own
-    /// reason on that line: "nothing stepped: no reports, and no collision_end
-    /// for contacts that were not re-checked". An empty collider set is what ends
-    /// a live contact at the part door (`SceneObjectPart.cs` 3128), and a contact
-    /// that was not re-checked has not ended, so this heartbeat posts nothing at
+    /// 2793 at Pin9 and then returns from `SimulateSubsteps` at 3117 on zero
+    /// substeps, before `ReportStep` (3154) and so before `DispatchContacts`
+    /// (3076), with its own reason on that line: "nothing stepped: no reports,
+    /// and no collision_end for contacts that were not re-checked". An empty
+    /// collider set is what ends a live contact at the part door
+    /// (`SceneObjectPart.cs` 3128), and a contact that was not re-checked has not
+    /// ended, so this heartbeat posts nothing at all rather than an empty set.
     /// all rather than an empty set.
     ///
     /// The middle assertion is the one that reddens a worker which dispatches
@@ -30261,7 +30262,7 @@ mod tests {
             "beat {index} told the part {keys:?} instead of the ground under it"
         );
         // The 1 ms heartbeat inside the same 62.5 ms beat takes no step. The
-        // clock still advances — the pin advanced `SimTime` at 2930 before the
+        // clock still advances — the pin advanced `SimTime` at 2793 before the
         // branch — and nothing is dispatched, so the post stays empty instead of
         // carrying the empty set that would end the contact.
         let short = physics.heartbeat(0.001).expect("the short beat");

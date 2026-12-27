@@ -247,7 +247,7 @@ impl ActorSets {
         }
     }
 
-    /// `JoltScene.cs` 3260-3276's `_frameIds`, read **before**
+    /// `_frameIds` (`JoltScene.cs` 3260-3277, Pin9), read **before**
     /// [`Self::dispatch`] runs `BeginFrame`: every prim this frame can touch.
     /// Both struck parts of each contact the drain holds, last frame's
     /// `CollidedLastFrame`, the collider keys of last frame's sets — what last
