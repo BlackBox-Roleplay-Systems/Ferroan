@@ -818,9 +818,7 @@ fn media_xml(faces: &[Option<MediaFace>]) -> String {
 /// it would turn a bound on a read into a loss of the cell, as
 /// `LinksetStore::column_past_bound` records for the column beside it.
 pub(crate) fn media_column(faces: Option<&[Option<MediaFace>]>) -> Option<String> {
-    faces
-        .filter(|faces| !faces.is_empty())
-        .map(|faces| media_xml(faces))
+    faces.filter(|faces| !faces.is_empty()).map(media_xml)
 }
 
 /// `MediaEntry.GetOSD` at libopenmetaverse `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`:

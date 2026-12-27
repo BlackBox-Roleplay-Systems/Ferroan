@@ -1586,3 +1586,66 @@ fn a_rezzed_linkset_keeps_its_key_and_its_faces_through_a_database() {
         "the restarted child's read resolves to the root's store too"
     );
 }
+
+/// A one-part asset carrying the same `<LinksetData>` element. The pin
+/// deserialises it whole on the same arm a linked asset takes —
+/// `GetObjectsToRez`'s `isSingleObject || isAttachment` (`Scene.Inventory.cs`
+/// 3158–3180) — so `ProcessLinksetData` 923–936 assigns the part's store on the
+/// read however many parts the asset holds, and the count of parts changes
+/// nothing about it.
+fn keyed_one_part_asset() -> Vec<u8> {
+    let mut solo = crate::xml::blank_part();
+    solo.uuid = Uuid::from_u128(0x5192);
+    solo.name = "Keyed Solo".into();
+    solo.link_num = 1;
+    solo.shape.scale = [1.0, 1.0, 1.0];
+    solo.linkset = Some(keyed_payload());
+    crate::xml::to_original_xml(&ObjectGroup {
+        from_item_id: Uuid::nil(),
+        rez_parameter: None,
+        parts: vec![solo],
+    })
+    .into_bytes()
+}
+
+/// The same key through the door a **one**-part rez takes. That door is not
+/// `commit_link`: `Scene::rez_inventory` keeps a group of one part on its own
+/// arm and installs it with `insert_runtime`, so a seed on the two commits does
+/// not reach it. The pin loses nothing here either — the asset's element is live
+/// part state from the read on every arm, and the writer serialises the live
+/// field (`SQLiteSimulationData.cs` 2391–2394) — so both figures are checked:
+/// the read a script makes, which answers the empty store while the seed is
+/// missing, and the cell the backup stamps.
+#[test]
+fn a_rezzed_single_part_keeps_the_key_its_asset_carried() {
+    let _limits = crate::parcels::limits_lock();
+    let owner = uuid_of(&linked_case()["expected"]["item"]["owner"]);
+    let frame = link_test_frame(estate(owner), vec![]);
+    frame
+        .install_backup(crate::persist::BackupPolicy::default())
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    login(&frame, owner, pose_at([128.0, 130.0, 23.0]));
+    rez_asset(&frame, owner, keyed_one_part_asset(), false);
+
+    wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 1);
+    let solo = frame.objects.runtime_ids()[0];
+
+    assert_eq!(
+        frame.objects.linkset_read(Some(solo), "mode"),
+        "blue",
+        "the asset's key did not reach the live store on the one-part arm"
+    );
+
+    let batch = frame.force_backup().unwrap().blocking_wait().unwrap().batch;
+    assert_eq!(batch.save.len(), 1, "one group, one part");
+    let cell = batch.save[0]
+        .parts
+        .first()
+        .and_then(|part| part.raw.linkset_data.as_deref());
+    assert!(
+        cell.is_some_and(|text| text.contains("\"mode\"")),
+        "the backup carries no cell for the one-part group: {cell:?}"
+    );
+}

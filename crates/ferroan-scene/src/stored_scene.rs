@@ -5180,6 +5180,17 @@ impl StoredScene {
         let temporary = part.flags & TEMPORARY_ON_REZ != 0;
         let window = self.persist_sample();
         let mut runtime = self.runtime();
+        // The pin assigns the part's store when it reads the asset and not when
+        // it reads the region store's cell, so a part installed here brings
+        // whatever its asset carried; [`Self::seed_root_linkset`] records the
+        // two figures and why only the root is seeded. This is the door a
+        // **one**-part group takes: `Scene::rez_inventory` sends a group of more
+        // than one part through `commit_link` and keeps a group of one on its own
+        // arm, and without the seed a single prim rezzed out of an item that
+        // holds a key answers every `llLinksetData*` call with an empty store and
+        // writes a null cell for it. A part built here rather than read from an
+        // asset carries no payload and the seed is a no-op.
+        self.seed_root_linkset(&mut runtime, local_id, &part);
         if temporary {
             runtime.changed.insert(local_id, self.clock.now());
         } else {
@@ -15269,6 +15280,47 @@ mod link_runtime_tests {
             Some((1, 8, linkset_store::LINKSETDATA_MAX - 8))
         );
         assert_eq!(scene.linkset_read(Some(first_id), "alpha"), "one");
+    }
+
+    /// The seeding half: `commit_solo` takes the store a part's asset carried.
+    /// The pin assigns `LinksetData` when it reads the asset
+    /// (`SceneObjectSerializer.ProcessLinksetData` 923–936 →
+    /// `SceneObjectPart.DeserializeLinksetData` 6209–6215 at Pin10
+    /// `7dbaf74dd6`) and not when it reads the region store's cell, so a group
+    /// of one part that arrives by asset — an archive's, or a delink remainder —
+    /// holds its key the moment it is installed, and a script read resolves to
+    /// it because a solo is its own root.
+    ///
+    /// The test above is the other half and cannot witness this one: a store the
+    /// scripts wrote is never rolled back to the asset's text, so that seed is a
+    /// no-op there. The frame drives the same seed on the rez's one-part arm at
+    /// `a_rezzed_single_part_keeps_the_key_its_asset_carried`; this is the call
+    /// site's own guard, and the two are separate mutations.
+    #[test]
+    fn a_solo_commit_seeds_the_store_its_asset_carried() {
+        let (scene, first_id, _second_id) = two_solos();
+        let mut part = member(&scene, first_id).part;
+        part.linkset = Some(crate::LinksetData {
+            entries: Some(vec![crate::LinksetEntry {
+                key: "alpha".to_owned(),
+                value: Some("one".to_owned()),
+                password: None,
+            }]),
+            bytes_used: 8,
+            bytes_free: linkset_store::LINKSETDATA_MAX - 8,
+        });
+        assert_eq!(
+            scene.linkset_read(Some(first_id), "alpha"),
+            "",
+            "the premise: no store yet for the id the asset's part will take"
+        );
+
+        assert!(scene.commit_solo(rezzed_member(&part), (Uuid::nil(), None)));
+        assert_eq!(
+            scene.linkset_read(Some(first_id), "alpha"),
+            "one",
+            "the solo commit left the store its asset carried behind"
+        );
     }
 
     /// The removal retires the store beside the rest of a leaving group's
