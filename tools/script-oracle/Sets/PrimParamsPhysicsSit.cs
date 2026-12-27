@@ -231,8 +231,9 @@ internal static partial class Program
         + "string DM(float d, integer t)\n{\n    llSetPrimitiveParams([51, d, t]);\n    return R3([51]);\n}\n\n"
         // The wrong types. `PrimFloat` is strict — it names float, double and
         // int and refuses everything else, a string that parses included — and
-        // the other six are the pin's own `is not` patterns over the rule's
-        // values. Each refuses its rule and the walk goes on.
+        // it refuses two of the seven, the damage's amount and the material's
+        // density; the other five are the pin's own `is not` patterns over the
+        // rule's values. Each refuses its rule and the walk goes on.
         + "string AllThree()\n{\n    llSetPrimitiveParams([3, 1, 4, 0, 5, 0]);\n    return R3([3, 4, 5]);\n}\n\n"
         + "string BadFlagStr()\n{\n    llSetPrimitiveParams([39, \"x\"]);\n    return R1(39);\n}\n\n"
         + "string BadShapeStr()\n{\n    llSetPrimitiveParams([30, \"x\"]);\n    return R1(30);\n}\n\n"

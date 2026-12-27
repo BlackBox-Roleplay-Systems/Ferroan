@@ -802,10 +802,11 @@ fn pps_run(position: usize) {
 }
 
 /// The lone prim: every rule at its initial read, the object-wide three and
-/// their reads, the two no-op writes, the shape type, the material's two masks,
-/// the sit bits and flags, the click action, the sit target's four cases, the
-/// damage clamp's regions, the seven wrong types with what applied before the
-/// refusal, the walk's two stops and the four link selectors over a group of one.
+/// their reads and all three written at once, the two no-op writes, the shape
+/// type, the material's two masks, the sit bits and flags, the click action,
+/// the sit target's four cases, the damage clamp's regions, the seven wrong
+/// types with what applied before the refusal, the walk's two stops and the
+/// four link selectors over a group of one.
 #[test]
 fn the_box_section_matches_the_phlox_recording() {
     pps_run(0);
