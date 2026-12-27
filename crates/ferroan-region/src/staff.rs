@@ -897,6 +897,24 @@ impl StaffGate {
         )
     }
 
+    /// The initial `ScenePresence.IsViewerUIGod` (`GodController.cs`
+    /// 116–129): `m_viewergodlevel >= 200`, which the constructor fills from
+    /// the rights level under `automatic_gods` alone — the `implicit_gods`
+    /// branch (116–120) fills `m_godlevel` and clears `m_forceGodModeAlwaysOn`
+    /// instead, and leaves this one at zero.
+    ///
+    /// This is the answer for an agent the region has not attached, so before
+    /// the toggle can have moved anything: it builds [`Self::god_controller`]'s
+    /// controller and reads the flag off it, so one spelling answers it and the
+    /// region's group-profile override (`group_bridge.rs`) reads the pin's
+    /// initial value rather than a second copy of the arithmetic. Once a viewer
+    /// is attached the live answer is the controller's own
+    /// [`ferroan_scene::GodController::viewer_ui_god`] on that viewer's link,
+    /// which the toggle moves and this does not.
+    pub fn viewer_ui_god(&self, agent: Uuid, level: Option<i32>) -> bool {
+        self.god_controller(agent, level).viewer_ui_god()
+    }
+
     /// `ScenePresence.IsGod` at the `GodController`'s construction
     /// (`GodController.cs` 128: `m_godlevel >= 200`), which is the god mark's
     /// gate (`LandManagementModule.cs` 2398) and not the force owner's: 1731
@@ -922,9 +940,9 @@ impl StaffGate {
     /// toggle does to the flag they read is recorded in
     /// [docs/found/Q858.md](../../../docs/found/Q858.md).
     ///
-    /// The other flag, `IsViewerUIGod`, is [`Self::god_controller`]'s
-    /// `viewer_ui_god`: the same rights level under `automatic_gods` alone at
-    /// the constructor, and the toggle's answer from there on.
+    /// The other flag, `IsViewerUIGod`, is [`Self::viewer_ui_god`]: the same
+    /// rights level under `automatic_gods` alone at the constructor, and the
+    /// toggle's answer from there on.
     ///
     /// A missing level falls back to the shared admission cache, as
     /// [`Self::is_administrator`] does, so the region's pre-check and the
