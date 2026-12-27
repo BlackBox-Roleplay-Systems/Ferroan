@@ -61122,10 +61122,12 @@ mod tests {
                 // the packet's `AlertInfo` carries the region name and the
                 // rung's seconds.
                 | AvatarPacket::RestartNotice { .. }
-                // The (258) `GrantGodlikePowers` (Q858) falls on the toggling
-                // viewer's own `RequestGodlikePowers`, never on an arrival, and
-                // names no agent id: its one level field is the number the god
-                // tests read straight off the feed.
+                // The (258) `GrantGodlikePowers` (Q858) names no agent id and
+                // has two senders, each carrying the one level field the god
+                // tests read straight off the feed: the toggling viewer's own
+                // `RequestGodlikePowers` (`GodsModule.cs` 167) and the
+                // `Request::Arrive` arm's `SyncViewerState`
+                // (`ScenePresence.cs` 2478).
                 | AvatarPacket::GrantGodlikePowers { .. }
                 | AvatarPacket::TelehubInfo(_) => None,
             })
