@@ -1695,9 +1695,15 @@ pub const SCRIPT_COMMAND_QUEUE: &str = "script.command-queue";
 /// iteration they arrived in. The frame never waits for the script thread, so
 /// an end the command queue refused stays on the list and is retried. A
 /// recorded batch is never truncated: the bound is on the backlog and bites on
-/// the put-back alone, so a hit here means the thread has taken no command
-/// while the region kept removing objects and the ends past the bound are
-/// dropped.
+/// the put-back alone, so a hit here means the post came back refused while the
+/// list was already at its bound, and the ends past the bound are dropped. A
+/// refused post is not proof that the thread is wedged. `send_reserved` is a
+/// `try_send` on a 64-slot channel (`crates/ferroan-scripting/src/thread.rs`),
+/// so any 64 commands pending refuse the next post, and a thread that is
+/// healthy and takes them a frame later still loses the ends the put-back
+/// could not hold. What the pin does with the same rows is recorded in
+/// `docs/limits/script.exit-pending.md`; whether the bound should drop at all
+/// is open, and not this row's to settle.
 pub const SCRIPT_EXIT_PENDING: &str = "script.exit-pending";
 pub const SCRIPT_SLEEP_HEAP: &str = "script.sleep-heap";
 pub const SCRIPT_RUN_QUEUE: &str = "script.run-queue";
