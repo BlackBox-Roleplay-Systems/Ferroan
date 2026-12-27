@@ -71,6 +71,7 @@ pub use dotnet::parse_i32;
 pub use dotnet::parse_u8;
 pub use dotnet::parse_u32;
 pub use dotnet::parse_u64;
+pub use dotnet::parse_uuid;
 pub use estate::EstateHttp;
 pub use experience::ExperienceHttp;
 pub use friends::FriendsHttp;
