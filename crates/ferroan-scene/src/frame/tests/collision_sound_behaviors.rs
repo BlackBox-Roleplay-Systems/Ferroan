@@ -11,10 +11,18 @@
 //! the group, the attachment refusal (Q610 F1 on this caller), and the
 //! live-frame wiring from P3.18a's dispatch through the inbound queue to the
 //! packet, the group window included.
+//!
+//! Q842b3 (P4.20d2c) added the avatar door's parcel gate to this list
+//! (`ScenePresence.ParcelAllowThisAvatarSounds` 250-273), the one branch of that
+//! door the recording cannot reach at all: the oracle builds its presence with
+//! `RuntimeHelpers.GetUninitializedObject`, so `parcelLock`'s field initializer
+//! never ran and the property's own `catch` answers true — the gate stands open
+//! for every probe of `case avatar-collision-sound`.
 
+use super::collision_sound_replay::AVATAR_LOCAL_ID;
 use super::*;
 
-use crate::collision_sounds::PartSoundState;
+use crate::collision_sounds::{tick_mask, PartSoundState};
 use ferroan_physics::{Actor, ActorSets, ContactPhase, ContactReport, FrameInput};
 
 /// The frozen clock the window tests hold (see the replay's `T0_MS`).
@@ -648,4 +656,129 @@ fn the_group_window_drops_a_second_strike_inside_it_on_the_live_frame() {
     assert_eq!(third_sounds.len(), 1, "the third strike plays");
     assert_eq!(third_sounds[0].sound_id, RECORDED_TERRAIN_SOUND);
     assert_eq!(heard, 1, "the running total before the third");
+}
+
+// --- Q842b3 (P4.20d2c): the avatar door's parcel gate -----------------------
+
+/// One partner part and one avatar standing on a parcel map whose two
+/// avatar-sound fields the caller picks. The clock is frozen at `T0_MS` and the
+/// partner's send window is stamped a second before it, so a send this rig hears
+/// came from the avatar door and was not held by the 200 ms window.
+fn avatar_parcel_scene(any: bool, group: bool) -> (Scene, Arc<ViewerFeed>, Uuid) {
+    let mut other = crate::xml::blank_part();
+    other.uuid = Uuid::from_u128(0x6202);
+    other.owner_id = Uuid::from_u128(0x6200);
+    other.material = 0;
+    other.flags |= crate::prim_flags::PHYSICS;
+    other.group_position = [130.0, 128.0, 25.0];
+    other.shape.pcode = 9;
+    other.shape.scale = [1.0, 1.0, 1.0];
+    // The avatar is not a part, so the one group takes the id the delivery names
+    // as its collider and the seat the delivery resolves cannot name a part.
+    let mut scene = object_scene_with(
+        vec![crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![other],
+        }],
+        crate::culling::settings(false, false, 5000.0, 32.0),
+        || 2,
+    );
+    scene.region_handle = 4_398_046_513_152;
+    set_clock(&scene, T0_MS);
+    // The pin stamps every part at construction (`SceneObjectPart.cs` 465) and
+    // refuses inside 200 ms of that stamp, while Ferroan's starts `None` and
+    // plays — the difference Q611 recorded and the replay never observes. This
+    // rig installs the aged stamp the pin would carry, so the window is open and
+    // cannot be what a disallowing parcel is being tested against.
+    scene.objects.set_part_sound_state(
+        2,
+        PartSoundState {
+            last_col_sound_sent_time: Some(tick_mask(T0_MS).wrapping_sub(1_000)),
+            ..PartSoundState::default()
+        },
+    );
+
+    // `Parcel::estate_land` (parcels.rs 218-229) carries all three avatar-sound
+    // fields true, so the cover is the allowing side and the test turns two of
+    // them off through the store's own replace path rather than by building a
+    // `Parcel` by hand and hoping it matches.
+    let mut map = crate::parcels::test_parcel_cover(Uuid::from_u128(0x6200), 0);
+    let mut parcel = map.parcels()[0].clone();
+    parcel.any_av_sounds = any;
+    parcel.group_av_sounds = group;
+    let local_id = parcel.local_id;
+    let map = map
+        .replaced(local_id, parcel)
+        .expect("the parcel the cover handed out");
+    assert!(map.at_metres(2.0, 3.0).is_some(), "the avatar stands on land");
+    scene.parcels = Some(Arc::new(map));
+
+    let agent = Uuid::from_u128(0x6210);
+    let feed = open_stored_viewer(&mut scene, agent);
+    scene
+        .presences
+        .insert(agent, Avatar::new(agent, pose_at([2.0, 3.0, 4.0]), false));
+    scene.characters.insert(
+        agent,
+        crate::frame::character::CharacterSeat::asked(AVATAR_LOCAL_ID, [2.0, 3.0, 4.0]),
+    );
+    assert!(
+        scene.objects.parts_of(AVATAR_LOCAL_ID).is_none(),
+        "the avatar's local id names no part"
+    );
+    (scene, feed, agent)
+}
+
+/// One loud contact through the avatar door: 8 m/s against the 3.2 m/s the pin
+/// gates on, at a position the watcher can hear, on a part whose window is open.
+fn loud_avatar_delivery() -> ferroan_physics::Delivery {
+    let mut delivered = delivery(AVATAR_LOCAL_ID, vec![(2, contact(8.0, [4.0, 5.0, 6.0]))]);
+    delivered.avatar = true;
+    delivered
+}
+
+fn last_state(scene: &Scene, agent: Uuid) -> (Vec<u32>, bool) {
+    let avatar = scene.presences.get(&agent).expect("the presence");
+    (avatar.last_colliders.clone(), avatar.last_land_collide)
+}
+
+/// 7222-7224 is ahead of the pin's `try` *and* ahead of the state commit at
+/// 7364-7365, and both halves are observable: a disallowing parcel sends nothing
+/// and writes nothing, so the collider that struck inside it still reads as
+/// started when the parcel allows sounds again. The allowing side is the stock
+/// fixture — one send, and the collider in the committed list.
+///
+/// `GroupAVSounds` alone does not open the gate: 264-272 needs
+/// `IsGroupMember` of the parcel's group, `Parcel::estate_land` leaves that nil
+/// (parcels.rs 232), and no viewer's login cache holds a nil group.
+#[test]
+fn a_parcel_that_disallows_avatar_sounds_sends_nothing_and_commits_nothing() {
+    let (mut scene, feed, agent) = avatar_parcel_scene(true, true);
+    scene.avatar_collision_update(&loud_avatar_delivery());
+    assert_eq!(sounds_in(&feed).len(), 1, "AnyAVSounds allows the send");
+    assert_eq!(
+        last_state(&scene, agent),
+        (vec![2], false),
+        "the commit at 7364-7365 runs"
+    );
+
+    let (mut scene, feed, agent) = avatar_parcel_scene(false, false);
+    scene.avatar_collision_update(&loud_avatar_delivery());
+    assert!(
+        sounds_in(&feed).is_empty(),
+        "the parcel refuses the send before the list is built"
+    );
+    assert_eq!(
+        last_state(&scene, agent),
+        (Vec::new(), false),
+        "the same return is ahead of 7364-7365, so nothing started"
+    );
+
+    let (mut scene, feed, _agent) = avatar_parcel_scene(false, true);
+    scene.avatar_collision_update(&loud_avatar_delivery());
+    assert!(
+        sounds_in(&feed).is_empty(),
+        "GroupAVSounds with no membership of the parcel's group does not allow"
+    );
 }

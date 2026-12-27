@@ -15791,10 +15791,16 @@ impl Scene {
     /// data crosses a bounded post and the frame drains it on its own tick.
     ///
     /// The collision plane is already applied by `character::apply` from the
-    /// `CharacterAnswer.planes` field; this method will handle the script events and
-    /// damage. The pin's empty `catch` at 7365 is not copied — when the script
-    /// events are wired, a fault that can happen will go to the diagnostics helper,
-    /// and the empty catch is recorded as a bug under `docs/tranquillity-bugs/`.
+    /// `CharacterAnswer.planes` field; this method will handle the script events
+    /// and damage. The pin's empty `catch` at 7367 is not copied — when the
+    /// script events are wired, a fault that can happen will go to the
+    /// diagnostics helper, and the empty catch is recorded as a bug under
+    /// `docs/tranquillity-bugs/`.
+    ///
+    /// Q842b3 (P4.20d2c) added the sound this door plays: `RaiseCollisionScriptEvents`'s
+    /// sound list (7261-7311), [`crate::collision_sounds::avatar_collision_sound`] and
+    /// the send window every collision sound in the region runs through. The
+    /// script events themselves are still not built.
     fn avatar_collision_update(&mut self, delivery: &ferroan_physics::Delivery) {
         // Find the avatar by local id. The characters map is keyed by agent UUID
         // and carries the local id the worker knows the avatar by.
@@ -15810,50 +15816,139 @@ impl Scene {
             return;
         };
 
-        let Some(avatar) = self.presences.get_mut(&agent) else {
-            // The avatar left between the worker's dispatch and this drain.
-            return;
-        };
-
         // Q842b2: the pin's PhysicsCollisionUpdate computes the collision plane
         // from the contact set (5718-5743 at Pin10). Ferroan's physics worker
         // already computed the plane and applied it via character::apply, so this
         // method does not recompute it. The pin's damage block (5747-5793) is
         // not built yet; that is a later row.
 
-        if delivery.colliders.is_empty() {
-            // 7231-7251 at Pin10: the empty-update path. If the last state was
-            // also empty, nothing to do. Otherwise, send collision_end and
-            // land_collision_end events to the attachments, then clear the state.
-            if avatar.last_colliders.is_empty() && !avatar.last_land_collide {
-                return;
-            }
-
-            // The pin sends the end events to the attachments here. Q842b2 will
-            // wire the script events; for now, just clear the state.
-            avatar.last_colliders.clear();
-            avatar.last_land_collide = false;
+        // 7222-7224: the parcel gate, ahead of the pin's `try`. A parcel that
+        // disallows this avatar's sounds — and `m_attachments` has no Ferroan
+        // model, so `nattachments` is always the 0 the pin compares against —
+        // returns from the whole method. That return is ahead of the state
+        // commit at 7364-7365 too, so a collider that started inside a quiet
+        // parcel still reads as started when the parcel allows sounds again.
+        // `ParcelAllowThisAvatarSounds` (250-273) answers true for an avatar
+        // with no land under it and for one whose own lookup throws, which is
+        // what [`Scene::parcel_allows_avatar_sounds`] answers for a region with
+        // no parcel map.
+        if !self.parcel_allows_avatar_sounds(agent) {
             return;
         }
 
-        // 7253-7364 at Pin10: the non-empty path. The pin computes which colliders
-        // started, ended, or continued, then raises collision events for each group.
-        // This method tracks the state for now; the script event wiring is a later
-        // part of this row.
-
+        // The pin's 7226-7366 body. The frame cannot hold the presence borrow
+        // across the sends: [`Scene::send_collision_sound`] reads the presence
+        // map for its audience and may write a part's sound radius, and neither
+        // can run while `avatar` is borrowed. So the sound list is built inside
+        // one borrow, the sends run outside it, and the state commits in a
+        // second. The pin plays before it commits (7310 against 7364-7365) and
+        // this keeps that order; nothing a send reads or writes is one of the
+        // avatar's two fields, so the order is not observable here, and it is
+        // kept because the pin's is.
+        let mut sound_infos: Vec<crate::collision_sounds::SoundInfo> = Vec::new();
         let mut this_hit_land = false;
         let mut this_hit_colliders: Vec<u32> = Vec::new();
+        {
+            let Some(avatar) = self.presences.get_mut(&agent) else {
+                // The avatar left between the worker's dispatch and this drain.
+                return;
+            };
 
-        for (id, _contact) in &delivery.colliders {
-            if *id == 0 {
-                this_hit_land = true;
-            } else {
-                this_hit_colliders.push(*id);
+            if delivery.colliders.is_empty() {
+                // 7231-7252 at Pin10: the empty-update path. If the last state was
+                // also empty, nothing to do. Otherwise, send collision_end and
+                // land_collision_end events to the attachments, then clear the state.
+                if avatar.last_colliders.is_empty() && !avatar.last_land_collide {
+                    return;
+                }
+
+                // The pin sends the end events to the attachments here. Q842b2 will
+                // wire the script events; for now, just clear the state.
+                avatar.last_colliders.clear();
+                avatar.last_land_collide = false;
+                return;
+            }
+
+            // 7261-7311: the sound list. Both fields the pin tracks are built
+            // here whatever the list holds — `thisHitColliders.Add` and
+            // `thisHitLand = true` run ahead of the 0.2 compare (7291, 7271),
+            // so a contact under the gate still commits its state. The compare
+            // is `ferroan_physics::collision_sound`, the pin's
+            // `Math.Abs(curcontact.RelativeSpeed) > 0.2` on the dispatcher's own
+            // `double` (7277 for the ground, 7296 for a part), with the
+            // started flag the pin reads beside it: `!m_lastLandCollide` for
+            // the ground (7272, behind the `if (startLand)` at 7273 that the
+            // ground's own sound needs) and `!m_lastColliders.Contains(id)` for
+            // a part (7292). A part door builds the same list from the same two fields
+            // (`Scene::collision_sound`, 3021-3072); the difference is that this
+            // one has no sound-type gate of its own, an avatar carrying no
+            // `CollisionSoundType`.
+            for (id, contact) in &delivery.colliders {
+                if *id == 0 {
+                    this_hit_land = true;
+                    let start_land = !avatar.last_land_collide;
+                    if ferroan_physics::collision_sound(
+                        contact.relative_speed.to_bits(),
+                        start_land,
+                    ) {
+                        sound_infos.push(crate::collision_sounds::SoundInfo {
+                            collider_id: 0,
+                            position: contact.position,
+                            relative_vel: contact.relative_speed,
+                        });
+                    }
+                } else {
+                    this_hit_colliders.push(*id);
+                    let started = !avatar.last_colliders.contains(id);
+                    if ferroan_physics::collision_sound(
+                        contact.relative_speed.to_bits(),
+                        started,
+                    ) {
+                        sound_infos.push(crate::collision_sounds::SoundInfo {
+                            collider_id: *id,
+                            position: contact.position,
+                            relative_vel: contact.relative_speed,
+                        });
+                    }
+                }
             }
         }
 
-        avatar.last_colliders = this_hit_colliders;
-        avatar.last_land_collide = this_hit_land;
+        // 7309-7310: the list plays on a non-empty one only, and the door
+        // re-reads its own first test (256) inside
+        // [`crate::collision_sounds::avatar_collision_sound`].
+        if !sound_infos.is_empty() {
+            let resolve_other = |id: u32| -> Option<crate::collision_sounds::AvatarOtherFacts> {
+                // 287: `av.Scene.GetSceneObjectPart(id)`. Unlike the prim door
+                // there is no group guard behind this lookup — no `IsDeleted`,
+                // no `inTransit`, no throttle — so a part that resolves is a
+                // surface, whatever its group is doing.
+                let (other, _other_root) = self.objects.parts_of(id)?;
+                Some(crate::collision_sounds::AvatarOtherFacts {
+                    local_id: id,
+                    material: other.material,
+                    sound_type: other.collision_sound_type,
+                    sound: other.collision_sound,
+                    volume: other.collision_sound_volume,
+                })
+            };
+            let sends = crate::collision_sounds::avatar_collision_sound(
+                &sound_infos,
+                &resolve_other,
+            );
+            for send in sends {
+                self.send_collision_sound(send);
+            }
+        }
+
+        // 7364-7365: the state the next delivery's started and land-start reads.
+        // The write re-acquires the presence: the sends above released it, and
+        // one of them may have moved an audience, which cannot touch these two
+        // fields but is not worth proving twice.
+        if let Some(avatar) = self.presences.get_mut(&agent) {
+            avatar.last_colliders = this_hit_colliders;
+            avatar.last_land_collide = this_hit_land;
+        }
     }
 
     /// `SceneObjectPart.SendCollisionSound` (3132-3157): the zero-sound
