@@ -3951,6 +3951,159 @@ mod tests {
         serving.abort();
     }
 
+    /// The create flow's own home read and its default-region walk, each of
+    /// which takes the `uuid` cell the `GridRegion` kvp constructor reads
+    /// RegionID from (`IGridService.cs` 328-329). That constructor's acceptance
+    /// is probed over 78 spellings and ported by
+    /// [`ferroan_services::groups::omv_uuid_ctor`]
+    /// (`crates/ferroan-services/src/groups/model.rs` 400-417, 426);
+    /// `Uuid::parse_str` answers a **different set in both directions** on this
+    /// cell — it reads the braced spelling the constructor throws on, and it
+    /// refuses the space-padded spelling the constructor takes — so a client
+    /// that used it would home an account on an id the pin's home falls back
+    /// from, and carry a default id the connector's answer does not. The two
+    /// distinguishing spellings are below, each beside a text both readers
+    /// refuse, and the walk's three faces are the list's, the throw's and the
+    /// missing cell's.
+    #[tokio::test]
+    async fn the_home_read_refuses_the_uuid_spellings_the_constructor_throws_on() {
+        use std::sync::{Arc, Mutex};
+        let recorded = Arc::new(Mutex::new(String::new()));
+        let seen = Arc::clone(&recorded);
+        let home = Uuid::from_u128(0x3333_3333_4444_4555_8666_7777_7777_7777);
+        let default = Uuid::from_u128(0x6666_6666_7777_4666_8888_9999_9999_9999);
+        let braced = format!("{{{home}}}");
+        let padded = format!(" {home} ");
+        // Sixteen characters: fewer than the constructor's 32, so both readers
+        // refuse it and the refusal face is not the braced one.
+        let short = "3333333344444555";
+
+        // One `result` map per face of `region_id_by_position`'s read: the
+        // dashed id, the braced cell the constructor throws on, the padded cell
+        // it takes, a text both refuse, and a map with no `uuid` at all.
+        let mut bodies = Vec::new();
+        for uuid in [
+            Some(home.to_string()),
+            Some(braced),
+            Some(padded),
+            Some(short.to_owned()),
+            None,
+        ] {
+            let mut region = FieldMap::new();
+            if let Some(text) = uuid {
+                region.insert("uuid".to_owned(), Field::Str(text));
+            }
+            let mut reply = FieldMap::new();
+            reply.insert("result".to_owned(), Field::Map(region));
+            bodies.push(ferroan_http::build_xml_response(&reply).unwrap());
+        }
+        // Then two top-level maps per face of `default_region_ids`' walk: a
+        // second region's dashed id, its braced cell, and no cell at all.
+        for second in [
+            Some(default.to_string()),
+            Some(format!("{{{default}}}")),
+            None,
+        ] {
+            let mut first = FieldMap::new();
+            first.insert("uuid".to_owned(), Field::Str(home.to_string()));
+            let mut tail = FieldMap::new();
+            if let Some(text) = second {
+                tail.insert("uuid".to_owned(), Field::Str(text));
+            }
+            let mut reply = FieldMap::new();
+            reply.insert("alpha".to_owned(), Field::Map(first));
+            reply.insert("beta".to_owned(), Field::Map(tail));
+            bodies.push(ferroan_http::build_xml_response(&reply).unwrap());
+        }
+
+        let queued = Arc::new(Mutex::new(bodies));
+        let next = Arc::clone(&queued);
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            *seen.lock().unwrap() = format!("{} {body}", uri.path());
+            let xml = next.lock().unwrap().remove(0);
+            async move {
+                (
+                    axum::http::StatusCode::OK,
+                    [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                    xml,
+                )
+            }
+        });
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let client = GridClient {
+            endpoint: format!("{base}/grid"),
+        };
+        let scope = Uuid::nil();
+
+        // The five `result` faces, in the order the bodies are queued.
+        assert_eq!(
+            client
+                .region_id_by_position(scope, 256_000, 256_000)
+                .await
+                .unwrap(),
+            Some(home),
+            "the dashed cell the constructor takes"
+        );
+        assert_eq!(
+            client
+                .region_id_by_position(scope, 256_000, 256_000)
+                .await
+                .unwrap(),
+            None,
+            "the braced cell the constructor throws on is the connector's null"
+        );
+        assert_eq!(
+            client
+                .region_id_by_position(scope, 256_000, 256_000)
+                .await
+                .unwrap(),
+            Some(home),
+            "the space-padded cell the constructor takes"
+        );
+        assert_eq!(
+            client
+                .region_id_by_position(scope, 256_000, 256_000)
+                .await
+                .unwrap(),
+            None,
+            "a text of fewer than 32 characters"
+        );
+        assert_eq!(
+            client
+                .region_id_by_position(scope, 256_000, 256_000)
+                .await
+                .unwrap(),
+            Some(Uuid::nil()),
+            "a region whose RegionID the constructor leaves at UUID.Zero"
+        );
+
+        // The three walk faces. The braced one throws out of the pin's walk, so
+        // the connector's catch answers the empty list and not a shorter one.
+        assert_eq!(
+            client.default_region_ids(scope).await.unwrap(),
+            vec![home, default],
+            "two dashed cells, in the reply's order"
+        );
+        assert_eq!(
+            client.default_region_ids(scope).await.unwrap(),
+            Vec::<Uuid>::new(),
+            "the throw empties the whole list"
+        );
+        assert_eq!(
+            client.default_region_ids(scope).await.unwrap(),
+            vec![home, Uuid::nil()],
+            "a region left at UUID.Zero keeps its place"
+        );
+
+        let request = recorded.lock().unwrap().clone();
+        assert!(request.starts_with("/grid "), "{request}");
+        assert!(request.contains("METHOD=get_default_regions"), "{request}");
+        assert!(request.contains(&format!("SCOPEID={scope}")), "{request}");
+        serving.abort();
+    }
+
     /// `GetGridUserInfo`'s `Home*` read behind `TeleportHome` (1722): the
     /// form the connector posts, the fields read back out of the map the
     /// pin's `TryParse` reads (IGridUserService.cs 58-63), and the null leg
