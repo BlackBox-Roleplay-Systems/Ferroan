@@ -37,7 +37,7 @@
 //! parameter: 0 for a packet rez (`InventoryAccessModule.cs` 1114), the call's
 //! own for a script's (`Scene.Inventory.cs` 3472). A job whose object carried
 //! no LSL item hands over an empty list and the walk does not run, which is the
-//! common case and the one every existing recording holds.
+//! common case and the one every recording but the `scripted` section holds.
 //!
 //! A lookup that fails is the pin's null: `AssetService.Get` answers null for
 //! an asset that is not there and for an outage alike
