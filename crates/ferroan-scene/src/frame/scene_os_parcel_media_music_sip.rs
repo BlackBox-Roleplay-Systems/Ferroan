@@ -153,15 +153,32 @@ impl ParcelUrlField {
 }
 
 /// .NET's `Char.IsWhiteSpace`, which `String.IsNullOrWhiteSpace` (2024, 2049)
-/// tests every code unit of: the three separator categories and the seven
-/// control characters, not Rust's `char::is_whitespace`, which leaves out
-/// U+001C to U+001F.
+/// tests every code unit of. **Measured, not derived**: the pin's
+/// `Directory.Build.props` targets `net10.0`, this host holds the 10.0.15
+/// runtime and only that one, and over every code unit from U+0000 to U+3000 it
+/// answers true for the twenty-five Unicode `White_Space` code units and for
+/// nothing else — U+001C to U+001F are **not** among them and U+0085 is, so a
+/// text of those four control characters reaches the `else` arm and the
+/// absolute-`Uri` constructor, not the blank arm.
+///
+/// That set is what Rust's `char::is_whitespace` reads, so the two agree at
+/// every code unit; the test below checks the agreement rather than assuming
+/// it. This function is kept because the blank arm's rule is the pin's and not
+/// Rust's: a runtime that moved either would move this line and leave the call
+/// site reading as the port it is.
 fn net_is_whitespace(c: char) -> bool {
     matches!(
         c,
-        '\t' | '\n' | '\u{000b}' | '\u{000c}' | '\r' | '\u{001c}'..='\u{001f}' | '\u{0085}'
-            | '\u{00a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}'
-            | '\u{202f}' | '\u{205f}' | '\u{3000}' | ' '
+        '\t' | '\n'
+            | '\u{000b}'
+            | '\u{000c}'
+            | '\r'
+            | ' '
+            | '\u{0085}'
+            | '\u{00a0}'
+            | '\u{1680}'
+            | '\u{2000}'
+            ..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
     )
 }
 
@@ -244,8 +261,11 @@ impl Scene {
     /// left untouched and sends nothing, the pin's `catch` logging and
     /// returning before `UpdateLandObject`; text it accepts is stored and
     /// sends. The first arm's blank test is .NET's
-    /// `String.IsNullOrWhiteSpace`, so the seven Unicode spaces the probe
-    /// measures empty the field here and throw there — the test runs first.
+    /// `String.IsNullOrWhiteSpace`, so the four blank texts the `Uri` probe
+    /// measured — `""`, `"   "`, `"\t"`, `"\r\n "` — empty the field here and
+    /// throw there, and the blank test runs first so the constructor never sees
+    /// them. What counts as blank is [`net_is_whitespace`]'s measured table and
+    /// not the four texts, which is the test in this module's own `tests`.
     fn land_set_parcel_url(&mut self, local_id: i32, url: &str, field: ParcelUrlField) {
         // `String.IsNullOrWhiteSpace(url)` (2024 / 2049): true for the empty
         // text and for a text of nothing but whitespace, which is the arm that
@@ -377,46 +397,67 @@ impl Scene {
 mod tests {
     use super::*;
 
-    /// The twenty-nine code units .NET's `Char.IsWhiteSpace` answers true for,
-    /// listed from the Unicode `White_Space` property and the five control
-    /// characters .NET counts and Unicode does not (U+001C to U+001F and
-    /// U+0085). This is the table [`net_is_whitespace`] has to agree with and
-    /// not a copy of its match, so the scan below reads a wrong answer as a
-    /// wrong answer.
-    const NET_WHITESPACE: [char; 29] = [
-        '\t', '\n', '\u{000b}', '\u{000c}', '\r', '\u{001c}', '\u{001d}', '\u{001e}', '\u{001f}',
-        ' ', '\u{0085}', '\u{00a0}', '\u{1680}', '\u{2000}', '\u{2001}', '\u{2002}', '\u{2003}',
-        '\u{2004}', '\u{2005}', '\u{2006}', '\u{2007}', '\u{2008}', '\u{2009}', '\u{200a}',
-        '\u{2028}', '\u{2029}', '\u{202f}', '\u{205f}', '\u{3000}',
+    /// The twenty-five code units `Char.IsWhiteSpace` answers true for over
+    /// U+0000 to U+3000, **measured on .NET 10.0.15 for Linux** — the runtime
+    /// the pin's `net10.0` target runs on this host, and the only one it holds —
+    /// and not derived from Unicode's `White_Space` property by hand. This is
+    /// the table [`net_is_whitespace`] has to agree with and not a copy of its
+    /// match, so the scan below reads a wrong answer as a wrong answer.
+    const DOTNET_WHITE_SPACE: [char; 25] = [
+        '\t', '\n', '\u{000b}', '\u{000c}', '\r', ' ', '\u{0085}', '\u{00a0}', '\u{1680}',
+        '\u{2000}', '\u{2001}', '\u{2002}', '\u{2003}', '\u{2004}', '\u{2005}', '\u{2006}',
+        '\u{2007}', '\u{2008}', '\u{2009}', '\u{200a}', '\u{2028}', '\u{2029}', '\u{202f}',
+        '\u{205f}', '\u{3000}',
     ];
 
     /// `String.IsNullOrWhiteSpace` (2024, 2049) tests every code unit of the
     /// argument with `Char.IsWhiteSpace`, so the blank arm of both setters turns
-    /// on that table and not on Rust's. The scan runs the whole of U+0000 to
-    /// U+3000 — every code unit the table reaches — and the two rows that
-    /// matter are called out: the five .NET counts and `char::is_whitespace`
-    /// does not, which is where a port to Rust's own predicate would change
-    /// what empties a parcel field, and the two separators people mistake for
-    /// whitespace, which neither counts.
+    /// on that measurement and not on an assumption about it. The scan runs the
+    /// whole of U+0000 to U+3000 — every code unit the table reaches — and reads
+    /// two answers against the table at each one: the port's, and Rust's own
+    /// `char::is_whitespace`, which the measurement says agrees and which a
+    /// later Rust or a later runtime could move. Three rows beside the scan are
+    /// called out because each is a way the table could be wrong and read right:
+    /// U+001C to U+001F, which an older .NET answered true and this one does not,
+    /// so a text of them reaches the absolute-`Uri` constructor and not the blank
+    /// arm; U+0085, which both count and which is therefore no divergence; and
+    /// U+200B and U+FEFF, the two separators people mistake for whitespace and
+    /// which neither counts.
     #[test]
-    fn the_blank_test_is_the_dotnet_table_and_not_rusts() {
+    fn the_blank_test_is_the_measured_dotnet_table_and_rust_agrees() {
         for code in 0..=0x3000u32 {
-            let Some(c) = char::from_u32(code) else { continue };
+            let Some(c) = char::from_u32(code) else {
+                continue;
+            };
+            let measured = DOTNET_WHITE_SPACE.contains(&c);
             assert_eq!(
                 net_is_whitespace(c),
-                NET_WHITESPACE.contains(&c),
-                "U+{code:04X} is not what Char.IsWhiteSpace answers"
+                measured,
+                "U+{code:04X} is not what Char.IsWhiteSpace answers on 10.0.15"
+            );
+            assert_eq!(
+                c.is_whitespace(),
+                measured,
+                "U+{code:04X} is where Rust's predicate and the pin's part company"
             );
         }
-        for c in ['\u{001c}', '\u{001d}', '\u{001e}', '\u{001f}', '\u{0085}'] {
-            assert!(net_is_whitespace(c), "{c:?} empties the field on the pin");
-            assert!(!c.is_whitespace(), "{c:?} is not a Rust whitespace");
+        for c in ['\u{001c}', '\u{001d}', '\u{001e}', '\u{001f}'] {
+            assert!(
+                !net_is_whitespace(c),
+                "{c:?} empties the field here where the pin tests it as a Uri"
+            );
+            assert!(!c.is_whitespace(), "{c:?} is not a Rust whitespace either");
         }
+        assert!(net_is_whitespace('\u{0085}'));
+        assert!(
+            '\u{0085}'.is_whitespace(),
+            "U+0085 is White_Space and both read it"
+        );
         for c in ['\u{200b}', '\u{feff}'] {
-            assert!(!net_is_whitespace(c), "{c:?} is Cf and not Zs");
+            assert!(!net_is_whitespace(c), "{c:?} is Cf and not a separator");
             assert!(!c.is_whitespace(), "{c:?} is not Rust whitespace either");
         }
-        assert_eq!(NET_WHITESPACE.len(), 29);
+        assert_eq!(DOTNET_WHITE_SPACE.len(), 25);
     }
 
     /// The two names the pin's own log line carries (`"[LAND OBJECT]:
