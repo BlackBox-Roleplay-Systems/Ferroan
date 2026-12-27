@@ -1122,17 +1122,20 @@ fn the_contents_cache_leaves_with_its_part() {
     );
 }
 
-/// A stored code the two name tables do not reach answers the empty string, and
-/// not the name of a code its low byte happens to match. The pin casts
-/// `item.Type`, an `int` at `TaskInventoryItem.cs` 105, to the package's
-/// `AssetType` at 1643 and indexes the package's own array with it, so a code
-/// past the table's end throws there; Ferroan answers empty for both halves
-/// rather than throw, as the module note and the crate entry both say. That claim
-/// only holds if the match is on the whole `i32`: 263's low byte is the notecard's
-/// 7, so a match on the low byte answers `notecard` for a code the package never
-/// names, and the note is false while the test above it is green. Both tables are
-/// read here on the recording's own notecard item with 263 put in each of its two
-/// type fields, which is one item and so one `type` line and one `inv_type` line.
+/// A stored code the two name tables do not reach answers the empty string here,
+/// and the pin does not. Both package enums are on `sbyte`, read by reflection
+/// out of the restored `OpenMetaverse.Types.dll` 1.2.9, so the casts at 1643 and
+/// 1644 of `item.Type` and `item.InvType`, an `int` each at `TaskInventoryItem.cs`
+/// 105-106, truncate a stored 263 to 7, and both tables name 7 `notecard`
+/// (`Utils._AssetTypeNames` carries 58 entries, `Utils._InventoryTypeNames` 27).
+/// Ferroan matches on the whole `i32` and answers empty, the truncation being
+/// silent loss no viewer's upload produces; `docs/found/Q856.md` carries the
+/// measurement and the decision, and the module note the same. What this test
+/// keeps is the match on the whole code, which is that decision and not a reading
+/// of the pin: the low byte is the pin's own route to a name, so a Ferroan that
+/// took it would answer `notecard` here and this test would fail. Both tables are
+/// read on the recording's own notecard item with 263 put in each of its two type
+/// fields, which is one item and so one `type` line and one `inv_type` line.
 #[test]
 fn a_code_past_the_name_tables_answers_empty_and_not_a_low_byte_match() {
     let fixture = fixture();

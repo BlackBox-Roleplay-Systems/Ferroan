@@ -157,8 +157,8 @@
 //! `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`, BSD-3-Clause, the revision
 //! [REFERENCES.md](../../../../docs/REFERENCES.md) lists for that package. Both
 //! were read by running the package's own functions over every code rather than
-//! by reading a table out of a decompilation, so the empty string an unnamed code
-//! answers and the throw past the array's end are both witnessed; the
+//! by reading a table out of a decompilation, so the empty string an unnamed
+//! code answers and the throw outside the array are both witnessed; the
 //! `inventory_cases` array in `fixtures/xfer/observations.json` checks the whole
 //! text, both tables and the reply's bytes against the pin's own output.
 //!
@@ -268,11 +268,12 @@ fn uint_to_hex_string(value: u32) -> String {
 
 /// `Utils.AssetTypeToString` over the `AssetType` table `OpenMetaverse.Types`
 /// 1.2.9 carries: the lower-case name a viewer reads on an item's `type` line.
-/// The package's table is an array the code indexes, so a code inside it that
-/// names nothing — `MarketplaceFolder` 26 among them, and 9, 14 to 16, 23 and
-/// 27 to 55 besides — answers the empty string there, and answers empty here.
+/// The package's table is `Utils._AssetTypeNames`, an array of 58 entries the
+/// code indexes, so a code inside it that names nothing — `MarketplaceFolder` 26
+/// among them, and 9, 14 to 16, 23 and 27 to 48 and 50 to 55 besides — answers
+/// the empty string there, and answers empty here.
 ///
-/// Past the array's end the package throws an `IndexOutOfRangeException`:
+/// Outside those 58 entries the package throws an `IndexOutOfRangeException`:
 /// `GLTF` 58, `GLTF_bin` 59 and the two negative OpenSimulator codes. Ferroan
 /// does not throw, and answers the empty string for those too rather than a
 /// decimal that is no name the package would ever give; a task inventory holds
@@ -319,14 +320,15 @@ fn asset_type_to_string(asset_type: i32) -> String {
     }
 }
 
-/// `Utils.InventoryTypeToString` over the `InventoryType` table the same package
-/// carries: the lower-case name a viewer reads on an item's `inv_type` line. The
-/// same shape as above — 4, 5, 11 to 14, 16, 21, 23 and 24 answer empty there
-/// because the table names nothing at them, and `GLTF` 27, `GLTF_bin` 28 and
-/// `Unknown` −1 throw past its end. The match is on the whole `i32` for the
-/// reason above: `item.InvType` is an `int` at 106 and the pin casts it to the
-/// package's `InventoryType` at 1644, so a code past the table's end throws
-/// there and answers empty here and not the name of whatever its low byte is.
+/// `Utils.InventoryTypeToString` over `Utils._InventoryTypeNames`, the 27-entry
+/// table the same package carries: the lower-case name a viewer reads on an
+/// item's `inv_type` line. The same shape as above — 4, 5, 11 to 14, 16, 21, 23
+/// and 24 answer empty there because the table names nothing at them, and `GLTF`
+/// 27, `GLTF_bin` 28 and the declared `Unknown` −1 throw outside it. The match is
+/// on the whole `i32` for the reason above: `item.InvType` is an `int` at 106,
+/// `InventoryType` is on `sbyte` too, and the cast at 1644 truncates a stored 263
+/// to 7, which this table names `notecard` as the other one does. Ferroan answers
+/// empty there instead, by the same decision and for the same reason.
 fn inventory_type_to_string(inv_type: i32) -> String {
     match inv_type {
         0 => "texture".to_owned(),
