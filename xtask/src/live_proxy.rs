@@ -177,15 +177,23 @@ impl Proxies {
 /// backlog ends at the reply deadline and reads as something else. Holding the
 /// socket shuts both doors: a socket that bound and never listens answers a
 /// connect with a refusal, and no other bind is given the number while it is
-/// held. [`refused`] asks this host what a held port answers and keeps the
-/// holder only where the answer is a refusal, so a host that answers otherwise
-/// falls back to the dropped socket and loses nothing it had.
+/// held.
+///
+/// The holder is therefore never given up. [`refused`] asks this host what a
+/// held port answers and **stops the draw** where the answer is not a refusal,
+/// rather than falling back to the socket dropped as it was: that fallback is
+/// the race this helper exists to shut. A socket released because a probe timed
+/// out hands its number to the next bind, and whoever takes it listens — the
+/// proxy's connect succeeds, the stranger reads the request and closes, and the
+/// run ends on something other than the refusal it asked for. A host that will
+/// not refuse a held port is a host this harness cannot draw on, and it is told
+/// so by name instead of being handed a number it cannot reserve.
 ///
 /// The number comes back beside the holder, and the caller keeps the holder to
 /// the end of the run that drew it, past every connect that asks for the
 /// refusal.
 #[cfg(test)]
-fn closed_upstream(taken: &[SocketAddr]) -> (SocketAddr, Option<tokio::net::TcpSocket>) {
+fn closed_upstream(taken: &[SocketAddr]) -> (SocketAddr, tokio::net::TcpSocket) {
     for _ in 0..32 {
         let socket = tokio::net::TcpSocket::new_v4().unwrap();
         socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -193,30 +201,50 @@ fn closed_upstream(taken: &[SocketAddr]) -> (SocketAddr, Option<tokio::net::TcpS
         if taken.contains(&address) {
             continue;
         }
-        // Held only where this host refuses a connect to it; [`refused`] says
-        // why the wait is short and what the fallback loses.
-        let hold = if refused(address, Duration::from_secs(1)) {
-            Some(socket)
-        } else {
-            drop(socket);
-            None
-        };
-        return (address, hold);
+        refused(address);
+        return (address, socket);
     }
     panic!("closed upstream collided with a proxy listen port");
 }
 
-/// Whether a connect to `address` is refused here, within `wait`.
-///
-/// A refusal comes back at once from the loopback. The wait is short and only
-/// ever spent on a host that does not refuse, where the draw falls back to the
-/// dropped socket; it is not a bound on anything that comes from outside.
+/// How many times a connect that has not answered inside its wait is asked
+/// again before the draw stops. The first connect to a number this process has
+/// just bound can be spent on the bind still being seen by the host, so one
+/// unanswered probe is not yet an answer.
 #[cfg(test)]
-fn refused(address: SocketAddr, wait: Duration) -> bool {
-    matches!(
-        std::net::TcpStream::connect_timeout(&address, wait),
-        Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused
-    )
+const PROBE_ATTEMPTS: usize = 3;
+
+/// Confirm that a connect to `address` is refused here, or stop the draw.
+///
+/// A refusal comes back at once from the loopback. The wait is short and is
+/// only ever spent on a host that does not answer at once; it is not a bound on
+/// anything that comes from outside.
+///
+/// A host that answers otherwise is not worked around. Releasing the socket
+/// would hand the number to the next bind and let a stranger answer the connect
+/// the run asks for, so the draw fails here and names the address and the
+/// answer instead.
+#[cfg(test)]
+fn refused(address: SocketAddr) {
+    let wait = Duration::from_secs(1);
+    for attempt in 1..=PROBE_ATTEMPTS {
+        match std::net::TcpStream::connect_timeout(&address, wait) {
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => return,
+            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => continue,
+            answered => panic!(
+                "the closed upstream {address} was answered with {answered:?} on probe \
+                 attempt {attempt} of {PROBE_ATTEMPTS}, so this host does not refuse a \
+                 port held by a socket that bound and never listens, and the draw will \
+                 not hand out a number it cannot reserve"
+            ),
+        }
+    }
+    panic!(
+        "the closed upstream {address} never answered a connect within {PROBE_ATTEMPTS} \
+         probes of {wait:?}, so this host does not refuse a port held by a socket that \
+         bound and never listens, and the draw will not hand out a number it cannot \
+         reserve"
+    );
 }
 
 /// Bind `count` proxy listeners, then one closed upstream per listener.
@@ -225,15 +253,13 @@ fn refused(address: SocketAddr, wait: Duration) -> bool {
 /// is not a listen port, and the caller must not bind port 0 afterwards. The
 /// addresses come back beside the sockets that hold them, so a caller that
 /// hands the addresses to a proxy can still keep the sockets for as long as
-/// its run asks for those addresses to be refused.
+/// its run asks for those addresses to be refused. Every address comes back
+/// with its holder: a draw whose host would not refuse a held port stops the
+/// draw rather than returning a number with nothing keeping it.
 #[cfg(test)]
 pub(crate) fn listeners_and_closed(
     count: usize,
-) -> (
-    Vec<std::net::TcpListener>,
-    Vec<SocketAddr>,
-    Vec<Option<tokio::net::TcpSocket>>,
-) {
+) -> (Vec<std::net::TcpListener>, Vec<SocketAddr>, Vec<tokio::net::TcpSocket>) {
     let listeners: Vec<_> = (0..count)
         .map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap())
         .collect();

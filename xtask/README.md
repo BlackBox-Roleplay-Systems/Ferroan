@@ -116,7 +116,7 @@ The FSAssets live comparison runs both HTTP services with separate file stores a
 
 ## Closed upstreams in the harness's tests
 
-The owned proxies of `live_proxy.rs` serve on listeners that are already bound, and each closed upstream is a bind of port 0 held by a socket that never listens. A dropped number is offered to the next bind, so a test that asks for a refused upstream and drops the socket can be answered by a stranger — another test of the binary, or another process on a busy host — and the refusal the run is about never arrives. The holder is kept only where this host refuses a connect to it, and where it does not, the draw falls back to the socket dropped as before.
+The owned proxies of `live_proxy.rs` serve on listeners that are already bound, and each closed upstream is a bind of port 0 held by a socket that never listens. A dropped number is offered to the next bind, so a test that asks for a refused upstream and drops the socket can be answered by a stranger — another test of the binary, or another process on a busy host — and the refusal the run is about never arrives. The holder is never given up: the draw asks this host what a held port answers, asks again a connect that has not answered inside its one-second wait, and stops where the answer is not a refusal instead of releasing the socket. A released number is taken by whoever binds next, that stranger reads the proxy's request and closes, and the run ends on something other than the refusal it asked for. A host that will not refuse a held port is named in the failure with the address and the answer it gave, because a run handed an unreserved port cannot witness the refusal at all.
 
 ## Phase gate
 

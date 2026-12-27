@@ -5264,7 +5264,7 @@ mod tests {
     ) -> (
         crate::live_proxy::Proxies,
         Vec<PathBuf>,
-        Vec<Option<tokio::net::TcpSocket>>,
+        Vec<tokio::net::TcpSocket>,
     ) {
         let names = ["private", "public", "home", "neighbour"];
         let paths: Vec<PathBuf> = names

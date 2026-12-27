@@ -422,34 +422,66 @@ mod tests {
     ///
     /// Holding the socket closes both doors. A socket that bound and never
     /// listens answers a connect with a refusal, and no bind is given the number
-    /// while it is held. The holder is kept only where this host refuses a
-    /// connect to it, so a host that answers otherwise falls back to the dropped
-    /// socket and loses nothing it had. The caller keeps the holder to the end
-    /// of its test, past every connect that draws on the URL.
-    fn closed_upstream() -> (String, Option<tokio::net::TcpSocket>) {
+    /// while it is held.
+    ///
+    /// The holder is therefore never given up. [`refused`] asks this host what a
+    /// held port answers and **stops the draw** where the answer is not a
+    /// refusal, rather than falling back to the socket dropped as it was: that
+    /// fallback is the race this helper exists to shut. A socket released because
+    /// a probe timed out hands its number to the next bind, and whoever takes it
+    /// listens, so the connect this test asks for is answered by a stranger
+    /// instead of refused. A host that will not refuse a held port is a host
+    /// these tests cannot draw on, and it is told so by name instead of being
+    /// handed a number it cannot reserve.
+    ///
+    /// The caller keeps the holder to the end of its test, past every connect
+    /// that draws on the URL.
+    fn closed_upstream() -> (String, tokio::net::TcpSocket) {
         let socket = tokio::net::TcpSocket::new_v4().expect("a loopback socket");
         socket
             .bind("127.0.0.1:0".parse().expect("a loopback address"))
             .expect("a bound port");
         let address = socket.local_addr().expect("the bound address");
-        // A refusal comes back at once from the loopback. The wait is short and
-        // is only ever spent on a host that does not refuse, where the draw falls
-        // back to the dropped socket.
-        let hold = if refused(address, Duration::from_secs(1)) {
-            Some(socket)
-        } else {
-            drop(socket);
-            None
-        };
-        (format!("http://{address}"), hold)
+        refused(address);
+        (format!("http://{address}"), socket)
     }
 
-    /// Whether a connect to `address` is refused here, within `wait`.
-    fn refused(address: std::net::SocketAddr, wait: Duration) -> bool {
-        matches!(
-            std::net::TcpStream::connect_timeout(&address, wait),
-            Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused
-        )
+    /// How many times a connect that has not answered inside its wait is asked
+    /// again before the draw stops. The first connect to a number this process
+    /// has just bound can be spent on the bind still being seen by the host, so
+    /// one unanswered probe is not yet an answer.
+    const PROBE_ATTEMPTS: usize = 3;
+
+    /// Confirm that a connect to `address` is refused here, or stop the draw.
+    ///
+    /// A refusal comes back at once from the loopback. The wait is short and is
+    /// only ever spent on a host that does not answer at once; it is not a bound
+    /// on anything that comes from outside.
+    ///
+    /// A host that answers otherwise is not worked around. Releasing the socket
+    /// would hand the number to the next bind and let a stranger answer the
+    /// connect this test asks for, so the draw fails here and names the address
+    /// and the answer instead.
+    fn refused(address: std::net::SocketAddr) {
+        let wait = Duration::from_secs(1);
+        for attempt in 1..=PROBE_ATTEMPTS {
+            match std::net::TcpStream::connect_timeout(&address, wait) {
+                Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => return,
+                Err(error) if error.kind() == std::io::ErrorKind::TimedOut => continue,
+                answered => panic!(
+                    "the closed port {address} was answered with {answered:?} on probe \
+                     attempt {attempt} of {PROBE_ATTEMPTS}, so this host does not refuse a \
+                     port held by a socket that bound and never listens, and the draw will \
+                     not hand out a number it cannot reserve"
+                ),
+            }
+        }
+        panic!(
+            "the closed port {address} never answered a connect within {PROBE_ATTEMPTS} \
+             probes of {wait:?}, so this host does not refuse a port held by a socket that \
+             bound and never listens, and the draw will not hand out a number it cannot \
+             reserve"
+        );
     }
 
     /// A one-path stub that answers what a queue hands it and keeps every

@@ -1221,15 +1221,23 @@ mod tests {
     /// Holding the socket shuts both doors. A socket that bound and never
     /// listens answers a connect with a refusal, and no other bind is given the
     /// number while it is held, so the port stays refused for the whole exchange
-    /// the test makes. [`refused`] asks this host what a held port answers and
-    /// keeps the holder only where the answer is a refusal; a host that answers
-    /// otherwise falls back to the dropped socket, which is the shape this
-    /// helper had, so no host loses a check it already had.
+    /// the test makes.
+    ///
+    /// The holder is therefore never given up. [`refused`] asks this host what a
+    /// held port answers and **stops the draw** where the answer is not a
+    /// refusal, rather than falling back to the socket dropped as it was: that
+    /// fallback is the race this helper exists to shut. A socket released because
+    /// a probe timed out hands its number to the next bind, and whoever takes it
+    /// listens — the proxy's connect succeeds, the stranger reads the request and
+    /// closes, and the exchange ends as `UnexpectedEof` where `ConnectionRefused`
+    /// was asked for. A host that will not refuse a held port is a host this
+    /// family cannot draw on, and it is told so by name instead of being handed a
+    /// number it cannot reserve.
     ///
     /// The number comes back beside the holder, and the caller keeps the holder
     /// to the end of its test, past every connect that draws on the number. The
     /// port is none of `excluded`, the listeners already bound.
-    fn closed_port(excluded: &[SocketAddr]) -> (SocketAddr, Option<tokio::net::TcpSocket>) {
+    fn closed_port(excluded: &[SocketAddr]) -> (SocketAddr, tokio::net::TcpSocket) {
         for _ in 0..32 {
             let socket = tokio::net::TcpSocket::new_v4().unwrap();
             socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -1237,30 +1245,48 @@ mod tests {
             if excluded.contains(&address) {
                 continue;
             }
-            // Held only where this host refuses a connect to it; [`refused`]
-            // says why the wait is short and what the fallback loses.
-            let hold = if refused(address, Duration::from_secs(1)) {
-                Some(socket)
-            } else {
-                drop(socket);
-                None
-            };
-            return (address, hold);
+            refused(address);
+            return (address, socket);
         }
         panic!("closed port collided with a proxy listener");
     }
 
-    /// Whether a connect to `address` is refused here, within `wait`.
+    /// How many times a connect that has not answered inside its wait is asked
+    /// again before the draw stops. The first connect to a number this process
+    /// has just bound can be spent on the bind still being seen by the host, so
+    /// one unanswered probe is not yet an answer.
+    const PROBE_ATTEMPTS: usize = 3;
+
+    /// Confirm that a connect to `address` is refused here, or stop the draw.
     ///
-    /// A refusal comes back at once from the loopback. The wait is short and
-    /// only ever spent on a host that does not refuse, where the draw falls
-    /// back to the dropped socket; it is not a bound on anything that comes
-    /// from outside.
-    fn refused(address: SocketAddr, wait: Duration) -> bool {
-        matches!(
-            std::net::TcpStream::connect_timeout(&address, wait),
-            Err(error) if error.kind() == io::ErrorKind::ConnectionRefused
-        )
+    /// A refusal comes back at once from the loopback. The wait is short and is
+    /// only ever spent on a host that does not answer at once; it is not a bound
+    /// on anything that comes from outside.
+    ///
+    /// A host that answers otherwise is not worked around. Releasing the socket
+    /// would hand the number to the next bind and let a stranger answer the
+    /// connect this test asks for, so the draw fails here and names the address
+    /// and the answer instead.
+    fn refused(address: SocketAddr) {
+        let wait = Duration::from_secs(1);
+        for attempt in 1..=PROBE_ATTEMPTS {
+            match std::net::TcpStream::connect_timeout(&address, wait) {
+                Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => return,
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => continue,
+                answered => panic!(
+                    "the closed port {address} was answered with {answered:?} on probe \
+                     attempt {attempt} of {PROBE_ATTEMPTS}, so this host does not refuse a \
+                     port held by a socket that bound and never listens, and the draw will \
+                     not hand out a number it cannot reserve"
+                ),
+            }
+        }
+        panic!(
+            "the closed port {address} never answered a connect within {PROBE_ATTEMPTS} \
+             probes of {wait:?}, so this host does not refuse a port held by a socket that \
+             bound and never listens, and the draw will not hand out a number it cannot \
+             reserve"
+        );
     }
 
     #[tokio::test]
