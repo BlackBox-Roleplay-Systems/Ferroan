@@ -1540,6 +1540,13 @@ fn ossl_attach_allowed_sections_run() {
 // recorded section carries and the call is reached through the same LSL, binding
 // and scene dispatch the recorded sections reach it through.
 //
+// Two more drives sit under this heading and close a gap of the count's own,
+// neither a landing: the parse refusal at 14013, which both count sections miss
+// because their one fixture's three keys are all UUIDs, and the bound above the
+// byte the wearer's list stores, which no section reaches because its largest
+// point is the text "42". Both wear at Chest and ask over a grant no recorded
+// section carries, and neither compares a landing.
+//
 // The expected values are the pin's. The two positioned drops land where the
 // recording's `allow-drop-at` section lands, at the same two literals its head
 // carries, and the force detach ends `group gone` where that section ends it.
@@ -2016,5 +2023,90 @@ fn ossl_attach_count_refuses_an_avatar_that_is_not_a_uuid() {
         ],
         "the count-bad-avatar drive said {said:?} and the pin answers the empty list for a \
          key it cannot parse and the pair for one it can"
+    );
+}
+
+/// `osGetNumberOfAttachments` over a point above the byte the wearer's list
+/// stores. The pin appends the point it was asked for and then
+/// `target.GetAttachments((uint)point).Count` (14019-14020), and that comparison
+/// is a `uint` against `SceneObjectGroup.AttachmentPoint`, whose setter stores a
+/// byte (`SceneObjectGroup.cs` 445-458 over `ScenePresence.cs` 5893-5910): a
+/// point above 255 can never equal one, so it answers 0 however much is worn,
+/// and the handler's bound is that fact and not a narrowing cast. 257 is the
+/// number below because 256 + Chest is the first point whose narrow form lands
+/// on a worn point: a handler that wrote `point as u8` would wrap 257 onto Chest
+/// and answer this drive's own wear, where the pin answers 0.
+///
+/// No recorded section asks one. The two count sections run a single fixture,
+/// whose largest point is the text `"42"` and whose `BAD` is declared at its
+/// head and never asked, so this is the only drive of the bound.
+///
+/// No point in `LastValid + 1..=255` is asked beside it, and not for want of
+/// one. Such a point with nothing worn at it answers 0 under the byte bound and
+/// under any tighter bound alike, so the say could not redden a mutation; a
+/// point above `LastValid` can be worn, 12962 casting a script's point with no
+/// bound of its own, but seating one is the attach path's question and not this
+/// handler's, and the Chest say below already witnesses that the lookup runs for
+/// a point the handler did not bound away.
+#[test]
+fn ossl_attach_count_answers_zero_above_the_byte_the_list_stores() {
+    let (recording, _seen) = oa_recording();
+    let chest = recording.chest;
+    let body = format!(
+        "        list asked = osGetNumberOfAttachments(\"{wearer}\", [{chest}, 257]);\n        \
+         llSay(0, \"n \" + (string)llGetListLength(asked));\n        \
+         llSay(0, \"chest \" + (string)llList2Integer(asked, 0) + \" \" \
+               + (string)llList2Integer(asked, 1));\n        \
+         llSay(0, \"above \" + (string)llList2Integer(asked, 2) + \" \" \
+               + (string)llList2Integer(asked, 3));\n        \
+         llSay(0, \"done\");",
+        wearer = recording.wearer,
+        chest = chest,
+    );
+    let local = oa_local_drive(
+        &recording,
+        "count-above-the-byte",
+        OA_LOCAL_INDEX + 6,
+        "osGetNumberOfAttachments",
+        0,
+        Uuid::nil(),
+        &oa_local_script(
+            "osGetNumberOfAttachments over a point above the byte",
+            &body,
+        ),
+    );
+    assert!(
+        local.run.started,
+        "the count-above-the-byte drive's run was refused and its grant did not hold"
+    );
+    assert!(
+        local.run.kill.is_none(),
+        "the count-above-the-byte drive was killed and the pin's body answers a pair: {:?}",
+        local.run.kill
+    );
+    let said: Vec<String> = local
+        .run
+        .says
+        .iter()
+        .map(|(channel, text)| {
+            assert_eq!(
+                *channel, 0,
+                "the count-above-the-byte drive said on channel {channel} and not on the public one"
+            );
+            String::from_utf8_lossy(text).into_owned()
+        })
+        .collect();
+    assert_eq!(
+        said,
+        vec![
+            "n 4".to_owned(),
+            format!("chest {chest} 1"),
+            "above 257 0".to_owned(),
+            "done".to_owned(),
+        ],
+        "the count-above-the-byte drive said {said:?} and the pin answers the wearer's own count \
+         for Chest, which this drive seats, and 0 for 257, a point above the byte the presence \
+         list stores; 257 narrowing onto Chest and answering 1 is the truncation the bound \
+         refuses"
     );
 }
