@@ -318,6 +318,17 @@ impl TerrainFrame {
         // outside the frame thread reads the stamps the loop writes without
         // waiting on a frame, the shape `stats` and `time_dilation` already use.
         let health = Arc::new(crate::frame_health::FrameHealth::new());
+        // The live god flags (Q858 FIX 3 and FIX 4), one value shared with the
+        // handle for exactly the reason `health` is: the frame thread writes
+        // this at attach, toggle and departure and the region reads it off the
+        // handle for the god-mark pre-check and the group profile override, and
+        // D39 keeps the scene on that thread, so the handle's copy is the only
+        // one the region can reach. Two `LiveGodFlags::new()` calls here would
+        // be two maps that never meet — the region would read `None` for every
+        // agent and refuse every god mark and every override, and no test in
+        // either crate would see it, since the scene's own tests read the scene
+        // and the region's read the handle.
+        let live_god_flags = crate::frame::LiveGodFlags::new();
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
@@ -479,7 +490,7 @@ impl TerrainFrame {
             held_answered_pose: None,
             time_dilation: Arc::clone(&time_dilation),
             health: Arc::clone(&health),
-            live_god_flags: crate::frame::LiveGodFlags::new(),
+            live_god_flags: live_god_flags.clone(),
             script_rez_tx,
             settings_save_tx,
             environment_store_tx,
@@ -623,7 +634,7 @@ impl TerrainFrame {
             watch,
             time_dilation,
             health,
-            live_god_flags: crate::frame::LiveGodFlags::new(),
+            live_god_flags,
             backup_tx,
             backup_rx: Mutex::new(Some(backup_rx)),
             take_rx: Mutex::new(Some(take_rx)),

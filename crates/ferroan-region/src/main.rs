@@ -290,9 +290,11 @@ fn im_region_id_of(
 /// `sp.IsGod` at 2398 for the god mark, and `GodController.UserLevel` at 2562
 /// for the parcel freeze. The first two are different predicates in the pin and
 /// disagree for a grid god who has not turned god mode on
-/// ([`StaffGate::is_god_mode`]); [`god_mark_post`]'s pre-check reads the
-/// second, so what this installs and what the pre-check refuses are the same
-/// answer off the same cached level. The third is the cached level itself and
+/// ([`StaffGate::is_god_mode`]). Since Q858's FIX 3 neither of the first two is
+/// what a mark reads any more: [`god_mark_post`]'s pre-check reads the frame's
+/// `LiveGodFlags` mirror and the frame's own gate reads the viewer's
+/// `GodController`, so what the second rule installs here is left to the
+/// object-owner walk. The third is the cached level itself and
 /// not either fold, because 2562 tests the account number alone: on the
 /// shipped section it refuses a freeze for a grid god at level 200, the level
 /// alone putting them outside 2562's `< 200` test where the second fold would
@@ -1406,10 +1408,14 @@ impl Drop for MarkSlot {
 /// The pin's order is the god test (2398), then the parcel (2405-2415), then
 /// the two service calls (2417, 2422), so a mark the region's rule refuses
 /// spends neither a slot nor an outbound call. The rule 2398 reads is
-/// `sp.IsGod`, the `GodController` flag, and not 1731's `Permissions.IsGod`:
-/// [`StaffGate::is_god_mode`] is the predicate, and it is the one the frame's
-/// installed rule carries, so a mark refused here is refused there and the
-/// viewer hears the alert at 2400 and nothing else.
+/// `sp.IsGod`, the `GodController` flag, and not 1731's `Permissions.IsGod`;
+/// since Q858's FIX 3 this reads it off the frame's `LiveGodFlags` mirror, which
+/// the frame publishes from the viewer's own controller at attach and moves at
+/// every toggle, and not off [`StaffGate::is_god_mode`] or the rule installed on
+/// the parcel map. The frame's own gate reads that same controller, so a mark
+/// refused here is refused there and the viewer hears the alert at 2400 and
+/// nothing else. An agent the frame holds no viewer for reads `None` and is
+/// refused here too, which is the divergence `docs/found/Q858.md` records.
 ///
 /// 2417 and 2422 both short-circuit on `IsNotZero()`, so a region whose two
 /// configured ids are zero — every stock region, whose shipped `[LandManagement]`
@@ -20118,50 +20124,8 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         // Attach the three agents to the frame so the LiveGodFlags mirror can
         // be set for them. The member and owner are not gods, so their flags
         // stay false; the outsider is a god, so its flags are set true.
-        let pose = ferroan_scene::Presence {
-            position: [128.0, 128.0, 25.0],
-            rotation: [0.0, 0.0, 0.0, 1.0],
-            velocity: [0.0; 3],
-            control_flags: 0,
-            draw_distance: 255.0,
-        };
-        let look = Arc::new(ferroan_scene::AvatarLook {
-            first_name: "Test".into(),
-            last_name: "User".into(),
-            title: String::new(),
-            texture: Vec::new(),
-            visual_params: Vec::new(),
-            height: 1.8,
-            hover: 0.0,
-        });
         for (agent, is_god) in [(member, false), (owner, false), (outsider, true)] {
-            let feed = frame.new_feed();
-            let link = ferroan_scene::ViewerLink {
-                feed,
-                seeds_sent: Arc::new(true.into()),
-                circuit_open: Arc::new(true.into()),
-                look: Arc::clone(&look),
-                teleport_flags: 1 << 7,
-                rights: Default::default(),
-                god: ferroan_scene::GodController::new(
-                    if is_god {
-                        ferroan_scene::god_mode::GOD_LEVEL
-                    } else {
-                        0
-                    },
-                    false,
-                    false,
-                ),
-            };
-            frame.attach(agent, link).unwrap().wait().await.unwrap();
-            frame
-                .arrive(agent, pose, [1.0, 0.0, 0.0])
-                .unwrap()
-                .wait()
-                .await
-                .unwrap();
-            // Set the live god flags for the mirror to read.
-            frame.live_god_flags().set(agent, is_god, is_god);
+            attach_viewer(&frame, agent, is_god).await;
         }
 
         let result = group_profile(groups.clone(), plain_staff(), frame.clone(), member, east)
@@ -20284,47 +20248,11 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             groups,
             marks: Arc::new(AtomicUsize::new(MAX_GOD_MARKS)),
         };
-        // Attach the agent to the frame and set its god flag so the mark's
-        // pre-check reads true and the test reaches the bound check.
+        // The pre-check reads the mirror and the frame's own gate reads the
+        // controller on the viewer's link; one attach answers both, and the
+        // test reaches the bound check.
         let agent = Uuid::from_u128(1);
-        let pose = ferroan_scene::Presence {
-            position: [128.0, 128.0, 25.0],
-            rotation: [0.0, 0.0, 0.0, 1.0],
-            velocity: [0.0; 3],
-            control_flags: 0,
-            draw_distance: 255.0,
-        };
-        let look = Arc::new(ferroan_scene::AvatarLook {
-            first_name: "Test".into(),
-            last_name: "User".into(),
-            title: String::new(),
-            texture: Vec::new(),
-            visual_params: Vec::new(),
-            height: 1.8,
-            hover: 0.0,
-        });
-        let feed = frame.new_feed();
-        let link = ferroan_scene::ViewerLink {
-            feed,
-            seeds_sent: Arc::new(true.into()),
-            circuit_open: Arc::new(true.into()),
-            look,
-            teleport_flags: 1 << 7,
-            rights: Default::default(),
-            god: ferroan_scene::GodController::new(
-                ferroan_scene::god_mode::GOD_LEVEL,
-                false,
-                false,
-            ),
-        };
-        frame.attach(agent, link).unwrap().wait().await.unwrap();
-        frame
-            .arrive(agent, pose, [1.0, 0.0, 0.0])
-            .unwrap()
-            .wait()
-            .await
-            .unwrap();
-        frame.live_god_flags().set(agent, true, true);
+        attach_viewer(&frame, agent, true).await;
 
         let before = limit_hits(ferroan_diag::PARCEL_GOD_MARKS, "drop");
         let answer = god_mark_post(frame, &services, agent, 1);
@@ -20399,9 +20327,12 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         wait_packet(&socket, RegionHandshake::ID).await;
         movement(&socket, expect, 2).await;
         wait_arrival(&socket).await;
-        // Set the live god flags so the mark's pre-check reads true. The
-        // agent arrived as a god under the settings, so both flags are true.
-        frame.live_god_flags().set(agent, true, true);
+        // No flag written by hand here. The circuit's own `serve_agent` built
+        // the controller from the shipped gate and the attach published both of
+        // its flags on the mirror the pre-check reads, so what the mark below
+        // takes is the production path's answer and not a fixture's. A hand-set
+        // is what let the two-maps defect below ship: it wrote the handle's map
+        // and the frame wrote the scene's, and this row read the first.
         assert_eq!(
             owners(&frame, agent, &none).await,
             vec![3; 4096],
@@ -20492,6 +20423,146 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             "the presence holds the peer its circuit was reached from, whole and port included"
         );
         harness.finish().await.unwrap();
+    }
+
+    /// Attach `agent` to `frame` as a viewer whose `GodController` reads
+    /// `is_god`, and arrive it on the login pose.
+    ///
+    /// `automatic_gods` fills `m_godlevel` and `m_viewergodlevel` together at
+    /// the rights level (`GodController.cs` 122-126), which is the shape
+    /// `StaffGate::god_controller` builds for a region carrying that key and
+    /// the one both of the region's readers want: the god-mark pre-check takes
+    /// the `is_god` half and the group profile override at
+    /// `LLClientView.cs` 11923-11933 the viewer-ui half. Attach publishes the
+    /// pair off the very controller it stores, in its own `Request::Attach`
+    /// arm, so the mirror carries what the controller answers and nothing here
+    /// restates it — a helper that set the pair by hand could publish a state
+    /// no controller under any settings holds, and the two readers would then
+    /// be proved against a fixture rather than against the flag.
+    ///
+    /// The frame's own `apply_god_mark` gate reads the controller on the
+    /// viewer's link rather than the mirror — the port of
+    /// `LandManagementModule.cs` 2398's `sp.IsGod`, the field
+    /// `GodController.cs` 128 stores on the presence at construction — so a
+    /// mark from an agent the frame holds no viewer for is refused there
+    /// however the mirror reads, and the refusal is the pin's alert at 2399.
+    /// Both halves therefore need a viewer, and this is the one door that
+    /// seats one.
+    async fn attach_viewer(frame: &TerrainFrame, agent: Uuid, is_god: bool) {
+        attach_viewer_with(
+            frame,
+            agent,
+            ferroan_scene::GodController::new(
+                if is_god {
+                    ferroan_scene::god_mode::GOD_LEVEL
+                } else {
+                    0
+                },
+                false,
+                is_god,
+            ),
+        )
+        .await;
+    }
+
+    /// The same attach and arrival for a controller the caller built, which is
+    /// how `a_grid_administrator_who_has_not_toggled_spends_no_slot` seats the
+    /// controller the shipped `[Permissions]` section builds for a grid god at
+    /// level 200 and leaves both flags at zero.
+    async fn attach_viewer_with(
+        frame: &TerrainFrame,
+        agent: Uuid,
+        god: ferroan_scene::GodController,
+    ) {
+        let pose = ferroan_scene::Presence {
+            position: [128.0, 128.0, 25.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0; 3],
+            control_flags: 0,
+            draw_distance: 255.0,
+        };
+        let link = ferroan_scene::ViewerLink {
+            feed: frame.new_feed(),
+            seeds_sent: Arc::new(true.into()),
+            circuit_open: Arc::new(true.into()),
+            look: Arc::new(ferroan_scene::AvatarLook {
+                first_name: "Test".into(),
+                last_name: "User".into(),
+                title: String::new(),
+                texture: Vec::new(),
+                visual_params: Vec::new(),
+                height: 1.8,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+            rights: Default::default(),
+            god,
+        };
+        frame.attach(agent, link).unwrap().wait().await.unwrap();
+        frame
+            .arrive(agent, pose, [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+    }
+
+    /// The mirror is one map and not two (Q858 FIX 3 and FIX 4).
+    ///
+    /// Every writer of it lives on the frame thread and reaches the flags
+    /// through the `Scene` D39 parks there — attach, the toggle and the
+    /// departure — and every reader lives in the region and reaches them
+    /// through the handle. So `open_scene` has to build one `LiveGodFlags` and
+    /// clone it into both, the way it builds `health` and `time_dilation` for
+    /// the same reason. Two independent `LiveGodFlags::new()` calls leave the
+    /// region reading `None` for every agent: [`god_mark_post`]'s pre-check
+    /// refuses every mark before it spends a slot or resolves either service,
+    /// and the group profile override never fires. Neither crate's own tests
+    /// notice, because the scene's read the scene and the region's read the
+    /// handle, and a region test that wrote the pair by hand — which is what
+    /// the five god-mark rows did before this one — proves the readers against
+    /// its own fixture rather than against the frame.
+    ///
+    /// This walks all three writers and reads back through the handle after
+    /// each, with no flag written by hand in between.
+    #[tokio::test]
+    async fn the_mirror_is_one_map_and_not_two() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let agent = Uuid::from_u128(0x858_0101);
+        let mortal = Uuid::from_u128(0x858_0102);
+        attach_viewer(&frame, agent, true).await;
+        attach_viewer(&frame, mortal, false).await;
+        assert_eq!(
+            frame.live_god_flags().get(agent),
+            Some((true, true)),
+            "attach: `automatic_gods` fills both levels, so both halves read on"
+        );
+        assert_eq!(
+            frame.live_god_flags().get(mortal),
+            Some((false, false)),
+            "and a viewer neither mode key admits reads both off"
+        );
+
+        // 5128's toggle. `UpdateGodLevels` 182-195 takes both levels to zero
+        // for a request that does not land on god mode, and the handler
+        // republishes the pair, so the half the pre-check reads is the half
+        // that moves.
+        god_toggle(&frame, agent, false).await;
+        assert_eq!(
+            frame.live_god_flags().get(agent),
+            Some((false, false)),
+            "the toggle republishes the pair the region reads"
+        );
+
+        // The departure removes the entry rather than writing `false` over it,
+        // so a mark from an agent the frame no longer holds is refused by the
+        // `None` and not by a stale yes.
+        let _ = frame.departure(agent).unwrap().wait().await;
+        assert_eq!(
+            frame.live_god_flags().get(agent),
+            None,
+            "and departure takes the agent off the mirror"
+        );
     }
 
     /// Wait for a spawned god-mark resolution to give its slot back, bounded.
@@ -20591,16 +20662,10 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             parcels.set_administrator(Arc::new(move |agent| agent == god));
             parcels.set_god_mode(Arc::new(move |agent| agent == god));
             let local_id = frame.parcels().unwrap().by_local_id(1).unwrap().local_id;
-            scene_call(
-                &frame,
-                god,
-                SceneCall::Arrive(login_pose(), [1.0, 0.0, 0.0]),
-            )
-            .reply()
-            .await
-            .unwrap();
-            // Set the live god flags so the mark's pre-check reads true.
-            frame.live_god_flags().set(god, true, true);
+            // The mark's pre-check reads the mirror and the frame's own gate
+            // reads the controller on the viewer's link, so the god is attached
+            // as a viewer and not only flagged on the mirror.
+            attach_viewer(&frame, god, true).await;
             assert_eq!(
                 owners(&frame, god, members).await,
                 vec![3; 4096],
@@ -20677,47 +20742,11 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
                 marks: Arc::new(AtomicUsize::new(0)),
             };
             let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
-            // Attach the agent and set its god flag so the mark's pre-check
-            // reads true and the test reaches the slot count check.
+            // The pre-check reads the mirror and the frame's own gate reads the
+            // controller on the viewer's link; one attach answers both, and the
+            // test reaches the slot count check.
             let agent = Uuid::from_u128(1);
-            let pose = ferroan_scene::Presence {
-                position: [128.0, 128.0, 25.0],
-                rotation: [0.0, 0.0, 0.0, 1.0],
-                velocity: [0.0; 3],
-                control_flags: 0,
-                draw_distance: 255.0,
-            };
-            let look = Arc::new(ferroan_scene::AvatarLook {
-                first_name: "Test".into(),
-                last_name: "User".into(),
-                title: String::new(),
-                texture: Vec::new(),
-                visual_params: Vec::new(),
-                height: 1.8,
-                hover: 0.0,
-            });
-            let feed = frame.new_feed();
-            let link = ferroan_scene::ViewerLink {
-                feed,
-                seeds_sent: Arc::new(true.into()),
-                circuit_open: Arc::new(true.into()),
-                look,
-                teleport_flags: 1 << 7,
-                rights: Default::default(),
-                god: ferroan_scene::GodController::new(
-                    ferroan_scene::god_mode::GOD_LEVEL,
-                    false,
-                    false,
-                ),
-            };
-            frame.attach(agent, link).unwrap().wait().await.unwrap();
-            frame
-                .arrive(agent, pose, [1.0, 0.0, 0.0])
-                .unwrap()
-                .wait()
-                .await
-                .unwrap();
-            frame.live_god_flags().set(agent, true, true);
+            attach_viewer(&frame, agent, true).await;
 
             let answer = god_mark_post(frame, &services, agent, 1);
             assert!(
@@ -20773,47 +20802,11 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             marks: Arc::new(AtomicUsize::new(0)),
         };
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
-        // Attach the agent and set its god flag so the mark's pre-check
-        // reads true and the test reaches the slot check.
+        // The pre-check reads the mirror and the frame's own gate reads the
+        // controller on the viewer's link; one attach answers both, and the
+        // test reaches the slot check.
         let agent = Uuid::from_u128(1);
-        let pose = ferroan_scene::Presence {
-            position: [128.0, 128.0, 25.0],
-            rotation: [0.0, 0.0, 0.0, 1.0],
-            velocity: [0.0; 3],
-            control_flags: 0,
-            draw_distance: 255.0,
-        };
-        let look = Arc::new(ferroan_scene::AvatarLook {
-            first_name: "Test".into(),
-            last_name: "User".into(),
-            title: String::new(),
-            texture: Vec::new(),
-            visual_params: Vec::new(),
-            height: 1.8,
-            hover: 0.0,
-        });
-        let feed = frame.new_feed();
-        let link = ferroan_scene::ViewerLink {
-            feed,
-            seeds_sent: Arc::new(true.into()),
-            circuit_open: Arc::new(true.into()),
-            look,
-            teleport_flags: 1 << 7,
-            rights: Default::default(),
-            god: ferroan_scene::GodController::new(
-                ferroan_scene::god_mode::GOD_LEVEL,
-                false,
-                false,
-            ),
-        };
-        frame.attach(agent, link).unwrap().wait().await.unwrap();
-        frame
-            .arrive(agent, pose, [1.0, 0.0, 0.0])
-            .unwrap()
-            .wait()
-            .await
-            .unwrap();
-        frame.live_god_flags().set(agent, true, true);
+        attach_viewer(&frame, agent, true).await;
 
         god_mark_post(Arc::clone(&frame), &services, agent, 1);
         // The count is one from the moment the call returns whichever guard is
@@ -20877,14 +20870,24 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
     /// A grid administrator who has not turned god mode on is refused before
     /// the lookup (Q706's review FIX). 2398 reads `sp.IsGod`, the
     /// `GodController` flag, and on the shipped `[Permissions]` section neither
-    /// mode key is on, so the constructor leaves `m_godlevel` at zero
-    /// (`GodController.cs` 116-128); the only thing that moves it is the
-    /// viewer's own toggle — `RequestGodlikePowers` reaches
-    /// `UpdateGodLevels` (161-198) through `RequestGodMode` (213-222) — and
-    /// that packet is not ported. 1731's `Permissions.IsGod` is a different
-    /// rule and still admits this agent, which is the whole of the difference:
+    /// mode key is on, so the constructor leaves both levels at zero
+    /// (`GodController.cs` 116-128); the only thing that moves them is the
+    /// viewer's own toggle — `RequestGodlikePowers` reaches `UpdateGodLevels`
+    /// (161-198) through `RequestGodMode` (213-222), which Q858 ports as
+    /// `apply_request_godlike_powers` — and this agent never asks. 1731's
+    /// `Permissions.IsGod` is a different rule and still admits this agent,
+    /// which is the whole of the difference:
     /// `a_refused_mark_starts_no_resolution` covers a stranger, and this covers
     /// the agent the administrator rule would let through.
+    ///
+    /// The seat is the production one and not a stub, because Q858's FIX 3 moved
+    /// the pre-check onto the frame's mirror and an agent the frame holds no
+    /// viewer for is refused there too — by the divergence
+    /// `docs/found/Q858.md` records, and not by the level. `StaffGate::god_controller`
+    /// over the level the attach path fetched is what `circuit_dispatch.rs`'s
+    /// `serve_agent` carries on the viewer's link, and the attach publishes both
+    /// flags off it, so what the pre-check reads here is the shipped section's
+    /// answer for a grid god and not an empty map.
     ///
     /// The observable is the slot. The alert and the untouched parcel are the
     /// frame's, and `the_mark_refuses_a_grid_administrator_who_has_not_toggled`
@@ -20900,14 +20903,17 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         .unwrap();
         let staff = shipped_permissions_gate();
         let agent = Uuid::from_u128(0xc1);
+        // The level the attach path fetches and hands to `god_controller`, and
+        // the cache the folded rules read; `serve_agent` passes the first.
         staff.note_level(agent, ferroan_region::staff::GOD_USER_LEVEL);
         assert!(
             staff.is_administrator(agent),
             "1731's rule admits a grid god at the level"
         );
+        let god = staff.god_controller(agent, Some(ferroan_region::staff::GOD_USER_LEVEL));
         assert!(
-            !staff.is_god_mode(agent, None),
-            "2398's does not, and it reads the same cached level"
+            !god.is_god() && !god.viewer_ui_god(),
+            "and neither of 2398's flags is on with both mode keys off"
         );
         let services = GodMarkServices {
             // Both ids configured, so an admitted mark would resolve.
@@ -20922,6 +20928,9 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             marks: Arc::new(AtomicUsize::new(0)),
         };
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        // The seat the pre-check reads: the shipped section's controller for a
+        // grid god at level 200, published on the mirror by the attach.
+        attach_viewer_with(&frame, agent, god).await;
         let answer = god_mark_post(frame, &services, agent, 1);
         assert!(matches!(
             answer,
@@ -21148,16 +21157,9 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         // 2392-2488 with only the group valid: 2473-2474 make the configured
         // group the owner and the group ownership, which is what the second
         // branch of `parcel_byte` reads for a member of it.
-        scene_call(
-            &frame,
-            god,
-            SceneCall::Arrive(login_pose(), [1.0, 0.0, 0.0]),
-        )
-        .reply()
-        .await
-        .unwrap();
-        // Set the live god flags so the mark's pre-check reads true.
-        frame.live_god_flags().set(god, true, true);
+        // The mark's own gate reads the controller on the viewer's link, so the
+        // god is attached as a viewer here and not only flagged on the mirror.
+        attach_viewer(&frame, god, true).await;
         let land = ferroan_scene::parcels::god::LandManagementConfig {
             god_parcel_group: group,
             god_parcel_name: "Admin Parcel".into(),
@@ -21215,16 +21217,6 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             .reply()
             .await
             .unwrap();
-    }
-
-    fn login_pose() -> ferroan_client::LoginPose {
-        ferroan_client::LoginPose {
-            position: [128.0, 128.0, 25.0],
-            rotation: [0.0, 0.0, 0.0, 1.0],
-            velocity: [0.0; 3],
-            control_flags: 0,
-            draw_distance: 255.0,
-        }
     }
 
     /// Q624 self-review (check 4): the store's `bakedterrain` row reaches

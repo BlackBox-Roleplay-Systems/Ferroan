@@ -886,8 +886,11 @@ impl StaffGate {
     /// The controller holds the levels from here on and moves them while the
     /// viewer is attached, so this is the constructor's state and not the
     /// state at any later moment. [`Self::is_god_mode`] is still the
-    /// constructor's `IsGod` and not the live flag the region's god-mark gate
-    /// reads; what the toggle does to it is recorded in
+    /// constructor's `IsGod` and not the live flag either of the region's
+    /// god-mark readers takes: since Q858's FIX 3 and FIX 4 the pre-check and
+    /// the group profile override read the frame's `LiveGodFlags` mirror, which
+    /// the frame publishes off a controller built here at attach and moves off
+    /// it at every toggle. What the toggle does is recorded in
     /// [docs/found/Q858.md](../../../docs/found/Q858.md).
     pub fn god_controller(&self, agent: Uuid, level: Option<i32>) -> ferroan_scene::GodController {
         ferroan_scene::GodController::new(
