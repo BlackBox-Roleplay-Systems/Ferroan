@@ -484,11 +484,11 @@ fn actor_clamps_scale(
 /// the **group's** flags and attachment state. `ApplyPhysicsToParts`
 /// (`SceneObjectGroup.cs` 3163–3188 at Pin10 `7dbaf74dd6`) hands a group of
 /// more than one part `m_rootPart.GetEffectiveObjectFlags()` to the root and to
-/// every member, and `ClampScale` (3252, reached at 5042) picks its bound from
-/// that same flag, so a child's own physics flag never reaches the choice: a
-/// physical root clamps a collidable child with the physical bounds whether or
-/// not the child is physical itself. `is_root` is the part's role in the group,
-/// not a fact about its shape.
+/// every member, and `ClampScale` (`SceneObjectPart.cs` 3252, reached at 5042)
+/// picks its bound from that same flag, so a child's own physics flag never
+/// reaches the choice: a physical root clamps a collidable child with the
+/// physical bounds whether or not the child is physical itself. `is_root` is
+/// the part's role in the group, not a fact about its shape.
 fn clamp_actor_scale(
     part: &mut ObjectPart,
     is_root: bool,
@@ -5226,7 +5226,7 @@ impl StoredScene {
     /// through the merge below — a merge the pin runs on `LinkObjects`, not on
     /// the rez path, which never reaches it: the private `LinkPartsToGroup`
     /// 4277 has one caller, `LinkToGroup` 4269, and that is reached only from
-    /// `LinkObjects` (`SceneGraph.cs` 1986), the upload link
+    /// `LinkObjects` (`SceneGraph.cs` 1940) at its 1986 call, the upload link
     /// (`UploadObjectAssetModule.cs` 289) and the script link APIs
     /// (`LSL_Api.cs` 4983 and 5077).
     ///

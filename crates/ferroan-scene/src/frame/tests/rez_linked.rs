@@ -1121,13 +1121,13 @@ fn clamped_scales(root_flags: u32, child_flags: u32) -> ([f32; 3], [f32; 3]) {
 /// `ApplyPhysicsToParts` (`SceneObjectGroup.cs` 3163–3188 at Pin10
 /// `7dbaf74dd6`) hands a group of more than one part
 /// `m_rootPart.GetEffectiveObjectFlags()` to the root and then to every member,
-/// and `ClampScale` (3252, reached from `AddToPhysics` at 5042) picks the
-/// physical or the non-physical bound from that same flag. So a physical root
-/// clamps a collidable 20 m child to the 10 m physical maximum even when the
-/// child's own flag is clear. `ClampPrimSize`'s loop (`SceneGraph.cs`
-/// 474–487) runs first and takes the non-physical bounds for every part; this
-/// frame holds it off, as the fixture's `Scene` does, so what the two scales
-/// below carry is the actor clamp alone.
+/// and `ClampScale` (`SceneObjectPart.cs` 3252, reached from `AddToPhysics`
+/// at 5042) picks the physical or the non-physical bound from that same flag.
+/// So a physical root clamps a collidable 20 m child to the 10 m physical
+/// maximum even when the child's own flag is clear. `ClampPrimSize`'s loop
+/// (`SceneGraph.cs` 474–487) runs first and takes the non-physical bounds for
+/// every part; this frame holds it off, as the fixture's `Scene` does, so what
+/// the two scales below carry is the actor clamp alone.
 ///
 /// [fixtures/prim-scale/pin8-scales.txt](../../../../../fixtures/prim-scale/pin8-scales.txt)
 /// records the pin's own answer for exactly this pair — the `physical-link`
