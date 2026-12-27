@@ -51,10 +51,14 @@
 //! created, so an estate write that moves the flag between two rezzes governs
 //! both and a re-enabled region starts the next rez's scripts again. The frame
 //! thread owns the model (D39), so the read is a request like any other this
-//! worker makes, made after the placement and before the walk — the moment the
-//! pin's own read falls in. A job whose list is empty costs no read. A frame
-//! that has stopped answers nothing and this worker starts no script then, the
-//! scene that would have received them being gone with it.
+//! worker makes, made after the placement and before the walk. The pin's read
+//! falls earlier still, inside the placement itself (`Scene.Inventory.cs`
+//! 3472), and Ferroan has nowhere to put its own: the frame does no I/O, so
+//! this worker is the only thread that can start a script, and a write landing
+//! between the two governs the walk here where the pin applied the earlier
+//! value. A job whose list is empty costs no read. A frame that has stopped
+//! answers nothing and this worker starts no script then, the scene that would
+//! have received them being gone with it.
 //!
 //! A lookup that fails is the pin's null: `AssetService.Get` answers null for
 //! an asset that is not there and for an outage alike
@@ -155,16 +159,16 @@ async fn run(
         if hand_off.is_empty() {
             continue;
         }
-        // The pin's gate, read where the pin reads it. `CreateScriptInstance`
-        // tests `RegionInfo.RegionSettings.DisableScripts` per script instance
-        // (`SceneObjectPartInventory.cs` 494), so the flag this walk runs under
-        // is the frame's live one and not a value the region read when it
-        // opened: an estate write between two rezzes governs the second, and a
-        // re-enabled region starts the next rez's scripts again. The frame
-        // thread owns the model (D39) and answers the read like any other
-        // request this worker makes, and the read costs nothing on the job that
-        // hands over no script. Both refusals below mean one thing — the frame
-        // has stopped — and a rez whose scene is gone starts nothing: the
+        // The pin's gate, read per rez instead of per region.
+        // `CreateScriptInstance` tests `RegionInfo.RegionSettings.DisableScripts`
+        // per script instance (`SceneObjectPartInventory.cs` 494), so the flag
+        // this walk runs under is the frame's live one and not a value the
+        // region read when it opened: an estate write between two rezzes governs
+        // the second, and a re-enabled region starts the next rez's scripts
+        // again. The frame thread owns the model (D39) and answers the read like
+        // any other request this worker makes, and the read costs nothing on the
+        // job that hands over no script. Both refusals below mean one thing — the
+        // frame has stopped — and a rez whose scene is gone starts nothing: the
         // walk's own calls would fail on that frame, and guessing the flag
         // instead of reading it is not a default a shutdown should fold into.
         let scripts_disabled = match frame.region_info_state() {
