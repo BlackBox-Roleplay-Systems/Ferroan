@@ -122,6 +122,23 @@ pub const UDP_UNACKED: &str = "udp.unacked";
 pub const UDP_RETRIES: &str = "udp.retries";
 pub const CLIENT_CHAT_QUEUE: &str = "client.chat-queue";
 pub const CLIENT_GROUP_UPDATES: &str = "client.group-updates";
+/// The group request bridges one circuit may have in flight (Q758): the 368
+/// activate, the 237 name lookup, the 375 title list and the 351 profile. C#
+/// registers all four async (`LLClientView.cs` 8534 and 8680-8683) and runs them
+/// on the client's `m_asyncPacketProcess` job queue, bounded at 5000 jobs per
+/// client and dropped past that (`JobEngine.cs` 66, 182-215). Every Ferroan
+/// bridge holds one or two HTTP calls with 30 s timeouts, so the per-circuit cap
+/// is much tighter. This counts a different queue from `client.group-updates`,
+/// which is the 386's and whose bound Q745 chose.
+pub const CLIENT_GROUP_REQUESTS: &str = "client.group-requests";
+/// The `UUIDNameBlock` entries one `UUIDGroupNameRequest` (237) carries. The
+/// pin's handler walks the packet's block list with no bound
+/// (`LLClientView.cs` 8967-8981) and fires one group lookup per entry, so an
+/// unbounded list is an unbounded fan-out from a single datagram on a remote
+/// connector. Ferroan's own bound under AGENTS.md section 6; the pin has no
+/// counterpart, and a request past it is refused whole rather than answered
+/// partway.
+pub const CLIENT_GROUP_NAMES: &str = "client.group-names";
 /// A server-initiated teleport command dropped for an agent whose circuit
 /// seat queue is full (Q482c). The pin's `EntityTransferModule.Teleport` and
 /// `TeleportHome` run synchronously and have no queue; Ferroan's frame-to-
@@ -1277,6 +1294,11 @@ pub const LIVE_PORT_BASE: &str = "live.port-base";
 pub const CAPTURE_WRITER_QUEUE: &str = "capture.writer-queue";
 pub const CAPTURE_FILE_BYTES: &str = "capture.file-bytes";
 pub const LIVE_LOG_BYTES: &str = "live.log-bytes";
+/// The bytes one `--physics` witness reads as evidence (Q842c): the harness's
+/// process capture and, for a C# region, each region Serilog file its window
+/// measured, counted together because the witness concatenates them. Each read
+/// is bounded before it allocates and the refusal names this id.
+pub const LIVE_PHYSICS_LOG_BYTES: &str = "live.physics-log-bytes";
 pub const LIVE_HG_LOG_BYTES: &str = "live.hg-log-bytes";
 /// One probe reply the hypergrid pair's recording reads from a grid's Robust
 /// (Q37a1b): the read stops at the bound and refuses past it.

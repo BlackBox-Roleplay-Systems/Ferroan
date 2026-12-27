@@ -10382,9 +10382,10 @@ impl RegionScene {
     /// (1660); the vectors survive a body recreate (1606-1610). Returns whether
     /// the part took it: false for a vector that is not a number (the actor's
     /// guard rejects and keeps the last, 1659) or a local the scene does not
-    /// hold. The LSL side that calls this in production is Phase 4 (Q464); the
-    /// recording and this row's tests are the callers until then.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// hold. Q464 (P4.G8.1) is the LSL caller this row named, through
+    /// [`crate::Physics::set_scene_prim_script_force`] in `thread.rs`; the
+    /// recording and this row's tests were the callers until then, so the
+    /// `cfg_attr(not(test), allow(dead_code))` it carried is gone with them.
     pub(crate) fn set_script_force(
         &mut self,
         local: u32,
@@ -10446,8 +10447,8 @@ impl RegionScene {
     /// `JoltPrim.SetScriptTorque` (`JoltPrim.cs` 1640-1655, Pin9), as
     /// [`Self::set_script_force`] is for the force: the region-axes torque, the
     /// prim-frame copy for a local one, the root forward and the set membership
-    /// on the pair.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// on the pair. Q464 (P4.G8.1) reaches it through
+    /// [`crate::Physics::set_scene_prim_script_torque`], as it does the force.
     pub(crate) fn set_script_torque(
         &mut self,
         local: u32,
@@ -37373,8 +37374,11 @@ mod tests {
     /// the backend stores the quotient (`JoltPhysicsBackend.cs` 4453-4459). The
     /// pin forms that quotient as one reciprocal multiplied into every lane, not
     /// lane by lane, so — as the push's asked speed is not the speed — the driver
-    /// forms the product and divides it back through `vehicle_math::div_scalar`,
-    /// the port of that operator, and not through Rust's `/`.
+    /// forms the product and hands the seam the force, and the division is
+    /// `ConstantForce::set`'s own, through `vehicle_math::div_scalar`, the port
+    /// of that operator, and not through Rust's `/`. Q464 (P4.G8.1) gave the seam
+    /// the force and the flag, so the round trip the driver used to form moved
+    /// into the port and the bits the recording compares are the same bits.
     #[derive(Clone, Copy)]
     struct AvatarForce {
         /// The newtons per kilogram the attachment asks for, in the region axes:
@@ -37619,33 +37623,39 @@ mod tests {
         physics
             .set_scene_character_buoyancy(handle, spec.buoyancy)
             .expect("buoyancy");
-        // Q174 (P3.26): the attachment's constant force, set once after the create
-        // and before any step, as the scenario's Setup does
-        // (`AvatarForceScenarios.cs` 126-127). The force is the avatar's mass
-        // times an acceleration in the region axes; `PushConstantForce`
-        // (`JoltCharacter.cs` 491-497) divides it by the actor's own mass and the
-        // backend stores the quotient (`JoltPhysicsBackend.cs` 4453-4459), so the
-        // driver forms the product and divides it back rather than passing the
-        // acceleration, and divides it through `vehicle_math::div_scalar` — the
-        // port of OpenMetaverse's `Vector3 / float`, the operator the pin's own
-        // quotient is formed with — and not through Rust's `/`, a different
-        // operator that happens to answer the same bits here. At this
-        // descriptor's mass both give the asked acceleration back exactly, for
-        // each of the two, so the channel closes either way and the shared path
-        // is what keeps it closing if the mass or a constant moves. The
-        // recording holds no quotient of its own, so nothing compares the two.
+        // Q174 (P3.26), in the shape Q464 (P4.G8.1) gave the seam: the
+        // attachment's constant force, set once after the create and before any
+        // step, as the scenario's Setup does (`AvatarForceScenarios.cs` 126-127).
+        // The scenario hands `SetConstantForce` the avatar's mass times an
+        // acceleration in the region axes (`local: false`, 127), and
+        // `PushConstantForce` (`JoltCharacter.cs` 491-497) divides that force by
+        // the actor's own mass before the backend stores the quotient
+        // (`JoltPhysicsBackend.cs` 4453-4459). Every citation in this driver is
+        // at Pin9: its witness is `avatar-force-across.txt` and
+        // `avatar-force-weight.txt`, Jolt recordings this row keeps on Pin9
+        // ([D157](../../../../docs/decisions/D157-pin10-a-split-tranquillity.md)).
+        // The driver forms the product and hands the seam the force, and the
+        // division is the port's own now — inside `ConstantForce::set`, through
+        // `vehicle_math::div_scalar`, the port of OpenMetaverse's
+        // `Vector3 / float` and the operator the pin's own quotient is formed
+        // with — and not through Rust's `/`, a different operator that happens
+        // to answer the same bits here. At this descriptor's mass both give the
+        // asked acceleration back exactly, for each of the two, so the channel
+        // closes either way and the shared path is what keeps it closing if the
+        // mass or a constant moves. The recording holds no quotient of its own,
+        // so nothing compares the two.
         if let Some(force) = spec.force {
             let mass = desc.mass;
-            let acceleration = crate::vehicle_math::div_scalar(
-                [
-                    mass * force.per_mass[0],
-                    mass * force.per_mass[1],
-                    mass * force.per_mass[2],
-                ],
-                mass,
-            );
             physics
-                .set_scene_character_constant_force(handle, acceleration)
+                .set_scene_character_constant_force(
+                    handle,
+                    [
+                        mass * force.per_mass[0],
+                        mass * force.per_mass[1],
+                        mass * force.per_mass[2],
+                    ],
+                    false,
+                )
                 .expect("constant force");
         }
         let factors = crate::SpeedFactors {
@@ -38597,6 +38607,13 @@ mod tests {
     /// cancelled zero that case's own line records. Two mutations turn this
     /// red: the guard storing the value instead of refusing it, and the
     /// counter not moving.
+    ///
+    /// Q464 (P4.G8.1) gave the force seam the force and the local flag rather
+    /// than an acceleration, so the record this test sets up is the quotient the
+    /// actor's own push derives from it (`JoltCharacter.cs` 491-497) and not the
+    /// vector the call carried. The descriptor's mass is 64 kg so that quotient
+    /// is exact in binary, and the expectation is a number this test states
+    /// rather than one taken back out of the reciprocal multiply it is checking.
     #[test]
     fn a_refused_attachment_force_leaves_the_record_and_counts() {
         let _hold = hold_jolt();
@@ -38606,7 +38623,11 @@ mod tests {
                 orientation: [0.0, 0.0, 0.0, 1.0],
                 half_height: 0.825,
                 radius: 0.225,
-                mass: 80.0,
+                // 64 kg, not the 80 kg this test used before Q464: the seam
+                // takes the force now and derives the acceleration, and a power
+                // of two divides exactly, so the expectation below is a number
+                // and not a reciprocal's output.
+                mass: 64.0,
                 friction: 0.5,
                 max_slope_angle: 0.9,
                 step_height: 0.45,
@@ -38618,9 +38639,10 @@ mod tests {
             let handle = scene.add_character(&desc).expect("character");
             // A finite force and a live hover first, so each refusal has a
             // record it must leave alone rather than a default it happens to
-            // match.
+            // match. Region axes, so the local flag is false and the facing the
+            // entry caches never turns it.
             scene
-                .set_character_constant_force(handle, [2.0, -3.5, 0.25])
+                .set_character_constant_force(handle, [2.0, -3.5, 0.25], false)
                 .expect("constant force");
             scene
                 .set_character_hover(
@@ -38649,8 +38671,9 @@ mod tests {
             let before = record(scene);
             assert_eq!(
                 before.0,
-                [2.0, -3.5, 0.25],
-                "the finite acceleration was not stored"
+                [0.03125, -0.0546875, 0.00390625],
+                "the finite force was not stored as the acceleration the actor's \
+                 own push derives from it: [2.0, -3.5, 0.25] N over 64 kg"
             );
             assert_eq!(
                 before.1.as_ref().map(|r| r.height),
@@ -38659,8 +38682,8 @@ mod tests {
             );
             assert_eq!(before.2, 0.5, "the finite tau was not stored");
 
-            // A non-finite acceleration in each lane is refused, counted once
-            // and leaves the stored acceleration alone.
+            // A non-finite force in each lane is refused, counted once and
+            // leaves the stored acceleration alone.
             let mut counted = scene.rejected_non_finite();
             for bad in [
                 [f32::NAN, 0.0, 0.0],
@@ -38668,20 +38691,20 @@ mod tests {
                 [0.0, 0.0, f32::NEG_INFINITY],
             ] {
                 assert_eq!(
-                    scene.set_character_constant_force(handle, bad),
+                    scene.set_character_constant_force(handle, bad, false),
                     Err(crate::NativeError::Bounds),
-                    "a non-finite acceleration {bad:?} was accepted"
+                    "a non-finite force {bad:?} was accepted"
                 );
                 assert_eq!(
                     scene.rejected_non_finite(),
                     counted + 1,
-                    "the refused acceleration {bad:?} did not count where the pin counts"
+                    "the refused force {bad:?} did not count where the pin counts"
                 );
                 counted = scene.rejected_non_finite();
                 assert_eq!(
                     record(scene).0,
                     before.0,
-                    "a refused acceleration {bad:?} moved the stored force"
+                    "a refused force {bad:?} moved the stored acceleration"
                 );
             }
 
@@ -38706,6 +38729,141 @@ mod tests {
                     "a refused tau {bad} moved the hover record"
                 );
             }
+            Ok(())
+        });
+    }
+
+    /// Q464 (P4.G8.1): the pair `JoltCharacter` keeps is the actor's state and
+    /// not the acceleration derived from it, and the three consequences its own
+    /// lines draw follow from that. `SetConstantForce` (`JoltCharacter.cs`
+    /// 494-500 at Pin10, 483-489 at Pin9) assigns the force and the flag and
+    /// then pushes, so a new call replaces the stored force rather than adding to
+    /// it and a zero force is stored as a zero and pushed as one, which is what
+    /// the doc at 490-493 at Pin10, 479-482 at Pin9, means by "zero ends it".
+    /// The `Orientation` setter (328-338, the same at both pins) caches the
+    /// facing and re-pushes a local force with it (335-336), so a turn carries a
+    /// local force and leaves a region one alone.
+    ///
+    /// Every expectation is a number over a 64 kg mass, so each is exact in
+    /// binary and none is taken back out of the reciprocal multiply
+    /// (`vehicle_math::div_scalar`) it is checking. The turn is a half turn about
+    /// Z, `[0, 0, 1, 0]`, which negates both horizontal lanes exactly and needs
+    /// no tolerance: `mul_quat` on it gives `(-x, -y, z)`. Two mutations turn
+    /// this red: accumulating a new force onto the stored one instead of
+    /// replacing it, and the transform not re-pushing a local force.
+    #[test]
+    fn a_new_call_replaces_it_and_a_zero_ends_it() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let desc = crate::MarkerDesc {
+                position: [64.0, 64.0, 30.0],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                mass: 64.0,
+                half_height: 0.825,
+                radius: 0.225,
+                friction: 0.5,
+                max_slope_angle: 0.9,
+                step_height: 0.45,
+                push_strength: 1.0,
+                jump_speed: 4.0,
+                wants_contact_events: false,
+                user_data: 4640,
+            };
+            let handle = scene.add_character(&desc).expect("character");
+            let record = |scene: &RegionScene| {
+                let entry = scene
+                    .characters
+                    .iter()
+                    .find(|entry| entry.handle == handle)
+                    .expect("the character");
+                (
+                    entry.force_acceleration,
+                    entry.constant_force.force,
+                    entry.constant_force.local,
+                )
+            };
+
+            // A region-axis force, stored as the script gave it and pushed as
+            // `force / mass`.
+            scene
+                .set_character_constant_force(handle, [8.0, 0.0, 0.0], false)
+                .expect("constant force");
+            assert_eq!(
+                record(scene),
+                ([0.125, 0.0, 0.0], [8.0, 0.0, 0.0], false),
+                "the first call did not store the pair and derive 8 N over 64 kg"
+            );
+
+            // A new call replaces it. The pin assigns `_constantForce` at 497
+            // rather than adding, so the second force is the whole answer.
+            scene
+                .set_character_constant_force(handle, [0.0, 0.0, -32.0], false)
+                .expect("constant force");
+            assert_eq!(
+                record(scene),
+                ([0.0, 0.0, -0.5], [0.0, 0.0, -32.0], false),
+                "a new call accumulated onto the stored force: -32 N over 64 kg \
+                 with the first 8 N still in it would push [0.125, 0.0, -0.5]"
+            );
+
+            // A local force is stored as the script gave it and turned on the way
+            // to the backend (506 at Pin10, 495 at Pin9), so against the
+            // descriptor's identity facing the pushed quotient is the unturned
+            // one and the stored pair is the script's.
+            scene
+                .set_character_constant_force(handle, [1.0, 2.0, 0.0], true)
+                .expect("constant force");
+            assert_eq!(
+                record(scene),
+                ([0.015625, 0.03125, 0.0], [1.0, 2.0, 0.0], true),
+                "a local force was turned by the identity facing, or stored turned"
+            );
+
+            // The cached facing turns with a transform and the local force turns
+            // with it (335-336): a half turn about Z negates both horizontal
+            // lanes and leaves the stored pair alone.
+            scene
+                .set_character_transform(handle, [64.0, 64.0, 30.0], [0.0, 0.0, 1.0, 0.0])
+                .expect("transform");
+            assert_eq!(
+                record(scene),
+                ([-0.015625, -0.03125, 0.0], [1.0, 2.0, 0.0], true),
+                "the half turn did not carry the local force: the pair is the \
+                 script's and the pushed acceleration is turned"
+            );
+            scene
+                .set_character_transform(handle, [64.0, 64.0, 30.0], [0.0, 0.0, 0.0, 1.0])
+                .expect("transform");
+            assert_eq!(
+                record(scene),
+                ([0.015625, 0.03125, 0.0], [1.0, 2.0, 0.0], true),
+                "the turn back did not carry the local force"
+            );
+
+            // Zero ends it, and the call that ends it replaces the flag too:
+            // 497-498 assign both and 507 pushes `0 / mass`.
+            scene
+                .set_character_constant_force(handle, [0.0, 0.0, 0.0], false)
+                .expect("constant force");
+            assert_eq!(
+                record(scene),
+                ([0.0; 3], [0.0; 3], false),
+                "a zero force did not end the constant force, or kept the local flag"
+            );
+
+            // A cancelled force stays cancelled across a facing change, which is
+            // what "zero ends it" means over a turn. The pin skips the push
+            // there (335-336 test `_constantForce != Vector3.Zero`); pushing a
+            // zero would land the same record, so this witnesses the cancelled
+            // force and not that guard.
+            scene
+                .set_character_transform(handle, [64.0, 64.0, 30.0], [0.0, 0.0, 1.0, 0.0])
+                .expect("transform");
+            assert_eq!(
+                record(scene),
+                ([0.0; 3], [0.0; 3], false),
+                "a facing change revived a force the script had cancelled"
+            );
             Ok(())
         });
     }
