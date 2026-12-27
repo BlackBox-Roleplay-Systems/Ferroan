@@ -20931,7 +20931,7 @@ impl Scene {
     /// viewer, and the region's pre-check reads the mirror of this flag the
     /// frame publishes at attach, toggle and departure, so the two gates cannot
     /// disagree about a mark that arrived through the circuit.
-    /// [docs/found/Q706.md](../../../../docs/found/Q706.md) records the mark's
+    /// [docs/found/Q706.md](../../../docs/found/Q706.md) records the mark's
     /// own four gates.
     fn apply_god_mark(
         &mut self,
