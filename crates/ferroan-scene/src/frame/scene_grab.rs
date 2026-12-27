@@ -241,9 +241,11 @@ impl Scene {
     /// record's grab, which `OnObjectGrabbing` (`PhloxEngine.cs` 1135–1145)
     /// passes on at 1141. It is measured *after* the movement, from the position
     /// the movement left, because the pin reads the live part at 381 and
-    /// `GrabMovement` has already run at 368; on an admitted move the two parts
-    /// are therefore resolved twice, and the offset a root grab reports is
-    /// zero-to-within-the-turn the group took rather than the whole delta.
+    /// `GrabMovement` has already run at 368; on an admitted move the touched
+    /// part and its root are therefore resolved twice — the pin's two are
+    /// references to live objects and these are snapshots — and the offset a
+    /// root grab reports is zero-to-within-the-turn the group took rather than
+    /// the whole delta.
     pub(super) fn apply_object_grab_update(
         &self,
         agent: Uuid,
@@ -257,7 +259,7 @@ impl Scene {
         let Some(mut part) = self.objects.script_part(local_id) else {
             return;
         };
-        let Some(root) = self
+        let Some(mut root) = self
             .objects
             .root_local(local_id)
             .and_then(|root_id| self.objects.script_part(root_id))
@@ -271,13 +273,20 @@ impl Scene {
         // and nothing else.
         let admitted = self.allows_move(agent, local_id);
         if admitted {
+            let root_id = root.local_id;
             self.grab_movement(&part, &root, grab_position);
-            // 381 reads the live part, so an admitted move re-resolves the two
-            // parts the offset is measured from. A part that resolved a moment
-            // ago and answers absent now is the hidden state's stand-in and
-            // keeps the read it has.
+            // 381 reads the live part, and the pin's `part` and
+            // `group.RootPart` are references to the two live objects, so an
+            // admitted move leaves both of these snapshots behind: the offset
+            // is measured from the place the group took, and a child's absolute
+            // place moves with the root `UpdateGroupPosition` wrote (5881). A
+            // part that resolved a moment ago and answers absent now is the
+            // hidden state's stand-in and keeps the read it has.
             if let Some(moved) = self.objects.script_part(local_id) {
                 part = moved;
+            }
+            if let Some(moved) = self.objects.script_part(root_id) {
+                root = moved;
             }
         }
         // 371–375 (Q859), outside the gate: the group's terse update, so a
