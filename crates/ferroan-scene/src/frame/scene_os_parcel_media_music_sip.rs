@@ -88,7 +88,10 @@
 //! `LandObject.SetMusicUrl` and `SetMediaUrl`, which empty the field on blank
 //! text, store it only where `new Uri(text, UriKind.Absolute)` returns, and
 //! then send a parcel properties update to every root avatar standing on the
-//! parcel. That last send is the observable this row is about: the parcel
+//! parcel. Between the blank test and that constructor sits the one line that
+//! is Ferroan's and the pin's not, the `parcel.script-url-bytes` bound, which
+//! measures the text before anything copies or parses it. That last send is the
+//! observable this row is about: the parcel
 //! properties move with the new music and media address, and no `ParcelMediaUpdate`
 //! (420) goes out, because nothing in these three bodies calls
 //! `SendParcelMediaUpdate`.
@@ -258,41 +261,59 @@ impl Scene {
     /// `SetMediaUrl` (2022-2041), which are the same body over a different
     /// field.
     ///
-    /// Three arms, and the middle one is the row's: blank text empties the
-    /// field and still sends; text the absolute-`Uri` constructor throws on is
-    /// left untouched and sends nothing, the pin's `catch` logging and
-    /// returning before `UpdateLandObject`; text it accepts is stored and
-    /// sends. The first arm's blank test is .NET's
-    /// `String.IsNullOrWhiteSpace`, so the four blank texts the `Uri` probe
-    /// measured — `""`, `"   "`, `"\t"`, `"\r\n "` — empty the field here and
-    /// throw there, and the blank test runs first so the constructor never sees
-    /// them. What counts as blank is [`net_is_whitespace`]'s measured table and
-    /// not the four texts, which is the test in this module's own `tests`.
+    /// The pin's three arms, in the pin's order: blank text empties the field
+    /// and still sends; text the absolute-`Uri` constructor throws on is left
+    /// untouched and sends nothing, the pin's `catch` logging and returning
+    /// before `UpdateLandObject`; text it accepts is stored and sends. The
+    /// first arm's blank test is .NET's `String.IsNullOrWhiteSpace`, so the
+    /// four blank texts the `Uri` probe measured — `""`, `"   "`, `"\t"`,
+    /// `"\r\n "` — empty the field here and throw there, and the blank test
+    /// runs first so the constructor never sees them. What counts as blank is
+    /// [`net_is_whitespace`]'s measured table and not the four texts, which is
+    /// the test in this module's own `tests`.
+    ///
+    /// Between the blank test and the constructor sits the one arm that is
+    /// Ferroan's and the pin's not, [`Scene::parcel_url_within_bounds`], and it
+    /// sits there and not after the constructor for one reason. A script's
+    /// string has no length of its own, so a bound measured after
+    /// [`ferroan_llsd::absolute_uri_accepts`] lets that call copy the whole
+    /// text to UTF-16 and walk all of it — and lets the `warn` on its refusal
+    /// format the same text into one line — before any length is refused; the
+    /// bound would then guard the store and nothing else. Measured first, the
+    /// refusal is the first work an over-bound text gets. Nothing inside the
+    /// bound moves: the recording's 262-byte case is a valid absolute URI, so
+    /// both orders refuse it here and store nothing, and the order itself is
+    /// witnessed by the test in the frame's `tests` that drives a text past the
+    /// bound and not an absolute URI — which reports the bound under one order
+    /// and only logs under the other.
     fn land_set_parcel_url(&mut self, local_id: i32, url: &str, field: ParcelUrlField) {
         // `String.IsNullOrWhiteSpace(url)` (2024 / 2049): true for the empty
         // text and for a text of nothing but whitespace, which is the arm that
-        // empties the field and still walks.
+        // empties the field and still walks. The test scans the text and copies
+        // nothing, so it stays the pin's first arm at any length.
         let blank = url.chars().all(net_is_whitespace);
         if !blank {
+            // Ferroan's refusal and not the pin's: the pin stores a script's
+            // whole argument. It returns in the same shape as the constructor's
+            // throw below, so the two read alike, and it carries the bound's own
+            // id.
+            // docs/limits/parcel.script-url-bytes.md.
+            if !self.parcel_url_within_bounds(url, field) {
+                return;
+            }
             // `else { try { Uri dummmy = new(url, UriKind.Absolute);
             // LandData.<Field> = url; } catch (Exception e) { m_log.LogError(
             // "[LAND OBJECT]: Set<Media|Music>Url error: {0}", e.Message); return; } }`
             // (2030-2036 / 2055-2061). The constructor's decision is
             // [`ferroan_llsd::absolute_uri_accepts`], and its throw is this
-            // `return`: no write, no `UpdateLandObject`, no walk.
+            // `return`: no write, no `UpdateLandObject`, no walk. The text is
+            // inside the bound by the time it runs, so the UTF-16 copy the
+            // constructor makes and the `{url:?}` this formats are both bounded.
             if !ferroan_llsd::absolute_uri_accepts(url) {
                 log::warn!(
                     "ferroan-scene: [LAND OBJECT]: {} error: the absolute Uri constructor refused {url:?}",
                     field.setter()
                 );
-                return;
-            }
-            if !self.parcel_url_within_bounds(url, field) {
-                // Ferroan's refusal and not the pin's: the pin stores a
-                // script's whole argument. It returns in the same shape as the
-                // constructor's throw, so the two read alike and the bound
-                // carries its own id.
-                // docs/limits/parcel.script-url-bytes.md.
                 return;
             }
         }

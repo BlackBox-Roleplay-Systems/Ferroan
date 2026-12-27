@@ -2748,6 +2748,88 @@ fn the_script_url_bound_refuses_at_256_bytes() {
     }
 }
 
+// ── The bound's place in the order ───────────────────────────────────────────
+
+/// The bound runs **before** the absolute-`Uri` constructor and not after it,
+/// which the recording cannot witness: its one over-bound case is a valid
+/// absolute URI, so both orders refuse it at the store and neither logs. This is
+/// the text the two orders disagree on — past the bound *and* not an absolute
+/// URI — and what they disagree about is the report.
+///
+/// On the pin the text is nothing special. `new Uri(text, UriKind.Absolute)`
+/// (2030 / 2055) throws `UriFormatException` on a text with no scheme, the
+/// `catch` logs and returns at 2033-2036 / 2058-2061, and no length is measured
+/// because the pin measures none. `parcel.script-url-bytes` is Ferroan's
+/// addition, and where it sits decides what an over-bound text costs. Measured
+/// first, the refusal is the first work the text gets: nothing copies it and no
+/// log line formats it. Measured after the constructor,
+/// `ferroan_llsd::absolute_uri_accepts` has already made a UTF-16 copy of the
+/// whole text and walked all of it before the bound refuses the length, and the
+/// `log::warn!` on the constructor's refusal has formatted every byte of it into
+/// one line — the bound would guard the store and no work at all, which is not
+/// what a bound on a text with no length of its own is for.
+///
+/// The counter is the one thing the two orders do differently that a test can
+/// read, so it is what this reads: the refusal reports the id once, and the
+/// log-only order reports nothing. A text of nothing but `a` is the cheapest
+/// text past the bound that is also not an absolute URI, and that premise is
+/// asserted rather than assumed, so a constructor which started accepting it
+/// would fail here instead of quietly witnessing the order the recording
+/// already witnesses.
+#[test]
+fn the_bound_refuses_before_the_uri_constructor_sees_the_text() {
+    let recording = sip_recording();
+    let section = recording.section("owner");
+    let band = section.part_band();
+
+    let url = "a".repeat(SIP_URL_BYTES + 1);
+    assert_eq!(
+        url.len(),
+        SIP_URL_BYTES + 1,
+        "the probe text is not past the bound"
+    );
+    assert!(
+        !ferroan_llsd::absolute_uri_accepts(&url),
+        "the probe text is an absolute URI, so this test would witness the order the recording already witnesses"
+    );
+
+    let _limits = crate::parcels::limits_lock();
+    let hits = || crate::parcels::limit_hits(ferroan_diag::PARCEL_SCRIPT_URL_BYTES, "refuse");
+    let before = hits();
+
+    let (frame, sink) = sip_frame(section);
+    let mark = sink.lock().expect("the sink is not poisoned").len();
+    let answer = sip_answer(
+        &frame,
+        sip_build_call(section, "osSetParcelMediaURL", url.as_bytes()),
+    );
+    assert!(
+        matches!(answer, SceneAnswer::Value(SceneValue::Void)),
+        "a past-the-bound text with no scheme answered {answer:?}"
+    );
+    let sends = sip_drain(&sink, mark);
+    let got = sip_read_band(&frame, &sink, section, band);
+    assert_eq!(
+        sip_field_value(&got, "media-url"),
+        sip_hex(&band.media_url),
+        "a past-the-bound text with no scheme was stored"
+    );
+    assert!(
+        sends.is_empty(),
+        "a past-the-bound text with no scheme made {} sends, and a refusal walks nobody",
+        sends.len()
+    );
+    assert_eq!(
+        hits() - before,
+        1,
+        "a past-the-bound text with no scheme reported {} times. The bound runs \
+         before the constructor and reports the id once; an order that runs the \
+         constructor first reaches the log-only arm and reports nothing, which is \
+         the whole of the difference between them.",
+        hits() - before
+    );
+}
+
 // ── The blank arm's own table ────────────────────────────────────────────────
 
 /// The blank arm on the three inputs the recording does not carry, which is the
