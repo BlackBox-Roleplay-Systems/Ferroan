@@ -114,7 +114,7 @@
 //! has no column and no serializer to restore into — and `docs/found/Q464.md`
 //! section 4.6 records what closing it owes.
 //!
-//! The four writes that reach an actor go through four `Physics` seams in
+//! The writes that reach an actor go through four `Physics` seams in
 //! `ferroan-physics`, and two of them are the row's:
 //! `set_scene_prim_script_force` and `set_scene_prim_script_torque` are the
 //! public route over the `RegionScene::set_script_force` and

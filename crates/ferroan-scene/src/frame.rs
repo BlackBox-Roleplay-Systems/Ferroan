@@ -22906,9 +22906,13 @@ impl Scene {
             // vector, zero for a group the store no longer holds; the two
             // impulses answer the pin's `void` and store nothing. Every body is
             // in the row's own module `frame/scene_forces.rs`, and no body of
-            // one lives here. The worker rides the four arms that reach an actor
-            // (Q530's `physics`), or `None` on the direct-call path, which has no
-            // worker to ask and stores the pair without forwarding it.
+            // one lives here. Five of the seven arms take the worker (Q530's
+            // `physics`): the three stores and the two impulses, the reads
+            // answering the store and never the actor. Inside them the pin's
+            // actor test runs only where a handle is present and the question
+            // answers `Ok`; on the direct-call path, which has no worker to
+            // ask, and on an `Err` it is skipped, so the part's physics flag
+            // is the whole guard and the pair is stored without being sent.
             SCENE_APPLY_IMPULSE => self.scene_apply_impulse(call, physics),
             SCENE_APPLY_ROTATIONAL_IMPULSE => self.scene_apply_rotational_impulse(call, physics),
             SCENE_GET_FORCE => self.scene_get_force(call),
