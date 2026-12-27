@@ -380,6 +380,11 @@ async fn the_recorded_user_exists_cases_answer_what_the_pin_answers() {
                 grid: GridClient::from_base(&base),
                 inventory: None,
                 region_id: Uuid::nil(),
+                // The map image module P5.77b (Q698) attaches for
+                // `admin_refresh_map`. `admin_exists_user` reads no module, so
+                // this body carries the off one and the recorded replies do not
+                // move.
+                map_image: ferroan_region::map_upload::MapImageService::off(),
             });
         // The pin's logger, captured: this thread's default, set before the
         // request runs. A guard dropped at the end of the case lets the next

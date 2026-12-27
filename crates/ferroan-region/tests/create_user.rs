@@ -42,6 +42,7 @@ use ferroan_region::authentication::AuthClient;
 use ferroan_region::config::RemoteAdminSettings;
 use ferroan_region::grid::{GridClient, GridUserClient};
 use ferroan_region::inventory::InventoryClient;
+use ferroan_region::map_upload::MapImageService;
 use ferroan_region::remote_admin::{AdminServices, RemoteAdmin, Reply};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -822,6 +823,10 @@ async fn the_recorded_create_user_cases_answer_what_the_pin_answers() {
                         .expect("a configured inventory client")
                 }),
                 region_id: scene_region,
+                // The map image module P5.77b (Q698) attaches for
+                // `admin_refresh_map`. `XmlRpcCreateUserMethod` reads no module,
+                // so this body carries the off one and no recorded reply moves.
+                map_image: MapImageService::off(),
             });
         // The pin's logger, captured: this thread's default, set before the
         // request runs. A guard dropped at the end of the case lets the next one
