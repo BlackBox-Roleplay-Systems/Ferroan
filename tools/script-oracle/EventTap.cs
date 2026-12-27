@@ -20,6 +20,15 @@ namespace Ferroan.ScriptOracle;
 /// calls once the post is in the pending list, and taps there too. An event is wrapped the moment it is posted,
 /// whether the post came from between passes or from inside one; the passes themselves are untouched.
 /// </para>
+/// <para>
+/// PostEvent puts the post in the pending list under that list's lock and calls the work-arrived callback after
+/// releasing it (PhloxExecutionScheduler.cs 754-759), and ProcessEventQueue copies the whole list and clears it
+/// under the same lock before running anything (1724-1732). A post made on another thread can therefore be
+/// consumed before the callback taps: `llRequestAgentData` dispatches its lookup on the thread pool
+/// (LSLSystemAPI.cs 16780) and the reply comes back through PhloxEngine.cs 2137-2160. The tap therefore also observes
+/// where a consumed post still is — the script's own queue and its running event (TapDrained) — and
+/// CheckRunning gives the callback its turn, bounded, before it stops the run.
+/// </para>
 /// </summary>
 internal sealed class EventTap
 {
@@ -36,6 +45,18 @@ internal sealed class EventTap
     private readonly List<string> m_sawLog = new();
     private int m_hookCalls;
     private readonly List<int> m_changedMasks = new();
+
+    /// <summary>
+    /// How long <see cref="CheckRunning" /> waits for the work-arrived callback to
+    /// observe a running event this pass did not. The callback runs on the thread that
+    /// posted, immediately after `PostEvent` released the queue's lock, so what it
+    /// waits for is a thread switch and not work: the whole observation is a reflection
+    /// read and two locks. Two seconds is some four orders of magnitude more than that
+    /// costs on an idle host and still answers on one six children were recording on,
+    /// and an event no post made visible stops the run when it runs out rather than
+    /// ever.
+    /// </summary>
+    private static readonly TimeSpan UnseenGrace = TimeSpan.FromSeconds(2);
 
     public EventTap(SchedulerHarness h, UUID item)
     {
@@ -128,8 +149,10 @@ internal sealed class EventTap
     /// <summary>
     /// The detect records the completed events of one type carried, in completion
     /// order. The snapshot is the posted event's own <c>DetectVars</c>, taken when
-    /// the tap first saw the event in the pending list: the scheduler does not
-    /// change them, and a sweep's records are what the sensor run records.
+    /// the tap first saw the event — in the pending list, or on the script's own
+    /// queue when the tap caught it after the scheduler had taken it out (<see
+    /// cref="Tap" />): the scheduler does not change them, and a sweep's records are
+    /// what the sensor run records.
     /// </summary>
     public IReadOnlyList<DetectVariables[]> DetectsOf(SupportedEventList.Events type)
     {
@@ -265,16 +288,68 @@ internal sealed class EventTap
                     lock (m_changedMasks) m_changedMasks.Add(mask);
                 }
                 lock (m_sawLog) m_sawLog.Add(evt.EventType + " @ " + ThreadName());
-                DetectVariables[] detects = evt.DetectVars;
-                Action earlier = evt.Completed;
-                evt.Completed = () =>
-                {
-                    bool ran = ReferenceEquals(RunningEvent(), evt);
-                    lock (m_done) m_done.Add(new Done(evt.EventType, ran, evt, detects));
-                    earlier?.Invoke();
-                };
+                Wrap(evt);
             }
+            // A post the scheduler has already taken out of the pending list is
+            // observed here too, under this same lock so `m_seen` keeps the one
+            // guard `CheckRunning` reads it under (Q853's review).
+            TapDrained();
         }
+    }
+
+    /// <summary>
+    /// Wraps the events of this tap's own script that the scheduler has already taken
+    /// out of the pending list: those on the script's own queue
+    /// (<c>RuntimeState.EventQueue</c>, which <c>ProcessEventQueue</c> puts an event
+    /// for a script that is busy on — PhloxExecutionScheduler.cs 1868, under
+    /// <c>EventQueueLock</c>) and the one running (<c>RuntimeState.RunningEvent</c>,
+    /// set by <c>DoEvent</c> at RuntimeState.cs 468 with no lock held).
+    /// <para>
+    /// It adds nothing to <see cref="Saw" />, <see cref="Seen" /> or
+    /// <see cref="ChangedMasks" />: those three are what a recording set writes down,
+    /// and an event observed here was not in the pending list when the tap's own scan
+    /// ran, so counting it there would change what the run records. What it owes is
+    /// <see cref="CheckRunning" />, which waits for the work-arrived callback to reach
+    /// this method and then answers from <c>m_seen</c> — and it does not answer for
+    /// itself, so an event that reached neither the pending list nor this script's own
+    /// state is still the one that stops the run.
+    /// </para>
+    /// </summary>
+    private void TapDrained()
+    {
+        object state = State();
+        if (state is null) return;
+        Type stateType = state.GetType();
+        object lockObj = stateType.GetField("EventQueueLock")!.GetValue(state)!;
+        var queue = (IEnumerable)stateType.GetField("EventQueue")!.GetValue(state)!;
+        List<PostedEvent> queued;
+        lock (lockObj) queued = queue.Cast<PostedEvent>().ToList();
+        foreach (PostedEvent evt in queued) Observe(evt);
+        Observe((PostedEvent)stateType.GetField("RunningEvent")!.GetValue(state));
+    }
+
+    /// <summary>Records an event the tap has not seen yet, and wraps its completion.</summary>
+    private void Observe(PostedEvent evt)
+    {
+        if (evt is null || !m_seen.Add(evt)) return;
+        Wrap(evt);
+    }
+
+    /// <summary>
+    /// Wraps one posted event's <c>Completed</c>, which the scheduler calls once its
+    /// handler finished or the event was dropped. The caller has already added the
+    /// event to <c>m_seen</c>, so the wrapper is installed at most once per event.
+    /// </summary>
+    private void Wrap(PostedEvent evt)
+    {
+        DetectVariables[] detects = evt.DetectVars;
+        Action earlier = evt.Completed;
+        evt.Completed = () =>
+        {
+            bool ran = ReferenceEquals(RunningEvent(), evt);
+            lock (m_done) m_done.Add(new Done(evt.EventType, ran, evt, detects));
+            earlier?.Invoke();
+        };
     }
 
     private static string ThreadName()
@@ -291,8 +366,26 @@ internal sealed class EventTap
         object queue = m_pending.GetValue(m_exe)!;
         bool seen;
         lock (queue) seen = m_seen.Contains(running);
-        if (!seen)
-            throw new InvalidOperationException("an event ran that the tap did not see: " + running.EventType);
+        if (seen) return;
+        // The work-arrived callback runs on the thread that posted, after PostEvent
+        // released the queue's lock (PhloxExecutionScheduler.cs 754-759), so it can
+        // reach the tap after this pass has consumed the post and started it. Give
+        // that thread its turn, bounded, and answer from what it observed. The wait
+        // is not an observation of its own: nothing here wraps the event, so an event
+        // that no post made visible — the one this check exists to stop the run on —
+        // is still named (Q853's review).
+        DateTime until = DateTime.UtcNow + UnseenGrace;
+        while (DateTime.UtcNow < until)
+        {
+            Thread.Sleep(1);
+            lock (queue) seen = m_seen.Contains(running);
+            if (seen) return;
+        }
+        throw new InvalidOperationException(
+            "an event ran that the tap did not see: " + running.EventType
+            + " (waited " + UnseenGrace.TotalMilliseconds.ToString("F0", CultureInfo.InvariantCulture)
+            + " ms for the work-arrived callback, which ran "
+            + HookCalls.ToString(CultureInfo.InvariantCulture) + " time(s) this run)");
     }
 
     private object State()
