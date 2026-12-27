@@ -733,8 +733,8 @@ pub(super) fn scene_call_with_address(
         // Q856's task-inventory file: the viewer asked for one prim's contents.
         // The pin's handler (`LLClientView.cs` 10592-10596) runs no gate and the
         // region's own check — `CanEditObjectInventory`
-        // (`PermissionsModule.cs` 1390-1403), which decides what the file
-        // discloses rather than whether the viewer is answered — runs on the
+        // (`PermissionsModule.cs` 1390-1403), which sets the two figures the
+        // file's asset ids and its privileged mask are built from — runs on the
         // frame, so this arm carries the agent the packet arrived on and the
         // local id and posts both. The answer is the `ReplyTaskInventory` and the
         // registered file, which come back on the viewer's feed; this arm

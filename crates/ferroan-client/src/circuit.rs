@@ -1033,8 +1033,8 @@ pub enum SceneCall {
     /// `ReplyTaskInventory` naming it, which comes back on the feed as
     /// `AvatarPacket::ReplyTaskInventory`. The packet carries `AgentData`, so
     /// `valid_packet_ids` checked both ids above and the handler runs no gate of
-    /// its own — the region's inventory-edit check decides what the file
-    /// discloses, not whether the viewer is answered.
+    /// its own — the region's inventory-edit check sets the two figures the
+    /// file's asset ids and its privileged mask are built from.
     RequestTaskInventory { local_id: u32 },
     /// `SendXferPacket` (Q738, P5.18g): one datagram of a terrain upload the
     /// viewer is sending. `HandleSendXferPacket` (`LLClientView.cs`
@@ -5127,8 +5127,8 @@ impl State {
             // the pin registers it with id validation (8610), so
             // `valid_packet_ids` above dropped a mismatched packet. The handler
             // runs no permission of its own; the region's inventory-edit check
-            // decides what the file discloses and not whether the viewer is
-            // answered, and it runs on the frame.
+            // sets the two figures the file's asset ids and its privileged mask
+            // are built from, and it runs on the frame.
             if let Ok(request) = packet.decode::<RequestTaskInventory>() {
                 self.post_scene(
                     expect.agent_id,

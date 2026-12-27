@@ -49,10 +49,11 @@
 //! one number of the part 1529 and 1543-1547 read; `state.serial` reads the same
 //! field back after the call, and the two are compared so a builder that wrote
 //! the part's serial would show. The gate's two readings are recorded beside
-//! them because the pin's oracle could not seat a permissions module: four cases
-//! get `include_assets` true from the façade `Scene.Permissions.cs` (512-524)
-//! answers for everyone when no module is installed, and the fifth subscribes a
-//! veto that answers false. Ferroan's own gate is a real check —
+//! them because the pin's oracle could not seat a permissions module: six of the
+//! seven get `include_assets` true from the façade `Scene.Permissions.cs`
+//! (512-524), which answers for everyone when no module is installed, and the
+//! seventh — `task_inventory_deny_assets` — subscribes a veto that answers
+//! false. Ferroan's own gate is a real check —
 //! `can_edit_object_inventory`, which is `ObjectAction::EditById` — so the door
 //! cases below reach the same two readings through it rather than through the
 //! recorded pair: the stored scene's bypass starts on (`stored_scene.rs` 2733),
@@ -207,8 +208,12 @@ fn fixture() -> Fixture {
     fixture
 }
 
-/// The case the recording asks about a prim that holds one notecard, which is
-/// the one asked twice and the one the two asset-id arms are compared over.
+/// The recorded case `name` picks, panicking when the recording does not carry
+/// it. Five of the seven tests read it: the cached-answer test, the post's reply
+/// test, the second-post test and the unknown-local-id test all take
+/// `task_inventory_notecard`, the prim the recording asks about twice, and the
+/// refusal test reads that case and `task_inventory_deny_assets` beside it to
+/// compare the two asset-id arms.
 fn notecard_case<'a>(fixture: &'a Fixture, name: &str) -> &'a Case {
     fixture
         .inventory_cases
@@ -937,9 +942,9 @@ fn a_second_post_re_registers_the_same_file_and_raises_its_references() {
 /// The refused arm at the door: the bypass off and a viewer the object's zero
 /// masks refuse, so `CanEditObjectInventory` (1390-1403) answers false and 1564
 /// gives `includeAssets` false. The answer still goes out — no path in
-/// 1521-1680 refuses one — and what changes is what it discloses: the privileged
-/// mask is 0 and 1641-1642 writes `UUID.ZeroString` for the asset id, which is
-/// the recording's `task_inventory_deny_assets` text.
+/// 1521-1680 turns one down — and the gate's two figures are what change: the
+/// privileged mask is 0 and 1641-1642 writes `UUID.ZeroString` for the asset
+/// id, which is the recording's `task_inventory_deny_assets` text.
 #[test]
 fn a_viewer_the_gate_refuses_is_answered_with_the_asset_ids_zeroed() {
     let fixture = fixture();
@@ -963,7 +968,7 @@ fn a_viewer_the_gate_refuses_is_answered_with_the_asset_ids_zeroed() {
     assert_eq!(
         seen.len(),
         1,
-        "1564's answer changes what the file discloses and not whether one is sent"
+        "1564's answer sets the two figures the file is built from"
     );
     assert_eq!(seen[0].inventory_data.serial, step.reply[0].serial);
     let name =
@@ -996,8 +1001,8 @@ fn a_viewer_the_gate_refuses_is_answered_with_the_asset_ids_zeroed() {
         kept.privileged, step.state.privileged,
         "1565-1566: a viewer who may not edit is privileged mask 0"
     );
-    // The disclosure itself. Both arms hold the same `data_len`, so the length
-    // alone would not tell them apart and the text is what does.
+    // The two figures the gate set. Both arms hold the same `data_len`, so the
+    // length alone would not tell them apart and the text is what does.
     assert_eq!(
         kept.data,
         step.state.files[0].text.as_bytes(),
@@ -1048,5 +1053,62 @@ fn a_local_id_no_part_answers_sends_nothing() {
     assert!(
         scene.task_inventory_files.is_empty(),
         "and the part's cache is untouched"
+    );
+}
+
+/// The contents cache leaves with its part. The pin keeps its five fields on the
+/// `SceneObjectPart` (`SceneObjectPartInventory.cs` 44-49 and 62), so a deleted
+/// part takes its cache with it and the map is never larger than the parts the
+/// region holds; Ferroan keeps the five fields beside the store in
+/// `Scene::task_inventory_files` instead, and the two retain calls in
+/// `Scene::delete_without_trash` and `Scene::enqueue_derez_copies` are what keep
+/// them the same size. This test drops `Scene::delete_without_trash`'s retain
+/// and reddens on the last line; the derez path's retain is the same two lines
+/// and no test in this crate drives the copy queue that path sits behind, so
+/// that half is witnessed by reading and not by running.
+#[test]
+fn the_contents_cache_leaves_with_its_part() {
+    let fixture = fixture();
+    let case = notecard_case(&fixture, "task_inventory_notecard");
+    let part = uuid(&case.prim.uuid);
+
+    let (mut scene, _feed, local_id) = task_inventory_scene(case, AGENT);
+
+    assert!(
+        scene.task_inventory_files.is_empty(),
+        "a prim no viewer has asked about carries no cache entry"
+    );
+
+    apply_inbound(
+        Inbound::RequestTaskInventory {
+            agent: AGENT,
+            local_id,
+        },
+        &mut scene,
+        None,
+    );
+
+    assert_eq!(
+        scene.task_inventory_files.len(),
+        1,
+        "the request registered the prim's cache"
+    );
+    assert!(
+        scene.task_inventory_files.contains_key(&part),
+        "keyed by the part's own UUID"
+    );
+    assert!(
+        !scene.task_inventory_files[&part].data.is_empty(),
+        "and holding the text the download engine was given"
+    );
+
+    assert!(
+        scene.delete_without_trash(local_id),
+        "the prim was live, so the delete ran"
+    );
+
+    assert!(
+        scene.task_inventory_files.is_empty(),
+        "the entry left with the part, as the pin's five fields do"
     );
 }

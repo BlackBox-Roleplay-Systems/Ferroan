@@ -36866,6 +36866,7 @@ impl Scene {
                     .parts_of(root)
                     .map(|(_, root_part)| root_part.uuid);
                 let claims = self.claims_of_group(root);
+                let part_uuids = self.part_uuids_of_group(root);
                 let sitters = self.sitters_of_group(root);
                 // The NPC sitters stand before the group leaves, on the pin's
                 // own order — C# enqueues the copy before
@@ -36888,6 +36889,15 @@ impl Scene {
                     // The claims leave with the parts, as the pin's sit
                     // state dies with the part it sits in (D203).
                     self.sit_claims.retain(|part, _| !claims.contains(part));
+                    // The contents cache leaves with the parts too. The pin
+                    // keeps its five fields on the `SceneObjectPart`
+                    // (`SceneObjectPartInventory.cs` 44-49 and 62), so they
+                    // die at the delete and the map is never larger than the
+                    // parts the region holds; a removed part's local id
+                    // resolves to nothing, so no later request can read the
+                    // entry again and retiring it changes no answer.
+                    self.task_inventory_files
+                        .retain(|part, _| !part_uuids.contains(part));
                     if let Some(root_uuid) = root_uuid {
                         self.wind.on_object_being_removed_from_scene(root_uuid);
                     }
@@ -37159,6 +37169,22 @@ impl Scene {
             .collect()
     }
 
+    /// Every part UUID of the group `root`, for the per-part side maps that
+    /// leave with the parts. [`Self::claims_of_group`] reads the sit claims and
+    /// so names only the parts a presence sits in; this reads the group itself
+    /// through [`StoredScene::group_parts`], the walk the sit and the
+    /// script-item paths already use, and answers empty for a hidden or unknown
+    /// address the way that read does. The answer is a [`HashSet`] and not the
+    /// [`Vec`] its neighbour gives because a group runs to
+    /// `region.linkset-prims`' 10,000 prims while the map it is checked against
+    /// runs to `region.objects`' 100,000 entries.
+    fn part_uuids_of_group(&self, root: u32) -> HashSet<Uuid> {
+        let Some((_root, parts)) = self.objects.group_parts(root) else {
+            return HashSet::new();
+        };
+        parts.iter().map(|part| part.uuid).collect()
+    }
+
     /// Every presence seated on a part of the group `root`, reported with the
     /// part it sits on, as the pin's `DeleteGroupFromScene` stands them up: it
     /// walks the group's parts (`SceneObjectGroup.cs` 3024-3032) and stands
@@ -37335,6 +37361,7 @@ impl Scene {
         };
         let uuid = root_part.uuid;
         let claims = self.claims_of_group(root);
+        let part_uuids = self.part_uuids_of_group(root);
         let sitters = self.sitters_of_group(root);
         // The NPC sitters stand first, and before the group leaves: the pin's
         // `DeleteGroupFromScene` runs `StandUp()` while every part is still in
@@ -37365,6 +37392,11 @@ impl Scene {
         // The claims leave with the parts, as the pin's sit state dies with
         // the part it sits in (D203).
         self.sit_claims.retain(|part, _| !claims.contains(part));
+        // The contents cache leaves with the parts too, for the reason the
+        // derez path's own retain gives: the pin's five fields die at the
+        // delete, so the map is never larger than the parts the region holds.
+        self.task_inventory_files
+            .retain(|part, _| !part_uuids.contains(part));
         // The wind volumes end with the group, as `DeleteSceneObject`'s
         // removal event ends them, keyed by the root's UUID.
         self.wind.on_object_being_removed_from_scene(uuid);

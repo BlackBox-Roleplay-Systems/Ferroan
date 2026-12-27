@@ -17696,9 +17696,9 @@ mod tests {
     /// The prim is the recording's notecard prim, admitted through `with_objects`
     /// and found by its uuid rather than by a guessed local id. The gate is the
     /// stored scene's own, which starts on bypass — the reading the pin's
-    /// no-permissions-module façade answers — so the file discloses the asset id
+    /// no-permissions-module façade answers — so the file carries the asset id
     /// exactly as `task_inventory_notecard` does. The byte-for-byte comparison of
-    /// the four recorded texts against the builder is the scene suite's; this one
+    /// every recorded text against the builder is the scene suite's; this one
     /// walks the region's own legs and holds the served bytes to the recording.
     #[tokio::test]
     async fn the_task_inventory_door_answers_in_the_region_and_serves_the_file() {

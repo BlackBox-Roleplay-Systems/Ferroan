@@ -128,9 +128,10 @@
 //! real `asset_id` of every item and a privileged mask of 1, a viewer who may
 //! not is told `UUID.ZeroString` for each asset the item type does not already
 //! expose and a mask of 0, and a viewer-god (`ScenePresence.IsViewerUIGod`) is
-//! told every asset id and a mask of 3. No path in the method refuses the
-//! request, so no path here does either: the reply goes out to whoever asked,
-//! and what it discloses is what the gate decided. Ferroan reaches that gate
+//! told every asset id and a mask of 3. The method turns no request down and so
+//! nothing here does either: the reply goes out to whoever asked, and the two
+//! figures the gate set are the ones the file is built from. Ferroan reaches
+//! that gate
 //! through [`ObjectAction::EditById`], the port of `CanEditObjectByIDs`
 //! (`PermissionsModule.cs` 1333-1346), whose body is character for character the
 //! body of `CanEditObjectInventory` — the same bypass return, the same
@@ -421,7 +422,7 @@ fn inventory_file_text(
             if is_vgod {
                 name_value(&mut out, "asset_id", &item.asset_id.to_string());
             } else {
-                // 1624-1637. The four commented-out arms in the pin's switch are
+                // 1624-1637. The three commented-out arms in the pin's switch are
                 // commented out there too: Sound, Animation and Gesture fall to
                 // the `_ => true` arm and are told their asset id.
                 let allow = match item.inv_type {

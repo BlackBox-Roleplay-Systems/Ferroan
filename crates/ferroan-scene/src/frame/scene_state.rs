@@ -250,7 +250,11 @@ pub(super) struct Scene {
     /// frame thread owns it, like `xfer` itself, so a second request for an
     /// unchanged prim answers from it the way 1572-1578 does. The serial the
     /// cache shadows is `ObjectPart::inventory_serial`, which the load and the
-    /// edits already keep.
+    /// edits already keep. An entry leaves with its part, as the pin's five
+    /// fields do at the delete: both removal paths retain the map against the
+    /// group's own UUIDs (`Scene::part_uuids_of_group`), so the map is never
+    /// larger than the parts the region holds and the existing `region.objects`
+    /// bound at 100,000 prims is the bound on it. No new limit id is owed.
     pub(super) task_inventory_files:
         HashMap<Uuid, crate::frame::scene_task_inventory_file::InventoryFileCache>,
     /// The `ParcelInfoRequest` reply cache (`LandManagementModule.cs` 99,
