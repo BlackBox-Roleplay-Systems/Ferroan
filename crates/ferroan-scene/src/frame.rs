@@ -4272,11 +4272,15 @@ pub(crate) enum Request {
     },
     /// The asset a [`Request::ScriptRez`] job asked for, back from the region's
     /// worker. The frame thread runs the plan and answers the reply the job
-    /// carried, which the worker holds alongside it in its queue.
+    /// carried, which the worker holds alongside it in its queue. The worker
+    /// also holds a [`Request::ScriptRezAsset`]'s second reply: the hand-off the
+    /// frame sends after the answer, carrying the placed group's script items
+    /// and the start parameter for Q450e's walk (Q450e).
     ScriptRezAsset {
         job: Box<crate::script_rez::RezJob>,
         reply: oneshot::Sender<crate::script_rez::ScriptRezAnswer>,
         asset: crate::inventory_rez::RezAsset,
+        scripts: oneshot::Sender<crate::script_rez::RezScriptStart>,
     },
     /// A scene call a script makes inline (Q432c): the frame reads or writes
     /// the part the script belongs to and answers on the script thread's own
@@ -7846,16 +7850,25 @@ impl TerrainFrame {
     /// The object asset a [`Self::script_rez`] job asked for, back from the
     /// region's script-rez worker. The frame thread runs the plan and answers
     /// the reply the job carried.
+    ///
+    /// `scripts` is the hand-off Q450e added: the frame sends the placed group's
+    /// script items and the call's start parameter on it **after** the answer,
+    /// so the worker starts them only once the calling script has its key and
+    /// `object_rez` is posted. A dropped receiver is not an error — the frame
+    /// has somewhere to put the list and nobody to walk it, which is the state
+    /// a region with no script-rez worker is in.
     pub fn script_rez_asset(
         &self,
         job: crate::script_rez::RezJob,
         reply: oneshot::Sender<crate::script_rez::ScriptRezAnswer>,
         asset: inventory_rez::RezAsset,
+        scripts: oneshot::Sender<crate::script_rez::RezScriptStart>,
     ) -> Result<(), TerrainError> {
         self.request(Request::ScriptRezAsset {
             job: Box::new(job),
             reply,
             asset,
+            scripts,
         })
     }
 
@@ -12909,9 +12922,31 @@ fn answer(
         Request::ScriptRez { request, reply } => {
             scene.script_rez_call(*request, reply);
         }
-        Request::ScriptRezAsset { job, reply, asset } => {
+        Request::ScriptRezAsset {
+            job,
+            reply,
+            asset,
+            scripts,
+        } => {
             let answer = scene.script_rez_place(*job, asset);
+            // The answer goes out **before** the hand-off (Q450e). The calling
+            // script is waiting on it, and `object_rez` was posted inside
+            // `script_rez_place` already, so answering first is what puts that
+            // post ahead of the rezzed object's own events: the worker cannot
+            // have started a load before the caller woke. The pin delivers the
+            // reverse — it creates the instances before it posts
+            // (`Scene.Inventory.cs` 3472, the post at `LSLSystemAPI.cs` 6443), but
+            // the post hops to a pool work item while the load goes straight to
+            // the scheduler — and D39 is why Ferroan cannot take its shape here:
+            // starting a script is I/O. The clone is bounded by the asset's own
+            // ceiling and by `REGION_REZ_SCRIPT_SEEDS`, the bound the walk
+            // reports.
+            let hand_off = script_rez::RezScriptStart {
+                scripts: answer.scripts.clone(),
+                start_parameter: answer.start_parameter,
+            };
             let _ = reply.send(answer);
+            let _ = scripts.send(hand_off);
         }
         Request::ScriptScene { call, reply } => {
             // The frame's own scene-call handler (Q432c): the read or the
@@ -22597,21 +22632,20 @@ impl Scene {
         for root in &roots {
             self.offer_object_rez(local_id, *root);
         }
-        // The two seams this row leaves are logged here and named in
-        // docs/found/Q450d.md; the third it named, the `object_rez` post, is
-        // Q450c's and is made above.
-        if !placed.scripts.is_empty() {
-            log::debug!(
-                "ferroan-scene: {} script item(s) of a rezzed object are not started (Q450b); start parameter {}",
-                placed.scripts.len(),
-                job.parameter
-            );
-        }
+        // The two seams this row left are both closed: the `object_rez` post is
+        // Q450c's and is made above, and the group's script items ride out in
+        // the answer for Q450e's walk, which logs its own summary. What is left
+        // is logged here and named in docs/found/Q450e.md.
         if job.velocity != [0.0; 3] {
             // `SceneGraph.cs` 415–420 applies it as an impulse to a physical
-            // root actor, and this path has no actor.
+            // root actor. The actor is not the obstacle it was described as:
+            // `sync_prim_bodies` places a post-startup root's body on the next
+            // beat, and the pin's own actor exists by 415 because
+            // `AddNewSceneObject` attaches and applies physics synchronously.
+            // What is missing is the carry — `ferroan_physics::ScenePrim` holds
+            // no velocity and no impulse — so Q450f owns applying it.
             log::debug!(
-                "ferroan-scene: a rezzed object's velocity is not applied; the scene holds no actor for a post-startup rez"
+                "ferroan-scene: a rezzed object's velocity is not applied; the physics prim carries none (Q450f)"
             );
         }
         script_rez::ScriptRezAnswer {

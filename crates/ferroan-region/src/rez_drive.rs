@@ -81,6 +81,15 @@ use crate::remote_asset::AssetClient;
 /// seeds bounds both.
 const MAX_REZ_SCRIPT_SEEDS: usize = 256;
 
+/// The start parameter the estate owner's packet rez hands the rezzed object's
+/// scripts (Q450b): the agent-inventory door passes 0 to
+/// `CreateScriptInstances` (`InventoryAccessModule.cs` 1114), and a rez that
+/// arrives as a packet has no LSL call to take a parameter from. A script's own
+/// `llRezObject` carries one — `Scene.Inventory.cs` 3472 passes the call's —
+/// and [`start_rez_scripts`] takes it as an argument so the script-rez worker
+/// (Q450e) passes that one through the same door.
+const REZ_START_PARAMETER: i32 = 0;
+
 /// Spawn the one rez worker. The inbox comes from
 /// [`TerrainFrame::inventory_rez_inbox`]; `propagate` and `bypass` are the
 /// region's `Permissions.PropagatePermissions()` and
@@ -268,7 +277,16 @@ async fn rez_job(
     // LSL item's `on_rez` through the load with the start parameter 0 — and
     // a consumed item is deleted only after its seeds are under way.
     if !answer.seeds.is_empty() {
-        start_rez_scripts(frame, assets, engines, scripts_disabled, chat, answer.seeds).await;
+        start_rez_scripts(
+            frame,
+            assets,
+            engines,
+            scripts_disabled,
+            chat,
+            REZ_START_PARAMETER,
+            answer.seeds,
+        )
+        .await;
     }
     if !answer.consumed {
         return;
@@ -299,27 +317,35 @@ async fn rez_job(
 /// own text, and an absent asset with the pin's `StoreScriptError` shape
 /// ("asset ID {0} could not be found",
 /// `SceneObjectPartInventory.cs` 536-544). The door posts the load the
-/// agent-inventory rez posts: `state_entry`, then `on_rez` with the start
-/// parameter the door passes — 0, `InventoryAccessModule.cs` 1114 — and no
-/// arrival changed (`ArrivalChange`'s `NewRez` default,
-/// `PhloxExecutionScheduler.cs` 619-638). An attachment's seeds come through
-/// the same door with the pin's 730 `StateSource.AttachedRez`, whose
-/// `ArrivalChange` is that same `default` arm's 0 — and the seat has landed by
-/// the time they start, 725 before 730, because the frame answers the rez
-/// before this walk runs. The parcel allows the script
-/// until Phase 5 supplies parcel script rules, as the walk's answer does.
+/// rez posts: `state_entry`, then `on_rez` with the start parameter the door
+/// passes — `start_parameter`, 0 from the agent-inventory rez
+/// (`InventoryAccessModule.cs` 1114) and the call's own from a script rez
+/// (`Scene.Inventory.cs` 3472, Q450e) — and no arrival changed
+/// (`ArrivalChange`'s `NewRez` default, `PhloxExecutionScheduler.cs` 619-638).
+/// An attachment's seeds come through the same door with the pin's 730
+/// `StateSource.AttachedRez`, whose `ArrivalChange` is that same `default`
+/// arm's 0 — and the seat has landed by the time they start, 725 before 730,
+/// because the frame answers the rez before this walk runs. The parcel allows
+/// the script until Phase 5 supplies parcel script rules, as the walk's answer
+/// does.
+///
+/// Both doors walk it, and the log lines say `rez:` because both are a rez:
+/// the estate owner's packet rez (Q73) and the script's `llRezObject` (Q450e).
+/// The fan-out bound is per rez and shared, so one object's many items cannot
+/// spend the other's.
 ///
 /// `scripts_disabled` is the stored `RegionSettings.DisableScripts`: the
 /// pin's `CreateScriptInstance` returns before starting the item
 /// (`SceneObjectPartInventory.cs` 494), so the seeds are counted and passed
 /// over with one info line, as the walk's gate does — and the consumed
 /// delete still follows, the rez itself having happened.
-async fn start_rez_scripts(
+pub(crate) async fn start_rez_scripts(
     frame: &TerrainFrame,
     assets: &AssetClient,
     engines: &EngineLayout,
     scripts_disabled: bool,
     chat: Option<&Arc<Mutex<StartChat>>>,
+    start_parameter: i32,
     seeds: Vec<RegionScriptItem>,
 ) {
     if scripts_disabled {
@@ -329,14 +355,16 @@ async fn start_rez_scripts(
         );
         return;
     }
-    // One rez packet's object can carry many LSL items and the pin's door
-    // starts every one (`CreateScriptInstances`, `InventoryAccessModule.cs`
-    // 1114) with no cap. The bound is on the fan-out one rez drives on this
-    // worker: the seeds start in the object's inventory order, and the ones
-    // past the bound stay unstarted and are reported under the limit id —
-    // the shape `iar.load-items` uses, the seeds before the refusal point
-    // starting. The rez itself and the consumed item's delete are not the
-    // bound's to refuse.
+    // One rez's object can carry many LSL items and the pin's door starts
+    // every one (`CreateScriptInstances`, `InventoryAccessModule.cs` 1114 for
+    // the packet rez and `Scene.Inventory.cs` 3472 for a script's) with no cap.
+    // The bound is on the fan-out one rez drives: the seeds start in the
+    // object's inventory order, and the ones past the bound stay unstarted and
+    // are reported under the limit id — the shape `iar.load-items` uses, the
+    // seeds before the refusal point starting. The rez itself and the consumed
+    // item's delete are not the bound's to refuse. Both doors share the bound
+    // and each walk reports its own count against it, so a script-rez walk
+    // past the cap does not silence the packet rez's readout.
     let seeds = if seeds.len() > MAX_REZ_SCRIPT_SEEDS {
         ferroan_diag::refuse(
             REGION_REZ_SCRIPT_SEEDS,
@@ -349,6 +377,14 @@ async fn start_rez_scripts(
     } else {
         seeds
     };
+    // The count and the parameter at the one point both doors' walks share
+    // (Q450e): the parameter is what `on_rez` reads and what a viewer-side
+    // report cannot show, so the line an operator has when a rezzed object's
+    // script says the wrong number is the one that names what was handed over.
+    tracing::debug!(
+        "ferroan-region: rez: starting {} script item(s) with start parameter {start_parameter}",
+        seeds.len()
+    );
     let mut started = 0usize;
     let mut paused = 0usize;
     let mut stopped = 0usize;
@@ -380,7 +416,14 @@ async fn start_rez_scripts(
                         .sink(seed.part_id, seed.item_id),
                     None => Box::new(|_| {}),
                 };
-                match frame.start_rez_script(seed, &data, true, sink, engines.clone(), 0) {
+                match frame.start_rez_script(
+                    seed,
+                    &data,
+                    true,
+                    sink,
+                    engines.clone(),
+                    start_parameter,
+                ) {
                     Ok(pending) => pending
                         .wait()
                         .await
@@ -2116,6 +2159,7 @@ mod tests {
                 &shipped_engines(),
                 false,
                 Some(&chat),
+                REZ_START_PARAMETER,
                 vec![
                     RegionScriptItem {
                         item_id: SCRIPT_ITEM_ID,

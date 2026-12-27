@@ -1658,6 +1658,13 @@ async fn stage_workers(
         // the bound: the frame logs its own warning and answers the same
         // `Refusal::JobQueue` a full queue does (`frame.rs` 15406-15412); only
         // a full queue reports `region.script-rez-jobs` in docs/limits/.
+        //
+        // Q450e gave it a second job: after the frame answers, the worker also
+        // starts the scripts of whatever the placement rezzed, through the same
+        // door and the same walk the rez worker above runs. So it takes the same
+        // three script facts, and the chat route is shared under the region's
+        // mutex exactly as it is there — a rezzed object's `on_rez` says ride
+        // the same delivery thread as its owner's.
         match frame.script_rez_inbox() {
             Some(inbox) => {
                 let http = reqwest::Client::builder()
@@ -1671,6 +1678,9 @@ async fn stage_workers(
                             Arc::clone(frame),
                             inbox,
                             assets,
+                            config.script_engines.clone(),
+                            scripts_disabled,
+                            start_chat.clone(),
                         ));
                     }
                     None => tracing::warn!(
