@@ -74,9 +74,11 @@
 //! so "phantom, physics and shape really reach the body" is not this row's
 //! claim and the recording cannot make it.
 //!
-//! One test at the foot of the file is not a replay of the recording and shares
-//! none of its harness but the frame builder: it witnesses the one shape of
-//! `PRIM_OMEGA` no recorded case writes, a rate that is a text.
+//! Three tests at the foot of the file are not replays of the recording and
+//! share none of its harness but the frame builder. Each witnesses a shape no
+//! recorded case writes: `PRIM_OMEGA`'s rate as a text, `llTargetOmega`'s gain
+//! through the pin's one shared setter, and `PRIM_COLLISION_SOUND`'s name that
+//! resolves to nothing.
 
 use super::*;
 use ferroan_scripting::RegionNote;
@@ -94,7 +96,10 @@ const PPS_WAIT: Duration = Duration::from_secs(60);
 const PPS_DEBUG_CHANNEL: i32 = 2147483647;
 
 /// How many debug-channel lines the run shouts: one for the non-integer rule
-/// code and one for the unknown rule number, and no rule body here shouts.
+/// code and one for the unknown rule number. No rule body shouts in the
+/// fixture — its four `PRIM_COLLISION_SOUND` cases are a key, the zero key, the
+/// empty string and a number where a string belongs, and none misses — so the
+/// miss a rule body can now shout is witnessed by its own test below.
 const PPS_SHOUTS: usize = 2;
 
 /// The pinned part and item ids of the replay. The recording carries none of
@@ -1126,5 +1131,77 @@ fn ll_target_omega_records_the_gain_and_a_write_that_changes_nothing() {
         frame.objects.prim_omega(local),
         Some(([0.0, 0.0, 1.0], 2.0, 0.75)),
         "PRIM_OMEGA's read does not answer the gain llTargetOmega last set"
+    );
+}
+
+/// `PRIM_COLLISION_SOUND`'s name that resolves to nothing, which no recorded
+/// case writes: the pin shouts it on DEBUG_CHANNEL and returns before either
+/// setter (`LSLSystemAPI.cs` 9895-9899), so the prim keeps the sound it had, the
+/// volume with it, and the walk runs on past the miss.
+///
+/// This is the review's own scenario — a script that asked for `'Missing bell'`
+/// and then spoke on channel zero, and got only the channel-zero reply — so the
+/// witness is both halves: the shout, and the line after it. A miss that stopped
+/// the walk would answer the second half wrong, and one that stored the name it
+/// could not resolve would answer the third.
+#[test]
+fn a_collision_sound_miss_keeps_the_sound_and_speaks_the_name() {
+    let key = Uuid::parse_str("9b1d5f3e-2a47-4c81-9d0e-6f2a7c4b1e35").expect("a key");
+    let frame = pps_frame(vec![pps_part(
+        PPS_TEXT_UUID,
+        1,
+        PPS_AT,
+        PPS_IDENTITY,
+        [0.0; 3],
+        Some(PPS_TEXT_ITEM),
+    )]);
+    let says = start_pps_script(
+        &frame,
+        Uuid::from_u128(PPS_TEXT_UUID),
+        PPS_TEXT_ITEM,
+        r#"default {
+    state_entry() {
+        llSetPrimitiveParams([53, "9b1d5f3e-2a47-4c81-9d0e-6f2a7c4b1e35", 0.25]);
+        llSetPrimitiveParams([53, "Missing bell", 0.5]);
+        llSay(0, "cs-miss");
+    }
+}"#,
+        1,
+    );
+    let spoken = |channel: i32| -> Vec<&[u8]> {
+        says.iter()
+            .filter(|say| say.channel == channel)
+            .map(|say| say.message.as_slice())
+            .collect()
+    };
+    assert_eq!(
+        spoken(PPS_DEBUG_CHANNEL),
+        [&b"Script error: Could not find sound 'Missing bell'"[..]],
+        "the miss did not shout the name the pin names, once, on the debug channel"
+    );
+    assert_eq!(
+        spoken(0),
+        [&b"cs-miss"[..]],
+        "the miss did not leave the walk running"
+    );
+    let local = frame
+        .objects
+        .local_id_of_uuid(Uuid::from_u128(PPS_TEXT_UUID))
+        .unwrap_or_else(|| panic!("no live part carries {:#x}", PPS_TEXT_UUID));
+    let part = frame
+        .objects
+        .script_part(local)
+        .unwrap_or_else(|| panic!("the part is not live in the frame"));
+    assert_eq!(
+        part.collision_sound, key,
+        "the miss stored over the sound the first write left"
+    );
+    assert_eq!(
+        part.collision_sound_type, 1,
+        "the derived type moved with it"
+    );
+    assert_eq!(
+        part.collision_sound_volume, 0.25,
+        "the miss stored the volume the pin's early return never reached"
     );
 }

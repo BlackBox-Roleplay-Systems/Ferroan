@@ -102,11 +102,13 @@
 //   row witnesses for physics, phantom and shape is the stored word and the
 //   viewer offer; PrimSetClickAction's HasMoneyEvent test has no counterpart and
 //   PAY reverts to NONE unconditionally, as Q506's llSetClickAction does;
-//   PrimTargetOmega's physical-actor branch and PrimSetCollisionSound's
-//   miss shout are not carried, the first by D147 and the second for want of a
-//   rule-body shout seam, and PrimSetCollisionSound's aggregateScriptEvents has
-//   no counterpart because Ferroan carries no declared-event mask -
-//   docs/found/Q504.md names each. No C# source is copied into this file.
+//   PrimTargetOmega's physical-actor branch is not carried, by D147;
+//   PrimSetCollisionSound's miss shout rides the scene call's one shout slot, so
+//   a list holding two unresolvable names answers the first where the pin speaks
+//   both, and a walk that stops takes the answer whole; and
+//   PrimSetCollisionSound's aggregateScriptEvents has no counterpart because
+//   Ferroan carries no declared-event mask - docs/found/Q504.md names each.
+//   No C# source is copied into this file.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -153,16 +155,21 @@
 //!   the pin marks no group, schedules no full update and pushes no properties
 //!   for a damage write, so the write offers nothing.
 //!
-//! Three reaches of the two new rules are **not** here, each for a figure the
+//! Two reaches of the two new rules are **not** here, each for a figure the
 //! pin keeps and this row cannot reach: `PrimTargetOmega`'s physical-actor
 //! branch (11220-11222), which is D147's as it is for Q467's identical call;
-//! `PrimSetCollisionSound`'s miss shout on DEBUG_CHANNEL (9895-9899), for want
-//! of a rule-body shout seam — a `SceneAnswer::ValueDelayed` carries one shout
-//! and the walk's two stops own it; and `aggregateScriptEvents` (5451-5502),
-//! which rebuilds a declared-event mask Ferroan does not carry and schedules one
-//! full update for a child. The first two leave the stored state where the pin's
-//! own early return leaves it; the third leaves one scheduled update unsent.
-//! docs/found/Q504.md names each.
+//! and `aggregateScriptEvents` (5451-5502), which rebuilds a declared-event
+//! mask Ferroan does not carry and schedules one full update for a child. The
+//! first leaves the stored state where the pin's own early return leaves it;
+//! the second leaves one scheduled update unsent. docs/found/Q504.md names
+//! each.
+//!
+//! `PrimSetCollisionSound`'s miss shout on DEBUG_CHANNEL (9895-9899) **is**
+//! here, on the scene call's one shout slot: the call answers the first
+//! unresolvable name it meets and drops a later one, and a walk that stops takes
+//! the answer whole, where the pin speaks every miss as it meets it. The pin's
+//! own divergence from that is untested by the fixture, whose four
+//! collision-sound cases all resolve.
 //!
 //! A new method of this group is `pub(super)`, the visibility a private method
 //! of `crate::frame` has once Q795c's split has moved it out; `crate::frame`
@@ -642,28 +649,39 @@ impl Scene {
     /// run, and the pin's `is not string` and `PrimFloat` both refuse the rule
     /// for a value of the wrong type.
     ///
-    /// The miss is the one part of the pin this row cannot carry. When neither
-    /// the key nor the addressed part's own task inventory resolves the name,
-    /// the pin shouts `Could not find sound '<name>'` on DEBUG_CHANNEL
-    /// (`ShoutError` 658-663) and leaves the prim's sound standing; Ferroan has
-    /// no rule-body shout seam — a `SceneAnswer::ValueDelayed` carries one shout
-    /// and the walk's two stops own it — so the miss stores nothing here and
-    /// shouts nothing, which leaves the stored state where the pin's own early
-    /// return leaves it and the recording's two debug lines the only ones this
-    /// run speaks. docs/found/Q504.md records the pair, as Q503's and Q505's
-    /// rows record their own rule-body shouts.
-    pub(super) fn prim_collision_sound_set(&self, local_id: u32, values: &[ListValue]) {
+    /// The miss answers `Some` with the body the pin shouts, and stores nothing
+    /// (Q504's review, the missing-sound finding). When neither the key nor the
+    /// addressed part's own task inventory resolves the name,
+    /// `PrimSetCollisionSound` runs `ShoutError($"Could not find sound
+    /// '<name>'")` (9895-9899) and returns before either setter, so the prim
+    /// keeps the sound it had and the call still answers its void; the frame
+    /// prefixes and cuts the body the way every other `ShoutError` rides
+    /// (`crate::notecard::script_error_shout`, 658-663).
+    ///
+    /// One scene call answers one shout, so the call's slot takes this rule's
+    /// **first** miss and drops a later one, and a walk that stops takes the
+    /// answer whole: the pin speaks each miss as it meets it, and a list holding
+    /// two unresolvable names speaks twice where the call answers once. No
+    /// recorded case misses a name — the fixture's four are a key, the zero key,
+    /// the empty string and a number where a string belongs — so the recording's
+    /// two debug lines are the walk's two stops and the divergence is untested
+    /// by the fixture. docs/found/Q504.md records the pair.
+    pub(super) fn prim_collision_sound_set(
+        &self,
+        local_id: u32,
+        values: &[ListValue],
+    ) -> Option<String> {
         let Some(name) = values.first().and_then(rule_text) else {
-            return;
+            return None;
         };
         let Some(volume) = values.get(1).and_then(prim_float) else {
-            return;
+            return None;
         };
         let Some(part) = self.objects.script_part(local_id) else {
-            return;
+            return None;
         };
         let Some(sound) = collision_sound_id(&part, &name) else {
-            return;
+            return Some(format!("Could not find sound '{name}'"));
         };
         let effect = self.objects.apply_script_field(
             local_id,
@@ -673,6 +691,7 @@ impl Scene {
             },
         );
         self.offer_script_effect(&effect);
+        None
     }
 
     // ── The get half ──────────────────────────────────────────────────────

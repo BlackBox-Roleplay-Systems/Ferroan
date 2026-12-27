@@ -29869,13 +29869,17 @@ impl Scene {
     // beyond its arms, so two rows landing together merge there.
 
     /// The setter walk over the caller's selection, and the answer the pin's
-    /// setter bodies answer: nothing for a walk that ran to its end, and the
-    /// walk's own shout for a walk that stopped with one. The pin's
-    /// `ShoutError` speaks inside the call and the call still answers its
-    /// void, so the shout rides `ValueDelayed`, spoken before the answer the
+    /// setter bodies answer: nothing for a walk that ran to its end with no rule
+    /// body shouting, a rule body's shout for one that ran to its end over a
+    /// body that did, and the walk's own shout for a walk that stopped with one.
+    /// The pin's `ShoutError` speaks inside the call and the call still answers
+    /// its void, so the shout rides `ValueDelayed`, spoken before the answer the
     /// way Q432d's inventory reads ride it; the sleep the pin closes the two
     /// non-fast forms with is not carried (docs/found/Q501.md), and `sleep_ms`
-    /// is zero. A walk that stops on the application cap — Ferroan's guard,
+    /// is zero. A scene call answers one shout, so the rule body's slot takes
+    /// the first miss of the call and drops a later one, and a walk that stops
+    /// takes the answer whole — the pin speaks each as it meets it, and the
+    /// channel that would carry them all in order is the scripting row's. A walk that stops on the application cap — Ferroan's guard,
     /// `script.prim-params-set-applies`, which the pin has none of — refuses
     /// the call: the frame thread answers the scene call (D39), so the cap
     /// bounds one call's scene work, and the rules before it stay applied as
@@ -29892,16 +29896,37 @@ impl Scene {
         // which take no name (Q505's `scene_set_link_texture` resolves the same way
         // for the same reason).
         let host_part = self.objects.script_part(host);
+        // The one rule body's shout of the call. A rule that answers `Some` with
+        // a `ShoutError` body speaks it here and not inside the walk, because a
+        // scene call answers one shout (D39) and the walk's two stops own the
+        // answer's: the first miss of the call fills the slot and a later one is
+        // dropped, and a stop takes the answer whole. `prim_collision_sound_set`
+        // is the only rule body that fills it.
+        let mut rule_shout: Option<String> = None;
         let end = crate::prim_params::set_walk(
             list,
             &mut parts,
             &|link| self.objects.link_parts(host, link),
             &mut |part, code, values, pass| {
-                self.prim_param_write(host_part.as_ref(), part, code, values, pass)
+                self.prim_param_write(
+                    host_part.as_ref(),
+                    part,
+                    code,
+                    values,
+                    pass,
+                    &mut rule_shout,
+                )
             },
         );
         match end {
-            crate::prim_params::SetWalkEnd::Done => SceneAnswer::Value(SceneValue::Void),
+            crate::prim_params::SetWalkEnd::Done => match rule_shout {
+                Some(body) => SceneAnswer::ValueDelayed {
+                    value: SceneValue::Void,
+                    sleep_ms: 0,
+                    shout: Some(script_error_shout(&body)),
+                },
+                None => SceneAnswer::Value(SceneValue::Void),
+            },
             crate::prim_params::SetWalkEnd::Shouted(stop) => SceneAnswer::ValueDelayed {
                 value: SceneValue::Void,
                 sleep_ms: 0,
@@ -30083,6 +30108,7 @@ impl Scene {
         code: i32,
         values: &[ListValue],
         pass: &mut crate::prim_params::RulePass,
+        shout: &mut Option<String>,
     ) {
         use crate::prim_params::{
             PRIM_DESC, PRIM_NAME, PRIM_POS_LOCAL, PRIM_POSITION, PRIM_ROT_LOCAL, PRIM_ROTATION,
@@ -30376,7 +30402,9 @@ impl Scene {
             crate::prim_params::PRIM_CAST_SHADOWS | crate::prim_params::PRIM_HEALTH => {}
             crate::prim_params::PRIM_CLICK_ACTION => self.prim_click_action_set(local_id, values),
             crate::prim_params::PRIM_COLLISION_SOUND => {
-                self.prim_collision_sound_set(local_id, values)
+                if shout.is_none() {
+                    *shout = self.prim_collision_sound_set(local_id, values);
+                }
             }
             crate::prim_params::PRIM_DAMAGE => self.prim_damage_set(local_id, values),
             crate::prim_params::PRIM_OMEGA => self.prim_omega_set(local_id, values),
