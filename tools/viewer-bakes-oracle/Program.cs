@@ -112,6 +112,7 @@ static class Program
             ["texture_bakes"] = TextureBakes(),
             ["upload"] = Upload(),
             ["validate"] = ValidateCases(),
+            ["saved_item_asset"] = SavedItemAsset(),
             ["json_rpc_root"] = JsonRpcRootCases()
         };
     }
@@ -1512,5 +1513,504 @@ static class Program
         public string UriPath { get; }
         public string UserAgent { get; } = "viewer-bakes-oracle";
         public double ArrivalTS => 0;
+    }
+
+    // -----------------------------------------------------------------------
+    // Q857: the saved-item-asset caps
+    // -----------------------------------------------------------------------
+
+    static readonly UUID SaveRegion = new UUID("00000000-0000-4000-8000-000000000902");
+    static readonly UUID Stranger = new UUID("00000000-0000-0000-0000-000000000003");
+    static readonly UUID SavedItem = new UUID("00000000-0000-0000-0000-000000000857");
+    static readonly UUID MissingItem = new UUID("00000000-0000-0000-0000-000000000858");
+    static readonly UUID SavedObject = new UUID("00000000-0000-0000-0000-0000000007e5");
+
+    /// The two random ids of one run, named here so the recorded document is
+    /// the same on every run. The item's own id is fixed and recorded as it is.
+    const string Uploader = "UPLOADER";
+    const string NewAsset = "NEW-ASSET";
+    const string OldAsset = "OLD-ASSET";
+
+    /// <summary>
+    /// Every name <c>RegisterInventoryServiceHandlers</c> (240-300) binds, in
+    /// the order the file binds them. The first is a request handler rather
+    /// than a simple one, and the last three sit behind a script-engine setting
+    /// or are copied verbatim from the file so the census is the file's own.
+    /// </summary>
+    static readonly string[] SavedCapNames =
+    {
+        "NewFileAgentInventory",
+        "UpdateNotecardAgentInventory",
+        "UpdateNotecardTaskInventory",
+        "UpdateAnimSetAgentInventory",
+        "UpdateScriptAgent",
+        "UpdateScriptAgentInventory",
+        "UpdateSettingsAgentInventory",
+        "UpdateSettingsTaskInventory",
+        "UpdateMaterialAgentInventory",
+        "UpdateMaterialTaskInventory",
+        "UpdateGestureAgentInventory",
+        "UpdateGestureTaskInventory",
+        "UpdateScriptTask",
+        "UpdateScriptTaskInventory",
+        "SetScriptEngine",
+        "CopyInventoryFromNotecard",
+        "CreateInventoryCategory"
+    };
+
+    /// <summary>
+    /// The two-phase save of Q857. <c>UpdateInventoryItemAsset</c>
+    /// (`UpdateItemAsset.cs` 51-140) offers an uploader path and
+    /// <c>ItemUpdater.process</c> (416-465) takes the bytes, behind
+    /// <c>Scene.CapsUpdateItemAsset</c> (`Scene.Inventory.cs` 736-800) and
+    /// <c>BasicInventoryAccessModule.CapsUpdateInventoryItemAsset</c>
+    /// (`InventoryAccessModule.cs` 322-420), on scenes built by
+    /// <c>SceneHelpers</c> with their in-memory inventory and asset services
+    /// and a real <c>DefaultPermissionsModule</c>. Every status, body, alert and
+    /// stored asset below is the pinned code's own.
+    /// </summary>
+    static JsonObject SavedItemAsset()
+    {
+        SaveRig seated = SaveRig.Open(true, false, 0x857_1000);
+        SaveRig unseated = SaveRig.Open(false, false, 0x857_2000);
+        SaveRig bypassed = SaveRig.Open(true, true, 0x857_3000);
+        var cases = new JsonArray
+        {
+            SaveCase(seated, new() { Name = "notecard" }),
+            SaveCase(seated, new()
+            {
+                Name = "script", Cap = "UpdateScriptAgent",
+                InvType = InventoryType.LSL, Asset = AssetType.LSLText, Target = "mono"
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "script-without-a-target", Cap = "UpdateScriptAgent",
+                InvType = InventoryType.LSL, Asset = AssetType.LSLText
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "a-notecard-at-the-script-cap", Cap = "UpdateScriptAgent"
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "a-script-at-the-notecard-cap",
+                InvType = InventoryType.LSL, Asset = AssetType.LSLText
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "a-texture-at-the-notecard-cap",
+                InvType = InventoryType.Texture, Asset = AssetType.Texture
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "an-inconsistent-item", InvType = InventoryType.Object
+            }),
+            SaveCase(seated, new() { Name = "another-agents-item", Owner = Stranger }),
+            SaveCase(seated, new() { Name = "no-such-item", ItemId = MissingItem }),
+            SaveCase(seated, new() { Name = "no-item-id", ItemId = UUID.Zero }),
+            SaveCase(seated, new() { Name = "a-task-item", TaskId = SavedObject }),
+            SaveCase(seated, new()
+            {
+                Name = "an-item-without-modify-or-copy",
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "an-item-without-copy",
+                Permissions = (uint)(OpenSim.Framework.PermissionMask.Modify
+                    | OpenSim.Framework.PermissionMask.Transfer)
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "a-script-without-modify-or-copy", Cap = "UpdateScriptAgent",
+                InvType = InventoryType.LSL, Asset = AssetType.LSLText,
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            SaveCase(bypassed, new()
+            {
+                Name = "bypassed-region",
+                Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
+            }),
+            SaveCase(unseated, new() { Name = "absent-presence" }),
+            SaveCase(seated, new() { Name = "another-address", UploadFrom = "127.0.0.2" }),
+            SaveCase(seated, new()
+            {
+                Name = "mapped-address", UploadFrom = "::ffff:127.0.0.1"
+            }),
+            SaveCase(seated, new() { Name = "get-on-the-cap", OfferMethod = "GET" }),
+            SaveCase(seated, new() { Name = "get-on-the-uploader", UploadMethod = "GET" }),
+            SaveCase(seated, new() { Name = "a-body-that-will-not-parse", Raw = "not llsd at all" }),
+            SaveCase(seated, new()
+            {
+                Name = "a-body-that-is-no-map",
+                Raw = "<llsd><array><integer>1</integer></array></llsd>"
+            }),
+            SaveCase(seated, new() { Name = "an-empty-body", Body = Array.Empty<byte>() }),
+            SaveCase(seated, new() { Name = "one-byte-over-the-bound", Body = new byte[10000001] }),
+            SaveCase(seated, new() { Name = "at-the-bound", Body = new byte[10000000] })
+        };
+        return new JsonObject
+        {
+            ["max_data_size"] = 10000000,
+            ["constants"] = new JsonObject
+            {
+                ["asset_type_notecard"] = (int)AssetType.Notecard,
+                ["asset_type_lsl_text"] = (int)AssetType.LSLText,
+                ["asset_type_texture"] = (int)AssetType.Texture,
+                ["inventory_type_notecard"] = (int)InventoryType.Notecard,
+                ["inventory_type_lsl"] = (int)InventoryType.LSL,
+                ["inventory_type_object"] = (int)InventoryType.Object,
+                ["inventory_type_texture"] = (int)InventoryType.Texture,
+                ["permission_mask_modify"] = (int)OpenSim.Framework.PermissionMask.Modify,
+                ["permission_mask_copy"] = (int)OpenSim.Framework.PermissionMask.Copy,
+                ["permission_mask_transfer"] = (int)OpenSim.Framework.PermissionMask.Transfer
+            },
+            ["registration"] = SavedCapRegistration(seated),
+            ["cases"] = cases
+        };
+    }
+
+    /// <summary>
+    /// Which of the names the pin registers, and whether it put a handler for
+    /// it on the listener. <c>RegisterSimpleHandler</c> with the flag gives the
+    /// cap a random local path and a listener handler; without it the name is a
+    /// cap only, as the task and legacy names are, and <c>RegisterHandler</c>
+    /// gives a path and no listener handler at all.
+    /// </summary>
+    static JsonArray SavedCapRegistration(SaveRig rig)
+    {
+        var rows = new JsonArray();
+        Dictionary<string, string> paths = rig.Caps.CapsHandlers.GetCapsLocalPaths();
+        foreach (string name in SavedCapNames)
+        {
+            bool known = paths.TryGetValue(name, out string path);
+            rows.Add(new JsonObject
+            {
+                ["name"] = name,
+                ["local"] = known,
+                ["local_path_is_uuid"] = known && path.Length == 37 && path[0] == '/'
+                    && UUID.TryParse(path.Substring(1), out _),
+                ["listener_has_path"] = known && rig.Server.Find(path) != null,
+                ["external"] = rig.Caps.ExternalCapsHandlers.TryGetValue(name, out string url)
+                    ? url
+                    : null
+            });
+        }
+        return rows;
+    }
+
+    /// <summary>What one case changes about the rig, the offer and the upload.</summary>
+    sealed class SaveSettings
+    {
+        public string Name = "case";
+        public string Cap = "UpdateNotecardAgentInventory";
+        public InventoryType InvType = InventoryType.Notecard;
+        public AssetType Asset = AssetType.Notecard;
+        public UUID Owner = Agent;
+        public uint Permissions = uint.MaxValue;
+        public UUID ItemId = SavedItem;
+        public UUID TaskId = UUID.Zero;
+        public string Target;
+        public string OfferMethod = "POST";
+        public string OfferFrom = "127.0.0.1";
+        public string UploadMethod = "POST";
+        public string UploadFrom = "127.0.0.1";
+        public byte[] Body = Encoding.UTF8.GetBytes("the saved bytes");
+
+        /// Replaces the LLSD body the settings would build, for the two cases
+        /// that send a body the pin's own parser refuses.
+        public string Raw;
+    }
+
+    static JsonObject SaveCase(SaveRig rig, SaveSettings s)
+    {
+        rig.Seed(s);
+        Dictionary<string, string> paths = rig.Caps.CapsHandlers.GetCapsLocalPaths();
+        if (!paths.TryGetValue(s.Cap, out string capPath))
+            throw new InvalidOperationException(s.Name + ": " + s.Cap + " is not registered");
+        ISimpleStreamHandler offerHandler = rig.Server.Find(capPath)
+            ?? throw new InvalidOperationException(s.Name + ": the cap path is not on the listener");
+        byte[] request = s.Raw == null ? LlsdOffer(s) : Encoding.UTF8.GetBytes(s.Raw);
+        int before = rig.Server.Count;
+        var offerReply = new TestOSHttpResponse();
+        offerHandler.Handle(
+            new PostedBody(s.OfferMethod, capPath, IPAddress.Parse(s.OfferFrom),
+                new MemoryStream(request)),
+            offerReply);
+        var result = new JsonObject
+        {
+            ["name"] = s.Name,
+            ["cap"] = s.Cap,
+            ["seated"] = rig.Seated,
+            ["bypass"] = rig.Bypass,
+            ["request"] = s.Raw ?? Encoding.UTF8.GetString(request),
+            ["item"] = rig.Item is null ? null : rig.Describe(rig.Item),
+            ["offer_method"] = s.OfferMethod,
+            ["offer_from"] = s.OfferFrom,
+            ["upload_method"] = s.UploadMethod,
+            ["upload_from"] = s.UploadFrom,
+            ["body_len"] = s.Body.Length,
+            ["body_sha256"] = Convert.ToHexString(SHA256.HashData(s.Body)).ToLowerInvariant(),
+            ["offer_status"] = offerReply.StatusCode,
+            ["offer_content_type"] = offerReply.ContentType,
+            ["uploaders_added"] = rig.Server.Count - before,
+            ["offer_alerts"] = rig.AlertFacts()
+        };
+        if (offerReply.RawBuffer == null)
+        {
+            result["offer_body"] = null;
+            return result;
+        }
+        string offer = Encoding.UTF8.GetString(offerReply.RawBuffer);
+        const string open = "<key>uploader</key><string>";
+        int at = offer.IndexOf(open, StringComparison.Ordinal);
+        if (at < 0)
+        {
+            result["offer_body"] = offer;
+            return result;
+        }
+        at += open.Length;
+        string uploader = offer.Substring(
+            at, offer.IndexOf("</string>", at, StringComparison.Ordinal) - at);
+        const string prefix = "http://127.0.0.1:9000";
+        if (!uploader.StartsWith(prefix + "/", StringComparison.Ordinal)
+            || !UUID.TryParse(uploader.Substring(prefix.Length + 1), out _))
+            throw new InvalidOperationException(s.Name + ": uploader URL has another shape: " + uploader);
+        string uploaderPath = uploader.Substring(prefix.Length);
+        result["offer_body"] = offer.Replace(uploader, prefix + "/" + Uploader);
+        ISimpleStreamHandler binary = rig.Server.Find(uploaderPath);
+        result["max_data_size"] = binary is SimpleBinaryHandler simple ? simple.MaxDataSize : (int?)null;
+        if (binary == null)
+            return result;
+        var uploadReply = new TestOSHttpResponse();
+        binary.Handle(
+            new PostedBody(s.UploadMethod, uploaderPath, IPAddress.Parse(s.UploadFrom),
+                new MemoryStream(s.Body)),
+            uploadReply);
+        result["upload_status"] = uploadReply.StatusCode;
+        result["upload_content_type"] = uploadReply.ContentType;
+        // `Stop()` is `process`'s first act, so the path is gone whether the
+        // upload was admitted or refused; the transport's own 400 and 413 are
+        // answered before it and leave the path where it was.
+        result["uploader_kept"] = rig.Server.Find(uploaderPath) != null;
+        // Read back under the item's own owner, not the cap's agent: for
+        // `another-agents-item` the agent lookup finds nothing, which is the
+        // pin's own reason for answering `item not found`, and this is the only
+        // way to record that the stranger's item was left alone.
+        InventoryItemBase after = rig.Scene.InventoryService.GetItem(s.Owner, s.ItemId);
+        bool saved = after != null && after.AssetID != UUID.Zero && after.AssetID != rig.OldAssetId;
+        string complete = uploadReply.RawBuffer == null
+            ? null
+            : Encoding.UTF8.GetString(uploadReply.RawBuffer)
+                .Replace((saved ? after.AssetID : rig.OldAssetId).ToString(),
+                    saved ? NewAsset : OldAsset);
+        if (complete != null
+            && complete.Contains("<key>state</key><string>complete</string>", StringComparison.Ordinal)
+            && !complete.Contains(">" + NewAsset + "<", StringComparison.Ordinal))
+            throw new InvalidOperationException(s.Name + ": the completion does not name the stored asset");
+        result["upload_body"] = complete;
+        result["item_after"] = after is null ? null : rig.Describe(after);
+        result["stored"] = saved ? SaveRig.Stored(rig.Scene, after.AssetID) : null;
+        result["alerts"] = rig.AlertFacts();
+        return result;
+    }
+
+    static byte[] LlsdOffer(SaveSettings s)
+    {
+        var map = new OpenMetaverse.StructuredData.OSDMap();
+        if (s.ItemId != UUID.Zero)
+            map["item_id"] = OpenMetaverse.StructuredData.OSD.FromUUID(s.ItemId);
+        if (s.TaskId != UUID.Zero)
+            map["task_id"] = OpenMetaverse.StructuredData.OSD.FromUUID(s.TaskId);
+        if (s.Target != null)
+            map["target"] = OpenMetaverse.StructuredData.OSD.FromString(s.Target);
+        return Encoding.UTF8.GetBytes(
+            OpenMetaverse.StructuredData.OSDParser.SerializeLLSDXmlString(map));
+    }
+
+    /// <summary>
+    /// One scene with its presence, its own listener and the items the cases
+    /// save. `bypass` is a `DefaultPermissionsModule.Initialise` reading, so a
+    /// region that bypasses needs a scene of its own.
+    /// </summary>
+    sealed class SaveRig
+    {
+        public Scene Scene;
+        public OracleServer Server;
+        public OpenSim.Framework.Capabilities.Caps Caps;
+        public OpenSim.Region.ClientStack.LindenCaps.BunchOfCaps Bunch;
+        public InventoryItemBase Item;
+        public UUID OldAssetId;
+        public UUID Folder;
+        public bool Seated;
+        public bool Bypass;
+        public long Base;
+        int Serial = 1;
+        readonly List<string> Alerts = new();
+        readonly List<(string Message, bool Modal)> AgentAlerts = new();
+
+        public static SaveRig Open(bool seated, bool bypass, long itemBase)
+        {
+            var config = new IniConfigSource();
+            config.AddConfig("Startup")
+                .Set("serverside_object_permissions", bypass ? "false" : "true");
+            // `BasicInventoryAccessModule.Initialise` turns the module on only when
+            // the [Modules] section names it, and `AddRegion` returns before
+            // `RegisterModuleInterface<IInventoryAccessModule>` while it is off, so
+            // without this the agent arm of `Scene.CapsUpdateItemAsset` finds no
+            // module and every save answers the transport's failure untouched.
+            config.AddConfig("Modules")
+                .Set("InventoryAccessModule", "BasicInventoryAccessModule");
+            Scene scene = new SceneHelpers().SetupScene("save-asset", SaveRegion, 1000, 1000, config);
+            SceneHelpers.SetupSceneModules(
+                new[] { scene }, config,
+                new OpenSim.Region.CoreModules.World.Permissions.DefaultPermissionsModule(),
+                new OpenSim.Region.CoreModules.Framework.InventoryAccess.BasicInventoryAccessModule());
+            UserAccountHelpers.CreateUserWithInventory(scene, Agent);
+            var server = new OracleServer();
+            var caps = new OpenSim.Framework.Capabilities.Caps(
+                server, "127.0.0.1", 9000, "/CAPS/oracle/", Agent, "Oracle");
+            var rig = new SaveRig
+            {
+                Scene = scene,
+                Server = server,
+                Caps = caps,
+                Seated = seated,
+                Bypass = bypass,
+                Base = itemBase
+            };
+            rig.Bunch = new OpenSim.Region.ClientStack.LindenCaps.BunchOfCaps(
+                scene, Agent, caps, new OpenSim.Region.ClientStack.LindenCaps.BunchOfCapsConfigOptions());
+            if (seated)
+            {
+                var client = (TestClient)SceneHelpers.AddScenePresence(scene, Agent).ControllingClient;
+                client.OnReceivedAlertMessage += message => rig.Alerts.Add(message);
+                client.OnReceivedAgentAlertMessage +=
+                    (message, modal) => rig.AgentAlerts.Add((message, modal));
+            }
+            return rig;
+        }
+
+        /// <summary>
+        /// Stores the item this case saves and returns the id the offer must
+        /// name. Each case gets an item of its own, because
+        /// <c>XInventoryService.UpdateItem</c> (657-710) restores
+        /// <c>InvType</c>, <c>AssetType</c>, <c>Folder</c>,
+        /// <c>CreatorIdentification</c> and <c>Owner</c> from what is already
+        /// stored under the "do not allow invariants to change" comment, so one
+        /// item cannot be re-typed between cases. The two cases that name no
+        /// item, or one the inventory does not have, store nothing.
+        /// </summary>
+        public UUID Seed(SaveSettings s)
+        {
+            if (s.ItemId == UUID.Zero || s.ItemId == MissingItem)
+            {
+                Item = null;
+                return s.ItemId;
+            }
+            if (Folder == UUID.Zero)
+            {
+                // The one item `UserInventoryHelpers` can build, asked for only
+                // to learn the folder a real item of this agent goes in.
+                Folder = UserInventoryHelpers.CreateInventoryItem(
+                    Scene, "the notecard", SavedItem, UUID.Random(), Agent, InventoryType.Notecard).Folder;
+            }
+            s.ItemId = ItemIdAt(Serial++);
+            AssetBase asset = new(UUID.Random(), "the notecard", (sbyte)s.Asset, Agent.ToString())
+            {
+                Data = Encoding.UTF8.GetBytes("what it says")
+            };
+            Scene.AssetService.Store(asset);
+            Item = new InventoryItemBase
+            {
+                ID = s.ItemId,
+                Name = "the notecard",
+                Description = "what it says",
+                AssetID = asset.FullID,
+                Owner = s.Owner,
+                AssetType = (int)asset.Type,
+                InvType = (int)s.InvType,
+                CurrentPermissions = s.Permissions,
+                BasePermissions = (uint)OpenMetaverse.PermissionMask.All,
+                Folder = Folder
+            };
+            // Without the event: a seeding upload must not be heard as a save.
+            Scene.AddInventoryItem(Item, false);
+            OldAssetId = Item.AssetID;
+            return s.ItemId;
+        }
+
+        /// <summary>
+        /// A fixed id per case, so the recorded document is the same on every
+        /// run and no two cases share an item. The base is the rig's, because
+        /// the three rigs hold three inventories and the same id in two of them
+        /// would read as one item.
+        /// </summary>
+        UUID ItemIdAt(int serial)
+        {
+            string text = string.Format("00000000-0000-0000-0000-{0:X12}", Base + serial);
+            return UUID.TryParse(text, out UUID id)
+                ? id
+                : throw new InvalidOperationException(text);
+        }
+
+        /// <summary>
+        /// What one item looks like to the record. The asset id is a label and
+        /// never the id itself: both are random per run, and a random id in the
+        /// document would make `verify` fail on the next run.
+        /// </summary>
+        public JsonObject Describe(InventoryItemBase item) => new()
+        {
+            ["id"] = item.ID.ToString(),
+            ["name"] = item.Name,
+            ["description"] = item.Description,
+            ["inv_type"] = item.InvType,
+            ["asset_type"] = item.AssetType,
+            ["owner"] = item.Owner.ToString(),
+            ["permissions"] = item.CurrentPermissions,
+            ["asset_id"] = item.AssetID == UUID.Zero || item.AssetID == OldAssetId
+                ? OldAsset
+                : NewAsset,
+            ["flags"] = item.Flags
+        };
+
+        /// The two alerts the viewer hears: `SendAlertMessage` for a save that
+        /// went through and `SendAgentAlertMessage` for one a permission
+        /// refused. Ferroan sends neither; `docs/found/Q857.md` records why.
+        public JsonObject AlertFacts()
+        {
+            var alerts = new JsonArray();
+            foreach (string message in Alerts)
+                alerts.Add(message);
+            var agent = new JsonArray();
+            foreach ((string message, bool modal) in AgentAlerts)
+                agent.Add(new JsonObject { ["message"] = message, ["modal"] = modal });
+            Alerts.Clear();
+            AgentAlerts.Clear();
+            return new JsonObject { ["alerts"] = alerts, ["agent_alerts"] = agent };
+        }
+
+        /// The asset `CreateAsset` and `Store` left behind (412-414).
+        public static JsonObject Stored(Scene scene, UUID id)
+        {
+            AssetBase asset = scene.AssetService.Get(id.ToString());
+            if (asset is null)
+                return null;
+            return new JsonObject
+            {
+                ["id"] = NewAsset,
+                ["name"] = asset.Name,
+                ["description"] = asset.Description,
+                ["type"] = (int)asset.Type,
+                ["temporary"] = asset.Temporary,
+                ["local"] = asset.Local,
+                ["flags"] = (int)asset.Flags,
+                ["creator"] = asset.CreatorID,
+                ["data_len"] = asset.Data?.Length ?? 0,
+                ["data_sha256"] = asset.Data is null
+                    ? null
+                    : Convert.ToHexString(SHA256.HashData(asset.Data)).ToLowerInvariant()
+            };
+        }
     }
 }
