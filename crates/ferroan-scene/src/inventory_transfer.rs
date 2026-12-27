@@ -4016,9 +4016,12 @@ mod replay {
                 "a recorded subscription is an IClientAPI event: {event}"
             );
         }
-        // Three of the four packets the row (P5.101) names are bound here and
-        // ported; the fourth's event is the one asserted absent below, which is
-        // why Ferroan has no arm for its packet either.
+        // Four of the five packets the row (P5.101) names have their event
+        // bound here: the move, the update, the copy and the link. Only the
+        // move is ported, so the other three are live gaps rather than parity —
+        // the pin binds their events and a viewer sending them is answered. The
+        // fifth, the flags packet, has no event bound at all, asserted absent
+        // below, which is why Ferroan has no arm for it either.
         for event in [
             "OnMoveInventoryItem",
             "OnUpdateInventoryItem",
