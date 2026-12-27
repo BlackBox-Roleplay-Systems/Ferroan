@@ -1,0 +1,73 @@
+RUNTIME	10.0.15
+PROXY	http://proxy.invalid:3128
+BYPASS	proxy	80	http://example.com:80/x
+BYPASS	proxy	example.com:80	http://example.com:80/x
+BYPASS	proxy	com:80	http://example.com:80/x
+BYPASS	bypass	x	http://example.com/x
+BYPASS	bypass	EXAMPLE.COM	http://example.com/x
+BYPASS	bypass	example.COM	http://EXAMPLE.COM/x
+BYPASS	bypass	ExAmPlE.cOm	http://www.Example.COM/x
+BYPASS	bypass	1.0.0	http://1.0.0.7/x
+BYPASS	bypass	www.example.com	http://WWW.Example.com/x
+BYPASS	bypass	example	http://notexample.org/x
+BYPASS	bypass	a.c	http://xyzabc/x
+BYPASS	proxy	exa$mple.com	http://example.com/x
+BYPASS	proxy	exa[mp]le.com	http://example.com/x
+BYPASS	bypass	exa?mple.com	http://example.com/x
+BYPASS	proxy	exa+ple.com	http://example.com/x
+BYPASS	proxy	exa{ple.com	http://example.com/x
+BYPASS	bypass	exa|ple.com	http://example.com/x
+BYPASS	proxy	exa^ple.com	http://example.com/x
+BYPASS	proxy	exa$ple	http://example.com/x
+BYPASS	bypass	example.com$	http://example.com/x
+BYPASS	bypass	(?i)example.com	http://example.com/x
+BYPASS	bypass	;	http://example.com/x
+BYPASS	bypass	;	http://anything.test/y
+BYPASS	bypass	;;	http://anything.test/y
+BYPASS	bypass	example.com;	http://example.com/y
+BYPASS	bypass	example.com;	http://zz.test/y
+BYPASS	proxy	example.com	http://other.test/y
+BYPASS	bypass	example.com	http://example.com/y
+BYPASS	proxy	 example.com 	http://example.com/y
+LIST	bypass	example.com	http://example.com/x
+LIST	proxy	example.com	http://other.test/y
+LIST	bypass	;	http://example.com/x
+LIST	proxy	 example.com 	http://example.com/x
+LIST	proxy	80	http://example.com:80/x
+LOCAL	bypass	true	http://127.0.0.1/x
+LOCAL	proxy	false	http://127.0.0.1/x
+LOCAL	bypass	true	http://127.0.0.2/x
+LOCAL	proxy	false	http://127.0.0.2/x
+LOCAL	bypass	true	http://localhost/x
+LOCAL	proxy	false	http://localhost/x
+LOCAL	bypass	true	http://LOCALHOST/x
+LOCAL	proxy	false	http://LOCALHOST/x
+LOCAL	bypass	true	http://[::1]/x
+LOCAL	proxy	false	http://[::1]/x
+LOCAL	bypass	true	http://[::ffff:127.0.0.1]/x
+LOCAL	proxy	false	http://[::ffff:127.0.0.1]/x
+LOCAL	proxy	true	http://10.0.0.5/x
+LOCAL	proxy	false	http://10.0.0.5/x
+LOCAL	proxy	true	http://0.0.0.0/x
+LOCAL	proxy	false	http://0.0.0.0/x
+LOCAL	proxy	true	http://example.com/x
+LOCAL	proxy	false	http://example.com/x
+URL	threw:UriFormatException	-	-	-	Invalid URI: The hostname could not be parsed.	   
+URL	threw:UriFormatException	-	-	-	Invalid URI: The hostname could not be parsed.	\t
+URL	threw:UriFormatException	-	-	-	Invalid URI: The hostname could not be parsed.	 
+URL	threw:UriFormatException	-	-	-	Invalid URI: The format of the URI could not be determined.	://
+URL	threw:UriFormatException	-	-	-	Invalid URI: The hostname could not be parsed.	http://
+URL	ok	http://proxy.invalid:3128/	proxy.invalid	3128	-	http://proxy.invalid:3128
+URL	ok	http://notaurl/	notaurl	80	-	notaurl
+URL	ok	http://proxy:3128/	proxy	3128	-	proxy:3128
+URL	ok	http://proxy.invalid/	proxy.invalid	80	-	http://proxy.invalid
+URL	ok	https://proxy.invalid:3128/	proxy.invalid	3128	-	https://proxy.invalid:3128/
+PATTERN	threw:RegexParseException	exa(mple.com	Invalid pattern 'exa(mple.com' at offset 12. Not enough )'s.
+PATTERN	threw:RegexParseException	exa\\mple.com	Invalid pattern 'exa\\mple.com' at offset 5. Unrecognized escape sequence \\m.
+PATTERN	threw:RegexParseException	*.example.com	Invalid pattern '*.example.com' at offset 1. Quantifier '*' following nothing.
+PATTERN	threw:RegexParseException	*example.com	Invalid pattern '*example.com' at offset 1. Quantifier '*' following nothing.
+PATTERN	constructed		-
+PATTERN	constructed	 example.com 	-
+PATTERN	constructed	exa{ple.com	-
+PATTERN	constructed	example.com	-
+ROWS	70
