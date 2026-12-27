@@ -9,9 +9,9 @@
 //! non-blocking send, and a full queue comes back `StatsError::Backlog`. That
 //! arm is the only thing that keeps an end from being dropped while the script
 //! thread takes no command at all, and nothing else in the tree drove it: the
-//! store's own `the_batch_is_handed_over_once_and_put_back_at_the_front` calls
-//! `push_script_ends` directly and never exercises the drain's shipping path,
-//! so deleting the arm left every test green.
+//! store's own `the_batch_is_handed_over_once_and_a_refusal_owes_the_sweep`
+//! calls the store's doors directly and never exercises the drain's shipping
+//! path, so deleting the arm left every test green.
 //!
 //! The run here is the real one at every step. A real `ScriptThread` holds a
 //! real region-start session, the worker is parked inside one command by the
@@ -22,28 +22,39 @@
 //! the store's real contents door. What the run witnesses, and what a wrong
 //! implementation does instead:
 //!
-//! - the first drain takes the end off the list, cannot post it and puts it
-//!   back, so the list still holds it. That reading is a witness and not a
-//!   tautology, because `drain_script_ends` empties the list before it posts:
-//!   an end still here afterwards can only have come from the put-back arm, so
-//!   a drain that dropped the end, or one that never posted at all, leaves the
-//!   list empty and this assertion goes red;
-//! - a **second** drain over the still-full queue leaves it there too, so the
-//!   end waits rather than being posted or dropped while the thread takes
-//!   nothing at all;
+//! - the first drain takes the end off the list, cannot post it, marks the item
+//!   let go and owes one retirement sweep. The list is **empty** afterwards,
+//!   which is the witness that the refused batch was not retained: a drain that
+//!   put it back leaves a row here, and a drain that dropped the end leaves the
+//!   mark and the session below standing;
+//! - a **second** drain over the still-full queue owes the sweep again and
+//!   retains nothing, so the end waits rather than being posted or dropped while
+//!   the thread takes nothing at all;
 //! - once the worker is released and has worked through the queue, the session
-//!   is **still held** — a refusal ended nothing;
-//! - a third drain posts, the list is empty afterwards, and the session is gone
-//!   from the thread's own record, so the end that survived the refusal was
-//!   applied and not merely retained.
+//!   is **still held** and the mark still stands — a refusal ended nothing;
+//! - a third drain posts the owed sweep, nothing is owed afterwards, the session
+//!   is gone from the thread's own record and the mark is off, so the end that
+//!   survived the refusal was applied and not merely owed.
 //!
-//! Every reading is of the store's own list, through the `cfg(test)`
-//! `pending_script_ends` read-out, and not of a counter. `ferroan_diag`'s
-//! refusal counts are process-global and every other test in this binary shares
-//! them, so an exact delta read would be a race against them; the list belongs
-//! to this run alone. The premise the run stands on — that the queue is full at
-//! the moment the drain posts — is `park_and_fill`'s own probe, read off the
-//! thread and not off a counter either.
+//! The second run,
+//! `repeated_departures_against_a_refusing_queue_end_once_capacity_returns`, is
+//! the review's own bound: three departures against the same refusing queue, each
+//! a different item id, and the cleanup once capacity returns. It witnesses both
+//! halves — the store retains no rows and owes one sweep however many departures
+//! arrive while the queue refuses, and every one of the three sessions ends with
+//! its mark off once the queue takes that one sweep. A retained backlog grows
+//! instead: each refusal put its whole batch back ahead of whatever was recorded
+//! since, so the list held every id that had departed, each retry copied all of
+//! them, and the figure reported the length without bounding it.
+//!
+//! Every reading is of the store's own list and of the runtime's own mark cell,
+//! through the `cfg(test)` `pending_script_ends` and `retire_sweep_owed`
+//! read-outs, and not of a counter. `ferroan_diag`'s refusal counts are
+//! process-global and every other test in this binary shares them, so an exact
+//! delta read would be a race against them; the list and the marks belong to this
+//! run alone. The premise the run stands on — that the queue is full at the
+//! moment the drain posts — is `park_and_fill`'s own probe, read off the thread
+//! and not off a counter either.
 //!
 //! The second run, `a_retired_item_refuses_a_late_listen`, is the review's own
 //! reproduction and needs the same harness: a script that removed its own item
@@ -64,9 +75,20 @@
 //! the pin's -1 beside its shout, and a valid one answers 0 and registers
 //! nothing.
 //!
-//! What the put-back retains is witnessed separately, in the store's own
-//! `the_put_back_retains_every_end_and_reports_the_backlog`, which needs no
-//! thread. What neither run does is a viewer's message: that is
+//! The fourth run,
+//! `a_sweep_clears_the_mark_of_an_item_the_thread_never_held`, is the sweep's own
+//! case and the one an itemised post never reaches: two rows leave the same part
+//! in one departure, the thread holds a session for one and was never started for
+//! the other. The pin marks every row it raises `RemoveScript` for and clears the
+//! mark in the `finally` of every unload it performs
+//! (`PhloxScriptLoader.cs` 425-441 at Pin10 `7dbaf74dd6`), whether or not the
+//! engine held an interpreter, so a sweep that cleared only the marks of the
+//! sessions it held would leave the second row's mark standing and the frame's
+//! late-listen door shut on an id the region may rez again.
+//!
+//! What a refusal leaves on the store is witnessed separately, in the store's own
+//! `the_readout_reports_the_batch_and_a_refusal_owes_one_sweep`, which needs no
+//! thread. What none of these runs does is a viewer's message: that is
 //! `crates/ferroan-region/tests/script_ends_with_object.rs`, and this is the
 //! half of the drain it cannot reach, because a frame whose script thread is
 //! taking commands never sees a refusal.
@@ -115,13 +137,24 @@ const BOUND: Duration = Duration::from_secs(30);
 /// for the second door's own reproduction), and no two runs in the tree share
 /// one.
 fn one_script_scene(part_id: u128, item_id: u128) -> (Scene, u32) {
+    script_rows_scene(part_id, &[item_id])
+}
+
+/// One admitted part holding `items` LSL rows, in the order given, and the
+/// part's local id. The sustained-refusal run departs each row in turn, and
+/// `remove_task_items` removes a row the part's contents actually hold: a row
+/// the part never held records no end, so a one-row scene would make the second
+/// and third departures vacuous.
+fn script_rows_scene(part_id: u128, items: &[u128]) -> (Scene, u32) {
     let mut part = xml::blank_part();
     part.uuid = Uuid::from_u128(part_id);
-    let mut script = xml::blank_item(1);
-    script.item_id = Uuid::from_u128(item_id);
-    script.inv_type = crate::INV_TYPE_LSL;
-    script.asset_type = ASSET_TYPE_LSL_TEXT;
-    part.items.push(script);
+    for item_id in items {
+        let mut script = xml::blank_item(1);
+        script.item_id = Uuid::from_u128(*item_id);
+        script.inv_type = crate::INV_TYPE_LSL;
+        script.asset_type = ASSET_TYPE_LSL_TEXT;
+        part.items.push(script);
+    }
     let scene = object_scene(
         vec![crate::ObjectGroup {
             from_item_id: Uuid::nil(),
@@ -157,10 +190,7 @@ fn hold_one(thread: &ScriptThread, part_id: u128, item_id: u128, asset_id: u128)
         routing,
         None,
     );
-    assert!(
-        started.is_ok(),
-        "the region start is admitted: {started:?}"
-    );
+    assert!(started.is_ok(), "the region start is admitted: {started:?}");
     assert!(
         thread
             .session_state(Uuid::from_u128(item_id))
@@ -219,12 +249,18 @@ fn park_and_fill(thread: &ScriptThread) -> mpsc::Sender<()> {
 }
 
 #[test]
-fn a_refused_post_keeps_the_end_and_a_later_iteration_applies_it() {
+fn a_refused_post_owes_one_sweep_and_a_later_iteration_applies_it() {
     let thread = Arc::new(ScriptThread::start().expect("the script thread starts"));
     hold_one(&thread, PART, ITEM, ASSET);
 
     let (mut scene, root) = one_script_scene(PART, ITEM);
+    // Both halves of the frame's script state, as `frame/run.rs` sets them
+    // together: the thread the drain posts to and the runtime cell the drain
+    // marks on. The mark is what a refused post leaves behind, so a run that set
+    // only the thread would have the drain mark nothing and the sweep retire
+    // nothing.
     scene.script_clock.thread = Some(Arc::clone(&thread));
+    scene.script_runtime = Some(thread.shared_runtime());
     let item = Uuid::from_u128(ITEM);
     assert_eq!(
         scene.objects.remove_task_items(root, &[item]),
@@ -233,54 +269,259 @@ fn a_refused_post_keeps_the_end_and_a_later_iteration_applies_it() {
     );
 
     // The premise the whole run turns on: the drain empties this list before it
-    // posts, so the put-back is the only thing that can leave an end in it. The
-    // list holds this end and nothing else before any drain runs.
+    // posts, so anything still in it afterwards was retained. The list holds this
+    // end and nothing else before any drain runs, and no sweep is owed yet.
     assert_eq!(
         scene.objects.pending_script_ends(),
         [(root, item)],
         "the contents door recorded the end and no other"
     );
+    assert!(
+        !scene.objects.retire_sweep_owed(),
+        "nothing is owed before a drain runs"
+    );
 
     let release = park_and_fill(&thread);
 
-    // The first drain: the two frame-side releases run, the post is refused and
-    // the end goes back on the store's list.
+    // The first drain: the item is marked let go and the two frame-side releases
+    // run, the post is refused, and the batch is not put back — one sweep is owed
+    // instead, and the mark is the record of the end that sweep retires.
     drain_script_ends(&mut scene);
-    assert_eq!(
-        scene.objects.pending_script_ends(),
-        [(root, item)],
-        "the end the drain could not post is still recorded on the store"
+    assert!(
+        scene.objects.pending_script_ends().is_empty(),
+        "the refused batch is not retained on the store's list"
+    );
+    assert!(
+        scene.objects.retire_sweep_owed(),
+        "the refusal leaves one retirement sweep owed"
+    );
+    assert!(
+        thread.shared_runtime().has_let_go(item),
+        "the end is marked before the post, which is what the sweep reads"
     );
 
-    // The second drain finds the queue still full and leaves the end standing:
-    // it waits rather than being posted or dropped while the thread takes
-    // nothing at all.
+    // The second drain finds the queue still full and owes the sweep again: the
+    // end waits rather than being posted or dropped while the thread takes
+    // nothing at all, and the list stays empty rather than growing.
     drain_script_ends(&mut scene);
-    assert_eq!(
-        scene.objects.pending_script_ends(),
-        [(root, item)],
-        "a second drain over a full queue leaves the end standing"
+    assert!(
+        scene.objects.pending_script_ends().is_empty(),
+        "a second drain over a full queue retains nothing on the list"
+    );
+    assert!(
+        scene.objects.retire_sweep_owed(),
+        "a second drain over a full queue leaves the sweep owed"
     );
 
     // Let the worker go and work through the queue. The session is still held:
-    // a refusal ended nothing, and the fillers named no session.
+    // the refusal ended nothing, the fillers named no session, and the sweep has
+    // not been posted because no drain has run since the queue took room.
     release.send(()).expect("the worker is released");
     assert!(
         session_held(&thread, item),
         "the refused end did not end the session"
     );
 
-    // The later iteration: the queue has room, the post is admitted, and the
-    // end that survived the refusal is the one applied.
+    // The later iteration: the queue has room, the owed sweep is admitted, and
+    // the end that survived the refusal is the one applied — retired from the
+    // mark and not from a list the store retained. The read is behind the sweep
+    // on the same channel, so it cannot answer before the worker has handled it.
     drain_script_ends(&mut scene);
     assert!(
-        scene.objects.pending_script_ends().is_empty(),
-        "the post was admitted, so nothing is waiting on the list"
+        !scene.objects.retire_sweep_owed(),
+        "the sweep was admitted, so nothing is owed"
     );
     assert!(
         !session_held(&thread, item),
-        "the retried post ended the session on the thread's own record"
+        "the sweep ended the session on the thread's own record"
     );
+    assert!(
+        !thread.shared_runtime().has_let_go(item),
+        "the sweep's unload took the mark off, as the pin's does"
+    );
+}
+
+/// The ids of the sustained-refusal run's three departures, in the row's 0x841
+/// block and past every id the other runs carry, so no two runs in the tree
+/// share one. Each round departs a **different** item, which is the shape the
+/// review names: departed objects free scene capacity, so successive admissions
+/// and removals add new ids while every previous departure is still pending.
+const ROUND_PART: u128 = 0x841_0013;
+const ROUND_ITEMS: [u128; 3] = [0x841_0212, 0x841_0213, 0x841_0214];
+const ROUND_ASSET: u128 = 0x841_0310;
+
+/// The review's second point on the same arm, driven end to end: three
+/// departures against a command queue that refuses every one, and the cleanup
+/// once capacity returns.
+///
+/// What a retained backlog does instead is grow: each refusal put its whole batch
+/// back on the store's list ahead of whatever was recorded since, so the list
+/// held every id that had departed while the queue refused, each retry copied all
+/// of them, and the figure reported the length without bounding it. The run
+/// witnesses the other half — that the bound costs nothing: every one of the
+/// three sessions ends, and every mark comes off, once the queue takes the one
+/// sweep the refusals left owed.
+#[test]
+fn repeated_departures_against_a_refusing_queue_end_once_capacity_returns() {
+    let thread = Arc::new(ScriptThread::start().expect("the script thread starts"));
+    for item in ROUND_ITEMS {
+        hold_one(&thread, ROUND_PART, item, ROUND_ASSET);
+    }
+
+    let (mut scene, root) = script_rows_scene(ROUND_PART, &ROUND_ITEMS);
+    scene.script_clock.thread = Some(Arc::clone(&thread));
+    scene.script_runtime = Some(thread.shared_runtime());
+
+    // The queue is full before the first departure, and stays full: the worker is
+    // parked inside one command and the fillers have not been taken up.
+    let release = park_and_fill(&thread);
+
+    for (round, item_id) in ROUND_ITEMS.iter().enumerate() {
+        let item = Uuid::from_u128(*item_id);
+        assert_eq!(
+            scene.objects.remove_task_items(root, &[item]),
+            1,
+            "round {round}: the contents door removed the row and recorded its end"
+        );
+        drain_script_ends(&mut scene);
+        assert!(
+            scene.objects.pending_script_ends().is_empty(),
+            "round {round}: the refused batch left no rows on the store's list"
+        );
+        assert!(
+            scene.objects.retire_sweep_owed(),
+            "round {round}: the refusal left one sweep owed, and it is still one"
+        );
+        // The mark stands, and only an unload takes one off, so this also says
+        // that no batch or sweep has been handled since: the session is still
+        // there, however many departures have arrived. It cannot be read off the
+        // thread while the queue refuses a read, and the mark is the same record
+        // the sweep will retire from.
+        assert!(
+            thread.shared_runtime().has_let_go(item),
+            "round {round}: the end is marked and nothing has retired it"
+        );
+    }
+
+    // Capacity returns: the worker is released and works through the fillers.
+    release.send(()).expect("the worker is released");
+    // Every session is still held at the moment the queue takes a read again —
+    // the refusals ended nothing, the fillers named no session, and no sweep has
+    // been posted because no drain has run since the queue took room.
+    for item_id in ROUND_ITEMS {
+        assert!(
+            session_held(&thread, Uuid::from_u128(item_id)),
+            "a refused departure ended the session of {item_id:#x} without retiring it"
+        );
+    }
+
+    // Now the sweep. The queue takes it, and every one of the three ends and
+    // every mark comes off; each read below is behind the sweep on the same
+    // channel, so none can answer before the worker has retired all three.
+    drain_until_sweep_settled(&mut scene);
+    assert!(
+        !scene.objects.retire_sweep_owed(),
+        "the sweep was admitted, so nothing is owed"
+    );
+    assert!(
+        scene.objects.pending_script_ends().is_empty(),
+        "the cleanup left nothing waiting on the store"
+    );
+    for item_id in ROUND_ITEMS {
+        let item = Uuid::from_u128(item_id);
+        assert!(
+            !session_held(&thread, item),
+            "the sweep did not end the session of {item_id:#x}"
+        );
+        assert!(
+            !thread.shared_runtime().has_let_go(item),
+            "the sweep's unload left the mark of {item_id:#x} standing"
+        );
+    }
+}
+
+/// The sweep's own case, and the one an itemised post never reaches: an item the
+/// region let go whose inventory row never had a session, because its script
+/// never ran. Both rows leave the same part in the one departure below, so one
+/// sweep carries both and the second mark has no session to be taken with it.
+const SWEPT_PART: u128 = 0x841_0014;
+const SWEPT_HELD: u128 = 0x841_0215;
+const SWEPT_NEVER: u128 = 0x841_0216;
+const SWEPT_ASSET: u128 = 0x841_0311;
+
+#[test]
+fn a_sweep_clears_the_mark_of_an_item_the_thread_never_held() {
+    let thread = Arc::new(ScriptThread::start().expect("the script thread starts"));
+    // One of the two rows gets a session; the other is a row the store holds and
+    // the thread was never started for.
+    hold_one(&thread, SWEPT_PART, SWEPT_HELD, SWEPT_ASSET);
+
+    let (mut scene, root) = script_rows_scene(SWEPT_PART, &[SWEPT_HELD, SWEPT_NEVER]);
+    scene.script_clock.thread = Some(Arc::clone(&thread));
+    scene.script_runtime = Some(thread.shared_runtime());
+    let held = Uuid::from_u128(SWEPT_HELD);
+    let never = Uuid::from_u128(SWEPT_NEVER);
+
+    // The queue refuses, so both ends go as the sweep and neither is put back:
+    // the drain writes both marks before it posts anything, and the sweep reads
+    // them from the runtime and not from the list.
+    let release = park_and_fill(&thread);
+    assert_eq!(
+        scene.objects.remove_task_items(root, &[held, never]),
+        2,
+        "both rows left the part's contents and recorded an end"
+    );
+    drain_script_ends(&mut scene);
+    assert!(
+        scene.objects.retire_sweep_owed(),
+        "the refusal left one sweep owed"
+    );
+    assert!(
+        scene.objects.pending_script_ends().is_empty(),
+        "neither row is retained on the store's list"
+    );
+    assert!(
+        thread.shared_runtime().has_let_go(held),
+        "the row the thread holds is marked"
+    );
+    assert!(
+        thread.shared_runtime().has_let_go(never),
+        "the row the thread never held is marked too: the pin marks every row it raises a removal for"
+    );
+
+    // Capacity returns and the sweep is admitted. The held session ends and both
+    // marks come off, the second having had no session to be taken with it.
+    release.send(()).expect("the worker is released");
+    drain_until_sweep_settled(&mut scene);
+    assert!(
+        !session_held(&thread, held),
+        "the sweep ended the session it held"
+    );
+    assert!(
+        !thread.shared_runtime().has_let_go(held),
+        "the held row's mark came off with its unload"
+    );
+    assert!(
+        !thread.shared_runtime().has_let_go(never),
+        "the sweep cleared the mark of the row it never held a session for"
+    );
+}
+
+/// Run the drain until the owed sweep is no longer owed, or the bound expires.
+/// A sweep posted while the queue is still full comes back refused and is owed
+/// again, so the run repeats it rather than reading a refusal as the answer; the
+/// bound is the same one every other wait in this file uses, and it bounds a
+/// thread hand-off and not work.
+fn drain_until_sweep_settled(scene: &mut Scene) {
+    let started = Instant::now();
+    while scene.objects.retire_sweep_owed() {
+        drain_script_ends(scene);
+        assert!(
+            started.elapsed() < BOUND,
+            "the command queue never took the retirement sweep"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
 }
 
 /// One `llListen` on the part's item, in the shape the generated arm builds and
@@ -474,7 +715,10 @@ fn regex_shouted(answer: SceneAnswer) -> (i32, String) {
             let SceneValue::Int(value) = value else {
                 panic!("osListenRegex answered {value:?}, not a handle");
             };
-            (value, shout.expect("the shout the pin raises beside the -1"))
+            (
+                value,
+                shout.expect("the shout the pin raises beside the -1"),
+            )
         }
         other => panic!("osListenRegex answered {other:?}, not the pin's shout"),
     }
@@ -515,10 +759,9 @@ fn a_retired_item_refuses_a_late_regex_listen() {
     // The registration a live script raises, through the production door, with
     // the bitfield naming the pattern the pin compiles (14061).
     assert!(
-        regex_handle(scene.scene_os_listen_regex(&regex_listen_call(
-            REGEX_PATTERN,
-            OS_LISTEN_REGEX_NAME
-        ))) >= 1,
+        regex_handle(
+            scene.scene_os_listen_regex(&regex_listen_call(REGEX_PATTERN, OS_LISTEN_REGEX_NAME))
+        ) >= 1,
         "a live item registers its regex listen"
     );
     assert_eq!(scene.listens.listen_count(), 1);
@@ -550,10 +793,9 @@ fn a_retired_item_refuses_a_late_regex_listen() {
     // because `end_session` forgets the run queue, the lane, the HTTP door and
     // the run-time mark and never revisits the listens.
     assert_eq!(
-        regex_handle(scene.scene_os_listen_regex(&regex_listen_call(
-            REGEX_PATTERN,
-            OS_LISTEN_REGEX_NAME
-        ))),
+        regex_handle(
+            scene.scene_os_listen_regex(&regex_listen_call(REGEX_PATTERN, OS_LISTEN_REGEX_NAME))
+        ),
         0,
         "a let-go item registers no regex listen"
     );
@@ -572,18 +814,20 @@ fn a_retired_item_refuses_a_late_regex_listen() {
         0,
         "a let-go item registers no regex listen under either bit"
     );
-    assert_eq!(scene.listens.listen_count(), 0, "the second refusal registered");
+    assert_eq!(
+        scene.listens.listen_count(),
+        0,
+        "the second refusal registered"
+    );
 
     // The order the pin keeps: the patterns are validated before the guard, so
     // a retired item's pattern that does not compile still answers the pin's -1
     // beside its shout (14061-14062) and not the 0.
-    let (value, shout) = regex_shouted(scene.scene_os_listen_regex(&regex_listen_call(
-        "(unclosed",
-        OS_LISTEN_REGEX_NAME,
-    )));
+    let (value, shout) = regex_shouted(
+        scene.scene_os_listen_regex(&regex_listen_call("(unclosed", OS_LISTEN_REGEX_NAME)),
+    );
     assert_eq!(
-        value,
-        -1,
+        value, -1,
         "an invalid pattern answered {value} beside no shout, not the pin's -1"
     );
     assert!(
@@ -600,10 +844,9 @@ fn a_retired_item_refuses_a_late_regex_listen() {
     // refuses the call again rather than opening the door while the batch waits.
     drain_script_ends(&mut scene);
     assert_eq!(
-        regex_handle(scene.scene_os_listen_regex(&regex_listen_call(
-            REGEX_PATTERN,
-            OS_LISTEN_REGEX_NAME
-        ))),
+        regex_handle(
+            scene.scene_os_listen_regex(&regex_listen_call(REGEX_PATTERN, OS_LISTEN_REGEX_NAME))
+        ),
         0,
         "the mark stands across a refused retry"
     );

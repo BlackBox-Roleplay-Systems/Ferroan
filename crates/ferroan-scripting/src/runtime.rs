@@ -427,6 +427,26 @@ impl SharedRuntime {
         self.lock_retired().contains(&item)
     }
 
+    /// Every item the region has let go and whose unload has not run yet
+    /// (Q841): a snapshot of the set, taken under the same lock [`Self::has_let_go`]
+    /// takes and returned by value, so the caller holds no guard across the work
+    /// it does with the list.
+    ///
+    /// The set is the pin's own record of the same thing — `PhloxEngine.m_LetGo`,
+    /// the `Dictionary<UUID, int>` behind `LetGo`, `LetGoUnloaded` and `HasLetGo`
+    /// (`PhloxEngine.cs` 874-906 at Pin10 `7dbaf74dd6`) — and the pin reads it one
+    /// item at a time, from the scheduler before each timeslice. Ferroan's script
+    /// thread reads all of it at once for its retirement sweep, which is what lets
+    /// the frame carry an outstanding end in the mark alone instead of in a second
+    /// list of its own: a mark is the pin's witness that the item left and the
+    /// unload has not run, so the thread can retire from the record rather than
+    /// from a copy of it. The snapshot is of the marks and not of the sessions;
+    /// `end_session` answers nothing for an item the thread does not hold, so a
+    /// mark whose inventory row never had a session costs the sweep one lookup.
+    pub fn let_go_marks(&self) -> Vec<Uuid> {
+        self.lock_retired().iter().copied().collect()
+    }
+
     /// Publish the detect array the session's running event carries (Q494):
     /// the thread calls this where a drive hands an object event's head to
     /// its handler — and only there, because a drive that resumes a parked

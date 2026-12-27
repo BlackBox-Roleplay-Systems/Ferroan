@@ -1288,6 +1288,28 @@ enum Command {
     EndScripts {
         items: Vec<Uuid>,
     },
+    /// Retire every session the thread holds whose item the region has let go
+    /// and whose unload has not run yet (Q841) — one command in place of the
+    /// itemised list the frame would otherwise have to carry across every
+    /// refusal of [`Command::EndScripts`].
+    ///
+    /// The frame's drain marks each end let go on the shared runtime before it
+    /// posts anything, and that mark is the pin's own record of an outstanding
+    /// end (`PhloxEngine.m_LetGo`, `PhloxEngine.cs` 874-906 at Pin10
+    /// `7dbaf74dd6`), so the thread can recover the work from the record instead
+    /// of from a second list the store has to retain: the sweep reads
+    /// [`SharedRuntime::let_go_marks`], ends every session it holds and clears
+    /// every mark, including a mark whose inventory row never had a session. The
+    /// pin has no counterpart command — `PhloxScriptLoader.m_PendingUnloads`
+    /// (`PhloxScriptLoader.cs` 277-284 at Pin10 `7dbaf74dd6`) is an unbounded
+    /// list that takes every request and never drops one — so this is Ferroan's
+    /// own bound on work it would otherwise retain without end, and it costs
+    /// nothing the pin's list carries: an end the sweep retires is an end
+    /// `DoUnload` would have retired, and one it skips is a mark the thread
+    /// already cleared. Like [`Command::EndScripts`] it carries no reply and no
+    /// completion, and it is idempotent: a session already ended answers nothing
+    /// to `end_session` and a mark already cleared is not there.
+    RetireMarked,
     /// One region frame: fold the measured time and store the frame's
     /// dilation, and its sim FPS when it carries one. The frame does not
     /// wait for it.
@@ -6701,8 +6723,9 @@ impl ScriptThread {
     /// place a group leaves the scene and at the one place a script item
     /// leaves a prim's contents, and it never waits: the post is the command
     /// channel's non-blocking send, so a full queue comes back as
-    /// [`StatsError::Backlog`] and the caller keeps the end pending for the
-    /// next frame rather than losing it. An empty `items` posts nothing.
+    /// [`StatsError::Backlog`] and the caller owes [`Self::retire_marked`] for
+    /// the ends it could not name rather than keeping them on a list. An empty
+    /// `items` posts nothing.
     pub fn end_scripts(&self, items: &[Uuid]) -> Result<(), StatsError> {
         if items.is_empty() {
             return Ok(());
@@ -6710,6 +6733,23 @@ impl ScriptThread {
         self.submit_stats(Command::EndScripts {
             items: items.to_vec(),
         })
+    }
+
+    /// Retire every held session whose item the region has let go and whose
+    /// unload has not run yet (Q841): one command carrying every outstanding
+    /// end, in place of the itemised list the frame would have to retain across
+    /// every refusal of [`Self::end_scripts`].
+    ///
+    /// The frame's drain marks an end let go before it posts anything, so the
+    /// mark set on the shared runtime is the whole record of what is outstanding
+    /// and the thread reads it from there — see [`Command::RetireMarked`]. The
+    /// call never waits either, and a full queue comes back as
+    /// [`StatsError::Backlog`] for the caller to owe again on the next iteration;
+    /// unlike an itemised post it costs one queue slot however many ends are
+    /// outstanding, which is what bounds the retirement work a wedged or merely
+    /// busy script thread can leave behind.
+    pub fn retire_marked(&self) -> Result<(), StatsError> {
+        self.submit_stats(Command::RetireMarked)
     }
 
     /// Puts `gate` in front of every `os*` name the scripts on this thread
@@ -9126,6 +9166,28 @@ fn script_main(
                     // thread never held carries no mark, and
                     // `let_go_unloaded` drops it the way `end_session` drops
                     // the session.
+                    runtime.let_go_unloaded(item);
+                }
+            }
+            Command::RetireMarked => {
+                note(&ran);
+                // The sweep reads the record the frame writes and not a list the
+                // store retained: every item the region let go and whose unload
+                // has not run is an outstanding end, whether or not the batch
+                // that named it ever reached the queue. The snapshot is taken
+                // once, so the marks set below are not the collection being
+                // emptied while the loop walks it, and an end recorded while the
+                // sweep runs is not in it — the frame owes another sweep for it
+                // and posts one on the next iteration.
+                for item in runtime.let_go_marks() {
+                    end_session(&mut lane, &mut started, &mut region_host, &runtime, item);
+                    // The mark comes off whether or not the thread held the
+                    // session, as it does per item in `Command::EndScripts`
+                    // above: an inventory row that left its prim without ever
+                    // starting a script has a mark and no session, and leaving
+                    // the mark behind would keep a door shut on an id the region
+                    // may rez again and grow the set with every departure the
+                    // queue refused.
                     runtime.let_go_unloaded(item);
                 }
             }

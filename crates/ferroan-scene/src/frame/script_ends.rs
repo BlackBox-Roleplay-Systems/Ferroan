@@ -35,26 +35,38 @@ use ferroan_scripting::StatsError;
 /// the frame thread owns runs first, because the pin marks the items and makes
 /// both before the unload is posted, and the post itself is
 /// [`ScriptThread::end_scripts`](ferroan_scripting::ScriptThread::end_scripts),
-/// the command channel's non-blocking send: a full queue comes back as
-/// [`StatsError::Backlog`] and the batch goes back on the store's list, ahead
-/// of any end recorded while the frame held it, to be retried on the next
-/// iteration. The put-back retains the whole batch, the older end leading: the
-/// pin's own list is unbounded, `m_PendingUnloads` taking every
-/// `PostUnloadRequest` and never dropping one (`PhloxScriptLoader.cs`
-/// 277-284 at Pin10 `7dbaf74dd6`), and an end dropped here would name a
-/// session that keeps running with its timers, its listens and its taken
-/// controls — this row's own fault. `MAX_PENDING_SCRIPT_ENDS` is therefore a
-/// readout and not a bound: the merged length is reported through
-/// [`ferroan_diag::observe`](ferroan_diag::observe) under `script.exit-pending`
-/// as a high water, and
-/// what stops the list growing without end is the store's own contents, since
-/// an end is recorded only for a row that has left. None is waited for either
-/// way. A thread that has stopped takes [`StatsError::Closed`]: the region is
-/// closing, the sessions go with it, the frame's own release has already run
-/// and the marks go with the runtime.
+/// the command channel's non-blocking send.
+///
+/// A post that comes back [`StatsError::Backlog`], and a batch past
+/// `MAX_PENDING_SCRIPT_ENDS`, is not put back on the store's list: the ends go
+/// as one [`ScriptThread::retire_marked`](ferroan_scripting::ScriptThread::retire_marked)
+/// sweep, owed on the store and retried on the next iteration, which is one the
+/// frame loop runs every frame. Nothing is lost by dropping the batch, and that
+/// is what makes the sweep a bound where a put-back was not. The drain marks
+/// every end let go above, before any post, and the mark is the pin's own record
+/// of an outstanding end (`PhloxEngine.m_LetGo`, `PhloxEngine.cs` 874-906 at
+/// Pin10 `7dbaf74dd6`) — so the thread recovers the ends from the record rather
+/// than from a second list, and a departure recorded while the queue refuses
+/// costs the store one flag and not one row per item. The pin's own list is
+/// unbounded, `m_PendingUnloads` taking every `PostUnloadRequest` and never
+/// dropping one (`PhloxScriptLoader.cs` 277-284 at Pin10 `7dbaf74dd6`), so the
+/// bound is Ferroan's and it bounds the work the frame retains and copies, not
+/// the work the pin does. Every end's two frame-side releases and the delete
+/// arm's row run before any of this, whichever post carries it, and an end
+/// dropped here would name a session that keeps running with its timers, its
+/// listens and its taken controls — this row's own fault.
+///
+/// None is waited for either way. A thread that has stopped takes
+/// [`StatsError::Closed`]: the region is closing, the sessions go with it, the
+/// frame's own release has already run and the marks go with the runtime.
 pub(super) fn drain_script_ends(scene: &mut Scene) {
     let ends = scene.objects.take_script_ends();
-    if ends.is_empty() {
+    // Claimed here rather than read, so one iteration posts one sweep and not
+    // one per reader, and owed again below if the command is refused. A frame
+    // with no ends recorded can still owe one: the sweep is retried on the
+    // iteration after the refusal and not only after the next departure.
+    let mut owed = scene.objects.take_script_retire_sweep();
+    if ends.is_empty() && !owed {
         return;
     }
     // The item is let go before anything is released, in the pin's own order:
@@ -108,23 +120,48 @@ pub(super) fn drain_script_ends(scene: &mut Scene) {
         scene.scene_script_end(*part, *item);
         scene.scene_listen_release(Some(*item), true);
     }
-    let items: Vec<Uuid> = ends.iter().map(|(_, item)| *item).collect();
     let Some(thread) = scene.script_clock.thread.as_ref() else {
         // No script thread: the region's frame did not start one, so no
-        // session was ever held and there is nothing to end. The frame's own
-        // two releases have run above.
+        // session was ever held and there is nothing to end, and the sweep
+        // claimed above goes with the region. The frame's own two releases
+        // have run above.
         return;
     };
-    match thread.end_scripts(&items) {
-        Ok(()) => {}
-        // `send_reserved` already refused and reported `script.command-queue`
-        // for this attempt; the ends go back at the front of the store's list,
-        // the whole batch retained, so the thread sees them before any end
-        // recorded since. `frame/tests/script_end_post_replay.rs` drives this
-        // arm through a real refusal.
-        Err(StatsError::Backlog) => scene.objects.push_script_ends(ends),
-        Err(StatsError::Closed) => {
-            log::debug!("ferroan-scene: the script thread has stopped; {items:?} end with it");
+    if !ends.is_empty() {
+        if ends.len() > crate::stored_scene::MAX_PENDING_SCRIPT_ENDS {
+            // Past the figure the batch goes as the sweep and not as an
+            // itemised post: the figure bounds the post and the copy of the ids
+            // it costs, and one sweep carries every end the marks name — this
+            // batch's included — in a single queue slot.
+            owed = true;
+        } else {
+            let items: Vec<Uuid> = ends.iter().map(|(_, item)| *item).collect();
+            match thread.end_scripts(&items) {
+                Ok(()) => {}
+                // `send_reserved` already refused and reported
+                // `script.command-queue` for this attempt. The batch is not put
+                // back on the store's list: the marks above are the record of it
+                // and the sweep below carries it, so a queue that keeps refusing
+                // leaves one flag owed and not a list that grows with every
+                // departure. `frame/tests/script_end_post_replay.rs` drives this
+                // arm through a real refusal.
+                Err(StatsError::Backlog) => owed = true,
+                Err(StatsError::Closed) => {
+                    owed = false;
+                    log::debug!(
+                        "ferroan-scene: the script thread has stopped; {items:?} end with it"
+                    );
+                }
+            }
+        }
+    }
+    if owed {
+        match thread.retire_marked() {
+            Ok(()) => {}
+            // Still owed: the queue is full, so the sweep is retried on the next
+            // iteration of the frame loop, which runs this every frame.
+            Err(StatsError::Backlog) => scene.objects.owe_script_retire_sweep(),
+            Err(StatsError::Closed) => {}
         }
     }
 }
