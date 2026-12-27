@@ -3094,6 +3094,44 @@ pub(crate) enum Request {
         agent: Uuid,
         reply: oneshot::Sender<Option<AgentControlState>>,
     },
+    /// One script item's taken controls released because its script stopped
+    /// (Q799's review FIX 3): `ReleaseControlsOnUnload`
+    /// (`LSLSystemAPI.cs` 761-773 at Pin10 `7dbaf74dd6`) from `OnScriptStopped`
+    /// (720-725), which `ApplyEnableDisable`'s disable arm reaches at 2071. The
+    /// script thread's drive asks for it through
+    /// [`ferroan_scripting::SceneBridge::release_controls`], and the frame applies
+    /// it on the thread that owns the holder's registration and the ignore union
+    /// (D39). Like [`Request::ListenRelease`] it is a request of its own and not
+    /// a `ScriptScene`, because no LSL function reaches it.
+    ///
+    /// The reply is for ordering, not for a result: the pin's `UnregisterFromScript`
+    /// has landed by the time the stop's own bookkeeping ends, and a stop
+    /// followed by a start in the same tick would otherwise put the retake's
+    /// registration and the release's unregistration in either order on the
+    /// frame's queue. The grant is untouched, so this never drops the take
+    /// permission [`Request::PermsEnd`] does.
+    ///
+    /// No owner rides it, where [`Request::ControlsRetake`] carries one and
+    /// [`Request::ListenRelease`] carries none: the holder scan reads the
+    /// record and the avatars, not the part, so a session the frame cannot
+    /// resolve still releases what it took.
+    ControlsRelease {
+        item: Option<Uuid>,
+        reply: Sender<()>,
+    },
+    /// One script item's taken controls taken again because its script started
+    /// (Q799's review FIX 3): `OnScriptInjected(false)`'s `Control` arm
+    /// (910-936) over `TakeControlsInternal(controls, accept, pass_on,
+    /// UUID.Zero)` (1323-1340), which `StartAfterStop` reaches at 2135. The
+    /// words come back from the record the stop's release kept, and the same
+    /// ordering argument as [`Request::ControlsRelease`] gives the reply. The
+    /// grant's own gates run first, so a revoked record takes nothing and the
+    /// reply still lands.
+    ControlsRetake {
+        owner: SceneOwner,
+        item: Option<Uuid>,
+        reply: Sender<()>,
+    },
     /// `BotManager.CreateBot` (`BotManager.cs` 423–431 and 434–446) with the
     /// shared body `CreateBotIn` (486–556): the bot session's create (Q631).
     /// The answer is the bot's id, or `None` on a refusal — the NPC module off,
@@ -4021,44 +4059,6 @@ pub(crate) enum Request {
     /// raise this: the pin's guard at 829 excludes the cancel and its
     /// `OnStateChange` (704) ends nothing.
     PermsEnd {
-        owner: SceneOwner,
-        item: Option<Uuid>,
-        reply: Sender<()>,
-    },
-    /// One script item's taken controls released because its script stopped
-    /// (Q799's review FIX 3): `ReleaseControlsOnUnload`
-    /// (`LSLSystemAPI.cs` 761-773 at Pin10 `7dbaf74dd6`) from `OnScriptStopped`
-    /// (720-725), which `ApplyEnableDisable`'s disable arm reaches at 2071. The
-    /// script thread's drive asks for it through
-    /// [`ferroan_scripting::SceneBridge::release_controls`], and the frame applies
-    /// it on the thread that owns the holder's registration and the ignore union
-    /// (D39). Like [`Request::ListenRelease`] it is a request of its own and not
-    /// a `ScriptScene`, because no LSL function reaches it.
-    ///
-    /// The reply is for ordering, not for a result: the pin's `UnregisterFromScript`
-    /// has landed by the time the stop's own bookkeeping ends, and a stop
-    /// followed by a start in the same tick would otherwise put the retake's
-    /// registration and the release's unregistration in either order on the
-    /// frame's queue. The grant is untouched, so this never drops the take
-    /// permission [`Request::PermsEnd`] does.
-    ///
-    /// No owner rides it, where [`Request::ControlsRetake`] carries one and
-    /// [`Request::ListenRelease`] carries none: the holder scan reads the
-    /// record and the avatars, not the part, so a session the frame cannot
-    /// resolve still releases what it took.
-    ControlsRelease {
-        item: Option<Uuid>,
-        reply: Sender<()>,
-    },
-    /// One script item's taken controls taken again because its script started
-    /// (Q799's review FIX 3): `OnScriptInjected(false)`'s `Control` arm
-    /// (910-936) over `TakeControlsInternal(controls, accept, pass_on,
-    /// UUID.Zero)` (1323-1340), which `StartAfterStop` reaches at 2135. The
-    /// words come back from the record the stop's release kept, and the same
-    /// ordering argument as [`Request::ControlsRelease`] gives the reply. The
-    /// grant's own gates run first, so a revoked record takes nothing and the
-    /// reply still lands.
-    ControlsRetake {
         owner: SceneOwner,
         item: Option<Uuid>,
         reply: Sender<()>,
@@ -11650,6 +11650,25 @@ fn answer(
             });
             let _ = reply.send(state);
         }
+        Request::ControlsRelease { item, reply } => {
+            // The control release a script stop asks for (Q799's review FIX
+            // 3): `ReleaseControlsOnUnload` (761-773) from `OnScriptStopped`
+            // (720-725), applied here where the holder's registration and the
+            // ignore union live, and answered once the unregistration has gone so
+            // a start in the same tick cannot retake before the release lands.
+            // Nothing is posted: the pin's `TriggerScriptControlsReleased`
+            // handler asks the parcel recheck and has no counterpart.
+            scene.scene_controls_release(item);
+            let _ = reply.send(());
+        }
+        Request::ControlsRetake { owner, item, reply } => {
+            // The control retake a script start asks for (Q799's review FIX 3):
+            // `OnScriptInjected(false)`'s `Control` arm (910-936) over
+            // `TakeControlsInternal` (1323-1340), reading the record the release
+            // kept and re-running the grant's own gates first.
+            scene.scene_controls_retake(&owner, item);
+            let _ = reply.send(());
+        }
         Request::CreateBot { input, reply } => {
             // `BotManager.CreateBot` (`BotManager.cs` 423–431, 434–446) with
             // `CreateBotIn` (486–556) (Q631). The refusals answer `None`, the
@@ -12597,25 +12616,6 @@ fn answer(
             // slice runs the fresh `state_entry` against the ended permissions.
             // Nothing is posted: neither half of the pin's raises an event.
             scene.scene_perms_end(&owner, item);
-            let _ = reply.send(());
-        }
-        Request::ControlsRelease { item, reply } => {
-            // The control release a script stop asks for (Q799's review FIX
-            // 3): `ReleaseControlsOnUnload` (761-773) from `OnScriptStopped`
-            // (720-725), applied here where the holder's registration and the
-            // ignore union live, and answered once the unregistration has gone so
-            // a start in the same tick cannot retake before the release lands.
-            // Nothing is posted: the pin's `TriggerScriptControlsReleased`
-            // handler asks the parcel recheck and has no counterpart.
-            scene.scene_controls_release(item);
-            let _ = reply.send(());
-        }
-        Request::ControlsRetake { owner, item, reply } => {
-            // The control retake a script start asks for (Q799's review FIX 3):
-            // `OnScriptInjected(false)`'s `Control` arm (910-936) over
-            // `TakeControlsInternal` (1323-1340), reading the record the release
-            // kept and re-running the grant's own gates first.
-            scene.scene_controls_retake(&owner, item);
             let _ = reply.send(());
         }
         Request::PhysicsFlag { reply } => {
