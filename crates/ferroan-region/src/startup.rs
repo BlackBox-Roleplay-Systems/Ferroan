@@ -109,6 +109,12 @@ pub(super) async fn serve(
     // missing-store returns (D240). The sixth is Q370b's outbound mail worker's
     // end, held for the same reason: it is dropped after `stage_shutdown` has run
     // the region's close, and its drop is what ends that one worker.
+    // Q847: the instant-message route's seat. `stage_environment` fills it when
+    // the door installs, before the script walk starts an item; the shutdown
+    // stage takes it from here and joins the delivery thread. Held by this
+    // local for the run, the way `_services` above is.
+    let mut instant_message: Option<ferroan_region::instant_message_door::ScriptInstantMessage> =
+        None;
     let (
         scripts_disabled,
         mut start_chat,
@@ -116,7 +122,14 @@ pub(super) async fn serve(
         environment_module,
         _services,
         _email_egress,
-    ) = stage_environment(&mut config, &terrain, &region_settings, store).await?;
+    ) = stage_environment(
+        &mut config,
+        &terrain,
+        &region_settings,
+        store,
+        &mut instant_message,
+    )
+    .await?;
     // Q690: the region's runtime stop, which `admin_delete_region` and
     // `admin_close_region` run. The slot is built here and the handle installed
     // after `stage_workers`, which is the stage that yields the simulation the
@@ -371,6 +384,7 @@ pub(super) async fn serve(
         &mut account_drive,
         &mut landmark_drive,
         &mut start_chat,
+        &mut instant_message,
         &mut http,
         stop_http,
         &mut metrics_task,
@@ -477,12 +491,19 @@ async fn stage_config(
 /// The region's environment: the simulator geometry and grid, the
 /// script walk's answer, the chat route, the backup worker, the
 /// environment module and the control plane.
+///
+/// `instant_message` is the Q847 route's slot, filled when the door installs
+/// and left `None` when it does not. It is an out parameter and not an element
+/// of the tuple below because the driver's wiring test pins that tuple's shape
+/// — the fifth element is the services holder the driver holds for the run —
+/// and this row may not edit the driver.
 #[allow(clippy::needless_borrow)]
 async fn stage_environment(
     config: &mut RegionConfig,
     terrain: &Option<Arc<TerrainFrame>>,
     region_settings: &Option<Arc<ferroan_scene::RegionSettings>>,
     store: Arc<ferroan_scene::script_store::ScriptStore>,
+    instant_message: &mut Option<ferroan_region::instant_message_door::ScriptInstantMessage>,
 ) -> Result<
     (
         bool,
@@ -653,6 +674,19 @@ async fn stage_environment(
             tracing::warn!(
                 "ferroan-region: region start: scene chat sink not installed; whisper and shout are computed and dropped: {error}"
             );
+        }
+        // Q847: the instant-message door, installed over the same window as the
+        // chat sink's and for the same reason — the walk's first started item
+        // can call `llInstantMessage` on its first drive. A refusal leaves the
+        // region without a door and warns as the others do: the scene then
+        // answers the pin's null-module return (`LSLSystemAPI.cs` 1684-1685),
+        // which is the state Q369 shipped, so no recipient can tell a dropped
+        // message from one the grid took.
+        match ferroan_region::instant_message_door::ScriptInstantMessage::install(frame).await {
+            Ok(route) => *instant_message = Some(route),
+            Err(error) => tracing::warn!(
+                "ferroan-region: region start: instant-message door not installed; llInstantMessage is computed and dropped: {error}"
+            ),
         }
         let records = ferroan_region::region_scripts::start_loaded_scripts(
             frame,
@@ -3095,6 +3129,7 @@ async fn stage_shutdown(
     account_drive: &mut Option<tokio::task::JoinHandle<()>>,
     landmark_drive: &mut Option<tokio::task::JoinHandle<()>>,
     start_chat: &mut Option<Arc<Mutex<ferroan_region::region_scripts::StartChat>>>,
+    instant_message: &mut Option<ferroan_region::instant_message_door::ScriptInstantMessage>,
     mut http: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     stop_http: oneshot::Sender<()>,
     metrics_task: &mut Option<tokio::task::JoinHandle<std::io::Result<()>>>,
@@ -3298,6 +3333,14 @@ async fn stage_shutdown(
         chat.lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .close();
+    }
+    // Q847: the instant-message route's delivery thread joins at the same
+    // point, after the same aborts. The door stays on the frame: the thread's
+    // receiver dies with the thread, so a scene call still in flight finds its
+    // queue disconnected and drops its message instead of blocking the frame
+    // over a shutdown already under way.
+    if let Some(mut route) = instant_message.take() {
+        route.close();
     }
     // The owned seat, as `stage_register`'s abort cascade takes it.
     let mut seat = object_backup.take().map(BackupSink::Owned);
@@ -3650,6 +3693,109 @@ mod tests {
             closure.contains("AuthClient::new(&config.authentication_server_uri)"),
             "`auth` is not built from `[AuthenticationService] AuthenticationServerURI`, \
              so the client posts somewhere the configuration does not name"
+        );
+    }
+
+    /// Q847: `stage_environment` installs the instant-message door before it
+    /// starts the script walk, the driver carries the route into the run and into
+    /// the shutdown, and the shutdown closes it.
+    ///
+    /// A source-structure witness, in the shape `main.rs`'s
+    /// `serve_installs_the_key_value_service_source` uses and for the reason
+    /// recorded above at Q694b's: the install is one statement inside a stage
+    /// whose driver binds the region's listeners, and `serve` is not reachable
+    /// from this crate's tests. The integration test at
+    /// `crates/ferroan-region/tests/instant_message_door.rs` proves what the door
+    /// does once it is on the frame — a real Phlox script's message off a seated
+    /// recipient's own feed — and it calls `ScriptInstantMessage::install` itself,
+    /// so every one of those tests stays green with this stage's call deleted.
+    /// That is the regression Q838 recorded and the one this row exists to end:
+    /// Q369 left `set_instant_message_door` with one caller, a test, and every
+    /// `llInstantMessage` in a shipped region returned at the nil door while the
+    /// whole suite passed.
+    ///
+    /// The four mutations this reddens are the install's own: its deletion, its
+    /// move below the walk, a driver that drops the route at its `let` instead of
+    /// carrying it (D240), and a shutdown that leaves the delivery thread running
+    /// past the region.
+    #[test]
+    fn stage_environment_installs_the_instant_message_door_before_the_walk() {
+        fn squash(text: &str) -> String {
+            text.chars().filter(|c| !c.is_whitespace()).collect()
+        }
+        let source = include_str!("startup.rs");
+
+        // The stage's own text, from its signature to its close: the first brace
+        // at column zero, the way `main.rs`'s frame witness reads it.
+        let (_, below) = source
+            .split_once("async fn stage_environment(")
+            .expect("stage_environment");
+        let close = below.find("\n}\n").expect("the stage's close");
+        let stage = &below[..close + 3];
+
+        let install_at = stage
+            .find("ScriptInstantMessage::install(frame).await")
+            .expect("the stage does not install the instant-message door");
+        let walk_at = stage
+            .find("region_scripts::start_loaded_scripts(")
+            .expect("the stage does not start the script walk");
+        assert!(
+            install_at < walk_at,
+            "the door is installed after the script walk starts, so the first \
+             started item's first drive calls `llInstantMessage` against no door \
+             and the region ships the state Q369 left: the pin's null-module \
+             return on every call (`LSLSystemAPI.cs` 1684-1685 at Pin10)"
+        );
+        assert!(
+            squash(stage).contains(
+                "ScriptInstantMessage::install(frame).await{Ok(route)=>*instant_message=Some(route),"
+            ),
+            "the stage installs the door and does not put the route in its out \
+             parameter, so the driver holds `None` for the whole run and the \
+             shutdown stage has nothing to close"
+        );
+
+        // The driver: both calls carry the route, so what the install built lives
+        // as long as the region and not as long as the `let` that received it.
+        let driver = source
+            .split_once("async fn serve(")
+            .expect("serve")
+            .1
+            .split_once("\n}\n")
+            .expect("the driver's close")
+            .0;
+        let carries_route = |call: &str| {
+            let at = driver
+                .find(call)
+                .unwrap_or_else(|| panic!("{call}: the driver does not call the stage"));
+            let after = &driver[at..];
+            let end = after
+                .find(".await")
+                .unwrap_or_else(|| panic!("{call}: the driver's call has no await"));
+            squash(&after[..end]).contains("&mutinstant_message,")
+        };
+        assert!(
+            carries_route("stage_environment("),
+            "the driver does not carry the install's route into the run, so it \
+             holds `None` for the whole run however the stage answered"
+        );
+        assert!(
+            carries_route("stage_shutdown("),
+            "the driver does not carry the route to the shutdown stage, so the \
+             door's delivery thread outlives the region"
+        );
+
+        // And the shutdown closes what the stage installed.
+        let (_, below_shutdown) = source
+            .split_once("async fn stage_shutdown(")
+            .expect("stage_shutdown");
+        let close = below_shutdown.find("\n}\n").expect("the stage's close");
+        assert!(
+            squash(&below_shutdown[..close + 3])
+                .contains("ifletSome(mutroute)=instant_message.take(){route.close();}"),
+            "the shutdown stage does not close the route, so a scene call still \
+             in flight finds its queue connected and the frame waits on a thread \
+             the region has stopped serving"
         );
     }
 
