@@ -1,0 +1,1198 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The region's two outbound script doors (Q843, row P4.32a): the startup step
+//! that builds the HTTP-request module and the XML-RPC module from the region's
+//! own configuration and installs both doors on the scene frame, and the end of
+//! both when the region stops.
+//!
+//! # The gap this closes
+//!
+//! Q333 (P4.32) ported [`ScriptHttp`], Q372 (P4.F3.8) ported
+//! [`ScriptHttpRequestDoor`], Q568 (P4.36) ported [`XmlRpcModule`] and Q443
+//! (P4.G5.1) ported [`XmlRpcDoor`]. None of the four installed anything:
+//! `crates/ferroan-scene/src/frame/scene_open.rs` opened `http_request` and
+//! `remote_data` as `None`, and `set_http_request_door` and
+//! `set_remote_data_door` had test callers only. So `llHTTPRequest` and
+//! `llOpenRemoteDataChannel` answered the pin's null-module case in a shipped
+//! region while the whole suite stayed green — the survey at
+//! [docs/found/Q838.md](../../../docs/found/Q838.md) names this row as the one
+//! that owns the production installer for both.
+//!
+//! The frame side is already complete. What was missing is the construction:
+//! read the configuration the pin's two `Initialise` methods read, build the two
+//! modules over a wire that honours the operator's outbound filter, put both
+//! doors on the frame before the script walk starts an item, and take them off
+//! when the region stops.
+//!
+//! # What the pin reads, and where
+//!
+//! `HttpRequestModule.Initialise` and `XMLRPCModule.Initialise` at Pin10
+//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a` read the region's configuration
+//! once, when the module loads. The keys are:
+//!
+//! | section | key | default | read by |
+//! | --- | --- | --- | --- |
+//! | `Network` | `OutboundDisallowForUserScripts` | the pin's own range list | both modules' filter |
+//! | `Network` | `OutboundDisallowForUserScriptsExcept` | empty | both modules' filter |
+//! | `Network` | `OutboundDisallowForUserScriptsExceptRefreshMinutes` | 30 | both modules' filter |
+//! | `Network` | `HttpBodyMaxLenMAX` | 16384 | the HTTP module |
+//! | `ScriptsHttpRequestModule` | `MaxPoolThreads` | 8 | the HTTP module |
+//! | `ScriptsHttpRequestModule` | `PrimRequestsBurst` | 3.0 | the HTTP module |
+//! | `ScriptsHttpRequestModule` | `PrimRequestsPerSec` | 1.0 | the HTTP module |
+//! | `ScriptsHttpRequestModule` | `PrimOwnerRequestsBurst` | 5.0 | the HTTP module |
+//! | `ScriptsHttpRequestModule` | `PrimOwnerRequestsPerSec` | 25.0 | the HTTP module |
+//! | `ScriptsHttpRequestModule` | `RequestsTimeOut` | 30000, clamped 200-60000 | the HTTP module |
+//! | `XMLRPC` | `XmlRpcPort` | 0, so the module is disabled | the XML-RPC module |
+//!
+//! No `.ini` in the pin's tree carries any of these keys, so the defaults are
+//! the field initials at `HttpRequestModule.cs` 72-77 and
+//! `OutboundUrlFilter.cs` 135-138, which is what [`HttpConfig::pin_defaults`]
+//! holds. [`port_from`] already reads the last one the way the pin reads it;
+//! [`read`] reads the other ten.
+//!
+//! A throw is the pin's answer at each site and is reproduced at each site.
+//! `HttpRequestModule.Initialise` lets Nini's `GetInt` and `GetFloat` throw out
+//! of the module load, so the region does not start
+//! ([`InstallError::Config`]); the three rate floats are read with `GetFloat`,
+//! whose rule is the same trimmed text and runtime parse `config.rs`'s
+//! `csharp_int` uses for integers, over a finite single-precision number.
+//! `XMLRPCModule.Initialise` wraps its own `GetInt` in a `try` whose catch
+//! swallows every throw (113-119), so a port that is not an integer leaves the
+//! module disabled rather than refusing the start.
+//!
+//! Three readings are Ferroan's and are recorded in
+//! [docs/found/Q843.md](../../../docs/found/Q843.md):
+//!
+//! * an absent `[Network]` section leaves every key at its default. The pin's
+//!   filter guards the section (`OutboundUrlFilter.cs` 142-152) but
+//!   `HttpRequestModule.cs` 117 reads `config.Configs["Network"].GetInt(...)`
+//!   with no guard, which throws on a configuration that carries no `[Network]`
+//!   section at all; reproducing that throw would refuse to start a region over
+//!   a section it does not need. Every shipped configuration carries it.
+//! * `[Startup] HttpProxy` and `HttpProxyExceptions`
+//!   (`HttpRequestModule.cs` 100-113) are **not read**. A region that sets them
+//!   connects direct where the pin would route through the proxy, and
+//!   [`Connect::Proxy`] therefore never arises here because no proxy is ever
+//!   handed to [`ScriptHttp::connect`]. Routing needs a proxy in the test rig to
+//!   be proved, and this row has neither.
+//! * `llSendRemoteData`'s outbound wire is **not installed**
+//!   ([`send_transport`]), because `RemoteDataDoor::send` is synchronous and the
+//!   module completes the send with the transport's answer where it stands.
+//!
+//! # The operator's network stays out
+//!
+//! A script's request leaves the server, so the filter is not the pre-check
+//! alone. The pin runs `OutboundUrlFilter.ConnectToAllowedAddress` as both
+//! clients' `SocketsHttpHandler.ConnectCallback` (`HttpRequestModule.cs` 167,
+//! 206), and that callback (573-604) refreshes the exception hosts, resolves the
+//! name, tries the answers in order and refuses the connection with
+//! `OutboundUrlFilterRefusedException` when none is allowed. It runs on the
+//! first request **and on every redirect hop**, because a redirect re-enters the
+//! handler's connect path, and on a name that resolves into the operator's
+//! network as well as on a literal one.
+//!
+//! [`WireTransport`] is that callback. Its decision half is
+//! [`ScriptHttp::connect`], which is `ConnectToAllowedAddress`'s logic already
+//! ported and tested — the same refresh, the same order, the same refusal text.
+//! Its socket half closes over the verdict: the client is built with
+//! `resolve_to_addrs` pinning the host to the one address the filter judged, so
+//! the address used is the address judged and a name whose answers change
+//! between the judgement and the connect cannot move the connection. A refused
+//! destination opens no socket at all.
+//!
+//! The redirect hop reaches the transport again through the door's own re-send
+//! (`script_http_door.rs`'s `run_wire`, which calls the transport once per hop),
+//! and the module's early `check_allowed` on the redirect target runs beside it,
+//! as the pin's two checks do.
+//!
+//! # Threads
+//!
+//! No task per request, and the frame loop never waits on the wire (D6).
+//! [`ScriptHttpRequestDoor`] owns one worker thread for the region's lifetime
+//! and runs the transport on it, one job at a time; the transport's runtime is
+//! built once with it. The scene's `llHTTPRequest` handler only enqueues, so the
+//! frame answers immediately whatever the remote host does.
+//!
+//! The XML-RPC module has no thread of its own, so [`send_transport`] runs
+//! inline on whichever thread made the call and does no I/O there.
+//!
+//! A transport must not re-enter the door: the worker holds the module lock
+//! while the module runs it, and a re-entrant call would deadlock the worker
+//! against the door's own drop (`script_http_door.rs`'s rule).
+
+use std::net::IpAddr;
+use std::net::SocketAddr;
+use std::net::ToSocketAddrs;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use ferroan_config::Config;
+use ferroan_outbound::Dns;
+use ferroan_outbound::IpAnswer;
+use ferroan_outbound::Resolver;
+use ferroan_outbound::parse_http_url;
+use ferroan_scene::TerrainFrame;
+use ferroan_scene::http_request::HttpRequestDoor;
+use ferroan_scene::remote_data::RemoteDataDoor;
+
+use crate::script_http::ClientSettings;
+use crate::script_http::Connect;
+use crate::script_http::HttpConfig;
+use crate::script_http::ScriptHttp;
+use crate::script_http_door::HttpWire;
+use crate::script_http_door::HttpWireResult;
+use crate::script_http_door::ScriptHttpRequestDoor;
+use crate::xmlrpc::OutboundCall;
+use crate::xmlrpc::OutboundResult;
+use crate::xmlrpc::XmlRpcConfig;
+use crate::xmlrpc::XmlRpcModule;
+use crate::xmlrpc::port_from;
+use crate::xmlrpc_door::XmlRpcDoor;
+
+/// The system name lookup, in the shape the filter's [`Resolver`] takes.
+///
+/// The pin's filter calls `Dns.GetHostAddressesAsync` itself
+/// (`OutboundUrlFilter.cs` 573-604); a region that serves scripts has to do the
+/// same, so this is the resolver a shipped region attaches and the one a test or
+/// a recording's harness leaves off and fills a table instead. An IPv4 or IPv6
+/// literal never reaches it — [`Dns::lookup`] answers one itself — so what is
+/// left is a name, and the answers are reported in the family the filter judges.
+///
+/// It is a **blocking** call, and [`ScriptOutboundDoors::install`] attaches it to
+/// the wire alone: the frame loop answers the script thread's scene calls and the
+/// filter's pre-check runs there, so a resolver on the doors' lookup would put
+/// `getaddrinfo` on the frame loop (D6, AGENTS.md §6).
+#[must_use]
+pub fn system_resolver() -> Resolver {
+    Arc::new(|host: &str| resolve_answers(host))
+}
+
+/// The host's own resolver: every address `getaddrinfo` returns for `host`, in
+/// the answer order the filter walks. An empty answer list is the pin's lookup
+/// failure, which [`Dns::lookup`] turns into `Err(())` — .NET's
+/// `GetHostAddresses` throws rather than returning an empty list, and the two
+/// readings differ below the filter.
+fn resolve_answers(host: &str) -> Vec<IpAnswer> {
+    let Ok(iter) = (host, 0u16).to_socket_addrs() else {
+        return Vec::new();
+    };
+    let mut answers = Vec::new();
+    for socket in iter {
+        answers.push(match socket.ip() {
+            IpAddr::V4(ip) => IpAnswer::V4(u32::from(ip)),
+            // The filter judges IPv4 only (`Filter::address_allowed` over
+            // `as_v4`), so a v6-only name is refused exactly as the pin refuses
+            // it: `ConnectToAllowedAddress` walks the answers and finds none it
+            // can judge. `Mapped` is not reached here — `Dns::lookup` maps an
+            // IPv4-mapped literal before the resolver — and a v6 address is
+            // reported as `V6`, which `as_v4` skips.
+            IpAddr::V6(_) => IpAnswer::V6,
+        });
+    }
+    answers
+}
+
+/// The two modules' configuration, as the region reads it.
+#[derive(Clone, Debug)]
+pub struct OutboundRead {
+    /// The HTTP request module's configuration, ready for
+    /// [`ScriptHttp::new`].
+    pub http: HttpConfig,
+    /// The XML-RPC module's port and its own outbound configuration. The pin
+    /// builds a **second** `OutboundUrlFilter` for this module
+    /// (`XMLRPCModule.cs` 124, `OutboundUrlFilter("Script XML-RPC module",
+    /// config)`) over the same three `[Network]` keys, so `outbound` carries the
+    /// same list rather than the pin defaults.
+    pub xmlrpc: XmlRpcConfig,
+}
+
+/// Read the two modules' configuration out of the region's server ini, the way
+/// the pin's two `Initialise` methods read it.
+///
+/// `server` is the region's own resolved configuration — the merged
+/// `RegionServerDefaults.ini` under the region's own file — which is the
+/// `IConfigSource` the pin's module loader hands `Initialise`. `now_seconds` is
+/// the clock the filter's exception refresh is timed from, standing in for the
+/// pin's `TimeProvider`.
+///
+/// # Errors
+///
+/// [`InstallError::Config`] when a key the pin reads without a catch holds a
+/// value that is not the type it reads.
+pub fn read(server: &Config, now_seconds: i64) -> Result<OutboundRead, InstallError> {
+    let mut http = HttpConfig::pin_defaults(now_seconds);
+    // `[Network]`, the three filter keys and the body cap. The filter's
+    // constructor (126-155) guards an absent section, so an absent section or an
+    // absent key leaves the pin's own value and nothing here can refuse.
+    if let Some(text) = server.get("Network", "OutboundDisallowForUserScripts") {
+        http.blacklist = text.to_owned();
+    }
+    if let Some(text) = server.get("Network", "OutboundDisallowForUserScriptsExcept") {
+        http.except = text.to_owned();
+    }
+    if let Some(text) = server.get(
+        "Network",
+        "OutboundDisallowForUserScriptsExceptRefreshMinutes",
+    ) {
+        http.refresh_minutes = int(
+            text,
+            "Network",
+            "OutboundDisallowForUserScriptsExceptRefreshMinutes",
+        )?;
+    }
+    if let Some(text) = server.get("Network", "HttpBodyMaxLenMAX") {
+        http.body_max = int(text, "Network", "HttpBodyMaxLenMAX")?;
+    }
+    // `[ScriptsHttpRequestModule]`, the six keys `Initialise` reads inside the
+    // `httpConfig is not null` branch (122-137). The whole section is optional
+    // there: an absent one leaves every field at its initial and skips the
+    // timeout's clamp, and one that carries the key is clamped.
+    // [`ScriptHttp::new`] applies the clamp (200-60000) either way, so a region
+    // that carries no section keeps 30000 and one that carries it is clamped, as
+    // the pin does.
+    if let Some(text) = server.get("ScriptsHttpRequestModule", "MaxPoolThreads") {
+        http.max_threads = int(text, "ScriptsHttpRequestModule", "MaxPoolThreads")?;
+    }
+    if let Some(text) = server.get("ScriptsHttpRequestModule", "PrimRequestsBurst") {
+        http.prim_burst = number(text, "ScriptsHttpRequestModule", "PrimRequestsBurst")?;
+    }
+    if let Some(text) = server.get("ScriptsHttpRequestModule", "PrimRequestsPerSec") {
+        http.prim_per_sec = number(text, "ScriptsHttpRequestModule", "PrimRequestsPerSec")?;
+    }
+    if let Some(text) = server.get("ScriptsHttpRequestModule", "PrimOwnerRequestsBurst") {
+        http.owner_burst = number(text, "ScriptsHttpRequestModule", "PrimOwnerRequestsBurst")?;
+    }
+    if let Some(text) = server.get("ScriptsHttpRequestModule", "PrimOwnerRequestsPerSec") {
+        http.owner_per_sec = number(text, "ScriptsHttpRequestModule", "PrimOwnerRequestsPerSec")?;
+    }
+    if let Some(text) = server.get("ScriptsHttpRequestModule", "RequestsTimeOut") {
+        http.timeout_ms = int(text, "ScriptsHttpRequestModule", "RequestsTimeOut")?;
+    }
+    let mut xmlrpc = XmlRpcConfig::new(port_from(server), now_seconds);
+    // The module's own filter reads the same three keys as the HTTP module's
+    // (`XMLRPCModule.cs` 124), so it carries the same list.
+    xmlrpc.outbound.blacklist = http.blacklist.clone();
+    xmlrpc.outbound.except = http.except.clone();
+    xmlrpc.outbound.refresh_minutes = http.refresh_minutes;
+    Ok(OutboundRead { http, xmlrpc })
+}
+
+/// Nini `GetInt` over the stored text, refusing what the pin's throw would have
+/// refused. The rule is the one `config.rs`'s `csharp_int` uses and the probe in
+/// [docs/found/Q460.md](../../../docs/found/Q460.md) measured.
+fn int(text: &str, section: &str, key: &str) -> Result<i32, InstallError> {
+    ferroan_services::parse_i32(text)
+        .ok_or_else(|| InstallError::Config(format!("{section}.{key} is not an integer")))
+}
+
+/// Nini `GetFloat` over the stored text: the same trimmed text and the same
+/// runtime parse as [`int`], over a finite single-precision number. A `NaN` or
+/// an infinity parses and is then refused, because a rate the pin carries as
+/// `NaN` refuses every token and a rate Ferroan carried as `NaN` would refuse
+/// none of them — the refusal is the reading that keeps the throttle a throttle.
+fn number(text: &str, section: &str, key: &str) -> Result<f32, InstallError> {
+    let parsed: f32 = text
+        .trim()
+        .parse()
+        .map_err(|_| InstallError::Config(format!("{section}.{key} is not a number")))?;
+    if !parsed.is_finite() {
+        return Err(InstallError::Config(format!(
+            "{section}.{key} is not a finite number"
+        )));
+    }
+    Ok(parsed)
+}
+
+/// Why the install did not happen.
+#[derive(Debug, thiserror::Error)]
+pub enum InstallError {
+    /// A configuration key the pin reads without a catch holds a value that is
+    /// not the type it reads (`HttpRequestModule.cs` 117-137). The region does
+    /// not start, as the pin's module load does not start either.
+    #[error("the script outbound configuration was refused: {0}")]
+    Config(String),
+    /// The outbound filter refused the configured list: an entry past
+    /// [`ferroan_outbound::FILTER_ENTRY_CAP`], a value past
+    /// [`ferroan_outbound::VALUE_BYTE_CAP`] or a host past
+    /// [`ferroan_outbound::HOST_BYTE_CAP`]. The readout has already named which,
+    /// under the `script-http` route, because `ferroan_outbound` reports it.
+    #[error("the outbound URL filter refused the configured list")]
+    Filter,
+    /// The frame refused the install: its worker is stopped, so the region is
+    /// already closing.
+    #[error("the scene frame refused the door: {0}")]
+    Frame(#[from] ferroan_scene::TerrainError),
+}
+
+/// Seconds since the epoch, the wall clock the module's throttle and the
+/// filter's exception refresh read, and the clock a region installs the doors
+/// with. The pin's `TimeProvider` is the host clock for a region that injects no
+/// other.
+#[must_use]
+pub fn now_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
+/// The pin's failure shape: no status, and the empty message the module's bare
+/// `catch` (`HttpRequestModule.cs` 689-692) completes as 499 with the empty
+/// text. Every arm below that cannot reach a socket answers this, and none of
+/// them invents a message the pin does not carry.
+fn wire_failure() -> HttpWireResult {
+    HttpWireResult::Failure {
+        status_code: None,
+        message: String::new(),
+    }
+}
+
+/// The production wire: the pin's `ConnectToAllowedAddress` over
+/// [`ScriptHttp::connect`]'s decision, and then the request the pin's two shared
+/// `HttpClient`s would send.
+///
+/// It runs on the door's worker thread, one job at a time, and holds the module
+/// lock only for the decision — the socket is opened outside it, as
+/// `script_http_door.rs`'s `run_wire` requires.
+struct WireTransport {
+    module: Arc<Mutex<ScriptHttp>>,
+    dns: Dns,
+    /// Set by [`ScriptOutboundDoors::close`]. A send that starts after it
+    /// answers the pin's failure shape without touching the wire, so the region's
+    /// stop is not held by a request the region no longer serves.
+    stop: Arc<AtomicBool>,
+    /// One current-thread runtime, built with the door and dropped with it. The
+    /// worker is a plain `std::thread`, so this is the only runtime it has and no
+    /// task outlives a request.
+    runtime: tokio::runtime::Runtime,
+}
+
+impl WireTransport {
+    /// The pin's `SendRequest` for one wire: judge, then connect to the address
+    /// judged, then read the answer within the pin's buffer.
+    fn run(&mut self, wire: HttpWire) -> HttpWireResult {
+        if self.stop.load(Ordering::Acquire) {
+            return wire_failure();
+        }
+        let Some(parts) = parse_http_url(&wire.url) else {
+            // Not a URI `System.Uri` accepts. The pin's walk throws on such a
+            // text rather than reaching the handler, so a wire that arrives here
+            // is one the module assembled from a URL its own parse rejected; the
+            // pin's catch answers 499 with the exception's text, and this row
+            // does not invent one.
+            return wire_failure();
+        };
+        let (verdict, settings) = {
+            let mut module = self
+                .module
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            module.set_now(now_seconds());
+            (
+                module.connect(&wire.url, None, None, &self.dns),
+                module.settings(),
+            )
+        };
+        let address = match verdict {
+            Some(Connect::Address(ip)) => ip,
+            // The filter's refusal, with the pin's own text
+            // (`OutboundUrlFilter.cs` 601: "Request to {0} disallowed by
+            // filter"), which the module's `apply_exception` completes as the
+            // pin's `finally` does. No socket is opened.
+            Some(Connect::Refused(message)) => {
+                return HttpWireResult::Failure {
+                    status_code: None,
+                    message,
+                };
+            }
+            // `Connect::Proxy` is the pin's proxy arm, which no region sets (the
+            // module doc). `None` is a name the resolver could not answer, which
+            // the pin raises as the resolver's own `HttpRequestException` and its
+            // catch completes as 499 with the empty text.
+            Some(Connect::Proxy) | None => return wire_failure(),
+        };
+        self.fetch(&parts.host, parts.port, address, settings, &wire)
+    }
+
+    /// The request itself: the pin's two clients with `AllowAutoRedirect =
+    /// false`, `AutomaticDecompression = None`, `UseCookies = false`,
+    /// `ConnectionClose = true`, `ExpectContinue = false`, `Timeout` and
+    /// `MaxResponseContentBufferSize = 2 * HttpBodyMaxLenMAX`
+    /// (`HttpRequestModule.cs` 139-215), over a socket pinned to `address`.
+    fn fetch(
+        &self,
+        host: &str,
+        port: u16,
+        address: u32,
+        settings: ClientSettings,
+        wire: &HttpWire,
+    ) -> HttpWireResult {
+        let mut builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_millis(
+                u64::try_from(settings.timeout_ms.max(0)).unwrap_or(0),
+            ))
+            // `UseCookies = false` (144, 186) is reqwest's state with the
+            // `cookies` feature off, which this workspace does not enable, so
+            // there is no cookie store to disable and no call to make.
+            // The pin's handler has no proxy unless `[Startup] HttpProxy` set
+            // one (159-165), and no region sets one here.
+            .no_proxy();
+        if !wire.verify {
+            // `HttpVerifyCert = false` selects the pin's no-cert client, whose
+            // validation callback masks both `RemoteCertificateChainErrors` and
+            // `RemoteCertificateNameMismatch` (153-157) and so accepts every
+            // certificate. Ferroan's rustls has one switch for both, and this is
+            // the one that matches.
+            builder = builder.danger_accept_invalid_certs(true);
+        }
+        // The connect callback's verdict, pinned: the client can reach the one
+        // address the filter judged and no other, so a name whose answers change
+        // between the judgement and the connect cannot move the connection. The
+        // port comes from the URL, as reqwest documents.
+        builder = builder.resolve_to_addrs(
+            &host.to_ascii_lowercase(),
+            &[SocketAddr::from((std::net::Ipv4Addr::from(address), port))],
+        );
+        let client = match builder.build() {
+            Ok(client) => client,
+            Err(_) => return wire_failure(),
+        };
+        let method = match reqwest::Method::from_bytes(wire.method.as_bytes()) {
+            Ok(method) => method,
+            Err(_) => return wire_failure(),
+        };
+        let mut builder_request = client.request(method, wire.url.as_str());
+        for (name, value) in &wire.request_headers {
+            builder_request = builder_request.header(name.as_str(), value.as_str());
+        }
+        for (name, value) in &wire.content_headers {
+            // The length is the body's own, and setting it beside the body would
+            // put two on the wire. Every other assembled content header goes
+            // through as the walk assembled it.
+            if name.eq_ignore_ascii_case("content-length") {
+                continue;
+            }
+            builder_request = builder_request.header(name.as_str(), value.as_str());
+        }
+        if !wire.body.is_empty() {
+            builder_request = builder_request.body(wire.body.clone().into_bytes());
+        }
+        // The call is *inside* the block, not only the await: `RequestBuilder::send`
+        // builds the request's timeout with `tokio::time::sleep` before it returns a
+        // future (`reqwest-0.12.28/src/async_impl/client.rs` 2634), so calling it
+        // outside a runtime context panics on the worker thread and the request
+        // never reaches the wire. `block_on` on the future alone is not enough.
+        let mut response = match self
+            .runtime
+            .block_on(async move { builder_request.send().await })
+        {
+            Ok(response) => response,
+            Err(_) => return wire_failure(),
+        };
+        let status = i32::from(response.status().as_u16());
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let content_length = response
+            .content_length()
+            .and_then(|len| i64::try_from(len).ok());
+        // `MaxResponseContentBufferSize`. A body past it throws in the pin's
+        // reader and the module's bare catch (689-692) completes that as 499
+        // with the empty text, so a body past the buffer is the failure below and
+        // not a truncation. The cap is the configured one and not a Ferroan
+        // bound, so it reports no limit id.
+        let cap = usize::try_from(settings.response_buffer.max(0)).unwrap_or(0);
+        let mut body = Vec::new();
+        loop {
+            match self.runtime.block_on(response.chunk()) {
+                Ok(None) => break,
+                Err(_) => return wire_failure(),
+                Ok(Some(chunk)) => {
+                    if body.len().saturating_add(chunk.len()) > cap {
+                        return wire_failure();
+                    }
+                    body.extend_from_slice(&chunk);
+                }
+            }
+        }
+        HttpWireResult::Response {
+            status,
+            location,
+            body: String::from_utf8_lossy(&body).into_owned(),
+            content_length,
+        }
+    }
+}
+
+/// The production wire over one HTTP module and one name lookup: the
+/// connect-time filter's verdict on every hop, then the request to the address
+/// that verdict judged.
+///
+/// [`ScriptOutboundDoors::install`] builds one and hands it to the door's
+/// worker. It is public for two callers that need the same wire without a
+/// region. The first is a test of the connect-time filter itself, which no
+/// end-to-end case reaches: an address the list refuses is answered by the
+/// module's early `check_allowed` before the worker calls the wire at all, so the
+/// socket-level guard needs a caller that goes straight to it. The second is the
+/// row that mounts the XML-RPC listener, which builds `llSendRemoteData`'s
+/// outbound send over this same wire — see `send_transport` below.
+///
+/// # Errors
+///
+/// [`InstallError::Config`] when the current-thread runtime does not start.
+pub fn wire(
+    module: Arc<Mutex<ScriptHttp>>,
+    dns: Dns,
+    stop: Arc<AtomicBool>,
+) -> Result<impl FnMut(HttpWire) -> HttpWireResult + Send + 'static, InstallError> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| {
+            InstallError::Config(format!("the wire runtime did not start: {error}"))
+        })?;
+    let mut transport = WireTransport {
+        module,
+        dns,
+        stop,
+        runtime,
+    };
+    // The door takes a closure and calls it on its own worker thread, one job at
+    // a time; the transport is the state that closure holds.
+    Ok(move |wire: HttpWire| transport.run(wire))
+}
+
+/// The XML-RPC module's outbound transport for `llSendRemoteData`.
+///
+/// [`RemoteDataDoor::send`](ferroan_scene::remote_data::RemoteDataDoor::send) is
+/// synchronous and the module completes the send with the transport's answer
+/// where it stands, so a transport that did the work here would put the wire on
+/// the frame loop — which D6 and [AGENTS.md](../../../AGENTS.md) §6 forbid. Q568
+/// left this seam open with the choice named ("the row that mounts a transport
+/// has to block in `send` or widen it", `docs/found/Q568.md`), and widening it is
+/// that row's: it changes the module's API and the door's contract, not this one.
+///
+/// So the door is installed, every remote-data path but this one works, and this
+/// one answers the pin's failure shape — the `Sdata` its `SendRequest` catch
+/// (783-788) turns into a failed send — with a line in the log the first time, so
+/// an operator can tell a refused send from one the grid took. The pin's own
+/// filter still runs on the send's pre-check
+/// ([`XmlRpcDoor::send`]'s outbound gate over the HTTP module), so a refused
+/// destination is refused here for the same reason it would be refused on the
+/// wire.
+fn send_transport(
+    reported: Arc<AtomicBool>,
+) -> impl FnMut(OutboundCall) -> OutboundResult + Send + 'static {
+    move |call: OutboundCall| {
+        if !reported.swap(true, Ordering::AcqRel) {
+            tracing::warn!(
+                "ferroan-region: llSendRemoteData to {} has no outbound wire in this region, so \
+                 the send is refused; the row that widens RemoteDataDoor::send owns it \
+                 (docs/found/Q568.md), and the rest of the remote-data door is installed",
+                call.dest
+            );
+        }
+        OutboundResult::Failed(String::new())
+    }
+}
+
+/// The region's two outbound script doors (Q843): the HTTP-request door and the
+/// remote-data door, built from the region's configuration and installed on the
+/// frame by [`ScriptOutboundDoors::install`], ended by [`Self::close`].
+///
+/// Both doors go on before the script walk starts an item, for the reason the
+/// chat sink and the instant-message route are installed there: the walk's first
+/// started item can call `llHTTPRequest` or `llOpenRemoteDataChannel` on its
+/// first drive, and a door installed after it answers the pin's null-module case
+/// for exactly the calls this row exists to serve.
+pub struct ScriptOutboundDoors {
+    /// The frame the doors were installed on, held so [`Self::close`] can take
+    /// them off it.
+    frame: Option<Arc<TerrainFrame>>,
+    /// The HTTP door, held strongly so its worker is not the frame's alone.
+    http: Option<Arc<ScriptHttpRequestDoor>>,
+    /// The remote-data door, held strongly for the same reason.
+    remote: Option<Arc<XmlRpcDoor>>,
+    /// The stop flag both transports read.
+    stop: Arc<AtomicBool>,
+    /// The XML-RPC module, held for [`Self::xmlrpc`]. The door holds its own
+    /// `Arc`, so this is a second handle and not the only one.
+    xmlrpc: Option<Arc<XmlRpcModule>>,
+    /// The XML-RPC module's port, for the readout and the tests.
+    xmlrpc_port: i32,
+}
+
+impl ScriptOutboundDoors {
+    /// Build both modules from `server` and install both doors on `frame`.
+    ///
+    /// `dns` is the name lookup **both doors'** filter pre-checks use, and it is
+    /// the map alone: a test or a recording's harness fills it and a shipped
+    /// region starts it empty, because a pre-check runs on the frame loop, which
+    /// answers the script thread's scene calls (`frame.rs` 12795-12819) and may
+    /// not wait on the network. `resolver` is [`system_resolver`] for a shipped
+    /// region and `None` for a test; it is attached to the HTTP wire's own lookup
+    /// and nowhere else, since the wire runs on its worker thread.
+    ///
+    /// What that costs is one case's shape. A name the map does not carry is no
+    /// longer refused by the pre-check — [`Dns::lookup`] answers `Err(())`, which
+    /// `CheckAllowed`'s catch allows — so the request starts and the wire's
+    /// connect-time filter refuses it, and the script sees a 499 carrying the
+    /// filter's sentence rather than the empty key and the shout a pre-check
+    /// refusal gives. No address the list refuses is reached either way, which is
+    /// what the pin's second judgement is for. A literal and a name the map
+    /// carries keep the pin's exact shape, and so does every case the pin's own
+    /// fixtures witness. Restoring the name case needs the pre-check's answer
+    /// deferred the way Q376's notecard read defers one, which widens
+    /// `HttpRequestDoor`; that is a scene row and not this one.
+    ///
+    /// `now_seconds` is the clock the filter's exception refresh is timed from.
+    ///
+    /// # Errors
+    ///
+    /// As [`read`], plus [`InstallError::Filter`] when the configured list is
+    /// past a bound and [`InstallError::Frame`] when the frame refuses the
+    /// install.
+    pub async fn install(
+        frame: &Arc<TerrainFrame>,
+        server: &Config,
+        dns: Dns,
+        resolver: Option<Resolver>,
+        now_seconds: i64,
+    ) -> Result<Self, InstallError> {
+        let read = read(server, now_seconds)?;
+        // The wire's lookup and no other: the operator's map plus the host's
+        // resolver. Every other `Dns` below is the map alone, so nothing on the
+        // frame loop resolves a name.
+        let wire_dns = match resolver {
+            Some(resolver) => dns.clone().with_resolver(resolver),
+            None => dns.clone(),
+        };
+        let http = Arc::new(Mutex::new(
+            ScriptHttp::new(read.http.clone(), &dns).map_err(|_| InstallError::Filter)?,
+        ));
+        let stop = Arc::new(AtomicBool::new(false));
+        let reported = Arc::new(AtomicBool::new(false));
+        let enforce_caps = ferroan_scripting::EngineThrottles::from_config(server)
+            .map(|throttles| throttles.http_in_flight_throttle)
+            .unwrap_or(true);
+        let http_door = Arc::new(ScriptHttpRequestDoor::new(
+            // The door's own copy is the map alone: `outbound_allowed` runs on
+            // the frame loop, which answers it for the script thread.
+            Arc::clone(&http),
+            dns.clone(),
+            wire(Arc::clone(&http), wire_dns, Arc::clone(&stop))?,
+            enforce_caps,
+        ));
+        frame
+            .set_http_request_door(Some(Arc::clone(&http_door) as Arc<dyn HttpRequestDoor>))
+            .map_err(InstallError::Frame)?
+            .wait()
+            .await
+            .map_err(InstallError::Frame)?;
+
+        let xmlrpc =
+            Arc::new(XmlRpcModule::new(read.xmlrpc, &dns).map_err(|_| InstallError::Filter)?);
+        let xmlrpc_port = xmlrpc.port();
+        let remote_door = Arc::new(XmlRpcDoor::new(
+            Arc::clone(&xmlrpc),
+            dns,
+            send_transport(Arc::clone(&reported)),
+            // The world's HTTP module, which Q568's doc left `None` for every
+            // region: `llSendRemoteData`'s outbound pre-check
+            // (`LSLSystemAPI.cs` 15521-15522) asks it, and with no module the
+            // pre-check answers yes (15195). This row mounts one, so the
+            // pre-check runs the filter it should.
+            Some(Arc::clone(&http)),
+        ));
+        frame
+            .set_remote_data_door(Some(Arc::clone(&remote_door) as Arc<dyn RemoteDataDoor>))
+            .map_err(InstallError::Frame)?
+            .wait()
+            .await
+            .map_err(InstallError::Frame)?;
+
+        tracing::info!(
+            "ferroan-region: script outbound doors installed; the HTTP request module is on and \
+             the XML-RPC module is {} on port {xmlrpc_port}",
+            if xmlrpc_port > 0 {
+                "enabled"
+            } else {
+                "disabled"
+            }
+        );
+        Ok(Self {
+            frame: Some(Arc::clone(frame)),
+            http: Some(http_door),
+            remote: Some(remote_door),
+            stop,
+            xmlrpc: Some(xmlrpc),
+            xmlrpc_port,
+        })
+    }
+
+    /// The installed XML-RPC module, for the row that mounts its listener and
+    /// for a test that drives an inbound request through the installed door.
+    ///
+    /// The pin's `PostInitialise` registers `llRemoteData` on
+    /// `MainServer.Instance.GetHttpServer(port)` (`XMLRPCModule.cs` 127-140) and
+    /// needs this handle to do it; that registration is not installed here, and
+    /// [`docs/found/Q843.md`](../../../docs/found/Q843.md) records the row that
+    /// owns it. `None` after [`Self::close`], which takes the seat with the
+    /// doors.
+    #[must_use]
+    pub fn xmlrpc(&self) -> Option<&Arc<XmlRpcModule>> {
+        self.xmlrpc.as_ref()
+    }
+
+    /// The XML-RPC module's port. Zero is the pin's disabled module:
+    /// `IsEnabled()` is `m_remoteDataPort > 0` (`XMLRPCModule.cs` 189-192).
+    #[must_use]
+    pub const fn xmlrpc_port(&self) -> i32 {
+        self.xmlrpc_port
+    }
+
+    /// Take both doors off the frame and end them: the end of this row's work
+    /// when the region stops.
+    ///
+    /// The doors leave the frame first, so no scene call still in flight can
+    /// start a new request against a door on its way out. Then the stop flag goes
+    /// up, and every transport answer after it is the pin's failure shape without
+    /// a socket, so a queued job ends where it stands. A request already on the
+    /// wire runs to the client's own timeout, which is the configured
+    /// `RequestsTimeOut` and the only thing that keeps the worker's join — when
+    /// the last handle goes, with the frame — a wait rather than a hang.
+    ///
+    /// This is stricter than the pin's `Close()`, which is empty
+    /// (`HttpRequestModule.cs` 250-253) and leaves the job engine's threads to
+    /// the process; the difference is recorded in
+    /// [docs/found/Q843.md](../../../docs/found/Q843.md).
+    pub async fn close(&mut self) {
+        if let Some(frame) = self.frame.as_ref() {
+            for removal in [
+                frame.set_http_request_door(None),
+                frame.set_remote_data_door(None),
+            ] {
+                match removal {
+                    Ok(pending) => {
+                        let _ = pending.wait().await;
+                    }
+                    Err(error) => tracing::debug!(
+                        "ferroan-region: the script outbound door was already off the frame: \
+                         {error}"
+                    ),
+                }
+            }
+        }
+        self.frame = None;
+        self.stop.store(true, Ordering::Release);
+        self.remote = None;
+        self.xmlrpc = None;
+        self.http = None;
+    }
+}
+
+impl Drop for ScriptOutboundDoors {
+    fn drop(&mut self) {
+        // The synchronous end, for a caller that cannot await: the stop flag goes
+        // up so no transport starts a socket, and the handles go. The frame holds
+        // its own copies until it drops, and the worker joins with the last of
+        // them.
+        self.stop.store(true, Ordering::Release);
+        self.frame = None;
+        self.remote = None;
+        self.xmlrpc = None;
+        self.http = None;
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The pin's own defaults, which is what a region with none of these keys
+    /// reads: the field initials at `HttpRequestModule.cs` 72-77 and the filter's
+    /// at `OutboundUrlFilter.cs` 135-138, over no section at all.
+    #[test]
+    fn the_pin_defaults_hold_with_no_section() {
+        let config = Config::parse("[Startup]\nSomething = 1\n").expect("parses");
+        let got = read(&config, 1000).expect("reads");
+        // Field by field, because `HttpConfig` carries no `PartialEq` and this
+        // row may not add one to a type four rows already read.
+        let want = HttpConfig::pin_defaults(1000);
+        assert_eq!(got.http.timeout_ms, want.timeout_ms);
+        assert_eq!(got.http.max_threads, want.max_threads);
+        assert_eq!(got.http.body_max, want.body_max);
+        assert_eq!(got.http.prim_per_sec, want.prim_per_sec);
+        assert_eq!(got.http.prim_burst, want.prim_burst);
+        assert_eq!(got.http.owner_per_sec, want.owner_per_sec);
+        assert_eq!(got.http.owner_burst, want.owner_burst);
+        assert_eq!(got.http.blacklist, want.blacklist);
+        assert_eq!(got.http.except, want.except);
+        assert_eq!(got.http.refresh_minutes, want.refresh_minutes);
+        assert_eq!(got.http.now_seconds, want.now_seconds);
+        assert_eq!(got.xmlrpc.port, 0, "the pin's module starts disabled");
+        // The XML-RPC module's own filter reads the same three `[Network]` keys
+        // (`XMLRPCModule.cs` 124), so with no section it carries the same list.
+        assert_eq!(got.xmlrpc.outbound.blacklist, got.http.blacklist);
+        assert_eq!(got.xmlrpc.outbound.except, got.http.except);
+        assert_eq!(
+            got.xmlrpc.outbound.refresh_minutes,
+            got.http.refresh_minutes
+        );
+    }
+
+    /// `[Network]`, the four keys `HttpRequestModule.cs` 117 and
+    /// `OutboundUrlFilter.cs` 144-150 read.
+    #[test]
+    fn the_network_section_overrides_the_filter_and_the_body_cap() {
+        let config = Config::parse(
+            "[Network]\n\
+             OutboundDisallowForUserScripts = 192.0.2.0/24\n\
+             OutboundDisallowForUserScriptsExcept = 192.0.2.7\n\
+             OutboundDisallowForUserScriptsExceptRefreshMinutes = 5\n\
+             HttpBodyMaxLenMAX = 4096\n",
+        )
+        .expect("parses");
+        let got = read(&config, 0).expect("reads");
+        assert_eq!(got.http.blacklist, "192.0.2.0/24");
+        assert_eq!(got.http.except, "192.0.2.7");
+        assert_eq!(got.http.refresh_minutes, 5);
+        assert_eq!(got.http.body_max, 4096);
+        // The module's own filter carries the same list, not the pin defaults.
+        assert_eq!(got.xmlrpc.outbound.blacklist, "192.0.2.0/24");
+        assert_eq!(got.xmlrpc.outbound.except, "192.0.2.7");
+        assert_eq!(got.xmlrpc.outbound.refresh_minutes, 5);
+        // The keys this section does not carry keep the HTTP module's fields at
+        // their initials: `RequestsTimeOut` lives in another section.
+        assert_eq!(got.http.timeout_ms, 30_000);
+    }
+
+    /// `[ScriptsHttpRequestModule]`, the six keys `HttpRequestModule.cs`
+    /// 122-137 read inside the `httpConfig is not null` branch.
+    #[test]
+    fn the_scripts_http_request_module_section_overrides_the_six_keys() {
+        let config = Config::parse(
+            "[ScriptsHttpRequestModule]\n\
+             MaxPoolThreads = 4\n\
+             PrimRequestsBurst = 9.5\n\
+             PrimRequestsPerSec = 2.5\n\
+             PrimOwnerRequestsBurst = 7.25\n\
+             PrimOwnerRequestsPerSec = 30.75\n\
+             RequestsTimeOut = 1500\n",
+        )
+        .expect("parses");
+        let got = read(&config, 0).expect("reads");
+        assert_eq!(got.http.max_threads, 4);
+        assert_eq!(got.http.prim_burst, 9.5);
+        assert_eq!(got.http.prim_per_sec, 2.5);
+        assert_eq!(got.http.owner_burst, 7.25);
+        assert_eq!(got.http.owner_per_sec, 30.75);
+        assert_eq!(got.http.timeout_ms, 1500);
+        // The timeout's clamp is `ScriptHttp::new`'s (200-60000), not this
+        // reader's, so a value outside it is carried through and clamped there.
+        let config = Config::parse("[ScriptsHttpRequestModule]\nRequestsTimeOut = 900000\n")
+            .expect("parses");
+        let got = read(&config, 0).expect("reads");
+        assert_eq!(got.http.timeout_ms, 900_000);
+        assert_eq!(
+            ScriptHttp::new(got.http, &Dns::default())
+                .expect("builds")
+                .settings()
+                .timeout_ms,
+            60_000,
+            "the module clamps what the reader carried"
+        );
+        let config =
+            Config::parse("[ScriptsHttpRequestModule]\nRequestsTimeOut = 1\n").expect("parses");
+        let got = read(&config, 0).expect("reads");
+        assert_eq!(
+            ScriptHttp::new(got.http, &Dns::default())
+                .expect("builds")
+                .settings()
+                .timeout_ms,
+            200,
+            "the module clamps the floor too"
+        );
+    }
+
+    /// `[XMLRPC] XmlRpcPort`, read the way `XMLRPCModule.cs` 113-119 reads it:
+    /// `GetInt` inside a `try` whose catch swallows every throw, so text that is
+    /// not an integer leaves the field at its default and the module disabled
+    /// rather than refusing the start.
+    #[test]
+    fn the_xmlrpc_port_swallows_what_the_pin_swallows() {
+        for (text, want) in [
+            ("45399", 45_399),
+            ("0", 0),
+            ("-1", -1),
+            ("not-a-port", 0),
+            ("", 0),
+            ("45399.5", 0),
+        ] {
+            let config =
+                Config::parse(&format!("[XMLRPC]\nXmlRpcPort = {text}\n")).expect("parses");
+            let got = read(&config, 0).expect("reads");
+            assert_eq!(got.xmlrpc.port, want, "XmlRpcPort = {text:?}");
+        }
+        // The absent key reads the same as an unparsable one.
+        let config = Config::parse("[XMLRPC]\nOther = 1\n").expect("parses");
+        assert_eq!(read(&config, 0).expect("reads").xmlrpc.port, 0);
+    }
+
+    /// The two throws the pin lets out of the module load: an integer key that is
+    /// not an integer, and a rate that is not a finite number. `Initialise` does
+    /// not catch either (`HttpRequestModule.cs` 117-137), so the region does not
+    /// start.
+    #[test]
+    fn a_key_the_pin_reads_without_a_catch_refuses_the_start() {
+        for (section, key, text) in [
+            ("Network", "HttpBodyMaxLenMAX", "big"),
+            (
+                "Network",
+                "OutboundDisallowForUserScriptsExceptRefreshMinutes",
+                "1.5",
+            ),
+            ("ScriptsHttpRequestModule", "MaxPoolThreads", "many"),
+            ("ScriptsHttpRequestModule", "RequestsTimeOut", "soon"),
+        ] {
+            let config = Config::parse(&format!("[{section}]\n{key} = {text}\n")).expect("parses");
+            match read(&config, 0) {
+                Err(InstallError::Config(message)) => {
+                    assert!(
+                        message.contains(&format!("{section}.{key}")),
+                        "the refusal names the wrong key: {message}"
+                    );
+                }
+                other => panic!("{section}.{key} answered {other:?}"),
+            }
+        }
+        for key in [
+            "PrimRequestsBurst",
+            "PrimRequestsPerSec",
+            "PrimOwnerRequestsBurst",
+            "PrimOwnerRequestsPerSec",
+        ] {
+            for text in ["fast", "NaN", "inf", "-inf"] {
+                let config =
+                    Config::parse(&format!("[ScriptsHttpRequestModule]\n{key} = {text}\n"))
+                        .expect("parses");
+                match read(&config, 0) {
+                    Err(InstallError::Config(message)) => {
+                        assert!(
+                            message.contains(&format!("ScriptsHttpRequestModule.{key}")),
+                            "the refusal names the wrong key: {message}"
+                        );
+                    }
+                    other => panic!("{key} = {text:?} answered {other:?}"),
+                }
+            }
+        }
+    }
+
+    /// A rate the pin carries as `NaN` refuses every token; one Ferroan carried
+    /// as `NaN` would refuse none, so the readout refuses it instead. `inf` is
+    /// the same reading for the other direction.
+    #[test]
+    fn a_non_finite_rate_is_refused_and_a_finite_one_is_carried() {
+        let config =
+            Config::parse("[ScriptsHttpRequestModule]\nPrimRequestsPerSec = 0\n").expect("parses");
+        assert_eq!(read(&config, 0).expect("reads").http.prim_per_sec, 0.0);
+        let config = Config::parse("[ScriptsHttpRequestModule]\nPrimRequestsPerSec = 1e30\n")
+            .expect("parses");
+        // `1e30` parses as an f32 and is finite, so it is carried; the throttle's
+        // own arithmetic is where a huge rate spends itself, as it is at the pin.
+        assert!(read(&config, 0).expect("reads").http.prim_per_sec > 1e29);
+    }
+
+    /// The resolver reaches the wire's lookup and no other. A literal is left to
+    /// [`Dns::lookup`], which is what makes the filter's literal path and the
+    /// resolver's name path one code path; a name the host cannot resolve
+    /// answers the pin's lookup failure, which `Dns::lookup` turns into `Err(())`
+    /// and the filter's two callers read differently — `CheckAllowed` allows it
+    /// and `ConnectToAllowedAddress` refuses it.
+    ///
+    /// The second half is the threading rule this row lives by: the doors hold
+    /// the map with no resolver, so the frame loop's pre-check answers a name
+    /// without any I/O at all. A mutation that hands the doors the resolver-
+    /// attached lookup leaves this test green and stalls the frame loop in
+    /// production, which is why the assertion is on `has_resolver` and the reason
+    /// for it is in [`ScriptOutboundDoors::install`]'s doc.
+    #[test]
+    fn the_resolver_reaches_the_wire_lookup_and_never_the_doors() {
+        let wire = Dns::default().with_resolver(system_resolver());
+        assert!(wire.has_resolver());
+        assert_eq!(
+            wire.lookup("127.0.0.1").expect("a literal answers itself"),
+            vec![IpAnswer::V4(u32::from(std::net::Ipv4Addr::LOCALHOST))]
+        );
+        assert!(
+            wire.lookup("no-such-host-a-region-cannot-resolve.invalid")
+                .is_err()
+        );
+
+        // The doors' lookup: the same map, no resolver, so a name misses and the
+        // pre-check allows it for the wire to judge.
+        let doors = Dns::default();
+        assert!(!doors.has_resolver());
+        assert!(
+            doors
+                .lookup("no-such-host-a-region-cannot-resolve.invalid")
+                .is_err()
+        );
+
+        // `with_resolver` keeps the map, so a harness's table is still the answer
+        // on the wire path and not only on the doors'.
+        let mut mapped = Dns::default();
+        mapped.insert("example.test", vec![IpAnswer::V4(0x0100_007F)]);
+        let attached = mapped.clone().with_resolver(system_resolver());
+        assert!(attached.has_resolver());
+        assert_eq!(
+            attached.lookup("example.test").expect("the map is kept"),
+            vec![IpAnswer::V4(0x0100_007F)]
+        );
+    }
+
+    /// Q843's threading rule, witnessed on the source: `install` attaches the
+    /// resolver to the wire's lookup and to no other, so both doors hold the map
+    /// alone and the filter pre-check the frame loop answers resolves nothing.
+    ///
+    /// No end-to-end case reddens the other way round. A test installs a table
+    /// and no resolver, so a door holding the resolver-attached lookup answers a
+    /// name exactly as it answers a table entry, and the frame loop this keeps
+    /// clear of `getaddrinfo` stalls only in a region that resolves a real name.
+    /// The reading is the squashed-source one `startup.rs` uses for the install's
+    /// own seat, with `//` comments dropped so a reflowed comment cannot move the
+    /// claim.
+    #[test]
+    fn install_attaches_the_resolver_to_the_wire_and_to_no_door() {
+        fn code(text: &str) -> String {
+            text.lines()
+                .map(|line| line.split_once("//").map_or(line, |(head, _)| head))
+                .collect::<String>()
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect()
+        }
+        let source = include_str!("script_outbound.rs");
+        let (_, below) = source.split_once("pub async fn install(").expect("install");
+        let close = below.find("\n    }\n").expect("install's close");
+        let install = code(&below[..close]);
+
+        assert!(
+            install.contains("Arc::clone(&http),dns.clone(),wire(Arc::clone(&http),wire_dns,"),
+            "the HTTP door does not hold the map alone beside the wire's lookup, so \
+             a resolver reaches the filter pre-check the frame loop answers for the \
+             script thread, and `getaddrinfo` runs on the frame loop — which D6 and \
+             AGENTS.md section 6 keep off the network"
+        );
+        assert!(
+            install.contains("letwire_dns="),
+            "the install does not build a lookup of its own for the wire"
+        );
+        assert!(
+            install.contains("dns.clone().with_resolver(resolver)"),
+            "the wire's lookup is not the operator's map plus the resolver, so a \
+             shipped region judges a name only against the map and never against \
+             what the host resolves — the pin's `ConnectToAllowedAddress` resolves \
+             every name (`OutboundUrlFilter.cs` 573-604 at Pin10)"
+        );
+        assert_eq!(
+            install.matches("with_resolver").count(),
+            1,
+            "a resolver is attached somewhere other than the wire's lookup"
+        );
+    }
+
+    /// `Dns::with_resolver` is additive: a `Dns` built without one behaves exactly
+    /// as the injected table did, which is every test and every recording's
+    /// harness before Q843.
+    #[test]
+    fn a_dns_without_a_resolver_keeps_the_table_alone() {
+        let mut dns = Dns::default();
+        assert!(!dns.has_resolver());
+        dns.insert("example.test", vec![IpAnswer::V4(0x0100_007F)]);
+        assert_eq!(dns.lookup("example.test").expect("the table answers"), {
+            vec![IpAnswer::V4(0x0100_007F)]
+        });
+        assert!(dns.lookup("other.test").is_err());
+    }
+
+    /// A plain GET wire, with no headers and no body: the shape the door's worker
+    /// hands the transport for a request whose parameter list carried neither.
+    fn get_wire(url: &str) -> HttpWire {
+        HttpWire {
+            url: url.to_owned(),
+            method: "GET".to_owned(),
+            request_headers: Vec::new(),
+            content_headers: Vec::new(),
+            body: String::new(),
+            max_len: crate::script_http::REQUEST_BYTE_DEFAULT,
+            verify: true,
+        }
+    }
+
+    /// The connect-time filter, reached directly — the guard at the socket over a
+    /// name that resolves into a refused range, which no end-to-end case can
+    /// witness.
+    ///
+    /// A script asking a refused address is answered by the module's early
+    /// `check_allowed` before the door's worker calls the wire at all, so a
+    /// refusal read from a script does not prove the guard at the socket ran.
+    /// This test is the caller that goes straight to the wire the door holds, and
+    /// it reads the answer's *text*: a refusal carries the pin's own sentence
+    /// (`OutboundUrlFilter.cs` 601), where a transport that had tried a
+    /// connection and failed would answer the empty text of the pin's bare catch
+    /// (`HttpRequestModule.cs` 689-692). The two readings differ, so this is a
+    /// witness and not a restatement of the module's decision.
+    #[test]
+    fn the_wire_refuses_a_blocked_address_at_the_socket() {
+        let mut dns = Dns::default();
+        // The brief's case: a name resolving to an address inside a range the
+        // default list refuses (`10.0.0.0/8`). The literal never reaches the
+        // socket, and the name is the point of the test.
+        dns.insert(
+            "blocked.example",
+            vec![IpAnswer::V4(u32::from(std::net::Ipv4Addr::new(
+                10, 0, 0, 5,
+            )))],
+        );
+        let module = Arc::new(Mutex::new(
+            ScriptHttp::new(HttpConfig::pin_defaults(0), &dns).expect("builds the module"),
+        ));
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut transport =
+            wire(Arc::clone(&module), dns, Arc::clone(&stop)).expect("starts the runtime");
+
+        let refused = transport(get_wire("http://blocked.example/"));
+        match &refused {
+            HttpWireResult::Failure {
+                status_code: None,
+                message,
+            } => assert_eq!(
+                message, "Request to blocked.example disallowed by filter",
+                "the refusal has to be the filter's own sentence, not the empty text a \
+                 transport answers after a connection it was never allowed to make"
+            ),
+            other => panic!("the wire answered {other:?}, so the guard did not run"),
+        }
+
+        // The same wire after [`ScriptOutboundDoors::close`] raises the flag: no
+        // verdict is reached and no socket is opened, whatever the address is.
+        stop.store(true, Ordering::Release);
+        assert_eq!(
+            transport(get_wire("http://blocked.example/")),
+            HttpWireResult::Failure {
+                status_code: None,
+                message: String::new(),
+            },
+            "a send that starts after the close answers the pin's failure shape"
+        );
+    }
+}

@@ -115,6 +115,11 @@ pub(super) async fn serve(
     // local for the run, the way `_services` above is.
     let mut instant_message: Option<ferroan_region::instant_message_door::ScriptInstantMessage> =
         None;
+    // Q843: the two outbound script doors' seat, for the same reason and in the
+    // same shape. `stage_environment` fills it when both doors install, before
+    // the script walk starts an item; the shutdown stage takes it from here and
+    // ends both. Held by this local for the run.
+    let mut script_outbound: Option<ferroan_region::script_outbound::ScriptOutboundDoors> = None;
     let (
         scripts_disabled,
         mut start_chat,
@@ -128,6 +133,7 @@ pub(super) async fn serve(
         &region_settings,
         store,
         &mut instant_message,
+        &mut script_outbound,
     )
     .await?;
     // Q690: the region's runtime stop, which `admin_delete_region` and
@@ -385,6 +391,7 @@ pub(super) async fn serve(
         &mut landmark_drive,
         &mut start_chat,
         &mut instant_message,
+        &mut script_outbound,
         &mut http,
         stop_http,
         &mut metrics_task,
@@ -496,7 +503,8 @@ async fn stage_config(
 /// and left `None` when it does not. It is an out parameter and not an element
 /// of the tuple below because the driver's wiring test pins that tuple's shape
 /// — the fifth element is the services holder the driver holds for the run —
-/// and this row may not edit the driver.
+/// and this row may not edit the driver. `script_outbound` is Q843's seat for
+/// the same reason and in the same shape.
 #[allow(clippy::needless_borrow)]
 async fn stage_environment(
     config: &mut RegionConfig,
@@ -504,6 +512,7 @@ async fn stage_environment(
     region_settings: &Option<Arc<ferroan_scene::RegionSettings>>,
     store: Arc<ferroan_scene::script_store::ScriptStore>,
     instant_message: &mut Option<ferroan_region::instant_message_door::ScriptInstantMessage>,
+    script_outbound: &mut Option<ferroan_region::script_outbound::ScriptOutboundDoors>,
 ) -> Result<
     (
         bool,
@@ -686,6 +695,35 @@ async fn stage_environment(
             Ok(route) => *instant_message = Some(route),
             Err(error) => tracing::warn!(
                 "ferroan-region: region start: instant-message door not installed; llInstantMessage is computed and dropped: {error}"
+            ),
+        }
+        // Q843: the region's two outbound script doors, installed over the same
+        // window and for the same reason — the walk's first started item can call
+        // `llHTTPRequest` or `llOpenRemoteDataChannel` on its first drive, and a
+        // door installed after it answers the pin's null-module case for exactly
+        // the calls this row exists to serve. Both modules are built from the
+        // region's own configuration here, and the operator's outbound filter
+        // runs on every connection the wire makes — the first request and every
+        // redirect hop. The host's name lookup goes to that wire and to no other
+        // lookup: both doors' pre-checks are answered by the frame loop for the
+        // script thread, so they hold the operator's map alone and a name the map
+        // does not carry is judged at the connect gate instead (`install`'s doc
+        // names the one shape that costs). A refusal leaves the region without
+        // the doors and warns as the others do: the scene then answers the pin's
+        // null-module return on every HTTP and remote-data path, which is the
+        // state Q333, Q372, Q443 and Q568 shipped.
+        match ferroan_region::script_outbound::ScriptOutboundDoors::install(
+            frame,
+            &config.server,
+            ferroan_outbound::Dns::default(),
+            Some(ferroan_region::script_outbound::system_resolver()),
+            ferroan_region::script_outbound::now_seconds(),
+        )
+        .await
+        {
+            Ok(doors) => *script_outbound = Some(doors),
+            Err(error) => tracing::warn!(
+                "ferroan-region: region start: script outbound doors not installed; llHTTPRequest and llOpenRemoteDataChannel answer the pin's null module: {error}"
             ),
         }
         let records = ferroan_region::region_scripts::start_loaded_scripts(
@@ -3122,6 +3160,7 @@ async fn stage_shutdown(
     landmark_drive: &mut Option<tokio::task::JoinHandle<()>>,
     start_chat: &mut Option<Arc<Mutex<ferroan_region::region_scripts::StartChat>>>,
     instant_message: &mut Option<ferroan_region::instant_message_door::ScriptInstantMessage>,
+    script_outbound: &mut Option<ferroan_region::script_outbound::ScriptOutboundDoors>,
     mut http: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     stop_http: oneshot::Sender<()>,
     metrics_task: &mut Option<tokio::task::JoinHandle<std::io::Result<()>>>,
@@ -3333,6 +3372,16 @@ async fn stage_shutdown(
     // over a shutdown already under way.
     if let Some(mut route) = instant_message.take() {
         route.close();
+    }
+    // Q843: the two outbound script doors end at the same point. Both come off
+    // the frame first, so no scene call still in flight can start a request
+    // against a door on its way out, and then the stop flag goes up so every
+    // transport answer after it is the pin's failure shape without a socket. A
+    // request already on the wire runs to the configured `RequestsTimeOut` and
+    // no further, which is what keeps the worker's join — when the last handle
+    // goes, with the frame — a wait rather than a hang.
+    if let Some(mut doors) = script_outbound.take() {
+        doors.close().await;
     }
     // The owned seat, as `stage_register`'s abort cascade takes it.
     let mut seat = object_backup.take().map(BackupSink::Owned);
@@ -3787,6 +3836,131 @@ mod tests {
                 .contains("ifletSome(mutroute)=instant_message.take(){route.close();}"),
             "the shutdown stage does not close the route, so a scene call still \
              in flight finds its queue connected and the frame waits on a thread \
+             the region has stopped serving"
+        );
+    }
+
+    /// Q843: `stage_environment` builds both outbound script doors from the
+    /// region's configuration and installs them before it starts the script walk,
+    /// the driver carries the seat into the run and into the shutdown, and the
+    /// shutdown ends them.
+    ///
+    /// The same source-structure witness as Q847's above and for the same reason,
+    /// and it reddens the same regression: Q333, Q372, Q443 and Q568 each left
+    /// their module and door with test callers only, so `scene_open.rs` opened
+    /// `http_request` and `remote_data` as `None` in a shipped region and every
+    /// `llHTTPRequest` and `llOpenRemoteDataChannel` answered the pin's
+    /// null-module case while the whole suite passed. The integration tests at
+    /// `crates/ferroan-region/tests/script_outbound_door.rs` call
+    /// `ScriptOutboundDoors::install` themselves and so stay green with this
+    /// stage's call deleted; that is the gap, and this test is what closes it.
+    ///
+    /// The six mutations this reddens are the install's own: its deletion, its
+    /// move below the walk, a build that reads the pin's defaults instead of the
+    /// region's configuration, a driver that drops the seat at its `let` instead
+    /// of carrying it (D240), a shutdown that leaves the doors on a frame the
+    /// region has stopped serving, and a stage that hands the doors the resolver
+    /// instead of the map — which no test can redden, because the frame loop it
+    /// stalls only blocks in a region that resolves a real name.
+    #[test]
+    fn stage_environment_installs_the_script_outbound_doors_before_the_walk() {
+        fn squash(text: &str) -> String {
+            text.chars().filter(|c| !c.is_whitespace()).collect()
+        }
+        let source = include_str!("startup.rs");
+
+        // The stage's own text, from its signature to its close: the first brace
+        // at column zero, the way `main.rs`'s frame witness reads it.
+        let (_, below) = source
+            .split_once("async fn stage_environment(")
+            .expect("stage_environment");
+        let close = below.find("\n}\n").expect("the stage's close");
+        let stage = &below[..close + 3];
+
+        let install_at = stage
+            .find("ScriptOutboundDoors::install(")
+            .expect("the stage does not install the script outbound doors");
+        let walk_at = stage
+            .find("region_scripts::start_loaded_scripts(")
+            .expect("the stage does not start the script walk");
+        assert!(
+            install_at < walk_at,
+            "the doors are installed after the script walk starts, so the first \
+             started item's first drive calls `llHTTPRequest` against no door and \
+             the region ships the state Q333 left: the pin's null-module return \
+             on every call, which is what `scene_open.rs`'s `http_request: None` \
+             has meant in every region since"
+        );
+        let squashed = squash(stage);
+        assert!(
+            squashed.contains("ScriptOutboundDoors::install(frame,&config.server,"),
+            "the doors are not built from the region's own resolved configuration, \
+             so the pin's field initials are the whole configuration and an \
+             operator's `[Network]`, `[ScriptsHttpRequestModule]` and `[XMLRPC]` \
+             keys are read by nothing"
+        );
+        assert!(
+            squashed.contains("Some(ferroan_region::script_outbound::system_resolver()),"),
+            "the wire is not built over the host's name lookup, so the outbound \
+             filter judges literal addresses only and a name that resolves into \
+             the operator's network is allowed — the pin's \
+             `ConnectToAllowedAddress` resolves every name (`OutboundUrlFilter.cs` \
+             573-604 at Pin10)"
+        );
+        assert!(
+            squashed.contains("ferroan_outbound::Dns::default(),"),
+            "the doors are not given the map alone, so a resolver reaches the \
+             filter pre-check the frame loop answers for the script thread and \
+             `getaddrinfo` runs on the frame loop, which D6 and AGENTS.md section \
+             6 keep off the network"
+        );
+        assert!(
+            squashed.contains("*script_outbound=Some(doors),"),
+            "the stage installs the doors and does not put the seat in its out \
+             parameter, so the driver holds `None` for the whole run and the \
+             shutdown stage has nothing to end"
+        );
+
+        // The driver: both calls carry the seat, so what the install built lives
+        // as long as the region and not as long as the `let` that received it.
+        let driver = source
+            .split_once("async fn serve(")
+            .expect("serve")
+            .1
+            .split_once("\n}\n")
+            .expect("the driver's close")
+            .0;
+        let carries_seat = |call: &str| {
+            let at = driver
+                .find(call)
+                .unwrap_or_else(|| panic!("{call}: the driver does not call the stage"));
+            let after = &driver[at..];
+            let end = after
+                .find(".await")
+                .unwrap_or_else(|| panic!("{call}: the driver's call has no await"));
+            squash(&after[..end]).contains("&mutscript_outbound,")
+        };
+        assert!(
+            carries_seat("stage_environment("),
+            "the driver does not carry the install's seat into the run, so it \
+             holds `None` for the whole run however the stage answered"
+        );
+        assert!(
+            carries_seat("stage_shutdown("),
+            "the driver does not carry the seat to the shutdown stage, so the \
+             HTTP request module's worker thread outlives the region"
+        );
+
+        // And the shutdown ends what the stage installed.
+        let (_, below_shutdown) = source
+            .split_once("async fn stage_shutdown(")
+            .expect("stage_shutdown");
+        let close = below_shutdown.find("\n}\n").expect("the stage's close");
+        assert!(
+            squash(&below_shutdown[..close + 3])
+                .contains("ifletSome(mutdoors)=script_outbound.take(){doors.close().await;}"),
+            "the shutdown stage does not end the doors, so both stay on the frame \
+             and a scene call still in flight can start a request against a door \
              the region has stopped serving"
         );
     }
