@@ -128,8 +128,10 @@ async fn copy_job(
         action,
         destination,
         groups,
+        copy_item,
     } = job;
-    let bundles = ferroan_scene::plan_bundles(agent, action, destination, groups, propagate);
+    let bundles =
+        ferroan_scene::plan_bundles(agent, action, destination, groups, propagate, copy_item);
     let store_deletes = store_delete_ids(action, &bundles);
     for bundle in &bundles {
         if !copy_bundle(bundle, agent, action, frame, destination, inventory, assets).await {
@@ -252,7 +254,14 @@ async fn copy_bundle(
         .map(|elapsed| elapsed.as_secs() as i32)
         .unwrap_or(0);
     let mut item = InvItem {
-        id: Uuid::new_v4(),
+        // `CreateItemForObject` 881 draws the item's id, `UUID.Random()`. The
+        // one copy whose id is not drawn here is an attachment's: the frame
+        // drew it before it dispatched the job, because 1205 writes it into the
+        // group and 1414 into the appearance record and both happen while the
+        // copy is still in the queue (`AddSceneObjectAsNewAttachmentInInv`
+        // 1198–1205). So the item, the group and the row name one id, which is
+        // the shape the pin's synchronous copy produces.
+        id: bundle.item_id.unwrap_or_else(Uuid::new_v4),
         asset_id: asset.id,
         folder,
         name: bundle.root.name.clone(),
@@ -542,6 +551,9 @@ mod tests {
             // A take's item owner is the taker; the delete test below moves
             // it to the object owner.
             item_owner: Uuid::from_u128(1),
+            // An ordinary take draws its own id (CreateItemForObject 881); only
+            // an attachment's copy is handed one.
+            item_id: None,
         }
     }
 
@@ -582,6 +594,7 @@ mod tests {
             Uuid::nil(),
             groups,
             true,
+            None,
         );
         let uuids = vec![Uuid::from_u128(200), Uuid::from_u128(201)];
         assert_eq!(store_delete_ids(DerezAction::Take, &bundles), uuids);
@@ -948,6 +961,49 @@ mod tests {
         assert_ne!(id, Uuid::nil());
         assert_eq!(asset_id, stored.asset.id);
         assert!(item["CreationDate"].parse::<i64>().unwrap() > 0);
+    }
+
+    /// The one bundle whose id the frame drew is stored under it (Q571g). The
+    /// pin's copy is synchronous, so 1205 writes `newItem.ID` into the group and
+    /// 1414 puts the same id in the appearance record before 755 runs; Ferroan's
+    /// copy runs here and the frame drew the id before it dispatched the job, so
+    /// the item the inventory holds names the id the wearer's record and the
+    /// group already carry. A worker that drew its own would store an item
+    /// nothing points at, and the second arrival would rez nothing.
+    #[tokio::test]
+    async fn the_worker_stores_the_item_under_the_id_the_frame_drew() {
+        let (base, services) = mock_services(
+            MockMode::Normal,
+            Uuid::from_u128(0x10),
+            Uuid::from_u128(0x20),
+        )
+        .await;
+        let (inventory, assets) = mock_clients(&base);
+        let drawn = Uuid::from_u128(0x5a1);
+        let mut bundle = bundle(1);
+        bundle.item_id = Some(drawn);
+        let frame = test_frame();
+        assert!(
+            copy_bundle(
+                &bundle,
+                Uuid::from_u128(1),
+                DerezAction::TakeCopy,
+                &frame,
+                Uuid::nil(),
+                &inventory,
+                &assets
+            )
+            .await
+        );
+
+        let adds = services.bodies("ADDITEM");
+        assert_eq!(adds.len(), 1, "one item for the one bundle");
+        let item = item_fields(&adds[0]);
+        assert_eq!(
+            Uuid::parse_str(item.get("ID").expect("the add carries an id")).unwrap(),
+            drawn,
+            "the item the inventory holds is the one the frame named"
+        );
     }
 
     /// A folder lookup that finds nothing leaves the packet's destination as
@@ -1596,6 +1652,7 @@ mod tests {
                 },
                 destination: Uuid::nil(),
                 groups: vec![root],
+                copy_item: None,
             })
             .await
             .unwrap();

@@ -35971,19 +35971,31 @@ impl Scene {
     /// every copied group's store row once the copy ran
     /// (`AsyncSceneObjectGroupDeleter.cs` 131–135), as a trashed delete's row
     /// goes. The snapshot comes from `StoredScene::take_copy_prepare`.
+    /// `copy_item` is the one root's local id and the inventory item id the
+    /// frame drew for its copy, when the copy is an attachment's inventory item
+    /// (`AttachmentsModule.cs` 751–753 over 1198–1205); every other caller
+    /// passes `None` and the task draws the id as the pin draws it (881).
+    ///
+    /// The answer is whether a copy job rode: false when no root was admitted,
+    /// when the reservation refused, or when the send failed. The attachment
+    /// path reads it, because 1205 writes the id into the group and 1414 into
+    /// the appearance record only once the copy exists, and a job that did not
+    /// ride produced no item for either to name. The two inbound `DeRez` callers
+    /// have no such leg and drop it.
     fn derez_objects(
         &mut self,
         agent: Uuid,
         action: crate::take::DerezAction,
         destination: Uuid,
         local_ids: &[u32],
-    ) {
+        copy_item: Option<(u32, Uuid)>,
+    ) -> bool {
         let Some(rights) = self
             .viewers
             .get(&agent)
             .map(|viewer| viewer.link.rights.clone())
         else {
-            return;
+            return false;
         };
         let mut admitted: Vec<u32> = Vec::new();
         let mut plain: Vec<u32> = Vec::new();
@@ -36030,14 +36042,16 @@ impl Scene {
         if !denied.is_empty() {
             self.send(&agent, AvatarPacket::Alert(Self::take_copy_alert(&denied)));
         }
+        let mut rode = false;
         if !admitted.is_empty() {
-            self.enqueue_derez_copies(agent, action, destination, admitted);
+            rode = self.enqueue_derez_copies(agent, action, destination, admitted, copy_item);
         }
         // The `deleteGroups` loop runs after the enqueues, as C# orders them
         // (3015–3030), and a refused job above does not stop it.
         for root in plain {
             self.delete_without_trash(root);
         }
+        rode
     }
 
     /// The job half of [`Self::derez_objects`]: reserve the slot, snapshot the
@@ -36056,6 +36070,7 @@ impl Scene {
         action: crate::take::DerezAction,
         destination: Uuid,
         admitted: Vec<u32>,
+        copy_item: Option<(u32, Uuid)>,
     ) -> bool {
         // The slot is reserved before any group is copied: a full queue
         // refuses here, so a refused caller allocates nothing. The adjust's
@@ -36080,6 +36095,11 @@ impl Scene {
             return false;
         }
         let roots: Vec<u32> = kept.iter().map(|(root, _)| *root).collect();
+        // The drawn id travels only with the root it was drawn for, and only
+        // when that root is in the job. The attachment path names one root and
+        // one root is all this call can admit for it, so a job that rode carried
+        // the id; a root the snapshot skipped leaves the task to draw its own.
+        let copy_item = copy_item.filter(|(root, _)| roots.contains(root));
         let job = crate::take::TakeJob {
             agent,
             action,
@@ -36088,6 +36108,7 @@ impl Scene {
                 .iter()
                 .map(|(_, prepare)| prepare.group.clone())
                 .collect(),
+            copy_item,
         };
         match self.take_tx.try_send(job) {
             Ok(()) => {
@@ -36357,12 +36378,15 @@ impl Scene {
         // `Scene.returnObjects` passes `UUID.Zero` as the destination
         // (3557), and a Return never reads one: the folder decision
         // answers Lost and Found on the item owner's principal
-        // (CreateItemForObject 807–811).
+        // (CreateItemForObject 807–811). A Return names no copy item either —
+        // only an attachment's inventory add does (1198–1205) — so the task
+        // draws the id as it draws every other.
         if self.enqueue_derez_copies(
             agent,
             crate::take::DerezAction::Return,
             Uuid::nil(),
             admitted,
+            None,
         ) {
             ReturnOutcome::Rode
         } else {
@@ -37007,6 +37031,7 @@ mod tests {
     mod apparent_time_replay;
     mod attach;
     mod attach_gates;
+    mod attach_inventory_copy;
     mod attach_replay;
     mod attachment_save;
     mod attachments;

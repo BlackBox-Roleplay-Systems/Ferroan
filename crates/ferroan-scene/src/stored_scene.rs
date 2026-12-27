@@ -9015,8 +9015,10 @@ impl StoredScene {
     /// prim carries what its commit supplied — the linkset metadata or the
     /// solo's own — and an admitted group its startup metadata, less a
     /// `FromItemID` a ground detach zeroed (866), which the `from_item_zeroed`
-    /// overlay carries over the row. A runtime solo a delink made around a
-    /// part passes the nil metadata a fresh C# group starts with (Q71).
+    /// overlay carries over the row, and plus the item id an attachment's copy
+    /// wrote (1205), which the metadata slot `set_from_item` fills and which
+    /// outranks that overlay. A runtime solo a delink made around a part passes
+    /// the nil metadata a fresh C# group starts with (Q71).
     pub(crate) fn group_meta(&self, root: u32) -> (Uuid, Option<String>) {
         {
             let runtime = self.runtime();
@@ -9032,7 +9034,14 @@ impl StoredScene {
             && let Some(stored) = self.groups.get(self.parts[index].group)
         {
             // The row is immutable, so a clear the detach raised lands in the
-            // overlay and is read here ahead of it (Q571d).
+            // overlay and is read here ahead of it (Q571d). An attachment's copy
+            // writes the item id the frame drew (1205) into the metadata slot
+            // `set_from_item` fills, and that slot outranks the overlay: a group
+            // worn, dropped and worn again carries both, and the later write is
+            // the one that stands (Q571g).
+            if let Some((from_item_id, rez_parameter)) = self.runtime().link_meta.get(&root) {
+                return (*from_item_id, rez_parameter.clone());
+            }
             let from_item_id = if self.runtime().from_item_zeroed.contains(&root) {
                 Uuid::nil()
             } else {
@@ -10157,22 +10166,37 @@ impl StoredScene {
 
     /// `so.FromItemID = item.ID` (`InventoryAccessModule.cs` 1306–1308): the
     /// group takes the inventory item it was rezzed from, and only an attachment
-    /// does. [`Self::clear_from_item`] in the other direction, and the same
-    /// reasoning about where the write lands — a rezzed group is a runtime group
-    /// by construction, since the plan admits a part and not a startup row, so
-    /// the pair goes into the link metadata [`Self::group_meta`] reads and the
-    /// admitted arm's overlay has no case here. What reads it back is the seat's
-    /// inventory add: `UpdateUserInventoryWithAttachment` (751–753) takes the id
-    /// when the group has one and otherwise copies the group into the wearer's
-    /// inventory as a new attachment item, so a rez that left the field nil would
-    /// store a duplicate and write the row against the copy. (Q571e)
+    /// does. [`Self::clear_from_item`] in the other direction. A rezzed group is
+    /// a runtime group by construction, since the plan admits a part and not a
+    /// startup row, so the pair goes into the link metadata
+    /// [`Self::group_meta`] reads. The attachment path writes it on a group that
+    /// may be admitted instead: `AttachmentsModule.cs` 1205 takes the id out of
+    /// the copy `AddSceneObjectAsNewAttachmentInInv` (1198–1205) has just made,
+    /// and an admitted group's row is immutable and carries its rez parameter,
+    /// so the write gives it a metadata slot and carries the parameter across
+    /// rather than dropping the half the pin's 866 clear keeps. Both admitted
+    /// readers take that slot ahead of the row and ahead of the clear's overlay,
+    /// which is what makes 1205 visible to the frame's next read at 751, to the
+    /// viewer replies and to every later store of the group. What reads it back
+    /// is the seat's inventory add: `UpdateUserInventoryWithAttachment`
+    /// (751–753) takes the id when the group has one and otherwise copies the
+    /// group into the wearer's inventory as a new attachment item, so a write
+    /// that left the field nil would store a duplicate and write the row against
+    /// the copy. (Q571e, Q571g)
     pub(crate) fn set_from_item(&self, root: u32, item: Uuid) {
         let mut runtime = self.runtime();
-        let (_, parameter) = runtime
-            .link_meta
-            .get(&root)
-            .cloned()
-            .unwrap_or((Uuid::nil(), None));
+        // The parameter the group keeps: the one its metadata already carries,
+        // or for an admitted root with no slot of its own the one its immutable
+        // row carries.
+        let parameter = match runtime.link_meta.get(&root) {
+            Some((_, parameter)) => parameter.clone(),
+            None => self
+                .by_local_id
+                .get(&root)
+                .and_then(|&index| self.parts.get(index))
+                .and_then(|part| self.groups.get(part.group))
+                .and_then(|stored| stored.rez_parameter.clone()),
+        };
         runtime.link_meta.insert(root, (item, parameter));
     }
 
@@ -11063,11 +11087,27 @@ impl StoredScene {
             // (866) is read out of the overlay ahead of it: the backup, the
             // crossing, the take and the buy copy all serialize this snapshot,
             // and none of them may put back the item id whose inventory row
-            // the detach's 891 delete already took (Q571d).
-            let from_item_id = if self.runtime().from_item_zeroed.contains(&root) {
-                Uuid::nil()
-            } else {
-                stored.from_item_id
+            // the detach's 891 delete already took (Q571d). An attachment's copy
+            // writes the id the frame drew (1205) into the metadata slot
+            // `set_from_item` fills, and that slot outranks the overlay for the
+            // reason `group_meta` gives: the later write is the one that stands
+            // (Q571g).
+            // One guard for both reads. `runtime()` is not reentrant, and the
+            // overlay is read while the slot's own guard is still alive: a
+            // second call here waits on the first and deadlocks the frame.
+            let (from_item_id, rez_parameter) = {
+                let runtime = self.runtime();
+                match runtime.link_meta.get(&root) {
+                    Some((from_item_id, rez_parameter)) => (*from_item_id, rez_parameter.clone()),
+                    None => {
+                        let from_item_id = if runtime.from_item_zeroed.contains(&root) {
+                            Uuid::nil()
+                        } else {
+                            stored.from_item_id
+                        };
+                        (from_item_id, stored.rez_parameter.clone())
+                    }
+                }
             };
             let mut parts = Vec::with_capacity(stored.parts.len());
             for part in stored.parts.iter() {
@@ -11079,7 +11119,7 @@ impl StoredScene {
             }
             return Some(crate::ObjectGroup {
                 from_item_id,
-                rez_parameter: stored.rez_parameter.clone(),
+                rez_parameter,
                 parts,
             });
         }
@@ -16745,6 +16785,115 @@ mod detach_tests {
         assert_eq!(snapshot.from_item_id, Uuid::nil());
         // A root the scene does not know still answers false and writes nothing.
         assert!(!scene.clear_from_item(999));
+    }
+
+    /// One admitted group under an item id and a rez parameter of its own, for
+    /// the two writes the attachment path makes to a row the region admitted:
+    /// `worn_group`'s row carries neither a nil id nor a parameter, and 1205's
+    /// has to keep the half the pin's 866 clear leaves.
+    fn admitted_group(from_item: Uuid, rez_parameter: Option<String>) -> (StoredScene, u32) {
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(1);
+        root.shape.pcode = 9;
+        root.flags = crate::prim_flags::TEMPORARY_ON_REZ;
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![ObjectGroup {
+                from_item_id: from_item,
+                rez_parameter,
+                parts: vec![root],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        (scene, root_id)
+    }
+
+    /// The id the frame drew for an attachment's copy (Q571g), beside the one
+    /// `worn_item` carries.
+    fn drawn_item() -> Uuid {
+        Uuid::from_u128(0x571d_0000_0000_4000_8000_0000_0000_0003)
+    }
+
+    /// 1205 on an admitted group: the write gives the row a metadata slot, keeps
+    /// the rez parameter the row carried rather than dropping the half the
+    /// pin's 866 clear leaves, and both admitted readers take the id from that
+    /// slot ahead of the immutable row. Without the slot ahead of the row, the
+    /// frame's next read at 751 and every later store of the group would keep
+    /// answering the row's own id, and a group the region admitted would never
+    /// carry the copy's.
+    #[test]
+    fn an_attachment_copy_writes_an_admitted_row_and_both_readers_take_it() {
+        let (scene, root_id) = admitted_group(Uuid::nil(), Some("rez param".to_owned()));
+        assert_eq!(
+            scene.group_meta(root_id).0,
+            Uuid::nil(),
+            "the row's own id, before the write"
+        );
+
+        scene.set_from_item(root_id, drawn_item());
+
+        assert_eq!(
+            scene.group_meta(root_id),
+            (drawn_item(), Some("rez param".to_owned())),
+            "1205's id and the parameter the row carried"
+        );
+        let snapshot = scene.snapshot_group(root_id).expect("the root's snapshot");
+        assert_eq!(snapshot.from_item_id, drawn_item());
+        assert_eq!(
+            snapshot.rez_parameter.as_deref(),
+            Some("rez param"),
+            "the snapshot every store of the group takes carries the parameter too"
+        );
+    }
+
+    /// The two writes in both orders over one admitted group. A clear after
+    /// 1205 nils the slot the copy made and keeps the parameter, as 866 does
+    /// over a runtime group; and a copy after a clear — a group worn, dropped
+    /// and worn again, which is the shape the attach scenario's step 8 leaves —
+    /// leaves the later id standing, because both admitted readers take the slot
+    /// ahead of the overlay the first clear left behind and not behind it.
+    #[test]
+    fn a_copy_and_a_clear_on_one_admitted_group_keep_the_later_write() {
+        let (scene, root_id) = admitted_group(Uuid::nil(), None);
+
+        // The clear first: no slot exists yet, so 866 lands on the overlay.
+        assert!(scene.clear_from_item(root_id));
+        assert_eq!(scene.group_meta(root_id).0, Uuid::nil());
+        // 1205 then gives the root a slot, and the slot outranks the overlay.
+        scene.set_from_item(root_id, drawn_item());
+        assert_eq!(
+            scene.group_meta(root_id).0,
+            drawn_item(),
+            "the later copy stands over the clear's overlay entry"
+        );
+        assert_eq!(
+            scene
+                .snapshot_group(root_id)
+                .expect("the snapshot")
+                .from_item_id,
+            drawn_item()
+        );
+
+        // And the clear last: it finds the slot and nils it, so a detach after
+        // a wear cannot put an item id back whose inventory row 891 deleted.
+        assert!(scene.clear_from_item(root_id));
+        assert_eq!(scene.group_meta(root_id), (Uuid::nil(), None));
+        assert_eq!(
+            scene
+                .snapshot_group(root_id)
+                .expect("the snapshot")
+                .from_item_id,
+            Uuid::nil()
+        );
     }
 
     /// The overlay retires with the group at both arms `remove_group` has, so an

@@ -210,6 +210,17 @@ pub struct TakeBundle {
     /// GroupID)` sends `LastOwnerID` instead). The folder lookup and the
     /// `UpdateCreateInventoryItem` reply name this id, not the deleter's.
     pub item_owner: Uuid,
+    /// The inventory item id the frame drew for this bundle's copy, and no
+    /// other. The pin draws every item's id in `CreateItemForObject` (881,
+    /// `ID = UUID.Random()`) and then overwrites it for one copy only:
+    /// `AddSceneObjectAsNewAttachmentInInv` takes `[0]` of the copy it asked
+    /// for and writes `grp.FromItemID = newItem.ID` (1205), so the attachment
+    /// path's item is the one id the caller already knows. Ferroan's copy runs
+    /// on the region's worker and the frame needs the id before it writes the
+    /// appearance row, so [`TakeJob::copy_item`] carries it here and the task
+    /// stores the item under it instead of drawing one. `None` on every other
+    /// take, which draws its own. (Q571g)
+    pub item_id: Option<Uuid>,
 }
 
 /// One `DeRezObjects` admission, already checked, adjusted and narrowed,
@@ -235,6 +246,14 @@ pub struct TakeJob {
     /// carries the next-owner mask narrowing [`copy_next_owner_mask`] wrote
     /// before the job was sent. An admitted group always has its root part.
     pub groups: Vec<ObjectGroup>,
+    /// One root's local id and the inventory item id the frame drew for its
+    /// copy, when the copy is an attachment's inventory item
+    /// (`AttachmentsModule.cs` 751–753 over 1198–1205). The pair travels rather
+    /// than the id alone because a job can admit several roots and only one of
+    /// them can be the attachment's; [`plan_bundles`] matches the local id and
+    /// puts the id on that bundle as [`TakeBundle::item_id`]. `None` on every
+    /// take but the attachment's, which draws its own id at 881. (Q571g)
+    pub copy_item: Option<(u32, Uuid)>,
 }
 
 impl TakeJob {
@@ -245,8 +264,9 @@ impl TakeJob {
             action,
             destination,
             groups,
+            copy_item,
         } = self;
-        plan_bundles(agent, action, destination, groups, propagate)
+        plan_bundles(agent, action, destination, groups, propagate, copy_item)
     }
 }
 
@@ -293,15 +313,18 @@ impl TakeInbox {
 /// `CopyToInventory` (442–483) over the admitted groups: one bundle per owner
 /// in admission order, each planned with the folder, the item and asset fields
 /// and the [`add_permissions`] masks. `propagate` is the region's
-/// `PropagatePermissions()` result for this copy. A bundle whose first group
-/// carries no root part is skipped; admission cannot produce one, and the task
-/// logs the skip the way C# logs a null item.
+/// `PropagatePermissions()` result for this copy, and `copy_item` is
+/// [`TakeJob::copy_item`]: the one root whose copy takes the item id the frame
+/// drew, every other bundle's id drawn at 881 as the pin draws it. A bundle
+/// whose first group carries no root part is skipped; admission cannot produce
+/// one, and the task logs the skip the way C# logs a null item.
 pub fn plan_bundles(
     agent: Uuid,
     action: DerezAction,
     destination: Uuid,
     groups: Vec<ObjectGroup>,
     propagate: bool,
+    copy_item: Option<(u32, Uuid)>,
 ) -> Vec<TakeBundle> {
     let grouped = bundle_by_owner(groups.into_iter().map(|group| {
         let owner = group
@@ -354,6 +377,14 @@ pub fn plan_bundles(
         let flags = bundle_flags(bundle.len(), &perms);
         let folder = folder_for(action, destination, root_part.owner_id == agent);
         let asset_creator = root_part.owner_id;
+        // The attachment's copy is the one item whose id the caller already
+        // holds (1205), matched on the root's local id because a job can admit
+        // several roots and only one of them can be it. Every other bundle
+        // draws its own at 881.
+        let item_id = copy_item
+            .as_ref()
+            .filter(|(root_local, _)| *root_local == root_part.local_id)
+            .map(|(_, item)| *item);
         bundles.push(TakeBundle {
             groups: bundle,
             folder,
@@ -362,6 +393,7 @@ pub fn plan_bundles(
             root,
             asset_creator,
             item_owner,
+            item_id,
         });
     }
     bundles
@@ -911,6 +943,7 @@ mod tests {
                 },
             ],
             true,
+            None,
         );
         assert_eq!(bundles.len(), 2, "one bundle per object owner");
         assert_eq!(bundles[0].item_owner, owner, "the plain box's owner");
@@ -938,10 +971,90 @@ mod tests {
                 parts: vec![owned],
             }],
             true,
+            None,
         );
         assert_eq!(taken.len(), 1);
         assert_eq!(taken[0].item_owner, taker, "a take's item is the taker's");
         assert_eq!(taken[0].perms.flags, ITEM_FLAG_SLAM_PERM);
+    }
+
+    /// The id the frame drew lands on the one bundle whose root it was drawn
+    /// for, and every other bundle draws its own (Q571g). A job can admit
+    /// several roots and only one of them can be the attachment's, so the pair
+    /// carries the root's local id and the plan matches on it. A plan that put
+    /// the id on the first bundle, or on every bundle, would store the copy
+    /// under an id neither the appearance record nor the group names.
+    #[test]
+    fn the_copy_item_lands_on_the_root_the_frame_drew_it_for() {
+        use ferroan_types::PERM_ALL_AND_EXPORT;
+        let taker = Uuid::from_u128(1);
+        let drawn = Uuid::from_u128(0xa1);
+        let mut first = part(PERM_ALL_AND_EXPORT, PERM_ALL_AND_EXPORT);
+        first.local_id = 7;
+        first.owner_id = Uuid::from_u128(11);
+        let mut second = part(PERM_ALL_AND_EXPORT, PERM_ALL_AND_EXPORT);
+        second.local_id = 8;
+        second.owner_id = Uuid::from_u128(12);
+
+        // The id was drawn for the second root, which is the second bundle.
+        let bundles = plan_bundles(
+            taker,
+            DerezAction::TakeCopy,
+            Uuid::nil(),
+            vec![
+                ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![first.clone()],
+                },
+                ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![second],
+                },
+            ],
+            true,
+            Some((8, drawn)),
+        );
+
+        assert_eq!(bundles.len(), 2, "one bundle per object owner");
+        assert_eq!(bundles[0].item_id, None, "the first root draws its own");
+        assert_eq!(
+            bundles[1].item_id,
+            Some(drawn),
+            "the second took the frame's"
+        );
+
+        // A root the job does not carry matches nothing, and the bundle draws.
+        let absent = plan_bundles(
+            taker,
+            DerezAction::TakeCopy,
+            Uuid::nil(),
+            vec![ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![first.clone()],
+            }],
+            true,
+            Some((9, drawn)),
+        );
+        assert_eq!(absent.len(), 1);
+        assert_eq!(absent[0].item_id, None, "9 is not in the job");
+
+        // And no pair at all leaves every bundle drawing its own.
+        let alone = plan_bundles(
+            taker,
+            DerezAction::TakeCopy,
+            Uuid::nil(),
+            vec![ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![first],
+            }],
+            true,
+            None,
+        );
+        assert_eq!(alone[0].item_id, None);
     }
 
     #[test]
@@ -1591,6 +1704,9 @@ mod tests {
                 destination,
                 groups,
                 case.settings.propagate_permissions,
+                // No case in the recording is an attachment's inventory add, so
+                // none carries an item id the frame drew.
+                None,
             );
             if !case.settings.coalesce_multiple_objects_to_inventory {
                 // C# splits one item per group when the region config refuses

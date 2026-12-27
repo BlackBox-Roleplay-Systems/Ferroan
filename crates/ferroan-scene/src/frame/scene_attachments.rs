@@ -1147,15 +1147,32 @@ impl Scene {
     /// `AttachmentsModule.UpdateUserInventoryWithAttachment` (748–756).
     ///
     /// 751–753's copy is Q212's take-copy, which Ferroan runs on the region's
-    /// take worker and not on this thread: `TakeJob` in
-    /// `crates/ferroan-scene/src/take.rs` carries no reply channel,
-    /// so the new item's id — which 1205 writes into `FromItemID` and 1414 puts
-    /// in the appearance record — does not come back to the frame. An object
-    /// that already carries one (it came out of the wearer's inventory) needs
-    /// no copy and its appearance write lands whole, exactly as the pin's; a
-    /// group whose `FromItemID` is nil gets the job and no appearance row, and
-    /// the gap is recorded rather than filled with an id the region never
-    /// produced.
+    /// take worker and not on this thread (D6), and `TakeJob` carries no reply
+    /// channel. The pin needs none, because its copy is synchronous: 1205's
+    /// `grp.FromItemID = newItem.ID` and 1414's appearance record name one id
+    /// before 755 writes the row. The frame draws that id itself and carries it
+    /// into the job (`crate::take::TakeJob::copy_item`), so the worker stores
+    /// the item under it and the two writes still name one id — the pin's own
+    /// order reached without a reply, and the frame is entitled to draw it
+    /// because the pin draws it too: `CreateItemForObject` (881) gives every
+    /// copied item `UUID.Random()`, and 1205's is the one id a caller then
+    /// overwrites.
+    ///
+    /// An object that already carries one (it came out of the wearer's
+    /// inventory) needs no copy, and 751's read stands on its own exactly as the
+    /// pin's does. The copy's destination stays the packet's own zero: 1198–1202
+    /// asks for the Object folder and the take worker overrides a take-copy's
+    /// destination with the Objects folder itself
+    /// (`crates/ferroan-scene/src/take.rs` 228–233), so the nil here is not a
+    /// folder the region resolves.
+    ///
+    /// What the frame cannot reproduce is a refusal. The pin's copy has no
+    /// failure its caller can test — 1202 indexes `[0]` of what `CopyToInventory`
+    /// returned — while Ferroan's job can be refused at admission or lost with a
+    /// closed queue, and then nothing is stored under the drawn id. The row is
+    /// written only once the job has ridden, so a refusal leaves the group
+    /// exactly as it arrived instead of pointing `FromItemID` and the appearance
+    /// record at an item the inventory does not hold. (Q571c, Q571g)
     fn update_user_inventory_with_attachment(
         &mut self,
         agent: Uuid,
@@ -1165,17 +1182,22 @@ impl Scene {
     ) {
         let from_item = self.objects.group_meta(root).0;
         if from_item.is_nil() {
+            let drawn = Uuid::new_v4();
             // 1198–1202: `CopyToInventory(DeRezAction.TakeCopy, the Object
-            // folder, …)`. The take worker overrides a take-copy's destination
-            // with the Objects folder itself (`crates/ferroan-scene/src/take.rs`
-            // 228–233), so the nil here is the packet's own zero and not a
-            // folder the region resolves.
-            self.derez_objects(
+            // folder, …)`, with the id 1205 is about to write into the group
+            // riding along so the worker stores the item under it.
+            if !self.derez_objects(
                 agent,
                 crate::take::DerezAction::TakeCopy,
                 Uuid::nil(),
                 std::slice::from_ref(&root),
-            );
+                Some((root, drawn)),
+            ) {
+                return;
+            }
+            // 1205, then 755: the group takes the id before the row names it.
+            self.objects.set_from_item(root, drawn);
+            self.show_attach_in_user_inventory(agent, point, drawn, append);
             return;
         }
         self.show_attach_in_user_inventory(agent, point, from_item, append);

@@ -1217,12 +1217,18 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             agent,
             destination_id,
             local_ids,
-        } => scene.derez_objects(
-            agent,
-            crate::take::DerezAction::Delete,
-            destination_id,
-            &local_ids,
-        ),
+        } => {
+            // Neither post is a `112`. A viewer's delete or take writes no
+            // appearance record, so there is no id for the frame to name and
+            // both drop the answer; the wear path draws one (Q571g).
+            scene.derez_objects(
+                agent,
+                crate::take::DerezAction::Delete,
+                destination_id,
+                &local_ids,
+                None,
+            );
+        }
         Inbound::DeRezTake {
             agent,
             take_copy,
@@ -1234,7 +1240,7 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             } else {
                 crate::take::DerezAction::Take
             };
-            scene.derez_objects(agent, action, destination_id, &local_ids)
+            scene.derez_objects(agent, action, destination_id, &local_ids, None);
         }
         Inbound::DeleteRights { agent, rights } => {
             if let Some(viewer) = scene.viewers.get_mut(&agent) {
