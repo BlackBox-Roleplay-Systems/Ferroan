@@ -377,6 +377,9 @@ pub(super) fn scene_call_with_address(
                 false,
             ))
         }
+        SceneCall::RequestGodlikePowers { godlike } => {
+            queued(frame.request_godlike_powers(agent, godlike))
+        }
         SceneCall::ParcelBuy(args) => queued(frame.parcel_buy(args)),
         SceneCall::ParcelSetOtherCleanTime { local_id, seconds } => {
             queued(frame.parcel_clean_time(agent, local_id, seconds))

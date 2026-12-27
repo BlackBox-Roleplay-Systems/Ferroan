@@ -183,7 +183,7 @@ fn seat_named_viewer(scene: &mut Scene, agent: Uuid, first: &str, last: &str) {
         }),
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god: false,
+        god: crate::GodController::default(),
     };
     let (reply, done) = pending();
     assert!(answer(

@@ -784,13 +784,14 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
             None => Vec::new(),
         };
         arrival.overlay = overlay_chunks(packets);
-        // `GodController`'s initial `IsViewerUIGod`, built at the same point
-        // as the C# presence (`ScenePresence.cs` 1208–1218). The account
-        // lookup runs for every grid-god candidate, estate staff included,
-        // as C# fetches the account for every presence, and shares the
-        // admission cache; a failure reads as no level.
+        // The presence's `GodController`, built at the same point as the C#
+        // one (`ScenePresence.cs` 1208–1218) and carried on the viewer's link
+        // from there (Q858). The account lookup runs for every grid-god
+        // candidate, estate staff included, as C# fetches the account for
+        // every presence, and shares the admission cache; a failure reads as
+        // no level.
         let god_level = staff.god_level(expect.agent_id).await;
-        let viewer_god = staff.viewer_ui_god(expect.agent_id, god_level);
+        let god = staff.god_controller(expect.agent_id, god_level);
         // The owner and the frame use the same region id space, even if attach fails.
         let attached = if let Some(frame) = terrain.as_deref() {
             let feed = frame.new_feed();
@@ -812,7 +813,7 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                     groups: group_powers.clone(),
                     ..ferroan_scene::DeleteRights::default()
                 },
-                viewer_god,
+                god,
             };
             let attached = match frame.attach(expect.agent_id, link) {
                 Ok(pending) => pending.wait().await.ok(),

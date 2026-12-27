@@ -2600,6 +2600,13 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::ViewerTime(packet) => {
                     out.push(ferroan_client::AvatarPacket::ViewerTime(packet));
                 }
+                // `SendAdminResponse` (Q858): the level rides as the region's
+                // `GodController` keeps it, and the circuit narrows it to the
+                // packet's one byte and stamps its own two ids
+                // (`LLClientView.cs` 3514-3524).
+                ferroan_scene::AvatarPacket::GrantGodlikePowers { level } => {
+                    out.push(ferroan_client::AvatarPacket::GrantGodlikePowers(level));
+                }
             }
         }
         out
@@ -7335,7 +7342,7 @@ mod tests {
             }),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         frame.attach(owner, link).unwrap().blocking_wait().unwrap();
         // The arrival's own packets are not what this test reads.
@@ -7456,7 +7463,7 @@ mod tests {
             }),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         frame.attach(owner, link).unwrap().blocking_wait().unwrap();
 
@@ -7816,7 +7823,7 @@ mod tests {
             }),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         frame.attach(owner, link).unwrap().wait().await.unwrap();
         // Attach registers the viewer. Edit still needs a seated presence;
@@ -12330,7 +12337,7 @@ mod tests {
             }),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         let local_id = frame.attach(agent, link).unwrap().wait().await.unwrap();
         let pose = Presence {
@@ -12425,7 +12432,7 @@ mod tests {
             }),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         frame.attach(owner, link).unwrap().wait().await.unwrap();
         let pose = Presence {
@@ -12599,7 +12606,7 @@ mod tests {
             }),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         frame
             .attach(owner, link)
@@ -17171,7 +17178,7 @@ mod tests {
             }),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         frame.attach(agent, link).unwrap().wait().await.unwrap();
         // A builder for the fan-out; the test reads the feed, not the builder.
@@ -17302,7 +17309,7 @@ mod tests {
                     }),
                     teleport_flags: 1 << 7,
                     rights: ferroan_scene::DeleteRights::default(),
-                    viewer_god: false,
+                    god: ferroan_scene::GodController::default(),
                 },
             )
             .unwrap()
@@ -17385,7 +17392,7 @@ mod tests {
                     }),
                     teleport_flags: 0,
                     rights: Default::default(),
-                    viewer_god: false,
+                    god: ferroan_scene::GodController::default(),
                 },
             )
             .unwrap()
@@ -17517,7 +17524,7 @@ mod tests {
                     }),
                     teleport_flags: 0,
                     rights: Default::default(),
-                    viewer_god: false,
+                    god: ferroan_scene::GodController::default(),
                 },
             )
             .unwrap()
@@ -17663,7 +17670,7 @@ mod tests {
                     }),
                     teleport_flags: 1 << 7,
                     rights: ferroan_scene::DeleteRights::default(),
-                    viewer_god: false,
+                    god: ferroan_scene::GodController::default(),
                 },
             )
             .unwrap()
@@ -17747,7 +17754,7 @@ mod tests {
                     }),
                     teleport_flags: 1 << 7,
                     rights: ferroan_scene::DeleteRights::default(),
-                    viewer_god: false,
+                    god: ferroan_scene::GodController::default(),
                 },
             )
             .unwrap()
@@ -17909,7 +17916,7 @@ mod tests {
                         }),
                         teleport_flags: 1 << 7,
                         rights: ferroan_scene::DeleteRights::default(),
-                        viewer_god: false,
+                        god: ferroan_scene::GodController::default(),
                     },
                 )
                 .unwrap()
@@ -18111,7 +18118,7 @@ mod tests {
                     }),
                     teleport_flags: 1 << 7,
                     rights: ferroan_scene::DeleteRights::default(),
-                    viewer_god: false,
+                    god: ferroan_scene::GodController::default(),
                 },
             )
             .unwrap()
@@ -18276,7 +18283,7 @@ mod tests {
                     }),
                     teleport_flags: 0,
                     rights: Default::default(),
-                    viewer_god: false,
+                    god: ferroan_scene::GodController::default(),
                 },
             )
             .unwrap()
@@ -18377,6 +18384,186 @@ mod tests {
         );
     }
 
+    /// One god-powers post through the region binary's own `scene_call`, and
+    /// the frame's tick that carries the answer.
+    async fn god_toggle(frame: &TerrainFrame, agent: Uuid, godlike: bool) {
+        let reply = scene_call(frame, agent, SceneCall::RequestGodlikePowers { godlike })
+            .reply()
+            .await
+            .unwrap();
+        assert!(matches!(reply, SceneReply::Applied));
+        frame.frames().unwrap().wait().await.unwrap();
+    }
+
+    /// One drain of a viewer's feed, split into the two shapes this row's
+    /// packets become on the wire. Draining once is the point: a second call
+    /// would find the feed empty and its assertion would pass whatever the
+    /// handler did.
+    fn god_answers(adapter: &SceneFeed) -> (Vec<i32>, Vec<ferroan_client::AvatarPacket>) {
+        let mut levels = Vec::new();
+        let mut alerts = Vec::new();
+        for packet in adapter.take_avatar_packets(usize::MAX) {
+            match packet {
+                ferroan_client::AvatarPacket::GrantGodlikePowers(level) => levels.push(level),
+                other @ ferroan_client::AvatarPacket::AgentAlert(_) => alerts.push(other),
+                _ => {}
+            }
+        }
+        (levels, alerts)
+    }
+
+    /// Q858's region-binary path: `scene_call` hands the circuit's god-powers
+    /// post to the frame, the frame's handler moves the viewer's own
+    /// `GodController`, and the `SceneFeed` turns the answer into the wire
+    /// message. The circuit-side tests walk the request off the pin's datagram
+    /// and the answer onto it through their own feed adapter; this one walks
+    /// the production conversion, so a dropped arm in either match fails here
+    /// rather than at a viewer.
+    ///
+    /// Three agents, one region, each with a feed of its own so an answer is
+    /// read off the viewer it belongs to. The first holds the rights level with
+    /// neither key on, so the toggle is the only thing that can make it a god:
+    /// it is answered the level, then zero, then nothing when it asks twice.
+    /// The second holds no rights level at all, so it is told no and hears why.
+    /// The third never arrived, so `GetScenePresence` finds nothing for it and
+    /// neither of the two feeds above gains a packet.
+    #[tokio::test]
+    async fn the_god_powers_toggle_reaches_the_viewer_through_scene_call_and_the_feed() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let god = Uuid::from_u128(858_0001);
+        let mortal = Uuid::from_u128(858_0002);
+        let stranger = Uuid::from_u128(858_0003);
+        let pose = ferroan_scene::Presence {
+            position: [128.0, 128.0, 25.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0; 3],
+            control_flags: 0,
+            draw_distance: 255.0,
+        };
+        let look = Arc::new(ferroan_scene::AvatarLook {
+            first_name: "Test".into(),
+            last_name: "User".into(),
+            title: String::new(),
+            texture: Vec::new(),
+            visual_params: Vec::new(),
+            height: 1.8,
+            hover: 0.0,
+        });
+        let link =
+            |feed: Arc<ferroan_scene::terse::ViewerFeed>, rights: i32| ferroan_scene::ViewerLink {
+                feed,
+                seeds_sent: Arc::new(true.into()),
+                circuit_open: Arc::new(true.into()),
+                look: Arc::clone(&look),
+                teleport_flags: 1 << 7,
+                rights: Default::default(),
+                god: ferroan_scene::GodController::new(rights, false, false),
+            };
+        let god_feed = frame.new_feed();
+        frame
+            .attach(
+                god,
+                link(Arc::clone(&god_feed), ferroan_scene::god_mode::GOD_LEVEL),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+            .arrive(god, pose, [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let mortal_feed = frame.new_feed();
+        frame
+            .attach(mortal, link(Arc::clone(&mortal_feed), 0))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+            .arrive(mortal, pose, [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let adapter = |viewer: Uuid, feed: Arc<ferroan_scene::terse::ViewerFeed>| SceneFeed {
+            feed,
+            viewer,
+            region_handle: 7,
+            object_animations: Arc::default(),
+            supports_pbr: Arc::default(),
+            viewer_objects_cache: false,
+            events: None,
+        };
+        let god_side = adapter(god, Arc::clone(&god_feed));
+        let mortal_side = adapter(mortal, Arc::clone(&mortal_feed));
+        // The arrival's own packets are not what this test reads.
+        god_side.take_avatar_packets(usize::MAX);
+        mortal_side.take_avatar_packets(usize::MAX);
+
+        // `GodController::new(GOD_LEVEL, false, false)` leaves both levels at
+        // zero and `m_lastLevelToViewer` at zero, so the first request is the
+        // one that makes the viewer a god and the pin reports it (219).
+        god_toggle(&frame, god, true).await;
+        let (levels, alerts) = god_answers(&god_side);
+        assert_eq!(
+            levels,
+            vec![ferroan_scene::god_mode::GOD_LEVEL],
+            "the first on answers the rights level"
+        );
+        assert!(
+            alerts.is_empty(),
+            "a viewer who became a god is not told no"
+        );
+        let (levels, alerts) = god_answers(&mortal_side);
+        assert!(levels.is_empty(), "and the mortal's feed gains nothing");
+        assert!(alerts.is_empty());
+
+        // 215's guard: the viewer is already at the level it was told.
+        god_toggle(&frame, god, true).await;
+        let (levels, alerts) = god_answers(&god_side);
+        assert!(levels.is_empty(), "so the second on is silent");
+        assert!(alerts.is_empty(), "and is not a denial either");
+
+        god_toggle(&frame, god, false).await;
+        let (levels, _) = god_answers(&god_side);
+        assert_eq!(levels, vec![0], "the off step answers zero");
+
+        god_toggle(&frame, god, false).await;
+        let (levels, _) = god_answers(&god_side);
+        assert!(levels.is_empty(), "and is silent again");
+
+        // 169-170: the viewer with no rights level is told no and hears why,
+        // as the alert `SendAlertToUser` builds — the viewer's own agent, not
+        // modal, and the "/" `LLClientView.cs` 3237-3238 prepends.
+        god_toggle(&frame, mortal, true).await;
+        let (levels, alerts) = god_answers(&mortal_side);
+        assert!(levels.is_empty(), "162-170: nothing moved");
+        assert_eq!(alerts.len(), 1, "the denial is the only answer");
+        let ferroan_client::AvatarPacket::AgentAlert(alert) = &alerts[0] else {
+            panic!("an AgentAlertMessage, got {:?}", alerts[0]);
+        };
+        assert_eq!(alert.agent_data.agent_id, mortal);
+        assert!(!alert.alert_data.modal);
+        assert_eq!(
+            ferroan_protocol::field_str(&alert.alert_data.message),
+            "/Request for god powers denied"
+        );
+
+        // 160-162: an agent the region holds no presence for is answered by
+        // nobody, and neither feed above gains a packet.
+        god_toggle(&frame, stranger, true).await;
+        let (levels, alerts) = god_answers(&god_side);
+        assert!(levels.is_empty(), "no presence, no answer");
+        assert!(alerts.is_empty());
+        let (levels, alerts) = god_answers(&mortal_side);
+        assert!(levels.is_empty(), "and the mortal's feed gains nothing");
+        assert!(alerts.is_empty());
+    }
+
     /// P3.61 (Q181): the feed's `SendAgentAlertMessage` turn — the viewer's
     /// own agent id, the "/" the method prepends (`LLClientView.cs` 3237),
     /// not modal, and the dialog body the frame carried.
@@ -18431,7 +18618,7 @@ mod tests {
             look: Arc::clone(&look),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         let watcher = Uuid::from_u128(91);
         let watcher_link = ferroan_scene::ViewerLink {
@@ -18441,7 +18628,7 @@ mod tests {
             look: Arc::clone(&look),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
@@ -18694,7 +18881,7 @@ mod tests {
                     }),
                     teleport_flags: 1 << 7,
                     rights: ferroan_scene::DeleteRights::default(),
-                    viewer_god: false,
+                    god: ferroan_scene::GodController::default(),
                 },
             )
             .unwrap()
@@ -20633,7 +20820,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
                         }),
                         teleport_flags: 1 << 7,
                         rights: ferroan_scene::DeleteRights::default(),
-                        viewer_god: false,
+                        god: ferroan_scene::GodController::default(),
                     },
                 )
                 .unwrap()
@@ -20782,7 +20969,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
                     }),
                     teleport_flags: 1 << 7,
                     rights: ferroan_scene::DeleteRights::default(),
-                    viewer_god: false,
+                    god: ferroan_scene::GodController::default(),
                 },
             )
             .unwrap()
@@ -20871,7 +21058,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
                     }),
                     teleport_flags: 1 << 7,
                     rights: ferroan_scene::DeleteRights::default(),
-                    viewer_god: false,
+                    god: ferroan_scene::GodController::default(),
                 },
             )
             .unwrap()
@@ -20993,7 +21180,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
                     }),
                     teleport_flags: 1 << 7,
                     rights: ferroan_scene::DeleteRights::default(),
-                    viewer_god: false,
+                    god: ferroan_scene::GodController::default(),
                 },
             )
             .unwrap()

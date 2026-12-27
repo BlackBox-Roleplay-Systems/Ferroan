@@ -499,7 +499,7 @@ fn identity_link(feed: &Arc<ViewerFeed>, first: &str, last: &str) -> ViewerLink 
         }),
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god: false,
+        god: crate::GodController::default(),
     }
 }
 

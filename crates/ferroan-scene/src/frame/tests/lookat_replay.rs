@@ -574,7 +574,7 @@ fn lookat_viewer(frame: &TerrainFrame, agent: Uuid) -> Arc<ViewerFeed> {
         look: look_of(&agent.as_u128().to_string()),
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god: false,
+        god: crate::GodController::default(),
     };
     frame
         .attach(agent, link)

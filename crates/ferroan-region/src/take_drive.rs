@@ -1902,7 +1902,7 @@ mod tests {
                     }),
                     teleport_flags: 1 << 7,
                     rights: DeleteRights::default(),
-                    viewer_god: false,
+                    god: ferroan_scene::GodController::default(),
                 },
             )
             .unwrap()

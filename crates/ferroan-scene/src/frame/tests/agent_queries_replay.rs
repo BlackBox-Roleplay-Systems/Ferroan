@@ -396,7 +396,11 @@ fn attach_look(frame: &TerrainFrame, agent: Uuid, look: Arc<AvatarLook>, god: bo
         look,
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god: god,
+        god: if god {
+            crate::GodController::new(crate::god_mode::GOD_LEVEL, false, true)
+        } else {
+            crate::GodController::default()
+        },
     };
     frame.attach(agent, link).unwrap().blocking_wait().unwrap();
 }

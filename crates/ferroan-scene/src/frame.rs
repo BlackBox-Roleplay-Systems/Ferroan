@@ -193,6 +193,7 @@ use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM};
 use crate::error::TerrainError;
 use crate::fixed6::{format_vec3, format_vec4};
 use crate::gltf;
+use crate::god_mode::GodController;
 use crate::health::{AvatarHealth, DamageBatch, DamageListener, DamageOutcome};
 use crate::height::{DEFAULT_HEIGHT, Heightmap, movement_z, normal_to_slope};
 use crate::http_request::{
@@ -780,6 +781,16 @@ mod script_save;
 // row leaves out.
 mod scene_grab;
 pub use scene_grab::GrabSurface;
+// Q858's god row (P5.105), not a Q795 move: the viewer's own
+// `RequestGodlikePowers` and the (258) `GrantGodlikePowers` it answers. The
+// handler, the three gates the pin's method has and the two sends are in their
+// own `impl Scene`, and this file carries only this declaration, the
+// `TerrainFrame::request_godlike_powers` push wrapper below and the
+// `Inbound::RequestGodlikePowers` post and its apply arm in `inbound.rs`. The
+// levels the toggle moves are `crate::god_mode`'s, which the region builds at
+// attach and the viewer's link carries; `docs/found/Q858.md` records the three
+// of the pin's tests that have no counterpart here.
+mod scene_god_mode;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -2475,15 +2486,18 @@ pub struct ViewerLink {
     /// attach. `is_god` and `friend_roots` stay unset in production, as in
     /// Pin8: god mode is not granted, and the friend path is dead through TB96.
     pub rights: DeleteRights,
-    /// `ScenePresence.IsViewerUIGod`, the viewer's parcel-hide exception
-    /// (`GodController.cs` 129): the region sets it at attach from the
-    /// controller's initial `viewergodlevel`, which `automatic_gods` without
-    /// `implicit_gods` fills with the rights level. A viewer marked here is
-    /// never hidden from, and a subject marked here crosses a border without
-    /// losing the avatars on its parcels. The runtime viewer toggle
-    /// (`RequestGodlikePowers`), the child `GodData` sync and `IsGod` itself
-    /// are not ported on this row; they stay with a GodController row.
-    pub viewer_god: bool,
+    /// The viewer's `GodController` (Q858): `ScenePresence.IsViewerUIGod`,
+    /// the parcel-hide exception (`GodController.cs` 129), and the level the
+    /// viewer is told when it asks for god mode. The region builds it at
+    /// attach from the rights level and the two config keys
+    /// (`StaffGate::god_controller`), and the viewer's own
+    /// `RequestGodlikePowers` moves it from here on
+    /// (`GodController::request_god_mode`). A viewer whose controller reads
+    /// `viewer_ui_god` is never hidden from, and a subject marked so crosses
+    /// a border without losing the avatars on its parcels. The child `GodData`
+    /// sync and `IsGod`'s readers outside the frame are not ported on this
+    /// row; they stay with the rest of the controller.
+    pub god: GodController,
 }
 
 /// God, group powers and friend modify grants for `CanDeleteObject`.
@@ -8216,6 +8230,18 @@ impl TerrainFrame {
         })
     }
 
+    /// `RequestGodlikePowers` (Q858): the viewer's own god-mode toggle, as the
+    /// circuit posts it once `NeedValidateIDs` has proved both of the packet's
+    /// ids. `godlike` is the packet's `RequestBlock.Godlike`; the token the
+    /// viewer packs is not read — `GodsModule.cs` 167 hands it to
+    /// `GrantGodlikePowers`, which drops it on the floor, and the answer's own
+    /// token is `UUID.Zero` (`GodController.cs` 219). One inbound slot, no
+    /// answer: the pin's method returns `void`, and what the viewer hears is
+    /// the (258) on its own feed.
+    pub fn request_godlike_powers(&self, agent: Uuid, godlike: bool) -> Result<(), TerrainError> {
+        self.push(Inbound::RequestGodlikePowers { agent, godlike })
+    }
+
     /// `ObjectDeselect`. One inbound slot, no answer.
     pub fn object_deselect(&self, local_ids: Vec<u32>) -> Result<(), TerrainError> {
         self.push(Inbound::ObjectDeselect { local_ids })
@@ -10114,10 +10140,13 @@ impl TerrainFrame {
         Ok(answer)
     }
 
-    /// `ScenePresence.IsViewerUIGod` as the attach path stored it on the
-    /// viewer's link; the frame's hide checks read the same flag
-    /// (`viewer_is_god`). `None` when no viewer carries that agent. This
-    /// does not take an inbound slot.
+    /// `ScenePresence.IsViewerUIGod`, read live off the viewer's
+    /// [`GodController`] (Q858): the attach path builds it from the rights
+    /// level and the two config keys, and the viewer's own
+    /// `RequestGodlikePowers` moves it from there on, so this read answers
+    /// whatever the toggle last settled on and not the constructor's value.
+    /// The frame's hide checks read the same flag (`viewer_is_god`). `None`
+    /// when no viewer carries that agent. This does not take an inbound slot.
     pub fn viewer_god(&self, agent: Uuid) -> Result<Pending<Option<bool>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ViewerGod { agent, reply })?;
@@ -13641,7 +13670,7 @@ fn answer(
                 scene
                     .viewers
                     .get(&agent)
-                    .map(|viewer| viewer.link.viewer_god),
+                    .map(|viewer| viewer.link.god.viewer_ui_god()),
             );
         }
         Request::Wake => {}
@@ -20778,12 +20807,17 @@ impl Scene {
     /// everyone, and a grid administrator who has not turned god mode on gets
     /// the alert and no write, as the pin does.
     ///
-    /// What is not ported is the toggle that moves the flag afterwards:
+    /// Q858 ported the toggle this gate's flag moves:
     /// `RequestGodlikePowers` reaches `UpdateGodLevels` (161-198) through
-    /// `RequestGodMode` (213-222), and [`ViewerLink`]'s `viewer_god` carries
-    /// the constructor's *other* flag, `IsViewerUIGod`, which this gate does
-    /// not read. [docs/found/Q706.md](../../../../docs/found/Q706.md) records
-    /// both halves.
+    /// `RequestGodMode` (213-222) and now moves
+    /// [`ViewerLink::god`](crate::GodController) itself. This gate still reads
+    /// the *constructor's* value, through the rule the region installed, and
+    /// not the live one: the rule is a closure over the parcel map and is
+    /// installed once per region, where a viewer's controller lives on that
+    /// viewer's link, so a mark admitted before a toggle and refused after it
+    /// would read a flag the gate cannot see. `docs/found/Q858.md` records the
+    /// divergence and its readers; [docs/found/Q706.md](../../../../docs/found/Q706.md)
+    /// records the mark's own four gates.
     fn apply_god_mark(
         &mut self,
         agent: Uuid,
@@ -21269,7 +21303,7 @@ impl Scene {
     fn viewer_is_god(&self, agent: Uuid) -> bool {
         self.viewers
             .get(&agent)
-            .is_some_and(|viewer| viewer.link.viewer_god)
+            .is_some_and(|viewer| viewer.link.god.viewer_ui_god())
     }
 
     /// `ParcelHideThisAvatar` with the viewer's god exception: the hide bit
@@ -38023,6 +38057,7 @@ mod tests {
     mod forced_link_replay;
     mod frame_names_replay;
     mod gltf_replay;
+    mod god_mode;
     mod grid_info_replay;
     mod ground_edits_replay;
     mod ground_replay;
@@ -38472,7 +38507,7 @@ mod tests {
             look: look_of(&agent.as_u128().to_string()),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
-            viewer_god: false,
+            god: crate::GodController::default(),
         };
         let (reply, _answer) = oneshot::channel();
         assert!(answer(
@@ -38519,7 +38554,7 @@ mod tests {
             look: look_of_height(&agent.as_u128().to_string(), height),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
-            viewer_god: false,
+            god: crate::GodController::default(),
         };
         let (reply, _answer) = oneshot::channel();
         assert!(answer(
@@ -44638,7 +44673,7 @@ mod tests {
             look: look_of(&agent.as_u128().to_string()),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
-            viewer_god: false,
+            god: crate::GodController::default(),
         };
         let local_id = frame.attach(agent, link).unwrap().blocking_wait().unwrap();
         (local_id, feed, seeds)
@@ -49193,7 +49228,7 @@ mod tests {
             look: look_of(&root.as_u128().to_string()),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
-            viewer_god: false,
+            god: crate::GodController::default(),
         };
         frame.attach(root, link).unwrap().wait().await.unwrap();
         frame
@@ -60960,6 +60995,11 @@ mod tests {
                 // the packet's `AlertInfo` carries the region name and the
                 // rung's seconds.
                 | AvatarPacket::RestartNotice { .. }
+                // The (258) `GrantGodlikePowers` (Q858) falls on the toggling
+                // viewer's own `RequestGodlikePowers`, never on an arrival, and
+                // names no agent id: its one level field is the number the god
+                // tests read straight off the feed.
+                | AvatarPacket::GrantGodlikePowers { .. }
                 | AvatarPacket::TelehubInfo(_) => None,
             })
             .collect()
@@ -63131,7 +63171,11 @@ mod tests {
             look: look_of(&agent.as_u128().to_string()),
             teleport_flags,
             rights: DeleteRights::default(),
-            viewer_god: god,
+            god: if god {
+                crate::GodController::new(crate::god_mode::GOD_LEVEL, false, true)
+            } else {
+                crate::GodController::default()
+            },
         };
         let (reply, _answer) = oneshot::channel();
         assert!(answer(
@@ -76780,7 +76824,7 @@ mod tests {
             look: look_of("closed"),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
-            viewer_god: false,
+            god: crate::GodController::default(),
         };
         frame.attach(agent, link).unwrap().blocking_wait().unwrap();
         feed
@@ -95031,7 +95075,7 @@ mod tests {
                 groups,
                 ..DeleteRights::default()
             },
-            viewer_god: false,
+            god: crate::GodController::default(),
         };
         frame.attach(agent, link).unwrap().blocking_wait().unwrap();
         feed

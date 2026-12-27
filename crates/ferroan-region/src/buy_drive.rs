@@ -1139,7 +1139,7 @@ mod tests {
             }),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         frame.attach(buyer, link).unwrap().wait().await.unwrap();
         feed

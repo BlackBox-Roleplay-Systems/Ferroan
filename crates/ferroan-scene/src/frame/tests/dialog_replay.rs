@@ -861,7 +861,7 @@ fn dlg_seat(frame: &TerrainFrame, agent: Uuid, first: &str, last: &str) {
         }),
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god: false,
+        god: crate::GodController::default(),
     };
     frame.attach(agent, link).unwrap().blocking_wait().unwrap();
     login(frame, agent, pose_at([12.5, 40.0, 23.0]));

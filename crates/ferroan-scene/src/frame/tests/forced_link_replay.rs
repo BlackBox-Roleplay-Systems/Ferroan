@@ -982,7 +982,7 @@ fn fl_seat(frame: &TerrainFrame, on: Uuid) {
         }),
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god: false,
+        god: crate::GodController::default(),
     };
     frame.attach(agent, link).unwrap().blocking_wait().unwrap();
     login(frame, agent, pose_at([1.0, 1.0, 0.0]));

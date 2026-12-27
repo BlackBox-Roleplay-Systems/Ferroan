@@ -392,7 +392,7 @@ fn telehub_frame(rig: &Rig, groups: Vec<ObjectGroup>) -> (TerrainFrame, Arc<View
                 }),
                 teleport_flags: 1 << 7,
                 rights: DeleteRights::default(),
-                viewer_god: false,
+                god: crate::GodController::default(),
             },
         )
         .expect("the frame takes the attach")

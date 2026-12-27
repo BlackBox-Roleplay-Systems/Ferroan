@@ -105,7 +105,11 @@ fn rooted(frame: &TerrainFrame, agent: Uuid, viewer_god: bool) -> Arc<ViewerFeed
         look: look_of(&agent.as_u128().to_string()),
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god,
+        god: if viewer_god {
+            crate::GodController::new(crate::god_mode::GOD_LEVEL, false, true)
+        } else {
+            crate::GodController::default()
+        },
     };
     frame.attach(agent, link).unwrap().blocking_wait().unwrap();
     seeds.store(true, Ordering::Release);

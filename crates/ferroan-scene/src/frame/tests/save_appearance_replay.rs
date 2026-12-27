@@ -466,7 +466,7 @@ fn seat_at_the_login_pose(frame: &TerrainFrame, agent: Uuid) {
         }),
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god: false,
+        god: crate::GodController::default(),
     };
     frame.attach(agent, link).unwrap().blocking_wait().unwrap();
     login(frame, agent, pose_at([128.0, 128.0, 25.0]));
@@ -516,7 +516,7 @@ fn seat_with_look(frame: &TerrainFrame, agent: Uuid, visual_params: Vec<u8>, tex
         }),
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god: false,
+        god: crate::GodController::default(),
     };
     frame.attach(agent, link).unwrap().blocking_wait().unwrap();
     login(frame, agent, pose_at([128.0, 128.0, 25.0]));

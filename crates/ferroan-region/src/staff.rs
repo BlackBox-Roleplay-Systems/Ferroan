@@ -74,14 +74,14 @@
 //! no module registered `Permissions.IsEstateManager` finds no handler and
 //! answers true for every agent (`Scene.Permissions.cs` 926–938), so
 //! `region_manager_is_god` with `automatic_gods` makes every agent a viewer
-//! god there, as the pin does. The frame stores the flag on the viewer's
-//! link at attach; the hide checks read it there. [`Self::is_god_mode`] is the
-//! constructor's other flag, `ScenePresence.IsGod`, which the god mark reads
-//! (`LandManagementModule.cs` 2398) and the force owner does not (1731 reads
-//! `Permissions.IsGod`, [`Self::is_administrator`]). The runtime viewer toggle
-//! (`RequestGodlikePowers` → `RequestGodMode` → `UpdateGodLevels`), the child
-//! `GodData` sync and the toggle's effect on either flag stay with a
-//! GodController row.
+//! god there, as the pin does. [`Self::god_controller`] builds that
+//! controller at the attach and the frame carries it on the viewer's link, so
+//! the flag the hide checks read moves with the viewer's own toggle (Q858).
+//! [`Self::is_god_mode`] is the constructor's other flag,
+//! `ScenePresence.IsGod`, which the god mark reads (`LandManagementModule.cs`
+//! 2398) and the force owner does not (1731 reads `Permissions.IsGod`,
+//! [`Self::is_administrator`]); it stays at the constructor's value, and the
+//! child `GodData` sync stays unported.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -871,18 +871,30 @@ impl StaffGate {
         rights
     }
 
-    /// The initial `ScenePresence.IsViewerUIGod` (`GodController.cs`
-    /// 116–129): `viewergodlevel >= 200`. The constructor fills
-    /// `viewergodlevel` from the rights level only under `automatic_gods`,
-    /// and the `implicit_gods` branch suppresses it (it clears
-    /// `m_forceGodModeAlwaysOn`). The runtime viewer toggle
-    /// (`RequestGodlikePowers`), the child `GodData` sync and the toggle's
-    /// effect on either flag are not ported; [`Self::is_god_mode`] carries the
-    /// constructor's value of the other one.
-    pub fn viewer_ui_god(&self, agent: Uuid, level: Option<i32>) -> bool {
-        self.automatic_gods
-            && !self.implicit_gods
-            && self.rights_god_level(agent, level) >= GOD_USER_LEVEL
+    /// The `GodController` a viewer's attach builds and the frame carries on
+    /// that viewer's link from there (Q858).
+    ///
+    /// `GodController`'s constructor reads the account level and the six keys
+    /// (`GodController.cs` 62–129). The rights level is
+    /// [`Self::rights_god_level`]'s answer, and the two keys that fold it are
+    /// `automatic_gods` (103–105) and `implicit_gods` (110–112), both read
+    /// ungated as the controller reads them itself. The other four reach the
+    /// rights level and go no further: `force_grid_gods_only` is folded away
+    /// by [`fold_god_flags`], which is the pin's own effect at 84–95, and the
+    /// two estate flags are inputs to [`Self::rights_god_level`].
+    ///
+    /// The controller holds the levels from here on and moves them while the
+    /// viewer is attached, so this is the constructor's state and not the
+    /// state at any later moment. [`Self::is_god_mode`] is still the
+    /// constructor's `IsGod` and not the live flag the region's god-mark gate
+    /// reads; what the toggle does to it is recorded in
+    /// [docs/found/Q858.md](../../../docs/found/Q858.md).
+    pub fn god_controller(&self, agent: Uuid, level: Option<i32>) -> ferroan_scene::GodController {
+        ferroan_scene::GodController::new(
+            self.rights_god_level(agent, level),
+            self.implicit_gods,
+            self.automatic_gods,
+        )
     }
 
     /// `ScenePresence.IsGod` at the `GodController`'s construction
@@ -899,14 +911,20 @@ impl StaffGate {
     /// both levels with the viewer's own state — `GrantGodlikePowers`
     /// (`ScenePresence.cs` 5122–5131) calls `RequestGodMode` (213–222) — and
     /// zeroes them both when `CanBeGod` (156–159) says the rights level is
-    /// under 200, which the test above already covers. That packet is not
-    /// ported, so a region with neither key on reports no god at all, which is
-    /// the pin's starting `IsGod` on the shipped `[Permissions]` section
-    /// (`fixtures/config/region-shipped/resolved.txt` 517–519 carries
-    /// `allow_grid_gods` true and both mode keys false).
+    /// under 200, which the test above already covers.
     ///
-    /// [`Self::viewer_ui_god`] is the other flag, `IsViewerUIGod`: the same
-    /// rights level under `automatic_gods` alone, and never the toggle.
+    /// Q858 ports that packet, and the controller it moves is
+    /// [`Self::god_controller`]'s, which the frame carries on the viewer's
+    /// link. This predicate still answers the *constructor's* value, because
+    /// the two readers of `IsGod` outside the frame — the god mark's gate
+    /// (2398) and [`god_mark_post`]'s pre-check — are installed once with a
+    /// clone of this gate and have no route to a viewer's link. What the
+    /// toggle does to the flag they read is recorded in
+    /// [docs/found/Q858.md](../../../docs/found/Q858.md).
+    ///
+    /// The other flag, `IsViewerUIGod`, is [`Self::god_controller`]'s
+    /// `viewer_ui_god`: the same rights level under `automatic_gods` alone at
+    /// the constructor, and the toggle's answer from there on.
     ///
     /// A missing level falls back to the shared admission cache, as
     /// [`Self::is_administrator`] does, so the region's pre-check and the
@@ -2191,20 +2209,23 @@ mod tests {
         let stranger = Uuid::from_u128(4);
         let mut gate = sample(true, false, false, false);
         gate.automatic_gods = true;
-        assert!(gate.viewer_ui_god(stranger, Some(GOD_USER_LEVEL)));
-        assert!(!gate.viewer_ui_god(stranger, Some(199)));
-        assert!(!gate.viewer_ui_god(stranger, None));
+        assert!(
+            gate.god_controller(stranger, Some(GOD_USER_LEVEL))
+                .viewer_ui_god()
+        );
+        assert!(!gate.god_controller(stranger, Some(199)).viewer_ui_god());
+        assert!(!gate.god_controller(stranger, None).viewer_ui_god());
         gate.automatic_gods = false;
-        assert!(!gate.viewer_ui_god(stranger, Some(240)));
+        assert!(!gate.god_controller(stranger, Some(240)).viewer_ui_god());
         gate.automatic_gods = true;
         gate.implicit_gods = true;
-        assert!(!gate.viewer_ui_god(stranger, Some(240)));
+        assert!(!gate.god_controller(stranger, Some(240)).viewer_ui_god());
         // The estate paths fill the rights level without an account level.
         let owner_gate = sample(false, true, false, false);
-        assert!(!owner_gate.viewer_ui_god(owner, None));
+        assert!(!owner_gate.god_controller(owner, None).viewer_ui_god());
         let mut auto_owner = owner_gate.clone();
         auto_owner.automatic_gods = true;
-        assert!(auto_owner.viewer_ui_god(owner, None));
+        assert!(auto_owner.god_controller(owner, None).viewer_ui_god());
         // The gate is the nil agent only: C# fetches the account for every
         // presence, estate staff included, so the estate owner and manager are
         // looked up too, a region under bypass still looks a grid god up, and
@@ -2219,7 +2240,11 @@ mod tests {
         assert!(bypassed.needs_god_level(stranger));
         let closed = sample(false, false, false, false);
         assert!(closed.needs_god_level(stranger));
-        assert!(!closed.viewer_ui_god(stranger, Some(GOD_USER_LEVEL)));
+        assert!(
+            !closed
+                .god_controller(stranger, Some(GOD_USER_LEVEL))
+                .viewer_ui_god()
+        );
     }
 
     /// `ScenePresence.IsGod` at the `GodController`'s construction
@@ -2266,7 +2291,11 @@ mod tests {
         assert!(automatic.is_god_mode(stranger, None));
         // The viewer flag takes the level its caller fetched and does not read
         // the cache, so it is spelled out here.
-        assert!(automatic.viewer_ui_god(stranger, Some(GOD_USER_LEVEL)));
+        assert!(
+            automatic
+                .god_controller(stranger, Some(GOD_USER_LEVEL))
+                .viewer_ui_god()
+        );
         assert!(!automatic.is_god_mode(stranger, Some(GOD_USER_LEVEL - 1)));
         // Both keys: the constructor's `implicit_gods` branch wins and clears
         // `m_forceGodModeAlwaysOn` (116–120), so the flag is the rights level
@@ -2274,7 +2303,11 @@ mod tests {
         let mut both = automatic.clone();
         both.implicit_gods = true;
         assert!(both.is_god_mode(stranger, None));
-        assert!(!both.viewer_ui_god(stranger, Some(GOD_USER_LEVEL)));
+        assert!(
+            !both
+                .god_controller(stranger, Some(GOD_USER_LEVEL))
+                .viewer_ui_god()
+        );
         // The estate paths fill the rights level with no account level: the
         // owner reaches 220 and the manager 210, both over 200, and a stranger
         // reaches neither.
@@ -2321,20 +2354,31 @@ mod tests {
         assert!(gate.needs_god_level(manager));
         let mut auto = gate.clone();
         auto.automatic_gods = true;
-        assert!(auto.viewer_ui_god(owner, Some(GOD_USER_LEVEL)));
-        assert!(auto.viewer_ui_god(manager, Some(240)));
-        assert!(!auto.viewer_ui_god(owner, Some(199)));
-        assert!(!auto.viewer_ui_god(owner, None));
+        assert!(
+            auto.god_controller(owner, Some(GOD_USER_LEVEL))
+                .viewer_ui_god()
+        );
+        assert!(auto.god_controller(manager, Some(240)).viewer_ui_god());
+        assert!(!auto.god_controller(owner, Some(199)).viewer_ui_god());
+        assert!(!auto.god_controller(owner, None).viewer_ui_god());
         // implicit_gods still suppresses the viewer flag for everyone.
         let mut implicit = auto.clone();
         implicit.implicit_gods = true;
-        assert!(!implicit.viewer_ui_god(owner, Some(GOD_USER_LEVEL)));
+        assert!(
+            !implicit
+                .god_controller(owner, Some(GOD_USER_LEVEL))
+                .viewer_ui_god()
+        );
         // With grid gods off the level is still fetched, for the freeze's gate
         // to read, and the viewer flag still stays off: `rights_god_level`
         // ignores the level when the flag is off.
         let closed = sample(false, false, false, false);
         assert!(closed.needs_god_level(owner));
-        assert!(!closed.viewer_ui_god(owner, Some(GOD_USER_LEVEL)));
+        assert!(
+            !closed
+                .god_controller(owner, Some(GOD_USER_LEVEL))
+                .viewer_ui_god()
+        );
     }
 
     /// `GodController` reads the god keys itself, with or without the
@@ -2363,12 +2407,12 @@ mod tests {
             gate.rights_god_level(stranger, None),
             IMPLICIT_ESTATE_MANAGER
         );
-        assert!(gate.viewer_ui_god(stranger, None));
+        assert!(gate.god_controller(stranger, None).viewer_ui_god());
         // A grid level still applies: 240 returns before the manager check,
         // and 200 falls through it to 210 (200 < 210), as `CalcRightsGodLevel`
         // does.
         assert_eq!(gate.rights_god_level(stranger, Some(240)), 240);
-        assert!(gate.viewer_ui_god(stranger, Some(240)));
+        assert!(gate.god_controller(stranger, Some(240)).viewer_ui_god());
         assert_eq!(
             gate.rights_god_level(stranger, Some(GOD_USER_LEVEL)),
             IMPLICIT_ESTATE_MANAGER
@@ -2377,12 +2421,12 @@ mod tests {
         // with `region_owner_is_god` off in this configuration the owner
         // reaches 210 through it, not the 220 owner path (tested below).
         assert_eq!(gate.rights_god_level(owner, None), IMPLICIT_ESTATE_MANAGER);
-        assert!(gate.viewer_ui_god(owner, None));
+        assert!(gate.god_controller(owner, None).viewer_ui_god());
         // implicit_gods suppresses the viewer flag as everywhere else.
         let mut implicit = gate.clone();
         implicit.implicit_gods = true;
-        assert!(!implicit.viewer_ui_god(stranger, None));
-        assert!(!implicit.viewer_ui_god(stranger, Some(240)));
+        assert!(!implicit.god_controller(stranger, None).viewer_ui_god());
+        assert!(!implicit.god_controller(stranger, Some(240)).viewer_ui_god());
         // Without automatic_gods there is no viewer god; the rights level is
         // unchanged.
         let mut manual = gate.clone();
@@ -2391,14 +2435,18 @@ mod tests {
             manual.rights_god_level(stranger, None),
             IMPLICIT_ESTATE_MANAGER
         );
-        assert!(!manual.viewer_ui_god(stranger, None));
+        assert!(!manual.god_controller(stranger, None).viewer_ui_god());
         // With the estate flag off the stranger has no rights, and the grid
         // path still needs the level.
         let mut estate_off = gate.clone();
         estate_off.region_manager_is_god = false;
         assert_eq!(estate_off.rights_god_level(stranger, None), 0);
-        assert!(!estate_off.viewer_ui_god(stranger, None));
-        assert!(estate_off.viewer_ui_god(stranger, Some(GOD_USER_LEVEL)));
+        assert!(!estate_off.god_controller(stranger, None).viewer_ui_god());
+        assert!(
+            estate_off
+                .god_controller(stranger, Some(GOD_USER_LEVEL))
+                .viewer_ui_god()
+        );
         // The owner path alone still grants the owner the viewer god under
         // NoModule.
         let mut owner_god = gate.clone();
@@ -2408,17 +2456,17 @@ mod tests {
             owner_god.rights_god_level(owner, None),
             IMPLICIT_REGION_OWNER
         );
-        assert!(owner_god.viewer_ui_god(owner, None));
-        assert!(!owner_god.viewer_ui_god(stranger, None));
+        assert!(owner_god.god_controller(owner, None).viewer_ui_god());
+        assert!(!owner_god.god_controller(stranger, None).viewer_ui_god());
         // With the module registered the same configuration answers through
         // the handler: the stranger is not estate staff and stays out, while
         // the manager and the owner stay in.
         let mut enforced = gate.clone();
         enforced.permissions = StaffPermissions::Enforce;
         assert_eq!(enforced.rights_god_level(stranger, None), 0);
-        assert!(!enforced.viewer_ui_god(stranger, None));
-        assert!(enforced.viewer_ui_god(manager, None));
-        assert!(enforced.viewer_ui_god(owner, None));
+        assert!(!enforced.god_controller(stranger, None).viewer_ui_god());
+        assert!(enforced.god_controller(manager, None).viewer_ui_god());
+        assert!(enforced.god_controller(owner, None).viewer_ui_god());
         // The administrator rule models the module handler, which does not
         // exist under NoModule: the scene's administrator callback reports
         // nobody while admission still admits everybody through `bypasses`.
@@ -2577,7 +2625,7 @@ mod tests {
                 None
             };
             assert_eq!(
-                gate.viewer_ui_god(agent, level),
+                gate.god_controller(agent, level).viewer_ui_god(),
                 case["expected"]["isViewerUIGod"].as_bool().unwrap(),
                 "{name}: viewer UI god"
             );
@@ -2654,6 +2702,165 @@ mod tests {
         assert!(
             !gate.is_god_mode(agent, None),
             "and 2398's refuses them, which is the fix"
+        );
+    }
+
+    /// Q858's toggle, replayed on the same 97 cases and the same gate both
+    /// replays above share. The oracle runs the viewer's own
+    /// `RequestGodlikePowers` through the pinned `ScenePresence.GrantGodlikePowers`
+    /// (5122-5131) after every permission probe, and records what
+    /// `SendAdminResponse` carried and the presence's two flags afterwards —
+    /// on, then off. Ferroan reaches the same answer through
+    /// [`StaffGate::god_controller`], which is the constructor the two flags
+    /// above already replay, and [`ferroan_scene::GodController::request_god_mode`],
+    /// which is `GodController.RequestGodMode` (213-222).
+    ///
+    /// The pair of steps is what tells the three settings apart, and the
+    /// recording carries all three: with neither key both levels move together
+    /// and the viewer is a god on and not off; under `implicit_gods` the off
+    /// step answers zero and leaves `IsGod` at the rights level, so the two
+    /// flags disagree; and a viewer whose rights level is under 200 answers
+    /// nothing on either step, which is `UpdateGodLevels`' first branch
+    /// (162-170) meeting `RequestGodMode`'s guard at 215. A level the pin
+    /// truncates on the wire is recorded whole here and narrowed by the
+    /// circuit, as `LLClientView.cs` 3520 does.
+    #[test]
+    fn captured_god_toggle_matches_the_permissions_oracle() {
+        let cases = captured_permissions_cases();
+        let nil = uuid::Uuid::nil().to_string();
+        let mut moved = 0;
+        let mut silent = 0;
+        let mut implicit_disagreement = 0;
+        for case in &cases {
+            let name = case["input"]["name"].as_str().unwrap();
+            let (gate, level, agent) = captured_gate(case);
+            let mut god = gate.god_controller(agent, level);
+            let recorded = &case["expected"]["god"];
+            for (step, godlike) in [("on", true), ("off", false)] {
+                let want = &recorded[step];
+                let answers = want["sent"].as_array().unwrap();
+                let level = god.request_god_mode(godlike);
+                let expected: Vec<serde_json::Value> = match level {
+                    // `RequestGodMode` sends one answer and only when the
+                    // level moved; `SendAdminResponse`'s token is the zero
+                    // UUID both of its callers pass (210, 219).
+                    Some(level) => vec![serde_json::json!({
+                        "token": nil,
+                        "level": level,
+                    })],
+                    None => Vec::new(),
+                };
+                let sent: Vec<&serde_json::Value> = answers.iter().collect();
+                assert_eq!(
+                    sent,
+                    expected.iter().collect::<Vec<_>>(),
+                    "{name}: {step} answers"
+                );
+                assert_eq!(
+                    want["isGod"].as_bool().unwrap(),
+                    god.is_god(),
+                    "{name}: {step} IsGod"
+                );
+                assert_eq!(
+                    want["isViewerUIGod"].as_bool().unwrap(),
+                    god.viewer_ui_god(),
+                    "{name}: {step} IsViewerUIGod"
+                );
+                if step == "on" {
+                    if level.is_some() {
+                        moved += 1;
+                    } else {
+                        silent += 1;
+                    }
+                }
+                if step == "off" && god.is_god() && !god.viewer_ui_god() {
+                    implicit_disagreement += 1;
+                }
+            }
+        }
+        // A recording where every case answered the same would compare
+        // nothing, so all three shapes have to be in it.
+        assert!(
+            moved >= 5,
+            "the recording carries {moved} toggles that answer"
+        );
+        assert!(
+            silent >= 5,
+            "and {silent} that are refused, which is the other half"
+        );
+        assert!(
+            implicit_disagreement >= 1,
+            "and at least one case where the off step leaves IsGod true, which \
+             is the implicit_gods disagreement the two flags carry"
+        );
+        // The case the two shapes turn on, by name: the shipped
+        // `[Permissions]` section answers the rights level on and zero off,
+        // and `grid-gods-disabled` — the same account level with
+        // `allow_grid_gods` off — answers nothing at all.
+        let case_named = |wanted: &str| {
+            cases
+                .iter()
+                .find(|case| case["input"]["name"].as_str() == Some(wanted))
+                .unwrap_or_else(|| panic!("the fixture carries {wanted}"))
+        };
+        let shipped = case_named("grid-god-mode-off");
+        assert_eq!(
+            shipped["expected"]["god"]["on"]["sent"][0]["level"]
+                .as_i64()
+                .unwrap(),
+            i64::from(ferroan_scene::god_mode::GOD_LEVEL)
+        );
+        // The off step answers, because the viewer started below the level it
+        // was just told: 215's guard compares against `m_lastLevelToViewer`,
+        // which the on step moved to the rights level.
+        assert_eq!(
+            shipped["expected"]["god"]["off"]["sent"][0]["level"]
+                .as_i64()
+                .unwrap(),
+            0
+        );
+        assert!(
+            !shipped["expected"]["god"]["off"]["isGod"]
+                .as_bool()
+                .unwrap(),
+            "and both flags come down with it"
+        );
+        assert!(
+            !shipped["expected"]["god"]["off"]["isViewerUIGod"]
+                .as_bool()
+                .unwrap()
+        );
+        let disabled = case_named("grid-gods-disabled");
+        assert!(
+            disabled["expected"]["god"]["on"]["sent"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            disabled["expected"]["god"]["off"]["sent"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        // And `implicit_gods` at the same level: the off step answers zero
+        // and leaves the god flag up, which is the disagreement above.
+        let implicit = case_named("grid-god-implicit");
+        assert_eq!(
+            implicit["expected"]["god"]["off"]["sent"][0]["level"]
+                .as_i64()
+                .unwrap(),
+            0
+        );
+        assert!(
+            implicit["expected"]["god"]["off"]["isGod"]
+                .as_bool()
+                .unwrap()
+        );
+        assert!(
+            !implicit["expected"]["god"]["off"]["isViewerUIGod"]
+                .as_bool()
+                .unwrap()
         );
     }
 
