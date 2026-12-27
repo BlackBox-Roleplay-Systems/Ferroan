@@ -5,7 +5,10 @@
 // carries them as per-session marks that the script thread publishes and the
 // region frame answers from, because the frame answers a run-time call while
 // the thread that owns the session is blocked inside it. It is not the VM's
-// state.
+// state. Q841 widened it once more: the let-go marks the region frame sets and
+// the script thread reads before a timeslice are kept here too, on the same
+// pattern as the HTTP release hook below, though the pin keeps them in
+// `PhloxEngine.m_LetGo` and they are still not the VM's state.
 //
 // Ported to Rust for Ferroan from
 //   Source/InWorldz.Phlox/VM/RuntimeState.cs 284-302 (StartTimeOnSimulator,
@@ -104,6 +107,7 @@
 //! and derez's a thousand scripts leaves the map as empty as it started.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
@@ -287,6 +291,16 @@ pub struct SharedRuntime {
     /// published where a drive hands an `on_damage` or `final_damage` head to
     /// its handler and read by the handler's `llAdjustDamage`.
     damage: Mutex<HashMap<SessionId, DamageHandoff>>,
+    /// The items the region has let go and whose unload has not run yet
+    /// (Q841): the pin's `PhloxEngine.m_LetGo` (`PhloxEngine.cs` 874 at
+    /// Pin10 `7dbaf74dd6`), the one cell here the region frame writes and the
+    /// script thread reads, on the `http_release` pattern above. It is a set
+    /// and not the pin's per-item count because Ferroan's two doors cannot
+    /// queue a second removal of one item before the first unload runs: the
+    /// store records an end when its row leaves the prim or its group leaves
+    /// the scene, the drain takes the whole list and posts it once, and a
+    /// refused post puts the batch back rather than posting it twice.
+    retired: Mutex<HashSet<Uuid>>,
 }
 
 /// The handoff a running damage event publishes (Q474): which of the two
@@ -315,6 +329,7 @@ impl SharedRuntime {
             detects: Mutex::new(HashMap::new()),
             http_release: Mutex::new(None),
             damage: Mutex::new(HashMap::new()),
+            retired: Mutex::new(HashSet::new()),
         })
     }
 
@@ -365,6 +380,51 @@ impl SharedRuntime {
         // the same reason: the three hold the same session ids.
         self.lock_detects().remove(&id);
         self.lock_damage().remove(&id);
+    }
+
+    /// Mark `item` as let go: the region has ended its scripts and its unload
+    /// has not run yet (Q841). The region frame calls this where the pin's
+    /// `PhloxEngine.OnRemoveScript` calls `LetGo` (`PhloxEngine.cs` 858-863 at
+    /// Pin10 `7dbaf74dd6`) — under the same condition, before the core holds
+    /// are released and before the unload is posted, so that from the mark on
+    /// the instance runs nothing from its next timeslice on
+    /// ([`Self::has_let_go`]) and sets nothing up under the item's id.
+    ///
+    /// A mark already under the item is not counted twice: Ferroan's doors
+    /// cannot queue a second removal of one item before the first unload runs
+    /// (the field's own note), so the set's membership is the whole answer and
+    /// [`Self::let_go_unloaded`] clears it once.
+    pub fn let_go(&self, item: Uuid) {
+        self.lock_retired().insert(item);
+    }
+
+    /// Take the mark off `item` where its unload runs (Q841): the pin's
+    /// `PhloxEngine.LetGoUnloaded` (`PhloxEngine.cs` 887-895), which Ferroan's
+    /// `Command::EndScripts` handler reaches through `end_session` — the
+    /// handler is the unload, the instance leaving the run queue, the sleep
+    /// heap, the lane and the run-time mark together. An item with no mark is
+    /// not an error, as [`Self::forget`] is not: a batch names an item the
+    /// thread does not hold and the pin's `PostScriptEvent` drops it the same
+    /// way.
+    pub fn let_go_unloaded(&self, item: Uuid) {
+        self.lock_retired().remove(&item);
+    }
+
+    /// Whether the region has let `item` go and its unload has not run yet
+    /// (Q841): the pin's `PhloxEngine.HasLetGo` (`PhloxEngine.cs` 903-906),
+    /// which its scheduler reads before every timeslice
+    /// (`PhloxExecutionScheduler.cs` 1417) and before every deferred event
+    /// (1760), and whose `IScriptHostServices` default is `false` (73). The
+    /// pin takes the mark under the lock its set-ups take, so each set-up is
+    /// made either before the mark, as by any live instance, or not at all;
+    /// Ferroan's frame owns the scene state a set-up writes (D39) and reads
+    /// this cell from the call it is answering, which is the same ordering.
+    /// The pin reads a volatile count before the lock and takes the lock only
+    /// when it is non-zero (`PhloxEngine.cs` 905), which keeps an idle engine
+    /// off the lock on its hot path; this cell is one uncontended mutex on a
+    /// path that holds no other lock, so the count would buy nothing here.
+    pub fn has_let_go(&self, item: Uuid) -> bool {
+        self.lock_retired().contains(&item)
     }
 
     /// Publish the detect array the session's running event carries (Q494):
@@ -457,6 +517,10 @@ impl SharedRuntime {
         depths.clear();
         self.lock_detects().clear();
         self.lock_damage().clear();
+        // Q841's let-go marks go with the sessions: a thread that has stopped
+        // runs no timeslice and answers no call, so nothing reads them again,
+        // and the frame's own drain takes `StatsError::Closed` on a post to one.
+        self.lock_retired().clear();
     }
 
     /// The session's run time in seconds at the clock's reading now, or
@@ -645,6 +709,12 @@ impl SharedRuntime {
 
     fn lock_damage(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, DamageHandoff>> {
         self.damage
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_retired(&self) -> std::sync::MutexGuard<'_, HashSet<Uuid>> {
+        self.retired
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }

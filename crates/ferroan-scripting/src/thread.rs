@@ -1259,13 +1259,20 @@ enum Command {
     /// End the held region-start sessions of `items` because their object has
     /// left the scene or their script item has left a prim's contents (Q841).
     /// The pin's route is `PhloxEngine.OnRemoveScript` →
-    /// `PostUnloadRequest` → `PhloxExecutionScheduler.DoUnload`, and nothing
-    /// in it saves the script's state: object XML leaving Ferroan carries no
-    /// script state (Q274), so the pin's `QueueUnloadSave` arm and its
-    /// `QueueUnloadDelete` arm are the same outcome here. No reply and no
-    /// completion, as [`Command::PostRemoteData`] carries none: the frame
-    /// never waits for the script thread, and an item the thread does not
-    /// hold is dropped as the pin's `PostScriptEvent` drops one.
+    /// `PostUnloadRequest` → `PhloxExecutionScheduler.DoUnload`, and the two
+    /// arms of its state outcome are not one outcome: `DoUnload` deletes the
+    /// saved row of an item that left a prim still in the scene and queues a
+    /// save of it for an item left in a departing group (1276 at Pin10
+    /// `7dbaf74dd6`). The frame's drain runs the delete arm's row before it
+    /// posts this command, and the save arm is blocked on P4.22's
+    /// between-events store, the only reader a payload written at an unload
+    /// would have — object XML leaving Ferroan carries no script state either
+    /// (Q274). Handling this command is Ferroan's unload, so it also takes the
+    /// item's let-go mark off the shared runtime, as the pin's `PerformUnload`
+    /// does (`PhloxScriptLoader.cs` 437-441). No reply and no completion, as
+    /// [`Command::PostRemoteData`] carries none: the frame never waits for the
+    /// script thread, and an item the thread does not hold is dropped as the
+    /// pin's `PostScriptEvent` drops one.
     EndScripts {
         items: Vec<Uuid>,
     },
@@ -2979,6 +2986,17 @@ fn drive_held(
         host.forget(held_id);
         return;
     };
+    // The region has let this instance go (Q841): from this timeslice on it
+    // runs nothing more, not even the rest of the event it is in, and leaves
+    // the run queue until its unload — the pin's `DoTimeslices`, which drops
+    // the node and carries on with the rest of the pass
+    // (`PhloxExecutionScheduler.cs` 1414-1421 at Pin10 `7dbaf74dd6`). Whatever
+    // wakes it puts it back and it is dropped again, so the session is left on
+    // `started` for `Command::EndScripts` to end and to clear the mark, and
+    // nothing here touches the run queue: `region_work` took it apart above.
+    if runtime.has_let_go(item) {
+        return;
+    }
     let Some(held) = started.get_mut(&item) else {
         return;
     };
@@ -8947,6 +8965,17 @@ fn script_main(
                 note(&ran);
                 for item in items {
                     end_session(&mut lane, &mut started, &mut region_host, &runtime, item);
+                    // The unload ran, so the mark comes off: the pin's
+                    // `PerformUnload` clears it in the `finally` of every
+                    // unload request that carried one (`PhloxScriptLoader.cs`
+                    // 425-441 at Pin10 `7dbaf74dd6`), and this handler is
+                    // Ferroan's unload — the run queue, the sleep heap, the
+                    // lane, the HTTP door and the run-time mark go in
+                    // `end_session` above. An item the batch named and the
+                    // thread never held carries no mark, and
+                    // `let_go_unloaded` drops it the way `end_session` drops
+                    // the session.
+                    runtime.let_go_unloaded(item);
                 }
             }
             Command::RezStartParam { id, reply } => {
