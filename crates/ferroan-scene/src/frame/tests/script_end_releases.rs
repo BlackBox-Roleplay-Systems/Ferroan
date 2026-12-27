@@ -11,8 +11,11 @@
 //! `ReleaseCoreHoldsOnRemove` (`PhloxEngine.cs` 915-927) takes the controls off
 //! every root presence that holds the script's. Nothing else in the tree drove
 //! either: the region's end-to-end run's scripts set a timer and `llSay`, and
-//! `script_end_post_replay.rs`'s script is an empty `state_entry`, so deleting
-//! either release left every test in the workspace green.
+//! `script_end_post_replay.rs`'s script is an empty `state_entry`. Deleting the
+//! permissions release was measured against the whole workspace and left every
+//! test in it green; deleting the listen release leaves every test green but
+//! this one, so the permissions half is the gap, and the section below states
+//! why no run of this shape can close it.
 //!
 //! The listen half is the one a scene with no viewer and no script thread can
 //! reach, and this run drives it. The listen is raised by `Scene::scene_listen`,
