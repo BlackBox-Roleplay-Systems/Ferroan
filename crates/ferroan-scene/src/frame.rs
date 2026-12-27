@@ -15735,10 +15735,10 @@ impl Scene {
     /// data crosses a bounded post and the frame drains it on its own tick.
     ///
     /// The collision plane is already applied by `character::apply` from the
-    /// `CharacterAnswer.planes` field; this method handles the script events and
-    /// damage. The pin's empty `catch` at 7365 is not copied — a fault that can
-    /// happen goes to the diagnostics helper, and the empty catch is recorded as
-    /// a bug under `docs/tranquillity-bugs/`.
+    /// `CharacterAnswer.planes` field; this method will handle the script events and
+    /// damage. The pin's empty `catch` at 7365 is not copied — when the script
+    /// events are wired, a fault that can happen will go to the diagnostics helper,
+    /// and the empty catch is recorded as a bug under `docs/tranquillity-bugs/`.
     fn avatar_collision_update(&mut self, delivery: &ferroan_physics::Delivery) {
         // Find the avatar by local id. The characters map is keyed by agent UUID
         // and carries the local id the worker knows the avatar by.

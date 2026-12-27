@@ -33,7 +33,7 @@ The empty `catch` swallows every exception silently. A fault in the collision ev
 
 ## Ferroan's approach
 
-Ferroan does not copy the empty `catch`. A fault that can happen — a missing attachment, a script event that refuses, a bounds violation — goes to the diagnostics helper (`ferroan-diag`) with a stable limit id, so a limit hit always leaves a readout. The avatar's collision state is updated only after the event logic succeeds, so a fault does not corrupt the baseline for the next frame.
+Ferroan does not copy the empty `catch`. When the script event wiring is added, a fault that can happen — a missing attachment, a script event that refuses, a bounds violation — will go to the diagnostics helper (`ferroan-diag`) with a stable limit id, so a limit hit always leaves a readout. The avatar's collision state will be updated only after the event logic succeeds, so a fault does not corrupt the baseline for the next frame. The current state-tracking code (Q842b2 foundational part) has no event logic yet and no diagnostics calls.
 
 ## Upstream fix
 
