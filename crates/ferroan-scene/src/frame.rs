@@ -2932,15 +2932,6 @@ pub(crate) enum Request {
         link: ViewerLink,
         reply: oneshot::Sender<u32>,
     },
-    /// `AttachmentsModule.RezAttachments`'s gates (399–544) for one arrival,
-    /// with `ScenePresence.IsRealLogin` (1694–1697) in front of them (Q571e1).
-    /// The walk's own fetch is 495's `GetMultipleItems`, which is the region's:
-    /// the frame thread does no I/O (D39), so the answer is the plan and the
-    /// region runs the loop over it.
-    AttachmentWalk {
-        agent: Uuid,
-        reply: oneshot::Sender<crate::attachments::AttachmentWalk>,
-    },
     /// The region's copy worker's notice that a take-copy job which named this
     /// item made no item at all — its XML would not serialize, which stops the
     /// job as C#'s throw does (`InventoryAccessModule.cs` 123–146) — so no
@@ -2951,6 +2942,15 @@ pub(crate) enum Request {
     AttachmentCopyUnmade {
         agent: Uuid,
         item: Uuid,
+    },
+    /// `AttachmentsModule.RezAttachments`'s gates (399–544) for one arrival,
+    /// with `ScenePresence.IsRealLogin` (1694–1697) in front of them (Q571e1).
+    /// The walk's own fetch is 495's `GetMultipleItems`, which is the region's:
+    /// the frame thread does no I/O (D39), so the answer is the plan and the
+    /// region runs the loop over it.
+    AttachmentWalk {
+        agent: Uuid,
+        reply: oneshot::Sender<crate::attachments::AttachmentWalk>,
     },
     /// The installed module's active state, read back after
     /// [`Request::AttachmentsConfig`] (Q571b): the region's console
@@ -11429,18 +11429,18 @@ fn answer(
             );
             let _ = reply.send(local_id);
         }
-        Request::AttachmentWalk { agent, reply } => {
-            // `AttachmentsModule.RezAttachments`'s gates (399–544) with
-            // `ScenePresence.IsRealLogin` (1694–1697) in front (Q571e1). The
-            // fetch at 495 is the region's, so the answer is the plan.
-            let _ = reply.send(scene.rez_attachments(agent));
-        }
         Request::AttachmentCopyUnmade { agent, item } => {
             // Q512: the job made no item, so no reply will come to release the
             // wear's hold on a ground drop of it. The held delete is not posted
             // here: the pin's 891 deletes the row 1205 already named, and with no
             // item there is no row to delete.
             scene.attach_copy_unmade(agent, item);
+        }
+        Request::AttachmentWalk { agent, reply } => {
+            // `AttachmentsModule.RezAttachments`'s gates (399–544) with
+            // `ScenePresence.IsRealLogin` (1694–1697) in front (Q571e1). The
+            // fetch at 495 is the region's, so the answer is the plan.
+            let _ = reply.send(scene.rez_attachments(agent));
         }
         Request::AttachmentsActive { reply } => {
             // The registration equals the gate's verdict after installation
