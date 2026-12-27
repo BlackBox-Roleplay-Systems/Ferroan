@@ -632,6 +632,149 @@ fn a_restored_stopped_sleeper_waits_out_its_rebased_wake() {
     thread.stop().unwrap();
 }
 
+/// Q799's review FIX on its enabled half, and the save side's other reading:
+/// the row a session the owner never stopped leaves when the region goes down
+/// with it asleep, and the wake the restart gives back.
+///
+/// Every restore above that carries a remainder restores a stopped or a
+/// terminated row, so each reaches `start_after_stop`'s kept figure and none
+/// reaches `schedule_held`. This one restores an enabled row, which is the
+/// production restart case for a sleeping script — the region down and up with
+/// the owner's flag still on — and the figure it carries comes off the sleep
+/// heap rather than off `RegionHeld::stopped`.
+///
+/// The pin keeps one `NextWakeup`, saves its remainder clamped at the capture
+/// (`SerializedRuntimeState.cs` 228-236), rebases it on the restoring clock
+/// (317-320) and tracks it for an enabled row
+/// (`PhloxExecutionScheduler.cs` 456-462). The engine's payload cannot give
+/// that figure: its sleep field is the whole 300 ms duration and nothing counts
+/// it down (`Executor/src/Script.cpp` 224, 321, 696, 886 and 923). So an
+/// implementation that drops the row's figure on this path and adds the
+/// payload's duration to the restoring reading schedules 10 400 and the wake
+/// assertion below is red; one that ignores a remainder here altogether queues
+/// the session instead, whose next drive's `region_continue` clears the
+/// engine's sleep on the premise that the host served it, so the run at the end
+/// says `b` with the start.
+#[test]
+fn a_restored_running_sleeper_wakes_on_the_heap_s_remainder() {
+    let src = source(&format!(
+        "{{ llSay(0, \"a\"); llSleep({SLEEP}); llSay(0, \"b\"); }}"
+    ));
+    let mut thread = ScriptThread::start().unwrap();
+    let item = Uuid::from_u128(0x28831);
+    let (sink, _notes) = channel_sink();
+    // The start's own reading with the sleep armed 300 ms past it, and the
+    // owner's flag never leaves it on.
+    let asleep_at = 10_000u64;
+    thread.set_region_clock(Some(asleep_at)).unwrap();
+    let start = thread
+        .region_start(
+            item,
+            asset(51),
+            &src,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            test_routing(),
+            None,
+        )
+        .unwrap();
+    assert!(start.sleep > 0.0, "the start stops at the sleep");
+    let asleep = thread
+        .session_state(item)
+        .unwrap()
+        .expect("the session is held");
+    assert_eq!(
+        asleep.runstate,
+        ferroan_scripting::RunState::Sleeping,
+        "the start leaves the session asleep on the heap"
+    );
+    assert_eq!(
+        asleep.wake,
+        Some(asleep_at + 300),
+        "the start arms the sleep at its own reading"
+    );
+
+    // 100 ms of the 300 ms sleep is served by the time the region goes down,
+    // which is the review probe's 10 100 ms reading, and the save runs on the
+    // session the owner left enabled.
+    let later = 10_100u64;
+    thread.set_region_clock(Some(later)).unwrap();
+    let saved = thread.save_scripts().unwrap();
+    assert_eq!(saved.len(), 1, "the one held script is saved");
+    assert!(
+        saved[0].lifecycle.general_enable,
+        "the owner never stopped it, so the row carries the enable"
+    );
+    assert_eq!(
+        saved[0].sleep_rest_ms,
+        Some(200),
+        "the row carries the sleep heap's remainder — 10 300 due at the capture \
+         10 100 — and not the payload's whole 300 ms duration"
+    );
+
+    // The restart restores the row born enabled, the arm that puts a session on
+    // the lists from its payload rather than from a stop's kept figure. It runs
+    // on a second thread, and not on this one, for two reasons: the region that
+    // saved the row is the region that went down with it, and
+    // `SessionState::wake` answers the sleep heap's earliest wake rather than
+    // the session's. The original still sleeps on this thread's heap at
+    // 10 300, and would answer that figure whether the restore scheduled its
+    // own remainder or the payload's whole 300 ms duration — the rebased wake
+    // *is* the original's deadline — so a wake read here would witness nothing.
+    let mut restart = ScriptThread::start().unwrap();
+    restart.set_region_clock(Some(later)).unwrap();
+    let restored_item = Uuid::from_u128(0x28832);
+    let (sink2, notes2) = channel_sink();
+    let restored = restart
+        .restore_script(
+            restored_item,
+            asset(52),
+            &src,
+            &saved[0].state,
+            SavedLifecycle::fresh(),
+            saved[0].sleep_rest_ms,
+            sink2,
+            None,
+        )
+        .unwrap();
+    assert!(
+        restored.sleep > 0.0,
+        "the payload still holds the sleep: {}",
+        restored.sleep
+    );
+    let armed = restart
+        .session_state(restored_item)
+        .unwrap()
+        .expect("the restored session is held");
+    assert_eq!(
+        armed.runstate,
+        ferroan_scripting::RunState::Sleeping,
+        "the enabled restore parks the row on the sleep heap"
+    );
+    assert_eq!(
+        armed.wake,
+        Some(later + 200),
+        "the wake is the heap's remainder added to the restoring reading: \
+         10 100 restored, 200 left, 10 300 due — not the payload's whole 300 ms \
+         duration, which would schedule 10 400"
+    );
+    no_notes(&notes2);
+
+    // The sleep's own deadline says it: the restored handler resumes after the
+    // sleep and says `b`, and never says `a` again.
+    restart.set_region_clock(Some(later + 400)).unwrap();
+    let says = says_then_settle(&notes2, 1);
+    assert_eq!(
+        says.iter().map(|s| s.message.clone()).collect::<Vec<_>>(),
+        vec![b"b".to_vec()],
+        "the restored sleeper resumes inside the handler when its wake falls due"
+    );
+
+    restart.stop().unwrap();
+    thread.stop().unwrap();
+}
+
 /// Q799's review FIX, the expired half: a row saved after the sleep's wake
 /// passed carries **zero** remaining time, not the payload's whole duration,
 /// and the owner's start does not buy the script a further sleep.
