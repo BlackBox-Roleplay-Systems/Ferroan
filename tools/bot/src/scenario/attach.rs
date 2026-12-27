@@ -55,7 +55,7 @@
 //! local ids of its own and a number from the first can name an object this run
 //! never touched; `put_away` refuses a list that is not the open session's
 //! rather than retiring that object with it. The line the run reports carries
-//! what the cleanup did — the handles it sent and the ones the region refused —
+//! what the cleanup did — the handles it sent and the ones whose send failed —
 //! and not an `ok`, because whether the region obeyed a detach is something only
 //! the capture compare can see.
 
@@ -485,35 +485,37 @@ async fn take_copy(
 /// What it returns on success is a count of the handles it sent, not a claim
 /// that the region obeyed: the reply to a detach or a delete is an object
 /// update, and reading one back is the capture compare's job, not this one's.
+/// What it can report is a send that failed and nothing else — the cleanup
+/// reads no alert back, so a region that refused a detach is not visible here.
 async fn put_away(session: &mut Session, made: &Made) -> Result<String, String> {
     let agent = session.agent();
     if !made.owned_by(agent) {
         return Err("the list belongs to a circuit this session is not".to_owned());
     }
     let mut sent = 0usize;
-    let mut refused = Vec::new();
+    let mut failed = Vec::new();
     for local_id in &made.worn {
         sent += 1;
         if let Err(error) = send(session, &detach(agent, *local_id)).await {
-            refused.push(format!("detach {local_id}: {error}"));
+            failed.push(format!("detach {local_id}: {error}"));
         }
     }
     for local_id in made.prims.iter().rev() {
         sent += 1;
         if let Err(error) = send(session, &world::delete_object(agent, *local_id)).await {
-            refused.push(format!("delete {local_id}: {error}"));
+            failed.push(format!("delete {local_id}: {error}"));
         }
     }
     if let Err(error) = drive(session).await {
-        refused.push(format!("the drive after them: {error}"));
+        failed.push(format!("the drive after them: {error}"));
     }
-    if refused.is_empty() {
-        return Ok(format!("{sent} handle(s) sent, none refused"));
+    if failed.is_empty() {
+        return Ok(format!("{sent} handle(s) sent, none failed to send"));
     }
     Err(format!(
-        "{sent} handle(s) sent, {} refused: {}",
-        refused.len(),
-        refused.join("; ")
+        "{sent} handle(s) sent, {} failed to send: {}",
+        failed.len(),
+        failed.join("; ")
     ))
 }
 
@@ -682,7 +684,8 @@ pub(super) async fn run(http: &reqwest::Client, harness: &Harness) -> Result<Str
         Err(error) => {
             // The put-away line carries its own summary rather than an `ok`, so
             // a red run says how many handles the cleanup sent and names the
-            // ones the region refused.
+            // ones whose send failed. A refusal from the region is not among
+            // them: the cleanup reads no alert back.
             let away = match put_away(&mut session, &made).await {
                 Ok(summary) => summary,
                 Err(text) => text,
