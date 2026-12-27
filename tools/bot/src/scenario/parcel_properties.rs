@@ -435,7 +435,7 @@ async fn pump(
             }
             Ok(())
         }
-        Ok(Err(EqPollError::Retry)) => Ok(()),
+        Ok(Err(EqPollError::Retry | EqPollError::Unreachable)) => Ok(()),
         Ok(Err(EqPollError::Stop)) => Err("event queue closed".into()),
         Ok(Err(EqPollError::Fatal(error))) => Err(error),
         Err(error) => Err(format!("event poll task ended: {error}")),

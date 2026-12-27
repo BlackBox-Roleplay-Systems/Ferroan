@@ -1,0 +1,82 @@
+runtime 10.0.15
+inv decimal [.] group [,]
+Utils.TryParseSingle(string,out float) => Boolean TryParseSingle(System.String, Single ByRef)
+
+"0"            OM=ok 0         INT=0                  FloatInv=ok 0         FloatThInv=ok 0         FloatThEnUS=ok 0         FloatEnUS=ok 0         IntInv=ok 0        
+"-1"           OM=ok -1        INT=-1                 FloatInv=ok -1        FloatThInv=ok -1        FloatThEnUS=ok -1        FloatEnUS=ok -1        IntInv=ok -1       
+"120"          OM=ok 120       INT=120                FloatInv=ok 120       FloatThInv=ok 120       FloatThEnUS=ok 120       FloatEnUS=ok 120       IntInv=ok 120      
+"3600"         OM=ok 3600      INT=3600               FloatInv=ok 3600      FloatThInv=ok 3600      FloatThEnUS=ok 3600      FloatEnUS=ok 3600      IntInv=ok 3600     
+"120.5"        OM=ok 120.5     INT=120                FloatInv=ok 120.5     FloatThInv=ok 120.5     FloatThEnUS=ok 120.5     FloatEnUS=ok 120.5     IntInv=refuse      
+"-1.0"         OM=ok -1        INT=-1                 FloatInv=ok -1        FloatThInv=ok -1        FloatThEnUS=ok -1        FloatEnUS=ok -1        IntInv=refuse      
+"0.0"          OM=ok 0         INT=0                  FloatInv=ok 0         FloatThInv=ok 0         FloatThEnUS=ok 0         FloatEnUS=ok 0         IntInv=refuse      
+"1,500"        OM=refuse       INT=-                  FloatInv=refuse       FloatThInv=ok 1500      FloatThEnUS=ok 1500      FloatEnUS=refuse       IntInv=refuse      
+"12,345,678.5" OM=refuse       INT=-                  FloatInv=refuse       FloatThInv=ok 12345678  FloatThEnUS=ok 12345678  FloatEnUS=refuse       IntInv=refuse      
+"1,5"          OM=refuse       INT=-                  FloatInv=refuse       FloatThInv=ok 15        FloatThEnUS=ok 15        FloatEnUS=refuse       IntInv=refuse      
+"1e3"          OM=ok 1000      INT=1000               FloatInv=ok 1000      FloatThInv=ok 1000      FloatThEnUS=ok 1000      FloatEnUS=ok 1000      IntInv=refuse      
+"1E3"          OM=ok 1000      INT=1000               FloatInv=ok 1000      FloatThInv=ok 1000      FloatThEnUS=ok 1000      FloatEnUS=ok 1000      IntInv=refuse      
+"1e+3"         OM=ok 1000      INT=1000               FloatInv=ok 1000      FloatThInv=ok 1000      FloatThEnUS=ok 1000      FloatEnUS=ok 1000      IntInv=refuse      
+"1e-3"         OM=ok 0.001     INT=0                  FloatInv=ok 0.001     FloatThInv=ok 0.001     FloatThEnUS=ok 0.001     FloatEnUS=ok 0.001     IntInv=refuse      
+"1e"           OM=refuse       INT=-                  FloatInv=refuse       FloatThInv=refuse       FloatThEnUS=refuse       FloatEnUS=refuse       IntInv=refuse      
+"1e+"          OM=refuse       INT=-                  FloatInv=refuse       FloatThInv=refuse       FloatThEnUS=refuse       FloatEnUS=refuse       IntInv=refuse      
+"1e++5"        OM=refuse       INT=-                  FloatInv=refuse       FloatThInv=refuse       FloatThEnUS=refuse       FloatEnUS=refuse       IntInv=refuse      
+"NaN"          OM=ok NaN       INT=(int)NaN=undefined FloatInv=ok NaN       FloatThInv=ok NaN       FloatThEnUS=ok NaN       FloatEnUS=ok NaN       IntInv=ok NaN      
+"nan"          OM=ok NaN       INT=(int)NaN=undefined FloatInv=ok NaN       FloatThInv=ok NaN       FloatThEnUS=ok NaN       FloatEnUS=ok NaN       IntInv=ok NaN      
+"Infinity"     OM=refuse       INT=-                  FloatInv=ok +Inf      FloatThInv=ok +Inf      FloatThEnUS=refuse       FloatEnUS=refuse       IntInv=ok +Inf     
+"-Infinity"    OM=refuse       INT=-                  FloatInv=ok -Inf      FloatThInv=ok -Inf      FloatThEnUS=refuse       FloatEnUS=refuse       IntInv=ok -Inf     
+"inf"          OM=refuse       INT=-                  FloatInv=refuse       FloatThInv=refuse       FloatThEnUS=refuse       FloatEnUS=refuse       IntInv=refuse      
+"INF"          OM=refuse       INT=-                  FloatInv=refuse       FloatThInv=refuse       FloatThEnUS=refuse       FloatEnUS=refuse       IntInv=refuse      
+""             OM=refuse       INT=-                  FloatInv=refuse       FloatThInv=refuse       FloatThEnUS=refuse       FloatEnUS=refuse       IntInv=refuse      
+"·"            OM=refuse       INT=-                  FloatInv=refuse       FloatThInv=refuse       FloatThEnUS=refuse       FloatEnUS=refuse       IntInv=refuse      
+"··"           OM=refuse       INT=-                  FloatInv=refuse       FloatThInv=refuse       FloatThEnUS=refuse       FloatEnUS=refuse       IntInv=refuse      
+"·120·"        OM=ok 120       INT=120                FloatInv=ok 120       FloatThInv=ok 120       FloatThEnUS=ok 120       FloatEnUS=ok 120       IntInv=ok 120      
+"120·"         OM=ok 120       INT=120                FloatInv=ok 120       FloatThInv=ok 120       FloatThEnUS=ok 120       FloatEnUS=ok 120       IntInv=ok 120      
+"·120"         OM=ok 120       INT=120                FloatInv=ok 120       FloatThInv=ok 120       FloatThEnUS=ok 120       FloatEnUS=ok 120       IntInv=ok 120      
+"+120"         OM=ok 120       INT=120                FloatInv=ok 120       FloatThInv=ok 120       FloatThEnUS=ok 120       FloatEnUS=ok 120       IntInv=ok 120      
+"+0"           OM=ok 0         INT=0                  FloatInv=ok 0         FloatThInv=ok 0         FloatThEnUS=ok 0         FloatEnUS=ok 0         IntInv=ok 0        
+"12.34.56"     OM=refuse       INT=-                  FloatInv=refuse       FloatThInv=refuse       FloatThEnUS=refuse       FloatEnUS=refuse       IntInv=refuse      
+"."            OM=refuse       INT=-                  FloatInv=refuse       FloatThInv=refuse       FloatThEnUS=refuse       FloatEnUS=refuse       IntInv=refuse      
+"1.2.3"        OM=refuse       INT=-                  FloatInv=refuse       FloatThInv=refuse       FloatThEnUS=refuse       FloatEnUS=refuse       IntInv=refuse      
+"0x10"         OM=refuse       INT=-                  FloatInv=refuse       FloatThInv=refuse       FloatThEnUS=refuse       FloatEnUS=refuse       IntInv=refuse      
+"1_000"        OM=refuse       INT=-                  FloatInv=refuse       FloatThInv=refuse       FloatThEnUS=refuse       FloatEnUS=refuse       IntInv=refuse      
+"120abc"       OM=refuse       INT=-                  FloatInv=refuse       FloatThInv=refuse       FloatThEnUS=refuse       FloatEnUS=refuse       IntInv=refuse      
+"abc120"       OM=refuse       INT=-                  FloatInv=refuse       FloatThInv=refuse       FloatThEnUS=refuse       FloatEnUS=refuse       IntInv=refuse      
+"\t120"        OM=ok 120       INT=120                FloatInv=ok 120       FloatThInv=ok 120       FloatThEnUS=ok 120       FloatEnUS=ok 120       IntInv=ok 120      
+"120\t"        OM=ok 120       INT=120                FloatInv=ok 120       FloatThInv=ok 120       FloatThEnUS=ok 120       FloatEnUS=ok 120       IntInv=ok 120      
+"120\n"        OM=ok 120       INT=120                FloatInv=ok 120       FloatThInv=ok 120       FloatThEnUS=ok 120       FloatEnUS=ok 120       IntInv=ok 120      
+"1200000000000000000000" OM=ok 1.2E+21   INT=2147483647         FloatInv=ok 1.2E+21   FloatThInv=ok 1.2E+21   FloatThEnUS=ok 1.2E+21   FloatEnUS=ok 1.2E+21   IntInv=ok 1.2E+21  
+"-1200000000000000000000" OM=ok -1.2E+21  INT=-2147483648        FloatInv=ok -1.2E+21  FloatThInv=ok -1.2E+21  FloatThEnUS=ok -1.2E+21  FloatEnUS=ok -1.2E+21  IntInv=ok -1.2E+21 
+"1e400"        OM=ok +Inf      INT=(int)Inf=undefined FloatInv=ok +Inf      FloatThInv=ok +Inf      FloatThEnUS=ok +Inf      FloatEnUS=ok +Inf      IntInv=refuse      
+"-1e400"       OM=ok -Inf      INT=(int)Inf=undefined FloatInv=ok -Inf      FloatThInv=ok -Inf      FloatThEnUS=ok -Inf      FloatEnUS=ok -Inf      IntInv=refuse      
+"3.4028235e38" OM=ok 3.4028235E+38 INT=2147483647         FloatInv=ok 3.4028235E+38 FloatThInv=ok 3.4028235E+38 FloatThEnUS=ok 3.4028235E+38 FloatEnUS=ok 3.4028235E+38 IntInv=refuse      
+"3.4028236e38" OM=ok +Inf      INT=(int)Inf=undefined FloatInv=ok +Inf      FloatThInv=ok +Inf      FloatThEnUS=ok +Inf      FloatEnUS=ok +Inf      IntInv=refuse      
+"١٢٠"          OM=refuse       INT=-                  FloatInv=refuse       FloatThInv=refuse       FloatThEnUS=refuse       FloatEnUS=refuse       IntInv=refuse      
+"１２０"          OM=refuse       INT=-                  FloatInv=refuse       FloatThInv=refuse       FloatThEnUS=refuse       FloatEnUS=refuse       IntInv=refuse      
+"१२०"          OM=refuse       INT=-                  FloatInv=refuse       FloatThInv=refuse       FloatThEnUS=refuse       FloatEnUS=refuse       IntInv=refuse      
+"NAN"          OM=ok NaN       INT=(int)NaN=undefined FloatInv=ok NaN       FloatThInv=ok NaN       FloatThEnUS=ok NaN       FloatEnUS=ok NaN       IntInv=ok NaN      
+"Nan"          OM=ok NaN       INT=(int)NaN=undefined FloatInv=ok NaN       FloatThInv=ok NaN       FloatThEnUS=ok NaN       FloatEnUS=ok NaN       IntInv=ok NaN      
+"nAn"          OM=ok NaN       INT=(int)NaN=undefined FloatInv=ok NaN       FloatThInv=ok NaN       FloatThEnUS=ok NaN       FloatEnUS=ok NaN       IntInv=ok NaN      
+"+NaN"         OM=ok NaN       INT=(int)NaN=undefined FloatInv=ok NaN       FloatThInv=ok NaN       FloatThEnUS=ok NaN       FloatEnUS=ok NaN       IntInv=ok NaN      
+"-NaN"         OM=ok NaN       INT=(int)NaN=undefined FloatInv=ok NaN       FloatThInv=ok NaN       FloatThEnUS=ok NaN       FloatEnUS=ok NaN       IntInv=ok NaN      
+"+Infinity"    OM=refuse       INT=-                  FloatInv=ok +Inf      FloatThInv=ok +Inf      FloatThEnUS=refuse       FloatEnUS=refuse       IntInv=ok +Inf     
+"-infinity"    OM=refuse       INT=-                  FloatInv=ok -Inf      FloatThInv=ok -Inf      FloatThEnUS=refuse       FloatEnUS=refuse       IntInv=ok -Inf     
+"INFINITY"     OM=refuse       INT=-                  FloatInv=ok +Inf      FloatThInv=ok +Inf      FloatThEnUS=refuse       FloatEnUS=refuse       IntInv=ok +Inf     
+"·Infinity·"   OM=refuse       INT=-                  FloatInv=ok +Inf      FloatThInv=ok +Inf      FloatThEnUS=refuse       FloatEnUS=refuse       IntInv=ok +Inf     
+"Infinity\t"   OM=refuse       INT=-                  FloatInv=ok +Inf      FloatThInv=ok +Inf      FloatThEnUS=refuse       FloatEnUS=refuse       IntInv=ok +Inf     
+"1e-400"       OM=ok 0         INT=0                  FloatInv=ok 0         FloatThInv=ok 0         FloatThEnUS=ok 0         FloatEnUS=ok 0         IntInv=refuse      
+"-1e-400"      OM=ok -0        INT=0                  FloatInv=ok -0        FloatThInv=ok -0        FloatThEnUS=ok -0        FloatEnUS=ok -0        IntInv=refuse      
+"1E400"        OM=ok +Inf      INT=(int)Inf=undefined FloatInv=ok +Inf      FloatThInv=ok +Inf      FloatThEnUS=ok +Inf      FloatEnUS=ok +Inf      IntInv=refuse      
+"-0"           OM=ok -0        INT=0                  FloatInv=ok -0        FloatThInv=ok -0        FloatThEnUS=ok -0        FloatEnUS=ok -0        IntInv=ok -0       
+"-0.0"         OM=ok -0        INT=0                  FloatInv=ok -0        FloatThInv=ok -0        FloatThEnUS=ok -0        FloatEnUS=ok -0        IntInv=refuse      
+"0.0001"       OM=ok 0.0001    INT=0                  FloatInv=ok 0.0001    FloatThInv=ok 0.0001    FloatThEnUS=ok 0.0001    FloatEnUS=ok 0.0001    IntInv=refuse      
+"00120"        OM=ok 120       INT=120                FloatInv=ok 120       FloatThInv=ok 120       FloatThEnUS=ok 120       FloatEnUS=ok 120       IntInv=ok 120      
+"120.000"      OM=ok 120       INT=120                FloatInv=ok 120       FloatThInv=ok 120       FloatThEnUS=ok 120       FloatEnUS=ok 120       IntInv=refuse      
+"-120"         OM=ok -120      INT=-120               FloatInv=ok -120      FloatThInv=ok -120      FloatThEnUS=ok -120      FloatEnUS=ok -120      IntInv=ok -120     
+"5"            OM=ok 5         INT=5                  FloatInv=ok 5         FloatThInv=ok 5         FloatThEnUS=ok 5         FloatEnUS=ok 5         IntInv=ok 5        
+"··-1··"       OM=ok -1        INT=-1                 FloatInv=ok -1        FloatThInv=ok -1        FloatThEnUS=ok -1        FloatEnUS=ok -1        IntInv=ok -1       
+"1e+05"        OM=ok 100000    INT=100000             FloatInv=ok 100000    FloatThInv=ok 100000    FloatThEnUS=ok 100000    FloatEnUS=ok 100000    IntInv=refuse      
+"1E-5"         OM=ok 1E-05     INT=0                  FloatInv=ok 1E-05     FloatThInv=ok 1E-05     FloatThEnUS=ok 1E-05     FloatEnUS=ok 1E-05     IntInv=refuse      
+"∞"            OM=ok +Inf      INT=(int)Inf=undefined FloatInv=refuse       FloatThInv=refuse       FloatThEnUS=ok +Inf      FloatEnUS=ok +Inf      IntInv=refuse      
+"-∞"           OM=ok -Inf      INT=(int)Inf=undefined FloatInv=refuse       FloatThInv=refuse       FloatThEnUS=ok -Inf      FloatEnUS=ok -Inf      IntInv=refuse      
+"+∞"           OM=ok +Inf      INT=(int)Inf=undefined FloatInv=refuse       FloatThInv=refuse       FloatThEnUS=ok +Inf      FloatEnUS=ok +Inf      IntInv=refuse      
+"∞·"           OM=ok +Inf      INT=(int)Inf=undefined FloatInv=refuse       FloatThInv=refuse       FloatThEnUS=ok +Inf      FloatEnUS=ok +Inf      IntInv=refuse      
+"1∞"           OM=refuse       INT=-                  FloatInv=refuse       FloatThInv=refuse       FloatThEnUS=refuse       FloatEnUS=refuse       IntInv=refuse      

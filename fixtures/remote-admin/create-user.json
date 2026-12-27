@@ -1,0 +1,1422 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "culture": "en-US",
+  "scope_id": "00000000-0000-4000-8000-000000000d02",
+  "scene": {
+    "region_name": "CreateUserFixture",
+    "region_id": "22222222-3333-4444-8555-666666666666"
+  },
+  "appearance": {
+    "owned_by": "Q695 (P5.76c) ports UpdateUserAppearance; this row does not",
+    "cut": [
+      "[RADMIN]: updateUserAppearance",
+      "[RADMIN]: Appearance update not requested"
+    ],
+    "cut_asserted": true
+  },
+  "cases": [
+    {
+      "label": "the minimal request creates the account, homes it on the region at its position and fills its inventory",
+      "method": "admin_create_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_create_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "inventory_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e3c757569643e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u003Cuuid\u003E\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "error_text": null,
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "\u003Cuuid\u003E"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: CreateUser: new request",
+        "[RADMIN]: Unable to set password for account Alpha Avatar.",
+        "[RADMIN]: Account Alpha Avatar created successfully",
+        "[RADMIN]: CreateUser: User Alpha Avatar created, UUID \u003Cuuid\u003E",
+        "[RADMIN]: CreateUser: request complete"
+      ],
+      "service_calls": [
+        "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d02 x=256000 y=256000 -\u003E region 33333333-4444-4555-8666-777777777777 HomeRegion at (256000, 256000)",
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E missing",
+        "StoreUserAccount -\u003E True",
+        "SetHome userID=\u003Cuuid\u003E home=33333333-4444-4555-8666-777777777777 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E True",
+        "CreateUserInventory user=\u003Cuuid\u003E -\u003E True"
+      ],
+      "account_cells": [
+        [
+          "Created",
+          "\u003Ccreated\u003E"
+        ],
+        [
+          "Email",
+          ""
+        ],
+        [
+          "FirstName",
+          "Alpha"
+        ],
+        [
+          "LastName",
+          "Avatar"
+        ],
+        [
+          "LocalToGrid",
+          "True"
+        ],
+        [
+          "NameChanged",
+          "0"
+        ],
+        [
+          "PrincipalID",
+          "\u003Cuuid\u003E"
+        ],
+        [
+          "ScopeID",
+          "00000000-0000-4000-8000-000000000d02"
+        ],
+        [
+          "ServiceURLs",
+          "AssetServerURI*;HomeURI*;InventoryServerURI*;"
+        ],
+        [
+          "UserFlags",
+          "0"
+        ],
+        [
+          "UserLevel",
+          "0"
+        ]
+      ],
+      "generated_principal": "\u003Cuuid\u003E",
+      "principal_shape": {
+        "version": 4,
+        "variant_rfc4122": true,
+        "length": 36
+      }
+    },
+    {
+      "label": "the email member is carried into the new account",
+      "method": "admin_create_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_create_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_email\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Ealpha.avatar@example.test\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "inventory_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e3c757569643e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u003Cuuid\u003E\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "error_text": null,
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "\u003Cuuid\u003E"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: CreateUser: new request",
+        "[RADMIN]: Unable to set password for account Alpha Avatar.",
+        "[RADMIN]: Account Alpha Avatar created successfully",
+        "[RADMIN]: CreateUser: User Alpha Avatar created, UUID \u003Cuuid\u003E",
+        "[RADMIN]: CreateUser: request complete"
+      ],
+      "service_calls": [
+        "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d02 x=256000 y=256000 -\u003E region 33333333-4444-4555-8666-777777777777 HomeRegion at (256000, 256000)",
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E missing",
+        "StoreUserAccount -\u003E True",
+        "SetHome userID=\u003Cuuid\u003E home=33333333-4444-4555-8666-777777777777 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E True",
+        "CreateUserInventory user=\u003Cuuid\u003E -\u003E True"
+      ],
+      "account_cells": [
+        [
+          "Created",
+          "\u003Ccreated\u003E"
+        ],
+        [
+          "Email",
+          "alpha.avatar@example.test"
+        ],
+        [
+          "FirstName",
+          "Alpha"
+        ],
+        [
+          "LastName",
+          "Avatar"
+        ],
+        [
+          "LocalToGrid",
+          "True"
+        ],
+        [
+          "NameChanged",
+          "0"
+        ],
+        [
+          "PrincipalID",
+          "\u003Cuuid\u003E"
+        ],
+        [
+          "ScopeID",
+          "00000000-0000-4000-8000-000000000d02"
+        ],
+        [
+          "ServiceURLs",
+          "AssetServerURI*;HomeURI*;InventoryServerURI*;"
+        ],
+        [
+          "UserFlags",
+          "0"
+        ],
+        [
+          "UserLevel",
+          "0"
+        ]
+      ],
+      "generated_principal": "\u003Cuuid\u003E",
+      "principal_shape": {
+        "version": 4,
+        "variant_rfc4122": true,
+        "length": 36
+      }
+    },
+    {
+      "label": "the email member present and empty boxes as a null, not as an empty string",
+      "method": "admin_create_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_create_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_email\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "inventory_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e3c757569643e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u003Cuuid\u003E\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "error_text": null,
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "\u003Cuuid\u003E"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: CreateUser: new request",
+        "[RADMIN]: Unable to set password for account Alpha Avatar.",
+        "[RADMIN]: Account Alpha Avatar created successfully",
+        "[RADMIN]: CreateUser: User Alpha Avatar created, UUID \u003Cuuid\u003E",
+        "[RADMIN]: CreateUser: request complete"
+      ],
+      "service_calls": [
+        "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d02 x=256000 y=256000 -\u003E region 33333333-4444-4555-8666-777777777777 HomeRegion at (256000, 256000)",
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E missing",
+        "StoreUserAccount -\u003E True",
+        "SetHome userID=\u003Cuuid\u003E home=33333333-4444-4555-8666-777777777777 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E True",
+        "CreateUserInventory user=\u003Cuuid\u003E -\u003E True"
+      ],
+      "account_cells": [
+        [
+          "Created",
+          "\u003Ccreated\u003E"
+        ],
+        [
+          "FirstName",
+          "Alpha"
+        ],
+        [
+          "LastName",
+          "Avatar"
+        ],
+        [
+          "LocalToGrid",
+          "True"
+        ],
+        [
+          "NameChanged",
+          "0"
+        ],
+        [
+          "PrincipalID",
+          "\u003Cuuid\u003E"
+        ],
+        [
+          "ScopeID",
+          "00000000-0000-4000-8000-000000000d02"
+        ],
+        [
+          "ServiceURLs",
+          "AssetServerURI*;HomeURI*;InventoryServerURI*;"
+        ],
+        [
+          "UserFlags",
+          "0"
+        ],
+        [
+          "UserLevel",
+          "0"
+        ]
+      ],
+      "generated_principal": "\u003Cuuid\u003E",
+      "principal_shape": {
+        "version": 4,
+        "variant_rfc4122": true,
+        "length": 36
+      }
+    },
+    {
+      "label": "the email member nil casts to a null email",
+      "method": "admin_create_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_create_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_email\u003C/name\u003E\u003Cvalue\u003E\u003Cnil/\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "inventory_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e3c757569643e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u003Cuuid\u003E\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "error_text": null,
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "\u003Cuuid\u003E"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: CreateUser: new request",
+        "[RADMIN]: Unable to set password for account Alpha Avatar.",
+        "[RADMIN]: Account Alpha Avatar created successfully",
+        "[RADMIN]: CreateUser: User Alpha Avatar created, UUID \u003Cuuid\u003E",
+        "[RADMIN]: CreateUser: request complete"
+      ],
+      "service_calls": [
+        "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d02 x=256000 y=256000 -\u003E region 33333333-4444-4555-8666-777777777777 HomeRegion at (256000, 256000)",
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E missing",
+        "StoreUserAccount -\u003E True",
+        "SetHome userID=\u003Cuuid\u003E home=33333333-4444-4555-8666-777777777777 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E True",
+        "CreateUserInventory user=\u003Cuuid\u003E -\u003E True"
+      ],
+      "account_cells": [
+        [
+          "Created",
+          "\u003Ccreated\u003E"
+        ],
+        [
+          "FirstName",
+          "Alpha"
+        ],
+        [
+          "LastName",
+          "Avatar"
+        ],
+        [
+          "LocalToGrid",
+          "True"
+        ],
+        [
+          "NameChanged",
+          "0"
+        ],
+        [
+          "PrincipalID",
+          "\u003Cuuid\u003E"
+        ],
+        [
+          "ScopeID",
+          "00000000-0000-4000-8000-000000000d02"
+        ],
+        [
+          "ServiceURLs",
+          "AssetServerURI*;HomeURI*;InventoryServerURI*;"
+        ],
+        [
+          "UserFlags",
+          "0"
+        ],
+        [
+          "UserLevel",
+          "0"
+        ]
+      ],
+      "generated_principal": "\u003Cuuid\u003E",
+      "principal_shape": {
+        "version": 4,
+        "variant_rfc4122": true,
+        "length": 36
+      }
+    },
+    {
+      "label": "the alias method name reaches the same body and answers the same",
+      "method": "admin_create_user_email",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_create_user_email\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "inventory_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e3c757569643e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u003Cuuid\u003E\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "error_text": null,
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "\u003Cuuid\u003E"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: CreateUser: new request",
+        "[RADMIN]: Unable to set password for account Alpha Avatar.",
+        "[RADMIN]: Account Alpha Avatar created successfully",
+        "[RADMIN]: CreateUser: User Alpha Avatar created, UUID \u003Cuuid\u003E",
+        "[RADMIN]: CreateUser: request complete"
+      ],
+      "service_calls": [
+        "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d02 x=256000 y=256000 -\u003E region 33333333-4444-4555-8666-777777777777 HomeRegion at (256000, 256000)",
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E missing",
+        "StoreUserAccount -\u003E True",
+        "SetHome userID=\u003Cuuid\u003E home=33333333-4444-4555-8666-777777777777 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E True",
+        "CreateUserInventory user=\u003Cuuid\u003E -\u003E True"
+      ],
+      "account_cells": [
+        [
+          "Created",
+          "\u003Ccreated\u003E"
+        ],
+        [
+          "Email",
+          ""
+        ],
+        [
+          "FirstName",
+          "Alpha"
+        ],
+        [
+          "LastName",
+          "Avatar"
+        ],
+        [
+          "LocalToGrid",
+          "True"
+        ],
+        [
+          "NameChanged",
+          "0"
+        ],
+        [
+          "PrincipalID",
+          "\u003Cuuid\u003E"
+        ],
+        [
+          "ScopeID",
+          "00000000-0000-4000-8000-000000000d02"
+        ],
+        [
+          "ServiceURLs",
+          "AssetServerURI*;HomeURI*;InventoryServerURI*;"
+        ],
+        [
+          "UserFlags",
+          "0"
+        ],
+        [
+          "UserLevel",
+          "0"
+        ]
+      ],
+      "generated_principal": "\u003Cuuid\u003E",
+      "principal_shape": {
+        "version": 4,
+        "variant_rfc4122": true,
+        "length": 36
+      }
+    },
+    {
+      "label": "the region coordinates as string members convert to the same position",
+      "method": "admin_create_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_create_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E1000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E1000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "inventory_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e3c757569643e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u003Cuuid\u003E\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "error_text": null,
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "\u003Cuuid\u003E"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: CreateUser: new request",
+        "[RADMIN]: Unable to set password for account Alpha Avatar.",
+        "[RADMIN]: Account Alpha Avatar created successfully",
+        "[RADMIN]: CreateUser: User Alpha Avatar created, UUID \u003Cuuid\u003E",
+        "[RADMIN]: CreateUser: request complete"
+      ],
+      "service_calls": [
+        "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d02 x=256000 y=256000 -\u003E region 33333333-4444-4555-8666-777777777777 HomeRegion at (256000, 256000)",
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E missing",
+        "StoreUserAccount -\u003E True",
+        "SetHome userID=\u003Cuuid\u003E home=33333333-4444-4555-8666-777777777777 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E True",
+        "CreateUserInventory user=\u003Cuuid\u003E -\u003E True"
+      ],
+      "account_cells": [
+        [
+          "Created",
+          "\u003Ccreated\u003E"
+        ],
+        [
+          "Email",
+          ""
+        ],
+        [
+          "FirstName",
+          "Alpha"
+        ],
+        [
+          "LastName",
+          "Avatar"
+        ],
+        [
+          "LocalToGrid",
+          "True"
+        ],
+        [
+          "NameChanged",
+          "0"
+        ],
+        [
+          "PrincipalID",
+          "\u003Cuuid\u003E"
+        ],
+        [
+          "ScopeID",
+          "00000000-0000-4000-8000-000000000d02"
+        ],
+        [
+          "ServiceURLs",
+          "AssetServerURI*;HomeURI*;InventoryServerURI*;"
+        ],
+        [
+          "UserFlags",
+          "0"
+        ],
+        [
+          "UserLevel",
+          "0"
+        ]
+      ],
+      "generated_principal": "\u003Cuuid\u003E",
+      "principal_shape": {
+        "version": 4,
+        "variant_rfc4122": true,
+        "length": 36
+      }
+    },
+    {
+      "label": "a name the account service already holds is refused and the method throws",
+      "method": "admin_create_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_create_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "inventory_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e6661696c656420746f20637265617465206e6577207573657220416c706861204176617461723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Efailed to create new user Alpha Avatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "error_text": null,
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "failed to create new user Alpha Avatar"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: CreateUser: new request",
+        "[RADMIN]: A user with the name Alpha Avatar already exists!",
+        "[RADMIN]: Method admin_create_user failed.  Exception failed to create new user Alpha Avatar"
+      ],
+      "service_calls": [
+        "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d02 x=256000 y=256000 -\u003E region 33333333-4444-4555-8666-777777777777 HomeRegion at (256000, 256000)",
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E found principal 00000000-0000-4000-8000-000000000e04"
+      ],
+      "account_cells": null,
+      "generated_principal": null,
+      "principal_shape": null
+    },
+    {
+      "label": "no region at the position warns and the grid\u0027s default region becomes the home",
+      "method": "admin_create_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_create_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "inventory_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e3c757569643e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u003Cuuid\u003E\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "error_text": null,
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "\u003Cuuid\u003E"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: CreateUser: new request",
+        "[RADMIN]: No region at 1000,1000 for the home of new user account Alpha Avatar; the default home is used",
+        "[RADMIN]: Unable to set password for account Alpha Avatar.",
+        "[RADMIN]: Account Alpha Avatar created successfully",
+        "[RADMIN]: CreateUser: User Alpha Avatar created, UUID \u003Cuuid\u003E",
+        "[RADMIN]: CreateUser: request complete"
+      ],
+      "service_calls": [
+        "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d02 x=256000 y=256000 -\u003E none",
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E missing",
+        "StoreUserAccount -\u003E True",
+        "GetDefaultRegions scope=00000000-0000-0000-0000-000000000000 -\u003E 66666666-7777-4666-8888-999999999999",
+        "SetHome userID=\u003Cuuid\u003E home=66666666-7777-4666-8888-999999999999 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E True",
+        "CreateUserInventory user=\u003Cuuid\u003E -\u003E True"
+      ],
+      "account_cells": [
+        [
+          "Created",
+          "\u003Ccreated\u003E"
+        ],
+        [
+          "Email",
+          ""
+        ],
+        [
+          "FirstName",
+          "Alpha"
+        ],
+        [
+          "LastName",
+          "Avatar"
+        ],
+        [
+          "LocalToGrid",
+          "True"
+        ],
+        [
+          "NameChanged",
+          "0"
+        ],
+        [
+          "PrincipalID",
+          "\u003Cuuid\u003E"
+        ],
+        [
+          "ScopeID",
+          "00000000-0000-4000-8000-000000000d02"
+        ],
+        [
+          "ServiceURLs",
+          "AssetServerURI*;HomeURI*;InventoryServerURI*;"
+        ],
+        [
+          "UserFlags",
+          "0"
+        ],
+        [
+          "UserLevel",
+          "0"
+        ]
+      ],
+      "generated_principal": "\u003Cuuid\u003E",
+      "principal_shape": {
+        "version": 4,
+        "variant_rfc4122": true,
+        "length": 36
+      }
+    },
+    {
+      "label": "the zero position warns of nothing, and with no default region either the scene\u0027s own region becomes the home",
+      "method": "admin_create_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_create_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E0\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E0\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "inventory_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e3c757569643e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u003Cuuid\u003E\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "error_text": null,
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "\u003Cuuid\u003E"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: CreateUser: new request",
+        "[RADMIN]: Unable to set password for account Alpha Avatar.",
+        "[RADMIN]: Account Alpha Avatar created successfully",
+        "[RADMIN]: CreateUser: User Alpha Avatar created, UUID \u003Cuuid\u003E",
+        "[RADMIN]: CreateUser: request complete"
+      ],
+      "service_calls": [
+        "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d02 x=0 y=0 -\u003E none",
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E missing",
+        "StoreUserAccount -\u003E True",
+        "GetDefaultRegions scope=00000000-0000-0000-0000-000000000000 -\u003E none",
+        "SetHome userID=\u003Cuuid\u003E home=22222222-3333-4444-8555-666666666666 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E True",
+        "CreateUserInventory user=\u003Cuuid\u003E -\u003E True"
+      ],
+      "account_cells": [
+        [
+          "Created",
+          "\u003Ccreated\u003E"
+        ],
+        [
+          "Email",
+          ""
+        ],
+        [
+          "FirstName",
+          "Alpha"
+        ],
+        [
+          "LastName",
+          "Avatar"
+        ],
+        [
+          "LocalToGrid",
+          "True"
+        ],
+        [
+          "NameChanged",
+          "0"
+        ],
+        [
+          "PrincipalID",
+          "\u003Cuuid\u003E"
+        ],
+        [
+          "ScopeID",
+          "00000000-0000-4000-8000-000000000d02"
+        ],
+        [
+          "ServiceURLs",
+          "AssetServerURI*;HomeURI*;InventoryServerURI*;"
+        ],
+        [
+          "UserFlags",
+          "0"
+        ],
+        [
+          "UserLevel",
+          "0"
+        ]
+      ],
+      "generated_principal": "\u003Cuuid\u003E",
+      "principal_shape": {
+        "version": 4,
+        "variant_rfc4122": true,
+        "length": 36
+      }
+    },
+    {
+      "label": "the first name is missing",
+      "method": "admin_create_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_create_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "inventory_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e6d697373696e6720737472696e6720706172616d6574657220757365725f66697273746e616d653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Emissing string parameter user_firstname\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "error_text": null,
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 0
+        },
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "missing string parameter user_firstname"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: CreateUser: new request",
+        "[RADMIN]: Method admin_create_user failed.  Exception missing string parameter user_firstname"
+      ],
+      "service_calls": [],
+      "account_cells": null,
+      "generated_principal": null,
+      "principal_shape": null
+    },
+    {
+      "label": "the last name is missing",
+      "method": "admin_create_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_create_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "inventory_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e6d697373696e6720737472696e6720706172616d6574657220757365725f6c6173746e616d653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Emissing string parameter user_lastname\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "error_text": null,
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 0
+        },
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "missing string parameter user_lastname"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: CreateUser: new request",
+        "[RADMIN]: Method admin_create_user failed.  Exception missing string parameter user_lastname"
+      ],
+      "service_calls": [],
+      "account_cells": null,
+      "generated_principal": null,
+      "principal_shape": null
+    },
+    {
+      "label": "the password is missing",
+      "method": "admin_create_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_create_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "inventory_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e6d697373696e6720737472696e6720706172616d6574657220757365725f70617373776f72643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Emissing string parameter user_password\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "error_text": null,
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 0
+        },
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "missing string parameter user_password"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: CreateUser: new request",
+        "[RADMIN]: Method admin_create_user failed.  Exception missing string parameter user_password"
+      ],
+      "service_calls": [],
+      "account_cells": null,
+      "generated_principal": null,
+      "principal_shape": null
+    },
+    {
+      "label": "the first name is empty",
+      "method": "admin_create_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_create_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "inventory_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e706172616d6574657220757365725f66697273746e616d6520697320656d7074793c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Eparameter user_firstname is empty\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "error_text": null,
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 0
+        },
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "parameter user_firstname is empty"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: CreateUser: new request",
+        "[RADMIN]: Method admin_create_user failed.  Exception parameter user_firstname is empty"
+      ],
+      "service_calls": [],
+      "account_cells": null,
+      "generated_principal": null,
+      "principal_shape": null
+    },
+    {
+      "label": "the start region x is missing",
+      "method": "admin_create_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_create_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "inventory_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e6d697373696e6720696e746567657220706172616d657465722073746172745f726567696f6e5f783c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Emissing integer parameter start_region_x\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "error_text": null,
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 0
+        },
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "missing integer parameter start_region_x"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: CreateUser: new request",
+        "[RADMIN]: Method admin_create_user failed.  Exception missing integer parameter start_region_x"
+      ],
+      "service_calls": [],
+      "account_cells": null,
+      "generated_principal": null,
+      "principal_shape": null
+    },
+    {
+      "label": "the account store refuses the new account",
+      "method": "admin_create_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_create_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "inventory_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e6661696c656420746f20637265617465206e6577207573657220416c706861204176617461723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Efailed to create new user Alpha Avatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "error_text": null,
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "failed to create new user Alpha Avatar"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: CreateUser: new request",
+        "[RADMIN]: Account creation failed for account Alpha Avatar",
+        "[RADMIN]: Method admin_create_user failed.  Exception failed to create new user Alpha Avatar"
+      ],
+      "service_calls": [
+        "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d02 x=256000 y=256000 -\u003E region 33333333-4444-4555-8666-777777777777 HomeRegion at (256000, 256000)",
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E missing",
+        "StoreUserAccount -\u003E False"
+      ],
+      "account_cells": [
+        [
+          "Created",
+          "\u003Ccreated\u003E"
+        ],
+        [
+          "Email",
+          ""
+        ],
+        [
+          "FirstName",
+          "Alpha"
+        ],
+        [
+          "LastName",
+          "Avatar"
+        ],
+        [
+          "LocalToGrid",
+          "True"
+        ],
+        [
+          "NameChanged",
+          "0"
+        ],
+        [
+          "PrincipalID",
+          "\u003Cuuid\u003E"
+        ],
+        [
+          "ScopeID",
+          "00000000-0000-4000-8000-000000000d02"
+        ],
+        [
+          "ServiceURLs",
+          "AssetServerURI*;HomeURI*;InventoryServerURI*;"
+        ],
+        [
+          "UserFlags",
+          "0"
+        ],
+        [
+          "UserLevel",
+          "0"
+        ]
+      ],
+      "generated_principal": "\u003Cuuid\u003E",
+      "principal_shape": {
+        "version": 4,
+        "variant_rfc4122": true,
+        "length": 36
+      }
+    },
+    {
+      "label": "the home the grid user service refuses is warned about",
+      "method": "admin_create_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_create_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "inventory_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e3c757569643e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u003Cuuid\u003E\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "error_text": null,
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "\u003Cuuid\u003E"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: CreateUser: new request",
+        "[RADMIN]: Unable to set password for account Alpha Avatar.",
+        "[RADMIN]: Unable to set home 33333333-4444-4555-8666-777777777777 for account Alpha Avatar.",
+        "[RADMIN]: Account Alpha Avatar created successfully",
+        "[RADMIN]: CreateUser: User Alpha Avatar created, UUID \u003Cuuid\u003E",
+        "[RADMIN]: CreateUser: request complete"
+      ],
+      "service_calls": [
+        "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d02 x=256000 y=256000 -\u003E region 33333333-4444-4555-8666-777777777777 HomeRegion at (256000, 256000)",
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E missing",
+        "StoreUserAccount -\u003E True",
+        "SetHome userID=\u003Cuuid\u003E home=33333333-4444-4555-8666-777777777777 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E False",
+        "CreateUserInventory user=\u003Cuuid\u003E -\u003E True"
+      ],
+      "account_cells": [
+        [
+          "Created",
+          "\u003Ccreated\u003E"
+        ],
+        [
+          "Email",
+          ""
+        ],
+        [
+          "FirstName",
+          "Alpha"
+        ],
+        [
+          "LastName",
+          "Avatar"
+        ],
+        [
+          "LocalToGrid",
+          "True"
+        ],
+        [
+          "NameChanged",
+          "0"
+        ],
+        [
+          "PrincipalID",
+          "\u003Cuuid\u003E"
+        ],
+        [
+          "ScopeID",
+          "00000000-0000-4000-8000-000000000d02"
+        ],
+        [
+          "ServiceURLs",
+          "AssetServerURI*;HomeURI*;InventoryServerURI*;"
+        ],
+        [
+          "UserFlags",
+          "0"
+        ],
+        [
+          "UserLevel",
+          "0"
+        ]
+      ],
+      "generated_principal": "\u003Cuuid\u003E",
+      "principal_shape": {
+        "version": 4,
+        "variant_rfc4122": true,
+        "length": 36
+      }
+    },
+    {
+      "label": "the inventory the inventory service refuses to create is warned about",
+      "method": "admin_create_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_create_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "inventory_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e3c757569643e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u003Cuuid\u003E\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "error_text": null,
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "\u003Cuuid\u003E"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: CreateUser: new request",
+        "[RADMIN]: Unable to set password for account Alpha Avatar.",
+        "[RADMIN]: Unable to create inventory for account Alpha Avatar.",
+        "[RADMIN]: Account Alpha Avatar created successfully",
+        "[RADMIN]: CreateUser: User Alpha Avatar created, UUID \u003Cuuid\u003E",
+        "[RADMIN]: CreateUser: request complete"
+      ],
+      "service_calls": [
+        "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d02 x=256000 y=256000 -\u003E region 33333333-4444-4555-8666-777777777777 HomeRegion at (256000, 256000)",
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E missing",
+        "StoreUserAccount -\u003E True",
+        "SetHome userID=\u003Cuuid\u003E home=33333333-4444-4555-8666-777777777777 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E True",
+        "CreateUserInventory user=\u003Cuuid\u003E -\u003E False"
+      ],
+      "account_cells": [
+        [
+          "Created",
+          "\u003Ccreated\u003E"
+        ],
+        [
+          "Email",
+          ""
+        ],
+        [
+          "FirstName",
+          "Alpha"
+        ],
+        [
+          "LastName",
+          "Avatar"
+        ],
+        [
+          "LocalToGrid",
+          "True"
+        ],
+        [
+          "NameChanged",
+          "0"
+        ],
+        [
+          "PrincipalID",
+          "\u003Cuuid\u003E"
+        ],
+        [
+          "ScopeID",
+          "00000000-0000-4000-8000-000000000d02"
+        ],
+        [
+          "ServiceURLs",
+          "AssetServerURI*;HomeURI*;InventoryServerURI*;"
+        ],
+        [
+          "UserFlags",
+          "0"
+        ],
+        [
+          "UserLevel",
+          "0"
+        ]
+      ],
+      "generated_principal": "\u003Cuuid\u003E",
+      "principal_shape": {
+        "version": 4,
+        "variant_rfc4122": true,
+        "length": 36
+      }
+    },
+    {
+      "label": "the email member a boolean boxes is refused by the string cast",
+      "method": "admin_create_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_create_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_email\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "inventory_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e556e61626c6520746f2063617374206f626a656374206f662074797065202753797374656d2e426f6f6c65616e2720746f2074797065202753797374656d2e537472696e67272e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUnable to cast object of type \u0027System.Boolean\u0027 to type \u0027System.String\u0027.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "error_text": null,
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Unable to cast object of type \u0027System.Boolean\u0027 to type \u0027System.String\u0027."
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: CreateUser: new request",
+        "[RADMIN]: Method admin_create_user failed.  Exception Unable to cast object of type \u0027System.Boolean\u0027 to type \u0027System.String\u0027."
+      ],
+      "service_calls": [],
+      "account_cells": null,
+      "generated_principal": null,
+      "principal_shape": null
+    },
+    {
+      "label": "the email member an integer boxes is refused by the string cast",
+      "method": "admin_create_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_create_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_email\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E5\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "inventory_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e556e61626c6520746f2063617374206f626a656374206f662074797065202753797374656d2e496e7433322720746f2074797065202753797374656d2e537472696e67272e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EUnable to cast object of type \u0027System.Int32\u0027 to type \u0027System.String\u0027.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "error_text": null,
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Unable to cast object of type \u0027System.Int32\u0027 to type \u0027System.String\u0027."
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: CreateUser: new request",
+        "[RADMIN]: Method admin_create_user failed.  Exception Unable to cast object of type \u0027System.Int32\u0027 to type \u0027System.String\u0027."
+      ],
+      "service_calls": [],
+      "account_cells": null,
+      "generated_principal": null,
+      "principal_shape": null
+    },
+    {
+      "label": "a scene with no inventory module fails the create before the account lookup",
+      "method": "admin_create_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_create_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "inventory_module": false,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e4e6f2049496e76656e746f72795365727669636520617661696c61626c652e205468697320636f756c642068617070656e2069662074686520636f6e6669675f696e636c75646520666f6c64657220646f65736e2774206578697374206f7220696620746865204f70656e53696d2e696e69205b4172636869746563747572655d2073656374696f6e2069736e2774207365742e2020506c6561736520616c736f20636865636b207468617420796f7520686176652074686520636f72726563742076657273696f6e206f6620796f757220696e76656e746f7279207365727669636520646c6c2e2020536f6d6574696d6573206f6c642076657273696f6e73206f66207468697320646c6c2077696c6c207374696c6c2065786973742e2020446f206120636c65616e20636865636b6f757420616e642072652d63726561746520746865206f70656e73696d2e696e692066726f6d20746865206f70656e73696d2e696e692e6578616d706c652e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ENo IInventoryService available. This could happen if the config_include folder doesn\u0027t exist or if the OpenSim.ini [Architecture] section isn\u0027t set.  Please also check that you have the correct version of your inventory service dll.  Sometimes old versions of this dll will still exist.  Do a clean checkout and re-create the opensim.ini from the opensim.ini.example.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "error_text": null,
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "No IInventoryService available. This could happen if the config_include folder doesn\u0027t exist or if the OpenSim.ini [Architecture] section isn\u0027t set.  Please also check that you have the correct version of your inventory service dll.  Sometimes old versions of this dll will still exist.  Do a clean checkout and re-create the opensim.ini from the opensim.ini.example."
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: CreateUser: new request",
+        "[RADMIN]: Method admin_create_user failed.  Exception No IInventoryService available. This could happen if the config_include folder doesn\u0027t exist or if the OpenSim.ini [Architecture] section isn\u0027t set.  Please also check that you have the correct version of your inventory service dll.  Sometimes old versions of this dll will still exist.  Do a clean checkout and re-create the opensim.ini from the opensim.ini.example."
+      ],
+      "service_calls": [
+        "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d02 x=256000 y=256000 -\u003E region 33333333-4444-4555-8666-777777777777 HomeRegion at (256000, 256000)"
+      ],
+      "account_cells": null,
+      "generated_principal": null,
+      "principal_shape": null
+    },
+    {
+      "label": "the inventory post failing at the transport fails the method after the account is stored",
+      "method": "admin_create_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_create_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "inventory_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e3c6572726f722d746578743e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-0000-0000-000000000000\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E\u003Cerror-text\u003E\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "error_text": "The pin\u0027s error text on this face is its HTTP client\u0027s own: MakePostDicRequest rethrows what EnsureSuccessStatusCode or the send raised (XInventoryServicesConnector.cs 835-847), and CreateUser does not catch it. No port can spell that message, so the cell is recorded as \u003Cerror-text\u003E and the replay compares every other byte of the reply, the calls and the log lines, and requires an error member of its own there.",
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "\u003Cerror-text\u003E"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        "[RADMIN]: CreateUser: new request",
+        "[RADMIN]: Unable to set password for account Alpha Avatar.",
+        "[RADMIN]: Method admin_create_user failed.  Exception \u003Cerror-text\u003E"
+      ],
+      "service_calls": [
+        "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d02 x=256000 y=256000 -\u003E region 33333333-4444-4555-8666-777777777777 HomeRegion at (256000, 256000)",
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E missing",
+        "StoreUserAccount -\u003E True",
+        "SetHome userID=\u003Cuuid\u003E home=33333333-4444-4555-8666-777777777777 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E True",
+        "CreateUserInventory user=\u003Cuuid\u003E -\u003E stub inventory post failure"
+      ],
+      "account_cells": [
+        [
+          "Created",
+          "\u003Ccreated\u003E"
+        ],
+        [
+          "Email",
+          ""
+        ],
+        [
+          "FirstName",
+          "Alpha"
+        ],
+        [
+          "LastName",
+          "Avatar"
+        ],
+        [
+          "LocalToGrid",
+          "True"
+        ],
+        [
+          "NameChanged",
+          "0"
+        ],
+        [
+          "PrincipalID",
+          "\u003Cuuid\u003E"
+        ],
+        [
+          "ScopeID",
+          "00000000-0000-4000-8000-000000000d02"
+        ],
+        [
+          "ServiceURLs",
+          "AssetServerURI*;HomeURI*;InventoryServerURI*;"
+        ],
+        [
+          "UserFlags",
+          "0"
+        ],
+        [
+          "UserLevel",
+          "0"
+        ]
+      ],
+      "generated_principal": "\u003Cuuid\u003E",
+      "principal_shape": {
+        "version": 4,
+        "variant_rfc4122": true,
+        "length": 36
+      }
+    }
+  ]
+}

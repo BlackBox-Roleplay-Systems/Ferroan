@@ -636,7 +636,7 @@ pub(crate) async fn admin_create_region(
 }
 
 /// The struct member under `name`, the `Hashtable` lookup the pin's casts read.
-fn member<'a>(members: &'a [(String, Value)], name: &str) -> Option<&'a Value> {
+pub(crate) fn member<'a>(members: &'a [(String, Value)], name: &str) -> Option<&'a Value> {
     members
         .iter()
         .find(|(key, _)| key == name)
@@ -644,7 +644,7 @@ fn member<'a>(members: &'a [(String, Value)], name: &str) -> Option<&'a Value> {
 }
 
 /// The `(string)` cast fault, whose text names the boxed type (2437).
-fn cast_string(value: &Value) -> String {
+pub(crate) fn cast_string(value: &Value) -> String {
     format!(
         "Unable to cast object of type '{0}' to type 'System.String'.",
         value.clr_type()
@@ -696,7 +696,7 @@ pub(crate) fn check_strings<'a>(
 
 /// `CheckIntegerParams` (2448–2458): presence only — the conversions run later
 /// at the fields that read them, with the converters' own texts.
-fn check_integers(
+pub(crate) fn check_integers(
     members: &[(String, Value)],
     data: &mut Vec<(String, Value)>,
     names: &[&str],
@@ -809,7 +809,7 @@ fn overflow(wide: &str) -> String {
 /// range-checked (NaN and the infinities overflow), the strings parse as above,
 /// the booleans are 1 and 0, a `DateTime` is the invalid-cast text, and every
 /// other boxed type is the `IConvertible` cast fault.
-fn convert_to_u32(value: &Value) -> Result<u32, String> {
+pub(crate) fn convert_to_u32(value: &Value) -> Result<u32, String> {
     match value {
         Value::Nil => Ok(0),
         Value::Integer(number) => u32::try_from(*number).map_err(|_| overflow("UInt32")),

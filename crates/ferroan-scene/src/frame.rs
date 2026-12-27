@@ -780,6 +780,19 @@ mod script_save;
 // row leaves out.
 mod scene_grab;
 pub use scene_grab::GrabSurface;
+// Q758's group-title row (P5.24a, activate): the frame half of
+// `SendScenePresenceUpdate` (`GroupsModule.cs` 1507–1527) — the activated
+// group title's store on the presence's look and the full-update broadcast
+// a root presence gets when it changes. New methods of this row land there
+// and not in this file, which is busy; the declaration, the `Request`
+// variant, the public method and the dispatch arm are the whole of its edit
+// here, as Q483's and Q490's rows did.
+mod scene_group_title;
+// Q464's forces row (P4.G8.1): the seven constant-force, torque and impulse
+// calls. New methods of this row land there and not in this file, which is
+// busy; the declaration and the seven dispatch arms are the whole of its edit
+// here, as Q466's and Q483's rows did.
+mod scene_forces;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -3358,6 +3371,16 @@ pub(crate) enum Request {
         agent: Uuid,
         reply: oneshot::Sender<bool>,
     },
+    /// One agent's activated group title (Q758), posted by the region's
+    /// groups module behind `ActivateGroup` (`GroupsModule.cs` 788–799). The
+    /// frame stores the title on the presence's look and, when it changed and
+    /// the presence is root, sends the full avatar update to the open
+    /// viewers — `SendScenePresenceUpdate` (1507–1527). No answer: the
+    /// module does not wait on the delivery.
+    GroupTitle {
+        agent: Uuid,
+        title: String,
+    },
     Height {
         x: f32,
         y: f32,
@@ -4114,6 +4137,16 @@ pub(crate) enum Request {
     /// [`Self::GiveAlert`] does.
     ResponseForward {
         job: inventory_transfer::ResponseJob,
+    },
+    /// `RestartModule.DoOneNotice`'s countdown notice (Q726):
+    /// `m_Scene.ForEachRootClient(client => client.SendAlertMessage(msg_id,
+    /// msg_id, extra))` (`RestartModule.cs` 203–217) — the restart notice to
+    /// every root client, built from this region's name, which the walk reads
+    /// off the live model, and the seconds to the next rung. The reply counts
+    /// the roots offered, as [`Request::EstateAlert`] counts.
+    RestartNotice {
+        seconds: i32,
+        reply: oneshot::Sender<usize>,
     },
     /// One loaded prim's LSL item restored from the stop's save (Q802,
     /// P4.27c): the restart's walk hands the item, the source it fetched and
@@ -6726,6 +6759,17 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// `RestartModule.DoOneNotice`'s notice to every root client (Q726): the
+    /// region's restart countdown, one rung's seconds, as the
+    /// `ForEachRootClient` `SendAlertMessage` walk reaches it. The answer
+    /// counts the roots offered, as [`Self::estate_alert`] counts; it is not a
+    /// delivery count. A stopped frame refuses the fan-out.
+    pub fn restart_notice(&self, seconds: i32) -> Result<Pending<usize>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RestartNotice { seconds, reply })?;
+        Ok(answer)
+    }
+
     /// One viewer write to the live model (Q616). The C# writes mutate
     /// `Scene.RegionInfo.RegionSettings` in place
     /// (`EstateManagementModule.cs` 543-563 and 580-627) before `Save()`, the
@@ -7776,6 +7820,17 @@ impl TerrainFrame {
             name,
             look_at,
         })
+    }
+
+    /// One agent's activated group title (Q758), posted by the region's
+    /// groups module behind `ActivateGroup` (`GroupsModule.cs` 788–799): the
+    /// frame stores the title on the presence's look and, when it changed and
+    /// the presence is root, sends the full avatar update to the open
+    /// viewers — `SendScenePresenceUpdate` (1507–1527), the body in
+    /// `frame/scene_group_title.rs`. The module does not wait. A stopped
+    /// frame refuses the post.
+    pub fn group_title(&self, agent: Uuid, title: String) -> Result<(), TerrainError> {
+        self.request(Request::GroupTitle { agent, title })
     }
 
     /// Install the sink a given copy's bulk-update element is queued through.
@@ -11933,6 +11988,9 @@ fn answer(
         Request::GivePresent { agent, reply } => {
             let _ = reply.send(scene.presences.contains_key(&agent));
         }
+        Request::GroupTitle { agent, title } => {
+            scene.group_title(agent, title);
+        }
         Request::Height { x, y, reply } => {
             let height = map.map(|map| map.height_at(x, y)).unwrap_or(0.0);
             let _ = reply.send(height);
@@ -12728,6 +12786,9 @@ fn answer(
         }
         Request::ResponseForward { job } => {
             scene.deliver_response_forward(&job);
+        }
+        Request::RestartNotice { seconds, reply } => {
+            let _ = reply.send(scene.restart_notice(seconds));
         }
         Request::RestoreRegionScript {
             item,
@@ -18964,6 +19025,26 @@ impl Scene {
         sent
     }
 
+    /// `RestartModule.DoOneNotice`'s `ForEachRootClient` walk (Q726): the same
+    /// roots [`Self::estate_alert`] reaches, and so the same notes carry, with
+    /// one `RestartNotice` per root built off this region's live name and the
+    /// rung's seconds. The answer counts the roots offered, not delivered.
+    fn restart_notice(&self, seconds: i32) -> usize {
+        let sim_name = self.region_info.sim_name.clone();
+        let mut sent = 0_usize;
+        for agent in self.root_recipients() {
+            self.send(
+                &agent,
+                AvatarPacket::RestartNotice {
+                    sim_name: sim_name.clone(),
+                    seconds,
+                },
+            );
+            sent = sent.saturating_add(1);
+        }
+        sent
+    }
+
     /// `SaveAppearance`'s hand-off: one job carrying the look's current visual
     /// parameters and height. The region's worker re-reads the stored row and
     /// writes it back through `setavatar`. A full queue refuses the job and
@@ -22929,6 +23010,26 @@ impl Scene {
             SCENE_STOP_LOOK_AT => self.scene_stop_look_at(call),
             SCENE_ROT_LOOK_AT => self.scene_rot_look_at(call),
             SCENE_TARGET_OMEGA => self.scene_target_omega(call),
+
+            // Q464's seven force calls (P4.G8.1), in name order. The three
+            // stores answer the pin's `void` and the two reads the root's stored
+            // vector, zero for a group the store no longer holds; the two
+            // impulses answer the pin's `void` and store nothing. Every body is
+            // in the row's own module `frame/scene_forces.rs`, and no body of
+            // one lives here. Five of the seven arms take the worker (Q530's
+            // `physics`): the three stores and the two impulses, the reads
+            // answering the store and never the actor. Inside them the pin's
+            // actor test runs only where a handle is present and the question
+            // answers `Ok`; on the direct-call path, which has no worker to
+            // ask, and on an `Err` it is skipped, so the part's physics flag
+            // is the whole guard and the pair is stored without being sent.
+            SCENE_APPLY_IMPULSE => self.scene_apply_impulse(call, physics),
+            SCENE_APPLY_ROTATIONAL_IMPULSE => self.scene_apply_rotational_impulse(call, physics),
+            SCENE_GET_FORCE => self.scene_get_force(call),
+            SCENE_GET_TORQUE => self.scene_get_torque(call),
+            SCENE_SET_FORCE => self.scene_set_force(call, physics),
+            SCENE_SET_FORCE_AND_TORQUE => self.scene_set_force_and_torque(call, physics),
+            SCENE_SET_TORQUE => self.scene_set_torque(call, physics),
 
             // Q466's four waypoint calls (P4.G8.3): the two registers answer the
             // handle the region's one id allocator gave them, and -1 for the
@@ -38011,6 +38112,8 @@ mod tests {
     mod estate_groups;
     mod forced_link_refusals;
     mod forced_link_replay;
+    mod forces;
+    mod forces_and_torque_replay;
     mod frame_names_replay;
     mod gltf_replay;
     mod grid_info_replay;
@@ -42732,6 +42835,402 @@ mod tests {
             "the kept body lost the fall's speed: {:?}",
             kept.velocity
         );
+    }
+
+    /// Q464: a replaced body receives the stored pair. The pin's `AddToPhysics`
+    /// (`SceneObjectPart.cs` 5136–5148) re-pushes `pa.Force` and `pa.Torque`
+    /// onto a new root actor under its two guards, the route's `applyDynamics`
+    /// and the part not being a vehicle, and the vectors live on the part, so
+    /// they survive a body recreate. This is the case the guards leave in: the
+    /// root held a body before the sync and the sync gave it a new one, where
+    /// the pin's actor survives and keeps its pair. The pair here goes on the
+    /// overlay directly, the shape the handlers' store leaves it, and a phantom
+    /// flag edit stamps the root: the sync removes the old body and places a new
+    /// one, and the re-push hands the new body the pair. Twelve heartbeats later
+    /// the body spins and moves in X; a sync that replaced the body without the
+    /// re-push leaves both at zero, and a sync that never replaced it would leave
+    /// the old body — which the store above never reached, the overlay write
+    /// being no seam call — in place.
+    #[test]
+    fn a_replaced_body_receives_the_stored_pair() {
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .unwrap();
+        // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
+        let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+        let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+        physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+        let mut group = box_group(0x51A0, Uuid::from_u128(0x51A1), [128.5, 64.5, 40.0]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        sync_prim_bodies(&physics, &mut scene, true);
+        let root = scene.objects.physics_roots()[0];
+        // The pair a script stored, in region axes as the handlers store it.
+        scene.objects.set_root_script_force(root, [500.0, 0.0, 0.0]);
+        scene
+            .objects
+            .set_root_script_torque(root, [0.0, 0.0, 500.0]);
+        // The edit that really changes: phantom on a physical root keeps the
+        // dynamics and stamps the root, so the sync removes the old body and
+        // places a new one — the branch a name or a buoyancy edit never takes.
+        let effect = scene.objects.apply_flag_edit(&crate::PrimFlagEdit::Flags {
+            local_id: root,
+            use_physics: true,
+            temporary: false,
+            phantom: true,
+            extra: None,
+        });
+        assert!(effect.stored, "the flag edit is stored: {effect:?}");
+        sync_prim_bodies(&physics, &mut scene, false);
+        for _ in 0..12 {
+            physics.heartbeat(1.0 / 11.0).unwrap();
+        }
+        let state = physics
+            .scene_prim_state(root)
+            .expect("the state read answers")
+            .expect("the worker holds the replaced body");
+        assert_ne!(
+            state.angular, [0.0; 3],
+            "the stored torque never reached the replaced body"
+        );
+        assert_ne!(
+            state.velocity[0], 0.0,
+            "the stored force never reached the replaced body"
+        );
+        // The re-push reads the overlay and does not consume it.
+        assert_eq!(scene.objects.root_script_force(root), [500.0, 0.0, 0.0]);
+        assert_eq!(scene.objects.root_script_torque(root), [0.0, 0.0, 500.0]);
+    }
+
+    /// The tolerance the two guards below answer in: a body no force reached has
+    /// a zero X velocity and no angular velocity to the solver's own noise, and
+    /// 500 N over twelve heartbeats is orders of magnitude past it.
+    const REPUSH_TOLERANCE: f32 = 1.0e-3;
+
+    /// Q464: a vehicle's replaced body is not given the stored pair. The pin
+    /// makes that assignment inside a second guard, `m_vehicleParams == null ||
+    /// m_vehicleParams.Type == Vehicle.TYPE_NONE` (`SceneObjectPart.cs` 5143),
+    /// so a vehicle root's new actor starts at the worker's zero pair, and the
+    /// pin's step returns while the vehicle is active anyway
+    /// (`JoltPrim.cs` 1916–1919). Ferroan's worker holds no vehicle controller
+    /// for that body, so the guard is the only thing between the stored pair and
+    /// a body that moves under it. The root becomes a vehicle through Q472's
+    /// store, which marks no root dirty (`SetVehicleType` 3874–3897), and the
+    /// phantom edit is the edit that replaces the body; a move would do as well,
+    /// position being on the prim the sync compares. Twelve heartbeats later the
+    /// body has fallen and has neither moved in X nor turned, while `llGetForce`
+    /// still answers the stored pair, the read taking the part's vector and not
+    /// the actor's (`LSLSystemAPI.cs` 2289–2293). A sync that pushed the pair
+    /// onto every physical root a placement answered for moves it in X and spins
+    /// it here.
+    #[test]
+    fn a_replaced_vehicle_body_is_not_given_the_stored_pair() {
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .unwrap();
+        // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
+        let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+        let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+        physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+        let mut group = box_group(0x51B0, Uuid::from_u128(0x51B1), [128.5, 64.5, 40.0]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        sync_prim_bodies(&physics, &mut scene, true);
+        let root = scene.objects.physics_roots()[0];
+        scene.objects.set_root_script_force(root, [500.0, 0.0, 0.0]);
+        scene
+            .objects
+            .set_root_script_torque(root, [0.0, 0.0, 500.0]);
+        // The vehicle store, which stamps nothing, so the re-push this case is
+        // about is reached by the edit below and not by the vehicle's own write.
+        assert!(
+            scene
+                .objects
+                .set_vehicle(root, Some(crate::vehicle::fresh(crate::vehicle::TYPE_CAR)))
+        );
+        assert!(
+            scene.objects.root_is_vehicle(root),
+            "the root is not the vehicle the store wrote"
+        );
+        let effect = scene.objects.apply_flag_edit(&crate::PrimFlagEdit::Flags {
+            local_id: root,
+            use_physics: true,
+            temporary: false,
+            phantom: true,
+            extra: None,
+        });
+        assert!(effect.stored, "the flag edit is stored: {effect:?}");
+        sync_prim_bodies(&physics, &mut scene, false);
+        for _ in 0..12 {
+            physics.heartbeat(1.0 / 11.0).unwrap();
+        }
+        let state = physics
+            .scene_prim_state(root)
+            .expect("the state read answers")
+            .expect("the worker holds the replaced body");
+        assert!(
+            state.velocity[2] < -1.0,
+            "the replaced body never fell, so nothing here witnesses a force: {:?}",
+            state.velocity
+        );
+        assert!(
+            state.velocity[0].abs() < REPUSH_TOLERANCE,
+            "the vehicle's replaced body was given the stored force: {:?}",
+            state.velocity
+        );
+        assert!(
+            state
+                .angular
+                .iter()
+                .all(|axis| axis.abs() < REPUSH_TOLERANCE),
+            "the vehicle's replaced body was given the stored torque: {:?}",
+            state.angular
+        );
+        // The store is the part's, and the read answers it either way.
+        assert_eq!(scene.objects.root_script_force(root), [500.0, 0.0, 0.0]);
+        assert_eq!(scene.objects.root_script_torque(root), [0.0, 0.0, 500.0]);
+    }
+
+    /// Q464: a root placed after the worker took its body away is not given the
+    /// stored pair. The pin's hand-off reaches the pair on one route only:
+    /// `UpdatePrimFlags`' missing-actor arm calls
+    /// `AddToPhysics(UsePhysics, SetPhantom, building, false)`
+    /// (`SceneObjectPart.cs` 4990–4992), so `applyDynamics` is false and the new
+    /// actor is given neither vector, while the part keeps them and `llGetForce`
+    /// goes on answering. The arm is reached when the actor is already gone,
+    /// which here it is: a phantom root whose physics is turned off takes the
+    /// removal arm (4974–4982, `actor_clamps_scale`'s own
+    /// `!phantom || physical || volume`), and turning physics on again places a
+    /// phantom physical root — the combination `actor_clamps_scale` still admits
+    /// — through that arm. So the body is placed, falls, and is given nothing,
+    /// while the pair stays in the store. Ferroan's answer to the pin's `pa` is
+    /// its own placement record, so a root the record held no body for before
+    /// this sync is not re-pushed; a root whose body the sync *replaced* is,
+    /// which is the case the test above witnesses and the pin's
+    /// `DoPhysicsPropertyUpdate` keeps on a surviving actor.
+    #[test]
+    fn a_root_replaced_after_its_body_was_removed_is_not_given_the_stored_pair() {
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .unwrap();
+        // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
+        let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+        let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+        physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+        let mut group = box_group(0x51C0, Uuid::from_u128(0x51C1), [128.5, 64.5, 40.0]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        sync_prim_bodies(&physics, &mut scene, true);
+        let root = scene.objects.physics_roots()[0];
+        scene.objects.set_root_script_force(root, [500.0, 0.0, 0.0]);
+        scene
+            .objects
+            .set_root_script_torque(root, [0.0, 0.0, 500.0]);
+        // Physics off on a phantom root: the removal arm, and the record goes
+        // with the bodies, which is the frame's `pa == null`.
+        let off = scene.objects.apply_flag_edit(&crate::PrimFlagEdit::Flags {
+            local_id: root,
+            use_physics: false,
+            temporary: false,
+            phantom: true,
+            extra: None,
+        });
+        assert!(off.stored, "the flag edit is stored: {off:?}");
+        sync_prim_bodies(&physics, &mut scene, false);
+        assert!(
+            physics
+                .scene_prim_state(root)
+                .expect("the state read answers")
+                .is_none(),
+            "the worker still holds a body for a root the sync should have taken away"
+        );
+        // Physics on again: a phantom physical root, placed through the arm that
+        // passes `applyDynamics` false.
+        let on = scene.objects.apply_flag_edit(&crate::PrimFlagEdit::Flags {
+            local_id: root,
+            use_physics: true,
+            temporary: false,
+            phantom: true,
+            extra: None,
+        });
+        assert!(on.stored, "the flag edit is stored: {on:?}");
+        sync_prim_bodies(&physics, &mut scene, false);
+        for _ in 0..12 {
+            physics.heartbeat(1.0 / 11.0).unwrap();
+        }
+        let state = physics
+            .scene_prim_state(root)
+            .expect("the state read answers")
+            .expect("the worker holds the placed body");
+        assert!(
+            state.velocity[2] < -1.0,
+            "the placed body never fell, so nothing here witnesses a force: {:?}",
+            state.velocity
+        );
+        assert!(
+            state.velocity[0].abs() < REPUSH_TOLERANCE,
+            "the re-placed body was given the stored force: {:?}",
+            state.velocity
+        );
+        assert!(
+            state
+                .angular
+                .iter()
+                .all(|axis| axis.abs() < REPUSH_TOLERANCE),
+            "the re-placed body was given the stored torque: {:?}",
+            state.angular
+        );
+        // The pair is the part's and outlives both bodies.
+        assert_eq!(scene.objects.root_script_force(root), [500.0, 0.0, 0.0]);
+        assert_eq!(scene.objects.root_script_torque(root), [0.0, 0.0, 500.0]);
+    }
+
+    /// Q464: a root the ground detach places is given the stored pair although
+    /// the wear took its body away. The pin makes the re-push inside
+    /// `applyDynamics`, and its two `AddToPhysics` callers disagree about a root
+    /// that has no actor before: `SceneObjectGroup.ApplyPhysics` passes
+    /// `isPhysical` (`SceneObjectPart.cs` 2360) where `UpdatePrimFlags`'
+    /// missing-actor arm passes `false` (4990–4992). The ground detach is the
+    /// first — `AttachmentsModule.cs` 882, the one live caller of that group
+    /// method — and it runs after `AttachToAgent` removed an actor from every
+    /// part at 1138–1142, so the pair comes off the part again onto the body the
+    /// detach places. A test that read the placement record alone could not tell
+    /// the two arms apart: both roots arrive with no entry in `physics_placed`,
+    /// and the test above is the arm that gives nothing. Here the mark carries
+    /// the reason and twelve heartbeats later the dropped box turns and moves in
+    /// X, where a sync that placed it without the re-push leaves both at zero.
+    ///
+    /// The wear is what `Scene::attach_to_agent` — the seat 728 reaches for
+    /// `AttachToAgent` (1122–1181) — writes through the store:
+    /// `StoredScene::set_attachment`, the registry entry and the point byte 1146
+    /// and the seat at 1152 carry, and `StoredScene::attach_to_agent` for
+    /// 1144–1150's writes with their mark. This test drives those two doors and
+    /// not the handler, which also wants a presence, a viewer link and an
+    /// inventory item. 1133–1142's per-part `RemoveFromPhysics` is the
+    /// attachment refusal `physics_prims` reads, so the sync below takes the body
+    /// away. The drop is `StoredScene::detach_to_ground`, which
+    /// `Scene::detach_single_attachment_to_ground_at` calls for 882 after
+    /// `remove_attachment` lifted the registry entry at 865. The packet-114 door
+    /// that reaches that handler is witnessed in `frame/tests/detach.rs`, which
+    /// reads the reason off the mark a real drop leaves.
+    #[test]
+    fn a_dropped_attachment_body_receives_the_stored_pair() {
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .unwrap();
+        // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
+        let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+        let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+        physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+        let mut group = box_group(0x51D0, Uuid::from_u128(0x51D1), [128.5, 64.5, 40.0]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        sync_prim_bodies(&physics, &mut scene, true);
+        let root = scene.objects.physics_roots()[0];
+        assert!(
+            physics
+                .scene_prim_state(root)
+                .expect("the state read answers")
+                .is_some(),
+            "the box had no body for the wear to take away, so the drop below \
+             would place one it never lacked"
+        );
+        // The pair a script stored, in region axes as the handlers store it. It
+        // lives on the part (`SceneObjectPart.cs` 404–405) and neither door
+        // below writes it.
+        scene.objects.set_root_script_force(root, [500.0, 0.0, 0.0]);
+        scene
+            .objects
+            .set_root_script_torque(root, [0.0, 0.0, 500.0]);
+        // `AttachToAgent`'s two scene halves: the seat's registry entry, which is
+        // what `physics_prims` reads to refuse a worn group, and 1144–1150's
+        // writes with their mark.
+        scene.objects.set_attachment(root, 1);
+        assert!(scene.objects.attach_to_agent(root, [128.5, 64.5, 41.0], 0));
+        sync_prim_bodies(&physics, &mut scene, false);
+        assert!(
+            physics
+                .scene_prim_state(root)
+                .expect("the state read answers")
+                .is_none(),
+            "the worn box still has a body"
+        );
+        // 865's `sp.RemoveAttachment(so)`, whose group-side half is the registry
+        // lift `physics_prims` reads: the handler raises it before 882, and a
+        // root still marked worn would place no body at all below.
+        scene.objects.clear_attachment(root);
+        // 882's `so.ApplyPhysics()`, and the mark the re-push reads its reason
+        // off. The root lands back where it stood, so the only thing this sync
+        // changes for the body is the pair.
+        assert!(scene.objects.detach_to_ground(root, 1, [128.5, 64.5, 40.0]));
+        sync_prim_bodies(&physics, &mut scene, false);
+        for _ in 0..12 {
+            physics.heartbeat(1.0 / 11.0).unwrap();
+        }
+        let state = physics
+            .scene_prim_state(root)
+            .expect("the state read answers")
+            .expect("the worker holds the dropped body");
+        assert!(
+            state.velocity[2] < -1.0,
+            "the placed body never fell, so nothing here witnesses a force: {:?}",
+            state.velocity
+        );
+        assert_ne!(
+            state.angular, [0.0; 3],
+            "the stored torque never reached the body the ground detach placed"
+        );
+        assert_ne!(
+            state.velocity[0], 0.0,
+            "the stored force never reached the body the ground detach placed"
+        );
+        // The re-push reads the overlay and does not consume it.
+        assert_eq!(scene.objects.root_script_force(root), [500.0, 0.0, 0.0]);
+        assert_eq!(scene.objects.root_script_torque(root), [0.0, 0.0, 500.0]);
     }
 
     /// Q466a: the sync forwards the stored buoyancy, and the body answers it.
@@ -60945,6 +61444,11 @@ mod tests {
                 | AvatarPacket::XferConfirm(_)
                 | AvatarPacket::XferAbort(_)
                 | AvatarPacket::ViewerTime(_)
+                // The restart countdown notice (Q726) falls on the region's own
+                // restart ladder, never on an arrival, and names no agent id:
+                // the packet's `AlertInfo` carries the region name and the
+                // rung's seconds.
+                | AvatarPacket::RestartNotice { .. }
                 | AvatarPacket::TelehubInfo(_) => None,
             })
             .collect()
