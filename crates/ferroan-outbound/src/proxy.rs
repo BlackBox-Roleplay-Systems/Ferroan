@@ -457,8 +457,8 @@ mod tests {
     /// and a remembered reading are not oracles, and neither is a literal in a
     /// test that nothing can re-run.
     fn recording() -> Vec<Vec<String>> {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures/proxy-bypass/bypass.txt");
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/proxy-bypass/bypass.txt");
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("the proxy bypass recording at {path:?}: {error}"));
         text.lines()
@@ -817,7 +817,8 @@ mod tests {
             );
             bypassed += usize::from(on.bypassed(&host));
             assert!(
-                rows.iter().any(|control| control[2] == "false" && control[3] == row[3]),
+                rows.iter()
+                    .any(|control| control[2] == "false" && control[3] == row[3]),
                 "no bypassOnLocal=false control row for {}",
                 row[3]
             );
@@ -830,8 +831,14 @@ mod tests {
         // `Uri.Host` answers an IPv6 literal inside its brackets and this crate's
         // parser keeps them, so both forms have to read the same. The recording
         // carries the bracketed one and these are the other.
-        assert!(on.bypassed("::1"), "::1 is loopback without its brackets too");
-        assert!(on.bypassed("[::1]"), "[::1] is loopback inside its brackets");
+        assert!(
+            on.bypassed("::1"),
+            "::1 is loopback without its brackets too"
+        );
+        assert!(
+            on.bypassed("[::1]"),
+            "[::1] is loopback inside its brackets"
+        );
         // Divergence (1) in [D-Q843]: the flag also bypasses the machine's own
         // addresses, and no row can name one, because the answer belongs to the
         // machine that measures it. Ferroan bypasses the loopback ranges and the
@@ -859,8 +866,7 @@ mod tests {
             assert_eq!(
                 row[1], "threw:UriFormatException",
                 "the pin's parser threw {} for {:?}",
-                row[1],
-                row[6]
+                row[1], row[6]
             );
             let value = &row[6];
             let error = route(value, None).expect_err("the value throws at the pin");
@@ -896,8 +902,16 @@ mod tests {
             let built = route(value, None)
                 .unwrap_or_else(|error| panic!("the pin constructs {value:?}: {error}"))
                 .expect("a route with a value");
-            assert_eq!(built.url(), row[2], "the address the pin carries for {value:?}");
-            assert_eq!(built.host(), row[3], "the host the pin carries for {value:?}");
+            assert_eq!(
+                built.url(),
+                row[2],
+                "the address the pin carries for {value:?}"
+            );
+            assert_eq!(
+                built.host(),
+                row[3],
+                "the host the pin carries for {value:?}"
+            );
             assert_eq!(
                 built.port(),
                 row[4].parse().expect("the pin's port is a number"),

@@ -38,10 +38,7 @@ pub fn run(writing: bool) -> ExitCode {
     let artifacts = scratch.join("artifacts");
     for dir in [&scratch, &artifacts] {
         if let Err(error) = fs::create_dir_all(dir) {
-            eprintln!(
-                "proxy-bypass: could not create {}: {error}",
-                dir.display()
-            );
+            eprintln!("proxy-bypass: could not create {}: {error}", dir.display());
             return ExitCode::FAILURE;
         }
     }
