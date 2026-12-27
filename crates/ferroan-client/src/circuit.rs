@@ -72,7 +72,7 @@
 //! inactivity, with the pinned server's ping-derived RTO and timer intervals.
 
 use crate::arrival::{land_at_complete, land_at_initial, string_to_bytes};
-use crate::chat::{ChatSeat, DEBUG_CHANNEL, REGION_CHAT_TYPE, RegionChat, ViewerBound};
+use crate::chat::{ChatSeat, REGION_CHAT_TYPE, RegionChat, ViewerBound};
 use crate::cross_attachment::CrossAttachment;
 use crate::datagram_log::DatagramLog;
 use crate::entity_feed::{
@@ -433,17 +433,21 @@ pub enum SceneCall {
     InitialLand,
     /// `ChatFromViewer` forwarded so distance uses the stored poses.
     Places(Vec<Uuid>),
-    /// One `ScriptDialogReply` handed to the frame's listen manager (Q368).
-    /// `HandlerScriptDialogReply` (`LLClientView.cs` 9107-9124 at Pin10
-    /// `7dbaf74dd6`) types the reply as one client chat line and raises
-    /// `OnChatFromClient`; `ChatModule.OnChatFromClient` runs the listen
-    /// trigger at 164 before its channel gate at 167, so the delivery reaches
-    /// the frame on every channel. The pin's own speaker is the circuit —
-    /// `DeliverSceneChat` (`PhloxEngine.cs` 1064-1071) falls back to
-    /// `chat.Sender.AgentId` for the zero `SenderUUID` the handler leaves — and
-    /// the frame reads the speaker's name off the seated presence, the source
-    /// `llDialog`'s owner block already reads. One post, no answer.
-    DialogReply { channel: i32, label: String },
+    /// One `ChatFromViewer` line, listen half first (Q836, P4.F3.3a): the frame
+    /// runs the region's one registration store over it on every channel and
+    /// answers the poses [`SceneCall::Places`] would have answered, so the
+    /// script hears the line before the avatars are served, in the pin's order
+    /// (`ChatModule.cs` 160-187 at Pin10: the trigger at 164, the channel
+    /// return at 167, the fan-out at 185). The answer is a
+    /// [`SceneReply::Places`].
+    ///
+    /// A `ScriptDialogReply` (Q368) rides the same call. `HandlerScriptDialogReply`
+    /// (`LLClientView.cs` 9107-9124 at Pin10 `7dbaf74dd6`) types the reply as
+    /// one `OSChatMessage` and raises the same `OnChatFromClient`, so the two
+    /// packets are one entry with a different `ChatTypeEnum` and no channel gate
+    /// of their own; the reply carries `REGION_CHAT_TYPE` and the label the
+    /// viewer pressed.
+    ViewerChat(ferroan_scene::chat::ViewerChat, Vec<Uuid>),
     /// `TeleportLocationRequest` for this region. The frame owns the landing
     /// and adds `IsFlying` when the avatar flies.
     Teleport(TeleportRequest),
@@ -1105,6 +1109,40 @@ pub enum SceneCall {
     /// refused post waits on nothing, as [`SceneCall::EstateChangeInfo`]'s
     /// does not.
     Telehub(crate::estate_owner_message::TelehubMessage),
+    /// `EstateOwnerMessage` with the method `restart` (Q726,
+    /// LLClientView.cs 11126–11136): the viewer's estate floater asked the
+    /// region to restart. Every parameter block the pin converts through
+    /// `Utils.TryParseSingle` rides as one `i32` — the pin's
+    /// `(int)timeSeconds` — in block order, and a packet whose blocks none
+    /// convert posts the call with an empty vec, as the pin's `foreach` fires no
+    /// event. One post, no answer: the region gates it on
+    /// `CanIssueEstateCommand` (11127), and its arm is
+    /// `HandleEstateRestartSimRequest` (`EstateManagementModule.cs`
+    /// 758–785) — the disabled alert, the `-1` delay and the `ScheduleRestart`
+    /// ladder — whose notices and countdown the region's restart worker drives,
+    /// so the post answers at once and a refused post waits on nothing.
+    EstateRestart(Vec<i32>),
+    /// `EstateOwnerMessage` with the method `teleporthomeuser` (`kick: false`)
+    /// or `kickestate` (`kick: true`) (Q726, LLClientView.cs 11216–11222 and
+    /// 11319–11327): send one prey home, or kick it out. Both fire the pin's
+    /// `OnEstateTeleportOneUserHomeRequest`; home reads `ParamList[1]` and kick
+    /// reads `ParamList[0]`, and the region gates each on
+    /// `CanIssueEstateCommand`. This one is awaited on the circuit's task, as
+    /// [`SceneCall::EstateBlueBox`]'s is: the region's arm runs the
+    /// `EstateModule` override (`EstateModule.cs` 239–279), which sends the prey
+    /// home over the frame and the estate connector and, when the prey is not
+    /// local, posts the connector's one-user home — a delivery `post_scene`
+    /// would drop the answer's future before it ran.
+    EstateTeleportHomeOne { prey: Uuid, kick: bool },
+    /// `EstateOwnerMessage` with the method `teleporthomeallusers` (Q726,
+    /// LLClientView.cs 11223–11228): send every root avatar of the estate's
+    /// regions home. The pin reads no parameter block and fires
+    /// `OnEstateTeleportAllUsersHomeRequest`; the region gates it on
+    /// `CanIssueEstateCommand` and its arm runs the `EstateModule` override
+    /// (`EstateModule.cs` 281–312), which walks this region's roots and posts
+    /// the estate connector's all-users home to the estate's other regions.
+    /// Awaited, as [`SceneCall::EstateTeleportHomeOne`]'s is.
+    EstateTeleportHomeAll,
     /// The stored pose. A missing record is [`SceneReply::Missing`].
     Read,
 }
@@ -1405,6 +1443,15 @@ pub enum CircuitStop {
     Disable,
     /// `Scene.Close`: reliable `KickUser`, then `DisableSimulator`.
     Shutdown,
+    /// `IClientAPI.Kick(message)` then `CloseAgent(id, false)` (Q726): a
+    /// reliable `KickUser` carrying the region's reason — `TargetIP` and
+    /// `TargetPort` zero, as `Scene.Kick` writes them (LLClientView.cs
+    /// 698–714) — and then the close, with no `DisableSimulator`, because
+    /// `Close(false, false)` sends no packet. The estate's kick-out
+    /// (`EstateModule.cs` 262) is the one reason this carries; the failure-kicks
+    /// at 270 and 304 are divergences docs/found/Q726.md records and this does
+    /// not reproduce.
+    Kick(&'static str),
     /// `CloseAgent(id, false, token)`: `Close(false, false)` sends no packet.
     Quiet,
 }
@@ -3283,13 +3330,17 @@ impl State {
         sock: &impl DatagramIo,
         to: SocketAddr,
         expect: &CircuitExpect,
+        reason: &str,
     ) -> Result<(), CircuitError> {
         // Scene.Kick sets TargetIP and TargetPort to 0. The historical capture's
-        // loopback address is not what the pin writes.
+        // loopback address is not what the pin writes. The pin sends this at once
+        // and then sleeps 500 ms so the close that follows does not drop it from
+        // the queue (LLClientView.cs 708–712); `send_message` puts it on the wire
+        // here and registers it for resend, so a Ferroan close needs no sleep.
         let mut kick = KickUser::default();
         kick.user_info.agent_id = expect.agent_id;
         kick.user_info.session_id = expect.session_id;
-        kick.user_info.reason = ferroan_protocol::str_field("The simulator is going down.");
+        kick.user_info.reason = ferroan_protocol::str_field(reason);
         self.send_message(sock, to, &kick, true).await
     }
     async fn finish_close(
@@ -3303,8 +3354,12 @@ impl State {
         if let Some(peer) = self.peer {
             match kind {
                 CircuitStop::Shutdown => {
-                    self.send_kick(sock, peer, expect).await?;
+                    self.send_kick(sock, peer, expect, "The simulator is going down.")
+                        .await?;
                     self.send_disable(sock, peer).await?;
+                }
+                CircuitStop::Kick(reason) => {
+                    self.send_kick(sock, peer, expect, reason).await?;
                 }
                 CircuitStop::Disable => {
                     self.send_disable(sock, peer).await?;
@@ -3549,48 +3604,92 @@ impl State {
                 self.send_message(sock, from, &reply, false).await?;
             }
         } else if packet.id == ChatFromViewer::ID {
-            // Private channels have no viewer recipients and need no frame lookup.
-            if let Ok(incoming) = packet.decode::<ChatFromViewer>()
-                && matches!(incoming.chat_data.channel, 0 | DEBUG_CHANNEL)
+            // A script hears an avatar's words on every channel and the avatars
+            // hear them on channel 0 and `DEBUG_CHANNEL` alone, which is the
+            // pin's own order and not two gates: `ChatModule.OnChatFromClient`
+            // raises the script engine's event at 164 and returns on another
+            // channel at 167 before it serves the avatars at 185
+            // (`ChatModule.cs` at Pin10). So the frame runs the region's
+            // registrations over the line whatever the channel, and the fan-out
+            // keeps the gate of its own.
+            if let Some(seat) = &self.chat
+                && let Ok(incoming) = packet.decode::<ChatFromViewer>()
             {
                 let text = ferroan_protocol::field_str(&incoming.chat_data.message);
-                self.client_chat_line(
-                    expect,
+                let audience = seat.hub.audience();
+                let speaker = expect.agent_id;
+                // The seat holds the arrival's first and last name, which is the
+                // name the pin's `DeliverSceneChat` reads off the sender when
+                // the message carries none (`PhloxEngine.cs` 1057-1072 at
+                // Pin10). A circuit with no seat in its own audience cannot reach
+                // here: the arm holds one, and an empty name matches only the
+                // wildcard registrations.
+                let name = audience.name(speaker).unwrap_or_default();
+                let places = self
+                    .viewer_chat(
+                        ferroan_scene::chat::ViewerChat {
+                            speaker,
+                            name: name.to_owned(),
+                            kind: incoming.chat_data.type_,
+                            channel: incoming.chat_data.channel,
+                            message: text.to_owned(),
+                        },
+                        audience.seated_ids(),
+                    )
+                    .await;
+                audience.publish(
+                    speaker,
                     incoming.chat_data.type_,
                     incoming.chat_data.channel,
                     &text,
-                )
-                .await;
+                    &places,
+                );
             }
         } else if packet.id == ScriptDialogReply::ID {
             // `HandlerScriptDialogReply` (Q368, `LLClientView.cs` 9107–9124)
             // types a script dialog reply as one client chat line and hands it
             // to `OnChatFromClient`, reading the channel and the label off the
-            // packet's `Data` block and nothing else. It carries no channel gate
-            // of its own: `ChatModule.OnChatFromClient` runs its listen trigger
-            // (164) *before* the channel gate (167), so a reply on a private
-            // channel still reaches the entry and only its fan-out is refused.
-            // This arm therefore reads the reply and calls the same entry the
-            // viewer's own chat does, with no channel test in front of it.
+            // packet's `Data` block and nothing else. It is the arm above then
+            // with one different byte, `ChatTypeEnum.Region` (39) in place of
+            // the packet's own type, and it rides the same call: the frame runs
+            // the region's registrations over the line on every channel —
+            // `ChatModule.OnChatFromClient` raises the trigger at 164 *before*
+            // the gate at 167, so a reply on a private channel still reaches
+            // the entry — and answers with the poses the fan-out behind that
+            // gate needs, which `publish` refuses off channel 0.
             // `NeedValidateIDs` already dropped a packet whose agent or session
             // mismatched the circuit, as 191's `AgentData` carries both ids.
-            if let Ok(reply) = packet.decode::<ScriptDialogReply>() {
+            if let Some(seat) = &self.chat
+                && let Ok(reply) = packet.decode::<ScriptDialogReply>()
+            {
                 let text = ferroan_protocol::field_str(&reply.data.button_label);
-                // The two halves the pin runs from the one
-                // `OnChatFromClient`: the listen trigger at 164, which carries
-                // no channel gate and so reaches the frame's listen manager on
-                // every channel, and the fan-out at 167's gate, which
-                // `publish` refuses off channel 0. The trigger goes first, as
-                // the pin's order is.
-                self.post_scene(
-                    expect.agent_id,
-                    SceneCall::DialogReply {
-                        channel: reply.data.chat_channel,
-                        label: text.clone(),
-                    },
-                );
-                self.client_chat_line(expect, REGION_CHAT_TYPE, reply.data.chat_channel, &text)
+                let audience = seat.hub.audience();
+                let speaker = expect.agent_id;
+                // The seat holds the arrival's first and last name, which is
+                // the name `DeliverSceneChat` reads off `chat.Sender` when the
+                // handler leaves the line's `From` empty (`PhloxEngine.cs`
+                // 1057-1072 at Pin10). An empty name matches only the wildcard
+                // registrations.
+                let name = audience.name(speaker).unwrap_or_default();
+                let places = self
+                    .viewer_chat(
+                        ferroan_scene::chat::ViewerChat {
+                            speaker,
+                            name: name.to_owned(),
+                            kind: REGION_CHAT_TYPE,
+                            channel: reply.data.chat_channel,
+                            message: text.to_owned(),
+                        },
+                        audience.seated_ids(),
+                    )
                     .await;
+                audience.publish(
+                    speaker,
+                    REGION_CHAT_TYPE,
+                    reply.data.chat_channel,
+                    &text,
+                    &places,
+                );
             }
         } else if packet.id == TeleportLocationRequest::ID {
             if let Ok(request) = packet.decode::<TeleportLocationRequest>() {
@@ -5036,6 +5135,41 @@ impl State {
                 {
                     self.post_scene(expect.agent_id, SceneCall::ChangeEstateCovenant(ids));
                 }
+                // Q726: `restart` (11126–11136) walks every parameter block and
+                // converts each through `Utils.TryParseSingle`, firing
+                // `OnEstateRestartSimRequest` with the pin's `(int)timeSeconds`
+                // per converting block; the gate at 11127 is the region's, as the
+                // other cases' are, and it runs even when no block converts. One
+                // packet posts one call carrying every converted delay, and a
+                // packet whose blocks none convert posts the call with an empty
+                // vec, as the pin's `foreach` fires no event.
+                if let Some(seconds) = crate::estate_owner_message::restart(&message) {
+                    self.post_scene(expect.agent_id, SceneCall::EstateRestart(seconds));
+                }
+                // Q726: `teleporthomeuser` (11216–11222) reads `ParamList[1]`
+                // through `UUID.TryParse` and fires
+                // `OnEstateTeleportOneUserHomeRequest` with `kick: false`; the
+                // gate at 11217 is the region's. The delivery is awaited on the
+                // circuit's task, as `estate_blue_box`'s is, because the region's
+                // arm runs the `EstateModule` override and `post_scene` would
+                // drop the answer's future before it ran.
+                if let Some(prey) = crate::estate_owner_message::teleport_home_user(&message) {
+                    self.forward_estate_home_one(expect, prey, false).await?;
+                }
+                // Q726: `teleporthomeallusers` (11223–11228) reads no parameter
+                // block and fires `OnEstateTeleportAllUsersHomeRequest`; the gate
+                // at 11224 is the region's. Awaited, as `teleporthomeuser`'s is.
+                if crate::estate_owner_message::teleport_home_all_users(&message) {
+                    self.forward_estate_home_all(expect).await?;
+                }
+                // Q726: `kickestate` (11319–11327) reads `ParamList[0]` — the
+                // first block, where `teleporthomeuser` reads the second — through
+                // `UUID.TryParse` and fires the same
+                // `OnEstateTeleportOneUserHomeRequest` with `kick: true`; the gate
+                // at 11321 is the region's. Awaited, as the home's is.
+                if let Some(prey) = crate::estate_owner_message::kick_estate(&message) {
+                    self.forward_estate_home_one(expect, prey, true).await?;
+                }
             }
         } else if packet.id == EstateCovenantRequest::ID {
             // `HandleEstateCovenantRequest`
@@ -5464,6 +5598,49 @@ impl State {
         Ok(())
     }
 
+    /// The (260) `teleporthomeuser` / `kickestate` raise (Q726). The region's arm
+    /// runs the `EstateModule` override (`EstateModule.cs` 239–279): send the
+    /// prey home or kick it out when it is a root presence of this region, else
+    /// post the estate connector's one-user home to the estate's other regions.
+    /// The pin's delegate returns void, so nothing goes back to the viewer and
+    /// the answer is dropped; a refused post is the pin's dropped job, and the
+    /// connection lives. No scene changes nothing.
+    async fn forward_estate_home_one(
+        &mut self,
+        expect: &CircuitExpect,
+        prey: Uuid,
+        kick: bool,
+    ) -> Result<(), CircuitError> {
+        let Some(scene) = self.login_scene.clone() else {
+            return Ok(());
+        };
+        let _ = scene(
+            expect.agent_id,
+            SceneCall::EstateTeleportHomeOne { prey, kick },
+        )
+        .reply()
+        .await;
+        Ok(())
+    }
+
+    /// The (260) `teleporthomeallusers` raise (Q726). The region's arm runs the
+    /// `EstateModule` override (`EstateModule.cs` 281–312): send every root
+    /// avatar of this region home and post the estate connector's all-users home
+    /// to the estate's other regions. Awaited, as [`forward_estate_home_one`]'s
+    /// is; the answer is dropped, as the pin's void delegate's is.
+    async fn forward_estate_home_all(
+        &mut self,
+        expect: &CircuitExpect,
+    ) -> Result<(), CircuitError> {
+        let Some(scene) = self.login_scene.clone() else {
+            return Ok(());
+        };
+        let _ = scene(expect.agent_id, SceneCall::EstateTeleportHomeAll)
+            .reply()
+            .await;
+        Ok(())
+    }
+
     /// `ParcelPropertiesRequest`. The frame queues every element before this
     /// returns. No scene, or a stopped frame, sends nothing: the packet has
     /// no failure reply.
@@ -5546,47 +5723,28 @@ impl State {
         Ok(())
     }
 
-    /// Forward the seated ids. The frame answers with the poses it has.
-    async fn chat_places(&self, ids: Vec<Uuid>, speaker: Uuid) -> HashMap<Uuid, [f32; 3]> {
+    /// Forward one `ChatFromViewer` (Q836). The frame runs the region's
+    /// registrations over the line first and answers with the poses it has for
+    /// the seated ids, so the script hears the line before this task serves the
+    /// avatars. No frame, a refused call and any other answer are no poses, as
+    /// the pose lookup alone answered: the line then reaches no viewer by
+    /// distance, and the listen half ran or did not on the frame's own side.
+    async fn viewer_chat(
+        &self,
+        chat: ferroan_scene::chat::ViewerChat,
+        ids: Vec<Uuid>,
+    ) -> HashMap<Uuid, [f32; 3]> {
         let Some(scene) = self.login_scene.clone() else {
             return HashMap::new();
         };
-        match scene(speaker, SceneCall::Places(ids)).reply().await {
+        let speaker = chat.speaker;
+        match scene(speaker, SceneCall::ViewerChat(chat, ids))
+            .reply()
+            .await
+        {
             Ok(SceneReply::Places(places)) => places,
             _ => HashMap::new(),
         }
-    }
-
-    /// One client chat line, the entry the viewer's own `ChatFromViewer` and
-    /// the script dialog reply of Q368 both reach.
-    ///
-    /// This is `ChatModule.OnChatFromClient` (`ChatModule.cs` 160–187) from its
-    /// channel gate on: the seat map stands in for the scene's presences, the
-    /// frame answers the pose query, and `publish` runs the freeze alert and the
-    /// fan-out. The pin's first statement — `TriggerOnChatFromClient` at 164,
-    /// the event a script's `llListen` waits on — runs *before* that gate and so
-    /// on every channel; Q368's reply arm posts that trigger to the frame as
-    /// [`SceneCall::DialogReply`] ahead of this call, so a private dialog
-    /// channel reaches the region's listens and only the fan-out is refused
-    /// here. The viewer's own chat keeps the gate its comment above states.
-    ///
-    /// No caller holds the seat map's lock across this call: `audience()` copies
-    /// the map and no holder of its lock survives the copy (`chat.rs`, F002).
-    async fn client_chat_line(
-        &self,
-        expect: &CircuitExpect,
-        chat_type: u8,
-        channel: i32,
-        text: &str,
-    ) {
-        let Some(seat) = &self.chat else {
-            return;
-        };
-        let audience = seat.hub.audience();
-        let places = self
-            .chat_places(audience.seated_ids(), expect.agent_id)
-            .await;
-        audience.publish(expect.agent_id, chat_type, channel, text, &places);
     }
 
     /// `TeleportLocationRequest` for this region. `TeleportStart` and
@@ -9274,13 +9432,15 @@ mod tests {
                 // answers them on the event queue, not with a scene reply.
                 | SceneCall::GroupChat(_)
                 | SceneCall::EstateChangeInfo(_)
+                // Q726's estate commands answer Applied too: the restart is the
+                // pin's void delegate, and the home and kick raises answer
+                // Applied whether the gate refused or the raise ran.
+                | SceneCall::EstateRestart(_)
+                | SceneCall::EstateTeleportHomeOne { .. }
+                | SceneCall::EstateTeleportHomeAll
                 // Q743's telehub command is a post with no answer either: the
                 // pin's delegate returns void, and the viewer's reply is the
                 // `TelehubInfo` packet the frame puts on this client's feed.
-                // Q368's dialog reply is a post with no answer either: the
-                // frame's listen manager answers it and the circuit's answer is
-                // `Applied` whatever the delivery did.
-                | SceneCall::DialogReply { .. }
                 | SceneCall::Telehub(_) => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
@@ -9302,7 +9462,9 @@ mod tests {
                     })),
                     None => Ok(SceneReply::Missing),
                 },
-                SceneCall::Places(ids) => {
+                // Q836's viewer chat answers the poses this stub holds; its
+                // listen half is the frame's and not a scene's.
+                SceneCall::Places(ids) | SceneCall::ViewerChat(_, ids) => {
                     let places = ids
                         .into_iter()
                         .filter_map(|id| poses.get(&id).copied().map(|position| (id, position)))

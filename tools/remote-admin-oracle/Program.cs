@@ -33,6 +33,10 @@ using OpenSim.Services.Interfaces;
 using OpenSim.Tests.Common;
 // System.Globalization also carries a RegionInfo; the fixture means the pin's.
 using RegionInfo = OpenSim.Framework.RegionInfo;
+// OpenMetaverse carries a GridRegion of its own, and both namespaces are
+// imported; the row `GetRegionByPosition` and `GetDefaultRegions` answer with is
+// the pin's, the one `IGridService` declares.
+using GridRegion = OpenSim.Services.Interfaces.GridRegion;
 // The case seeds are locals of Program; the stubs below take them by name.
 using AccountSeed = Program.AccountSeed;
 using CreateSpec = Program.CreateSpec;
@@ -47,10 +51,21 @@ using SceneSeed = Program.SceneSeed;
 /// the reset-land method body fixture for Q696, recorded from the pinned C#
 /// and not from any Ferroan code.
 ///
-/// Eight recordings, all from the pin's checkout: the compiled assemblies from
+/// Twelve recordings, all from the pin's checkout: the compiled assemblies from
 /// the root the <c>FerroanRef</c> property names, the source readings from the
 /// root the environment names, which <c>Main</c> verifies is a clean checkout
-/// at the revision the fixtures record before any reading is lifted:
+/// at the revision the fixtures record before any reading is lifted. The
+/// paragraphs below describe nine of them; <c>agents.json</c>,
+/// <c>regions.json</c> and <c>user-exists.json</c> describe themselves at their
+/// own sections:
+///
+/// <c>acl.json</c> (Q698) runs the seven bodies P5.77b ports — the four estate
+/// access-list bodies, the estate reload and the two refresh bodies
+/// (<c>RemoteAdminPlugin.cs</c> 1977-2143 and 2310-2363) — through the same
+/// <c>InvokeXmlRpcMethod</c> path against a real pinned <c>Scene</c> whose
+/// estate the case seeds and whose account and estate services are stubs, so
+/// the reply, the log lines, the stored estate and the module calls all come
+/// from the pin. See <see cref="AclCases"/>.
 ///
 /// <c>auth.json</c> runs the plugin's own <c>InvokeXmlRpcMethod</c>
 /// (<c>RemoteAdminPlugin.cs</c> 215-242), which is the only place the password
@@ -220,13 +235,28 @@ static class Program
             ["methods.json"] = Json(MethodCases(root, revision)),
             ["ini.json"] = Json(InICases(root, revision)),
             ["create-region.json"] = Json(CreateRegionCases(revision)),
+            // Beside `create-region.json` and after it in ordinal key order:
+            // both bodies write, and neither reaches a service the other does —
+            // the region's go to the estate service and the scene's parcels, the
+            // user's to the five the scene carries — so the two fixtures stand
+            // side by side without sharing a stub.
+            ["create-user.json"] = Json(CreateUserCases(revision)),
             ["messages.json"] = Json(MessageCases(revision)),
             ["reset-land.json"] = Json(ResetLandCases(revision)),
             ["regions.json"] = Json(RegionCases(revision)),
             ["user-exists.json"] = Json(UserExistsCases(revision)),
-            // Last on purpose: it pins the culture and restores it in a finally,
+            // Second to last: it pins the culture and restores it in a finally,
             // and every section above it records what the ambient culture writes.
             ["xml-heightmap.json"] = Json(XmlHeightmapCases(revision)),
+            // Recorded last although its key sorts first, and for the same
+            // reason: the section takes a log factory, the pin's regression
+            // fire-and-forget hook and a dispatch proxy of its own. The hook is
+            // what makes the order matter — the path it selects fixes this
+            // thread's culture at Util.cs 3385 — and the proxy takes the next
+            // generated type's name, which `agents.json` and the two region
+            // sections record. The section restores the first two and cannot
+            // undo the third, so nothing is recorded after it.
+            ["acl.json"] = Json(AclCases(revision)),
         };
         var failed = false;
         foreach (var (name, bytes) in outputs)
@@ -3608,6 +3638,1764 @@ static class Program
     static bool ReadsBackAs(string text, long ticks) =>
         DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)
         && parsed.Ticks == ticks;
+
+    // ---------------------------------------------------------------- create user
+
+    /// <summary>
+    /// The scope the create-user fixture scene carries. <c>XmlRpcCreateUserMethod</c>
+    /// reads it off the scene at 1197 and hands it to the account lookup (2570)
+    /// and the position lookup (1201), so a recording that names it says which
+    /// scope both answered for. The default-region lookup is the one call that
+    /// does not carry it: <c>CreateUser</c> 2599 asks
+    /// <c>GetDefaultRegions(UUID.Zero)</c>, and the recording says so.
+    /// </summary>
+    public const string CreateUserScope = "00000000-0000-4000-8000-000000000d02";
+
+    /// <summary>
+    /// The scope the fixture's grid regions carry. The pin never compares it —
+    /// it reads the region's id off whichever row comes back — so this is the
+    /// shape a real grid's rows have, and recording it says what the stub
+    /// handed over rather than leaving a reader to assume.
+    /// </summary>
+    const string CreateUserRegionScope = "00000000-0000-4000-8000-000000000d03";
+
+    /// <summary>The name the fixture scene carries.</summary>
+    const string CreateUserSceneName = "CreateUserFixture";
+
+    /// <summary>
+    /// The fixture scene's own region id, the last link of the home fallback:
+    /// <c>CreateUser</c> 2603-2604 takes it when neither the region at the
+    /// request's position nor the grid's default list names a home.
+    /// </summary>
+    const string CreateUserSceneRegion = "22222222-3333-4444-8555-666666666666";
+
+    /// <summary>The region <c>GetRegionByPosition</c> answers for the cases that seed one.</summary>
+    const string CreateUserHomeRegion = "33333333-4444-4555-8666-777777777777";
+
+    /// <summary>The region the grid's default list answers for the cases that seed one.</summary>
+    const string CreateUserDefaultRegion = "66666666-7777-4666-8888-999999999999";
+
+    /// <summary>The principal the account service already holds for a taken name.</summary>
+    const string CreateUserTakenPrincipal = "00000000-0000-4000-8000-000000000e04";
+
+    /// <summary>
+    /// The region coordinates the default request names, in region units.
+    /// <c>Util.RegionToWorldLoc</c> (Util.cs 450) is <c>regionCoord &lt;&lt; 8</c>,
+    /// so the position lookup at 1201-1202 is asked for 256000, 256000.
+    /// </summary>
+    const int CreateUserRegionX = 1000;
+    const int CreateUserRegionY = 1000;
+
+    /// <summary>The log lines the create-user cases capture.</summary>
+    static readonly CapturingLoggerFactory s_createUserLogs = new();
+
+    /// <summary>
+    /// The two <c>Debug</c> lines <c>UpdateUserAppearance</c> writes before it
+    /// decides no appearance was requested (2710 and 2750). One pair of consts
+    /// serves both the cut in <see cref="CreateUserLines"/> and the fixture's
+    /// own <c>appearance.cut</c>, so the two cannot drift: a line named there
+    /// and not cut here, or cut here and not named there, leaves the recording
+    /// asserting a cut it does not make.
+    /// </summary>
+    const string CreateUserAppearanceEntry = "[RADMIN]: updateUserAppearance";
+    const string CreateUserAppearanceAbsent = "[RADMIN]: Appearance update not requested";
+
+    /// <summary>
+    /// <c>create-user.json</c>: <c>XmlRpcCreateUserMethod</c>
+    /// (<c>RemoteAdminPlugin.cs</c> 1165-1230, registered as
+    /// <c>admin_create_user</c> at 144 and as <c>admin_create_user_email</c> at
+    /// 145, both names reaching this one body) run through the plugin's own
+    /// <c>InvokeXmlRpcMethod</c> (215-242) against a real pinned <c>Scene</c>
+    /// whose five services are recording stubs, so the reply, the check order,
+    /// the home resolution and the log lines come from the pin and not from a
+    /// reading of it.
+    ///
+    /// <para>
+    /// The five services are the ones <c>CreateUser</c> (2564-2568) reads off
+    /// the scene. <c>UserAccountService</c> and <c>GridUserService</c> are the
+    /// two recording stubs the user-exists cases already carry, with the store
+    /// at 2582 and the home write at 2606 implemented for this flow;
+    /// <c>GridService</c>, <c>AuthenticationService</c> and <c>InventoryService</c>
+    /// are dispatch proxies over the pinned interfaces that answer the one member
+    /// each reaches and throw on every other, so an unnoticed dependency cannot
+    /// pass silently. All five write into the case's single call list, because
+    /// the flow interleaves them — the position lookup at 1201 precedes the
+    /// account lookup at 2570, and the default-region lookup at 2599 falls
+    /// between the password and the home — and a per-service list concatenated
+    /// afterwards would report an order the pin never used.
+    /// </para>
+    ///
+    /// <para>
+    /// Two values are not reproducible between runs. The principal
+    /// <c>UUID.Random()</c> generates at 2573 is random, so every place a
+    /// recording carries it — the reply's bytes and members, the log lines and
+    /// the call records — spells it <c>&lt;uuid&gt;</c> through
+    /// <see cref="Normalize"/>, the same call <c>create-region.json</c> makes for
+    /// a generated region id, and the reply is normalized before it is
+    /// hex-encoded so <c>reply_hex</c> holds the same text <c>reply</c> does. A
+    /// replay substitutes the principal it generated the same way and compares
+    /// the bytes; the case's <c>principal_shape</c> carries the version and
+    /// variant nibbles the substitution stands in for. The account's
+    /// <c>Created</c> is a wall-clock second
+    /// (<c>Util.UnixTimeSinceEpoch()</c>, IUserAccountService.cs 81) that no
+    /// reply member, log line or later call reads, so the store's call record
+    /// omits it rather than carry a timestamp into the fixture or a number the
+    /// pin never chose in its place.
+    /// </para>
+    ///
+    /// <para>
+    /// The two <c>Debug</c> lines <c>UpdateUserAppearance</c> writes on the
+    /// no-gender, no-model path (2710 and 2750) are cut, because this row does
+    /// not port that method: Q695 (P5.76c) owns it. The cut is checked and not
+    /// trusted. A case whose body reached 1215 must carry both lines exactly
+    /// once and a case that threw before it must carry neither, so a change to
+    /// <c>UpdateUserAppearance</c> reddens the recording instead of slipping
+    /// into a reply a port then agrees with. No case here supplies a
+    /// <c>gender</c> or a <c>model</c> member, so no case reaches the
+    /// appearance's later half at 2754-2781.
+    /// </para>
+    ///
+    /// <para>
+    /// A request's method name reaches the body only as far as the catch at
+    /// 232-238, which logs it and writes <c>success</c> and <c>error</c>; the
+    /// body itself reads no name. The registration that maps both names to this
+    /// one body is a local of the <c>Initialise(IOpenSimBase)</c> overload at 84
+    /// and cannot be read off a running instance, so <c>methods.json</c>
+    /// cross-reads it from the pin's source at 144-145, and the one alias case
+    /// here records that the body answers the same under either name.
+    /// </para>
+    ///
+    /// The culture is fixed to en-US for the run and the previous one restored
+    /// after it, as the create-region and user-exists sections do: the outputs
+    /// initializer runs its sections in source order, this one above
+    /// <c>messages.json</c> (Q691), which records the ambient
+    /// <c>CurrentCulture</c> as the culture the version text formatted under.
+    /// </summary>
+    static JsonNode CreateUserCases(string revision)
+    {
+        var culture = CultureInfo.CurrentCulture;
+        var uiCulture = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentCulture = new CultureInfo("en-US");
+            CultureInfo.CurrentUICulture = new CultureInfo("en-US");
+            LoggerProvider.LoggerFactory = s_createUserLogs;
+
+            var cut = new JsonArray();
+            cut.Add(CreateUserAppearanceEntry);
+            cut.Add(CreateUserAppearanceAbsent);
+
+            var root = new JsonObject
+            {
+                ["revision"] = revision,
+                ["culture"] = "en-US",
+                ["scope_id"] = CreateUserScope,
+                ["scene"] = new JsonObject
+                {
+                    ["region_name"] = CreateUserSceneName,
+                    ["region_id"] = CreateUserSceneRegion,
+                },
+                // What the `logs` of every case below is missing and why, so a
+                // reader of the fixture does not take the two absent Debug lines
+                // for lines the pin never wrote.
+                ["appearance"] = new JsonObject
+                {
+                    ["owned_by"] = "Q695 (P5.76c) ports UpdateUserAppearance; this row does not",
+                    ["cut"] = cut,
+                    ["cut_asserted"] = true,
+                },
+            };
+            var cases = new JsonArray();
+            foreach (var spec in CreateUserSeeds())
+                cases.Add(CreateUserCase(spec));
+            root["cases"] = cases;
+            return root;
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = culture;
+            CultureInfo.CurrentUICulture = uiCulture;
+        }
+    }
+
+    /// <summary>One case: a fresh scene carrying the case's five services.</summary>
+    static JsonObject CreateUserCase(CreateUserSeed spec)
+    {
+        // One list for all five services, so the recorded order is the order the
+        // pin made the calls and not the order the stubs were asked in.
+        var calls = new List<string>();
+
+        var region = new RegionInfo();
+        region.RegionName = CreateUserSceneName;
+        region.RegionID = new UUID(CreateUserSceneRegion);
+        region.ScopeID = new UUID(CreateUserScope);
+        var scene = new Scene(region);
+
+        var accounts = new StubAccountService { Calls = calls, StoreResult = spec.StoreResult };
+        if (spec.Taken is { } taken)
+            accounts.ByName[(taken.First, taken.Last)] = taken.Principal;
+
+        var gridUsers = new StubGridUserService { Calls = calls, HomeResult = spec.HomeResult };
+
+        var gridService = SceneProxy.For<IGridService>((method, args) => method switch
+        {
+            "GetRegionByPosition" => GridRegionAt(calls, spec.Home, args),
+            "GetDefaultRegions" => GridDefaults(calls, spec.DefaultRegions, args),
+            _ => throw new NotSupportedException(
+                $"IGridService.{method} is not part of the create-user fixture"),
+        });
+        var authentication = SceneProxy.For<IAuthenticationService>((method, args) => method switch
+        {
+            // The region's authentication service is the pin's remote
+            // AuthenticationServicesConnector, whose SetPassword (155-159) is a
+            // bare `false` under the comment "nope, we don't do this" and opens no
+            // socket — the Q694b auth oracle in this same file (6326-6345) runs
+            // the compiled connector and records the same false answer and zero
+            // posts. So the stub answers false and records no service call: the
+            // password step posts nothing, and the pin's CreateUser warns on the
+            // false answer (2588-2590), which is what the fixture's logs carry.
+            // The password itself (args[1]) is never read, never recorded.
+            "SetPassword" => (object)false,
+            _ => throw new NotSupportedException(
+                $"IAuthenticationService.{method} is not part of the create-user fixture"),
+        });
+        var inventory = SceneProxy.For<IInventoryService>((method, args) => method switch
+        {
+            "CreateUserInventory" => CreateUserInventory(calls, spec, args),
+            _ => throw new NotSupportedException(
+                $"IInventoryService.{method} is not part of the create-user fixture"),
+        });
+
+        // `Scene.GridService` and `Scene.InventoryService` throw when the field
+        // is null (Scene.cs 664 and 646, the two getters at 654-670 and
+        // 636-652) rather than answering null, so all five are seeded;
+        // `CreateUser` 2564-2568 reads all five unconditionally and then guards
+        // three of them against null at 2585, 2606 and 2610. The guard at 2610 is
+        // the one that never runs: the read at 2568 throws first, so the case
+        // whose seed names no inventory module leaves `m_InventoryService` unset
+        // and records that throw. `SceneBase.ModuleInterfaces` is a field
+        // initializer (SceneBase.cs 79), so the getter's own
+        // `RequestModuleInterface` answers null on a scene no module was
+        // registered on and the throw is the pin's text and not a null
+        // reference.
+        SetField(scene, "m_UserAccountService", accounts);
+        SetField(scene, "m_GridUserService", gridUsers);
+        SetField(scene, "m_GridService", gridService);
+        SetField(scene, "m_AuthenticationService", authentication);
+        if (!spec.NoInventoryService)
+            SetField(scene, "m_InventoryService", inventory);
+
+        // `UpdateUserAppearance` reads three keys off `m_config` (2712-2714)
+        // before it decides no appearance was requested, so the plugin carries a
+        // [RemoteAdmin] section that names none of them and the pin's own
+        // defaults answer. The section is empty and no case reads it back.
+        var configSource = new IniConfigSource();
+        var plugin = Plugin(UserExistsPassword, []);
+        InstallSceneApplication(plugin, scene);
+        SetField(plugin, "m_config", configSource.AddConfig("RemoteAdmin"));
+
+        var body = CreateUserCall(spec.Method, spec.Members);
+        var request = Parse(body);
+        var caller = new IPEndPoint(IPAddress.Loopback, 50000);
+        // BaseHttpServer.HandleXmlRpcRequests 1220-1233 hands the handler the
+        // caller, the URL and the forwarded-for header as Params 1 to 3.
+        request.Params.Add(caller);
+        request.Params.Add(new Uri("http://192.0.2.1:9000/"));
+        request.Params.Add(null);
+
+        s_createUserLogs.Lines.Clear();
+        var ran = new[] { false };
+        var reply = InvokeTrackedBody(plugin, request, caller, ran, "XmlRpcCreateUserMethod");
+        var bytes = Serialize(reply);
+        // The catch at 232-238 writes `e.Message` into the reply's `error`
+        // member and into the log line beside the stack trace, so the reply is
+        // what proves the cut below took the message and not part of the trace.
+        var error = (reply.Value as Hashtable)?["error"] as string;
+
+        // The principal the pin generated, read off the account the store took:
+        // a case whose name was already taken never reached the store, and a
+        // case that stopped at the checks never reached it either, so both leave
+        // the reply's `avatar_uuid` cell at `UUID.Zero` (1224) and nothing to
+        // substitute.
+        var generated = accounts.Stored?.PrincipalID;
+        var generatedText = generated is { } id && id != UUID.Zero ? id.ToString() : null;
+        // Whether the body reached 1215. Derived from what the store took and
+        // what it answered, and cross-checked against the two Debug lines below:
+        // if the two disagree the recording throws rather than write a cut that
+        // is not the one the pin ran. A case whose inventory post threw never
+        // returned from `CreateUser`, so however far it got it did not reach 1215.
+        var reachesAppearance =
+            accounts.Stored is not null && spec.StoreResult && !spec.InventoryThrows;
+
+        var replyText = Normalize(Encoding.UTF8.GetString(bytes), generatedText, "");
+        if (spec.InventoryThrows)
+            replyText = replyText.Replace(CreateUserInventoryFailure, CreateUserErrorMask);
+        var serviceCalls = new JsonArray();
+        foreach (var line in calls)
+            serviceCalls.Add(Normalize(line, generatedText, ""));
+
+        var recorded = new JsonObject
+        {
+            ["label"] = spec.Label,
+            ["method"] = spec.Method,
+            ["request"] = Encoding.UTF8.GetString(body),
+            ["body_ran"] = ran[0],
+            // Whether the scene carried an inventory module at all. False on the one
+            // case whose seed leaves `m_InventoryService` unset, which is the
+            // reading the replay needs to build no inventory client: the pin's
+            // `Scene.InventoryService` throws on that scene at 2568, before the
+            // account lookup at 2570, and its guard at 2610 never runs.
+            ["inventory_module"] = !spec.NoInventoryService,
+            ["reply_hex"] = Convert.ToHexStringLower(Encoding.UTF8.GetBytes(replyText)),
+            ["reply"] = replyText,
+            // Why one case's error cell is a token and not a text. Null on every
+            // other case, whose error text is the pin's own.
+            ["error_text"] = spec.InventoryThrows ? CreateUserErrorNote : null,
+            // The empty regions directory switches `Normalize`'s directory
+            // rewrite off; the two path rewrites beside it cannot match a reply
+            // member, whose strings are the principal, the error text and the
+            // booleans the method writes.
+            ["reply_members"] = MaskCreateUserError(
+                NormalizeMembers(Members(reply), generatedText, ""), spec.InventoryThrows),
+            ["logs"] = MaskCreateUserError(
+                CreateUserLines(
+                    s_createUserLogs, spec.Method, error, generatedText, reachesAppearance),
+                spec.InventoryThrows),
+            ["service_calls"] = serviceCalls,
+            // The cells the pin's account connector would post for this case's
+            // stored account, so the replay compares what Ferroan puts on the
+            // wire against the pin's own `ToKeyValuePairs` rather than against a
+            // reading of it. Null when the case never reached the store, which
+            // is the record that no `setaccount` call was made.
+            ["account_cells"] = AccountCells(accounts.StoredCells, generatedText),
+            // What the reply's `avatar_uuid` cell (1218) holds in the cases that
+            // reached it: the generated principal, spelled as the substitution
+            // spells it, and the shape that substitution stands in for. A case
+            // that threw before 1218 holds `UUID.Zero` instead, which is
+            // deterministic and stays as written.
+            ["generated_principal"] = generatedText is null ? null : "<uuid>",
+            ["principal_shape"] = generated is { } principal ? UuidShape(principal) : null,
+        };
+        return recorded;
+    }
+
+    /// <summary>
+    /// The case's stored account's wire cells as <c>[name, value]</c> pairs, each
+    /// value normalized the way the call lines are so the generated principal
+    /// reads <c>&lt;uuid&gt;</c> wherever a cell carries it. Null when the case
+    /// never reached <see cref="StubAccountService.StoreUserAccount"/>, which is
+    /// the record that no <c>setaccount</c> call was made; the order is the
+    /// ordinal one <c>StubAccountService.WireCells</c> sorted them into,
+    /// and not the connector's dictionary order, which is per-process and is not
+    /// a contract the replay compares against.
+    /// </summary>
+    static JsonNode AccountCells(
+        List<KeyValuePair<string, string>> cells, string? generated)
+    {
+        if (cells is null)
+            return null;
+        var array = new JsonArray();
+        foreach (var (name, value) in cells)
+        {
+            var pair = new JsonArray();
+            pair.Add(name);
+            pair.Add(Normalize(value, generated, ""));
+            array.Add(pair);
+        }
+        return array;
+    }
+
+    /// <summary>
+    /// The captured lines that belong to the method under test, with the two
+    /// <c>UpdateUserAppearance</c> debug lines cut.
+    ///
+    /// <para>
+    /// The stack-trace half of the catch's line is cut exactly as
+    /// <see cref="RadminLines"/> cuts it — at the first <c>"   at "</c>, checked
+    /// against the reply's own <c>error</c> member rather than trusted — because
+    /// the trace names this file's line numbers and the compiler's closure
+    /// numbering, moves when code above it moves, and is not in a reply.
+    /// </para>
+    ///
+    /// <para>
+    /// The appearance cut is counted over the whole capture before anything is
+    /// removed, and the count is asserted against the case: a body that reached
+    /// 1215 carries both lines once each, and a body that threw before it carries
+    /// neither. An <c>UpdateUserAppearance</c> that starts writing another line,
+    /// or that stops writing one of these, therefore fails the recording instead
+    /// of leaving a fixture whose cut is silently the wrong size.
+    /// </para>
+    /// </summary>
+    static JsonArray CreateUserLines(
+        CapturingLoggerFactory logs, string method, string? error,
+        string? principal, bool reachesAppearance)
+    {
+        const string prefix = "[RADMIN]: ";
+        // Not a `const`: `RadminLines` builds the same prefix from its `method`
+        // parameter for the same reason, and a `const` cannot read one. The two
+        // appearance lines are the section's consts, so the cut below and the
+        // fixture's `appearance.cut` name one pair of strings.
+        var failed = prefix + "Method " + method + " failed.  Exception ";
+
+        var entries = 0;
+        var skipped = 0;
+        foreach (var (_, text) in logs.Lines)
+        {
+            if (text == CreateUserAppearanceEntry)
+                entries++;
+            else if (text == CreateUserAppearanceAbsent)
+                skipped++;
+        }
+        if (entries != (reachesAppearance ? 1 : 0) || skipped != (reachesAppearance ? 1 : 0))
+        {
+            throw new InvalidOperationException(
+                $"a body that {(reachesAppearance ? "reached" : "did not reach")} 1215 owes "
+                + $"{(reachesAppearance ? 1 : 0)} appearance lines and the capture holds "
+                + $"{entries} updateUserAppearance and {skipped} Appearance update not requested");
+        }
+
+        var array = new JsonArray();
+        foreach (var (_, text) in logs.Lines)
+        {
+            if (!text.StartsWith(prefix, StringComparison.Ordinal))
+                continue;
+            if (text == CreateUserAppearanceEntry || text == CreateUserAppearanceAbsent)
+                continue;
+            if (!text.StartsWith(failed, StringComparison.Ordinal))
+            {
+                array.Add(Normalize(text, principal, ""));
+                continue;
+            }
+            var message = text[failed.Length..];
+            // .NET frames each stack line with three spaces and the word `at`.
+            var trace = message.IndexOf("   at ", StringComparison.Ordinal);
+            if (trace >= 0)
+                message = message[..trace];
+            if (!string.Equals(message, error, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    $"the catch line's message half is {message.Length} characters "
+                    + $"and the reply's error member is {error?.Length.ToString() ?? "absent"}");
+            }
+            array.Add(Normalize(failed + message, principal, ""));
+        }
+        return array;
+    }
+
+    /// <summary><c>IGridService.GetRegionByPosition</c> (IGridService.cs 72).</summary>
+    static object GridRegionAt(List<string> calls, GridRegion home, object[] args)
+    {
+        var scope = (UUID)args[0];
+        var x = (int)args[1];
+        var y = (int)args[2];
+        calls.Add(home is null
+            ? $"GetRegionByPosition scope={scope} x={x} y={y} -> none"
+            : $"GetRegionByPosition scope={scope} x={x} y={y} -> region {home.RegionID} "
+              + $"{home.RegionName} at ({home.RegionLocX}, {home.RegionLocY})");
+        return home;
+    }
+
+    /// <summary><c>IGridService.GetDefaultRegions</c> (IGridService.cs 104).</summary>
+    static object GridDefaults(List<string> calls, List<GridRegion> defaults, object[] args)
+    {
+        var scope = (UUID)args[0];
+        calls.Add(defaults.Count == 0
+            ? $"GetDefaultRegions scope={scope} -> none"
+            : $"GetDefaultRegions scope={scope} -> "
+              + string.Join(", ", defaults.Select(region => region.RegionID.ToString())));
+        return defaults;
+    }
+
+    /// <summary>
+    /// The message the throwing seed's stub raises, and the token the fixture puts
+    /// in its place. On this face the pin's own message is its HTTP client's —
+    /// <c>MakePostDicRequest</c> rethrows whatever <c>EnsureSuccessStatusCode</c>
+    /// or the send raised (XInventoryServicesConnector.cs 835-847) — and no port
+    /// can spell it, so the recording witnesses that the fault path is taken, that
+    /// the account was already stored and that <c>avatar_uuid</c> is the zero id,
+    /// and not the text. The stub's message is recorded only as far as this
+    /// constant; every place the fixture would carry it carries the token instead.
+    /// </summary>
+    const string CreateUserInventoryFailure = "stub inventory post failure";
+    const string CreateUserErrorMask = "<error-text>";
+
+    /// <summary>
+    /// What the fixture says about the one case whose error cell is a token, so a
+    /// reader does not take the token for a text the pin wrote.
+    /// </summary>
+    const string CreateUserErrorNote =
+        "The pin's error text on this face is its HTTP client's own: MakePostDicRequest "
+        + "rethrows what EnsureSuccessStatusCode or the send raised "
+        + "(XInventoryServicesConnector.cs 835-847), and CreateUser does not catch it. "
+        + "No port can spell that message, so the cell is recorded as <error-text> and "
+        + "the replay compares every other byte of the reply, the calls and the log "
+        + "lines, and requires an error member of its own there.";
+
+    /// <summary><c>IInventoryService.CreateUserInventory</c> (IInventoryService.cs 46).</summary>
+    static object CreateUserInventory(List<string> calls, CreateUserSeed spec, object[] args)
+    {
+        var user = (UUID)args[0];
+        if (spec.InventoryThrows)
+        {
+            // The rethrow the connector's post makes, which `CreateUser` does not
+            // catch: the account is already stored at 2582 and the home already
+            // written at 2606 when it escapes, so the recording carries both calls
+            // and the method still fails.
+            calls.Add($"CreateUserInventory user={user} -> {CreateUserInventoryFailure}");
+            throw new InvalidOperationException(CreateUserInventoryFailure);
+        }
+        calls.Add($"CreateUserInventory user={user} -> {spec.InventoryResult}");
+        return spec.InventoryResult;
+    }
+
+    /// <summary>
+    /// Replaces the stub's message with the token in every string a recorded node
+    /// holds, so the fixture never carries a text that reads like the pin's and is
+    /// not. A node with nothing to replace round-trips unchanged, and a node that
+    /// is not a string or a container is left alone.
+    /// </summary>
+    static JsonNode MaskCreateUserError(JsonNode node, bool mask)
+    {
+        if (!mask)
+            return node;
+        switch (node)
+        {
+            case JsonArray array:
+                var list = new JsonArray();
+                foreach (var item in array)
+                    list.Add(MaskCreateUserError(item, mask));
+                return list;
+            case JsonObject table:
+                var obj = new JsonObject();
+                foreach (var (key, value) in table)
+                    obj[key] = MaskCreateUserError(value, mask);
+                return obj;
+            case JsonValue value when value.TryGetValue<string>(out string? text):
+                return text.Replace(CreateUserInventoryFailure, CreateUserErrorMask);
+            default:
+                return JsonNode.Parse(node.ToJsonString());
+        }
+    }
+
+    /// <summary>One create-user request: the password first, then the case's members.</summary>
+    static byte[] CreateUserCall(string method, string members) => Encoding.UTF8.GetBytes(
+        "<methodCall><methodName>" + method + "</methodName><params><param><value><struct>"
+        + Str("password", UserExistsPassword) + members
+        + "</struct></value></param></params></methodCall>");
+
+    /// <summary>The request's base members, every check satisfied.</summary>
+    static string CreateUserBase() =>
+        Str("user_firstname", "Alpha")
+        + Str("user_lastname", "Avatar")
+        + Str("user_password", UserExistsPassword)
+        + I4("start_region_x", CreateUserRegionX)
+        + I4("start_region_y", CreateUserRegionY);
+
+    /// <summary>
+    /// The region the grid service answers at the default position. Its world
+    /// coordinates are the request's own, which is what makes it the region the
+    /// position lookup at 1201-1202 should have found; the pin never compares
+    /// them, it reads the row's id, so the case is one the stub answers rather
+    /// than one the pin resolves.
+    /// </summary>
+    static GridRegion CreateUserHome()
+    {
+        var home = new GridRegion();
+        home.RegionID = new UUID(CreateUserHomeRegion);
+        home.ScopeID = new UUID(CreateUserRegionScope);
+        home.RegionName = "HomeRegion";
+        home.RegionLocX = CreateUserRegionX * 256;
+        home.RegionLocY = CreateUserRegionY * 256;
+        return home;
+    }
+
+    /// <summary>The region the grid's default list answers.</summary>
+    static GridRegion CreateUserDefaultRegionRow()
+    {
+        var region = new GridRegion();
+        region.RegionID = new UUID(CreateUserDefaultRegion);
+        region.ScopeID = new UUID(CreateUserRegionScope);
+        region.RegionName = "DefaultRegion";
+        region.RegionLocX = CreateUserRegionX * 256;
+        region.RegionLocY = CreateUserRegionY * 256;
+        return region;
+    }
+
+    /// <summary>
+    /// The cases, in the order the fixture records them: the minimal request
+    /// that creates the account, the three shapes of the email member, the alias
+    /// method name, the position the grid holds no region for and the position
+    /// that asks for none, the ways the two check helpers refuse the request,
+    /// the three ways a service answers false, and the two member types the
+    /// <c>(string)</c> cast at 1194 refuses. Those last two are appended rather
+    /// than set beside the other email shapes so the positions the earlier cases
+    /// hold — which the found record cites — do not move.
+    /// </summary>
+    static IEnumerable<CreateUserSeed> CreateUserSeeds()
+    {
+        var baseMembers = CreateUserBase();
+        var home = CreateUserHome();
+        var defaults = new List<GridRegion> { CreateUserDefaultRegionRow() };
+        var taken = ("Alpha", "Avatar", new UUID(CreateUserTakenPrincipal));
+
+        yield return new CreateUserSeed
+        {
+            Label = "the minimal request creates the account, homes it on the region at its position and fills its inventory",
+            Members = baseMembers,
+            Home = home,
+        };
+        yield return new CreateUserSeed
+        {
+            Label = "the email member is carried into the new account",
+            Members = baseMembers + Str("user_email", "alpha.avatar@example.test"),
+            Home = home,
+        };
+        // `requestData.Contains("user_email")` at 1193 is a presence test, so the
+        // empty member takes the assignment; the deserializer boxes an empty
+        // `<string></string>` as the null a `<nil/>` boxes as, so the account's
+        // email is null and its cell is skipped, where the absent keeps its `""`.
+        yield return new CreateUserSeed
+        {
+            Label = "the email member present and empty boxes as a null, not as an empty string",
+            Members = baseMembers + Str("user_email", ""),
+            Home = home,
+        };
+        yield return new CreateUserSeed
+        {
+            Label = "the email member nil casts to a null email",
+            Members = baseMembers + Raw("user_email", "<nil/>"),
+            Home = home,
+        };
+        yield return new CreateUserSeed
+        {
+            Label = "the alias method name reaches the same body and answers the same",
+            Method = "admin_create_user_email",
+            Members = baseMembers,
+            Home = home,
+        };
+        // The conversion at 1189-1190 is `Convert.ToUInt32(object)`, so a string
+        // member converts and an integer member casts; the two spellings reach
+        // `GetRegionByPosition` as the same position. `create-region.json` and
+        // `ini.json` carry the converter's other faces.
+        yield return new CreateUserSeed
+        {
+            Label = "the region coordinates as string members convert to the same position",
+            Members = baseMembers
+                .Replace(I4("start_region_x", CreateUserRegionX), "")
+                .Replace(I4("start_region_y", CreateUserRegionY), "")
+                + Str("start_region_x", CreateUserRegionX.ToString(CultureInfo.InvariantCulture))
+                + Str("start_region_y", CreateUserRegionY.ToString(CultureInfo.InvariantCulture)),
+            Home = home,
+        };
+        yield return new CreateUserSeed
+        {
+            Label = "a name the account service already holds is refused and the method throws",
+            Members = baseMembers,
+            Home = home,
+            Taken = taken,
+        };
+        yield return new CreateUserSeed
+        {
+            Label = "no region at the position warns and the grid's default region becomes the home",
+            Members = baseMembers,
+            DefaultRegions = defaults,
+        };
+        // The last link of the home fallback. 0, 0 is the one position the pin
+        // treats as "no region asked for" and so warns about nothing (1203), and
+        // an empty default list leaves `homeRegionID` zero at 2600, so 2603-2604
+        // take the scene's own region id. `GetDefaultRegions` is still called:
+        // the guard at 2597 tests the resolved id, not the request's position.
+        yield return new CreateUserSeed
+        {
+            Label = "the zero position warns of nothing, and with no default region either the scene's own region becomes the home",
+            Members = baseMembers
+                .Replace(I4("start_region_x", CreateUserRegionX), I4("start_region_x", 0))
+                .Replace(I4("start_region_y", CreateUserRegionY), I4("start_region_y", 0)),
+        };
+        yield return new CreateUserSeed
+        {
+            Label = "the first name is missing",
+            Members = baseMembers.Replace(Str("user_firstname", "Alpha"), ""),
+        };
+        yield return new CreateUserSeed
+        {
+            Label = "the last name is missing",
+            Members = baseMembers.Replace(Str("user_lastname", "Avatar"), ""),
+        };
+        yield return new CreateUserSeed
+        {
+            Label = "the password is missing",
+            Members = baseMembers.Replace(Str("user_password", UserExistsPassword), ""),
+        };
+        yield return new CreateUserSeed
+        {
+            Label = "the first name is empty",
+            Members = baseMembers.Replace(Str("user_firstname", "Alpha"), Str("user_firstname", "")),
+        };
+        yield return new CreateUserSeed
+        {
+            Label = "the start region x is missing",
+            Members = baseMembers.Replace(I4("start_region_x", CreateUserRegionX), ""),
+        };
+        yield return new CreateUserSeed
+        {
+            Label = "the account store refuses the new account",
+            Members = baseMembers,
+            Home = home,
+            StoreResult = false,
+        };
+        yield return new CreateUserSeed
+        {
+            Label = "the home the grid user service refuses is warned about",
+            Members = baseMembers,
+            Home = home,
+            HomeResult = false,
+        };
+        yield return new CreateUserSeed
+        {
+            Label = "the inventory the inventory service refuses to create is warned about",
+            Members = baseMembers,
+            Home = home,
+            InventoryResult = false,
+        };
+        // The `(string)` cast at 1194 casts the boxed member directly, so a member
+        // the deserializer boxes as anything but a string or a null throws the
+        // runtime's own cast fault — before the scene is read at 1196 and the home
+        // looked up at 1201, which is why both cases record no service call. Two
+        // types are recorded and not one because the fault text names the boxed
+        // type: a second face is what tells a port that derives that text from the
+        // value it was given from one that spells a single type's text for every
+        // case. The empty and nil faces above are the two the cast accepts.
+        yield return new CreateUserSeed
+        {
+            Label = "the email member a boolean boxes is refused by the string cast",
+            Members = baseMembers + Raw("user_email", "<boolean>1</boolean>"),
+        };
+        yield return new CreateUserSeed
+        {
+            Label = "the email member an integer boxes is refused by the string cast",
+            Members = baseMembers + Raw("user_email", "<i4>5</i4>"),
+        };
+        // The two faces of an inventory step that cannot answer. Appended for the
+        // same reason as the cast faults above: the positions the earlier cases
+        // hold, which the found record cites, do not move.
+        //
+        // The first is the scene, not the service. `CreateUser` reads all five
+        // services at 2564-2568 before it looks a name up at 2570, and
+        // `Scene.InventoryService` throws when no module registered one
+        // (Scene.cs 636-651) rather than answering null, so the guard at 2610
+        // never runs: the create fails before the lookup, stores no account row,
+        // and a name that is already taken fails the same way. The position
+        // lookup at 1201 still runs, so the recording carries that one call and
+        // no account call.
+        yield return new CreateUserSeed
+        {
+            Label = "a scene with no inventory module fails the create before the account lookup",
+            Members = baseMembers,
+            Home = home,
+            NoInventoryService = true,
+        };
+        // The second is the post. `CreateUserInventory` reaches
+        // `MakePostDicRequest`, which rethrows after a transport failure or a
+        // non-success status (XInventoryServicesConnector.cs 835-847) and which
+        // `CreateUser` does not catch, so the account is already stored and the
+        // home already written when the method fails. `CheckReturn` false (132-146)
+        // is the other face and is the case above it: it warns and the method
+        // still succeeds.
+        yield return new CreateUserSeed
+        {
+            Label = "the inventory post failing at the transport fails the method after the account is stored",
+            Members = baseMembers,
+            Home = home,
+            InventoryThrows = true,
+        };
+    }
+
+    /// <summary>
+    /// One create-user case: the request it posts and the answers the scene's
+    /// services give. <see cref="CreateUserSeeds"/> builds them.
+    /// </summary>
+    public sealed class CreateUserSeed
+    {
+        public string Label = "";
+
+        /// <summary>
+        /// The registered method name the request carries. Both
+        /// <c>admin_create_user</c> (144) and <c>admin_create_user_email</c>
+        /// (145) reach <c>XmlRpcCreateUserMethod</c>, and the body reads no
+        /// name, so one case carries the second.
+        /// </summary>
+        public string Method = "admin_create_user";
+
+        /// <summary>The members beyond the password.</summary>
+        public string Members = "";
+
+        /// <summary>The region <c>GetRegionByPosition</c> answers, or null for none.</summary>
+        public GridRegion Home;
+
+        /// <summary>The list <c>GetDefaultRegions</c> answers.</summary>
+        public List<GridRegion> DefaultRegions = new();
+
+        /// <summary>The name the account service already holds, and the principal it gives.</summary>
+        public (string First, string Last, UUID Principal)? Taken;
+
+        /// <summary>What <c>StoreUserAccount</c> answers (2582).</summary>
+        public bool StoreResult = true;
+
+        /// <summary>What <c>SetHome</c> answers (2606).</summary>
+        public bool HomeResult = true;
+
+        /// <summary>What <c>CreateUserInventory</c> answers (2612).</summary>
+        public bool InventoryResult = true;
+
+        /// <summary>
+        /// Leaves <c>m_InventoryService</c> unset, so the scene's own getter throws
+        /// at <c>CreateUser</c> 2568 — the read that precedes the account lookup at
+        /// 2570 and the store at 2582 — instead of answering the proxy. This is the
+        /// scene Ferroan's empty <c>[InventoryService] InventoryServerURI</c> is:
+        /// the key is optional and no client is built for it.
+        /// </summary>
+        public bool NoInventoryService;
+
+        /// <summary>
+        /// What <c>CreateUserInventory</c> raises in place of an answer: the
+        /// rethrow <c>MakePostDicRequest</c> makes after a transport failure or a
+        /// non-success status (XInventoryServicesConnector.cs 835-847), which
+        /// <c>CreateUser</c> does not catch.
+        /// </summary>
+        public bool InventoryThrows;
+    }
+
+    // -------------------------------------------------------------------- acl
+
+    /// <summary>The password every access-list case carries, as the checks require.</summary>
+    public const string AclPassword = "s3cret-pass";
+
+    /// <summary>
+    /// The scope id the fixture scenes carry. <c>XmlRpcAccessListAdd</c> reads
+    /// <c>scene.RegionInfo.ScopeID</c> at 2015,
+    /// <c>XmlRpcAccessListRemove</c> at 2064 and
+    /// <c>XmlRpcAccessListList</c> at 2115 and hands it to the account lookup,
+    /// so a recording that names it says which scope the answer came from.
+    /// </summary>
+    public const string AclScope = "00000000-0000-4000-8000-000000000d02";
+
+    /// <summary>The fixture region's id.</summary>
+    public const string AclRegionId = "00000698-0000-4000-8000-000000000001";
+
+    /// <summary>The second region the reload walk reaches.</summary>
+    public const string AclSecondId = "00000698-0000-4000-8000-000000000002";
+
+    /// <summary>The fixture region's name.</summary>
+    public const string AclRegionName = "Acl Fixture";
+
+    /// <summary>The second region's name.</summary>
+    public const string AclSecondName = "Acl Fixture Two";
+
+    /// <summary>The log lines the access-list cases capture.</summary>
+    static readonly CapturingLoggerFactory s_aclLogs = new();
+
+    /// <summary>The three principals the cases act with.</summary>
+    static readonly UUID AclAlpha = UUID.Parse("00000000-0000-4000-8000-000000000a01");
+
+    static readonly UUID AclBeta = UUID.Parse("00000000-0000-4000-8000-000000000a02");
+
+    static readonly UUID AclGamma = UUID.Parse("00000000-0000-4000-8000-000000000a03");
+
+    /// <summary>
+    /// <c>acl.json</c> (Q698): the seven bodies P5.77b ports —
+    /// <c>XmlRpcAccessListClear</c> (1977-1997, registered as
+    /// <c>admin_acl_clear</c> at 157), <c>XmlRpcAccessListAdd</c> (1999-2046,
+    /// 158), <c>XmlRpcAccessListRemove</c> (2048-2096, 159),
+    /// <c>XmlRpcAccessListList</c> (2098-2127, 160), <c>XmlRpcEstateReload</c>
+    /// (2129-2143, 161), <c>XmlRpcRefreshSearch</c> (2310-2334, 164) and
+    /// <c>XmlRpcRefreshMap</c> (2336-2363, 165) — each run through the
+    /// plugin's own <c>InvokeXmlRpcMethod</c> (215-242) over a real pinned
+    /// <c>Scene</c>, so every reply here is what the server answers and a throw
+    /// inside the body lands in the pin's catch (232-239) rather than in the
+    /// fixture. Each case records the reply's bytes and members, the log lines,
+    /// the calls its services took, the estate every scene in the manager holds
+    /// afterwards, and whether a module the body asks the scene for was there.
+    ///
+    /// <para>
+    /// What the recording normalises, each because the pin's own order is not
+    /// reproducible between runs. <c>XmlRpcAccessListAdd</c> 2019 and
+    /// <c>XmlRpcAccessListRemove</c> 2069 walk
+    /// <c>((Hashtable)requestData["users"]).Values</c>, and a
+    /// <c>Hashtable</c> enumerates in an order this fixture cannot fix, so the
+    /// service calls and the <c>LogDebug</c> line at 2026 are recorded sorted
+    /// into arrays of their own, the ordered log array carries the Information
+    /// lines and the catch's line alone, and the two cases that make a lookup
+    /// throw name one user only. <c>XmlRpcRefreshMap</c> 2351 hands the upload
+    /// to <c>Util.FireAndForget</c>, so the run sets the pin's own
+    /// <c>RegressionTest</c> hook (Util.cs 104 and 3379-3387), which fires the
+    /// call on this thread and, on the way, fixes the thread's culture to en-US;
+    /// the case reads the module's calls after the reply rather than whenever a
+    /// pool thread gets to them, and this method puts the culture back with the
+    /// other two. <c>XmlRpcAccessListList</c> 2111-2124 builds its <c>users</c>
+    /// reply as a <c>Hashtable</c>, which <see cref="Serialize"/>'s
+    /// <see cref="Ordered"/> already puts into ordinal key order.
+    /// </para>
+    /// </summary>
+    static JsonNode AclCases(string revision)
+    {
+        var logger = LoggerProvider.LoggerFactory;
+        var fire = Util.FireAndForgetMethod;
+        // The regression hook does not leave the thread as it found it: the path
+        // it selects at Util.cs 3379-3387 wraps the posted call in
+        // `Culture.SetCurrentCulture()`, which fixes this thread's culture to
+        // en-US and keeps it. A section recorded after this one reads the ambient
+        // culture and would write a name of its own into its fixture, so the
+        // culture goes back with the other two.
+        var culture = CultureInfo.CurrentCulture;
+        try
+        {
+            LoggerProvider.LoggerFactory = s_aclLogs;
+            // The enum, not the field of the same name inside `Util`: the pin's
+            // own hook, which runs the posted call on this thread instead of a
+            // pool thread, so the recorded reply already carries the upload.
+            Util.FireAndForgetMethod = FireAndForgetMethod.RegressionTest;
+            var root = new JsonObject
+            {
+                ["revision"] = revision,
+                ["scope_id"] = AclScope,
+                ["region_id"] = AclRegionId,
+                ["region_name"] = AclRegionName,
+                ["fire_and_forget"] = "RegressionTest",
+            };
+            var cases = new JsonArray();
+            foreach (var spec in AclSeeds())
+                cases.Add(AclCase(spec));
+            root["cases"] = cases;
+            return root;
+        }
+        finally
+        {
+            LoggerProvider.LoggerFactory = logger;
+            Util.FireAndForgetMethod = fire;
+            CultureInfo.CurrentCulture = culture;
+        }
+    }
+
+    /// <summary>One case: a fresh scene, one request, and what came back.</summary>
+    static JsonObject AclCase(AclSeed spec)
+    {
+        var region = new RegionInfo
+        {
+            RegionName = AclRegionName,
+            RegionID = new UUID(AclRegionId),
+            ScopeID = new UUID(AclScope),
+        };
+        region.Persistent = spec.Persistent;
+        var scene = new Scene(region);
+        if (spec.Seeded.Length > 0)
+            scene.RegionInfo.EstateSettings.EstateAccess = spec.Seeded;
+
+        var accounts = new AclAccountService();
+        foreach (var (first, last, principal) in spec.Accounts)
+            accounts.ByName[(first, last)] = principal;
+        foreach (var (principal, first, last) in spec.ById)
+            accounts.ById[principal] = (first, last);
+        // The case whose account service does not answer swaps the stub for the
+        // pin's own connector, whose failure path is the one a region meets in
+        // production; see <see cref="AclSeed.SilentAccounts"/>.
+        object accountService = spec.SilentAccounts
+            ? new OpenSim.Services.Connectors.UserAccountServicesConnector(string.Empty)
+            : accounts;
+        if (spec.HasAccountService)
+            SetField(scene, "m_UserAccountService", accountService);
+
+        // The two modules the refresh bodies ask the scene for. The search one
+        // carries a single member and is a class of its own; the map one is a
+        // dispatch proxy over the pinned interface, because its second overload
+        // takes an `SKBitmap` this file has no reason to name.
+        var search = new AclSearchModule();
+        if (spec.SearchModule)
+            // The type argument is spelled out because the generic infers its key
+            // from the static type: a concrete variable would register under
+            // `AclSearchModule`, and the pin's request for `ISearchModule` would
+            // then find nothing and answer `success=false`.
+            scene.RegisterModuleInterface<ISearchModule>(search);
+
+        var mapCalls = new List<string>();
+        if (spec.MapModule)
+        {
+            var recorded = mapCalls;
+            scene.RegisterModuleInterface(SceneProxy.For<IMapImageUploadModule>((method, args) =>
+            {
+                if (method == "UploadMapTile" && args.Length == 1)
+                {
+                    var target = args[0] as IScene;
+                    recorded.Add(
+                        $"UploadMapTile {target?.RegionInfo?.RegionName} {target?.RegionInfo?.RegionID}");
+                    return null;
+                }
+
+                throw new NotSupportedException(
+                    $"IMapImageUploadModule.{method} is not part of the access-list fixture");
+            }));
+        }
+
+        // Every scene the manager holds, in the order the case seeded them, with
+        // the estate object each one carried before the call: the reload walk
+        // replaces the object, the access-list bodies act on the one they hold.
+        // `Seed` is that object's allow list read here, before the call, and
+        // recorded beside the after-state: the bodies assign onto this very
+        // object, so a reader cannot recover the seed from `access` alone, and a
+        // case that adds or removes counts from a list it did not name.
+        var scene_seed = Ids(scene.RegionInfo.EstateSettings.EstateAccess);
+        var scenes = new List<(string Label, Scene Scene, EstateSettings Before, JsonNode Seed)>
+        {
+            (AclRegionName, scene, scene.RegionInfo.EstateSettings, scene_seed),
+        };
+        var estates = new StubEstateService { ThrowsOnStore = spec.ThrowsOnStore };
+        if (spec.Stored is not null)
+            estates.ByRegion[region.RegionID] = spec.Stored;
+        foreach (var (id, name, stored) in spec.Others)
+        {
+            var other = new RegionInfo
+            {
+                RegionName = name,
+                RegionID = id,
+                ScopeID = new UUID(AclScope),
+            };
+            var otherScene = new Scene(other);
+            if (stored is not null)
+                otherScene.RegionInfo.EstateSettings.EstateAccess = stored.EstateAccess;
+            var other_seed = Ids(otherScene.RegionInfo.EstateSettings.EstateAccess);
+            scenes.Add((name, otherScene, otherScene.RegionInfo.EstateSettings, other_seed));
+            if (stored is not null)
+                estates.ByRegion[id] = stored;
+        }
+
+        var manager = new SceneManager();
+        foreach (var (_, one, _, _) in scenes)
+            manager.Add(one);
+        var plugin = Plugin(AclPassword, []);
+        typeof(RemoteAdminPlugin)
+            .GetField("m_application", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(plugin, new FixtureApplication(manager, spec.HasEstateService ? estates : null));
+
+        var body = Encoding.UTF8.GetBytes(
+            "<methodCall><methodName>" + spec.Method + "</methodName><params>"
+            + "<param><value><struct>" + Str("password", AclPassword) + spec.Members
+            + "</struct></value></param>"
+            + "<param><value><string>ignored</string></value></param>"
+            + "</params></methodCall>");
+        var request = Parse(body);
+        var caller = new IPEndPoint(IPAddress.Loopback, 50000);
+        // BaseHttpServer.HandleXmlRpcRequests 1220-1233 hands the handler the
+        // caller, the URL and the forwarded-for header as Params 1 to 3.
+        request.Params.Add(caller);
+        request.Params.Add(new Uri("http://192.0.2.1:9000/"));
+        request.Params.Add(null);
+
+        s_aclLogs.Lines.Clear();
+        accounts.Calls.Clear();
+        estates.Calls.Clear();
+        mapCalls.Clear();
+        var ran = new[] { false };
+        var reply = InvokeTrackedBody(plugin, request, caller, ran, spec.Body);
+        var bytes = Serialize(reply);
+        var error = (reply.Value as Hashtable)?["error"] as string;
+
+        var after = new JsonArray();
+        foreach (var (label, one, before, seed) in scenes)
+        {
+            after.Add(new JsonObject
+            {
+                ["label"] = label,
+                ["estate_id"] = (long)one.RegionInfo.EstateSettings.EstateID,
+                ["estate_name"] = one.RegionInfo.EstateSettings.EstateName,
+                ["seeded"] = seed,
+                ["access"] = Ids(one.RegionInfo.EstateSettings.EstateAccess),
+                ["swapped"] = !ReferenceEquals(before, one.RegionInfo.EstateSettings),
+            });
+        }
+
+        return new JsonObject
+        {
+            ["label"] = spec.Label,
+            ["method"] = spec.Method,
+            ["body"] = spec.Body,
+            ["request"] = Encoding.UTF8.GetString(body),
+            ["body_ran"] = ran[0],
+            ["reply_hex"] = Convert.ToHexStringLower(bytes),
+            ["reply"] = Encoding.UTF8.GetString(bytes),
+            ["reply_members"] = Members(reply),
+            ["logs"] = AclLines(s_aclLogs, error),
+            ["adding"] = AclAdding(s_aclLogs),
+            ["account_service"] = !spec.HasAccountService
+                ? "none"
+                : spec.SilentAccounts
+                    ? "UserAccountServicesConnector with an empty server URI"
+                    : "AclAccountService",
+            ["service_calls"] = Sorted(accounts.Calls),
+            ["estate_service_calls"] = Sorted(estates.Calls),
+            ["scenes"] = after,
+            ["search_refreshes"] = search.Refreshes,
+            ["map_calls"] = Sorted(mapCalls),
+            ["persistent"] = spec.Persistent,
+        };
+    }
+
+    /// <summary>
+    /// The log lines in the pin's order, minus the <c>LogDebug</c> ones, which
+    /// come from a <c>Hashtable</c> walk whose order is not reproducible and are
+    /// recorded sorted into <see cref="AclAdding"/> instead. Each entry carries
+    /// its level, because the port answers a level of its own and the recording
+    /// says which line the pin wrote at which level.
+    ///
+    /// The catch's line (234-235) carries the exception's stack trace after its
+    /// message, and the trace names this file's own line numbers and the
+    /// compiler's closure numbering, so it is cut here exactly as
+    /// <see cref="RadminLines"/> cuts it — against the reply's own
+    /// <c>error</c> member rather than trusted, so a cut that took too much of
+    /// one throws in the recording instead of reddening a replay that would read
+    /// it as an agreement.
+    /// </summary>
+    static JsonArray AclLines(CapturingLoggerFactory logs, string? error)
+    {
+        const string prefix = "[RADMIN]: ";
+        const string marker = " failed.  Exception ";
+        var array = new JsonArray();
+        foreach (var (level, line) in logs.Lines)
+        {
+            if (!line.StartsWith(prefix, StringComparison.Ordinal) || level == "Debug")
+                continue;
+            var text = line;
+            var cut = text.IndexOf(marker, StringComparison.Ordinal);
+            if (cut >= 0)
+            {
+                var message = text[(cut + marker.Length)..];
+                // .NET frames each stack line with three spaces and the word `at`.
+                var trace = message.IndexOf("   at ", StringComparison.Ordinal);
+                if (trace >= 0)
+                    message = message[..trace];
+                if (!string.Equals(message, error, StringComparison.Ordinal))
+                    throw new InvalidOperationException(
+                        $"the catch line's message half is {message.Length} characters "
+                        + $"and the reply's error member is {error?.Length.ToString() ?? "absent"}");
+                text = text[..cut] + marker + message;
+            }
+
+            array.Add(new JsonObject { ["level"] = level, ["text"] = text });
+        }
+
+        return array;
+    }
+
+    /// <summary>
+    /// The <c>LogDebug</c> lines <c>XmlRpcAccessListAdd</c> 2026 writes for each
+    /// name it resolved, sorted ordinal-ly: the body walks a
+    /// <c>Hashtable</c>'s <c>Values</c>, whose order is this process's and not
+    /// the next one's, and the line's own text carries the name and the region
+    /// so the sorted array says which names resolved without claiming an order.
+    /// </summary>
+    static JsonArray AclAdding(CapturingLoggerFactory logs)
+    {
+        const string prefix = "[RADMIN]: adding ";
+        var lines = new List<string>();
+        foreach (var (level, text) in logs.Lines)
+        {
+            if (level == "Debug" && text.StartsWith(prefix, StringComparison.Ordinal))
+                lines.Add(text);
+        }
+
+        lines.Sort(StringComparer.Ordinal);
+        var array = new JsonArray();
+        foreach (var line in lines)
+            array.Add(line);
+        return array;
+    }
+
+    /// <summary>One recorded call list, sorted ordinal-ly for the reason above.</summary>
+    static JsonArray Sorted(List<string> calls)
+    {
+        var ordered = new List<string>(calls);
+        ordered.Sort(StringComparer.Ordinal);
+        var array = new JsonArray();
+        foreach (var line in ordered)
+            array.Add(line);
+        return array;
+    }
+
+    /// <summary>One uuid per entry, in the order the pin's own array holds it.</summary>
+    static JsonArray Ids(UUID[] ids)
+    {
+        var array = new JsonArray();
+        foreach (var id in ids)
+            array.Add(id.ToString());
+        return array;
+    }
+
+    /// <summary>
+    /// The <c>users</c> member <c>XmlRpcAccessListAdd</c> tests at 2013 and casts
+    /// at 2017, and <c>XmlRpcAccessListRemove</c> at 2062 and 2067:
+    /// a struct the body casts to a <c>Hashtable</c> and walks by
+    /// <c>Values</c> alone, so the keys are the deserializer's own index strings
+    /// and carry nothing. No names gives the empty struct, which takes the
+    /// <c>Contains("users")</c> branch and adds or removes nothing.
+    /// </summary>
+    static string Users(params string[] names)
+    {
+        var builder = new StringBuilder("<member><name>users</name><value><struct>");
+        for (var index = 0; index < names.Length; index++)
+        {
+            builder.Append("<member><name>").Append(index)
+                .Append("</name><value><string>")
+                .Append(WebUtility.HtmlEncode(names[index]))
+                .Append("</string></value></member>");
+        }
+
+        return builder.Append("</struct></value></member>").ToString();
+    }
+
+    /// <summary>
+    /// One estate row for the service to answer, named so a recording can tell
+    /// the row it stored from the one the scene already held.
+    /// </summary>
+    static EstateSettings AclEstateRow(string name, uint id, params UUID[] access)
+    {
+        var settings = new EstateSettings { EstateName = name, EstateID = id };
+        if (access.Length > 0)
+            settings.EstateAccess = access;
+        return settings;
+    }
+
+    /// <summary>
+    /// The cases, in the order the fixture records them: the four list bodies
+    /// first, each with its answers and then its refusals, then the reload walk,
+    /// then the two refresh bodies. A refusal carries the members the pin set
+    /// before it threw, which is why <c>admin_acl_clear</c>'s three answer
+    /// <c>success</c> true and not false: 1984 sets it before
+    /// <c>CheckRegionParams</c> at 1986 and the catch at 237 adds
+    /// <c>success</c> false and <c>error</c> beside it, and a
+    /// <c>Hashtable</c> keeps one key, so the last write wins.
+    /// </summary>
+    static AclSeed[] AclSeeds()
+    {
+        var byName = Str("region_name", AclRegionName);
+        var byId = Str("region_id", AclRegionId);
+        var unknownId = Str("region_id", "00000698-0000-4000-8000-0000000000ff");
+        var unknownName = Str("region_name", "No Such Region");
+        const string alpha = "Alpha Avatar";
+        const string beta = "Beta Body";
+        const string gamma = "Gamma Ghost";
+        return
+        [
+            // ------------------------------------------------- admin_acl_clear
+            new()
+            {
+                Label = "clear empties a seeded list and stores it",
+                Method = "admin_acl_clear",
+                Body = "XmlRpcAccessListClear",
+                Members = byName,
+                Seeded = [AclAlpha, AclBeta],
+            },
+            new()
+            {
+                Label = "clear of an empty list still stores",
+                Method = "admin_acl_clear",
+                Body = "XmlRpcAccessListClear",
+                Members = byId,
+            },
+            new()
+            {
+                Label = "clear of a region whose estate is not persistent empties and stores nothing",
+                Method = "admin_acl_clear",
+                Body = "XmlRpcAccessListClear",
+                Members = byName,
+                Seeded = [AclAlpha],
+                Persistent = false,
+            },
+            new()
+            {
+                Label = "clear with no region parameter",
+                Method = "admin_acl_clear",
+                Body = "XmlRpcAccessListClear",
+                Members = "",
+                Seeded = [AclAlpha],
+            },
+            new()
+            {
+                Label = "clear with a region id the manager does not hold",
+                Method = "admin_acl_clear",
+                Body = "XmlRpcAccessListClear",
+                Members = unknownId,
+                Seeded = [AclAlpha],
+            },
+            new()
+            {
+                Label = "clear with a region name the manager does not hold",
+                Method = "admin_acl_clear",
+                Body = "XmlRpcAccessListClear",
+                Members = unknownName,
+                Seeded = [AclAlpha],
+            },
+
+            // --------------------------------------------------- admin_acl_add
+            new()
+            {
+                Label = "add one name the account service holds",
+                Method = "admin_acl_add",
+                Body = "XmlRpcAccessListAdd",
+                Members = byName + Users(alpha),
+                Accounts = [("Alpha", "Avatar", AclAlpha)],
+            },
+            new()
+            {
+                Label = "add two names and the service holds one",
+                Method = "admin_acl_add",
+                Body = "XmlRpcAccessListAdd",
+                Members = byName + Users(alpha, beta),
+                Accounts = [("Alpha", "Avatar", AclAlpha)],
+            },
+            new()
+            {
+                Label = "add a user who is on the list already",
+                Method = "admin_acl_add",
+                Body = "XmlRpcAccessListAdd",
+                Members = byName + Users(alpha),
+                Seeded = [AclAlpha],
+                Accounts = [("Alpha", "Avatar", AclAlpha)],
+            },
+            new()
+            {
+                Label = "add with no users member",
+                Method = "admin_acl_add",
+                Body = "XmlRpcAccessListAdd",
+                Members = byName,
+                Seeded = [AclAlpha],
+                Accounts = [("Alpha", "Avatar", AclAlpha)],
+            },
+            new()
+            {
+                Label = "add an empty users struct",
+                Method = "admin_acl_add",
+                Body = "XmlRpcAccessListAdd",
+                Members = byName + Users(),
+                Seeded = [AclAlpha],
+            },
+            new()
+            {
+                Label = "add a name that is one word",
+                Method = "admin_acl_add",
+                Body = "XmlRpcAccessListAdd",
+                // One word, so the split yields a single part and the pin reads
+                // the second one out of range before it asks the service
+                // anything: no account is needed for the case to mean what it says.
+                Members = byName + Users("Cherub"),
+            },
+            new()
+            {
+                Label = "add a name with two spaces between its halves",
+                Method = "admin_acl_add",
+                Body = "XmlRpcAccessListAdd",
+                // 2021's `name.Split()` takes no argument, so it splits on the
+                // character set `char.IsWhiteSpace` reads and **keeps the empty
+                // parts** — measured against the pinned runtime, not read off the
+                // docs. Two spaces therefore yield three parts, the pin reads the
+                // first two and asks for a last name that is empty, the account
+                // the service does hold is never found, and the add answers 0 with
+                // no error (TB450). The name below is the one the service holds, so
+                // the case records the miss and not a service that lacks the row.
+                Members = byName + Users("Dee  Deep"),
+                Accounts = [("Dee", "Deep", AclGamma)],
+            },
+            new()
+            {
+                Label = "add a name whose halves are separated by a tab",
+                Method = "admin_acl_add",
+                Body = "XmlRpcAccessListAdd",
+                // The same split, and the other face of it: a tab is whitespace, so
+                // the two halves do resolve and the add succeeds. Together the two
+                // cases fix the separator set rather than one character.
+                Members = byName + Users("Eve\tEvette"),
+                Accounts = [("Eve", "Evette", AclGamma)],
+            },
+            new()
+            {
+                Label = "add a name with an empty first half",
+                Method = "admin_acl_add",
+                Body = "XmlRpcAccessListAdd",
+                // A leading space yields an empty first part and the same miss as
+                // two spaces between, from the other end.
+                Members = byName + Users(" Frank"),
+                Accounts = [("Frank", "Field", AclGamma)],
+            },
+            new()
+            {
+                Label = "add where the account service does not answer",
+                Method = "admin_acl_add",
+                Body = "XmlRpcAccessListAdd",
+                Members = byName + Users(gamma),
+                Seeded = [AclBeta],
+                SilentAccounts = true,
+            },
+            new()
+            {
+                Label = "add where the estate service throws on the store, after the list changed",
+                Method = "admin_acl_add",
+                Body = "XmlRpcAccessListAdd",
+                Members = byName + Users(alpha),
+                Seeded = [AclBeta],
+                Accounts = [("Alpha", "Avatar", AclAlpha)],
+                ThrowsOnStore = true,
+            },
+            new()
+            {
+                Label = "add on a scene that carries no account service",
+                Method = "admin_acl_add",
+                Body = "XmlRpcAccessListAdd",
+                Members = byName + Users(alpha),
+                HasAccountService = false,
+            },
+            new()
+            {
+                Label = "add with the region's estate not persistent",
+                Method = "admin_acl_add",
+                Body = "XmlRpcAccessListAdd",
+                Members = byName + Users(alpha),
+                Accounts = [("Alpha", "Avatar", AclAlpha)],
+                Persistent = false,
+            },
+            new()
+            {
+                Label = "add with no region parameter",
+                Method = "admin_acl_add",
+                Body = "XmlRpcAccessListAdd",
+                Members = "",
+                Accounts = [("Alpha", "Avatar", AclAlpha)],
+            },
+            new()
+            {
+                Label = "add with a region name the manager does not hold",
+                Method = "admin_acl_add",
+                Body = "XmlRpcAccessListAdd",
+                Members = unknownName,
+                Accounts = [("Alpha", "Avatar", AclAlpha)],
+            },
+
+            // ------------------------------------------------ admin_acl_remove
+            new()
+            {
+                Label = "remove one name that is on the list",
+                Method = "admin_acl_remove",
+                Body = "XmlRpcAccessListRemove",
+                Members = byName + Users(alpha),
+                Seeded = [AclAlpha, AclBeta],
+                Accounts = [("Alpha", "Avatar", AclAlpha)],
+            },
+            new()
+            {
+                Label = "remove a name that is not on the list",
+                Method = "admin_acl_remove",
+                Body = "XmlRpcAccessListRemove",
+                Members = byName + Users(beta),
+                Seeded = [AclAlpha],
+                Accounts = [("Beta", "Body", AclBeta)],
+            },
+            new()
+            {
+                Label = "remove the same name twice",
+                Method = "admin_acl_remove",
+                Body = "XmlRpcAccessListRemove",
+                Members = byName + Users(alpha, alpha),
+                Seeded = [AclAlpha, AclBeta],
+                Accounts = [("Alpha", "Avatar", AclAlpha)],
+            },
+            new()
+            {
+                Label = "remove with no users member",
+                Method = "admin_acl_remove",
+                Body = "XmlRpcAccessListRemove",
+                Members = byName,
+                Seeded = [AclAlpha],
+            },
+            new()
+            {
+                Label = "remove where the account service does not answer",
+                Method = "admin_acl_remove",
+                Body = "XmlRpcAccessListRemove",
+                Members = byName + Users(gamma),
+                Seeded = [AclAlpha, AclBeta],
+                SilentAccounts = true,
+            },
+            new()
+            {
+                Label = "remove where the estate service throws on the store, after the list changed",
+                Method = "admin_acl_remove",
+                Body = "XmlRpcAccessListRemove",
+                Members = byName + Users(alpha),
+                Seeded = [AclAlpha, AclBeta],
+                Accounts = [("Alpha", "Avatar", AclAlpha)],
+                ThrowsOnStore = true,
+            },
+            new()
+            {
+                Label = "remove with no region parameter",
+                Method = "admin_acl_remove",
+                Body = "XmlRpcAccessListRemove",
+                Members = "",
+                Seeded = [AclAlpha],
+            },
+
+            // -------------------------------------------------- admin_acl_list
+            new()
+            {
+                Label = "list a seeded list whose rows the service holds",
+                Method = "admin_acl_list",
+                Body = "XmlRpcAccessListList",
+                Members = byName,
+                Seeded = [AclAlpha, AclBeta],
+                ById = [(AclAlpha, "Alpha", "Avatar"), (AclBeta, "Beta", "Body")],
+            },
+            new()
+            {
+                Label = "list a seeded list whose ids the service holds no row for",
+                Method = "admin_acl_list",
+                Body = "XmlRpcAccessListList",
+                Members = byName,
+                Seeded = [AclGamma],
+            },
+            new()
+            {
+                Label = "list an empty list",
+                Method = "admin_acl_list",
+                Body = "XmlRpcAccessListList",
+                Members = byName,
+            },
+            new()
+            {
+                Label = "list on a scene that carries no account service",
+                Method = "admin_acl_list",
+                Body = "XmlRpcAccessListList",
+                Members = byName,
+                Seeded = [AclAlpha],
+                HasAccountService = false,
+            },
+            new()
+            {
+                Label = "list with no region parameter",
+                Method = "admin_acl_list",
+                Body = "XmlRpcAccessListList",
+                Members = "",
+                Seeded = [AclAlpha],
+                ById = [(AclAlpha, "Alpha", "Avatar")],
+            },
+
+            // ---------------------------------------------- admin_estate_reload
+            new()
+            {
+                Label = "reload replaces every scene's estate from the service",
+                Method = "admin_estate_reload",
+                Body = "XmlRpcEstateReload",
+                Members = byName,
+                Seeded = [AclAlpha],
+                Stored = AclEstateRow("Reloaded", 431, AclBeta),
+                Others = [(new UUID(AclSecondId), AclSecondName, AclEstateRow("Second", 432, AclGamma))],
+            },
+            new()
+            {
+                Label = "reload of a region the service holds no row for installs a fresh estate",
+                Method = "admin_estate_reload",
+                Body = "XmlRpcEstateReload",
+                Members = byName,
+                Seeded = [AclAlpha],
+                Others = [(new UUID(AclSecondId), AclSecondName, null)],
+            },
+            new()
+            {
+                Label = "reload with no estate service on the application",
+                Method = "admin_estate_reload",
+                Body = "XmlRpcEstateReload",
+                Members = byName,
+                HasEstateService = false,
+            },
+            new()
+            {
+                Label = "reload never reads the request, so an unknown region still reloads",
+                Method = "admin_estate_reload",
+                Body = "XmlRpcEstateReload",
+                Members = unknownId,
+                Seeded = [AclAlpha],
+                Stored = AclEstateRow("Reloaded", 431, AclBeta),
+            },
+
+            // --------------------------------------------- admin_refresh_search
+            new()
+            {
+                Label = "refresh search on a scene that holds no module",
+                Method = "admin_refresh_search",
+                Body = "XmlRpcRefreshSearch",
+                Members = byName,
+            },
+            new()
+            {
+                Label = "refresh search on a scene that holds a module",
+                Method = "admin_refresh_search",
+                Body = "XmlRpcRefreshSearch",
+                Members = byId,
+                SearchModule = true,
+            },
+            new()
+            {
+                Label = "refresh search with no region parameter",
+                Method = "admin_refresh_search",
+                Body = "XmlRpcRefreshSearch",
+                Members = "",
+            },
+            new()
+            {
+                Label = "refresh search with a region id the manager does not hold",
+                Method = "admin_refresh_search",
+                Body = "XmlRpcRefreshSearch",
+                Members = unknownId,
+            },
+
+            // ------------------------------------------------- admin_refresh_map
+            new()
+            {
+                Label = "refresh map on a scene that holds no module",
+                Method = "admin_refresh_map",
+                Body = "XmlRpcRefreshMap",
+                Members = byName,
+            },
+            new()
+            {
+                Label = "refresh map on a scene that holds a module",
+                Method = "admin_refresh_map",
+                Body = "XmlRpcRefreshMap",
+                Members = byId,
+                MapModule = true,
+            },
+            new()
+            {
+                Label = "refresh map with no region parameter",
+                Method = "admin_refresh_map",
+                Body = "XmlRpcRefreshMap",
+                Members = "",
+            },
+            new()
+            {
+                Label = "refresh map with a region name the manager does not hold",
+                Method = "admin_refresh_map",
+                Body = "XmlRpcRefreshMap",
+                Members = unknownName,
+            },
+
+            // The split's separator set, appended last rather than placed with
+            // the other `admin_acl_add` cases so the indices the crate entry,
+            // this README and the replay's skip list cite do not move.
+            new()
+            {
+                Label = "add a name whose halves are separated by a non-breaking space",
+                Method = "admin_acl_add",
+                Body = "XmlRpcAccessListAdd",
+                // 2021's split reads the set `char.IsWhiteSpace` reads and
+                // U+00A0 is in it, so the two halves resolve and the add
+                // succeeds; a reader that took the character as an ordinary one
+                // would leave a single part and answer case 11's out-of-range
+                // error. Measured at the pin: the deserializer boxes the name
+                // and splits on it, and `Users`' own `HtmlEncode` writes the
+                // character as the reference `&#160;`, which the deserializer
+                // decodes back. A body carrying U+001C never reaches the body at
+                // all — the deserializer refuses it — so that face is recorded
+                // in the crate entry and not as a case.
+                Members = byName + Users("Hank\u00A0Handset"),
+                Accounts = [("Hank", "Handset", AclAlpha)],
+            },
+        ];
+    }
+
+    /// <summary>
+    /// One access-list case: the request it posts and the scene and services it
+    /// runs against. <see cref="AclSeeds"/> builds them.
+    /// </summary>
+    public sealed class AclSeed
+    {
+        public required string Label { get; init; }
+
+        /// <summary>The registered name, which the request's own method name carries.</summary>
+        public required string Method { get; init; }
+
+        /// <summary>The private body's name, which <see cref="InvokeTrackedBody"/> looks up.</summary>
+        public required string Body { get; init; }
+
+        /// <summary>The members beyond the password, as raw markup.</summary>
+        public required string Members { get; init; }
+
+        /// <summary>The estate access list the fixture region carries before the call.</summary>
+        public UUID[] Seeded { get; init; } = [];
+
+        /// <summary>
+        /// The accounts the service answers by name and the principal each gives.
+        /// A name it holds no row for is a miss, which is the answer a real
+        /// service gives for a stranger.
+        /// </summary>
+        public (string First, string Last, UUID Principal)[] Accounts { get; init; } = [];
+
+        /// <summary>
+        /// The accounts the service answers by principal id, each with the two
+        /// name halves <c>XmlRpcAccessListList</c> 2119 writes into its
+        /// reply.
+        /// </summary>
+        public (UUID Principal, string First, string Last)[] ById { get; init; } = [];
+
+        /// <summary>
+        /// True to swap the stub for the pin's own
+        /// <c>UserAccountServicesConnector</c> at an empty server URI, as the
+        /// user-exists fixture's silent case does: an empty URI leaves the POST's
+        /// target relative, the connector's catch takes whatever comes of it
+        /// (<c>UserAccountServicesConnector.cs</c> 382-385), and
+        /// <c>SendAndGetReply</c> hands the method a null account at 398. That
+        /// null is what a production region meets when the account service does
+        /// not answer, and it is byte-identical to a name the service holds no row
+        /// for, so the case records what the bodies do with it — the skip at
+        /// 2023-2027 and 2073-2076 — and not a throw. A stub that threw would
+        /// record the catch at 232-239 answering a method the production
+        /// connector cannot fail. Nothing here reaches the network.
+        /// </summary>
+        public bool SilentAccounts { get; init; }
+
+        /// <summary>
+        /// True to make the estate service throw on the store. The four list
+        /// bodies assign the estate's list and only then store it, so this is the
+        /// one place where a request that fails leaves a change behind: the scene
+        /// holds the new list and the database never saw it.
+        /// </summary>
+        public bool ThrowsOnStore { get; init; }
+
+        /// <summary>False to leave the scene without an account service at all.</summary>
+        public bool HasAccountService { get; init; } = true;
+
+        /// <summary>False to leave the region's <c>Persistent</c> false.</summary>
+        public bool Persistent { get; init; } = true;
+
+        /// <summary>True to register an <c>ISearchModule</c> on the scene.</summary>
+        public bool SearchModule { get; init; }
+
+        /// <summary>True to register an <c>IMapImageUploadModule</c> on the scene.</summary>
+        public bool MapModule { get; init; }
+
+        /// <summary>False to leave the application without an estate service.</summary>
+        public bool HasEstateService { get; init; } = true;
+
+        /// <summary>
+        /// The estate row the service answers for the fixture region, or null
+        /// when it holds none and answers a fresh <c>EstateSettings</c>.
+        /// </summary>
+        public EstateSettings Stored { get; init; }
+
+        /// <summary>
+        /// The other scenes the manager holds, each with the row the service
+        /// answers for it. <c>XmlRpcEstateReload</c> 2136-2138 walks every scene
+        /// in the manager and reads no region parameter, so a case that carries
+        /// one shows what the walk did to all of them.
+        /// </summary>
+        public (UUID Id, string Name, EstateSettings Stored)[] Others { get; init; } = [];
+    }
 
     // ---------------------------------------------------------------- create region
 
@@ -8207,11 +9995,22 @@ sealed class StubEstateService : IEstateDataService
     public List<EstateSettings> LoadEstateSettingsAll() =>
         throw new NotSupportedException("LoadEstateSettingsAll is not part of the create fixture");
 
+    /// <summary>
+    /// Set by the access-list fixture's store cases. The clear, add and remove
+    /// bodies assign the estate's list and only then store it, so a store that
+    /// throws leaves the scene holding a list the database never saw — the only
+    /// place in those bodies where half a request leaves a change behind.
+    /// </summary>
+    public bool ThrowsOnStore { get; set; }
+
     public void StoreEstateSettings(EstateSettings es)
     {
         ById[es.EstateID] = es;
-        Calls.Add(
-            $"StoreEstateSettings id={es.EstateID} name={es.EstateName} owner={es.EstateOwner} public={es.PublicAccess}");
+        var line =
+            $"StoreEstateSettings id={es.EstateID} name={es.EstateName} owner={es.EstateOwner} public={es.PublicAccess}";
+        Calls.Add(ThrowsOnStore ? line + " -> threw" : line);
+        if (ThrowsOnStore)
+            throw new InvalidOperationException("the estate service is unreachable");
     }
 
     public List<int> GetEstatesByOwner(UUID ownerID) =>
@@ -8253,16 +10052,37 @@ sealed class StubEstateService : IEstateDataService
 
 /// <summary>
 /// The recording <c>IUserAccountService</c>: the two lookups the estate-owner
-/// branch makes answer from the case's seeded state, and everything else
-/// throws, so an unnoticed dependency cannot pass silently.
+/// branch makes and the one store <c>CreateUser</c> (2582) makes answer from
+/// the case's seeded state, and everything else throws, so an unnoticed
+/// dependency cannot pass silently.
 /// </summary>
 sealed class StubAccountService : IUserAccountService
 {
-    public List<string> Calls { get; } = new();
+    /// <summary>
+    /// Where the calls land. Settable so a case whose body reaches several
+    /// services can hand every one of them the same list and record the order
+    /// the pin made them in; <c>CreateUser</c> (2561-2629) interleaves the
+    /// account, authentication, grid and inventory services, so a per-stub list
+    /// concatenated after the call would report an order the pin never used.
+    /// </summary>
+    public List<string> Calls { get; set; } = new();
 
     public Dictionary<UUID, UUID> ById { get; } = new();
 
     public Dictionary<(string, string), UUID> ByName { get; } = new();
+
+    /// <summary>What the next <c>StoreUserAccount</c> answers.</summary>
+    public bool StoreResult { get; set; } = true;
+
+    /// <summary>The account the last <c>StoreUserAccount</c> received, or null.</summary>
+    public UserAccount Stored { get; private set; }
+
+    /// <summary>
+    /// The cells the last <c>StoreUserAccount</c> put on the wire, in ordinal
+    /// name order, or null when no case reached the store. See
+    /// <c>WireCells</c> for what is recorded and in what fixed form.
+    /// </summary>
+    public List<KeyValuePair<string, string>> StoredCells { get; private set; }
 
     public UserAccount GetUserAccount(UUID scopeID, UUID userID)
     {
@@ -8294,26 +10114,206 @@ sealed class StubAccountService : IUserAccountService
     public List<UserAccount> GetUserAccounts(UUID scopeID, List<string> IDs) =>
         throw new NotSupportedException("GetUserAccounts is not part of the create fixture");
 
-    public bool StoreUserAccount(UserAccount data) =>
-        throw new NotSupportedException("StoreUserAccount is not part of the create fixture");
+    public bool StoreUserAccount(UserAccount data)
+    {
+        Stored = data;
+        // The account's own fields, and not the password: `UserAccount` carries
+        // none (IUserAccountService.cs 84-97), and the password reaches this
+        // flow only through `IAuthenticationService.SetPassword`, whose stub
+        // records the principal and nothing else.
+        StoredCells = WireCells(data);
+        // The call and its answer only. The cells it put on the wire are not
+        // spelled into this line: a line is space separated, and a cell's text
+        // is the account's own and is not. `CreateUserCase` writes them beside
+        // the case as `account_cells`.
+        Calls.Add($"StoreUserAccount -> {StoreResult}");
+        return StoreResult;
+    }
+
+    /// <summary>
+    /// The placeholder <c>Created</c>'s wall-clock second is recorded as.
+    /// </summary>
+    public const string CreatedCell = "<created>";
+
+    /// <summary>
+    /// The cells <c>UserAccountServicesConnector.StoreUserAccount</c>
+    /// (UserAccountServicesConnector.cs 311-335) posts for <paramref name="data"/>:
+    /// every cell of <c>data.ToKeyValuePairs()</c> the connector does not skip,
+    /// each as the <c>kvp.Value.ToString()</c> of 328. A null value is skipped
+    /// with the connector's own debug log and never posted (323-327), so a fresh
+    /// account's <c>UserTitle</c>, <c>UserCountry</c> and <c>DisplayName</c> —
+    /// the three field defaults that are null (IUserAccountService.cs 91, 92, 99) —
+    /// are absent, and <c>Email</c> is absent exactly when the request's
+    /// <c>user_email</c> was nil. The connector's three protocol fields
+    /// (315-317) are the envelope every service call here carries and are not
+    /// account cells; the replay names them as such.
+    ///
+    /// <para>
+    /// Two cells are recorded in a fixed form rather than as drawn.
+    /// <c>Created</c> is the wall-clock second <c>Util.UnixTimeSinceEpoch()</c>
+    /// (Util.cs 1143-1147) sets at the overload <c>CreateUser</c> 2573 uses, and
+    /// is spelled <see cref="CreatedCell"/>: recording the drawn second would
+    /// put a timestamp into the file and normalizing it would put a number the
+    /// pin never chose there instead, while the cell's name and its presence on
+    /// the wire are pin facts and are recorded. <c>ServiceURLs</c> keeps the
+    /// pin's own <c>key*value;</c> spelling with its entries re-ordered into
+    /// ordinal key order, a <c>Dictionary&lt;string, object&gt;</c> of strings
+    /// enumerating in a per-process order as the reply's own <c>Hashtable</c>
+    /// does.
+    /// </para>
+    /// </summary>
+    static List<KeyValuePair<string, string>> WireCells(UserAccount data)
+    {
+        var cells = new List<KeyValuePair<string, string>>();
+        foreach (var kvp in data.ToKeyValuePairs())
+        {
+            if (kvp.Value is null)
+                continue;
+            var value = kvp.Value.ToString();
+            if (kvp.Key == "Created")
+                value = CreatedCell;
+            else if (kvp.Key == "ServiceURLs")
+                value = ServiceUrlsCell(value);
+            cells.Add(new KeyValuePair<string, string>(kvp.Key, value));
+        }
+        cells.Sort((left, right) => string.CompareOrdinal(left.Key, right.Key));
+        return cells;
+    }
+
+    /// <summary>
+    /// The <c>ServiceURLs</c> cell's entries — the pin writes each as
+    /// <c>key*value;</c>, the value empty when its dictionary held none
+    /// (IUserAccountService.cs 189-194) — re-ordered into ordinal key order, so
+    /// the file is stable between runs while the spelling the cell witnesses,
+    /// the <c>*</c> and the <c>;</c>, stays the pin's. An entry carrying other
+    /// than exactly one <c>*</c> is not a cell the pin writes and throws.
+    /// </summary>
+    static string ServiceUrlsCell(string cell)
+    {
+        var entries = cell
+            .Split(';', StringSplitOptions.RemoveEmptyEntries)
+            .Select(entry =>
+            {
+                var parts = entry.Split('*');
+                if (parts.Length != 2)
+                    throw new InvalidOperationException(
+                        $"a ServiceURLs entry the pin does not spell: {entry}");
+                return parts;
+            })
+            .OrderBy(parts => parts[0], StringComparer.Ordinal)
+            .Select(parts => parts[0] + "*" + parts[1] + ";");
+        return string.Concat(entries);
+    }
 
     public void InvalidateCache(UUID userID) =>
         throw new NotSupportedException("InvalidateCache is not part of the create fixture");
 }
 
 /// <summary>
+/// The recording <c>IUserAccountService</c> the access-list cases stand on
+/// (Q698): the three lookups <c>XmlRpcAccessListAdd</c> 2022,
+/// <c>XmlRpcAccessListRemove</c> 2072 and <c>XmlRpcAccessListList</c> 2116 make
+/// answer from the case's seeded rows, and the by-id one carries the two name
+/// halves because the list body writes
+/// <c>account.FirstName + " " + account.LastName</c> (2119) into its reply.
+/// Every other member throws, so an unnoticed dependency cannot pass silently.
+/// The one case whose account service does not answer swaps this stub for the
+/// pin's own connector, as <see cref="AclSeed.SilentAccounts"/> says; the store's
+/// throw is on <see cref="StubEstateService"/>.
+///
+/// <para>
+/// Not the create and user-exists fixtures' own <see cref="StubAccountService"/>,
+/// which answers a principal and no name: giving that stub a name would change
+/// what two recordings already on disk answer, and the access-list rows need the
+/// name on the wire.
+/// </para>
+/// </summary>
+sealed class AclAccountService : IUserAccountService
+{
+    public List<string> Calls { get; } = new();
+
+    public Dictionary<(string First, string Last), UUID> ByName { get; } = new();
+
+    public Dictionary<UUID, (string First, string Last)> ById { get; } = new();
+
+    public UserAccount GetUserAccount(UUID scopeID, UUID userID)
+    {
+        var found = ById.TryGetValue(userID, out var name);
+        Calls.Add($"GetUserAccount id={userID} scope={scopeID} -> {(found ? "found" : "missing")}");
+        return found ? Account(userID, name.First, name.Last) : null;
+    }
+
+    public UserAccount GetUserAccount(UUID scopeID, string FirstName, string LastName)
+    {
+        var found = ByName.TryGetValue((FirstName, LastName), out var principal);
+        Calls.Add(
+            $"GetUserAccount name={FirstName} {LastName} scope={scopeID} -> "
+            + (found ? "found principal " + principal : "missing"));
+        return found ? Account(principal, FirstName, LastName) : null;
+    }
+
+    public UserAccount GetUserAccount(UUID scopeID, string Email) =>
+        throw new NotSupportedException("the email lookup is not part of the access-list fixture");
+
+    public bool SetDisplayName(UUID agentID, string displayName) =>
+        throw new NotSupportedException("SetDisplayName is not part of the access-list fixture");
+
+    public List<UserAccount> GetUserAccounts(UUID scopeID, string query) =>
+        throw new NotSupportedException("GetUserAccounts is not part of the access-list fixture");
+
+    public List<UserAccount> GetUserAccountsWhere(UUID scopeID, string where) =>
+        throw new NotSupportedException("GetUserAccountsWhere is not part of the access-list fixture");
+
+    public List<UserAccount> GetUserAccounts(UUID scopeID, List<string> IDs) =>
+        throw new NotSupportedException("GetUserAccounts is not part of the access-list fixture");
+
+    public bool StoreUserAccount(UserAccount data) =>
+        throw new NotSupportedException("StoreUserAccount is not part of the access-list fixture");
+
+    public void InvalidateCache(UUID userID) =>
+        throw new NotSupportedException("InvalidateCache is not part of the access-list fixture");
+
+    /// <summary>
+    /// One account carrying its principal and its two name halves. The pin's own
+    /// service answers a row it read from the database, and
+    /// <c>XmlRpcAccessListList</c> 2119 reads both halves off it.
+    /// </summary>
+    static UserAccount Account(UUID principal, string first, string last) =>
+        new(principal) { FirstName = first, LastName = last };
+}
+
+/// <summary>
+/// The recording <c>ISearchModule</c> (Q698): <c>XmlRpcRefreshSearch</c> 2322
+/// asks the scene for one and calls <c>Refresh()</c> at 2325 when it finds one,
+/// and the interface carries that single member, so the stub counts the calls
+/// and nothing else. A scene the case registered none on answers
+/// <c>success</c> false at 2330.
+/// </summary>
+sealed class AclSearchModule : ISearchModule
+{
+    public int Refreshes { get; private set; }
+
+    public void Refresh() => Refreshes++;
+}
+
+/// <summary>
 /// The recording <c>IGridUserService</c>: the one lookup
 /// <c>XmlRpcUserExistsMethod</c> makes (1291) answers from the case's seeded
-/// rows, and every other member throws, so an unnoticed dependency cannot pass
-/// silently. <c>GetGridUserInfo(string)</c> hands back the row the case seeded
-/// and records the call; the wire cell that row would carry is
+/// rows, the one write <c>CreateUser</c> makes (2606) answers from the case's
+/// own flag, and every other member throws, so an unnoticed dependency cannot
+/// pass silently. <c>GetGridUserInfo(string)</c> hands back the row the case
+/// seeded and records the call; the wire cell that row would carry is
 /// <see cref="LoginCell"/>, which is what the fixture records beside each case.
 /// </summary>
 sealed class StubGridUserService : IGridUserService
 {
-    public List<string> Calls { get; } = new();
+    /// <summary>Where the calls land; see <see cref="StubAccountService.Calls"/>.</summary>
+    public List<string> Calls { get; set; } = new();
 
     public Dictionary<string, GridUserInfo> ById { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>What the next <c>SetHome</c> answers.</summary>
+    public bool HomeResult { get; set; } = true;
 
     /// <summary>
     /// The cell the pinned wire carries for a row:
@@ -8334,8 +10334,25 @@ sealed class StubGridUserService : IGridUserService
     public bool LoggedOutRegion(UUID regionID) =>
         throw new NotSupportedException("LoggedOutRegion is not part of the user-exists fixture");
 
-    public bool SetHome(string userID, UUID homeID, Vector3 homePosition, Vector3 homeLookAt) =>
-        throw new NotSupportedException("SetHome is not part of the user-exists fixture");
+    public bool SetHome(string userID, UUID homeID, Vector3 homePosition, Vector3 homeLookAt)
+    {
+        // `CreateUser` 2606-2609 passes the principal's text form, the region id
+        // it resolved and the two fixed vectors, and warns when this answers
+        // false. All four are recorded; none of them is a secret.
+        Calls.Add(
+            $"SetHome userID={userID} home={homeID} "
+            + $"position=({Text(homePosition.X)}, {Text(homePosition.Y)}, {Text(homePosition.Z)}) "
+            + $"lookAt=({Text(homeLookAt.X)}, {Text(homeLookAt.Y)}, {Text(homeLookAt.Z)}) "
+            + $"-> {HomeResult}");
+        return HomeResult;
+    }
+
+    /// <summary>
+    /// One coordinate as the invariant culture's shortest round trip, the
+    /// spelling <see cref="RecordingTransfer"/> gives the teleport cases for the
+    /// same reason: the fixture's bytes must not move with the host's culture.
+    /// </summary>
+    static string Text(float value) => value.ToString(CultureInfo.InvariantCulture);
 
     public bool SetLastPosition(string userID, UUID sessionID, UUID regionID, Vector3 lastPosition, Vector3 lastLookAt) =>
         throw new NotSupportedException("SetLastPosition is not part of the user-exists fixture");
@@ -8393,22 +10410,37 @@ sealed class StubConsole : ICommandConsole
     public void SetCntrCHandler(OnCntrCCelegate handler) { }
 }
 /// <summary>
-/// The <c>IOpenSimBase</c> the P5.75b and P5.76 bodies read (Q691, Q693). Only
-/// <c>SceneManager</c> is reached — the root lookups at
-/// <c>SceneManager.cs</c> 469-480 and 505-517, the scene walk at 519-524 behind
-/// the two broadcast bodies and <c>GetSceneFromRegionParams</c> 2475-2505, which
-/// the agent list reads too — so every other member throws, and a body that
-/// reached one is recorded as a failure rather than guessed at. The plugin's own constructor needs a whole
-/// application and binds an HTTP server; none of the five bodies reaches that
+/// The <c>IOpenSimBase</c> the P5.75b, P5.76 and P5.77b bodies read (Q691,
+/// Q693, Q698). <c>SceneManager</c> is reached by all of them — the root lookups
+/// at <c>SceneManager.cs</c> 469-480 and 505-517, the scene walk at 519-524
+/// behind the two broadcast bodies, the reload walk at 2136-2138 and
+/// <c>GetSceneFromRegionParams</c> 2475-2505, which the agent list reads too —
+/// and <c>EstateDataService</c> by the create cases' host and, since Q698, by
+/// <c>XmlRpcEstateReload</c> and by the three list bodies' store at 1994, 2040
+/// and 2089. Every other member throws, and a body that reached one is recorded
+/// as a failure rather than guessed at. The plugin's own constructor needs a
+/// whole application and binds an HTTP server; none of these bodies reaches that
 /// half, and the version body answers the <c>m_openSimVersion</c> field
 /// <c>Initialise</c> set from <c>openSim.GetVersionText()</c> (86) rather than
 /// calling through this interface.
+///
+/// <para>
+/// <paramref name="estate"/> is the second primary-constructor parameter Q698
+/// added, and it defaults to null so both call sites written before this row
+/// answer as they did: <c>MessagePlugin</c> and <c>AgentPlugin</c> pass no
+/// service and reach no estate member. <see cref="EstateDataService"/> is the
+/// one member that answers the null rather than throwing, so the acl case that
+/// gives none records the null reference the pin throws for a null service.
+/// </para>
 /// </summary>
-sealed class FixtureApplication(SceneManager manager) : IOpenSimBase
+sealed class FixtureApplication(SceneManager manager, IEstateDataService estate = null) : IOpenSimBase
 {
     public IConfigSource ConfigSource => throw new NotSupportedException();
     public IRegistryCore ApplicationRegistry => throw new NotSupportedException();
-    public IEstateDataService EstateDataService => throw new NotSupportedException();
+
+    /// The estate service, or null when the case gave none.
+    public IEstateDataService EstateDataService => estate;
+
     public SceneManager SceneManager => manager;
     public string GetVersionText() => throw new NotSupportedException();
     public void Shutdown() => throw new NotSupportedException();

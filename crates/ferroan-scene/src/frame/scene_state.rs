@@ -589,17 +589,15 @@ pub(super) struct Scene {
     /// side. The frame owns it because the four listen calls are scene calls
     /// (D39) and the registration is scene state; the caps and the chat ranges
     /// come from the region's config the way `PhloxEngine.Initialise` reads
-    /// them (`PhloxEngine.cs` 279-290). This is the only registration store a
-    /// prim's listens reach today: the channel-0 object say path delivers
-    /// through a `ListenRouter` (`ferroan-client`'s `deliver_script_say`),
-    /// which carries a manager of its own and which the region start builds
-    /// fresh on every start (`ferroan-region`'s `region_scripts`), so no
-    /// production path reads these registrations yet. The one read is
-    /// `Request::ListenDeliver`, gated with tests, which delivers a chat
-    /// through this manager so that a case can see what `llListenControl` did
-    /// to a registration. Unifying the two is a cross-thread hand-off recorded
-    /// in `docs/found/Q366.md`; until then the manager holds registrations and
-    /// answers controls and removals. The handlers are in `scene_listen.rs`.
+    /// them (`PhloxEngine.cs` 279-290). This is the region's one registration
+    /// store and the only one (Q836): every kind of chat runs the match here,
+    /// on the frame thread, where the line is computed — a script's own say,
+    /// whisper and shout, a region say, a region say to, an owner say, an
+    /// avatar's words and the region's own NPC line. A matched event leaves
+    /// through [`ferroan_scripting::ListenSink`] to
+    /// [`ferroan_scripting::ScriptThread::post_listen`], which never waits, so
+    /// the frame never waits for the script thread. The handlers are in
+    /// `scene_listen.rs`.
     pub(super) listens: ListenManager,
     /// The HTTP-request door the `llHTTPRequest` handler and the frame's
     /// response pump reach the region's HTTP request module through (Q372).

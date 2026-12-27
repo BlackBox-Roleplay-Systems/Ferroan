@@ -93,15 +93,6 @@ pub(super) enum Inbound {
         agent: Uuid,
         local_ids: Vec<u32>,
     },
-    /// One `ScriptDialogReply` (Q368): the channel and the button label the
-    /// circuit read off the packet, and the agent whose circuit sent it. The
-    /// frame delivers it to the listen manager the four listen calls register
-    /// in, as a region chat whose speaker is that agent.
-    DialogReply {
-        agent: Uuid,
-        channel: i32,
-        label: String,
-    },
     /// `DeRezObject` Delete. Owner, root, and not an attachment.
     /// `destination_id` is the packet's `DestinationID`, which a delete's
     /// folder decision reads twice (`CreateItemForObject` 813–818 and
@@ -1269,11 +1260,6 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             request_flags,
         } => scene.enqueue_family(agent, object_id, request_flags),
         Inbound::ObjectSelect { agent, local_ids } => scene.enqueue_selected(&agent, &local_ids),
-        Inbound::DialogReply {
-            agent,
-            channel,
-            label,
-        } => scene.deliver_dialog_reply(agent, channel, &label),
         Inbound::DeRezDelete {
             agent,
             destination_id,

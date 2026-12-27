@@ -2026,7 +2026,7 @@ fn reply_lsl(agent: Uuid) -> String {
 
 /// The reply a viewer sends after pressing a dialog button reaches a script's
 /// own `listen` handler (Q368's review FIX). The run is the whole path and has
-/// no seam in it: the frame's inbound post, the frame thread's drain, the
+/// no seam in it: the frame's viewer-chat call, the frame thread's drain, the
 /// region's listen manager, the script thread's posted queue and the engine's
 /// own handler. The review's finding was that the row's tests prove a viewer
 /// chat line and a pose query and none delivers the reply to a listen, and this
@@ -2089,11 +2089,27 @@ fn a_dialog_reply_reaches_a_scripts_listen_handler() {
         "the script never armed its three listens: {says:?}"
     );
 
-    // The reply, posted the way the circuit's reply arm posts it: one post, no
-    // answer, applied on the frame's next drain.
+    // The reply, posted the way the circuit's reply arm posts it: Q836's one
+    // viewer-chat call, which runs the region's registrations over the line
+    // before it answers with the poses. No seat is asked for here, so the
+    // answer is empty and the listen half is all this run witnesses. The name
+    // is the seat's, as the circuit reads it, and not the presence's: the pin
+    // fills an empty `From` from `chat.Sender.Name` (`PhloxEngine.cs`
+    // 1067-1069 at Pin10) and the handler leaves it empty.
     frame
-        .dialog_reply(agent, REPLY_CHANNEL, "Yes".to_owned())
-        .expect("the frame is running");
+        .viewer_chat(
+            crate::chat::ViewerChat {
+                speaker: agent,
+                name: "Test Avatar".to_owned(),
+                kind: ferroan_scripting::CHAT_REGION,
+                channel: REPLY_CHANNEL,
+                message: "Yes".to_owned(),
+            },
+            &[],
+        )
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the frame answers");
     wait_frames(&frame, 1);
     let report = thread
         .set_region_clock(Some(REPLY_T0))

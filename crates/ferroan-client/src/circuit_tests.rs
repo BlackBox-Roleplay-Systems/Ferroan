@@ -1095,14 +1095,16 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             // answers them on the event queue, not with a scene reply.
             | SceneCall::GroupChat(_)
             | SceneCall::EstateChangeInfo(_)
+            // Q726's estate commands answer `Applied` too: the restart is the
+            // pin's void delegate, and the home and kick raises answer Applied
+            // whether the gate refused or the raise ran.
+            | SceneCall::EstateRestart(_)
+            | SceneCall::EstateTeleportHomeOne { .. }
+            | SceneCall::EstateTeleportHomeAll
             // Q743's telehub is a post with no answer either: the (260) word's
             // reply is a `TelehubInfo` packet the region sends to the viewer, and
             // the circuit's answer is `Applied` whatever the command did
             // (`ferroan_region::telehub::estate_telehub`).
-            // Q368's dialog reply is a post with no answer either: the frame's
-            // listen manager answers it and the circuit's answer is `Applied`
-            // whatever the delivery did.
-            | SceneCall::DialogReply { .. }
             | SceneCall::Telehub(_) => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
@@ -1120,7 +1122,10 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
                 .map_or(SceneReply::Missing, |position| {
                     SceneReply::Pose(stored_pose(position))
                 })),
-            SceneCall::Places(ids) => {
+            // Q836's viewer chat answers the poses this stub holds; its listen
+            // half is the frame's and not a scene's, so the stub answers the
+            // same map either way.
+            SceneCall::Places(ids) | SceneCall::ViewerChat(_, ids) => {
                 let places = ids
                     .into_iter()
                     .filter_map(|id| poses.get(&id).copied().map(|position| (id, position)))
@@ -11999,8 +12004,18 @@ async fn a_refused_always_run_is_sent_again_by_maintenance() {
     assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
 }
 
+/// Every channel asks the scene, because the pin raises the script engine's
+/// event before it returns on a channel the avatars do not hear:
+/// `ChatModule.OnChatFromClient` triggers at 164 and returns at 167, at Pin10.
+/// So a listen on a private channel is served, the count grows on every channel
+/// and not on channel 0 alone. The viewer fan-out keeps the gate of its own
+/// inside `ChatAudience::publish`, which
+/// `typing_has_no_distance_cap_and_other_channels_are_dropped` in `chat.rs`
+/// pins on that function — not the typed-chat cases, which pin
+/// `deliver_object_chat`. The case below pins the same gate on this path, with
+/// a seat that holds a pose. Q836 (P4.F3.3a) removed the circuit's gate.
 #[tokio::test]
-async fn chat_on_another_channel_does_not_ask_the_scene() {
+async fn every_chat_channel_asks_the_scene_so_a_script_hears_it() {
     let expect = identity(Uuid::from_u128(1));
     let mut state = State::new(captured_config(), ArrivalConfig::default());
     state.peer = Some(peer());
@@ -12013,7 +12028,7 @@ async fn chat_on_another_channel_does_not_ask_the_scene() {
         Ok(SceneReply::Places(HashMap::new())).into()
     }));
     let io = FakeIo::default();
-    for (channel, sequence, expected_calls) in [(5, 4, 0), (0, 5, 1), (i32::MAX, 6, 2)] {
+    for (channel, sequence, expected_calls) in [(5, 4, 1), (0, 5, 2), (i32::MAX, 6, 3)] {
         let mut message = ChatFromViewer::default();
         message.agent_data.agent_id = expect.agent_id;
         message.agent_data.session_id = expect.session_id;
@@ -12031,9 +12046,10 @@ async fn chat_on_another_channel_does_not_ask_the_scene() {
             )
             .await
             .unwrap();
+        let asked = calls.load(std::sync::atomic::Ordering::Relaxed);
         assert_eq!(
-            calls.load(std::sync::atomic::Ordering::Relaxed),
-            expected_calls
+            asked, expected_calls,
+            "the scene was asked {asked} times after the chat on channel {channel}"
         );
     }
 }
@@ -12045,9 +12061,10 @@ async fn chat_on_another_channel_does_not_ask_the_scene() {
 /// the same entry the viewer's own chat does. `Region` carries no distance cap —
 /// `TrySendChatMessage`'s type switch (429–443) leaves it on its
 /// `default: maxDistSQ = -1f` arm — so a reply is a line every seated viewer
-/// hears, which is what the pin's own comment on 9113 says. Ahead of that line
-/// goes the post the pin's own trigger raises, `SceneCall::DialogReply`, which
-/// carries the channel and the label to the frame's listen manager.
+/// hears, which is what the pin's own comment on 9113 says. The line and the
+/// trigger the pin raises above it are one post, Q836's `SceneCall::ViewerChat`:
+/// it carries the channel, the label and the type to the frame, which runs the
+/// region's registrations over them and answers with the poses the fan-out needs.
 #[tokio::test]
 async fn a_script_dialog_reply_is_client_chat_on_its_own_channel() {
     let expect = identity(Uuid::from_u128(1));
@@ -12086,36 +12103,46 @@ async fn a_script_dialog_reply_is_client_chat_on_its_own_channel() {
         )
         .await
         .unwrap();
-    // The one `OnChatFromClient` reaches the scene as two posts, in the order
-    // the pin runs it: the listen trigger (164), which the frame's listens wait
-    // on and which carries no channel gate, and then the pose query the fan-out
-    // behind the gate (167) needs. A count cannot tell the two apart, so the
-    // pair is and its order is what the trigger-before-gate claim rests on.
+    // The one `OnChatFromClient` reaches the scene as one post, Q836's: the
+    // frame runs the region's registrations over the line and answers with the
+    // poses the fan-out behind the gate (167) needs, so the trigger (164) is
+    // served before the avatars rather than after them.
     let calls = posted.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(
         calls.len(),
-        2,
-        "a dialog reply posts the trigger and the pose query: {calls:#?}"
+        1,
+        "a dialog reply posts the line once: {calls:#?}"
     );
-    let SceneCall::DialogReply { channel, label } = &calls[0] else {
+    let SceneCall::ViewerChat(chat, ids) = &calls[0] else {
         panic!(
-            "the trigger did not go first: the reply reached the pose entry and not \
-             the frame's listens, {:#?}",
+            "the reply did not reach the frame's listens: it posted {:#?}",
             calls[0]
         );
     };
     assert_eq!(
-        *channel, 0,
-        "the trigger carries another channel than the packet's"
+        chat.kind, REGION_CHAT_TYPE,
+        "the reply is not typed the way 9118 types it"
     );
     assert_eq!(
-        label, "Two",
-        "the trigger carries another label than the packet's"
+        chat.speaker,
+        expect.agent_id,
+        "the reply has another speaker than the circuit"
+    );
+    assert_eq!(
+        chat.channel, 0,
+        "the line carries another channel than the packet's"
+    );
+    assert_eq!(
+        chat.message, "Two",
+        "the line does not carry the label the viewer pressed"
+    );
+    assert_eq!(
+        chat.name, "Test User",
+        "the line does not carry the seat's name"
     );
     assert!(
-        matches!(calls[1], SceneCall::Places(_)),
-        "the second post is not the chat line's pose query: {:#?}",
-        calls[1]
+        ids.contains(&expect.agent_id),
+        "the pose query does not ask for the speaking seat: {ids:?}"
     );
     let crate::chat::ViewerBound::Chat(said) = state.chat.as_mut().unwrap().rx.try_recv().unwrap()
     else {
@@ -12159,12 +12186,13 @@ async fn a_script_dialog_reply_is_client_chat_on_its_own_channel() {
 
 /// The pin runs the listen trigger (`ChatModule.OnChatFromClient` 164) *before*
 /// its channel gate (166–167), so a dialog reply on a private channel still
-/// reaches the entry and only its fan-out is refused. Both halves are proved
-/// here: the trigger reaches the scene as `SceneCall::DialogReply` on the
-/// packet's own channel — the post the frame's listen manager waits on, and the
-/// reason a private dialog channel is not a dead end — while no seat hears the
-/// line, and the viewer's own chat on the same channel is still gated in front
-/// of the entry and posts nothing at all.
+/// reaches the entry and only its fan-out is refused. That half is proved here:
+/// the reply reaches the scene as `SceneCall::ViewerChat` on the packet's own
+/// channel — the post the frame's listen manager waits on, and the reason a
+/// private dialog channel is not a dead end — while no seat hears the line. The
+/// viewer's own chat on a private channel is Q836's claim, and
+/// `a_seated_viewer_hears_channel_zero_and_nothing_on_a_private_channel` carries
+/// it, so this test does not repeat it.
 #[tokio::test]
 async fn a_dialog_reply_on_a_private_channel_reaches_the_entry_and_no_viewer() {
     let expect = identity(Uuid::from_u128(1));
@@ -12201,24 +12229,19 @@ async fn a_dialog_reply_on_a_private_channel_reaches_the_entry_and_no_viewer() {
         )
         .await
         .unwrap();
-    // The recorded calls are copied out inside a block, so no guard is live
-    // when the second packet below is handled: the recorder's own closure locks
-    // the same mutex, and holding a guard across that await would deadlock it.
-    let calls: Vec<SceneCall> = {
-        let recorded_calls = posted.lock().unwrap_or_else(|poison| poison.into_inner());
-        recorded_calls.clone()
-    };
+    let calls = posted.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(
         calls.len(),
-        2,
-        "a reply on a private channel posts the trigger and the pose query: {calls:#?}"
+        1,
+        "a reply on a private channel posts the line once: {calls:#?}"
     );
     assert!(
         matches!(
             &calls[0],
-            SceneCall::DialogReply { channel: 3, label } if label == "Two"
+            SceneCall::ViewerChat(line, _)
+                if line.channel == 3 && line.message == "Two" && line.kind == REGION_CHAT_TYPE
         ),
-        "the trigger is not the private channel's reply: {:#?}",
+        "the line is not the private channel's reply: {:#?}",
         calls[0]
     );
     assert!(
@@ -12227,33 +12250,6 @@ async fn a_dialog_reply_on_a_private_channel_reaches_the_entry_and_no_viewer() {
             Err(tokio::sync::mpsc::error::TryRecvError::Empty)
         ),
         "a reply on a private channel was fanned out to a seat"
-    );
-
-    // The viewer's own chat keeps the gate its own arm states, so the same
-    // channel from `ChatFromViewer` asks the scene nothing and the posts above
-    // are the reply's alone.
-    let mut message = ChatFromViewer::default();
-    message.agent_data.agent_id = expect.agent_id;
-    message.agent_data.session_id = expect.session_id;
-    message.chat_data.channel = 3;
-    message.chat_data.type_ = 1;
-    message.chat_data.message = ferroan_protocol::str_field("hello");
-    let bytes = wire(&message, 5, &[]);
-    state
-        .handle(
-            &FakeIo::default(),
-            peer(),
-            &expect,
-            &parse_packet(&bytes).unwrap(),
-            bytes.len(),
-        )
-        .await
-        .unwrap();
-    let calls = posted.lock().unwrap_or_else(|poison| poison.into_inner());
-    assert_eq!(
-        calls.len(),
-        2,
-        "the viewer's own chat on a private channel reached the entry: {calls:#?}"
     );
 }
 
@@ -12309,6 +12305,76 @@ async fn a_dialog_reply_from_another_circuit_is_dropped() {
             "a 191 from another circuit became a chat line"
         );
     }
+}
+
+/// The seat here holds a pose, so the fan-out is live on this path and the
+/// channel gate inside `ChatAudience::publish` is the only thing that can
+/// silence the private line: channel 5 asks the scene and tells the seat
+/// nothing, and channel 0 asks it again and the seat hears the say. That is the
+/// pin's own order and not two rules — `ChatModule.OnChatFromClient` triggers
+/// the engine at 164 and returns at 167 before `DeliverChatToAvatars` serves
+/// the presences at 185 — and the fan-out the seat's queue stands in for is
+/// `TrySendChatMessage` (418-462 at Pin10), whose range test the speaker's own
+/// zero distance passes, so the speaker hears its channel-0 line.
+#[tokio::test]
+async fn a_seated_viewer_hears_channel_zero_and_nothing_on_a_private_channel() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let chat = RegionChat::new();
+    state.chat = Some(chat.seat(expect.agent_id, "Test User".into()));
+    let speaker = expect.agent_id;
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    state.login_scene = Some(Arc::new(move |_agent, _call| {
+        counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // The speaker's own pose, so a line that reaches `publish`'s fan-out is
+        // delivered and the silence on the private channel is the gate's.
+        Ok(SceneReply::Places(HashMap::from([(speaker, [0.0; 3])]))).into()
+    }));
+    let io = FakeIo::default();
+    let speak = |channel: i32, sequence: u32| {
+        let mut message = ChatFromViewer::default();
+        message.agent_data.agent_id = expect.agent_id;
+        message.agent_data.session_id = expect.session_id;
+        message.chat_data.channel = channel;
+        // Say, at the pin's own number (`ChatTypeEnum.cs` 30-42: Say 1).
+        message.chat_data.type_ = 1;
+        message.chat_data.message = ferroan_protocol::str_field("hello");
+        wire(&message, sequence, &[])
+    };
+
+    // A private channel: the scene is asked, and no seat is told.
+    let bytes = speak(5, 4);
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::Relaxed),
+        1,
+        "a private channel still asks the scene, so a listen on it is served"
+    );
+    assert!(
+        matches!(
+            state.chat.as_mut().unwrap().rx.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ),
+        "a private channel reaches no seat"
+    );
+
+    // Channel 0 through the same seat and the same pose: the say arrives, so
+    // the silence above is the gate's and not a missing pose or a dead path.
+    let bytes = speak(0, 5);
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+    let crate::chat::ViewerBound::Chat(said) = state.chat.as_mut().unwrap().rx.try_recv().unwrap()
+    else {
+        panic!("channel 0 queued something other than a chat");
+    };
+    assert_eq!(said.chat_data.source_id, expect.agent_id);
+    assert_eq!(said.chat_data.chat_type, 1);
+    assert_eq!(
+        ferroan_protocol::field_str(&said.chat_data.message),
+        "hello"
+    );
 }
 
 #[tokio::test]
