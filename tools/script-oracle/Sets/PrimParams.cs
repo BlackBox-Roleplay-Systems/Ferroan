@@ -58,12 +58,14 @@
 // no exact rotation text and the walk's rotation rules are the ulp-sensitive
 // ones (PRIM_ROT_LOCAL stores the raw value the setter normalises; PRIM_ROTATION
 // normalises first and offsets a child's by the root's). The scene-side state
-// lines after each run — `*-scale`, `*-pos`, `*-name`, `*-desc`, `*-text` and
-// `*-textcolor` — read the parts the scene holds: the scale and position in
-// "R" format, the three texts as UTF-8 hex (the name's 63-character cap and
-// the osUTF8 byte cap, the description's 127-byte cap and the text's 254-byte
-// cap all cut at character boundaries or the recording shows where), and the
-// text colour through GetTextColor's four components.
+// lines after each run — `*-scale`, `*-pos`, `*-name`, `*-desc`, `*-text`,
+// `*-textcolor`, `*-pathcurve` and `*-phantom` — read the parts the scene
+// holds: the scale and position in "R" format, the three texts as UTF-8 hex
+// (the name's 63-character cap and the osUTF8 byte cap, the description's 127-
+// byte cap and the text's 254-byte cap all cut at character boundaries or the
+// recording shows where), the text colour through GetTextColor's four
+// components, and — for the two shape rules whose answer no LSL get exposes —
+// the part's `Shape.PathCurve` byte and its `PrimFlags.Phantom` bit.
 //
 // The walk's three stops are recorded: a rule whose value is missing — the
 // description rule at the end of the list with nothing after its code — ends
@@ -94,9 +96,29 @@
 // sitter link numbers either, so no case addresses one. docs/found/Q501.md
 // records the gap and what it would take to close it.
 //
+// The review round's four runs (Q502's FIX list) ride the same fixture as four
+// more sections, each with its own script and its own harness: `flexi-curve`
+// turns the root flexible and leaves it there and turns the child flexible and
+// then back to straight, so the `*-pathcurve` and `*-phantom` lines above show
+// Flexible=128 with the phantom bit set on one part and Straight=16 with the
+// bit left set on the other; `slice-stamp` slices a child from a script in the
+// root and records `root-rezzed-stamp true|false`, because a slice on the pin
+// does not move the root's rez clock and a shape edit does; and
+// `type-throw-int` and `type-throw-vector` pass a non-numeric string and a
+// non-vector where PRIM_TYPE's `Convert.ToInt32` and its `(Vector3)` casts run,
+// which leaves the syscall on the pin and kills the script — each of those two
+// rez's at a fixed asset and item id because the pin's `TerminateWithError`
+// shouts the asset key, and each records the pin's own `status` line verbatim
+// without asserting the `terminated=` reason: that reason is the .NET
+// exception's text, and the Rust compare is what holds Ferroan to it. The five
+// new cases the same round adds to the case list (`type_sculpt_nil_after_box`,
+// the three `flexi_phantom_*` and `flexi_curve_on`) ride `prim-params.lsl` and
+// the existing three sections.
+//
 // prim-params.lsl is the script and prim-params-cases.txt the name and
-// expression of every case, from the tool's one case list. The Rust compare in
-// crates/ferroan-scene/src/frame/tests/prim_params_replay.rs replays the three
+// expression of every case, from the tool's one case list; the four run scripts
+// above are their own `.lsl` inputs. The Rust compare in
+// crates/ferroan-scene/src/frame/tests/prim_params_replay.rs replays the seven
 // sections on the Ferroan frame through the region-start path.
 
 namespace Ferroan.ScriptOracle;
@@ -110,7 +132,14 @@ internal static partial class Program
         public override string Record(string revision, bool yengine) => RunPrimParams(revision, yengine);
 
         public override IEnumerable<(string Name, string Text)> Inputs =>
-            new[] { ("prim-params.lsl", PrimParamsScript), ("prim-params-cases.txt", CasesText(PrimParamsCases)) };
+            new[] {
+                ("prim-params.lsl", PrimParamsScript),
+                ("prim-params-cases.txt", CasesText(PrimParamsCases)),
+                ("prim-params-flexi-curve.lsl", PPFlexiCurveScript),
+                ("prim-params-slice-stamp.lsl", PPSliceStampScript),
+                ("prim-params-throw-int.lsl", PPThrowIntScript),
+                ("prim-params-throw-vector.lsl", PPThrowVectorScript),
+            };
     }
 
     // ── The prim-params placements (Q501, the P4.G12.7a row) ─────────────────
@@ -176,6 +205,85 @@ internal static partial class Program
     /// for this name, and the pin's FindInventoryItem walk (LSLSystemAPI.cs
     /// 19519) matches on it ordinally.</summary>
     private const string PPNamedTextureName = "PPNamedTexture";
+
+    // ── The review round's four extra runs (Q502's FIX list) ─────────────────
+    //
+    // Each of these runs a script of its own, because each witnesses something
+    // the 88-case script cannot: one part left in one state a single final read
+    // can see, or a script the pin stops. The ids below are the only fixed ones
+    // a run needs — TerminateWithError shouts the script's asset key
+    // (PhloxExecutionScheduler.cs 3452-3476), so the two throw runs rez with a
+    // fixed asset and item the way RunJsonDies does, and the other two sections
+    // record no id at all.
+
+    /// <summary>The asset and item ids the two throw runs rez with.</summary>
+    private static readonly UUID PPThrowIntAsset = new("50200000-0000-4000-8000-000000000021");
+    private static readonly UUID PPThrowIntItem = new("50200000-0000-4000-8000-000000000022");
+    private static readonly UUID PPThrowVectorAsset = new("50200000-0000-4000-8000-000000000023");
+    private static readonly UUID PPThrowVectorItem = new("50200000-0000-4000-8000-000000000024");
+
+    /// <summary>The flexible-path-curve run, over the two-prim linkset: the root
+    /// is turned flexible and left there, the child is turned flexible and then
+    /// back to straight, so the two parts answer different final curves and the
+    /// child's phantom flag outlives its own turn-off. Neither curve is
+    /// script-visible — `getScriptPrimType` (8759-8793) answers Straight and
+    /// Flexible alike — so both ride the scene-side lines the run writes. The
+    /// shared exact-text and list-rendering functions ride ahead of it, because
+    /// the run's one line reads the child's values back through `R` and this
+    /// script is not `prim-params.lsl`, which carries them.</summary>
+    private const string PPFlexiCurveScript =
+        ExactText + RenderList
+        + "default\n{\n    state_entry()\n    {\n"
+        // Every list carries the rule code and all seven of the rule's values:
+        // PRIM_FLEXIBLE's `idx + 6 >= data.Length` guard (8100) breaks on a list
+        // one element short, and a break is the pin's silent skip, so a short
+        // turn-off would leave the child flexible and the section would answer
+        // the same curve twice and witness nothing.
+        + "        llSetLinkPrimitiveParams(1, [21, 1, 0, 0.0, 0.0, 0.0, 0.0, <0.0,0.0,0.0>]);\n"
+        + "        llSetLinkPrimitiveParams(2, [21, 1, 0, 0.0, 0.0, 0.0, 0.0, <0.0,0.0,0.0>]);\n"
+        + "        llSetLinkPrimitiveParams(2, [21, 0, 0, 0.0, 0.0, 0.0, 0.0, <0.0,0.0,0.0>]);\n"
+        + "        llSay(0, \"flexi-curve \" + R(llGetLinkPrimitiveParams(2, [21])));\n"
+        + "    }\n}\n";
+
+    /// <summary>The slice run: the script sits in the root and slices link 2, so
+    /// the part the write lands on is not the root's. `UpdateSlice`
+    /// (SceneObjectPart.cs 5244-5289) sets no Rezzed and fires no changed event,
+    /// while `UpdateShape` stamps the root's at 5236-5237, and the recording
+    /// carries the boolean that tells the two apart because a stamp's own value
+    /// is the wall clock and no two runs answer the same one. The shared exact-text
+    /// and list-rendering functions ride ahead of it for the same reason
+    /// <see cref="PPFlexiCurveScript"/> carries them.</summary>
+    private const string PPSliceStampScript =
+        ExactText + RenderList
+        + "default\n{\n    state_entry()\n    {\n"
+        + "        llSetLinkPrimitiveParams(2, [35, <0.25,0.5,0.0>]);\n"
+        + "        llSay(0, \"slice-stamp \" + R(llGetLinkPrimitiveParams(2, [35])));\n"
+        + "    }\n}\n";
+
+    /// <summary>The two throw runs. Neither PRIM_TYPE case is wrapped in a
+    /// try/catch (8395-8486), so a conversion that fails leaves the syscall and
+    /// the scheduler stops the script (1441-1449): the say before it is recorded
+    /// and the say after it never is. The first fails `Convert.ToInt32` on a
+    /// string, which the rule-length walk (22544-22550) does not read as an
+    /// integer either and so counts the rule as one position long; the second
+    /// fails the `(Vector3)` cast on a cut that is not a vector, with the rule at
+    /// its full length. Both list the four shape values case 0 reads, so the
+    /// throw is the conversion and not a short remainder — the pin's `break` on
+    /// a short list, which the recording's `type_short_box` case already holds as
+    /// a skip.</summary>
+    private const string PPThrowIntScript =
+        "default\n{\n    state_entry()\n    {\n"
+        + "        llSay(0, \"before\");\n"
+        + "        llSetPrimitiveParams([9, \"abc\", 0, <0.5,0.5,0.5>, 0.0, <0.0,0.0,0.0>, <0.0,0.0,0.0>, <0.0,0.0,0.0>]);\n"
+        + "        llSay(0, \"after\");\n"
+        + "    }\n}\n";
+
+    private const string PPThrowVectorScript =
+        "default\n{\n    state_entry()\n    {\n"
+        + "        llSay(0, \"before\");\n"
+        + "        llSetPrimitiveParams([9, 0, 0, \"abc\", 0.0, <0.0,0.0,0.0>, <0.0,0.0,0.0>, <0.0,0.0,0.0>]);\n"
+        + "        llSay(0, \"after\");\n"
+        + "    }\n}\n";
 
     // ── The prim-params cases (Q501, the P4.G12.7a row) ──────────────────────
 
@@ -332,6 +440,31 @@ internal static partial class Program
         ("probe_on", "WProbe(1, 50.123, 100.456, 3)"),
         ("probe_clamp", "WProbe(1, 999.0, 9999.0, 300)"),
         ("probe_off", "WProbe(0, 0.0, 0.0, 0)"),
+        // ── The review round's cases (Q502's FIX list) ───────────────────────
+        //
+        // A failed sculpt's path curve, read from a box: case 7 assigns
+        // `PathCurve = Extrusion.Curve1` at 8481 before it calls the helper, and
+        // the helper returns at 8942 on a nil id without putting the old curve
+        // back and without `UpdateShape`. `type_sculpt_unknown_name` above cannot
+        // see it, because it runs after `type_sculpt_key` and so reads a prim
+        // whose SculptEntry is already set and `getScriptPrimType` answers 7 for
+        // it whatever the curve is; from a box the same write answers 5, a tube,
+        // where a port that drops the curve answers 0.
+        ("type_sculpt_nil_after_box", "WTypeSculptNil()"),
+        // The flexible turn-on's phantom flag through `llGetStatus`'s
+        // STATUS_PHANTOM bit (SlConst.cs 400): cleared first so the case starts
+        // from a known flag, set by the turn-on, and not cleared by the
+        // turn-off — the pin calls `ScriptSetPhantomStatus(true)` only when it
+        // turns flexi on and only when the group was not already phantom
+        // (8124-8131), and never clears it.
+        ("flexi_phantom_cleared", "FlexiPhantomCleared()"),
+        ("flexi_phantom_on", "FlexiPhantomOn()"),
+        ("flexi_phantom_off", "FlexiPhantomOff()"),
+        // The last write of the run leaves the host flexible, so every section's
+        // `*-pathcurve` line answers Flexible (128) where a port that drops the
+        // curve answers Straight (16). The turn-off's own direction is the
+        // `flexi-curve` section's, whose child comes back to Straight.
+        ("flexi_curve_on", "WFlexi(1, 0, 0.0, 0.0, 0.0, 0.0, <0.0,0.0,0.0>)"),
         // The final state through the getter walk: the text triple and the
         // whole rule set in one list.
         ("final_text", "GP([26])"),
@@ -435,7 +568,26 @@ internal static partial class Program
         // and answers the found item's asset id; the missing name is the row's
         // one new shout.
         + "string WProjector(string texture, float fov, float focus, float ambiance)\n{\n    llSetPrimitiveParams([42, texture, fov, focus, ambiance]);\n    return GP([42]);\n}\n\n"
-        + "string WProbe(integer on, float ambiance, float clip, integer flags)\n{\n    llSetPrimitiveParams([44, on, ambiance, clip, flags]);\n    return GP([44]);\n}\n\n";
+        + "string WProbe(integer on, float ambiance, float clip, integer flags)\n{\n    llSetPrimitiveParams([44, on, ambiance, clip, flags]);\n    return GP([44]);\n}\n\n"
+        // The review round's five helpers: one bare read and four
+        // write-and-reads. The failed sculpt's read-back starts from a box, so
+        // the Curve1 the pin writes before the helper returns is the only curve
+        // the read can see; the phantom helpers read STATUS_PHANTOM through
+        // `llGetStatus`, which answers the group's effective flags
+        // (2518-2530). The two flexi helpers reach their turn-on and turn-off
+        // through `WFlexi` rather than through the rule directly, for two reasons
+        // that both turn a witness into a skip if ignored: the case before them
+        // leaves the prim on Curve1, and PRIM_FLEXIBLE's path-curve branch (8124)
+        // fires only on a Straight or Flexible curve, so a bare turn-on there is
+        // a silent skip that leaves the bit clear and answers the same `false` a
+        // port without the fix answers; and the rule needs the rule code plus all
+        // seven of its values, the turn-off included, or its `idx + 6 >=
+        // data.Length` guard (8100) breaks on the short list.
+        + "string WTypeSculptNil()\n{\n    llSetPrimitiveParams([9, 0, 0, <0.5,0.5,0.5>, 0.0, <0.0,0.0,0.0>, <0.0,0.0,0.0>, <0.0,0.0,0.0>]);\n    llSetPrimitiveParams([9, 7, \"PPNoSuchTexture\", 1]);\n    return GP([9]);\n}\n\n"
+        + "string Phantom()\n{\n    return (string)llGetStatus(16);\n}\n\n"
+        + "string FlexiPhantomCleared()\n{\n    llSetStatus(16, 0);\n    return Phantom();\n}\n\n"
+        + "string FlexiPhantomOn()\n{\n    llSetStatus(16, 0);\n    WFlexi(1, 0, 0.0, 0.0, 0.0, 0.0, <0.0,0.0,0.0>);\n    return Phantom();\n}\n\n"
+        + "string FlexiPhantomOff()\n{\n    WFlexi(0, 0, 0.0, 0.0, 0.0, 0.0, <0.0,0.0,0.0>);\n    return Phantom();\n}\n\n";
 
     // The script: the exact-text functions, the list renderers, the helpers,
     // then one llSay line per case in list order, as the colour and position
@@ -550,7 +702,118 @@ internal static partial class Program
             WritePPScene(sb, "child", child);
         }
 
+        // ── The review round's four runs (Q502's FIX list) ───────────────────
+
+        // ── flexi-curve: the path curve and the phantom flag, the root turned
+        // flexible and left there and the child turned flexible and then back to
+        // straight ──
+        using (var h = PPHarness(yengine))
+        {
+            var (root, child) = AddPPLinkset(h);
+            var said = RunPPNamedSection(h, root.RootPart, PPFlexiCurveScript, "flexi-curve");
+            Line(sb, "section flexi-curve");
+            Line(sb, "engine " + h.Engine.Name);
+            Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(PPFlexiCurveScript))));
+            WritePPSaid(sb, said);
+            WritePPScene(sb, "root", root.RootPart);
+            WritePPScene(sb, "child", child);
+        }
+
+        // ── slice-stamp: a slice on a child from a script in the root, and
+        // whether the root's rez clock moved ──
+        using (var h = PPHarness(yengine))
+        {
+            var (root, child) = AddPPLinkset(h);
+            DateTime rezzedBefore = root.RootPart.Rezzed;
+            var said = RunPPNamedSection(h, root.RootPart, PPSliceStampScript, "slice-stamp");
+            Line(sb, "section slice-stamp");
+            Line(sb, "engine " + h.Engine.Name);
+            Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(PPSliceStampScript))));
+            WritePPSaid(sb, said);
+            Line(sb, "root-rezzed-stamp " + (root.RootPart.Rezzed != rezzedBefore ? "true" : "false"));
+            WritePPScene(sb, "child", child);
+        }
+
+        // ── type-throw-int and type-throw-vector: the two PRIM_TYPE conversions
+        // that leave the syscall, each on its own harness over the harness's own
+        // prim with a fixed asset and item, because the kill shout names it ──
+        WritePPThrow(sb, PPThrowIntScript, PPThrowIntAsset, PPThrowIntItem, "type-throw-int", yengine);
+        WritePPThrow(
+            sb, PPThrowVectorScript, PPThrowVectorAsset, PPThrowVectorItem, "type-throw-vector", yengine);
+
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// One section that runs a script of its own over <paramref name="part"/>:
+    /// rez it, pump until it has said its one line and settled, and return the
+    /// lines. The run fails loudly unless it said on channel 0 exactly once and
+    /// shouted nothing.
+    /// </summary>
+    private static List<(int Channel, string Message)> RunPPNamedSection(
+        SchedulerHarness h, SceneObjectPart part, string script, string what)
+    {
+        UUID item = h.RezScriptInto(part, script);
+        var tap = new EventTap(h, item);
+        if (!tap.PumpUntil(
+                () => h.SaidOn.Count(s => s.Channel == 0) >= 1 && h.RunStateOf(item) == "Waiting",
+                PPCap))
+            throw new InvalidOperationException(
+                "the " + what + " script did not settle: "
+                + h.Diagnose(item) + h.StatusOf(item) + DiagnoseLoader(h.Loader, item));
+        tap.PumpFor(TimeSpan.FromMilliseconds(500));
+        if (h.RunStateOf(item) != "Waiting")
+            throw new InvalidOperationException("the " + what + " script is " + h.RunStateOf(item));
+        int said = h.SaidOn.Count(s => s.Channel == 0);
+        int debug = h.SaidOn.Count(s => s.Channel == DebugChannel);
+        if (said != 1 || debug != 0)
+            throw new InvalidOperationException(
+                $"the {what} run said {said} and shouted {debug}, not one and none");
+        return h.SaidOn.ToList();
+    }
+
+    /// <summary>
+    /// One throw section: the script's PRIM_TYPE conversion leaves the syscall and
+    /// the scheduler stops it (PhloxExecutionScheduler.cs 1441-1449), so the
+    /// recording holds the say before the call, the shout `TerminateWithError`
+    /// makes, the status the pin reads for the dead script and that it is off the
+    /// run queue — and not the say after the call, which never ran. The status
+    /// line is recorded verbatim and its `terminated=` reason is not asserted
+    /// here: the reason is the .NET exception's own text, and the Rust compare is
+    /// what holds Ferroan to it.
+    /// </summary>
+    private static void WritePPThrow(
+        StringBuilder sb, string script, UUID asset, UUID item, string section, bool yengine)
+    {
+        using var h = PPHarness(yengine);
+        UUID rez = h.RezScript(script, asset, item);
+        var tap = new EventTap(h, rez);
+        if (!tap.PumpUntil(() => h.RunStateOf(rez) == "Killed", PPCap))
+            throw new InvalidOperationException(
+                "the " + section + " script was not killed: "
+                + h.Diagnose(rez) + h.StatusOf(rez) + DiagnoseLoader(h.Loader, rez));
+        tap.PumpFor(TimeSpan.FromMilliseconds(500));
+        string status = h.StatusOf(rez);
+        if (!status.Contains("RunState=Killed") || !status.Contains("GeneralEnable=False"))
+            throw new InvalidOperationException("the killed script's status is " + status);
+        if (h.IsOnRunQueue(rez))
+            throw new InvalidOperationException("the killed script is still on the run queue");
+        int said = h.SaidOn.Count(s => s.Channel == 0);
+        int debug = h.SaidOn.Count(s => s.Channel == DebugChannel);
+        if (said != 1 || debug != 1)
+            throw new InvalidOperationException(
+                $"the {section} run said {said} and shouted {debug}, not one of each");
+        var (firstChannel, firstMessage) = h.SaidOn[0];
+        if (firstChannel != 0 || firstMessage != "before")
+            throw new InvalidOperationException($"the {section} run's first say is {firstChannel} {firstMessage}");
+        Line(sb, "section " + section);
+        Line(sb, "engine " + h.Engine.Name);
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(script))));
+        Line(sb, "asset " + asset);
+        WritePPSaid(sb, h.SaidOn.ToList());
+        Line(sb, "status " + status);
+        Line(sb, "on-run-queue " + (h.IsOnRunQueue(rez) ? "true" : "false"));
+        Line(sb, "queue " + tap.Queue().Count);
     }
 
     /// <summary>
@@ -646,6 +909,16 @@ internal static partial class Program
         Line(sb, what + "-text after " + Hex(Encoding.UTF8.GetBytes(part.Text ?? string.Empty)));
         Color4 c = part.GetTextColor();
         Line(sb, what + "-textcolor after " + F(c.R) + " " + F(c.G) + " " + F(c.B) + " " + F(c.A));
+        // The two fields the review round added, both invisible to a script read
+        // of this set: the path curve, which `getScriptPrimType` answers
+        // Straight and Flexible alike for (8766-8790), and the phantom flag,
+        // whose only script-visible reader is `llGetStatus`'s bit 16 and whose
+        // turn-off the pin never makes. The curve is stored as the pin's own
+        // byte and read back through its own `Extrusion` (PrimitiveBaseShape.cs
+        // 68-74), so the line spells the name the enum gives a byte and a byte
+        // outside its four spells itself.
+        Line(sb, what + "-pathcurve after " + ((Extrusion)part.Shape.PathCurve));
+        Line(sb, what + "-phantom after " + ((part.Flags & PrimFlags.Phantom) != 0 ? "true" : "false"));
     }
 
     /// <summary>One section's said lines in the order they fired, each with its

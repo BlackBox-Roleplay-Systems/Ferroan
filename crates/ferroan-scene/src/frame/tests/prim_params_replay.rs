@@ -9,26 +9,40 @@
 //! frame owns the scene state, and the script thread blocks for the answer
 //! while this frame thread answers its own request loop).
 //!
-//! The recording holds three sections, one per host state: the lone prim with
-//! the script in it, the linkset with the script in the root, and the same
-//! linkset with the script in the child. Every case's answer is the script's
-//! own exact text — the shared exact-text V and F renderers and the shared
-//! bit-exact list renderers R and Q — said with `llSay` on channel 0, and the
-//! four ShoutError lines ride the debug channel (2147483647) in the order the
-//! pin spoke them, three of them the walk's stops and the fourth the
-//! projector's missing texture, each beside the case whose call ran it, so an
-//! answer one ulp off, a clamp taken to a different bound, a cap at the wrong
-//! limit, a rule that landed on the wrong part, a walk that stopped at the
-//! wrong rule or shouted the wrong rule number, all fail the compare byte for
-//! byte. The rotation writes ride the bit-exact `box-rot`/`root-rot`/
-//! `child-rot` direct reads the recording carries around each run, compared
-//! with `to_bits()` — LSL exposes no exact rotation text, so the ulp forms
-//! `PRIM_ROT_LOCAL`'s raw store and `PRIM_ROTATION`'s normalise-then-offset
-//! cannot ride the say channel. The scene-side lines after each run — the
-//! scale, the world position, the three texts as UTF-8 hex and the text
-//! colour's four components — are the reads the script cannot make of a part
-//! that is not its host, and the bit-exact record of what the caps, the
-//! clamps and the conversions left stored.
+//! The recording holds seven sections. The first three are one per host state:
+//! the lone prim with the script in it, the linkset with the script in the
+//! root, and the same linkset with the script in the child, all three running
+//! `prim-params.lsl` and its one case list. The last four are Q502's review
+//! round, each with a script of its own and a harness of its own, because each
+//! witnesses something the 93-case script cannot leave visible on one part:
+//! `flexi-curve` turns the root flexible and leaves it there and turns the
+//! child flexible and then back to straight, so the two parts answer different
+//! path curves under the `*-pathcurve` lines and the child's phantom bit
+//! outlives its own turn-off under `*-phantom`; `slice-stamp` slices a child
+//! from a script in the root and records `root-rezzed-stamp`, because a slice
+//! on the pin moves no rez clock and a shape edit does; and
+//! `type-throw-int` and `type-throw-vector` run a `PRIM_TYPE` whose conversion
+//! leaves the syscall, so each records the kill — the say before the call, the
+//! shout `TerminateWithError` makes, the dead script's own `status` line and
+//! that it is off the run queue — and never the say after it. Every case's
+//! answer is the script's own exact text — the shared exact-text V and F
+//! renderers and the shared bit-exact list renderers R and Q — said with
+//! `llSay` on channel 0, and the four ShoutError lines ride the debug channel
+//! (2147483647) in the order the pin spoke them, three of them the walk's stops
+//! and the fourth the projector's missing texture, each beside the case whose
+//! call ran it, so an answer one ulp off, a clamp taken to a different bound, a
+//! cap at the wrong limit, a rule that landed on the wrong part, a walk that
+//! stopped at the wrong rule or shouted the wrong rule number, all fail the
+//! compare byte for byte. The rotation writes ride the bit-exact
+//! `box-rot`/`root-rot`/`child-rot` direct reads the recording carries around
+//! each run, compared with `to_bits()` — LSL exposes no exact rotation text, so
+//! the ulp forms `PRIM_ROT_LOCAL`'s raw store and `PRIM_ROTATION`'s
+//! normalise-then-offset cannot ride the say channel. The scene-side lines
+//! after each run — the scale, the world position, the three texts as UTF-8
+//! hex, the text colour's four components, the path curve and the phantom bit —
+//! are the reads the script cannot make of a part that is not its host, and the
+//! bit-exact record of what the caps, the clamps and the conversions left
+//! stored.
 //!
 //! Each section's host part also carries the pair the C# set seeds on it — a
 //! texture named `PPNamedTexture` and a same-named notecard decoy ahead of
@@ -46,10 +60,14 @@
 //! given. The recording's head carries the four inventory-type values the
 //! seeded rows write.
 //!
-//! `prim-params.lsl` is the script the recording is of and
-//! `prim-params-cases.txt` the name and expression of every case; the
-//! recording's own `script` line ties the two to the said lines, and
-//! `prim-params.sha256` covers the recording.
+//! `prim-params.lsl` is the script the first three sections are of and
+//! `prim-params-cases.txt` the name and expression of every case; the four
+//! review-round sections carry four scripts of their own
+//! (`prim-params-flexi-curve.lsl`, `prim-params-slice-stamp.lsl`,
+//! `prim-params-throw-int.lsl` and `prim-params-throw-vector.lsl`) and no case
+//! list. The recording's own `script` line ties every section to its source by
+//! hash, which the parse checks section by section, and `prim-params.sha256`
+//! covers the recording.
 //!
 //! The rules the recording cannot carry are tested beside the replay — the
 //! gone host's null-host answers (D181), which a recording cannot drive
@@ -82,6 +100,31 @@ const PP_CHILD_UUID: u128 = 0x5010_0003;
 const PP_ITEM_BOX: u128 = 0x5010_0011;
 const PP_ITEM_ROOT: u128 = 0x5010_0012;
 const PP_ITEM_CHILD: u128 = 0x5010_0013;
+
+/// The review round's four sections' own part and item ids, in the same family
+/// past the first three's. The pin's harness picks its own for each of them and
+/// records none of them — except the script's asset key on the two throw
+/// sections, whose kill shout names it (`PhloxExecutionScheduler.cs`
+/// 3452-3476), so those two carry the pin's own key into the replay
+/// (`pp_throw_start`) and the other four need no id the recording does not hold.
+const PP_FLEXI_ROOT_UUID: u128 = 0x5010_0006;
+const PP_FLEXI_CHILD_UUID: u128 = 0x5010_0007;
+const PP_FLEXI_ROOT_ITEM: u128 = 0x5010_0016;
+const PP_SLICE_ROOT_UUID: u128 = 0x5010_0008;
+const PP_SLICE_CHILD_UUID: u128 = 0x5010_0009;
+const PP_SLICE_ROOT_ITEM: u128 = 0x5010_0017;
+const PP_THROW_INT_UUID: u128 = 0x5010_0004;
+const PP_THROW_INT_ITEM: u128 = 0x5010_0014;
+const PP_THROW_VECTOR_UUID: u128 = 0x5010_0005;
+const PP_THROW_VECTOR_ITEM: u128 = 0x5010_0015;
+
+/// The two throw sections' own script asset keys (PrimParams.cs `PPThrowIntAsset`
+/// and `PPThrowVectorAsset`), in the set's 50200000 family. These two are the
+/// only ids the pin's harness does not randomise: `TerminateWithError` names the
+/// asset in the shout it makes, so the replay must run the script under the same
+/// key or its shout says a different UUID than the recording's.
+const PP_THROW_INT_ASSET: u128 = 0x5020_0000_0000_4000_8000_0000_0000_0021;
+const PP_THROW_VECTOR_ASSET: u128 = 0x5020_0000_0000_4000_8000_0000_0000_0023;
 
 /// The bound tests' 20-prim group's UUID base, distinct from every recorded
 /// id above and from the position replay's ids.
@@ -149,16 +192,35 @@ struct PPState {
     desc: Option<Vec<u8>>,
     text: Option<Vec<u8>>,
     color: Option<[f32; 4]>,
+    /// The part's path curve, by the pin's own `Extrusion` name
+    /// (`PrimitiveBaseShape.cs` 68-74: `Straight` 16, `Curve1` 32, `Curve2` 48,
+    /// `Flexible` 128). Neither the script nor any getter reads it —
+    /// `getScriptPrimType` (8759-8793) answers `Straight` and `Flexible` alike —
+    /// so the review round's two curve witnesses ride this line and nothing else
+    /// can see them.
+    pathcurve: Option<String>,
+    /// The part's phantom bit, the only flag of the set whose script-visible
+    /// reader is `llGetStatus`'s bit 16 and which turning flexible off never
+    /// clears.
+    phantom: Option<bool>,
 }
 
-/// One recorded section: its name, its said lines in the order they fired
-/// with their channels, the rotation reads around its run, and the per-part
-/// scene state after it.
+/// One recorded section: its name, the hash of the script it ran, its said lines
+/// in the order they fired with their channels, the rotation reads around its
+/// run, the per-part scene state after it, and — on the sections that need them —
+/// the script's asset key, the dead script's status, and the two facts about the
+/// root's rez clock a slice witnesses.
 struct PPSection {
     name: String,
+    script: String,
     says: Vec<(i32, Vec<u8>)>,
     rots: Vec<(String, [f32; 4])>,
     states: Vec<(String, PPState)>,
+    asset: Option<Uuid>,
+    status: Option<String>,
+    on_run_queue: Option<bool>,
+    queue: Option<usize>,
+    rezzed_stamp: Option<bool>,
 }
 
 impl PPSection {
@@ -177,14 +239,35 @@ impl PPSection {
             .map(|(_, state)| state)
             .unwrap_or_else(|| panic!("the {} section records no {label} state", self.name))
     }
+
+    /// The dead script's `terminated=` text — the exception's own message and
+    /// nothing else — out of the status line a throw section records. This is
+    /// the text the pin's `TerminateWithError` carried, and the text Ferroan's
+    /// `Refused` answer must carry with it.
+    fn stop_text(&self) -> String {
+        let status = self
+            .status
+            .as_deref()
+            .unwrap_or_else(|| panic!("the {} section records no status", self.name));
+        status
+            .split_once(" terminated=")
+            .unwrap_or_else(|| {
+                panic!(
+                    "the {} section's status carries no terminate: {status}",
+                    self.name
+                )
+            })
+            .1
+            .to_owned()
+    }
 }
 
-/// The recording and its two input files, every tie checked: the digest over
-/// the recording, the pin, the engine, the script hash per section, the
-/// head's four inventory-type values, and the shape — three sections in the
-/// order the oracle runs them, one said line per case per section plus the
-/// four debug-channel shouts, the rotation reads around every run and the
-/// scene state after it.
+/// The recording and its seven input files, every tie checked: the digest over
+/// the recording, the pin, the engine, the script hash of every section against
+/// its own source, the head's four inventory-type values, and the shape — seven
+/// sections in the order the oracle runs them, the first three with one said
+/// line per case per section plus the four debug-channel shouts, the rotation
+/// reads around every run of the first three and the scene state after it.
 fn prim_params_recording() -> PrimParamsRecording {
     let text = include_str!("../../../../../fixtures/script-oracle/prim-params.txt");
     let digest = include_str!("../../../../../fixtures/script-oracle/prim-params.sha256");
@@ -194,7 +277,13 @@ fn prim_params_recording() -> PrimParamsRecording {
         "the digest does not cover the recording"
     );
     let script = include_str!("../../../../../fixtures/script-oracle/prim-params.lsl");
-    let script_hash = pp_sha256(script.as_bytes());
+    let flexi_curve =
+        include_str!("../../../../../fixtures/script-oracle/prim-params-flexi-curve.lsl");
+    let slice_stamp =
+        include_str!("../../../../../fixtures/script-oracle/prim-params-slice-stamp.lsl");
+    let throw_int = include_str!("../../../../../fixtures/script-oracle/prim-params-throw-int.lsl");
+    let throw_vector =
+        include_str!("../../../../../fixtures/script-oracle/prim-params-throw-vector.lsl");
     let cases_text = include_str!("../../../../../fixtures/script-oracle/prim-params-cases.txt");
     let cases: Vec<(String, String)> = cases_text
         .lines()
@@ -230,9 +319,15 @@ fn prim_params_recording() -> PrimParamsRecording {
                 assert!(words.next().is_none(), "a section line has extra words");
                 sections.push(PPSection {
                     name: name.to_owned(),
+                    script: String::new(),
                     says: Vec::new(),
                     rots: Vec::new(),
                     states: Vec::new(),
+                    asset: None,
+                    status: None,
+                    on_run_queue: None,
+                    queue: None,
+                    rezzed_stamp: None,
                 });
             }
             Some("engine") => {
@@ -247,11 +342,54 @@ fn prim_params_recording() -> PrimParamsRecording {
                 let hash = words
                     .next()
                     .unwrap_or_else(|| panic!("a script line has no hash"));
-                assert_eq!(
-                    hash, script_hash,
-                    "a prim-params.txt section is not the recording of prim-params.lsl"
-                );
+                current_pp_section(&mut sections).script = hash.to_owned();
                 assert!(words.next().is_none(), "a script line has extra words");
+            }
+            // The two throw sections' own lines. `status` carries the pin's
+            // harness reading of the dead script verbatim, spaces and all, so it
+            // is taken as the rest of the line and not as words.
+            Some("asset") => {
+                let key = words
+                    .next()
+                    .unwrap_or_else(|| panic!("an asset line has no key"));
+                let key = Uuid::parse_str(key)
+                    .unwrap_or_else(|error| panic!("the asset is not a UUID: {error}"));
+                assert!(words.next().is_none(), "an asset line has extra words");
+                let section = current_pp_section(&mut sections);
+                assert!(
+                    section.asset.is_none(),
+                    "the {} section records two asset lines",
+                    section.name
+                );
+                section.asset = Some(key);
+            }
+            Some("status") => {
+                let rest = line
+                    .split_once(' ')
+                    .map(|(_, rest)| rest)
+                    .unwrap_or_else(|| panic!("a status line has no text"));
+                current_pp_section(&mut sections).status = Some(rest.to_owned());
+            }
+            Some("on-run-queue") => {
+                let value = words
+                    .next()
+                    .unwrap_or_else(|| panic!("an on-run-queue line has no boolean"));
+                let value = pp_bool(value, "on-run-queue");
+                assert!(
+                    words.next().is_none(),
+                    "an on-run-queue line has extra words"
+                );
+                current_pp_section(&mut sections).on_run_queue = Some(value);
+            }
+            Some("queue") => {
+                let value = words
+                    .next()
+                    .unwrap_or_else(|| panic!("a queue line has no count"));
+                let count: usize = value.parse().unwrap_or_else(|error| {
+                    panic!("a queue count is not a number: {value}: {error}")
+                });
+                assert!(words.next().is_none(), "a queue line has extra words");
+                current_pp_section(&mut sections).queue = Some(count);
             }
             Some(prefix @ ("atype" | "itype")) => {
                 let kind = words
@@ -325,6 +463,25 @@ fn prim_params_recording() -> PrimParamsRecording {
                     .rots
                     .push((format!("{word} {when}"), value));
             }
+            Some(word) if word.ends_with("-rezzed-stamp") => {
+                // The slice section's one line that is not a part's state: whether
+                // the run moved the root's rez clock. A stamp's own value is the
+                // wall clock and no two runs answer the same one, so the recording
+                // carries the boolean and not the tick, and the replay compares
+                // its own clock the same way.
+                let value = words
+                    .next()
+                    .unwrap_or_else(|| panic!("a {word} line has no boolean"));
+                let value = pp_bool(value, word);
+                assert!(words.next().is_none(), "a {word} line has extra words");
+                let section = current_pp_section(&mut sections);
+                assert!(
+                    section.rezzed_stamp.is_none(),
+                    "the {} section records two rezzed-stamp lines",
+                    section.name
+                );
+                section.rezzed_stamp = Some(value);
+            }
             Some(word) => {
                 // The scene-side lines: `<label>-<kind> after <values>`, the
                 // label the part the line reads and the kind the field.
@@ -358,6 +515,23 @@ fn prim_params_recording() -> PrimParamsRecording {
                         state.text = Some(pp_hex(words.next().expect("a text line has no hex")))
                     }
                     "textcolor" => state.color = Some(pp_quad4(&mut words, word)),
+                    "pathcurve" => {
+                        // The set spells the curve through the pin's own
+                        // `Extrusion` (`PrimitiveBaseShape.cs` 68-74), so the
+                        // line carries the name and not the stored byte.
+                        state.pathcurve = Some(
+                            words
+                                .next()
+                                .unwrap_or_else(|| panic!("a {word} line has no extrusion name"))
+                                .to_owned(),
+                        );
+                    }
+                    "phantom" => {
+                        let value = words
+                            .next()
+                            .unwrap_or_else(|| panic!("a {word} line has no boolean"));
+                        state.phantom = Some(pp_bool(value, word));
+                    }
                     other => panic!("unknown {other} line in prim-params.txt: {line}"),
                 }
                 assert!(words.next().is_none(), "a {word} line has extra words");
@@ -368,17 +542,52 @@ fn prim_params_recording() -> PrimParamsRecording {
 
     assert_eq!(
         sections.len(),
-        3,
+        7,
         "the recording holds {} sections",
         sections.len()
     );
     let names: Vec<&str> = sections.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(
         names,
-        ["box", "linkset-root", "linkset-child"],
-        "the recording's sections are not the three host states"
+        [
+            "box",
+            "linkset-root",
+            "linkset-child",
+            "flexi-curve",
+            "slice-stamp",
+            "type-throw-int",
+            "type-throw-vector",
+        ],
+        "the recording's sections are not the three host states and the review \
+         round's four runs, in the order the oracle runs them"
     );
-    for section in &sections {
+
+    // Every section is the recording of the source the set ships for it, which
+    // is what ties the four review-round sections to their own scripts and not to
+    // `prim-params.lsl`.
+    for (section, source) in sections.iter().zip([
+        script,
+        script,
+        script,
+        flexi_curve,
+        slice_stamp,
+        throw_int,
+        throw_vector,
+    ]) {
+        assert_eq!(
+            section.script,
+            pp_sha256(source.as_bytes()),
+            "the {} section is not the recording of its own script",
+            section.name
+        );
+    }
+
+    // The three host-state sections run the case list, and the four debug-channel
+    // lines they carry are the walk's three stops and the projector's missing
+    // texture: no shape case of the list shouts, `type_sculpt_unknown_name` and
+    // `type_sculpt_nil_after_box` included, because case 7's sculpt helper
+    // (8930-8962) returns silently on a nil map id.
+    for section in sections.iter().take(3) {
         let debug = section
             .says
             .iter()
@@ -409,9 +618,9 @@ fn prim_params_recording() -> PrimParamsRecording {
     assert_eq!(
         box_section.states.len(),
         1,
-        "the box section records two part states"
+        "the box section records one part state"
     );
-    for section in sections.iter().skip(1) {
+    for section in sections.iter().skip(1).take(2) {
         assert_eq!(
             section.rots.len(),
             4,
@@ -432,10 +641,11 @@ fn prim_params_recording() -> PrimParamsRecording {
             .iter()
             .map(|(name, _)| name.as_str())
             .collect();
-        let want: &[&str] = if section.name == "box" {
-            &["box"]
-        } else {
-            &["root", "child"]
+        let want: &[&str] = match section.name.as_str() {
+            "box" => &["box"],
+            "linkset-root" | "linkset-child" | "flexi-curve" => &["root", "child"],
+            "slice-stamp" => &["child"],
+            _ => &[],
         };
         assert_eq!(
             labels, want,
@@ -449,12 +659,133 @@ fn prim_params_recording() -> PrimParamsRecording {
                     && state.name.is_some()
                     && state.desc.is_some()
                     && state.text.is_some()
-                    && state.color.is_some(),
+                    && state.color.is_some()
+                    && state.pathcurve.is_some()
+                    && state.phantom.is_some(),
                 "the {} section's {} state is missing a field",
                 section.name,
                 label
             );
         }
+    }
+
+    // The two runs that reach their end say their script's one line and shout
+    // nothing, and carry no rotation reads: neither writes a rotation.
+    for section in sections.iter().skip(3).take(2) {
+        assert_eq!(
+            section.rots.len(),
+            0,
+            "the {} section records {} rotation lines",
+            section.name,
+            section.rots.len()
+        );
+        assert_eq!(
+            section.says.len(),
+            1,
+            "the {} section said {} lines, not its script's one",
+            section.name,
+            section.says.len()
+        );
+        assert_eq!(
+            section.says[0].0, 0,
+            "the {} section's one line did not ride channel 0",
+            section.name
+        );
+    }
+    // The slice section's own witness: whether the run moved the root's rez
+    // clock. The recorder reads it before and after, so a section that carries no
+    // line here was not written by the run this replay is of.
+    assert!(
+        sections[4].rezzed_stamp.is_some(),
+        "the slice-stamp section records no root-rezzed-stamp line"
+    );
+    assert_eq!(
+        sections[4].rezzed_stamp,
+        Some(false),
+        "the pin's `UpdateSlice` (SceneObjectPart.cs 5244-5289) sets no Rezzed, \
+         so a slice on a child does not restart the root's autoreturn clock the \
+         way a shape edit does; the recording says it moved"
+    );
+    for section in sections
+        .iter()
+        .filter(|section| section.name != "slice-stamp")
+    {
+        assert!(
+            section.rezzed_stamp.is_none(),
+            "the {} section slices nothing and records a rezzed stamp",
+            section.name
+        );
+    }
+
+    // The two throw sections: the script the pin stopped, under the asset key its
+    // own kill shout names, off the run queue, with the say after the call never
+    // made. The `terminated=` text the status line carries is the .NET exception's
+    // own and the two tests below compare it against Ferroan's, so it is not
+    // restated here.
+    for section in sections.iter().skip(5) {
+        let status = section
+            .status
+            .as_deref()
+            .unwrap_or_else(|| panic!("the {} section records no status", section.name));
+        assert!(
+            status.contains("RunState=Killed") && status.contains("GeneralEnable=False"),
+            "the {} section's script is not killed: {status}",
+            section.name
+        );
+        assert_eq!(
+            section.on_run_queue,
+            Some(false),
+            "the {} section's script is still on the run queue",
+            section.name
+        );
+        assert_eq!(
+            section.queue,
+            Some(0),
+            "the {} section's script left something on the run queue",
+            section.name
+        );
+        assert!(
+            section.asset.is_some(),
+            "the {} section records no asset, so its kill shout names nothing",
+            section.name
+        );
+        assert_eq!(
+            section.says.len(),
+            2,
+            "the {} section said {} lines, not the say before the call and the \
+             kill's shout",
+            section.name,
+            section.says.len()
+        );
+        assert_eq!(
+            section.says[0].0, 0,
+            "the {} section's first line is not the say before the call",
+            section.name
+        );
+        assert_eq!(
+            section.says[1].0, PP_DEBUG_CHANNEL,
+            "the {} section's kill shout did not ride the debug channel",
+            section.name
+        );
+        // The pin's own two lines agree: the shout `TerminateWithError` speaks
+        // carries the same text the status line's `terminated=` reads, so the two
+        // together witness the exception's text and not one spelling of it.
+        let shout = String::from_utf8_lossy(&section.says[1].1).into_owned();
+        let message = shout
+            .rsplit_once(" stopped: ")
+            .unwrap_or_else(|| {
+                panic!(
+                    "the {} section's kill shout is not the stop's: {shout}",
+                    section.name
+                )
+            })
+            .1
+            .to_owned();
+        assert!(
+            status.contains(&format!("terminated={message}")),
+            "the {} section's status does not carry the text its kill shout speaks",
+            section.name
+        );
     }
     // The seeded pair's two asset-type values are the pin's own enum reads
     // and the replay's rows write them: the texture's must be the constant
@@ -472,6 +803,10 @@ fn prim_params_recording() -> PrimParamsRecording {
     );
     PrimParamsRecording {
         script,
+        flexi_curve,
+        slice_stamp,
+        throw_int,
+        throw_vector,
         atype_texture: atype_texture.expect("the recording carries no atype texture line"),
         atype_notecard: atype_notecard.expect("the recording carries no atype notecard line"),
         itype_texture: itype_texture.expect("the recording carries no itype texture line"),
@@ -480,9 +815,15 @@ fn prim_params_recording() -> PrimParamsRecording {
     }
 }
 
-/// The recording, its script and the head's four inventory-type values.
+/// The recording, the seven scripts its sections ran and the head's four
+/// inventory-type values. The last four are the review round's own runs, each
+/// tied to its section by the `script` line above it.
 struct PrimParamsRecording {
     script: &'static str,
+    flexi_curve: &'static str,
+    slice_stamp: &'static str,
+    throw_int: &'static str,
+    throw_vector: &'static str,
     atype_texture: i32,
     atype_notecard: i32,
     itype_texture: i32,
@@ -683,6 +1024,49 @@ fn start_pp_script(
     (says, notes)
 }
 
+/// The region start of one stored item that the pin's own syscall threw out of,
+/// for the two throw sections. The script stops where the exception left the
+/// syscall, so the outcome is the kill's refusal and the notes carry the say
+/// before the call, the shout `TerminateWithError` makes on the debug channel,
+/// and then the kill itself — the loop ends on that note rather than on a count,
+/// because a dead session's notes are the drive's and the kill's and nothing
+/// else. The asset key is the section's own, which is what the shout names.
+fn pp_throw_start(
+    frame: &TerrainFrame,
+    part: Uuid,
+    item: u128,
+    asset: Uuid,
+    source: &str,
+) -> (Vec<HostSay>, String, String) {
+    let item = RegionScriptItem {
+        item_id: Uuid::from_u128(item),
+        part_id: part,
+        asset_id: asset,
+    };
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let outcome = frame
+        .start_region_script(item, source.as_bytes(), true, sink, shipped_layout())
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    let refused = match outcome {
+        RegionScriptOutcome::Refused(text) => text,
+        other => panic!("the throw section did not stop the script: {other:?}"),
+    };
+    let mut says = Vec::new();
+    loop {
+        match rx.recv_timeout(PRIM_PARAMS_WAIT) {
+            Ok(RegionNote::Says(mut notes)) => says.append(&mut notes),
+            Ok(RegionNote::Killed { message }) => return (says, refused, message),
+            Ok(other) => panic!("the sink got {other:?}"),
+            Err(error) => panic!("the kill note never arrived: {error}"),
+        }
+    }
+}
+
 /// The replay's read of one part's stored state, through the stored scene's
 /// own reads: the pose and the scale through the same layers the scene calls
 /// resolve through, and the two labels and the text through the view with the
@@ -717,7 +1101,24 @@ fn pp_state(frame: &TerrainFrame, uuid: Uuid) -> PPState {
             (part.color & 0xFF) as f32 / 255.0,
             ((part.color >> 24) & 0xFF) as f32 / 255.0,
         ]),
+        pathcurve: Some(pp_extrusion_name(part.shape.path_curve)),
+        phantom: Some(part.flags & crate::prim_flags::PHANTOM != 0),
     }
+}
+
+/// The pin's own `Extrusion` name for a stored path curve
+/// (`PrimitiveBaseShape.cs` 68-74), which is what the recording's `-pathcurve`
+/// line spells. A curve outside the four is a Ferroan bug, not a spelling
+/// difference, so it fails here rather than reading as a name.
+fn pp_extrusion_name(curve: u8) -> String {
+    let name = match curve {
+        16 => "Straight",
+        32 => "Curve1",
+        48 => "Curve2",
+        128 => "Flexible",
+        other => panic!("the stored path curve {other} is not one of the pin's four"),
+    };
+    name.to_owned()
 }
 
 /// Every said line against the recording in the order the pin spoke them: the
@@ -790,6 +1191,20 @@ fn assert_pp_state(what: &str, want: &PPState, got: &PPState) {
             "the {what} text colour component {index} is {got_channel}, the recording's is {want_channel}"
         );
     }
+    let want_curve = want
+        .pathcurve
+        .as_deref()
+        .expect("the recording's path curve");
+    let got_curve = got.pathcurve.as_deref().expect("the replay's path curve");
+    assert_eq!(
+        got_curve, want_curve,
+        "the {what} path curve is {got_curve}, the recording's is {want_curve}"
+    );
+    assert_eq!(
+        got.phantom, want.phantom,
+        "the {what} phantom bit is {:?}, the recording's is {:?}",
+        got.phantom, want.phantom
+    );
 }
 
 /// The box section: the lone prim with the script in it as the group's root
@@ -987,6 +1402,210 @@ fn the_linkset_child_section_matches_the_phlox_recording() {
         "child",
         section.state("child"),
         &pp_state(&frame, child_uuid),
+    );
+}
+
+/// The review round's flexible-curve run (Q502's FIX 3 and FIX 5): the root
+/// turned flexible and left there, the child turned flexible and then back to
+/// straight, over the same two-prim linkset the two linkset sections run. Neither
+/// curve is script-visible — `getScriptPrimType` (8759-8793) answers `Straight`
+/// and `Flexible` alike — so the recording's two `*-pathcurve` lines are the only
+/// read that tells the two parts apart, and the child's `*-phantom` is the
+/// witness that the pin never clears the bit 8128 set: the child turns flexible
+/// off and keeps it.
+#[test]
+fn the_flexi_curve_section_matches_the_phlox_recording() {
+    let recording = prim_params_recording();
+    let section = recording.section("flexi-curve");
+    let root_uuid = Uuid::from_u128(PP_FLEXI_ROOT_UUID);
+    let child_uuid = Uuid::from_u128(PP_FLEXI_CHILD_UUID);
+    // No seeded texture pair: `AddPPLinkset` for this section seeds nothing, and
+    // no rule of the run resolves a name.
+    let frame = pp_frame(vec![
+        pp_part(
+            root_uuid,
+            "PPRoot",
+            PP_AT,
+            PP_ROOT_ROT,
+            [0.0; 3],
+            PP_UNIT_SCALE,
+            1,
+            Some(PP_FLEXI_ROOT_ITEM),
+        ),
+        pp_part(
+            child_uuid,
+            "PPChild",
+            PP_AT,
+            PP_IDENTITY,
+            PP_CHILD_OFFSET,
+            PP_UNIT_SCALE,
+            2,
+            None,
+        ),
+    ]);
+    let (says, notes) =
+        start_pp_script(&frame, root_uuid, PP_FLEXI_ROOT_ITEM, recording.flexi_curve);
+    assert_pp_said("flexi-curve", &section.says, &says);
+    assert_pp_said("flexi-curve sink", &section.says, &notes);
+    assert_pp_state("root", section.state("root"), &pp_state(&frame, root_uuid));
+    assert_pp_state(
+        "child",
+        section.state("child"),
+        &pp_state(&frame, child_uuid),
+    );
+}
+
+/// The review round's slice run (Q502's FIX 4): `PRIM_SLICE` on a child from a
+/// script in the root, so the part the write lands on is not the root's.
+/// `UpdateSlice` (`SceneObjectPart.cs` 5244-5289) sets no `Rezzed` and fires no
+/// changed event, while `UpdateShape` stamps the root's at 5236-5237 — and the
+/// recording carries a boolean rather than the clock, because a stamp's own value
+/// is the wall clock and no two runs answer the same one. The replay reads the
+/// root's clock before and after and compares the boolean the run left, which is
+/// the same fact the recording holds and not a restatement of it.
+#[test]
+fn the_slice_stamp_section_matches_the_phlox_recording() {
+    let recording = prim_params_recording();
+    let section = recording.section("slice-stamp");
+    let root_uuid = Uuid::from_u128(PP_SLICE_ROOT_UUID);
+    let child_uuid = Uuid::from_u128(PP_SLICE_CHILD_UUID);
+    let frame = pp_frame(vec![
+        pp_part(
+            root_uuid,
+            "PPRoot",
+            PP_AT,
+            PP_ROOT_ROT,
+            [0.0; 3],
+            PP_UNIT_SCALE,
+            1,
+            Some(PP_SLICE_ROOT_ITEM),
+        ),
+        pp_part(
+            child_uuid,
+            "PPChild",
+            PP_AT,
+            PP_IDENTITY,
+            PP_CHILD_OFFSET,
+            PP_UNIT_SCALE,
+            2,
+            None,
+        ),
+    ]);
+    let root_local = frame
+        .objects
+        .local_id_of_uuid(root_uuid)
+        .expect("the root is live");
+    let before = frame.objects.rezzed_for_test(root_local);
+    let (says, notes) =
+        start_pp_script(&frame, root_uuid, PP_SLICE_ROOT_ITEM, recording.slice_stamp);
+    assert_pp_said("slice-stamp", &section.says, &says);
+    assert_pp_said("slice-stamp sink", &section.says, &notes);
+    let after = frame.objects.rezzed_for_test(root_local);
+    assert_eq!(
+        section.rezzed_stamp,
+        Some(after != before),
+        "the replay {} the root's rez clock and the pin's slice did not",
+        if after != before { "moved" } else { "left" }
+    );
+    assert_pp_state(
+        "child",
+        section.state("child"),
+        &pp_state(&frame, child_uuid),
+    );
+}
+
+/// The review round's first throw run (Q502's FIX 2): `PRIM_TYPE`'s
+/// `Convert.ToInt32` on a string that is not a number. The pin's case
+/// (`LSLSystemAPI.cs` 8395-8486) carries no `try`/`catch`, so the
+/// `FormatException` left the syscall, `SyscallShim.Call` rethrew it
+/// (`SyscallShim.cs` 1218-1228) and the scheduler stopped the script
+/// (`PhloxExecutionScheduler.cs` 1441-1449) — the say after the call never ran,
+/// and neither did any later rule. The recording holds the pin's own exception
+/// text twice, once in the shout `TerminateWithError` makes and once in the dead
+/// script's `terminated=`, and this compares Ferroan's refusal and its kill note
+/// against both.
+#[test]
+fn the_type_throw_int_section_matches_the_phlox_recording() {
+    pp_throw_section(
+        "type-throw-int",
+        PP_THROW_INT_UUID,
+        PP_THROW_INT_ITEM,
+        PP_THROW_INT_ASSET,
+    )
+}
+
+/// The review round's second throw run (Q502's FIX 2): the `(Vector3)` cast on a
+/// cut that is not a vector, with the rule at its full length so the throw is the
+/// conversion and not the pin's `break` on a short remainder — which
+/// `type_short_box` already holds as a skip. The cast fails at 8409, after the
+/// shape code at 8398 and the hole shape at 8408 and before any shape write, so
+/// the part is untouched here as it is in the first.
+#[test]
+fn the_type_throw_vector_section_matches_the_phlox_recording() {
+    pp_throw_section(
+        "type-throw-vector",
+        PP_THROW_VECTOR_UUID,
+        PP_THROW_VECTOR_ITEM,
+        PP_THROW_VECTOR_ASSET,
+    )
+}
+
+/// One throw section against the recording: the script's asset key is the
+/// section's own, because the kill shout names it, and the run's three answers
+/// are the says, the refusal and the kill's text. All three must be the pin's —
+/// the two texts are the .NET exception's own, and the say after the call is
+/// absent from the recording because it never ran.
+fn pp_throw_section(name: &str, part_uuid: u128, item: u128, asset: u128) {
+    let recording = prim_params_recording();
+    let section = recording.section(name);
+    let uuid = Uuid::from_u128(part_uuid);
+    let asset = Uuid::from_u128(asset);
+    let frame = pp_frame(vec![pp_part(
+        uuid,
+        "PPPrim",
+        PP_AT,
+        PP_IDENTITY,
+        [0.0; 3],
+        PP_DEFAULT_BOX_SCALE,
+        1,
+        Some(item),
+    )]);
+    let source = match name {
+        "type-throw-int" => recording.throw_int,
+        "type-throw-vector" => recording.throw_vector,
+        other => panic!("the {other} section does not throw"),
+    };
+    let (says, refused, killed) = pp_throw_start(&frame, uuid, item, asset, source);
+    assert_eq!(
+        refused,
+        section.stop_text(),
+        "the {name} script's refusal is not the exception the pin's status carries"
+    );
+    assert_eq!(
+        killed,
+        section.stop_text(),
+        "the {name} script's kill is not the exception the pin's status carries"
+    );
+    assert_eq!(
+        asset,
+        section.asset.expect("the section records its asset"),
+        "the replay's asset constant is not the asset the {name} section's kill \
+         shout names, so its shout says a different key than the pin's"
+    );
+    assert_pp_said(name, &section.says, &says);
+    // The conversion that threw is the first read of the case (8398 for the
+    // string, 8409 for the cast), before `SetPrimitiveShapeParamsCommon` writes
+    // anything, so the part keeps the shape it was rezzed with.
+    let state = pp_state(&frame, uuid);
+    assert_eq!(
+        state.pathcurve.as_deref(),
+        Some("Straight"),
+        "the {name} run wrote the part's path curve before it threw"
+    );
+    assert_eq!(
+        state.phantom,
+        Some(false),
+        "the {name} run set the part's phantom flag before it threw"
     );
 }
 
@@ -1505,6 +2124,16 @@ fn pp_hex(text: &str) -> Vec<u8> {
     (0..text.len() / 2)
         .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
         .collect()
+}
+
+/// A `true` or `false` word, as the recording's two boolean lines spell one:
+/// the phantom bit and the slice section's rez-clock witness.
+fn pp_bool(word: &str, what: &str) -> bool {
+    match word {
+        "true" => true,
+        "false" => false,
+        other => panic!("a {what} line carries {other}, not a boolean"),
+    }
 }
 
 fn pp_sha256(bytes: &[u8]) -> String {

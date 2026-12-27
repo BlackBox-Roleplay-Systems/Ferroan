@@ -312,6 +312,37 @@ string WProbe(integer on, float ambiance, float clip, integer flags)
     return GP([44]);
 }
 
+string WTypeSculptNil()
+{
+    llSetPrimitiveParams([9, 0, 0, <0.5,0.5,0.5>, 0.0, <0.0,0.0,0.0>, <0.0,0.0,0.0>, <0.0,0.0,0.0>]);
+    llSetPrimitiveParams([9, 7, "PPNoSuchTexture", 1]);
+    return GP([9]);
+}
+
+string Phantom()
+{
+    return (string)llGetStatus(16);
+}
+
+string FlexiPhantomCleared()
+{
+    llSetStatus(16, 0);
+    return Phantom();
+}
+
+string FlexiPhantomOn()
+{
+    llSetStatus(16, 0);
+    WFlexi(1, 0, 0.0, 0.0, 0.0, 0.0, <0.0,0.0,0.0>);
+    return Phantom();
+}
+
+string FlexiPhantomOff()
+{
+    WFlexi(0, 0, 0.0, 0.0, 0.0, 0.0, <0.0,0.0,0.0>);
+    return Phantom();
+}
+
 default
 {
     state_entry()
@@ -402,6 +433,11 @@ default
         llSay(0, "probe_on " + WProbe(1, 50.123, 100.456, 3));
         llSay(0, "probe_clamp " + WProbe(1, 999.0, 9999.0, 300));
         llSay(0, "probe_off " + WProbe(0, 0.0, 0.0, 0));
+        llSay(0, "type_sculpt_nil_after_box " + WTypeSculptNil());
+        llSay(0, "flexi_phantom_cleared " + FlexiPhantomCleared());
+        llSay(0, "flexi_phantom_on " + FlexiPhantomOn());
+        llSay(0, "flexi_phantom_off " + FlexiPhantomOff());
+        llSay(0, "flexi_curve_on " + WFlexi(1, 0, 0.0, 0.0, 0.0, 0.0, <0.0,0.0,0.0>));
         llSay(0, "final_text " + GP([26]));
         llSay(0, "final_all " + GP([7, 6, 33, 8, 29, 26, 27, 28]));
     }
