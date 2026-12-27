@@ -2454,6 +2454,24 @@ pub struct UrlSettings {
     pub pending_read: Option<String>,
 }
 
+/// `string.IsNullOrWhiteSpace`, `UrlModule.cs` 145 at Pin10 `7dbaf74dd6`, over
+/// the text `ferroan-config`'s parser stored: an empty text, or one every
+/// character of which is Unicode white. Rust's `char::is_whitespace` answers the
+/// same set .NET's `Char.IsWhiteSpace` does — U+0009 through U+000D, U+0020,
+/// U+0085 and U+00A0, and the `Zs`, `Zl` and `Zp` categories the rest come from.
+///
+/// The gate wants .NET's rule and not the parser's trim. An unquoted value
+/// arrives already trimmed, but a quoted one keeps what it carries verbatim
+/// (`parse.rs` 400-434), so `ExternalHostNameForLSL="  "` reaches the gate as two
+/// spaces. Asking `is_empty` there handed the text to the DNS gate, which refuses
+/// it with [`URL_UNRESOLVED`]'s text where 145 refuses it with [`URL_NO_HOST`]'s,
+/// and `RequestURL` gives the script the text it was refused with as the denial's
+/// reason at 229: the operator's two spaces were then a client-visible difference
+/// in why the URL was denied.
+fn is_empty_or_whitespace(text: &str) -> bool {
+    text.chars().all(char::is_whitespace)
+}
+
 /// `[Network]`'s URL listener settings (Q844a), the synchronous half of
 /// `Initialise`.
 ///
@@ -2508,10 +2526,12 @@ pub fn url_settings(server: &Config, http_port: u16) -> Result<UrlSettings, Regi
         .to_owned();
     config.user_agent = server.get("Network", "user_agent").unwrap_or("").to_owned();
     // 129 stores the text whether or not it is usable; 145 then refuses null,
-    // empty and whitespace-only, which the parser's trim has reduced to empty.
+    // empty and whitespace-only. Only the unquoted spellings arrive here already
+    // trimmed: `ExternalHostNameForLSL="  "` carries its two spaces through the
+    // parser, so the refusal is [`is_empty_or_whitespace`]'s and not `is_empty`'s.
     let configured = server.get("Network", "ExternalHostNameForLSL");
     config.host = configured.map(str::to_owned).unwrap_or_default();
-    if configured.is_none_or(str::is_empty) {
+    if configured.is_none_or(is_empty_or_whitespace) {
         config.error = URL_NO_HOST.to_owned();
         return Ok(UrlSettings {
             config,
@@ -8574,6 +8594,97 @@ mod tests {
             settings.config.host, "127.0.0.1",
             "129 stored the text before the gate ran"
         );
+    }
+
+    /// Q844a's review: 145 refuses null, empty **and whitespace-only**, and a
+    /// quoted value keeps the whitespace it carries, so the deciding spelling is
+    /// `ExternalHostNameForLSL="  "`.
+    ///
+    /// The gate asked `is_empty`, which two spaces are not, and handed the text to
+    /// the DNS gate instead. The module came off either way, but with the third
+    /// text where the pin writes the second, and `RequestURL` (`UrlModule.cs` 229
+    /// at Pin10 `7dbaf74dd6`) hands the script the text it was refused with as the
+    /// denial's reason — so the operator's two spaces were a client-visible
+    /// difference in why the URL was denied. [`is_empty_or_whitespace`] is 145's
+    /// own predicate, and this drives every spelling that tells it from `is_empty`.
+    ///
+    /// Neither resolver may change the answer, and that is what tells the two
+    /// refusals apart: a gate that refused at 145 never reaches 152, so
+    /// `FixtureDns` — the pin's null for every name but `127.0.0.1` — and
+    /// `FailingDns` — its `catch` at `Util.cs` 1796-1799 — must each leave the
+    /// second text and the total at 107's 0, because 163-168 never ran. A
+    /// whitespace-only host that reached either resolver would come back with the
+    /// third text, which is the divergence this reddens on.
+    #[tokio::test]
+    async fn the_url_gate_refuses_a_whitespace_only_host_where_145_refuses_it() {
+        let total = "[LL-Functions]\nmax_external_urls_per_simulator=1000\n";
+        // The text 145-149 writes, in the pin's own words and not the const's: a
+        // test that read the const would follow it wherever it went.
+        const NO_HOST: &str =
+            "ExternalHostNameForLSL not defined in configuration, HTTP listener for LSL disabled";
+        for (id, spelling, stored) in [
+            ("absent", None, ""),
+            ("empty", Some(""), ""),
+            ("quoted-empty", Some("\"\""), ""),
+            ("quoted-spaces", Some("\"  \""), "  "),
+            ("quoted-tab", Some("\"\t\""), "\t"),
+            (
+                "quoted-unicode",
+                Some("\"\u{00a0}\u{2003}\""),
+                "\u{00a0}\u{2003}",
+            ),
+        ] {
+            let ini = match spelling {
+                Some(text) => format!("[Network]\nExternalHostNameForLSL={text}\n{total}"),
+                None => format!("[Network]\nshard=OpenSim\n{total}"),
+            };
+            let parse = |text: &str| {
+                Config::parse(text).unwrap_or_else(|error| panic!("{id}: the ini parses: {error}"))
+            };
+            let resolvers: [(&dyn ferroan_services::grid::DnsResolver, &str); 2] =
+                [(&FixtureDns, "fixture"), (&FailingDns, "failing")];
+            for (resolver, name) in resolvers {
+                let mut settings = url_settings(&parse(&ini), 9000)
+                    .unwrap_or_else(|error| panic!("{id}/{name}: {error}"));
+                assert!(
+                    settings.pending.is_none(),
+                    "{id}/{name}: 145 refused, so 152 was never reached and nothing is pending"
+                );
+                assert_eq!(
+                    settings.config.host, stored,
+                    "{id}/{name}: 129 stored the text whether or not it is usable"
+                );
+                settle_url_host(&mut settings, resolver)
+                    .await
+                    .unwrap_or_else(|error| panic!("{id}/{name}: {error}"));
+                assert!(!settings.config.enabled, "{id}/{name}: the module is off");
+                assert_eq!(
+                    settings.config.error, NO_HOST,
+                    "{id}/{name}: 147's text, not 155's"
+                );
+                assert_eq!(
+                    settings.config.total_urls, 0,
+                    "{id}/{name}: 163-168 never ran, so the total keeps 107's 0"
+                );
+            }
+        }
+
+        // The control: a host that is not blank reaches 152 and the module is on,
+        // so the six refusals above are 145's and not a gate that refuses everything.
+        let mut settings = url_settings(
+            &Config::parse(&format!(
+                "[Network]\nExternalHostNameForLSL=127.0.0.1\n{total}"
+            ))
+            .unwrap_or_else(|error| panic!("the ini parses: {error}")),
+            9000,
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        settle_url_host(&mut settings, &FixtureDns)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(settings.config.enabled, "160-161 turn the module on");
+        assert_eq!(settings.config.error, "", "161 clears the text");
+        assert_eq!(settings.config.total_urls, 1000, "166 read the total");
     }
 
     /// Q844a: a resolver that answers later than
