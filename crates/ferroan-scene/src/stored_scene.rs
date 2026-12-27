@@ -2341,16 +2341,23 @@ pub(crate) enum ScriptFieldEdit {
     /// setter (`SceneObjectPart.cs` 1457-1467), the allow-unsit property's
     /// twin - stores, marks the group, schedules nothing.
     ScriptedSitOnly { on: bool },
-    /// `PRIM_SIT_TARGET` (Q504): `SceneObjectPart.SetSitTarget`
-    /// (`SceneObjectPart.cs` 211-216), the one writer that assigns the state,
-    /// the offset and the rotation together. The setter marks nothing and
-    /// schedules nothing; `PrimSetSitTarget` (`LSLSystemAPI.cs` 4058-4068) then
-    /// marks the group and calls `ScheduleFullUpdate` once, which is the step
-    /// this arm carries. The offset arrives already clamped to +-300 per axis
-    /// and the rotation already normalised, as the pin's body does before it
-    /// calls the setter, and a `false` state arrives with the zero offset and
-    /// the identity rotation the same body substitutes.
+    /// `PrimSetSitTarget` (Q479, `LSLSystemAPI.cs` 4058-4068): the part's sit
+    /// target as `SceneObjectPart.SetSitTarget` (`SceneObjectPart.cs`
+    /// 211-216) leaves it — the active flag, the offset and the rotation, the
+    /// three fields that setter writes and nothing else. The callers
+    /// (`llSitTarget` and `llLinkSitTarget`'s frame handlers) hold the offset
+    /// to SL's [-300, 300] m on each axis and normalise the rotation
+    /// (`NormalizedRot`, `LSLSystemAPI.cs` 2028-2032: its own test at 2031
+    /// reads a length under 1e-6 — zero included — or a NaN one as identity)
+    /// before the edit arrives, and pass the zero offset with the identity
+    /// rotation for a removed target, as the pin's
+    /// inactive branch does. The mark and the one scheduled full update are the
+    /// pin's `HasGroupChanged` and `ScheduleFullUpdate` (4066-4067).
     ///
+    /// `PRIM_SIT_TARGET` (Q504) writes the same three fields through this one
+    /// arm, over the same `SetSitTarget` (211-216) and the clamp and
+    /// `NormalizedRot` its body runs first, and a `false` state arrives with
+    /// the zero offset and the identity rotation the same body substitutes.
     /// The state is one boolean where the pin keeps a `bool?`: `SetSitTarget`
     /// always assigns it explicitly, so the read (`IsSitTargetSet`, 159-172)
     /// never reaches its derive-from-offset branch on this path, and the derive
@@ -7729,15 +7736,16 @@ impl StoredScene {
                     flags & (Self::SIT_FLAG_NO_COLLIDE | Self::SIT_FLAG_NO_DAMAGE);
                 (0, false, true)
             }
-            // Q504's three sit rules. `AllowUnsit` and `ScriptedSitOnly` are the
-            // two property setters (`SceneObjectPart.cs` 1435-1445 and
-            // 1457-1467): each stores its bit and marks the group, and neither
-            // schedules nor pushes, so both carry one stamp and nothing else.
-            // `SitTarget` is `SetSitTarget`'s three assignments (211-216), which
-            // mark nothing themselves, under `PrimSetSitTarget`'s
-            // `HasGroupChanged = true; ScheduleFullUpdate()`
-            // (`LSLSystemAPI.cs` 4066-4067) - the one CRC step, the stamp, and
-            // no properties push, the pin running neither there.
+            // Q504's two property setters, `AllowUnsit` and `ScriptedSitOnly`
+            // (`SceneObjectPart.cs` 1435-1445 and 1457-1467): each stores its
+            // bit and marks the group, and neither schedules nor pushes, so
+            // both carry one stamp and nothing else. `SitTarget`, whose arm
+            // Q479's two writes and Q504's `PRIM_SIT_TARGET` share, is
+            // `SetSitTarget`'s three assignments (211-216), which mark nothing
+            // themselves, under `PrimSetSitTarget`'s `HasGroupChanged = true;
+            // ScheduleFullUpdate()` (`LSLSystemAPI.cs` 4066-4067) - the one CRC
+            // step, the stamp, and no properties push, the pin running neither
+            // there.
             ScriptFieldEdit::AllowUnsit { on } => {
                 part.allow_unsit = *on;
                 (0, false, true)
