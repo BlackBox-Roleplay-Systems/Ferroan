@@ -4057,4 +4057,73 @@ mod tests {
              `success` false in a region whose ini turns the module on"
         );
     }
+
+    /// Q694c: `stage_listeners`' `admin_services` closure hands the grid client,
+    /// the inventory client and the scene's own region id over, each read from
+    /// the configured key and none of them from a literal.
+    ///
+    /// A source-structure witness, in the shape the two above use and for the
+    /// reason they give: the closure is a local of a stage that takes thirty
+    /// arguments and binds the region's listeners, so neither it nor `serve` is
+    /// reachable from this crate's tests. Every test that drives a create-user
+    /// case builds `AdminServices` by hand and names its own grid, its own
+    /// inventory and its own region — `crates/ferroan-region/tests/create_user.rs`
+    /// is the only reader of all three — so all twenty-one recorded cases stay
+    /// green with `grid` dropped, with `inventory` left permanently `None` or
+    /// with `region_id` another region's: a shipped region then fails the create
+    /// the pin answers (`RemoteAdminPlugin.cs` 2568–2582, the inventory client
+    /// read before the account lookup and the store behind it) or homes the
+    /// account somewhere other than the region that asked for it (2603–2604).
+    /// The mutations this reddens are the closure's own.
+    ///
+    /// Each needle carries its field's name and the configured key's read, so a
+    /// comment naming either cannot satisfy it, and each is killed by a mutation
+    /// the other two survive.
+    #[test]
+    fn stage_listeners_hands_the_grid_inventory_and_region_over() {
+        let source = include_str!("startup.rs");
+        let (_, below) = source
+            .split_once("async fn stage_listeners(")
+            .expect("stage_listeners");
+        let close = below.find("\n}\n").expect("the stage's close");
+        let stage = &below[..close + 3];
+        let at = stage
+            .find("let admin_services = ||")
+            .expect("the stage builds the admin services");
+        let end = stage[at..]
+            .find("};\n")
+            .map(|offset| at + offset + 3)
+            .expect("the closure's close");
+        // Whitespace-insensitive, as the two above are: each assertion is a
+        // substring of one squashed run, so a reflow of the closure cannot move
+        // it.
+        let closure: String = stage[at..end]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+
+        assert!(
+            closure.contains("grid:GridClient::from_base(&config.grid_server_uri)"),
+            "`admin_services` does not hand the grid client over from \
+             `[GridService] GridServerURI`, so the create body's home lookup and \
+             its `setaccount` post reach no grid and every case the pin answers \
+             fails here"
+        );
+        assert!(
+            closure.contains("InventoryClient::new(&config.inventory_server_uri"),
+            "`admin_services` does not build the inventory client from \
+             `[InventoryService] InventoryServerURI`, so a region whose ini names \
+             the service ships no client and every create fails with the pin's \
+             `No IInventoryService available...` before any account lookup. \
+             `InventoryClient::new` answers `None` on an empty endpoint, which is \
+             the gate the configuration's absence reads through"
+        );
+        assert!(
+            closure.contains("region_id:config.id"),
+            "`admin_services` does not hand the scene's own region over as \
+             `[RegionInfo] RegionID`, so a create whose grid answers no default \
+             region homes the account in a region other than the one that asked \
+             for it"
+        );
+    }
 }
