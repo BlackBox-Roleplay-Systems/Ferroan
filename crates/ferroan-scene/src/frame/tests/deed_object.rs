@@ -215,9 +215,17 @@ fn part_of(scene: &Scene, local_id: u32) -> (Arc<ObjectPart>, u32) {
 /// `a_removed_group_is_dirty_and_has_no_bodies` (`stored_scene.rs` 12440)
 /// asserts before it removes anything, so every element here is this row's and
 /// nothing the fixture left behind can stand in for it. The frame's physics
-/// sync drains the same set and no test here runs one.
+/// sync drains the same set and no test here runs one. The set carries a reason
+/// per root since Q464's ground-detach fix (`PhysicsDirty`), and nothing a deed
+/// writes is the pin's `ApplyPhysics` route, so this reader drops it and the
+/// cases below stay about which roots are marked.
 fn marked(scene: &Scene) -> Vec<u32> {
-    scene.objects.take_physics_dirty()
+    scene
+        .objects
+        .take_physics_dirty()
+        .into_iter()
+        .map(|(root, _)| root)
+        .collect()
 }
 
 /// The parts the feed's queued full updates carry, in dequeue order:
