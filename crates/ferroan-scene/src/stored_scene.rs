@@ -602,6 +602,18 @@ fn scene_prim(
         } else {
             0
         },
+        // `hassound`, the half of `UpdatePhysicsSubscribedEvents`' subscribe
+        // rule Ferroan can carry (`SceneObjectPart.cs` 5423, Pin9):
+        // `!VolumeDetectActive && CollisionSoundType >= 0 && (m_flags &
+        // PrimFlags.Physics) != 0`. `VolumeDetectActive` is
+        // [`crate::prim_flags::volume_on`], which the `sensor` field above
+        // already ORs, and `m_flags` is this part's own flags column, which
+        // `update_prim_flags` writes on every part of the group. The other
+        // half, `CombinedEvents != 0`, needs a per-group aggregated event
+        // mask this region does not hold; Q842b (P4.20d2) owns it.
+        wants_contact_events: part.collision_sound_type >= 0
+            && part.flags & crate::prim_flags::PHYSICS != 0
+            && !crate::prim_flags::volume_on(part),
     })
 }
 
@@ -1765,6 +1777,59 @@ pub(crate) struct GroupSitFacts {
     pub scripted_sit_only: bool,
     /// `SitActiveRange` (3461), which an available target must not refuse.
     pub sit_active_range: f32,
+}
+
+/// What `NPCAvatar.Touch` (`NPCAvatar.cs` 168–194 at Pin10
+/// `7dbaf74dd6`) reads from the part a bot's touch names (Q636). `None` is the
+/// pin's null part, which 170–172 answers `false` for, as [`Self::sit_facts`]
+/// answers `None` for the sit's missing part.
+///
+/// The resolution is [`Self::sit_facts`]'s and [`Self::script_part`]'s — the
+/// stored uuid map first, the runtime layer second, a hidden or removed part
+/// absent — because the pin's two reads are one call: `GetSceneObjectPart` for
+/// the sit (`Scene.cs` 3575, at `ScenePresence.cs` 3569–3605) and
+/// `GetSceneObjectPart(target)` for the touch (170). Neither carries the other's
+/// fields, so the sit path reads [`SitFacts`] and this reads its own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TouchFacts {
+    /// `part.LocalId` (188, 192): the id the grab's first and third calls carry
+    /// and the key `ProcessObjectGrab` and `ProcessObjectDeGrab` resolve by
+    /// (`Scene.PacketHandlers.cs` 315–353, 400–429).
+    pub local_id: u32,
+    /// `part.UUID` (191): the id the grab's second call carries and
+    /// `ProcessObjectGrabUpdate` resolves by (355–398).
+    pub uuid: Uuid,
+    /// `part.IsRoot` (174): whether the touchability test has its second step.
+    pub is_root: bool,
+    /// `part.OffsetPosition` (186), which the avatar negates into the grab's
+    /// offset (`Vector3 offset = part.OffsetPosition * -1.0f`).
+    pub offset: [f32; 3],
+    /// `part.PassTouches`, which `ProcessObjectGrab` reads after the touched
+    /// part's own `touch_start` test and before the root's
+    /// (`Scene.PacketHandlers.cs` 315–353), so a child that passes touches lets
+    /// the root's scripts hear the touch as well.
+    pub pass_touches: bool,
+    /// Whether the part holds an LSL script item, the pin's first
+    /// `hasTouchEvents` step (174, 196–199) as Ferroan answers it. The pin
+    /// tests the part's own aggregated mask, which
+    /// `SceneObjectPart.aggregateScriptEvents` (5451–5465) ORs over the masks
+    /// the part's scripts registered with the engine; Ferroan holds no such
+    /// mask on the frame thread, so [`Self::script_item_ids`] — the part's LSL
+    /// rows, the same list the pin's fan-out walk posts to
+    /// (`PhloxEngine.cs` 2036–2044) — is the test, and which of the three touch
+    /// events a script actually declares is the engine's own gate at delivery.
+    pub scripted: bool,
+    /// `part.ParentGroup.RootPart.LocalId` (176, 191): the id the root's
+    /// scripts are posted to when the touched part is a child, as the pass rule
+    /// and the second touchability step both read it.
+    pub root_local_id: u32,
+    /// `part.ParentGroup.RootPart.GroupPosition` (191): the position the grab's
+    /// second call carries, and the one `ProcessObjectGrabUpdate` measures its
+    /// grab offset from against the touched part's absolute position (381).
+    pub root_group_position: [f32; 3],
+    /// Whether the root holds an LSL script item, the pin's second
+    /// `hasTouchEvents` step (176) as Ferroan answers it.
+    pub root_scripted: bool,
 }
 
 /// One part's stored media, as the `ObjectMedia` capability get reads it
@@ -3639,6 +3704,48 @@ impl StoredScene {
                     sit_active_range: member.sit_active_range,
                 })
                 .collect(),
+        })
+    }
+
+    /// What `NPCAvatar.Touch` (`NPCAvatar.cs` 168–194, Q636) reads from the
+    /// part a bot's touch names, as [`TouchFacts`]. `None` is the pin's null
+    /// part at 170–172: an unknown uuid, a removed part and a group the store
+    /// no longer holds all refuse the touch without a word, as they refuse the
+    /// sit.
+    pub(crate) fn touch_facts(&self, uuid: Uuid) -> Option<TouchFacts> {
+        // The uuid resolution, as `sit_facts` reads it: the stored map first,
+        // the runtime layer second. `describe` refuses a removed part and
+        // answers the group root for either layer, which is the root the
+        // touchability test's second step and the grab's second call read.
+        let local_id = match self.by_uuid.get(&uuid) {
+            Some(local_id) => *local_id,
+            None => {
+                let runtime = self.runtime();
+                runtime
+                    .parts
+                    .values()
+                    .find(|prim| prim.part.uuid == uuid)?
+                    .part
+                    .local_id
+            }
+        };
+        let facts = self.describe(local_id)?;
+        let part = self.live_part(local_id)?;
+        let root = self.live_part(facts.root_local_id)?;
+        // `is_root` is the same test `sit_facts` makes: the group root's own
+        // local id against the addressed part's, which is the pin's
+        // `part.IsRoot` (SceneObjectPart.cs) and the branch 174 takes.
+        let is_root = root.local_id == part.local_id;
+        Some(TouchFacts {
+            local_id: part.local_id,
+            uuid: part.uuid,
+            is_root,
+            offset: part.offset,
+            pass_touches: part.pass_touches,
+            scripted: !self.script_item_ids(part.local_id)?.is_empty(),
+            root_local_id: root.local_id,
+            root_group_position: root.group_position,
+            root_scripted: !self.script_item_ids(root.local_id)?.is_empty(),
         })
     }
 
@@ -17070,5 +17177,72 @@ mod local_prim_cap_tests {
             crate::objects::MAX_REGION_OBJECTS,
             "the two numbers docs/limits/email.local-prims.md rests on are one"
         );
+    }
+}
+
+#[cfg(test)]
+mod contact_subscription_tests {
+    use super::*;
+
+    /// One part in its own group, the shape the culling crate's tests build,
+    /// with the three fields [`scene_prim`] reads for the subscription: the
+    /// `CollisionSoundType` column, the part's own `m_flags` and the volume
+    /// detect column. `update_prim_flags` writes the group's flags on every
+    /// part, so a real part and its root carry the same PHYSICS bit and this
+    /// passes the part as its own root.
+    fn part(collision_sound_type: i8, flags: u32, volume_detect: bool) -> ObjectPart {
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(1);
+        part.local_id = 1;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.shape.state = 0;
+        part.collision_sound_type = collision_sound_type;
+        part.flags = flags;
+        part.volume_detect = volume_detect;
+        part
+    }
+
+    /// The subscription the placed part's actor carries.
+    fn wants(collision_sound_type: i8, flags: u32, volume_detect: bool) -> bool {
+        let part = part(collision_sound_type, flags, volume_detect);
+        scene_prim(&part, &part, true, 0.0)
+            .expect("a collidable part with a shape gets an actor")
+            .wants_contact_events
+    }
+
+    /// `hassound`, the half of `UpdatePhysicsSubscribedEvents`' subscribe rule
+    /// Ferroan carries (`SceneObjectPart.cs` 5423 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`): a part wants contact events
+    /// when `!VolumeDetectActive && CollisionSoundType >= 0 && (m_flags &
+    /// PrimFlags.Physics) != 0`. Every expected value below is read off that
+    /// rule and not off the expression it tests, and each case moves one field
+    /// from the first, because this derivation is the only production source of
+    /// the flag the physics bodies carry and a region of physical parts
+    /// subscribes all of them by it. A dropped conjunct, an inverted one, a
+    /// volume detect read from the column alone when the `JointLP2P` bit is the
+    /// one stored, or the physics bit read off the root instead of the part
+    /// answers differently here than it does in a region, and nothing above the
+    /// crate sees the difference: the physics tests set the flag by hand.
+    #[test]
+    fn a_part_wants_contact_events_when_the_pins_hassound_rule_says_so() {
+        // A physical part with a collision sound and no detector: the rule's
+        // three conjuncts all hold.
+        assert!(wants(0, PHYSICS, false));
+        // `CollisionSoundType < 0` is what clearing the sound leaves behind
+        // (`LSL_Api.cs` 5756-5769 at Pin10), and the rule's first conjunct is
+        // the sound type, so the part wants nothing.
+        assert!(!wants(-1, PHYSICS, false));
+        // The physics bit clear: the rule reads `m_flags`, so a part that is
+        // not physical wants nothing even with a sound type.
+        assert!(!wants(0, 0, false));
+        // Volume detect by the column: `VolumeDetectActive` is true and the
+        // rule's first conjunct refuses it.
+        assert!(!wants(0, PHYSICS, true));
+        // Volume detect by the `JointLP2P` bit alone. The column and the bit
+        // are the same flag after a load and [`crate::prim_flags::volume_on`]
+        // reads both, so a part stored with only the bit is a detector too.
+        assert!(!wants(0, PHYSICS | VOLUME_DETECT, false));
     }
 }
