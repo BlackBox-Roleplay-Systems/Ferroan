@@ -1129,6 +1129,12 @@ async fn stage_caps(
     fetch.bind_uploader_routes(caps.uploader_routes());
     bakes.bind_routes(caps.uploader_routes());
     fetch.bind_local_assets(Arc::clone(&bakes));
+    // The two saves read the agent's presence off the frame before they write
+    // anything (`Scene.Inventory.cs` 745), through the same handle the parcel
+    // caps and the dynamic-texture cache hold.
+    if let Some(terrain) = terrain {
+        fetch.bind_frame(Arc::clone(terrain));
+    }
     // The region's local dynamic-texture assets (Q604), bound through the
     // helper the wiring's own test drives.
     wire_dynamic_assets(&fetch, &terrain);

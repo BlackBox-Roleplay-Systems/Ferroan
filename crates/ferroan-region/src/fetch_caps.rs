@@ -273,6 +273,20 @@ pub struct FetchCaps {
     /// null module: the price stays 0 and neither covered check runs.
     money: Option<Arc<dyn UploadMoney>>,
     public_base: String,
+    /// The region frame, bound once it is up (`startup.rs`'s `stage_caps`).
+    /// `Scene.CapsUpdateItemAsset` (`Scene.Inventory.cs` 743-749) looks the
+    /// agent up in the scene before it reaches any module, so a save that
+    /// arrives after the avatar left is refused rather than written. `None` is
+    /// a frame that is not up, which is the same absence: there is no scene to
+    /// look the agent up in.
+    frame: std::sync::OnceLock<Arc<ferroan_scene::TerrainFrame>>,
+    /// `[Server]`'s `InventoryAccessModule` key, which the pin's
+    /// `BasicInventoryAccessModule.Initialise` (76-91) compares to decide
+    /// whether `AddRegion` (107-117) registers `IInventoryAccessModule` — the
+    /// module `Scene.CapsUpdateItemAsset` (753-754) asks the scene for. `false`
+    /// is the pin's null module: the save answers `UUID.Zero` and writes
+    /// nothing. `config.rs` 498-508 records the key and the shipped ini.
+    inventory_access: bool,
 }
 
 impl FetchCaps {
@@ -325,6 +339,8 @@ impl FetchCaps {
             dynamic: std::sync::OnceLock::new(),
             money,
             public_base: config.server_uri.trim_end_matches('/').to_owned(),
+            frame: std::sync::OnceLock::new(),
+            inventory_access: config.inventory_access,
         }
     }
 
@@ -339,6 +355,14 @@ impl FetchCaps {
     /// Register uploader paths on the agent that asked for them.
     pub fn bind_uploader_routes(&self, routes: UploaderRoutes) {
         let _ = self.routes.set(routes);
+    }
+
+    /// Bind the region frame the two saves read the agent's presence from
+    /// (`Scene.Inventory.cs` 745). The region holds one frame and hands it to
+    /// every cap that reads the scene (`startup.rs`'s `stage_caps`, on the
+    /// precedent of `parcel_properties.rs`), so this is the same handle.
+    pub fn bind_frame(&self, frame: Arc<ferroan_scene::TerrainFrame>) {
+        let _ = self.frame.set(frame);
     }
 
     /// Serve the region's temporary local bakes ahead of the asset service.
@@ -1338,6 +1362,39 @@ impl FetchCaps {
         if !allowed {
             return save_plain(StatusCode::UNAUTHORIZED);
         }
+        // The two gates `Scene.CapsUpdateItemAsset` (743-758) puts ahead of
+        // everything else, and both answer the same `UUID.Zero` that
+        // `ItemUpdater.process` (437-444) turns into the error map below, so
+        // neither is a status of its own and neither writes an asset.
+        //
+        // 745: `!TryGetScenePresence(avatarId, out avatar)` logs and answers
+        // zero. The scene's presence list is the frame's presence map, read
+        // through the queued lookup `TerrainFrame::presence`
+        // (`frame.rs` 10048, answered at 12536), so an upload that arrives
+        // after the avatar left is refused here rather than stored. A frame
+        // that is not up has no scene to look in, and a read the frame cannot
+        // answer is the same absence: the pin's lookup does not throw, it
+        // answers `false` (`SceneManager.cs` 454-465).
+        if !self.seated(pending.agent_id).await {
+            tracing::warn!(
+                "ferroan-region: [CapsUpdateItemAsset]: Avatar {} cannot be found to update item asset",
+                pending.agent_id
+            );
+            return save_error("Failed to update inventory item asset", pending.item_id);
+        }
+        // 753-754: `RequestModuleInterface<IInventoryAccessModule>()`, and a
+        // null module answers zero without the call. Ferroan carries the
+        // module's own work here, so the gate is the config key that decides
+        // whether the pin registers the module at all
+        // (`BasicInventoryAccessModule.Initialise` 76-91, read at `config.rs`
+        // 498-508).
+        if !self.inventory_access {
+            tracing::warn!(
+                "ferroan-region: [CapsUpdateItemAsset]: no inventory access module for {}",
+                pending.agent_id
+            );
+            return save_error("Failed to update inventory item asset", pending.item_id);
+        }
         // `CapsUpdateInventoryItemAsset` (322-420). 324-334 reads the item
         // under the agent and refuses one it does not own; the offer already
         // ran both, and the save re-runs them because the pin's own save
@@ -1424,6 +1481,39 @@ impl FetchCaps {
         map.insert("new_everyone_mask", 0);
         map.insert("inventory_item_flags", 0);
         save_llsd(map)
+    }
+
+    /// Whether `agent` is a presence in the region's scene: the lookup
+    /// `Scene.CapsUpdateItemAsset` (745) makes through `TryGetScenePresence`,
+    /// and `InventoryAccessModule.CapsUpdateInventoryItemAsset` reaches
+    /// through the same presence as `avatar.ControllingClient` (341-358).
+    /// Every way the lookup comes back without a presence answers `false`,
+    /// which is what the pin's own lookup answers when the agent is not in the
+    /// scene (`SceneManager.cs` 454-465): a frame that is not up, an agent the
+    /// frame holds no pose for, and a frame that cannot answer the read.
+    async fn seated(&self, agent: Uuid) -> bool {
+        let Some(frame) = self.frame.get() else {
+            return false;
+        };
+        let present = match frame.presence(agent) {
+            Ok(pending) => pending.wait().await,
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the save presence read for {agent} failed: {error}"
+                );
+                return false;
+            }
+        };
+        match present {
+            Ok(Some(_)) => true,
+            Ok(None) => false,
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the save presence read for {agent} failed: {error}"
+                );
+                false
+            }
+        }
     }
 
     fn clear_save(&self, path: &str) {
@@ -2067,6 +2157,8 @@ mod tests {
             dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: "http://127.0.0.1:9".into(),
+            frame: std::sync::OnceLock::new(),
+            inventory_access: true,
         };
         let bakes = Arc::new(crate::viewer_bakes::BakeUploads::new());
         let id = Uuid::from_u128(0xba4e);
@@ -2125,6 +2217,8 @@ mod tests {
             dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: "http://127.0.0.1:9".into(),
+            frame: std::sync::OnceLock::new(),
+            inventory_access: true,
         };
         let bakes = Arc::new(crate::viewer_bakes::BakeUploads::new());
         let id = Uuid::from_u128(0xba4e);
@@ -2179,6 +2273,8 @@ mod tests {
             dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: "http://127.0.0.1:9".into(),
+            frame: std::sync::OnceLock::new(),
+            inventory_access: true,
         };
         // One id in both stores, one in the dynamic store alone: the first
         // answers the bake, which keeps its place ahead of the store, and
@@ -2322,6 +2418,8 @@ mod tests {
             dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: "http://127.0.0.1:9".into(),
+            frame: std::sync::OnceLock::new(),
+            inventory_access: true,
         };
         let root = Uuid::parse_str("00000112-000f-0000-0000-000100bba000").unwrap();
         let owner = Uuid::parse_str("11111111-1111-0000-0000-000100bba000").unwrap();
@@ -2467,6 +2565,8 @@ mod tests {
             dynamic: std::sync::OnceLock::new(),
             money,
             public_base: "http://127.0.0.1:9".into(),
+            frame: std::sync::OnceLock::new(),
+            inventory_access: true,
         });
         let registry = ferroan_client::CapsRegistry::new("http://127.0.0.1:9/").unwrap();
         caps.bind_uploader_routes(registry.uploader_routes());
@@ -2530,6 +2630,8 @@ mod tests {
             dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: base.clone(),
+            frame: std::sync::OnceLock::new(),
+            inventory_access: true,
         });
         let mut grants = ferroan_client::CapGrantSet::default();
         grants.grant("FetchInventory2", ferroan_client::CapTarget::Local);
@@ -3073,6 +3175,8 @@ mod tests {
             dynamic: std::sync::OnceLock::new(),
             money: Some(Arc::clone(&double) as Arc<dyn UploadMoney>),
             public_base: caps_base.clone(),
+            frame: std::sync::OnceLock::new(),
+            inventory_access: true,
         });
         let mut grants = ferroan_client::CapGrantSet::default();
         grants.grant("NewFileAgentInventory", ferroan_client::CapTarget::Local);
@@ -3214,6 +3318,8 @@ mod tests {
             dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: caps_base.clone(),
+            frame: std::sync::OnceLock::new(),
+            inventory_access: true,
         });
         let mut grants = ferroan_client::CapGrantSet::default();
         grants.grant("NewFileAgentInventory", ferroan_client::CapTarget::Local);
@@ -3370,6 +3476,8 @@ mod tests {
             dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: caps_base.clone(),
+            frame: std::sync::OnceLock::new(),
+            inventory_access: true,
         });
         let mut grants = ferroan_client::CapGrantSet::default();
         grants.grant("NewFileAgentInventory", ferroan_client::CapTarget::Local);
@@ -3442,6 +3550,8 @@ mod tests {
             dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: caps_base.clone(),
+            frame: std::sync::OnceLock::new(),
+            inventory_access: true,
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
         caps.bind_uploader_routes(registry.uploader_routes());
@@ -3519,6 +3629,8 @@ mod tests {
             dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: caps_base.clone(),
+            frame: std::sync::OnceLock::new(),
+            inventory_access: true,
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
         caps.bind_uploader_routes(registry.uploader_routes());
@@ -3589,6 +3701,8 @@ mod tests {
             dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: caps_base.clone(),
+            frame: std::sync::OnceLock::new(),
+            inventory_access: true,
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
         caps.bind_uploader_routes(registry.uploader_routes());
@@ -3697,6 +3811,8 @@ mod tests {
             dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: caps_base.clone(),
+            frame: std::sync::OnceLock::new(),
+            inventory_access: true,
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
         caps.bind_uploader_routes(registry.uploader_routes());
@@ -3781,6 +3897,8 @@ mod tests {
             dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: caps_base.clone(),
+            frame: std::sync::OnceLock::new(),
+            inventory_access: true,
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
         caps.bind_uploader_routes(registry.uploader_routes());
@@ -3857,6 +3975,8 @@ mod tests {
             dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: caps_base.clone(),
+            frame: std::sync::OnceLock::new(),
+            inventory_access: true,
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
         caps.bind_uploader_routes(registry.uploader_routes());
@@ -4020,6 +4140,8 @@ mod tests {
             dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: caps_base.clone(),
+            frame: std::sync::OnceLock::new(),
+            inventory_access: true,
         });
         let mut grants = ferroan_client::CapGrantSet::default();
         grants.grant("NewFileAgentInventory", ferroan_client::CapTarget::Local);
@@ -4424,6 +4546,9 @@ mod tests {
         mock: Arc<SaveMock>,
         base: String,
         seed: String,
+        /// The frame the save's presence lookup reads, with `save_agent()`
+        /// seated unless the test unseated it.
+        frame: Arc<ferroan_scene::TerrainFrame>,
     }
 
     impl SaveRig {
@@ -4462,6 +4587,32 @@ mod tests {
                 .unwrap_or_else(|poison| poison.into_inner())
                 .len()
         }
+
+        /// Drops the agent's presence, so the next completion meets the
+        /// `TryGetScenePresence` failure `Scene.CapsUpdateItemAsset` (745-749)
+        /// answers. The offer and the transport do not read the presence, so a
+        /// rig can be unseated after its names were exchanged.
+        async fn unseat(&self, agent: Uuid) {
+            self.frame
+                .remove(agent)
+                .expect("a frame that is up takes a request")
+                .wait()
+                .await
+                .expect("the frame answers the removal");
+        }
+    }
+
+    /// The pose `post_login` stores. The frame's presence map keys on the
+    /// agent and holds the pose, so a seated agent is one the map answers a
+    /// pose for (`frame.rs` 12428, read at 12536).
+    fn save_presence() -> ferroan_scene::Presence {
+        ferroan_scene::Presence {
+            position: [128.0, 128.0, 25.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0; 3],
+            control_flags: 0,
+            draw_distance: 16.0,
+        }
     }
 
     async fn save_rig(answers: Vec<SaveItem>) -> SaveRig {
@@ -4481,6 +4632,25 @@ mod tests {
         store: bool,
         update: bool,
         bypass: bool,
+    ) -> SaveRig {
+        save_rig_full(answers, store, update, bypass, true).await
+    }
+
+    /// `save_rig_with` with no inventory-access module: the pin's
+    /// `RequestModuleInterface<IInventoryAccessModule>()` (`Scene.Inventory.cs`
+    /// 753) answers null when `BasicInventoryAccessModule.Initialise` (76-91)
+    /// did not pass the `[Server]` comparison, so `AddRegion` (107-117) never
+    /// registered one and the completion answers zero without reading the item.
+    async fn save_rig_no_module(answers: Vec<SaveAnswer>) -> SaveRig {
+        save_rig_full(answers, true, true, false, false).await
+    }
+
+    async fn save_rig_full(
+        answers: Vec<SaveAnswer>,
+        store: bool,
+        update: bool,
+        bypass: bool,
+        inventory_access: bool,
     ) -> SaveRig {
         let mock = Arc::new(SaveMock {
             answers: std::sync::Mutex::new(answers),
@@ -4553,6 +4723,19 @@ mod tests {
             .expect("the mock's own address builds an inventory client");
         let assets = crate::remote_asset::AssetClient::new(&services_base, http)
             .expect("the mock's own address builds an asset client");
+        // The frame the completion reads the agent's presence from
+        // (`Scene.Inventory.cs` 745), with the rig's agent seated. A test that
+        // wants the pin's absent-presence answer unseats it.
+        let frame = Arc::new(
+            ferroan_scene::TerrainFrame::start_without_map()
+                .expect("a region with no heightmap still starts a frame"),
+        );
+        frame
+            .post_login(save_agent(), save_presence(), save_agent())
+            .expect("a frame that is up takes a request")
+            .wait()
+            .await
+            .expect("the frame answers the login pose");
         let caps = Arc::new(FetchCaps {
             inventory: Some(inventory),
             assets: Some(assets),
@@ -4566,7 +4749,10 @@ mod tests {
             dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: caps_base.clone(),
+            frame: std::sync::OnceLock::new(),
+            inventory_access,
         });
+        caps.bind_frame(Arc::clone(&frame));
         let mut grants = ferroan_client::CapGrantSet::default();
         grants.grant("UpdateScriptAgent", ferroan_client::CapTarget::Local);
         grants.grant(
@@ -4605,6 +4791,7 @@ mod tests {
             mock,
             base: caps_base,
             seed: seed.to_owned(),
+            frame,
         }
     }
 
@@ -5276,6 +5463,64 @@ mod tests {
         }
     }
 
+    /// A save that arrives after the avatar left, and one that arrives with no
+    /// inventory-access module registered. Both are refused by
+    /// `Scene.CapsUpdateItemAsset` (743-758) before it reaches the module, and
+    /// both answer the `UUID.Zero` that `ItemUpdater.process` (437-444) turns
+    /// into the error map — the same map an item the agent does not own gets,
+    /// so neither is a status of its own and neither writes an asset. The offer
+    /// reads neither gate: `UpdateInventoryItemAsset` (51-140) asks
+    /// `ItemAssetType` (145-155) for the item's asset type and nothing else, so
+    /// the viewer is still handed an uploader and a price of 0.
+    #[tokio::test]
+    async fn a_save_needs_a_presence_and_an_inventory_access_module() {
+        let loopback = std::net::IpAddr::from([127, 0, 0, 1]);
+        let left = save_rig(vec![SaveItem::Notecard, SaveItem::Notecard]).await;
+        left.unseat(save_agent()).await;
+        let no_module = save_rig_no_module(vec![
+            SaveAnswer::Kind(SaveItem::Notecard),
+            SaveAnswer::Kind(SaveItem::Notecard),
+        ])
+        .await;
+        for (rig, why) in [
+            (left, "the agent left the scene"),
+            (no_module, "no inventory access module is registered"),
+        ] {
+            let path = offered_save(&rig, "UpdateNotecardAgentInventory", Some(loopback)).await;
+            let answer = rig
+                .caps
+                .handle(save_exchange(
+                    save_agent(),
+                    "",
+                    &path,
+                    b"bytes".to_vec(),
+                    Some(loopback),
+                ))
+                .await;
+            assert_eq!(answer.status, StatusCode::OK, "{why}");
+            let reply = from_xml(&answer.body).unwrap();
+            assert_eq!(
+                reply.get("message").as_str(),
+                "Failed to update inventory item asset",
+                "{why}: 441-447 answer a zero id with the error map"
+            );
+            assert_eq!(
+                reply.get("identifier").as_uuid(),
+                save_item_id(),
+                "{why}: and name the item the offer was for"
+            );
+            assert_eq!(
+                rig.mock.paths(),
+                ["/xinventory"],
+                "{why}: only the offer's own read of the item, so 412-416 never run"
+            );
+            assert!(
+                rig.caps.save.lock().unwrap().is_empty(),
+                "{why}: 418's `Stop()` ran before the gate, so the path is consumed"
+            );
+        }
+    }
+
     /// A save whose item is of a type neither cap offers by the second read
     /// (`InventoryAccessModule.cs` 326-334 and the defaultless switch at 337).
     /// The asset-type gate runs at the offer alone: `ItemAssetType`
@@ -5692,14 +5937,15 @@ mod tests {
     /// Pin10, and writes what they answered. Nothing below is produced by
     /// Ferroan's own encoder, so nothing here proves Ferroan to itself.
     ///
-    /// The two divergences `docs/found/Q857.md` records are asserted here
-    /// rather than skipped: `absent-presence`, whose scene presence Ferroan's
-    /// caps handlers cannot reach (D6), and the viewer alerts, asserted as the
-    /// set Ferroan does not send. Two were divergences until this row ported
-    /// them: `an-inconsistent-item`, whose inventory type the defaultless switch
-    /// at 337 stores, and `at-the-bound` and `one-byte-over-the-bound`, whose
-    /// bodies the listener now reads past this cap's ten-million-byte bound so
-    /// that the handler answers each side of it. A third difference has no
+    /// The one divergence `docs/found/Q857.md` still records is asserted here
+    /// rather than skipped: the viewer alerts, asserted as the set Ferroan does
+    /// not send. Three were divergences until this row ported them:
+    /// `absent-presence`, whose scene presence the frame's queued lookup now
+    /// answers (`Scene.Inventory.cs` 745-749); `an-inconsistent-item`, whose
+    /// inventory type the defaultless switch at 337 stores; and
+    /// `at-the-bound` and `one-byte-over-the-bound`, whose bodies the listener
+    /// now reads past this cap's ten-million-byte bound so that the handler
+    /// answers each side of it. A fourth difference has no
     /// witness: `Scene.StoreScriptCompileTarget`
     /// (`Scene.Inventory.cs` 720-731) keeps the editor's compile target in the
     /// item's flags, Ferroan reads the field and drops it, and both recorded
@@ -5735,8 +5981,14 @@ mod tests {
         let http = save_http();
         let served = save_rig(Vec::new()).await;
         let bypassed = save_rig_with(Vec::new(), true, true, true).await;
+        // `absent-presence` runs against a rig whose agent has left. Neither
+        // the offer nor the transport reads the presence, so the rig is
+        // unseated after its names were exchanged and before the upload.
+        let unseated = save_rig(Vec::new()).await;
+        unseated.unseat(save_agent()).await;
         let served_paths = served.names(&http).await;
         let bypassed_paths = bypassed.names(&http).await;
+        let unseated_paths = unseated.names(&http).await;
         let mut replayed = 0usize;
 
         for case in cases {
@@ -5746,11 +5998,10 @@ mod tests {
             }
             replayed += 1;
             let wants_bypass = case["bypass"].as_bool().unwrap_or(false);
-            let rig = if wants_bypass { &bypassed } else { &served };
-            let paths = if wants_bypass {
-                &bypassed_paths
-            } else {
-                &served_paths
+            let (rig, paths) = match (name, wants_bypass) {
+                ("absent-presence", _) => (&unseated, &unseated_paths),
+                (_, true) => (&bypassed, &bypassed_paths),
+                (_, false) => (&served, &served_paths),
             };
             let row = case
                 .get("item")
@@ -5884,39 +6135,19 @@ mod tests {
                     body.is_empty(),
                     "{name}: the transport's refusal carries no body"
                 ),
-                Some(recorded) => match name {
-                    "absent-presence" => {
-                        // `Scene.CapsUpdateItemAsset` (743-750) answers a zero id
-                        // when there is no presence; Ferroan's caps handlers have
-                        // no door to the frame thread's presence map (D6), so it
-                        // stores and completes.
-                        let map = from_xml(&body).unwrap();
-                        assert_eq!(
-                            map.get("state").as_str(),
-                            "complete",
-                            "{name}: Ferroan stores where the pin refused"
-                        );
-                        assert_eq!(
-                            map.get("new_inventory_item").as_uuid(),
-                            row.as_ref().expect("an item").id,
-                            "{name}: and names the item it stored for"
-                        );
+                Some(recorded) => {
+                    // A completion compares with its fresh asset id in the
+                    // recording's place; a refusal compares as it stands, which
+                    // is how `absent-presence` now compares too.
+                    match pinned_reply(&body, NEW_ASSET_FIELD, NEW_ASSET_LITERAL, None) {
+                        Some(mine) => assert_eq!(mine, recorded, "{name}: the completion"),
+                        None => assert_eq!(
+                            String::from_utf8_lossy(&body),
+                            recorded,
+                            "{name}: the refusal the upload answered"
+                        ),
                     }
-                    _ => {
-                        // A completion compares with its fresh asset id in the
-                        // recording's place; a refusal compares as it stands.
-                        match pinned_reply(&body, NEW_ASSET_FIELD, NEW_ASSET_LITERAL, None) {
-                            Some(mine) => {
-                                assert_eq!(mine, recorded, "{name}: the completion")
-                            }
-                            None => assert_eq!(
-                                String::from_utf8_lossy(&body),
-                                recorded,
-                                "{name}: the refusal the upload answered"
-                            ),
-                        }
-                    }
-                },
+                }
             }
 
             // ---- what the two services were asked to do ----
@@ -6018,10 +6249,6 @@ mod tests {
                 (None, 0) => assert!(
                     writes.is_empty(),
                     "{name}: nothing stored, so nothing written"
-                ),
-                (None, 1) => assert!(
-                    name == "absent-presence",
-                    "{name}: Ferroan stored where the pin refused"
                 ),
                 (.., count) => panic!("{name}: {count} asset documents for one save"),
             }
@@ -6781,6 +7008,8 @@ mod caps_fuzz {
             dynamic: std::sync::OnceLock::new(),
             money: None,
             public_base: "http://127.0.0.1:9".into(),
+            frame: std::sync::OnceLock::new(),
+            inventory_access: true,
         });
         let registry =
             ferroan_client::CapsRegistry::new("http://127.0.0.1:9/").expect("a local registry");
@@ -6857,6 +7086,8 @@ mod caps_fuzz {
                 dynamic: std::sync::OnceLock::new(),
                 money: None,
                 public_base: "http://127.0.0.1:9".into(),
+                frame: std::sync::OnceLock::new(),
+                inventory_access: true,
             });
             let corpus_registry =
                 ferroan_client::CapsRegistry::new("http://127.0.0.1:9/").expect("a registry");
