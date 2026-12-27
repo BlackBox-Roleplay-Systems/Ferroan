@@ -43,7 +43,9 @@
 // SPDX-License-Identifier: BSD-3-Clause AND MIT
 
 //! The outbound URL filter: the host list a `[Network]` key carries, the
-//! address test over it, and the `Uri` authority the test judges.
+//! address test over it, the `Uri` authority the test judges, and the `[Startup]`
+//! proxy route Q843 reads so a request the filter allows can reach the operator's
+//! proxy instead of its target.
 //!
 //! This is the part of P4.32 (Q333) that is not the request module. Q602 moved
 //! it here, out of `crates/ferroan-region/src/script_http.rs`, because
@@ -65,10 +67,20 @@
 //! a table.
 //!
 //! The refusals report under the `script-http` route, the limit ids P4.32
-//! recorded in [docs/LIMITS.md](../../../docs/LIMITS.md); this crate owns three
-//! of them, `script-http.value-bytes`, `script-http.filter-entries` and
-//! `script-http.host-bytes`, and keeps their route so the document does not
-//! move under them.
+//! recorded in [docs/LIMITS.md](../../../docs/LIMITS.md); this crate owns five of
+//! them, `script-http.value-bytes`, `script-http.filter-entries`,
+//! `script-http.host-bytes` and Q843's two proxy keys `script-http.proxy-bytes`
+//! and `script-http.proxy-exceptions`, and keeps their route so the document does
+//! not move under them.
+
+// The workspace denies `unwrap_used`, `expect_used` and `panic` everywhere, and
+// `crates/ferroan-region/src/lib.rs` 6 lifts the three under `cfg(test)` for the
+// whole of that crate. This crate's own tests read like the ones there — an
+// `expect` on a configuration the test itself wrote — so they lift them the same
+// way and no production line in this crate is covered.
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
+pub mod proxy;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

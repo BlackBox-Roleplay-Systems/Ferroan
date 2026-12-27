@@ -666,7 +666,7 @@ impl ScriptHttp {
     /// directly, not read through the stream, so no body-length cut and no
     /// CR removal touch it. A status of 0 — the arm's own shape when the
     /// failure carries none — completes as 499, as the `finally`'s
-    /// `Status == 0` arm does; the swallow arm (689-692), which the pin
+    /// `Status == 0` arm does; the swallow arm (690-693), which the pin
     /// answers with no status and no body, rides the same shape with the
     /// empty message and completes as 499 and the empty text (768-770).
     ///

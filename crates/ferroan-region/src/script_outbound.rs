@@ -21,9 +21,9 @@
 //!
 //! The frame side is already complete. What was missing is the construction:
 //! read the configuration the pin's two `Initialise` methods read, build the two
-//! modules over a wire that honours the operator's outbound filter, put both
-//! doors on the frame before the script walk starts an item, and take them off
-//! when the region stops.
+//! modules over a wire that honours the operator's outbound filter and route, put
+//! both doors on the frame before the script walk starts an item, and take them
+//! off when the region stops.
 //!
 //! # What the pin reads, and where
 //!
@@ -43,13 +43,20 @@
 //! | `ScriptsHttpRequestModule` | `PrimOwnerRequestsBurst` | 5.0 | the HTTP module |
 //! | `ScriptsHttpRequestModule` | `PrimOwnerRequestsPerSec` | 25.0 | the HTTP module |
 //! | `ScriptsHttpRequestModule` | `RequestsTimeOut` | 30000, clamped 200-60000 | the HTTP module |
+//! | `Startup` | `HttpProxy` | empty, so no route | the HTTP module |
+//! | `Startup` | `HttpProxyExceptions` | empty, so no bypass list | the HTTP module |
 //! | `XMLRPC` | `XmlRpcPort` | 0, so the module is disabled | the XML-RPC module |
 //!
-//! No `.ini` in the pin's tree carries any of these keys, so the defaults are
-//! the field initials at `HttpRequestModule.cs` 72-77 and
-//! `OutboundUrlFilter.cs` 135-138, which is what [`HttpConfig::pin_defaults`]
-//! holds. [`port_from`] already reads the last one the way the pin reads it;
-//! [`read`] reads the other ten.
+//! `RegionServerDefaults.ini` carries two of these uncommented — `MaxPoolThreads`
+//! at 300 against the field initial's 8, and `OutboundDisallowForUserScripts` at
+//! the range list above — and documents the rest commented, both proxy keys among
+//! them, with `.mydomain.com;localhost` as the shipped example of a bypass list:
+//! a leading dot and a bare name, which is what an unanchored regex reads and not
+//! a glob. The defaults are therefore the field initials at `HttpRequestModule.cs`
+//! 72-77 and `OutboundUrlFilter.cs` 135-138, which is what [`HttpConfig::pin_defaults`]
+//! holds, and a shipped file's figure is the operator's own setting, which [`read`]
+//! takes. [`port_from`] already reads the last one the way the pin reads it;
+//! [`read`] reads the other twelve.
 //!
 //! A throw is the pin's answer at each site and is reproduced at each site.
 //! `HttpRequestModule.Initialise` lets Nini's `GetInt` and `GetFloat` throw out
@@ -65,7 +72,7 @@
 //! swallows every throw (113-119), so a port that is not an integer leaves the
 //! module disabled rather than refusing the start.
 //!
-//! Three readings are Ferroan's and are recorded in
+//! Two readings are Ferroan's and are recorded in
 //! [docs/found/Q843.md](../../../docs/found/Q843.md):
 //!
 //! * an absent `[Network]` section leaves every key at its default. The pin's
@@ -74,12 +81,6 @@
 //!   with no guard, which throws on a configuration that carries no `[Network]`
 //!   section at all; reproducing that throw would refuse to start a region over
 //!   a section it does not need. Every shipped configuration carries it.
-//! * `[Startup] HttpProxy` and `HttpProxyExceptions`
-//!   (`HttpRequestModule.cs` 100-113) are **not read**. A region that sets them
-//!   connects direct where the pin would route through the proxy, and
-//!   [`Connect::Proxy`] therefore never arises here because no proxy is ever
-//!   handed to [`ScriptHttp::connect`]. Routing needs a proxy in the test rig to
-//!   be proved, and this row has neither.
 //! * `llSendRemoteData`'s outbound wire is **not installed**
 //!   ([`send_transport`]), because `RemoteDataDoor::send` is synchronous and the
 //!   module completes the send with the transport's answer where it stands.
@@ -98,12 +99,33 @@
 //!
 //! [`WireTransport`] is that callback. Its decision half is
 //! [`ScriptHttp::connect`], which is `ConnectToAllowedAddress`'s logic already
-//! ported and tested — the same refresh, the same order, the same refusal text.
-//! Its socket half closes over the verdict: the client is built with
-//! `resolve_to_addrs` pinning the host to the one address the filter judged, so
-//! the address used is the address judged and a name whose answers change
-//! between the judgement and the connect cannot move the connection. A refused
-//! destination opens no socket at all.
+//! ported and tested — the same refresh, the same order, the same refusal text,
+//! and the same `GoesToTarget` test (499-509) that decides whether an endpoint is
+//! the request's own target or a route's. Its socket half closes over the verdict:
+//! with no route the client is built with `resolve_to_addrs` pinning the host to
+//! the one address the filter judged, so the address used is the address judged
+//! and a name whose answers change between the judgement and the connect cannot
+//! move the connection. With a route the pin's own promise holds instead —
+//! `ApplyTo`'s contract (526-531) is that a connection to a proxy is left alone,
+//! so the early `check_allowed` above is the only gate a carried request meets and
+//! the target's answers are neither pinned nor walked. A refused destination opens
+//! no socket at all.
+//!
+//! # The operator's route
+//!
+//! `[Startup] HttpProxy` and `[Startup] HttpProxyExceptions`
+//! (`HttpRequestModule.cs` 100-114) build one route, and the pin builds it in the
+//! module's constructor and hands it to both of its clients (158-164, 199-205).
+//! [`read`] builds it once at the install with [`ProxyRoute`] and the wire holds
+//! it for the life of the worker, so a configuration reload does not change a
+//! running region's route — the pin's own behaviour and not a liberty. A request
+//! to a host the route carries goes **to the route**, in the absolute form a proxy
+//! expects, and a request to a host the route's bypass list or `bypassOnLocal`
+//! names goes to its own target as if no route existed.
+//! [D-Q843](../../../docs/decisions/D-Q843-the-installed-proxy-route.md) records
+//! what the reading does not reproduce: the machine's own addresses under
+//! `bypassOnLocal`, the match deadline the pin puts on no bypass list, and the
+//! scheme the pin's `Uri` reads out of a value that carries none.
 //!
 //! The redirect hop reaches the transport again through the door's own re-send
 //! (`script_http_door.rs`'s `run_wire`, which calls the transport once per hop),
@@ -148,6 +170,7 @@ use ferroan_outbound::Dns;
 use ferroan_outbound::IpAnswer;
 use ferroan_outbound::Resolver;
 use ferroan_outbound::parse_http_url;
+use ferroan_outbound::proxy::ProxyRoute;
 use ferroan_scene::TerrainFrame;
 use ferroan_scene::http_request::HttpRequestDoor;
 use ferroan_scene::remote_data::RemoteDataDoor;
@@ -438,6 +461,15 @@ pub struct OutboundRead {
     /// config)`) over the same three `[Network]` keys, so `outbound` carries the
     /// same list rather than the pin defaults.
     pub xmlrpc: XmlRpcConfig,
+    /// The operator's `[Startup] HttpProxy` route, or `None` when the key carries
+    /// nothing — which is the pin's own null `proxy` at
+    /// `HttpRequestModule.cs` 100 and 102, and leaves the handler connecting to each
+    /// request's own target.
+    ///
+    /// The pin builds this in the HTTP module's constructor and hands it to both
+    /// of its clients (158-164, 199-205), so it is the HTTP module's alone: the
+    /// XML-RPC module reads no proxy key and its outbound send is unaffected.
+    pub proxy: Option<ProxyRoute>,
 }
 
 /// Read the two modules' configuration out of the region's server ini, the way
@@ -452,8 +484,19 @@ pub struct OutboundRead {
 /// # Errors
 ///
 /// [`InstallError::Config`] when a key the pin reads without a catch holds a
-/// value that is not the type it reads.
+/// value that is not the type it reads, or when either `[Startup]` proxy key
+/// carries a value [`ProxyRoute::read`] refuses — which is every value the pin's
+/// own `WebProxy` constructor would have thrown out of `Initialise`.
 pub fn read(server: &Config, now_seconds: i64) -> Result<OutboundRead, InstallError> {
+    // `[Startup]`, the two proxy keys, read first because the pin reads them
+    // first (`HttpRequestModule.cs` 100-114, before `[Network]` at 117). A value
+    // the pin's `WebProxy` constructor refuses throws out of `Initialise` here
+    // too, so it is the install's failure and not one request's.
+    let proxy = ProxyRoute::read(
+        server.get("Startup", "HttpProxy"),
+        server.get("Startup", "HttpProxyExceptions"),
+    )
+    .map_err(|error| InstallError::Config(error.to_string()))?;
     let mut http = HttpConfig::pin_defaults(now_seconds);
     // `[Network]`, the three filter keys and the body cap. The filter's
     // constructor (126-155) guards an absent section, so an absent section or an
@@ -508,7 +551,11 @@ pub fn read(server: &Config, now_seconds: i64) -> Result<OutboundRead, InstallEr
     xmlrpc.outbound.blacklist = http.blacklist.clone();
     xmlrpc.outbound.except = http.except.clone();
     xmlrpc.outbound.refresh_minutes = http.refresh_minutes;
-    Ok(OutboundRead { http, xmlrpc })
+    Ok(OutboundRead {
+        http,
+        xmlrpc,
+        proxy,
+    })
 }
 
 /// Nini `GetInt` over the stored text, refusing what the pin's throw would have
@@ -573,7 +620,7 @@ pub fn now_seconds() -> i64 {
 }
 
 /// The pin's failure shape: no status, and the empty message the module's bare
-/// `catch` (`HttpRequestModule.cs` 689-692) completes as 499 with the empty
+/// `catch` (`HttpRequestModule.cs` 690-693) completes as 499 with the empty
 /// text. Every arm below that cannot reach a socket answers this, and none of
 /// them invents a message the pin does not carry.
 fn wire_failure() -> HttpWireResult {
@@ -593,6 +640,11 @@ fn wire_failure() -> HttpWireResult {
 struct WireTransport {
     module: Arc<Mutex<ScriptHttp>>,
     dns: Dns,
+    /// The operator's `[Startup] HttpProxy` route, or `None` when the key carries
+    /// nothing. Held for the life of the wire: the pin's handler is built once
+    /// with its proxy (`HttpRequestModule.cs` 158-164) and every request through
+    /// it takes the same route, so a route here cannot change under a request.
+    proxy: Option<ProxyRoute>,
     /// Set by [`ScriptOutboundDoors::close`]. A send that starts after it
     /// answers the pin's failure shape without touching the wire, so the region's
     /// stop is not held by a request the region no longer serves.
@@ -638,6 +690,19 @@ impl WireTransport {
         let judged = self.dns.clone().with_resolver(Arc::new(move |name: &str| {
             snapshot.get(name).cloned().unwrap_or_default()
         }));
+        // The route this request takes, when one carries it. `IsBypassed` decides
+        // it and the bypass list is the operator's own, so a request to loopback
+        // or to a host an exception entry names goes to its target and the connect
+        // step judges that target; every other host goes to the route and the
+        // connect step answers `Connect::Proxy`. `GoesToTarget`
+        // (`OutboundUrlFilter.cs` 499-509) is the pin's own test and
+        // [`ScriptHttp::connect`] runs it, so this names the route and lets the
+        // module say whether the request is the route's own target.
+        let route = self
+            .proxy
+            .as_ref()
+            .filter(|proxy| proxy.carried(&host))
+            .map(|proxy| (proxy.host(), proxy.port()));
         let (refused, verdict, settings) = {
             let mut module = self
                 .module
@@ -653,13 +718,25 @@ impl WireTransport {
                 // `Some(true)` is the lookup failure the pin's catch allows
                 // (445-449) and `None` a text the parse does not judge, which
                 // cannot reach here: the URL parsed above.
+                //
+                // This gate runs for a request the route carries too, and it is
+                // the **only** gate that does. `ApplyTo`'s contract (526-531) is
+                // that "a connection to a proxy is left alone: the proxy looks the
+                // target up itself, so there is no target address to judge, and
+                // the early `CheckAllowed` check is all that applies to a request
+                // the proxy carries".
                 matches!(module.check_allowed(&wire.url, &judged), Some(false)),
-                module.connect(&wire.url, None, None, &judged),
+                module.connect(
+                    &wire.url,
+                    route.map(|(name, _)| name),
+                    route.map(|(_, port)| port),
+                    &judged,
+                ),
                 module.settings(),
             )
         };
         if refused {
-            // The refusal's own sentence (`OutboundUrlFilter.cs` 601: "Request to
+            // The refusal's own sentence (`OutboundUrlFilter.cs` 605: "Request to
             // {0} disallowed by filter"), which the module's `apply_exception`
             // completes as the pin's `finally` does. No socket is opened. The pin
             // gives this at the script's call rather than as an event, which is the
@@ -669,8 +746,8 @@ impl WireTransport {
                 message: format!("Request to {host} disallowed by filter"),
             };
         }
-        let addresses = match verdict {
-            Some(Connect::Addresses(addresses)) => addresses,
+        let (addresses, via): (Vec<u32>, Option<&ProxyRoute>) = match verdict {
+            Some(Connect::Addresses(addresses)) => (addresses, None),
             // The connect step's own refusal, unreachable behind the gate above:
             // a whole set the gate allowed has an allowed IPv4 answer, and the
             // walk cannot then find none. Kept as the step's own shape.
@@ -680,14 +757,18 @@ impl WireTransport {
                     message,
                 };
             }
-            // `Connect::Proxy` is the pin's proxy arm, which no region sets yet (the
-            // module doc and FIX 7's proxy route). `None` is a name the resolver
-            // could not answer, which the pin raises as the resolver's own
-            // `HttpRequestException` and its catch completes as 499 with the empty
-            // text.
-            Some(Connect::Proxy) | None => return wire_failure(),
+            // `Connect::Proxy`: the endpoint is the route's and not the target's,
+            // so `ConnectToAllowedAddress` 573-577 hands it to the proxy connector
+            // and the target's answers are never walked. There is no address to
+            // pin here and no empty-list guard to answer: the route looks the
+            // target up itself, which is what `ApplyTo`'s contract says it does.
+            Some(Connect::Proxy) => (Vec::new(), self.proxy.as_ref()),
+            // `None` is a name the resolver could not answer, which the pin raises
+            // as the resolver's own `HttpRequestException` and its catch completes
+            // as 499 with the empty text.
+            None => return wire_failure(),
         };
-        self.fetch(&host, parts.port, &addresses, settings, &wire)
+        self.fetch(&host, parts.port, &addresses, settings, via, &wire)
     }
 
     /// The module's clock, and the two questions the resolution below has to
@@ -703,10 +784,7 @@ impl WireTransport {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         module.set_now(now_seconds());
-        (
-            module.exception_refresh_due(),
-            module.exception_hosts(),
-        )
+        (module.exception_refresh_due(), module.exception_hosts())
     }
 
     /// The answers the two gates and the refresh are judged on, taken **outside**
@@ -752,30 +830,45 @@ impl WireTransport {
     /// `ConnectionClose = true`, `ExpectContinue = false`, `Timeout` and
     /// `MaxResponseContentBufferSize = 2 * HttpBodyMaxLenMAX`
     /// (`HttpRequestModule.cs` 139-215), over a socket pinned to the addresses the
-    /// filter allowed.
+    /// filter allowed — or, when `via` carries the route, over a socket to the
+    /// route, which is what the pin's handler does with `Proxy` set (159-164).
     ///
-    /// `addresses` is never empty: [`Connect::Addresses`] carries at least one, and
-    /// an empty list would leave `reqwest` to resolve the name itself, which is the
-    /// one thing the pin's connect step never lets happen.
+    /// `addresses` is never empty when `via` is `None`: [`Connect::Addresses`]
+    /// carries at least one, and an empty list would leave `reqwest` to resolve the
+    /// name itself, which is the one thing the pin's connect step never lets
+    /// happen. When `via` is `Some` the list is empty by design and the route
+    /// resolves the name, so the guard is the route's and not the list's.
     fn fetch(
         &self,
         host: &str,
         port: u16,
         addresses: &[u32],
         settings: ClientSettings,
+        via: Option<&ProxyRoute>,
         wire: &HttpWire,
     ) -> HttpWireResult {
         let mut builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_millis(
                 u64::try_from(settings.timeout_ms.max(0)).unwrap_or(0),
-            ))
-            // `UseCookies = false` (144, 186) is reqwest's state with the
-            // `cookies` feature off, which this workspace does not enable, so
-            // there is no cookie store to disable and no call to make.
-            // The pin's handler has no proxy unless `[Startup] HttpProxy` set
-            // one (159-165), and no region sets one here.
-            .no_proxy();
+            ));
+        // `UseCookies = false` (144, 186) is reqwest's state with the `cookies`
+        // feature off, which this workspace does not enable, so there is no cookie
+        // store to disable and no call to make.
+        //
+        // The route: `shhnc.UseProxy = false` with no `Proxy` when the pin's
+        // `proxy` is null (158-164), and `Proxy` with `UseProxy = true` when it is
+        // not. `Proxy::all` is reqwest's own `UseProxy` with one address for every
+        // scheme, and setting it also keeps `reqwest` from reading the environment,
+        // which the pin's handler never does either: its route comes from the two
+        // `[Startup]` keys and from nothing else.
+        match via {
+            Some(route) => match reqwest::Proxy::all(route.url()) {
+                Ok(proxy) => builder = builder.proxy(proxy),
+                Err(_) => return wire_failure(),
+            },
+            None => builder = builder.no_proxy(),
+        }
         if !wire.verify {
             // `HttpVerifyCert = false` selects the pin's no-cert client, whose
             // validation callback masks both `RemoteCertificateChainErrors` and
@@ -784,30 +877,33 @@ impl WireTransport {
             // the one that matches.
             builder = builder.danger_accept_invalid_certs(true);
         }
-        if addresses.is_empty() {
-            return wire_failure();
+        if via.is_none() {
+            if addresses.is_empty() {
+                return wire_failure();
+            }
+            // The connect callback's verdict, pinned: the client can reach the
+            // addresses the filter allowed and no other, in the resolver's order,
+            // so a name whose answers change between the judgement and the connect
+            // cannot move the connection. The port comes from the URL, as reqwest
+            // documents.
+            //
+            // Every allowed address goes in and not only the first. The pin walks
+            // them in order at `OutboundUrlFilter.cs` 588-604 and returns the first
+            // connection that opens, so a service whose first address is closed and
+            // whose second serves is reached there and has to be reached here. The
+            // client's pool walks the list the same way (`hyper-util` 0.1.21's
+            // `ConnectingTcpRemote::connect`, which tries each address in order and
+            // keeps only the first error), and it walks it for the **connection**
+            // alone: the request is sent once, over the stream that connected. That
+            // is the pin's own limit — `ConnectToAllowedAddress` retries the connect
+            // step and nothing above it, so a request that reached a server and
+            // then failed is not retried on the next address.
+            let sockets: Vec<SocketAddr> = addresses
+                .iter()
+                .map(|address| SocketAddr::from((std::net::Ipv4Addr::from(*address), port)))
+                .collect();
+            builder = builder.resolve_to_addrs(&host.to_ascii_lowercase(), &sockets);
         }
-        // The connect callback's verdict, pinned: the client can reach the
-        // addresses the filter allowed and no other, in the resolver's order, so a
-        // name whose answers change between the judgement and the connect cannot
-        // move the connection. The port comes from the URL, as reqwest documents.
-        //
-        // Every allowed address goes in and not only the first. The pin walks them
-        // in order at `OutboundUrlFilter.cs` 588-604 and returns the first
-        // connection that opens, so a service whose first address is closed and
-        // whose second serves is reached there and has to be reached here. The
-        // client's pool walks the list the same way (`hyper-util` 0.1.21's
-        // `ConnectingTcpRemote::connect`, which tries each address in order and
-        // keeps only the first error), and it walks it for the **connection**
-        // alone: the request is sent once, over the stream that connected. That is
-        // the pin's own limit — `ConnectToAllowedAddress` retries the connect step
-        // and nothing above it, so a request that reached a server and then failed
-        // is not retried on the next address.
-        let sockets: Vec<SocketAddr> = addresses
-            .iter()
-            .map(|address| SocketAddr::from((std::net::Ipv4Addr::from(*address), port)))
-            .collect();
-        builder = builder.resolve_to_addrs(&host.to_ascii_lowercase(), &sockets);
         let client = match builder.build() {
             Ok(client) => client,
             Err(_) => return wire_failure(),
@@ -864,7 +960,17 @@ impl WireTransport {
             // A failed TLS handshake is classified by `reqwest` as a connect error
             // and so carries this sentence, where the pin would carry the
             // handshake's own text; `docs/found/Q843.md` records that.
-            Err(error) if !error.is_timeout() && error.is_connect() => {
+            //
+            // A route's own failure is not this. When the request is carried, the
+            // pin's callback connects through `ConnectProxy` (478-491), which
+            // disposes the socket and **rethrows the socket's own exception**
+            // rather than raising `HttpRequestException("Connection failed", ..)`.
+            // A `SocketException` is not an `HttpRequestException`, so it escapes
+            // the catch at 684 and lands in the bare one at 690, leaving `Status`
+            // where it was — unset — for the `finally`'s zero arm to complete as
+            // 499 with the empty text. That is [`wire_failure`], and it is what a
+            // route that will not accept the connection answers here too.
+            Err(error) if via.is_none() && !error.is_timeout() && error.is_connect() => {
                 return HttpWireResult::Failure {
                     status_code: None,
                     message: format!("Connection failed ({host}:{port})"),
@@ -926,9 +1032,9 @@ impl WireTransport {
     }
 }
 
-/// The production wire over one HTTP module and one name lookup: the
-/// connect-time filter's verdict on every hop, then the request to the address
-/// that verdict judged.
+/// The production wire over one HTTP module, one name lookup and the operator's
+/// proxy route: the connect-time filter's verdict on every hop, then the request
+/// to the address that verdict judged, or to the route when one carries it.
 ///
 /// [`ScriptOutboundDoors::install`] builds one and hands it to the door's
 /// worker. It is public for two callers that need the same wire without a
@@ -946,6 +1052,7 @@ pub fn wire(
     module: Arc<Mutex<ScriptHttp>>,
     dns: Dns,
     stop: Arc<AtomicBool>,
+    proxy: Option<ProxyRoute>,
 ) -> Result<impl FnMut(HttpWire) -> HttpWireResult + Send + 'static, InstallError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -956,6 +1063,7 @@ pub fn wire(
     let mut transport = WireTransport {
         module,
         dns,
+        proxy,
         stop,
         runtime,
     };
@@ -1073,6 +1181,12 @@ impl ScriptOutboundDoors {
         now_seconds: i64,
     ) -> Result<Self, InstallError> {
         let read = read(server, now_seconds)?;
+        // The route is taken before the two modules are built out of `read`, which
+        // moves its `xmlrpc` field: the pin builds its `WebProxy` in the HTTP
+        // module's constructor (100-114) and hands it to both clients, so it is
+        // read with the rest of the module's configuration and held by the wire
+        // alone. The XML-RPC module reads no proxy key.
+        let proxy = read.proxy.clone();
         // The operator's map plus the host's resolver. Both modules' filters are
         // built over it and not over the map alone, because `Filter::new` resolves
         // a **hostname** entry in either list and a name it cannot answer
@@ -1110,7 +1224,7 @@ impl ScriptOutboundDoors {
             // resolver under the lock the wire holds would be a name lookup on it.
             Arc::clone(&http),
             dns.clone(),
-            wire(Arc::clone(&http), resolved, Arc::clone(&stop))?,
+            wire(Arc::clone(&http), resolved, Arc::clone(&stop), proxy)?,
             enforce_caps,
         ));
         let remote_door = Arc::new(XmlRpcDoor::new(
@@ -1449,6 +1563,74 @@ mod tests {
         }
     }
 
+    /// The throws the pin's `WebProxy` constructor lets out of the module load
+    /// (`HttpRequestModule.cs` 100-114), and the route a value it accepts builds.
+    ///
+    /// A throwing `Initialise` leaves the pin's HTTP module unadded and its region
+    /// running, so the refusal is the install's and not one request's. Ferroan's
+    /// answer differs in what it costs: `stage_environment` warns and the region
+    /// starts, and **both** doors are absent rather than one, which
+    /// [D-Q843](../../../docs/decisions/D-Q843-the-installed-proxy-route.md)
+    /// records.
+    ///
+    /// The spaces value is quoted because nini trims an unquoted value's ends, so
+    /// `HttpProxy =` followed by spaces is `IsNullOrEmpty` and builds no route at
+    /// all; a quoted value is the text the pin's `GetString` would carry and the
+    /// one `new Uri` throws on.
+    #[test]
+    fn a_proxy_key_the_pin_s_constructor_refuses_stops_the_install() {
+        for (key, text) in [("HttpProxy", "\"   \""), ("HttpProxy", "http://")] {
+            let config = Config::parse(&format!("[Startup]\n{key} = {text}\n")).expect("parses");
+            match read(&config, 0) {
+                Err(InstallError::Config(message)) => assert!(
+                    message.contains(&format!("Startup.{key}")),
+                    "the refusal names the wrong key: {message}"
+                ),
+                other => panic!("{key} = {text} answered {other:?}"),
+            }
+        }
+        // The exceptions key is read only when a route is configured, which is the
+        // pin's own order: `proxyexcepts` is inside the branch the route key opens
+        // (105-114), so a list with no route names nothing and is never split.
+        for text in ["*.example.com", "exa(mple.com", "exa\\mple.com"] {
+            let config = Config::parse(&format!(
+                "[Startup]\nHttpProxy = http://proxy.invalid:3128\nHttpProxyExceptions = {text}\n"
+            ))
+            .expect("parses");
+            match read(&config, 0) {
+                Err(InstallError::Config(message)) => assert!(
+                    message.contains("Startup.HttpProxyExceptions"),
+                    "the refusal names the wrong key: {message}"
+                ),
+                other => panic!("HttpProxyExceptions = {text} answered {other:?}"),
+            }
+        }
+        // A route the pin builds is carried whole: the address, the authority and
+        // the port `ConnectToAllowedAddress` 574-576 passes to the proxy connector.
+        let config =
+            Config::parse("[Startup]\nHttpProxy = http://proxy.invalid:3128\n").expect("parses");
+        let outbound = read(&config, 0).expect("reads");
+        let route = outbound
+            .proxy
+            .expect("a value the pin accepts builds a route");
+        assert_eq!(route.url(), "http://proxy.invalid:3128/");
+        assert_eq!(route.host(), "proxy.invalid");
+        assert_eq!(route.port(), 3128);
+        // An absent key is the pin's null proxy, and the XML-RPC module reads no
+        // proxy key either way.
+        let config = Config::parse("[Network]\nHttpBodyMaxLenMAX = 4096\n").expect("parses");
+        assert!(read(&config, 0).expect("reads").proxy.is_none());
+        // A list with no route is never split, so an entry that is not a regex
+        // builds no route and refuses nothing.
+        let config =
+            Config::parse("[Startup]\nHttpProxyExceptions = *.example.com\n").expect("parses");
+        assert!(
+            read(&config, 0).expect("reads").proxy.is_none(),
+            "an exceptions key with no route names nothing, so its entries are never \
+             compiled"
+        );
+    }
+
     /// A rate the pin carries as `NaN` refuses every token; one Ferroan carried
     /// as `NaN` would refuse none, so the readout refuses it instead. `inf` is
     /// the same reading for the other direction.
@@ -1657,9 +1839,13 @@ mod tests {
              back on the frame loop: {run}"
         );
         assert!(
-            run.contains("module.connect(&wire.url,None,None,&judged)"),
-            "`connect` is not handed the `Dns` the wire resolved outside the lock, \
-             so it resolves there"
+            run.contains(
+                "module.connect(&wire.url,route.map(|(name,_)|name),\
+                 route.map(|(_,port)|port),&judged,)"
+            ),
+            "`connect` is not handed the route's host and port and the `Dns` the wire \
+             resolved outside the lock, so it either resolves there or connects past \
+             the operator's route (`GoesToTarget`, `OutboundUrlFilter.cs` 499-509)"
         );
         assert!(
             run.contains("matches!(module.check_allowed(&wire.url,&judged),Some(false))"),
@@ -1675,7 +1861,8 @@ mod tests {
              up for real inside the lock"
         );
         assert!(
-            run.contains("self.clock_and_due()") && run.contains("self.snapshot(&parts.host,due,&hosts)"),
+            run.contains("self.clock_and_due()")
+                && run.contains("self.snapshot(&parts.host,due,&hosts)"),
             "the wire does not take its clock and its answers outside the lock: {run}"
         );
 
@@ -1706,7 +1893,8 @@ mod tests {
             "the snapshot takes the module lock across its lookups: {snapshot}"
         );
         assert!(
-            snapshot.contains("self.dns.lookup(host)") && snapshot.contains("self.dns.lookup(name)"),
+            snapshot.contains("self.dns.lookup(host)")
+                && snapshot.contains("self.dns.lookup(name)"),
             "the snapshot does not resolve the request's own host and the \
              exception hostnames the refresh will use: {snapshot}"
         );
@@ -1754,9 +1942,9 @@ mod tests {
     /// refusal read from a script does not prove the wire's own gate ran. This
     /// test is the caller that goes straight to the wire the door holds, and it
     /// reads the answer's *text*: a refusal carries the pin's own sentence
-    /// (`OutboundUrlFilter.cs` 601), where a transport that had tried a
+    /// (`OutboundUrlFilter.cs` 605), where a transport that had tried a
     /// connection and failed would answer the empty text of the pin's bare catch
-    /// (`HttpRequestModule.cs` 689-692). The two readings differ, so this is a
+    /// (`HttpRequestModule.cs` 690-693). The two readings differ, so this is a
     /// witness and not a restatement of the module's decision.
     #[test]
     fn the_wire_refuses_a_blocked_address_before_the_socket() {
@@ -1775,7 +1963,7 @@ mod tests {
         ));
         let stop = Arc::new(AtomicBool::new(false));
         let mut transport =
-            wire(Arc::clone(&module), dns, Arc::clone(&stop)).expect("starts the runtime");
+            wire(Arc::clone(&module), dns, Arc::clone(&stop), None).expect("starts the runtime");
 
         let refused = transport(get_wire("http://blocked.example/"));
         match &refused {

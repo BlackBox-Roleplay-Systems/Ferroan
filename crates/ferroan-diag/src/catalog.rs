@@ -1688,6 +1688,25 @@ pub const SCRIPT_HTTP_PENDING: &str = "script-http.pending";
 pub const SCRIPT_HTTP_THROTTLE_KEYS: &str = "script-http.throttle-keys";
 pub const SCRIPT_HTTP_FILTER_ENTRIES: &str = "script-http.filter-entries";
 pub const SCRIPT_HTTP_HOST_BYTES: &str = "script-http.host-bytes";
+/// How many bytes either `[Startup]` proxy key may carry (Q843). The pin hands
+/// both texts to `WebProxy` whole (`HttpRequestModule.cs` 101, 106) and lets its
+/// parser refuse what it cannot read, so the only bound the pin has is the one
+/// its parser puts. Ferroan refuses a value past this at the region's start and
+/// reports here, because the alternative readings are worse than the refusal:
+/// carrying the text would put an unbounded operator string on every request, and
+/// dropping the route would send script traffic past the proxy the operator
+/// configured and straight at the internet. The refusal is the install's own
+/// failure, which `startup.rs` answers with a warning and a region that starts
+/// without the two doors.
+pub const SCRIPT_HTTP_PROXY_BYTES: &str = "script-http.proxy-bytes";
+/// How many entries the `[Startup] HttpProxyExceptions` key may carry (Q843).
+/// The pin splits it on `;` and keeps every element (`HttpRequestModule.cs`
+/// 108-112), then compiles each one as a .NET regex in the `WebProxy`
+/// constructor, so an operator's list is bounded by neither a count nor a size
+/// and a long list is a long compile at every region start. Ferroan refuses past
+/// this many entries under the same install failure as
+/// [`SCRIPT_HTTP_PROXY_BYTES`](Self::SCRIPT_HTTP_PROXY_BYTES), and reports here.
+pub const SCRIPT_HTTP_PROXY_EXCEPTIONS: &str = "script-http.proxy-exceptions";
 pub const LSL_HTTP_URLS: &str = "lsl-http.urls";
 pub const LSL_HTTP_REQUESTS: &str = "lsl-http.requests";
 pub const LSL_HTTP_HEADER_COUNT: &str = "lsl-http.header-count";

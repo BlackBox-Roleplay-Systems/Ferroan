@@ -198,6 +198,15 @@ const TWO_ADDRESS_NAME: &str = "two-address.example";
 const MIXED_ANSWER_NAME: &str = "mixed-answer.example";
 const STALE_EXCEPTION_NAME: &str = "stale-exception.example";
 
+/// The name the operator's proxy route is judged on, and the address it answers.
+///
+/// The two runs below ask for the same URL with the same lookup and differ only
+/// in whether `[Startup] HttpProxyExceptions` names it, so the pair witnesses
+/// `WebProxy.IsBypassed`'s exception arm and not the lookup: a name the table
+/// answers with the loopback a server bound is refused by the default list unless
+/// the run excepts that endpoint, and both runs except it.
+const ROUTE_NAME: &str = "routed.example";
+
 /// A second loopback address. The whole `127.0.0.0/8` is the loopback interface,
 /// so a connection to it is refused and not routed anywhere, and no server in
 /// this file ever binds it.
@@ -420,9 +429,23 @@ fn config_expecting(port: u16, xmlrpc_port: i32) -> Config {
 /// The ini over an explicit except list, `|`-separated the way the pin's own
 /// list is (`OutboundUrlFilter.cs` parses the key's text into entries).
 fn config_expecting_endpoints(endpoints: &[String], xmlrpc_port: i32) -> Config {
+    config_with_startup("", endpoints, xmlrpc_port)
+}
+
+/// The same ini with a `[Startup]` section in front of it, for the runs whose
+/// operator configured an HTTP proxy route (`HttpRequestModule.cs` 100-114 reads
+/// the two keys from `[Startup]`). `startup` is the section's body without its
+/// heading, and empty means no `[Startup]` section at all.
+fn config_with_startup(startup: &str, endpoints: &[String], xmlrpc_port: i32) -> Config {
+    let section = if startup.is_empty() {
+        String::new()
+    } else {
+        format!("[Startup]\n{startup}\n")
+    };
     Config::parse(&format!(
         "[Network]\n\
          OutboundDisallowForUserScriptsExcept = {}\n\
+         {section}\
          [ScriptsHttpRequestModule]\n\
          PrimRequestsPerSec = 1000\n\
          PrimRequestsBurst = 50\n\
@@ -1457,6 +1480,7 @@ fn transport(config: &Config, dns: Dns, resolver: Option<Resolver>, now: i64) ->
                 Arc::clone(&module),
                 resolved,
                 Arc::new(AtomicBool::new(false)),
+                outbound.proxy,
             )
             .expect("starts the runtime"),
         ),
@@ -1732,7 +1756,9 @@ fn an_exception_hostname_is_resolved_again_when_the_refresh_is_due() {
             // The address the name answered when the region started: inside the
             // range the default list refuses, so a module holding it refuses the
             // request to the loopback this run asks for.
-            vec![IpAnswer::V4(u32::from(std::net::Ipv4Addr::new(10, 9, 9, 9)))]
+            vec![IpAnswer::V4(u32::from(std::net::Ipv4Addr::new(
+                10, 9, 9, 9,
+            )))]
         } else {
             // The address it answers now, which is the one the server bound.
             vec![IpAnswer::V4(u32::from(std::net::Ipv4Addr::LOCALHOST))]
@@ -1766,6 +1792,198 @@ fn an_exception_hostname_is_resolved_again_when_the_refresh_is_due() {
         "the exception hostname was resolved {} time(s): once at install and not \
          again at the refresh, which is the staleness this run is about",
         answers.load(Ordering::SeqCst)
+    );
+}
+
+/// The lookup the three route runs below share: the name the route is judged on,
+/// answered with the loopback a server bound, and nothing else, so no run depends
+/// on what the machine resolves.
+fn route_dns() -> Dns {
+    let mut dns = Dns::default();
+    dns.insert(
+        ROUTE_NAME,
+        vec![IpAnswer::V4(u32::from(std::net::Ipv4Addr::LOCALHOST))],
+    );
+    dns
+}
+
+/// A configured route carries the request, and the target never sees it
+/// (`HttpRequestModule.cs` 158-164 with `UseProxy = true`).
+///
+/// The witness is the pair of logs rather than the reply, because both readings
+/// answer 200: an absolute-form request line at the route and nothing at the
+/// target is a socket to the route, and the same reply at the target with nothing
+/// at the route is a socket to the target. The request line is absolute-form
+/// because that is what an HTTP proxy is asked for — `GET http://host/path`
+/// rather than `GET /path` — and it is the one thing on the wire that says which
+/// of the two happened.
+///
+/// The name is not loopback and is not bypassed, so the request is carried. The
+/// two runs below differ only in the exceptions key, which is what makes this a
+/// witness of the bypass rule and not of the lookup.
+#[test]
+fn a_configured_route_carries_the_request_and_the_target_sees_nothing() {
+    let route = Server::new();
+    route.serve();
+    let target = Server::new();
+    target.serve();
+    let config = config_with_startup(
+        &format!("HttpProxy = http://127.0.0.1:{}", route.port),
+        &[format!("127.0.0.1:{}", target.port)],
+        0,
+    );
+    let mut transport = transport(&config, route_dns(), None, now_seconds());
+    let wanted = format!("http://{ROUTE_NAME}:{}/status", target.port);
+    match transport.ask(get_wire(&wanted)) {
+        HttpWireResult::Response { status, .. } => assert_eq!(
+            status, 200,
+            "the route answered the request, so the reply is the route's own"
+        ),
+        other => panic!("the transport answered {other:?} for a request a route carries"),
+    }
+    assert_eq!(
+        route.hits(),
+        vec![wanted],
+        "the route did not receive the request in absolute form"
+    );
+    assert!(
+        target.hits().is_empty(),
+        "the target saw {} request(s) under a configured route that does not bypass \
+         this name",
+        target.hits().len()
+    );
+}
+
+/// An exception entry sends the request to its target and not to the route
+/// (`WebProxy.IsBypassed`, measured: an entry is matched unanchored and
+/// case-insensitively against the request's host and nothing else).
+///
+/// The same URL, the same lookup and the same route as the run above, with one
+/// key added, so the difference between the two logs is the bypass rule and not
+/// anything else.
+#[test]
+fn an_exception_entry_sends_the_request_to_its_target_and_not_to_the_route() {
+    let route = Server::new();
+    route.serve();
+    let target = Server::new();
+    target.serve();
+    let config = config_with_startup(
+        &format!(
+            "HttpProxy = http://127.0.0.1:{}\nHttpProxyExceptions = {ROUTE_NAME}",
+            route.port
+        ),
+        &[format!("127.0.0.1:{}", target.port)],
+        0,
+    );
+    let mut transport = transport(&config, route_dns(), None, now_seconds());
+    match transport.ask(get_wire(&format!(
+        "http://{ROUTE_NAME}:{}/status",
+        target.port
+    ))) {
+        HttpWireResult::Response { status, .. } => assert_eq!(
+            status, 200,
+            "the target answered the request, so the reply is the target's own"
+        ),
+        other => {
+            panic!("the transport answered {other:?} for a request an exception entry bypasses")
+        }
+    }
+    assert_eq!(
+        target.hits(),
+        vec!["/status".to_owned()],
+        "the exception entry did not send the request to its own target"
+    );
+    assert!(
+        route.hits().is_empty(),
+        "the route saw {} request(s) for a name its own exception list names",
+        route.hits().len()
+    );
+}
+
+/// `bypassOnLocal`, which both constructor arms pass (`HttpRequestModule.cs` 112
+/// and 114): a request to loopback goes to its own target however the route is
+/// configured, and the connect step judges it as it would with no route at all.
+///
+/// Measured at the pinned .NET with `new WebProxy(url, true)`: `127.0.0.1`,
+/// `127.0.0.2`, `[::1]`, `[::ffff:127.0.0.1]`, `localhost` and `LOCALHOST`
+/// bypass, and `10.0.0.5`, `0.0.0.0` and `example.com` do not. The machine's own
+/// addresses bypass at the pin too, and that arm is the one
+/// [D-Q843](../../../docs/decisions/D-Q843-the-installed-proxy-route.md) records
+/// as not reproduced here, so no run asks for one.
+#[test]
+fn a_loopback_target_goes_to_its_own_target_under_a_configured_route() {
+    let route = Server::new();
+    route.serve();
+    let target = Server::new();
+    target.serve();
+    let config = config_with_startup(
+        &format!("HttpProxy = http://127.0.0.1:{}", route.port),
+        &[format!("127.0.0.1:{}", target.port)],
+        0,
+    );
+    let mut transport = transport(&config, route_dns(), None, now_seconds());
+    match transport.ask(get_wire(&format!(
+        "http://127.0.0.1:{}/status",
+        target.port
+    ))) {
+        HttpWireResult::Response { status, .. } => assert_eq!(
+            status, 200,
+            "the target answered the request, so the reply is the target's own"
+        ),
+        other => panic!("the transport answered {other:?} for a request to loopback"),
+    }
+    assert_eq!(
+        target.hits(),
+        vec!["/status".to_owned()],
+        "loopback bypasses the route, so the request went to its own target"
+    );
+    assert!(
+        route.hits().is_empty(),
+        "the route saw {} request(s) for a loopback target",
+        route.hits().len()
+    );
+}
+
+/// A route that will not accept the connection answers the pin's bare catch and
+/// not the connect sentence (`OutboundUrlFilter.cs` 478-491 with
+/// `HttpRequestModule.cs` 684-693).
+///
+/// `ConnectProxy` disposes the socket and **rethrows the socket's own exception**,
+/// so a `SocketException` escapes the `catch (HttpRequestException e)` at 684 and
+/// lands in the bare `catch` at 690. `Status` is left where it was — unset, before
+/// the send — and the `finally`'s zero arm completes it as 499 with the empty
+/// text. The sentence at 607 belongs to the address walk alone, which a request
+/// the route carries never reaches.
+#[test]
+fn a_route_that_will_not_accept_the_connection_answers_the_pin_s_bare_catch() {
+    let route_port = closed_port();
+    let target = Server::new();
+    target.serve();
+    let config = config_with_startup(
+        &format!("HttpProxy = http://127.0.0.1:{route_port}"),
+        &[format!("127.0.0.1:{}", target.port)],
+        0,
+    );
+    let mut transport = transport(&config, route_dns(), None, now_seconds());
+    match transport.ask(get_wire(&format!(
+        "http://{ROUTE_NAME}:{}/status",
+        target.port
+    ))) {
+        HttpWireResult::Failure {
+            status_code: None,
+            message,
+        } => assert!(
+            message.is_empty(),
+            "a route's own failure carried {message:?}, which is the address walk's \
+             sentence and not the bare catch a `SocketException` from `ConnectProxy` \
+             reaches"
+        ),
+        other => panic!("the transport answered {other:?} for a route that refused the connection"),
+    }
+    assert!(
+        target.hits().is_empty(),
+        "the target saw {} request(s): the request went to the route and not past it",
+        target.hits().len()
     );
 }
 

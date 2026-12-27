@@ -174,10 +174,7 @@ impl World {
                     .first()
                     .copied()
                     .expect("an allowed verdict carries an address");
-                format!(
-                    "connect={}",
-                    ferroan_region::script_http::format_v4(ip)
-                )
+                format!("connect={}", ferroan_region::script_http::format_v4(ip))
             }
             Connect::Proxy => "connect=proxy".to_owned(),
             Connect::Refused(message) => format!("connect=refused:{message}"),
