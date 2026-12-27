@@ -37994,6 +37994,7 @@ mod tests {
     mod scene_grab_replay;
     mod script_accounting_replay;
     mod script_end_post_replay;
+    mod script_end_releases;
     mod script_rez_queue;
     mod set_home;
     mod simulator_data_replay;
