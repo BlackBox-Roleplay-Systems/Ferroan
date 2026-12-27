@@ -25,7 +25,7 @@
 //   consumes the object it names and a transfer changes the calling object's
 //   owner: the two forms of each derez case, the flag cases and the transfer
 //   gates cannot share one scene. `own` runs two blocks, `owner` four,
-//   `stranger` two and `transfer` eight — sixteen in all, in that order. Each
+//   `stranger` two and `transfer` nine — seventeen in all, in that order. Each
 //   block carries its own `engine`, `script`, `said`, `box`, `owner`, `temp`,
 //   `state` and `queue` lines, so a block is self-delimiting and the four rigs
 //   stay the four names.
@@ -70,7 +70,7 @@
 //   its own script says — `own-void`'s two markers, `present-take`'s silence —
 //   so a run that said nothing cannot certify either block. Those two blocks
 //   carry no `queue` line: the queue read needs the interpreter the removal may
-//   have taken. The other fourteen blocks require `Waiting` and carry the queue
+//   have taken. The other fifteen blocks require `Waiting` and carry the queue
 //   line and no state line, as every other set's blocks do.
 // - `queue <n>` — the script's own event queue after the run, as the scale
 //   recording's is.
@@ -108,9 +108,15 @@
 //   the propagate loop, the script item's grant reset, the `Changed.OWNER`
 //   event the block's `changed` handler says, the sale reset and the full
 //   update), and with TAKE it copies the object to the agent's inventory and
-//   removes it (10650). The one-argument body (21668-21706) has no
-//   presence test at all: it answers 1 and moves the owner to a present or an
-//   absent agent alike, which the two blocks record side by side. The harness
+//   removes it (10650). COPY with the copy right present is the same call with
+//   `DeRezAction.TakeCopy` (10642) and no removal behind it, 10650's
+//   `if (take)` being the whole difference between the two legs: the block
+//   beside the -6 above records the pin's 0 with the object still in the
+//   region under its own owner, so the two copy blocks side by side say the
+//   -6 is the copy bit's and not the leg's. The one-argument body
+//   (21668-21706) has no presence test at all: it answers 1 and moves the
+//   owner to a present or an absent agent alike, which the two blocks record
+//   side by side. The harness
 //   registers `BasicInventoryAccessModule` the way Q456's return rig does
 //   (without one, 10635-10640 answers the "cannot deliver" refusal for every
 //   TAKE and COPY case), and the region's permissions answer their module-less
@@ -136,13 +142,16 @@
 // bind (docs/found/Q496.md). The land is the harness scene's own: no body this
 // row ports reads a parcel, so this set stands no strips of its own.
 //
-// What the recording deliberately does NOT carry: the TAKE and COPY copy runs
-// on the pin's inventory service, which the harness starts without user
-// accounts (SceneHelpers' LocalInventoryServicesConnector, as Q456's note on
-// the return copy holds); a copy the service cannot land is the pin's own
-// "could not be put in the agent's inventory" refusal (10645-10648), and which
-// of the two the service answers is the run's to record, not this file's to
-// choose. The `DEREZ_TO_INVENTORY` debug line (21642) is a server log, no chat,
+// What the recording deliberately does NOT carry: the inventory side of the
+// TAKE and COPY copy runs. No kind of this vocabulary holds an inventory item,
+// and the harness starts the pin's inventory service without user accounts
+// (SceneHelpers' LocalInventoryServicesConnector, as Q456's note on the return
+// copy holds), so a copy the service cannot land says itself only through the
+// pin's own "could not be put in the agent's inventory" refusal (10645-10648).
+// Which of the two the service answers is read off what the body returns and
+// off the object it leaves: the COPY block's 0 is an answer the refusal cannot
+// give, and the TAKE block's gone box is the 10650 delete, which runs only once
+// `items` answered. The `DEREZ_TO_INVENTORY` debug line (21642) is a server log, no chat,
 // and no channel carries it. The temp object's expiry (the `ResetExpire` at
 // `SceneObjectPart.cs` 2166) is the simulator's later sweep, which no harness
 // runs; the bit and its full update are what the call leaves.
@@ -247,9 +256,9 @@ internal static partial class Program
     }
 
     /// <summary>
-    /// The sixteen blocks, in the order the recording writes them. The rig table
-    /// is the only place a block is named, so the files `Inputs` yields and the
-    /// blocks `Record` runs cannot drift apart.
+    /// The seventeen blocks, in the order the recording writes them. The rig
+    /// table is the only place a block is named, so the files `Inputs` yields
+    /// and the blocks `Record` runs cannot drift apart.
     /// </summary>
     private static List<DtoRig> DtoRigs()
     {
@@ -375,6 +384,16 @@ internal static partial class Program
         {
             ("present_nocopy", "llTransferOwnership(" + DtoKey(DtoTarget) + ", 4, [])"),
         }), 1, null, s => s.SeedTarget(copy: false, present: true)));
+        // The copy leg with the copy right present: the same `CopyToInventory`
+        // the TAKE above rides, answered with `DeRezAction.TakeCopy` (10642) and
+        // with no removal behind it, 10650's `if (take)` being the whole
+        // difference between the two legs. The object stays in the region under
+        // its own owner and the answer is the pin's 0, which the -6 above cannot
+        // give; the script lives, so this block records its say and its queue.
+        rigs.Add(new DtoRig("transfer", "derez-transfer-ownership-present-copy.lsl", DtoCaseScript(new[]
+        {
+            ("present_copy", "llTransferOwnership(" + DtoKey(DtoTarget) + ", 4, [])"),
+        }), 1, null, s => s.SeedTarget(present: true)));
         // The argument tests (10621-10623): non-empty options, a flag outside
         // TAKE|COPY, and the two flags together each refuse with -1 before
         // anything moves, so all three share one harness.
@@ -468,11 +487,11 @@ internal static partial class Program
     // ── The run ───────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// The sixteen blocks, one harness each, built and finished before the next
-    /// is. The delete the derez and TAKE paths run removes the group on the
-    /// calling thread (Scene.cs 2972-2978 through UnlinkSceneObject, which sets
-    /// IsDeleted at 3009), so every block's state is decided when its script
-    /// settles and no holder outlives the block that made it.
+    /// The seventeen blocks, one harness each, built and finished before the
+    /// next is. The delete the derez and TAKE paths run removes the group on
+    /// the calling thread (Scene.cs 2972-2978 through UnlinkSceneObject, which
+    /// sets IsDeleted at 3009), so every block's state is decided when its
+    /// script settles and no holder outlives the block that made it.
     /// </summary>
     private static string RunDto(string revision, bool yengine)
     {

@@ -10,7 +10,7 @@
 //!
 //! # What the recording holds
 //!
-//! Sixteen blocks in four sections, each its own harness at the pin so no
+//! Seventeen blocks in four sections, each its own harness at the pin so no
 //! block's object, mask or presence reaches the next:
 //!
 //! * `own` — the script derez's **its own object**, by both forms. The void
@@ -33,7 +33,7 @@
 //!   two-argument form's refusal (0) is the owner test at 21629 and not the
 //!   rezzer test behind it; the void form answers nothing and the script
 //!   lives.
-//! * `transfer` — the eight transfer blocks. Flags 0 hands the calling object
+//! * `transfer` — the nine transfer blocks. Flags 0 hands the calling object
 //!   to the present wearer the way the scene sells an object "Original"
 //!   (10633 over `GiveToTempWearer` 3977-4010): the owner moves, and the
 //!   block's `changed(integer)` handler says the `Changed.OWNER` post
@@ -41,10 +41,19 @@
 //!   agent's inventory and removes the object (10650) — and because the
 //!   removed object is the caller's own, the call never returns: the block
 //!   records **no say at all**, its state `(no interpreter)`, and that
-//!   silence is the block's witness. The two permission gates refuse with
-//!   -6 (the transfer bit cleared from both masks for `noperms`, the copy
-//!   bit for `nocopy` — the two bits are tested apart, each block keeping
-//!   the other). The three argument tests refuse with -1 before anything
+//!   silence is the block's witness. COPY over the same present agent rides
+//!   the same `CopyToInventory` with `DeRezAction.TakeCopy` (10642) and no
+//!   removal behind it, 10650's `if (take)` being the whole difference
+//!   between the two legs: `copy` answers the pin's 0, and the object is
+//!   still in the region under its own owner, which the block's
+//!   `box own-box here` and `owner own` lines are the witness of. That 0 is
+//!   also the copy landing's own witness, 10645-10648 being the pin's only
+//!   other answer for a copy that did not land and that one returning -6; no
+//!   kind of this vocabulary holds an inventory item, so the landing has no
+//!   line of its own. The two permission gates refuse with -6 (the transfer
+//!   bit cleared from both masks for `noperms`, the copy bit for `nocopy` —
+//!   the two bits are tested apart, each block keeping the other, and `copy`
+//!   keeping both). The three argument tests refuse with -1 before anything
 //!   moves: non-empty options, a flag outside TAKE|COPY, and the two flags
 //!   together. The one-argument form has no presence test, so it answers 1
 //!   and moves the owner for an absent agent exactly as it does for a
@@ -57,7 +66,7 @@
 //! gone, as `return_objects_replay.rs` asserts); every `owner` line against
 //! the host's live owner; the `temp` line against the box root's flags; the
 //! `state` and `queue` lines against the recording's own discipline. The
-//! sixteen LSL sources are the set's fixtures, read beside the recording,
+//! seventeen LSL sources are the set's fixtures, read beside the recording,
 //! and each recorded `script` line is checked against the SHA-256 of the
 //! source it names, in the order the rig table runs them — so a recording of
 //! a different script, or a fixture that drifted from the one a block ran,
@@ -73,7 +82,7 @@
 //! for the box the void form takes, the host part's uuid for the boxes the
 //! host "rezzed"); the transfer blocks' host entering with `SeedTarget`'s
 //! masks (`DtoAllAndExport`, the named bit cleared for the two permission
-//! blocks); and the six present blocks seating `DtoTarget` as a root agent
+//! blocks); and the seven present blocks seating `DtoTarget` as a root agent
 //! at `DtoAtTarget`. The script starts through `start_region_script`, the
 //! entry the production region start runs, and the three-argument form's
 //! calls ride the service lane the frame installs on the script thread at
@@ -84,7 +93,7 @@
 //! * **The queue depth.** The pin's `EventTap` counts the script's queued
 //!   events at the settle; Ferroan's frame has no queue-depth readout, so
 //!   the `queue 0` lines are asserted as the recording's own discipline —
-//!   the pin recorded an empty queue in all fourteen non-`recordsState`
+//!   the pin recorded an empty queue in all fifteen non-`recordsState`
 //!   blocks — the way `agent_info_replay.rs` and `return_objects_replay.rs`
 //!   assert the lines their rig cannot reproduce.
 //! * **`present-take`'s owner line, as a live read.** The pin writes it from
@@ -93,21 +102,21 @@
 //!   a deleted group is nothing at all, so the block asserts the recorded
 //!   text names the seeded owner and records that the live read is the one
 //!   thing the block cannot witness.
-//! * **The start's own `says`.** The six lane blocks answer late: the first
+//! * **The start's own `says`.** The seven lane blocks answer late: the first
 //!   bounded drive stops where the lane parked the script, and the says the
 //!   block records arrive on later drives. The sink the start was handed
 //!   carries the first drive's says and every later drive's, so the
 //!   comparison is the sink's alone — the union of both — and the start's
 //!   `finished` and `ran_state_entry` flags are compared per block instead:
 //!   true for the ten blocks whose scene call answers inside the drive,
-//!   false for the six the lane parks (the engine's park stops the drive by
+//!   false for the seven the lane parks (the engine's park stops the drive by
 //!   design, `executor.cpp`'s `lane_parked`).
 //! * **The pin's `LogDebug` for TO_INVENTORY.** A server-side log line, not
 //!   a chat say; Ferroan's counterpart is a `log::debug!` no sink carries.
 //!
 //! # The rules the recording cannot carry
 //!
-//! Six side tests sit beside the sixteen blocks, each a gate or a quirk no
+//! Six side tests sit beside the seventeen blocks, each a gate or a quirk no
 //! recorded line witnesses: the one-argument form's raw-mask refusal with
 //! the very agent the present blocks transfer to seated (the recording's
 //! `absent-1arg` proves the form has no presence test, so a seated agent
@@ -178,7 +187,7 @@ const DTO_MASKS_ALL: u32 = ferroan_types::PERM_ALL_EFFECTIVE;
 const DTO_MASKS_NO_TRANSFER: u32 = DTO_MASKS_ALL & !ferroan_types::PERM_TRANSFER;
 const DTO_MASKS_NO_COPY: u32 = DTO_MASKS_ALL & !ferroan_types::PERM_COPY;
 
-/// The set's sixteen sources, named by their fixture files, read beside the
+/// The set's seventeen sources, named by their fixture files, read beside the
 /// recording.
 const DTO_SRC_OWN_VOID: &str =
     include_str!("../../../../../fixtures/script-oracle/derez-transfer-ownership-own-void.lsl");
@@ -212,6 +221,8 @@ const DTO_SRC_PRESENT_NOPERMS: &str = include_str!(
 const DTO_SRC_PRESENT_NOCOPY: &str = include_str!(
     "../../../../../fixtures/script-oracle/derez-transfer-ownership-present-nocopy.lsl"
 );
+const DTO_SRC_PRESENT_COPY: &str =
+    include_str!("../../../../../fixtures/script-oracle/derez-transfer-ownership-present-copy.lsl");
 const DTO_SRC_PRESENT_GATES: &str = include_str!(
     "../../../../../fixtures/script-oracle/derez-transfer-ownership-present-gates.lsl"
 );
@@ -277,7 +288,7 @@ static DTO_BOX_STRANGER: DtoBox = DtoBox {
 /// host enters with (`None` leaving the part blank, as `EnterHost` alone
 /// does), the boxes, whether `DtoTarget` is seated, whether the block records
 /// its state (`recordsState`), and whether the start's first drive finishes —
-/// false for the six blocks whose three-argument call parks on the service
+/// false for the seven blocks whose three-argument call parks on the service
 /// lane.
 struct DtoRig {
     name: &'static str,
@@ -291,7 +302,7 @@ struct DtoRig {
     finishes: bool,
 }
 
-/// The sixteen blocks, in the order the recording writes them. The rig table
+/// The seventeen blocks, in the order the recording writes them. The rig table
 /// is the only place a block is described here, so the fixtures and the
 /// blocks the runner drives cannot drift apart.
 fn dto_rigs() -> Vec<DtoRig> {
@@ -429,6 +440,17 @@ fn dto_rigs() -> Vec<DtoRig> {
             finishes: false,
         },
         DtoRig {
+            name: "present-copy",
+            section: "transfer",
+            source: DTO_SRC_PRESENT_COPY,
+            says: 1,
+            masks: Some(DTO_MASKS_ALL),
+            boxes: &[],
+            present: true,
+            records_state: false,
+            finishes: false,
+        },
+        DtoRig {
             name: "present-gates",
             section: "transfer",
             source: DTO_SRC_PRESENT_GATES,
@@ -479,7 +501,7 @@ fn dto_rigs() -> Vec<DtoRig> {
 
 /// One recorded block. Every key is an `Option` or a `Vec` rather than a
 /// field, because the shapes differ per block — the two `recordsState` blocks
-/// carry a `state` line and no `queue`, the other fourteen the reverse — and
+/// carry a `state` line and no `queue`, the other fifteen the reverse — and
 /// the order the lines arrive in is the pin's.
 struct DtoBlock {
     section: String,
@@ -493,7 +515,7 @@ struct DtoBlock {
     queue: Option<usize>,
 }
 
-/// The parsed recording: the sixteen blocks in the rig table's order.
+/// The parsed recording: the seventeen blocks in the rig table's order.
 struct DtoRecording {
     blocks: Vec<DtoBlock>,
 }
@@ -553,8 +575,8 @@ fn dto_sha256(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// The recording and its digest and its sixteen sources, every tie checked:
-/// the digest over the recording's own bytes, the pin, the sixteen blocks in
+/// The recording and its digest and its seventeen sources, every tie checked:
+/// the digest over the recording's own bytes, the pin, the seventeen blocks in
 /// the rig table's order, each block's section and engine, and every
 /// `script` line against the SHA-256 of the source the rig table pairs with
 /// it. The three texts the fixtures embed are tied to the keys they name, so
@@ -1044,7 +1066,7 @@ fn dto_failed(answer: &SceneAnswer, what: &str) -> String {
 /// Wait for the block to settle: the log holding at least the pin's say count
 /// and the session reading the state the block's kind promises — gone for the
 /// two `recordsState` blocks, whose scripts end with their calls, `Waiting`
-/// for the fourteen the pin reads its queue off. The poll is the pin's
+/// for the fifteen the pin reads its queue off. The poll is the pin's
 /// `PumpUntil`, bounded as `damage_health_replay.rs`'s run-state waits are.
 fn dto_await(thread: &ScriptThread, log: &DtoSays, rig: &DtoRig, what: &str) {
     let deadline = Instant::now() + DTO_POLL;
@@ -1199,7 +1221,7 @@ fn dto_run_block(index: usize) {
             ..
         } => {
             // The ten blocks whose scene call answers inside the drive finish
-            // it; the six the lane parks stop where the park is, as the
+            // it; the seven the lane parks stop where the park is, as the
             // engine's lane-park design says. The two flags are the same fact
             // read twice: state_entry completed exactly when the drive did.
             assert_eq!(
@@ -1345,15 +1367,16 @@ fn the_stranger_blocks_match_the_phlox_recording() {
     dto_run_block(7);
 }
 
-/// The `transfer` section's eight blocks: flags 0's temp-wearer handover with
+/// The `transfer` section's nine blocks: flags 0's temp-wearer handover with
 /// its `Changed.OWNER` say, the TAKE whose copy removes the caller's own
-/// object and leaves the block with no say at all, the two permission gates'
-/// -6, the three argument tests' -1, and the one-argument form's 1 for a
-/// present and an absent agent alike against the three-argument form's -2 for
-/// the same absent one.
+/// object and leaves the block with no say at all, the COPY that rides the
+/// same `CopyToInventory` and answers 0 with the object and its owner both
+/// untouched, the two permission gates' -6, the three argument tests' -1, and
+/// the one-argument form's 1 for a present and an absent agent alike against
+/// the three-argument form's -2 for the same absent one.
 #[test]
 fn the_transfer_blocks_match_the_phlox_recording() {
-    for index in 8..16 {
+    for index in 8..17 {
         dto_run_block(index);
     }
 }
