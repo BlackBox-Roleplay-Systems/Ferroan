@@ -3363,13 +3363,6 @@ pub(crate) enum Request {
         agent: Uuid,
         text: String,
     },
-    /// One module's alert to one viewer, with no answer: the packet is queued
-    /// on the viewer's own circuit and the caller carries on, as
-    /// `InventoryAccessModule.cs` 341-358 does.
-    ViewerAlert {
-        agent: Uuid,
-        alert: ViewerAlert,
-    },
     /// One admitted offer's answer, posted by the region's give worker with the
     /// job it took. No answer: the worker does not wait on the delivery, as
     /// [`Self::inventory_create_update`] does not.
@@ -4800,6 +4793,13 @@ pub(crate) enum Request {
     ViewerAddress {
         agent: Uuid,
         reply: oneshot::Sender<Option<std::net::SocketAddr>>,
+    },
+    /// One module's alert to one viewer, with no answer: the packet is queued
+    /// on the viewer's own circuit and the caller carries on, as
+    /// `InventoryAccessModule.cs` 341-358 does.
+    ViewerAlert {
+        agent: Uuid,
+        alert: ViewerAlert,
     },
     /// One `ChatFromViewer` line raised for the region's listens before the
     /// avatars are served (Q836, P4.F3.3a), as the pin raises it
@@ -11997,12 +11997,6 @@ fn answer(
         Request::GiveAlert { agent, text } => {
             scene.send(&agent, AvatarPacket::AgentAlert(text));
         }
-        Request::ViewerAlert { agent, alert } => match alert {
-            ViewerAlert::Chat(text) => scene.send(&agent, AvatarPacket::Alert(text)),
-            ViewerAlert::Dialog(text, modal) => {
-                scene.send(&agent, AvatarPacket::AgentAlertModal(text, modal))
-            }
-        },
         Request::GiveDone { job, outcome } => {
             scene.deliver_give(job, outcome);
         }
@@ -13690,6 +13684,12 @@ fn answer(
                     .and_then(|avatar| avatar.viewer_address),
             );
         }
+        Request::ViewerAlert { agent, alert } => match alert {
+            ViewerAlert::Chat(text) => scene.send(&agent, AvatarPacket::Alert(text)),
+            ViewerAlert::Dialog(text, modal) => {
+                scene.send(&agent, AvatarPacket::AgentAlertModal(text, modal))
+            }
+        },
         Request::ViewerChat {
             chat,
             places,
