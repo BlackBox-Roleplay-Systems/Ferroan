@@ -953,7 +953,7 @@ pub(super) struct Avatar {
     pub(super) collision_plane: [f32; 4],
     /// `ScenePresence.m_lastColliders` (`ScenePresence.cs` 345 at Pin10): the
     /// local ids of the colliders from the last frame's collision update.
-    /// `RaiseCollisionScriptEvents` (7220-7365 at Pin10) reads this to decide
+    /// `RaiseCollisionScriptEvents` (7220-7368 at Pin10) reads this to decide
     /// which colliders started, ended, or continued, and sends collision events
     /// to the avatar's attachments. Cleared when the collision set becomes
     /// empty. Q842b2 (P4.20d2b).

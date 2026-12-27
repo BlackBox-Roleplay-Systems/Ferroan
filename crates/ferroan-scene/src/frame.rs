@@ -15801,7 +15801,7 @@ impl Scene {
             .set_part_sound_state(delivery.prim, final_state);
     }
 
-    /// `ScenePresence.PhysicsCollisionUpdate` (`ScenePresence.cs` 5705-5796 at
+    /// `ScenePresence.PhysicsCollisionUpdate` (`ScenePresence.cs` 5705-5797 at
     /// Pin10 `7dbaf74dd6`): the avatar's collision door. It receives the collision
     /// set the physics worker dispatched for this avatar, updates the avatar's
     /// collision state, and raises collision script events for the avatar's
@@ -15818,6 +15818,13 @@ impl Scene {
     /// script events are wired, a fault that can happen will go to the
     /// diagnostics helper, and the empty catch is recorded as a bug under
     /// `docs/tranquillity-bugs/`.
+    ///
+    /// The pin gates this door twice: the `IsChildAgent || IsInTransit` return at
+    /// 5707-5711 and the `!ParcelAllowThisAvatarSounds && m_attachments.Count == 0`
+    /// return at 7222-7224. [D-Q842b2](../../../docs/decisions/D-Q842b2-the-avatar-door-s-two-deferred-gates.md)
+    /// is the register of the deferral both gates stood under when Q842b2 recorded
+    /// it; Q842b3's sound half builds the parcel gate below, and the
+    /// `IsChildAgent || IsInTransit` gate is still deferred.
     ///
     /// Q842b3 (P4.20d2c) added the sound this door plays: `RaiseCollisionScriptEvents`'s
     /// sound list (7261-7311), [`crate::collision_sounds::avatar_collision_sound`] and
@@ -15841,7 +15848,7 @@ impl Scene {
         // Q842b2: the pin's PhysicsCollisionUpdate computes the collision plane
         // from the contact set (5718-5743 at Pin10). Ferroan's physics worker
         // already computed the plane and applied it via character::apply, so this
-        // method does not recompute it. The pin's damage block (5747-5793) is
+        // method does not recompute it. The pin's damage block (5747-5796) is
         // not built yet; that is a later row.
 
         // 7222-7224: the parcel gate, ahead of the pin's `try`. A parcel that
