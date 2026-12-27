@@ -114,11 +114,14 @@
 //! has no column and no serializer to restore into — and `docs/found/Q464.md`
 //! section 4.6 records what closing it owes.
 //!
-//! The four writes that reach an actor go through the seams Q127 (P3.46) left in
-//! `ferroan-physics` — `Physics::set_scene_prim_script_force`,
-//! `set_scene_prim_script_torque`, `add_scene_prim_force` and
-//! `add_scene_prim_angular_force` — which are the public route the dispatch
-//! asked for and the first caller either of the two setters had. An impulse
+//! The four writes that reach an actor go through four `Physics` seams in
+//! `ferroan-physics`, and two of them are the row's:
+//! `set_scene_prim_script_force` and `set_scene_prim_script_torque` are the
+//! public route over the `RegionScene::set_script_force` and
+//! `set_script_torque` pair Q127 (P3.46) ported and left `pub(crate)` and
+//! dead-code-annotated until this row, while `add_scene_prim_force` and
+//! `add_scene_prim_angular_force` were already public from P3.45 (Q126) for a
+//! script to reach. Neither setter had a caller before this module. An impulse
 //! stores nothing on the part at all: `SceneObjectGroup.applyImpulse` 3639 hands
 //! it to `PhysActor.AddForce` and the next step consumes it, so the row's two
 //! impulse calls leave no state for `llGetForce` to answer.
