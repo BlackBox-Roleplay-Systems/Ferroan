@@ -629,6 +629,11 @@ pub fn string_to_bytes(text: &str, maxlen: usize) -> Vec<u8> {
 ///
 /// A NUL is the only byte that can stop the copy: every UTF-8 continuation
 /// byte is at or above `0x80`, so a multi-byte character never holds one.
+///
+/// That last bullet is the reason a caller feeding a one-byte template length
+/// wants [`string_to_bytes_uncapped_within`] instead: the array it answers is
+/// as long as the caller's whole text, and a field that keeps 255 bytes of it
+/// on the wire does not need the rest allocated to carry it.
 pub fn string_to_bytes_uncapped(text: &str) -> Vec<u8> {
     let bytes = text.as_bytes();
     let content = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
@@ -637,6 +642,36 @@ pub fn string_to_bytes_uncapped(text: &str) -> Vec<u8> {
     }
     let mut out = vec![0u8; bytes.len() + 1];
     out[..content].copy_from_slice(&bytes[..content]);
+    out
+}
+
+/// [`string_to_bytes_uncapped`]'s rule with the array cut to `max` bytes
+/// **before** it is allocated, for a field whose template length is one byte
+/// and so carries no more than 255 of them.
+///
+/// The cut answers the same encoded field for every input, which is what makes
+/// it safe on a field the reference does not cut: `Writer::var1` writes
+/// `min(len, 255)` as the count and then that many bytes, so an array of 301
+/// and the first 255 of it put the same bytes on the wire, and the two agree
+/// whole for an array of 255 or less. What the cut changes is the allocation,
+/// which the one-argument rule sizes from the caller's whole text and from
+/// nothing else — which is where a megabyte of script text can end up
+/// allocated to carry 255 bytes of wire.
+///
+/// The bound is the caller's, not the reference's: the reference caps nothing
+/// and this function is the reference's rule narrowed to a width a caller has
+/// already decided to enforce. A caller that enforces it reports the cut under
+/// its own limit id; this function reports nothing.
+pub fn string_to_bytes_uncapped_within(text: &str, max: usize) -> Vec<u8> {
+    let bytes = text.as_bytes();
+    let content = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    if content == 0 {
+        return Vec::new();
+    }
+    let length = (bytes.len() + 1).min(max);
+    let mut out = vec![0u8; length];
+    let copy = content.min(length);
+    out[..copy].copy_from_slice(&bytes[..copy]);
     out
 }
 

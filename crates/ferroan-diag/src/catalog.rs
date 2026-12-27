@@ -981,6 +981,23 @@ pub const REGION_AVATAR_PACKETS: &str = "region.avatar-packets";
 /// Text fields of the `RegionInfo` packet, cut to the one-byte length the
 /// template gives them.
 pub const REGION_INFO_TEXT: &str = "region.info-text";
+/// The two `ScriptTeleportRequest` name fields (195), cut to the width the
+/// wire's one-byte count keeps. `llMapDestination`'s sim name arrives from a
+/// script call and the object name is the asking part's, and
+/// `LLClientView.SendScriptTeleportRequest` hands both to the one-argument
+/// `Utils.StringToBytes` overload, which caps nothing and sizes its array from
+/// the caller's whole text (`LLClientView.cs` 3875-3876 at Pin10
+/// `7dbaf74dd6`, reached from `LSLSystemAPI.cs` 17526). The template declares
+/// both fields `Variable 1` (`message_template.msg` 4371), so a one-byte count
+/// carries at most 255 of them and the reference's own writer is what breaks
+/// past that. Ferroan cuts the array to 255 before it allocates and reports the
+/// truncate; the cut answers the same encoded field for every input, so no
+/// recorded byte moves. The pin caps nothing here and the bound is Ferroan's,
+/// as it is for [`REGION_INFO_TEXT`], the other bound on a one-byte template
+/// length; the two are not the same rule, that one cutting the text on a
+/// character boundary and stopping it at a U+0000 where this one narrows only
+/// the array's width.
+pub const REGION_DIALOG_TELEPORT_TEXT: &str = "region.dialog-teleport-text";
 /// Region-info writes queued for the write worker and not taken yet
 /// (`region.info-writes`, Q616). Every path that writes the stored
 /// `RegionSettings` queues here: the `DispatchRegionInfo` cap, the (260)

@@ -31,13 +31,19 @@
 //!
 //! `ScriptTeleportRequest`'s two names go through the assembly's one-argument
 //! `Utils.StringToBytes` overload (3875-3876), which caps nothing and is the
-//! `str1` sweep in the recording; its `LookAt` is the body's zero (3878) and
-//! its options follow 3879's rule, options 3 sending no block at all. The
+//! `str1` sweep in the recording; the array this module allocates for them is
+//! cut to the width the template's one-byte count keeps and the cut is reported
+//! under [`region.dialog-teleport-text`](../../../docs/limits/region.dialog-teleport-text.md),
+//! which moves no encoded byte. Their `LookAt` is the body's zero (3878) and
+//! the options follow 3879's rule, options 3 sending no block at all. The
 //! sender sets `Header.Zerocoded` by hand (3874) over a template that marks 195
 //! `Trusted Unencoded`, so the circuit's arm forces zero coding the way the
 //! `ViewerTime` arm does for 150.
 
-use ferroan_protocol::{msgs, string_to_bytes, string_to_bytes_uncapped};
+use ferroan_diag::{Action, Hit, Kind, REGION_DIALOG_TELEPORT_TEXT, hit};
+use ferroan_protocol::{
+    msgs, string_to_bytes, string_to_bytes_uncapped, string_to_bytes_uncapped_within,
+};
 use uuid::Uuid;
 
 use crate::dialog::{DialogRequest, TeleportRequest, TextBoxRequest, UrlRequest};
@@ -77,6 +83,70 @@ pub(crate) const TEXT_BOX_MARKER: &str = "!!llTextBox!!";
 /// what the generated encoder writes for an empty `options` with
 /// `omitted_trailing_blocks` at zero.
 pub(crate) const OPTIONS_WITHOUT_BLOCK: i32 = 3;
+
+/// The width the wire keeps for the two `ScriptTeleportRequest` names, and the
+/// bound this module puts on the array it allocates for them
+/// ([`region.dialog-teleport-text`](../../../docs/limits/region.dialog-teleport-text.md)).
+///
+/// Not [`MAX_NAME_BYTES`], which is the reference's own 255 from
+/// `Util.StringToBytes256` and belongs to the fields the reference cuts; these
+/// two are the fields it does **not** cut, and the number here is the
+/// template's one-byte count (`message_template.msg` 4371) rather than a rule
+/// from the pin. Both happen to be 255 and they are not the same bound: the
+/// first truncates text the reference would have carried whole, the second
+/// answers the same encoded field the reference's writer would have produced
+/// from the whole array.
+pub(crate) const TELEPORT_NAME_BYTES: usize = 255;
+
+/// The route both teleport names report their cut under.
+const TELEPORT_NAME_ROUTE: &str = "teleport-names";
+
+/// One `ScriptTeleportRequest` name through the one-argument overload, cut to
+/// [`TELEPORT_NAME_BYTES`] **before** the array is allocated and the cut
+/// reported.
+///
+/// The reference caps nothing here (3875-3876), so the field takes the
+/// uncapped rule and this adds no cut of its own to the text: what it bounds is
+/// the allocation, which the uncapped rule sizes from the caller's whole text.
+/// A name at or under the width answers exactly what
+/// [`string_to_bytes_uncapped`] answers and reports nothing; a name past it
+/// answers the first [`TELEPORT_NAME_BYTES`] of that array and reports the
+/// truncate. The two encode to the same field, because `Writer::var1` writes
+/// `min(len, 255)` as the count and then that many bytes — which is what the
+/// recording's `teleport-longname` case witnesses from the reference's side and
+/// `the_bound_moves_no_encoded_byte` from this one.
+///
+/// `whole` is the array the rule would have sized, read off the input rather
+/// than by calling it: the rule answers the **empty** array when the input's
+/// first character is a NUL, however long the input is, and an empty array is
+/// not a cut. A readout carrying a width for a field the rule left empty would
+/// say the bound fired when nothing was narrowed, so a leading NUL takes the
+/// uncapped path at any length and reports nothing. `region_info::string_to_bytes`
+/// reports a NUL stop as well as a cut, and the difference is which side owns
+/// the stop: there the stop is that function's own cut, so the field really
+/// holds less than the text, while here the stop belongs to the ported rule,
+/// which reports nothing because the recording witnesses it caps nothing.
+fn teleport_name(text: &str) -> Vec<u8> {
+    let bytes = text.as_bytes();
+    let whole = if bytes.first() == Some(&0) {
+        0
+    } else {
+        bytes.len().saturating_add(1)
+    };
+    if whole <= TELEPORT_NAME_BYTES {
+        return string_to_bytes_uncapped(text);
+    }
+    hit(&Hit {
+        id: REGION_DIALOG_TELEPORT_TEXT,
+        kind: Kind::Hard,
+        configured: TELEPORT_NAME_BYTES as u64,
+        observed: whole as u64,
+        action: Action::Truncate,
+        route: TELEPORT_NAME_ROUTE,
+        agent_id: None,
+    });
+    string_to_bytes_uncapped_within(text, TELEPORT_NAME_BYTES)
+}
 
 /// `LLClientView.SendDialog` (3259-3289): `llDialog`'s `ScriptDialog` for one
 /// avatar. The request carries what the frame's handlers resolved before the
@@ -170,13 +240,14 @@ pub(crate) fn load_url(request: &UrlRequest) -> msgs::LoadURL {
 /// `llMapDestination`'s `ScriptTeleportRequest` for the target avatar. The two
 /// names go through the one-argument overload (3875-3876), which caps nothing
 /// and stops at the first NUL, leaving the rest of the array zero-filled — the
-/// `str1` sweep in the recording answers all three of those. The position is
-/// the body's own (3877), `LookAt` the body's zero (3878), and the options
-/// follow 3879's rule.
+/// `str1` sweep in the recording answers all three of those — and through
+/// [`teleport_name`], which bounds the array the overload allocates without
+/// changing the field it encodes to. The position is the body's own (3877),
+/// `LookAt` the body's zero (3878), and the options follow 3879's rule.
 pub(crate) fn script_teleport_request(request: &TeleportRequest) -> msgs::ScriptTeleportRequest {
     let mut packet = msgs::ScriptTeleportRequest::default();
-    packet.data.object_name = string_to_bytes_uncapped(&request.object_name);
-    packet.data.sim_name = string_to_bytes_uncapped(&request.sim_name);
+    packet.data.object_name = teleport_name(&request.object_name);
+    packet.data.sim_name = teleport_name(&request.sim_name);
     packet.data.sim_position = request.position.into();
     packet.data.look_at = glam::Vec3::ZERO;
     packet.options = if request.options == OPTIONS_WITHOUT_BLOCK {
@@ -614,6 +685,9 @@ mod tests {
     /// is no bug-table row either.
     #[test]
     fn the_pin_wraps_the_one_byte_count_where_the_port_cuts() {
+        // The lock, as the report's test takes it: the recorded case's 300-character
+        // name raises `region.dialog-teleport-text` on the way through.
+        let _limits = crate::parcels::limits_lock();
         let (name, inputs, recorded) = packets()
             .into_iter()
             .find(|(name, _, _)| name == "teleport-longname")
@@ -711,6 +785,9 @@ mod tests {
     /// witnessed here and nowhere else.
     #[test]
     fn the_bounds_bind_where_the_recording_carries_no_case() {
+        // The lock, as the report's test takes it: the 600-character object name
+        // below raises `region.dialog-teleport-text` on the way through.
+        let _limits = crate::parcels::limits_lock();
         let long = "a".repeat(600);
         let dialog = script_dialog(&DialogRequest {
             avatar: Uuid::nil(),
@@ -790,20 +867,156 @@ mod tests {
         });
         assert_eq!(
             teleport.data.object_name.len(),
-            601,
-            "3875: the one-argument overload caps nothing"
+            TELEPORT_NAME_BYTES,
+            "3875: the array stops at the width the wire's one-byte count keeps, \
+             and not at the 601 the one-argument overload sizes from the whole text"
         );
-        assert!(
-            teleport.data.object_name[..600]
-                .iter()
-                .all(|byte| *byte == b't')
-        );
-        assert_eq!(teleport.data.object_name[600], 0);
+        assert!(teleport.data.object_name.iter().all(|byte| *byte == b't'));
         assert_eq!(
             teleport.data.sim_name,
             vec![b's', 0, 0, 0, 0, 0, 0],
-            "3876: the NUL stops the content and the array keeps the whole \
-             input's six UTF-8 bytes plus one, zero-filled past the stop"
+            "3876: under the width the NUL stops the content and the array keeps \
+             the whole input's six UTF-8 bytes plus one, zero-filled past the stop"
         );
+    }
+
+    /// A `TeleportRequest` carrying one name in both of the fields 3875-3876
+    /// write, so a test of the bound reads the same input on both.
+    fn teleport_named(name: &str) -> TeleportRequest {
+        TeleportRequest {
+            avatar: Uuid::nil(),
+            object_name: name.to_owned(),
+            sim_name: name.to_owned(),
+            position: [0.0; 3],
+            options: 0,
+        }
+    }
+
+    /// The bound is on the allocation and not on the field: for every input the
+    /// two rules answer differently for, the packet the builder sends encodes to
+    /// the bytes the uncapped rule's arrays encode to, and the two packets differ
+    /// nowhere else — the only two fields this test swaps are the two names.
+    /// `Writer::var1` writes `min(len, 255)` as the count and then that many
+    /// bytes, so an array of 601 and the first 255 of it answer the same field.
+    ///
+    /// Both sides here are Ferroan's encoder and that is the point: the claim is
+    /// about Ferroan's two rules and not about the reference, whose own writer
+    /// the recording answers in `the_pin_wraps_the_one_byte_count_where_the_port_cuts`
+    /// — it wraps the count where this cuts, and that divergence is recorded and
+    /// not ported. What the sweep adds is the inputs the recording carries no
+    /// case for: the width itself, one under and one over it, a multi-byte name
+    /// straddling it, a name whose content stops at a NUL past it and one that
+    /// begins with a NUL past it. A bound
+    /// that cut the text instead of the array, or cut at a character boundary,
+    /// reddens the multi-byte and NUL cases here.
+    #[test]
+    fn the_bound_moves_no_encoded_byte() {
+        // The lock, as the report's test takes it: `ferroan_limit_hits_total` is
+        // process-global and three tests in this module raise this id.
+        let _limits = crate::parcels::limits_lock();
+
+        let cases = [
+            String::new(),
+            "s".to_owned(),
+            "a\0b".to_owned(),
+            "t".repeat(TELEPORT_NAME_BYTES - 1),
+            "t".repeat(TELEPORT_NAME_BYTES),
+            "t".repeat(TELEPORT_NAME_BYTES + 1),
+            "t".repeat(600),
+            "é".repeat(200),
+            format!("a\0{}", "é".repeat(300)),
+            "s\0tail".to_owned(),
+            format!("\0{}", "t".repeat(300)),
+        ];
+        for (index, name) in cases.iter().enumerate() {
+            let bounded = script_teleport_request(&teleport_named(name));
+            let mut uncapped = bounded.clone();
+            uncapped.data.object_name = string_to_bytes_uncapped(name);
+            uncapped.data.sim_name = string_to_bytes_uncapped(name);
+            assert_eq!(
+                payload(&bounded),
+                payload(&uncapped),
+                "case {index}, a name of {} UTF-8 bytes: the bound moved an \
+                 encoded byte",
+                name.len()
+            );
+        }
+
+        // The two sides of the width, read off the array itself: under it the
+        // rule answers what it always answered, at and over it the array stops.
+        let under = script_teleport_request(&teleport_named(&"t".repeat(254)));
+        assert_eq!(
+            under.data.object_name.len(),
+            255,
+            "254 text bytes plus the terminator is the whole array"
+        );
+        let over = script_teleport_request(&teleport_named(&"t".repeat(255)));
+        assert_eq!(
+            over.data.object_name.len(),
+            TELEPORT_NAME_BYTES,
+            "255 text bytes make a 256-byte array, which stops at the width"
+        );
+    }
+
+    /// The bound is enforced before the array exists and the cut is reported: a
+    /// name the one-argument rule would have sized at a megabyte and one answers
+    /// [`TELEPORT_NAME_BYTES`] here, a name under the width answers what the rule
+    /// answers and reports nothing, the counter moves by two for the name
+    /// past it — the packet carries two names and the builder bounds both — and
+    /// a name past the width whose first character is a NUL reports nothing,
+    /// the rule having answered the empty array for it.
+    ///
+    /// The reported numbers are the width and the array the rule would have
+    /// sized, so a readout says what the field holds and what the script asked
+    /// for rather than only that something was cut.
+    #[test]
+    fn the_cut_is_bounded_before_the_allocation_and_reported() {
+        let _limits = crate::parcels::limits_lock();
+        let megabyte = "t".repeat(1024 * 1024);
+
+        let before = crate::parcels::limit_hits(REGION_DIALOG_TELEPORT_TEXT, "truncate");
+        let bounded = script_teleport_request(&teleport_named(&megabyte));
+        let after = crate::parcels::limit_hits(REGION_DIALOG_TELEPORT_TEXT, "truncate");
+
+        assert_eq!(
+            bounded.data.object_name.len(),
+            TELEPORT_NAME_BYTES,
+            "the array stops at the width the packet encodes"
+        );
+        assert_eq!(
+            string_to_bytes_uncapped(&megabyte).len(),
+            1024 * 1024 + 1,
+            "the rule the bound narrows sizes its array from the whole text, \
+             which is the allocation this test keeps out of the packet"
+        );
+        assert_eq!(
+            after - before,
+            2,
+            "both of 3875-3876's names report the cut"
+        );
+
+        // Under the width nothing is cut and nothing is reported.
+        let quiet = script_teleport_request(&teleport_named(&"t".repeat(254)));
+        assert_eq!(
+            crate::parcels::limit_hits(REGION_DIALOG_TELEPORT_TEXT, "truncate"),
+            after,
+            "a name at 254 text bytes is the whole array and reports nothing"
+        );
+        assert_eq!(quiet.data.object_name.len(), 255);
+        assert_eq!(quiet.data.sim_name.len(), 255);
+
+        // Past the width, an input whose first character is a NUL: the rule
+        // answers the empty array for it at any length, so there is no array to
+        // narrow and nothing cut. A width in the readout here would claim the
+        // bound fired on a field the rule had already left empty.
+        let nul = script_teleport_request(&teleport_named(&format!("\0{}", "t".repeat(300))));
+        assert_eq!(
+            crate::parcels::limit_hits(REGION_DIALOG_TELEPORT_TEXT, "truncate"),
+            after,
+            "an input whose first character is a NUL answers the empty array at \
+             any length, which is the rule and not a cut"
+        );
+        assert!(nul.data.object_name.is_empty());
+        assert!(nul.data.sim_name.is_empty());
     }
 }
