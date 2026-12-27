@@ -176,10 +176,11 @@
 //!
 //! `PrimSetCollisionSound`'s miss shout on DEBUG_CHANNEL (9895-9899) **is**
 //! here, on the scene call's one shout slot: the call answers the first
-//! unresolvable name it meets and drops a later one, and a walk that stops takes
-//! the answer whole, where the pin speaks every miss as it meets it. The pin's
-//! own divergence from that is untested by the fixture, whose four
-//! collision-sound cases all resolve.
+//! unresolvable name it meets and drops a later one — the rule itself runs
+//! whatever the slot holds, so a name that resolves after a miss still stores —
+//! and a walk that stops takes the answer whole, where the pin speaks every miss
+//! as it meets it. The pin's own divergence from that is untested by the
+//! fixture, whose collision-sound cases all resolve.
 //!
 //! A new method of this group is `pub(super)`, the visibility a private method
 //! of `crate::frame` has once Q795c's split has moved it out; `crate::frame`

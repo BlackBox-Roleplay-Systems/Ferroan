@@ -30402,8 +30402,17 @@ impl Scene {
             crate::prim_params::PRIM_CAST_SHADOWS | crate::prim_params::PRIM_HEALTH => {}
             crate::prim_params::PRIM_CLICK_ACTION => self.prim_click_action_set(local_id, values),
             crate::prim_params::PRIM_COLLISION_SOUND => {
-                if shout.is_none() {
-                    *shout = self.prim_collision_sound_set(local_id, values);
+                // The rule runs whatever the slot holds. The pin's `ShoutError`
+                // speaks inside the rule and its `return` leaves the list to run
+                // on, so a miss costs the call its one shout and not the rules
+                // after it: only the *recording* is first-wins, and a second miss
+                // then goes unsaid rather than unrun. Gating the call on the slot
+                // would drop a resolving name that follows a miss and store
+                // nothing for it (this row's first self-review round).
+                if let Some(body) = self.prim_collision_sound_set(local_id, values) {
+                    if shout.is_none() {
+                        *shout = Some(body);
+                    }
                 }
             }
             crate::prim_params::PRIM_DAMAGE => self.prim_damage_set(local_id, values),

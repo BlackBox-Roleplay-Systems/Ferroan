@@ -8024,8 +8024,9 @@ impl StoredScene {
             // neither half; a child reaches `UpdatePhysicsSubscribedEvents();
             // ScheduleFullUpdate();`, whose `++PseudoCRC` (3404) runs
             // unconditionally past the null-group guard at 3401-3402, so the
-            // child's step does not follow the comparison. The event mask the child's first
-            // call rebuilds has no counterpart here (docs/found/Q504.md).
+            // child's step does not follow the comparison. The event mask the
+            // child's first call rebuilds has no counterpart here
+            // (docs/found/Q504.md).
             ScriptFieldEdit::CollisionSound { sound, volume } => {
                 let volume = if *volume >= 0.0 { *volume } else { 0.0 };
                 let changed = part.collision_sound != *sound

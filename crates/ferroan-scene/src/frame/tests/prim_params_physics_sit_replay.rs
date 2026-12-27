@@ -74,13 +74,15 @@
 //! so "phantom, physics and shape really reach the body" is not this row's
 //! claim and the recording cannot make it.
 //!
-//! Four tests at the foot of the file are not replays of the recording. The
-//! first three witness a shape no recorded case writes: `PRIM_OMEGA`'s rate as a
-//! text, `llTargetOmega`'s gain through the pin's one shared setter, and
-//! `PRIM_COLLISION_SOUND`'s name that resolves to nothing. The fourth witnesses a
-//! shape the recording does write and cannot carry: `PRIM_COLLISION_SOUND` on a
-//! group child, whose scheduled viewer update is a packet, and a recording has a
-//! column for a stored field and a said line and no column for either.
+//! Five tests at the foot of the file are not replays of the recording. The
+//! first four witness a shape no recorded case writes: `PRIM_OMEGA`'s rate as a
+//! text, `llTargetOmega`'s gain through the pin's one shared setter,
+//! `PRIM_COLLISION_SOUND`'s name that resolves to nothing, and a miss before a
+//! name that resolves, which pins the one shout a call answers against the two
+//! the pin speaks. The fifth witnesses a shape the recording does write and
+//! cannot carry: `PRIM_COLLISION_SOUND` on a group child, whose scheduled viewer
+//! update is a packet, and a recording has a column for a stored field and a
+//! said line and no column for either.
 
 use super::*;
 use ferroan_scripting::RegionNote;
@@ -1214,6 +1216,78 @@ fn a_collision_sound_miss_keeps_the_sound_and_speaks_the_name() {
     assert_eq!(
         part.collision_sound_volume, 0.25,
         "the miss stored the volume the pin's early return never reached"
+    );
+}
+
+/// Two misses and then a name that resolves, in one call: the shout the misses
+/// cost and the write the third gets.
+///
+/// The slot is first-wins over **shouts** and not over **rules**. The pin's
+/// `ShoutError` speaks inside the rule and its `return` leaves the list to run
+/// on (9895-9899), so the third write must still store; gating the rule body on
+/// the slot would drop it and leave the part at the nil key, which is what this
+/// row's first self-review round found. The two misses also pin the documented
+/// divergence: the pin speaks both names as it meets them, the call answers one
+/// shout, and the first is the one kept (docs/found/Q504.md, and the module
+/// notice beside it).
+#[test]
+fn a_collision_sound_miss_before_a_key_still_stores_the_key() {
+    let key = Uuid::parse_str("9b1d5f3e-2a47-4c81-9d0e-6f2a7c4b1e35").expect("a key");
+    let frame = pps_frame(vec![pps_part(
+        PPS_TEXT_UUID,
+        1,
+        PPS_AT,
+        PPS_IDENTITY,
+        [0.0; 3],
+        Some(PPS_TEXT_ITEM),
+    )]);
+    let says = start_pps_script(
+        &frame,
+        Uuid::from_u128(PPS_TEXT_UUID),
+        PPS_TEXT_ITEM,
+        r#"default {
+    state_entry() {
+        llSetPrimitiveParams([53, "Missing bell", 0.5, 53, "Another bell", 0.25, 53, "9b1d5f3e-2a47-4c81-9d0e-6f2a7c4b1e35", 0.75]);
+        llSay(0, "cs-order");
+    }
+}"#,
+        1,
+    );
+    let spoken = |channel: i32| -> Vec<&[u8]> {
+        says.iter()
+            .filter(|say| say.channel == channel)
+            .map(|say| say.message.as_slice())
+            .collect()
+    };
+    assert_eq!(
+        spoken(PPS_DEBUG_CHANNEL),
+        [&b"Script error: Could not find sound 'Missing bell'"[..]],
+        "the two misses did not shout the first name alone on the debug channel"
+    );
+    assert_eq!(
+        spoken(0),
+        [&b"cs-order"[..]],
+        "the misses did not leave the walk running"
+    );
+    let local = frame
+        .objects
+        .local_id_of_uuid(Uuid::from_u128(PPS_TEXT_UUID))
+        .unwrap_or_else(|| panic!("no live part carries {:#x}", PPS_TEXT_UUID));
+    let part = frame
+        .objects
+        .script_part(local)
+        .unwrap_or_else(|| panic!("the part is not live in the frame"));
+    assert_eq!(
+        part.collision_sound, key,
+        "the write after the two misses stored nothing"
+    );
+    assert_eq!(
+        part.collision_sound_type, 1,
+        "the derived type did not follow the key"
+    );
+    assert_eq!(
+        part.collision_sound_volume, 0.75,
+        "the volume of the write after the misses did not follow the key"
     );
 }
 
