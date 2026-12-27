@@ -443,13 +443,22 @@ fn with_no_module_the_seven_answer_the_pins_fallbacks() {
 }
 
 /// The name folds under the invariant culture — `(param ?? string.Empty)
-/// .ToLowerInvariant()` (13570) — and the fold is [`crate::bot::dotnet_lower_invariant`],
-/// whose own tests in `bot.rs` fix it against Rust's `to_lowercase` at
-/// `U+0130`. What this witnesses is that the handler applies it at all: the
-/// three spellings below are one parameter, and a handler that compared the raw
-/// text would answer `0f` for the upper-case two and for the mixed one.
+/// .ToLowerInvariant()` (13570) — and the fold is [`crate::bot::dotnet_lower_invariant`].
+/// What this witnesses is that the handler applies a fold at all: the three
+/// spellings below are one parameter, and a handler that compared the raw text
+/// would answer `0f` for the upper-case two and for the mixed one.
+///
+/// **The fold's own Unicode is not observable at this seam, and the name says
+/// so.** The two characters that part `dotnet_lower_invariant` from Rust's
+/// `to_lowercase` are `U+0130`, which the pin leaves alone and `to_lowercase`
+/// expands, and a final-position `U+03A3`, which the pin folds to `U+03C3` and
+/// `to_lowercase` to `U+03C2` (`bot.rs` and D220 record both). Neither can
+/// reach an arm: every name carrying either lands on the default arm's `0f`
+/// under both folds, so substituting `to_lowercase` for the pin's fold reddens
+/// nothing here. The mutation battery measured exactly that, and the fold's
+/// witness is `bot.rs`'s own test rather than this file's.
 #[test]
-fn the_parameter_name_folds_under_the_invariant_culture() {
+fn the_parameter_name_folds_ascii_case_before_the_match() {
     let frame = sun_frame(None, SUN_SETTINGS_SHIPPED_INI);
     freeze(&frame, SUN_SETTINGS_NOON);
 
