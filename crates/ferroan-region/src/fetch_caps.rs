@@ -1091,8 +1091,12 @@ impl FetchCaps {
     /// everything (57-61), runs the three gates below, mints the uploader path
     /// and answers `LLSDAssetUploadResponse` with `state` "upload" (118-137).
     async fn save_offer(&self, exchange: &CapExchange, asset_type: i8) -> CapAnswer {
+        // `SimpleOSDMapHandler.Handle` (88-95) answers another method 404 itself
+        // and sets no type, so `HttpResponse` sends its default. The cap is
+        // registered for the life of the region, so this is the handler's own
+        // 404 and not the listener's no-handler branch.
         if exchange.method != "POST" {
-            return CapAnswer::miss();
+            return save_plain(StatusCode::NOT_FOUND);
         }
         let Ok(body) = from_xml(&exchange.body) else {
             // The body is deserialized before the delegate runs, and a body
@@ -1101,12 +1105,12 @@ impl FetchCaps {
             // throw (57-71) leaves both ids at `UUID.Zero` and answers the
             // zero-item refusal below, so a body that parses and names no
             // usable item is a different case from one that does not parse.
-            return plain(StatusCode::BAD_REQUEST, Vec::new());
+            return save_plain(StatusCode::BAD_REQUEST);
         };
         // The handler casts the deserialized value to a map, and a value that
         // is not one throws in the same place and answers the same bare 400.
         if body.as_map().is_none() {
-            return plain(StatusCode::BAD_REQUEST, Vec::new());
+            return save_plain(StatusCode::BAD_REQUEST);
         }
         let item_id = body.get("item_id").as_uuid();
         let task_id = body.get("task_id").as_uuid();
@@ -1250,9 +1254,6 @@ impl FetchCaps {
     /// arm is unreachable too and Ferroan has no body check of its own past
     /// `region.save-upload-bytes`.
     async fn save_complete(&self, exchange: &CapExchange) -> CapAnswer {
-        if exchange.method != "POST" {
-            return CapAnswer::miss();
-        }
         let pending = {
             let mut slots = self
                 .save
@@ -1271,6 +1272,15 @@ impl FetchCaps {
                 self.routes().revoke(expired.agent_id, &expired.path);
                 return CapAnswer::miss();
             }
+            // The slot is the registered handler, and `SimpleBinaryHandler.Handle`
+            // (88-152) checks its method first: another one is a bare 404 from
+            // the handler itself, answered before `process`, whose `Stop()` would
+            // have removed the path, so the path stays. A path nobody granted is
+            // no longer registered and missed above, which leaves the listener's
+            // no-handler branch to answer it as it answers any unregistered path.
+            if exchange.method != "POST" {
+                return save_plain(StatusCode::NOT_FOUND);
+            }
             // `SimpleBinaryHandler.Handle` (88-152) is the transport the
             // uploader's own `process` runs behind, and it answers a body of
             // no bytes at all with a bare 400 and one past `MaxDataSize` with
@@ -1279,7 +1289,7 @@ impl FetchCaps {
             // first act is `Stop()`, so neither consumes the path and a second
             // POST still finds the uploader.
             if exchange.body.is_empty() {
-                return plain(StatusCode::BAD_REQUEST, Vec::new());
+                return save_plain(StatusCode::BAD_REQUEST);
             }
             if exchange.body.len() > MAX_SAVE_BODY {
                 let agent = exchange.agent_id.to_string();
@@ -1292,7 +1302,7 @@ impl FetchCaps {
                     route: SAVE_ROUTE,
                     agent_id: Some(&agent),
                 });
-                return plain(StatusCode::PAYLOAD_TOO_LARGE, Vec::new());
+                return save_plain(StatusCode::PAYLOAD_TOO_LARGE);
             }
             slots[index].storing = true;
             let pending = PendingSave {
@@ -1326,7 +1336,7 @@ impl FetchCaps {
             _ => false,
         };
         if !allowed {
-            return plain(StatusCode::UNAUTHORIZED, Vec::new());
+            return save_plain(StatusCode::UNAUTHORIZED);
         }
         // `CapsUpdateInventoryItemAsset` (322-420). 324-334 reads the item
         // under the agent and refuses one it does not own; the offer already
@@ -1565,13 +1575,34 @@ fn save_llsd(body: Llsd) -> CapAnswer {
             bytes.len() as u64,
             SAVE_ROUTE,
         );
-        return plain(StatusCode::BAD_REQUEST, Vec::new());
+        return save_plain(StatusCode::BAD_REQUEST);
     }
     CapAnswer {
         handled: true,
         status: StatusCode::OK,
-        content_type: LLSD_MIME.to_owned(),
+        content_type: HTML_DEFAULT.to_owned(),
         body: bytes,
+        content_range: None,
+    }
+}
+
+/// A saved-item route's transport answer: a bare body, and the type the wire
+/// carries.
+///
+/// Neither `SimpleOSDMapHandler.Handle` (88-133) nor `SimpleBinaryHandler.Handle`
+/// (88-152) sets a content type, and `BaseHttpServer.HandleRequest` sets
+/// `response.ContentType` only on the stream-handler branch (729), not on the
+/// simple-handler branch it reaches these through (706-719). `HttpResponse`
+/// therefore sends `DefaultContentType` on the wire (`HttpResponse.cs` 10, read
+/// at 262) — `text/html;charset=UTF-8`, not the LLSD type the body is written in
+/// and not `text/plain`. The recording reads the handler's own header, which is
+/// null for all 25 cases; the header below is what a listener sees.
+fn save_plain(status: StatusCode) -> CapAnswer {
+    CapAnswer {
+        handled: true,
+        status,
+        content_type: HTML_DEFAULT.to_owned(),
+        body: Vec::new(),
         content_range: None,
     }
 }
@@ -5744,13 +5775,19 @@ mod tests {
             let before = rig.waiting();
             let tasks = limit_hits(ferroan_diag::REGION_SAVE_TASK_REQUESTS);
             let request = case["request"].as_str().expect("the request");
-            let (status, body) = if case["offer_method"].as_str().unwrap() == "GET" {
-                let response = http.get(path).send().await.unwrap();
-                let status = response.status().as_u16();
-                (status, response.bytes().await.unwrap().to_vec())
+            let (status, body, wire) = if case["offer_method"].as_str().unwrap() == "GET" {
+                get_and_type(&http, path).await
             } else {
-                post_bytes_type(&http, path, "application/llsd+xml", request.as_bytes()).await
+                post_and_type(&http, path, "application/llsd+xml", request.as_bytes()).await
             };
+            assert_eq!(
+                wire.as_deref(),
+                Some(HTML_DEFAULT),
+                "{name}: the offer's reply on the wire. The recording reads the \
+                 handler's own header, which `SimpleOSDMapHandler.Handle` leaves \
+                 null, and `HttpResponse` sends `DefaultContentType` in its place \
+                 (10, read at 262)"
+            );
             if name == "a-task-item" {
                 // `UpdateInventoryItemAsset` (82-92) answers `object not found`
                 // with a zero identifier before `ItemAssetType` runs. Ferroan
@@ -5816,13 +5853,18 @@ mod tests {
                 case["body_sha256"].as_str().expect("a digest"),
                 "{name}: the bytes the pin was sent"
             );
-            let (status, body) = if case["upload_method"].as_str().unwrap() == "GET" {
-                let response = http.get(&url).send().await.unwrap();
-                let status = response.status().as_u16();
-                (status, response.bytes().await.unwrap().to_vec())
+            let (status, body, wire) = if case["upload_method"].as_str().unwrap() == "GET" {
+                get_and_type(&http, &url).await
             } else {
-                post_bytes(&http, &url, &payload).await
+                post_and_type(&http, &url, "application/octet-stream", &payload).await
             };
+            assert_eq!(
+                wire.as_deref(),
+                Some(HTML_DEFAULT),
+                "{name}: the upload's reply on the wire. `SimpleBinaryHandler.Handle` \
+                 sets no type either, and the listener's no-handler branch answers \
+                 the same default, so every reply on these two routes carries it"
+            );
             assert_eq!(
                 status,
                 case["upload_status"].as_u64().expect("a status") as u16,
@@ -6110,6 +6152,45 @@ mod tests {
         let status = response.status().as_u16();
         let bytes = response.bytes().await.unwrap().to_vec();
         (status, bytes)
+    }
+
+    /// A POST or a GET whose reply's `Content-Type` the caller compares. The
+    /// recording reads the handler's own header, which both savers leave null;
+    /// this is the header a listener sees, which `HttpResponse` fills with its
+    /// default (`HttpResponse.cs` 10, read at 262).
+    async fn post_and_type(
+        http: &reqwest::Client,
+        url: &str,
+        content_type: &str,
+        body: &[u8],
+    ) -> (u16, Vec<u8>, Option<String>) {
+        let response = http
+            .post(url)
+            .header("content-type", content_type)
+            .body(body.to_vec())
+            .send()
+            .await
+            .unwrap();
+        let (status, wire) = wire_of(&response);
+        let bytes = response.bytes().await.unwrap().to_vec();
+        (status, bytes, wire)
+    }
+
+    async fn get_and_type(http: &reqwest::Client, url: &str) -> (u16, Vec<u8>, Option<String>) {
+        let response = http.get(url).send().await.unwrap();
+        let (status, wire) = wire_of(&response);
+        let bytes = response.bytes().await.unwrap().to_vec();
+        (status, bytes, wire)
+    }
+
+    fn wire_of(response: &reqwest::Response) -> (u16, Option<String>) {
+        let status = response.status().as_u16();
+        let wire = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        (status, wire)
     }
 
     #[tokio::test]
