@@ -36,8 +36,8 @@ use std::time::{Duration, Instant};
 
 use ferroan_scripting::{
     CHANGED_REGION_START, DEBUG_CHANNEL, EngineLayout, ListenLimits, ListenManager, RegionEvent,
-    RegionNote, RegionSink, RunState, SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue,
-    ScriptThread, SessionState, StartRouting, scene_ids::SCENE_LISTEN,
+    RegionNote, RegionSink, RegionStart, RunState, SceneAnswer, SceneBridge, SceneCall, SceneOwner,
+    SceneValue, ScriptThread, SessionState, StartRouting, scene_ids::SCENE_LISTEN,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -440,6 +440,17 @@ impl Run {
             .expect("the session is held")
     }
 
+    /// The report the thread keeps for the session —
+    /// [`ScriptThread::region_state`], the lifetime readout — which is what an
+    /// outside reset replaces (Q850). `state` above is the session's live
+    /// readout and does not carry the hold's pause; this one does.
+    fn report(&self) -> RegionStart {
+        self.thread
+            .region_state(self.item)
+            .unwrap()
+            .expect("the session is held")
+    }
+
     /// The events the session's window holds, front first.
     fn held(&self) -> Vec<RegionEvent> {
         self.thread
@@ -712,6 +723,14 @@ fn the_idle_section_matches_the_recording() {
         "the door answered false for a session the thread holds"
     );
 
+    // The other direction of the read [`the_stopped_section_matches_the_recording`]
+    // takes: a session the region runs holds no pause, and the report the reset
+    // stores says so rather than keeping one it never had.
+    assert!(
+        !run.report().paused,
+        "a running session's held report reads paused after its reset"
+    );
+
     observed.extend(readings(&run, "after", &[]));
     observed.push(format!("reset-sleeps {}", run.state().reset_sleeps));
     observed.extend(trace_and_says(&run));
@@ -976,6 +995,17 @@ fn the_stopped_section_matches_the_recording() {
         RunState::Waiting,
         "a stopped script is not the read of a run state this replay reaches"
     );
+    // The report the thread keeps reads the session as the region holds it —
+    // not run, so paused. This is Ferroan's counterpart of the pin's two flag
+    // lines, which [`unreached`] gives to Q799 (`RuntimeState.GeneralEnable`,
+    // 112, and `Enabled`, 347-353), and it is the one fact an outside reset
+    // must not clear: `RuntimeState.Reset` (410-447) touches neither
+    // `LocalDisable` nor the parcel's flag, and `ResetNow` puts the owner's
+    // `GeneralEnable` back off for a stopped script (861-862).
+    assert!(
+        run.report().paused,
+        "a stopped session's held report did not read paused before its reset"
+    );
 
     let mut observed = vec!["route queued".to_owned()];
     observed.extend(readings(&run, "before", &[]));
@@ -983,6 +1013,20 @@ fn the_stopped_section_matches_the_recording() {
     assert!(
         run.reset(),
         "the door answered false for a stopped session the thread holds"
+    );
+
+    // The reset replaces the stored report, and the pause comes with it: the
+    // engine has no reading of the hold, so `executor::region_reset` writes
+    // `paused: false` and `reset_held` carries the hold's own over. Read back
+    // here, because nothing else in this section does — the comparison above
+    // reads `SessionState`, the posted window and the notes, and a report that
+    // dropped the pause would leave every one of them unchanged.
+    assert!(
+        run.report().paused,
+        "the outside reset dropped the held report's pause, so the lifetime \
+         readout claims a session the region holds not-run is running: the pin \
+         keeps a stopped script stopped through its reset (RuntimeState.cs \
+         410-447, ResetNow 861-862)"
     );
 
     // The pin's after-reading opens with `runstate Running` (413, never put

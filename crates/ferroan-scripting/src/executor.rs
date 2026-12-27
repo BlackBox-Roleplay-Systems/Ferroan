@@ -4067,6 +4067,16 @@ pub(crate) fn region_inject_unmarked_sleep(
 /// leaves: the fresh `state_entry` is queued (`ResetNow` posts it at
 /// 879-885) and nothing has run of it. The next drive's report carries them
 /// again from the engine's own reading.
+///
+/// One field of the report is not the engine's to make: `paused`, which reads
+/// `false` here as it does in every report this module builds. The parcel's
+/// pause and the item's Running flag are host state — the pin's
+/// `RuntimeState.Reset` (`RuntimeState.cs` 410-447) touches neither, and
+/// `ResetNow` puts the owner's flag back off for a stopped script (861-862) —
+/// and `region_open`'s `run` flag is spent by the time the session is held, so
+/// the shim has no reading to give. [`crate::thread`]'s `reset_held` carries
+/// the hold's own pause into the report it stores, and a caller that stored
+/// this one as it stands would read a not-run session as running.
 pub(crate) fn region_reset(
     session: &RegionSession,
 ) -> Result<(RegionStart, RegionDrive), ExecError> {
