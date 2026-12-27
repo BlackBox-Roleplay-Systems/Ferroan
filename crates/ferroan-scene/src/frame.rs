@@ -14839,6 +14839,15 @@ impl inventory_rez::RezScene for FrameRez<'_> {
         self.scene.can_rez_at(self.agent, position) && self.scene.objects.room_for_parts(count)
     }
 
+    /// The region's object bound on its own, which [`inventory_rez::plan_rez`]
+    /// spends for a group being worn: the pin's `1020` guard ends `&&
+    /// !attachment`, so a worn group reaches the scene with no prim check at all
+    /// and `can_rez` above never runs for it. A refusal reports through
+    /// `region.objects`.
+    fn room_for_parts(&mut self, count: usize) -> bool {
+        self.scene.objects.room_for_parts(count)
+    }
+
     fn parcel_name(&self, position: [f32; 3]) -> Option<String> {
         self.scene
             .parcels
@@ -34824,7 +34833,7 @@ impl Scene {
     /// A part whose block could not be built keeps the error shape every other
     /// build path reports.
     fn commit_duplicate(&self, plan: &link::DuplicatePlan, meta: (Uuid, Option<String>)) {
-        self.commit_new_group(&plan.parts, &plan.schedules, meta);
+        self.commit_new_group(&plan.parts, &plan.schedules, meta, false);
         // `SceneGraph.DuplicateObject` 2202: the copy's root carries
         // `Rezzed = DateTime.UtcNow`, so the duplicate ages from its
         // creation and not from the region's start (Q707). The commit
@@ -34844,11 +34853,19 @@ impl Scene {
     /// scheduled steps, and the group installs as a solo or a linkset through
     /// the runtime layer (Q71). The duplicate copy (Q71) and the arriving
     /// crossing object (Q78) both commit this way.
+    ///
+    /// `create_selected` is `InventoryAccessModule.cs` 1087's
+    /// `group.RootPart.CreateSelected = true`, which `RezObject` sets inside
+    /// `if (!attachment)` when the packet asked for `RezSelected`, and which
+    /// `CreatePrimUpdateBlock` (`LLClientView.cs` 7571–7588) then puts on the
+    /// owner's block once and clears. Only the root carries it, and only the
+    /// inventory rez asks, so every other path here passes `false`.
     fn commit_new_group(
         &self,
         parts: &[ObjectPart],
         schedules: &[link::PartPlan],
         meta: (Uuid, Option<String>),
+        create_selected: bool,
     ) {
         if parts.is_empty() {
             return;
@@ -34859,17 +34876,22 @@ impl Scene {
             .iter()
             .zip(schedules)
             .map(|(part, scheduled)| {
-                let update = StoredPrimUpdate::from_rez(part, &linkset, part.local_id, false)
-                    .and_then(|built| {
-                        built.revise_steps(
-                            part,
-                            &linkset,
-                            root,
-                            scheduled.steps,
-                            self.objects.attachment(root),
-                        )
-                    })
-                    .map_err(|err| crate::stored_scene::copy_update_error(&err));
+                let update = StoredPrimUpdate::from_rez(
+                    part,
+                    &linkset,
+                    part.local_id,
+                    create_selected && part.local_id == root,
+                )
+                .and_then(|built| {
+                    built.revise_steps(
+                        part,
+                        &linkset,
+                        root,
+                        scheduled.steps,
+                        self.objects.attachment(root),
+                    )
+                })
+                .map_err(|err| crate::stored_scene::copy_update_error(&err));
                 LinkMember {
                     part: part.clone(),
                     update: Arc::new(update),
@@ -35034,13 +35056,13 @@ impl Scene {
         }
 
         // `AddSceneObject`'s `m_clampPrimSize` loop (SceneGraph.cs 474–487)
-        // clamps every part's scale, and `AttachToScene`'s `ApplyPhysics` →
-        // `AddToPhysics` → `ClampScale` (SceneObjectPart.cs 5039–5042)
-        // clamps the parts that receive an actor; `clamp_new_part` is that
+        // clamps every part's scale with the non-physical bounds, and
+        // `AttachToScene`'s `ApplyPhysicsToParts` → `ApplyPhysics` →
+        // `AddToPhysics` → `ClampScale` (SceneObjectGroup.cs 3163–3188,
+        // SceneObjectPart.cs 5039–5042) then clamps the parts that receive an
+        // actor from the root's effective flags; `clamp_new_group` is that
         // pair.
-        for part in parts.iter_mut() {
-            self.objects.clamp_new_part(part);
-        }
+        self.objects.clamp_new_group(&mut parts);
 
         // `Scene.AddSceneObject` forced every `LocalId` to 0 (3260–3262) and
         // `AttachToScene` (SceneObjectGroup.cs 2378–2413) allocates fresh
@@ -35069,7 +35091,9 @@ impl Scene {
         // `HasGroupChanged` leave (SceneGraph.cs 355–359), so the next backup
         // persists the group where it stands.
         let meta = (job.group.from_item_id, job.group.rez_parameter.clone());
-        self.commit_new_group(&parts, &schedules, meta);
+        // No `CreateSelected`: `HandleIncomingSceneObject` builds no such flag,
+        // and only the inventory rez's `RezSelected` asks for one.
+        self.commit_new_group(&parts, &schedules, meta, false);
 
         // `HandleIncomingSceneObject` 3102–3113: the pin deletes an object
         // that fails `CanObjectEntry` at its placed position — a
@@ -35127,11 +35151,25 @@ impl Scene {
     }
 
     /// The full updates the plans scheduled: every part whose update word is
-    /// not `None`, offered to every open viewer.
+    /// not `None`, offered to every open viewer, root first and then the
+    /// children in link-number order — [`link::parts_in_order`], which is
+    /// `SceneObjectGroup.PartsInLinkOrder` (`SceneObjectGroup.cs` 710–731, the
+    /// root keyed `int.MinValue` and `OrderBy`'s stable sort keeping equal link
+    /// numbers in storage order). The offer packets carry no link number, so a
+    /// viewer numbers a linkset's parts in the order they arrive, and every
+    /// path that sends a group uses this order to match: `AttachToScene`
+    /// allocates the children's local ids through it (2390), and `Update`
+    /// walks it (4030). `parts` and `schedules` are parallel — `plan_arrival`
+    /// answers one plan per part in the order it was given — so one index
+    /// permutation serves both, and `parts[0]` is the root on every path that
+    /// offers, as `commit_new_group`'s own `parts[0].local_id` reads it.
     fn offer_scheduled(&self, parts: &[ObjectPart], schedules: &[link::PartPlan]) {
-        for (part, scheduled) in parts.iter().zip(schedules) {
+        for &index in &link::parts_in_order(parts) {
+            let Some(scheduled) = schedules.get(index) else {
+                continue;
+            };
             if scheduled.sent {
-                self.offer_appearance(part.local_id, scheduled.anim);
+                self.offer_appearance(parts[index].local_id, scheduled.anim);
             }
         }
     }

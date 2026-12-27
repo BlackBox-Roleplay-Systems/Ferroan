@@ -23,7 +23,7 @@
 //! `SceneGraph.AddSceneObject` (444–534) and the same
 //! `SceneObjectGroup.AttachToScene` (2378–2412):
 //!
-//! * `SceneGraph.AddSceneObject` clamps every part's scale (473–487) and
+//! * `SceneGraph.AddSceneObject` clamps every part's scale (474–487) and
 //!   `AttachToScene` allocates the local ids — the root first, then the
 //!   children in `PartsInLinkOrder` — with each child's `ParentID` the new
 //!   root's (2378–2412), which is the id block below;
@@ -39,8 +39,8 @@
 //!   `SceneObjectGroup.Update` sends `RootPart` first and then
 //!   `PartsInLinkOrder`. [`link::plan_arrival`] is that schedule with the
 //!   `FullUpdatewithAnimMatOvr` word, and
-//!   [`Scene::offer_scheduled`](super::scene_linkset_data_write_read::Scene::offer_scheduled)
-//!   sends it, one full update per part, to every open viewer at once;
+//!   [`Scene::offer_scheduled`] sends it, one full update per part, to every
+//!   open viewer at once;
 //! * persistence needs no call of its own: the committed group is a runtime
 //!   linkset root, which [`StoredScene::live_roots`] yields and
 //!   [`crate::persist::save_groups`] writes part by part keyed by the part
@@ -103,27 +103,28 @@ impl Scene {
             return true;
         }
 
-        // `AddSceneObject`'s `m_clampPrimSize` loop (SceneGraph.cs 473–487)
-        // clamps every part's scale, and `AttachToScene`'s `ApplyPhysics` →
-        // `AddToPhysics` → `ClampScale` (SceneObjectPart.cs 5039–5042) clamps
-        // the parts that receive an actor; `clamp_new_part` is that pair. The
-        // region's object bound is not spent here: the plan already asked
-        // `CanRezObject` for the whole rez's part count, and a second spend
-        // would report `region.objects` twice for one refusal.
-        for part in parts.iter_mut() {
-            self.objects.clamp_new_part(part);
-        }
+        // `AddSceneObject`'s `m_clampPrimSize` loop (SceneGraph.cs 474–487)
+        // clamps every part's scale with the non-physical bounds, and
+        // `AttachToScene`'s `ApplyPhysicsToParts` → `ApplyPhysics` →
+        // `AddToPhysics` → `ClampScale` (SceneObjectGroup.cs 3163–3188,
+        // SceneObjectPart.cs 5039–5042) then clamps the parts that receive an
+        // actor from the **root's** effective flags; `clamp_new_group` is that
+        // pair, and a child's own physics flag plays no part in the choice of
+        // bound. The region's object bound is not spent here: the plan already
+        // asked `CanRezObject` for the whole rez's part count, and a second
+        // spend would report `region.objects` twice for one refusal.
+        self.objects.clamp_new_group(&mut parts);
 
         // `AttachToScene` (SceneObjectGroup.cs 2378–2412) allocates the local
         // ids: the root first, whose `ParentID` takes 0, then the children in
         // `PartsInLinkOrder`'s stable order, each child's `ParentID` the new
-        // root's.
-        let mut order: Vec<usize> = (1..parts.len()).collect();
-        order.sort_by_key(|&index| parts[index].link_num);
+        // root's. `link::parts_in_order` is that order as indices, so the ids
+        // and the offer below walk one and the same permutation.
+        let order = link::parts_in_order(&parts);
         let root_id = self.local_ids.allocate();
         parts[0].local_id = root_id;
         parts[0].parent_id = 0;
-        for &index in &order {
+        for &index in order.iter().skip(1) {
             parts[index].local_id = self.local_ids.allocate();
             parts[index].parent_id = root_id;
         }
@@ -137,10 +138,16 @@ impl Scene {
         // `AddNewSceneObject` (1111) with `sendClientUpdates` false, so the
         // commit installs the group and offers nothing; the root takes the
         // `Rezzed` stamp `commit_duplicate` writes for a group the region made
-        // this session, and the selection the packet asked for lands on the
-        // root after the commit, as the duplicate path's does.
+        // this session. `1084–1088`'s `RezSelected` arm sets two things and the
+        // commit and the line after it are those two: `group.IsSelected = true`
+        // is the `set_selected` below, and `group.RootPart.CreateSelected = true`
+        // is the flag the commit builds the root's block with, so the owner's
+        // first block carries `CreateSelected` and a later one does not
+        // (`LLClientView.cs` 7580–7587 clears it after the owner's). `selected`
+        // is already the pin's `RezSelected && !attachment` (`plan_rez`, 802),
+        // and an attachment arm below takes no offer at all.
         let meta = (from_item_id, rez_parameter);
-        self.commit_new_group(&parts, &schedules, meta);
+        self.commit_new_group(&parts, &schedules, meta, selected);
         self.objects.stamp_rezzed(root_id);
         if selected {
             self.objects.set_selected(root_id, true);

@@ -246,13 +246,26 @@ pub struct RezPlan {
     pub groups: Vec<RezzedGroup>,
 }
 
-/// The scene inputs a rez reads: `GetNewRezLocation`, `CanRezObject` and the
-/// parcel name of the refusal alert.
+/// The scene inputs a rez reads: `GetNewRezLocation`, `CanRezObject`, the
+/// region's own object bound and the parcel name of the refusal alert.
 pub trait RezScene {
     /// `GetNewRezLocation` with `scale` the bounding box.
     fn place(&mut self, scale: [f32; 3]) -> [f32; 3];
     /// `Permissions.CanRezObject(count, owner, position)`.
     fn can_rez(&mut self, count: usize, position: [f32; 3]) -> bool;
+    /// The region's object bound for `count` new parts: `StoredScene::
+    /// room_for_parts`, which reports a refusal through `region.objects`.
+    ///
+    /// This is not the pin's parcel permission and is not exempt where the pin
+    /// exempts one. `InventoryAccessModule.cs` 1020's guard ends `&&
+    /// !attachment`, so the pin runs no prim check at all for a group being
+    /// worn, and Ferroan's bound on stored prims
+    /// ([D42](../../../docs/DECISIONS.md), `docs/limits/region.objects.md`) is
+    /// its own resource limit rather than a
+    /// parcel answer. [`plan_rez`] spends it once for every rez: through
+    /// [`RezScene::can_rez`] for a ground rez, which the pin also asks, and
+    /// through this method for a worn one, which the pin does not.
+    fn room_for_parts(&mut self, count: usize) -> bool;
     /// `LandChannel.GetLandObject(x, y).LandData.Name`; `None` is "Unknown".
     fn parcel_name(&self, position: [f32; 3]) -> Option<String>;
 }
@@ -720,6 +733,19 @@ pub fn plan_rez(rez: &RezFromInventory, scene: &mut impl RezScene) -> RezPlan {
         return plan;
     }
     let count = groups.iter().map(|group| group.parts.len()).sum();
+    // The region's object bound is Ferroan's own ([D42](../../../docs/DECISIONS.md))
+    // and not one of the pin's parcel answers, so 1020's `&& !attachment` does
+    // not exempt it. A group being worn therefore spends the bound for its whole
+    // part count here, once, and a refusal reports through `region.objects` and
+    // leaves the plan with no group — no alert and no bulk update, because the
+    // pin's own no-copy put-back sits inside the same `!attachment` guard. The
+    // ground rez below spends it through `can_rez`, which the pin also asks, so
+    // one rez never scans the bound twice. An attachment is never coalesced (the
+    // item-id overload refuses one at 917–922), so `count` is that single group's
+    // part count and not a bundle's.
+    if attachment.is_some() && !scene.room_for_parts(count) {
+        return plan;
+    }
     // The client has already taken a no-copy item out of its folder; a refusal
     // puts it back (1020–1033) with no alert. 1020's own guard ends
     // `&& !attachment`, so an attachment rezzes whatever the parcel answers and
@@ -1056,6 +1082,13 @@ mod tests {
                 .is_none_or(|limit| position[0] < limit);
             self.checks.push((count, position, allowed));
             allowed
+        }
+
+        /// Always room: every recorded case rezzed, and the pin's default
+        /// modules carry no prim-limit check, so the replay never spends
+        /// Ferroan's own bound.
+        fn room_for_parts(&mut self, _count: usize) -> bool {
+            true
         }
 
         fn parcel_name(&self, _position: [f32; 3]) -> Option<String> {
@@ -2383,6 +2416,10 @@ mod tests {
                 self.allow_first = false;
                 answer
             }
+            /// Not what this test is about: the parcel answer decides it.
+            fn room_for_parts(&mut self, _count: usize) -> bool {
+                true
+            }
             fn parcel_name(&self, _position: [f32; 3]) -> Option<String> {
                 Some("Home".to_owned())
             }
@@ -2504,6 +2541,10 @@ mod tests {
                 let answer = self.first;
                 self.first = false;
                 answer
+            }
+            /// Room, so the walk's answer is the only refusal this test can see.
+            fn room_for_parts(&mut self, _count: usize) -> bool {
+                true
             }
             fn parcel_name(&self, _position: [f32; 3]) -> Option<String> {
                 Some("Home".to_owned())
