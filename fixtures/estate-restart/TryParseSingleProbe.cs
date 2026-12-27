@@ -7,7 +7,7 @@
 // nothing builds this file and no gate runs it. Run it from the repository root
 // with the .NET 10 SDK:
 //
-//     dotnet run fixtures/estate-restart/TryParseSingleProbe.cs
+//     dotnet run -v:q fixtures/estate-restart/TryParseSingleProbe.cs
 //
 // The pin's restart case (LLClientView.cs 11126-11136 at Pin10
 // 7dbaf74dd6d4c520d31875b7e37a31fade29323a) converts every ParamList block
