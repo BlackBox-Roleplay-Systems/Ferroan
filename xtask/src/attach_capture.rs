@@ -1854,7 +1854,9 @@ mod tests {
 
     /// The maps are keyed by the ids a datagram carries and not by its bytes,
     /// so the capture's own cap does not size them and the bound is checked
-    /// against the inserter the window actually uses.
+    /// against the inserter the window actually uses. This drives the check
+    /// itself; the two tests after it drive [`select`], so a call site dropped
+    /// from either pass goes red.
     #[test]
     fn the_token_maps_refuse_past_their_bound() {
         let mut tokens = Tokens::default();
@@ -1870,6 +1872,104 @@ mod tests {
         assert!(
             error.contains(&(MAX_TOKENS + 1).to_string()),
             "the refusal names the count it saw: {error}"
+        );
+    }
+
+    /// The bound on the read path, in the avatar walk. The limit's row says the
+    /// check runs "once per datagram and before it is decoded, in both passes
+    /// over the capture", and a test that drives [`Tokens::room`] directly
+    /// witnesses neither pass. This one runs [`select`] over a file of avatar
+    /// `ObjectUpdate`s past [`MAX_TOKENS`] distinct ids and expects the refusal
+    /// naming the count the walk had reached — not the file's whole, which the
+    /// trailing packets register and the walk never reads past the refusing
+    /// datagram. Drop the `room()` call from [`Walk::avatar_locals`] and this
+    /// goes red: the window's own check then refuses with the whole file's
+    /// count instead.
+    #[test]
+    fn the_avatar_walk_refuses_past_the_token_bound() {
+        // An avatar block is wide, so twenty per datagram stay well under
+        // MAX_DATAGRAM — a datagram past it is refused by `parse_packet`, the
+        // walk skips it and the bound never engages. The assert below keeps
+        // that true if the template ever moves.
+        const BLOCKS: usize = 20;
+        let ids = ids(1);
+        // The first packet count whose fresh ids put the walk past the bound,
+        // and the count its refusal names.
+        let crossed = MAX_TOKENS / BLOCKS + 1;
+        let reached = crossed * BLOCKS;
+        let mut tape = Tape::new(1);
+        // Twenty-five packets past the crossing, so the file's whole registers
+        // more than the walk had reached when it refused and the count the
+        // refusal names tells the two call sites apart.
+        for packet in 0..crossed + 25 {
+            let blocks = (0..BLOCKS)
+                .map(|index| object_update::ObjectData {
+                    id: 0x5a00_0000 + (packet * BLOCKS + index) as u32,
+                    p_code: PCODE_AVATAR,
+                    ..Default::default()
+                })
+                .collect();
+            tape.recv(&update(&ids, blocks));
+        }
+        assert!(
+            tape
+                .records
+                .iter()
+                .all(|record| record.bytes.len() <= ferroan_protocol::packet::MAX_DATAGRAM),
+            "a synthetic datagram past MAX_DATAGRAM would be skipped by the walk"
+        );
+        let error = select(&tape.records).expect_err("past the bound the read is refused");
+        assert!(error.contains(ferroan_diag::LIVE_ATTACH_TOKENS), "{error}");
+        assert!(
+            error.contains(&reached.to_string()),
+            "the refusal names the count the walk had reached: {error}"
+        );
+    }
+
+    /// The bound on the read path, in the window: the other of the two passes.
+    /// A capture whose window registers past [`MAX_TOKENS`] distinct ids — one
+    /// packet of the module to open the window, then kill packets of a
+    /// datagram's worth of fresh locals each — is refused by the window's own
+    /// check, and the refusal names the count the window had reached. Drop the
+    /// `room()` call from [`select`]'s loop and this goes red: nothing refuses,
+    /// the file reads to the end and the run fails on the packet list instead,
+    /// naming one packet of the six.
+    #[test]
+    fn the_window_refuses_past_the_token_bound() {
+        // A kill block is four bytes, so a datagram's worth is the encoder's
+        // 255-block count byte; every packet's locals are fresh.
+        const BLOCKS: usize = 255;
+        let ids = ids(1);
+        let mut tape = Tape::new(1);
+        // 397 opens the window and registers exactly one id, the item's; the
+        // agent id is the harness owner's, which the alias keeps out of the
+        // maps.
+        tape.send(&DetachAttachmentIntoInv {
+            object_data: detach_attachment_into_inv::ObjectData {
+                agent_id: ids.owner,
+                item_id: ids.item,
+            },
+        });
+        // The kills that put the window past the bound, plus the one whose top
+        // the refusal fires at.
+        let kills = (MAX_TOKENS - 1) / BLOCKS + 2;
+        for packet in 0..kills {
+            tape.recv(&KillObject {
+                object_data: (0..BLOCKS)
+                    .map(|index| kill_object::ObjectData {
+                        id: 0x5b00_0000 + (packet * BLOCKS + index) as u32,
+                    })
+                    .collect(),
+                omitted_trailing_blocks: 0,
+            });
+        }
+        let error = select(&tape.records).expect_err("past the bound the read is refused");
+        assert!(error.contains(ferroan_diag::LIVE_ATTACH_TOKENS), "{error}");
+        // The item's uuid plus every kill id read before the refusing datagram.
+        let reached = 1 + BLOCKS * ((MAX_TOKENS - 1) / BLOCKS + 1);
+        assert!(
+            error.contains(&reached.to_string()),
+            "the refusal names the count the window had reached: {error}"
         );
     }
 }
