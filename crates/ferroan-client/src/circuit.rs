@@ -72,7 +72,7 @@
 //! inactivity, with the pinned server's ping-derived RTO and timer intervals.
 
 use crate::arrival::{land_at_complete, land_at_initial, string_to_bytes};
-use crate::chat::{ChatSeat, DEBUG_CHANNEL, RegionChat, ViewerBound};
+use crate::chat::{ChatSeat, RegionChat, ViewerBound};
 use crate::cross_attachment::CrossAttachment;
 use crate::datagram_log::DatagramLog;
 use crate::entity_feed::{
@@ -434,6 +434,14 @@ pub enum SceneCall {
     InitialLand,
     /// `ChatFromViewer` forwarded so distance uses the stored poses.
     Places(Vec<Uuid>),
+    /// One `ChatFromViewer` line, listen half first (Q836, P4.F3.3a): the frame
+    /// runs the region's one registration store over it on every channel and
+    /// answers the poses [`SceneCall::Places`] would have answered, so the
+    /// script hears the line before the avatars are served, in the pin's order
+    /// (`ChatModule.cs` 160-187 at Pin10: the trigger at 164, the channel
+    /// return at 167, the fan-out at 185). The answer is a
+    /// [`SceneReply::Places`].
+    ViewerChat(ferroan_scene::chat::ViewerChat, Vec<Uuid>),
     /// `TeleportLocationRequest` for this region. The frame owns the landing
     /// and adds `IsFlying` when the avatar flies.
     Teleport(TeleportRequest),
@@ -3536,18 +3544,41 @@ impl State {
                 self.send_message(sock, from, &reply, false).await?;
             }
         } else if packet.id == ChatFromViewer::ID {
-            // Private channels have no viewer recipients and need no frame lookup.
+            // A script hears an avatar's words on every channel and the avatars
+            // hear them on channel 0 and `DEBUG_CHANNEL` alone, which is the
+            // pin's own order and not two gates: `ChatModule.OnChatFromClient`
+            // raises the script engine's event at 164 and returns on another
+            // channel at 167 before it serves the avatars at 185
+            // (`ChatModule.cs` at Pin10). So the frame runs the region's
+            // registrations over the line whatever the channel, and the fan-out
+            // keeps the gate of its own.
             if let Some(seat) = &self.chat
                 && let Ok(incoming) = packet.decode::<ChatFromViewer>()
-                && matches!(incoming.chat_data.channel, 0 | DEBUG_CHANNEL)
             {
                 let text = ferroan_protocol::field_str(&incoming.chat_data.message);
                 let audience = seat.hub.audience();
+                let speaker = expect.agent_id;
+                // The seat holds the arrival's first and last name, which is the
+                // name the pin's `DeliverSceneChat` reads off the sender when
+                // the message carries none (`PhloxEngine.cs` 1057-1072 at
+                // Pin10). A circuit with no seat in its own audience cannot reach
+                // here: the arm holds one, and an empty name matches only the
+                // wildcard registrations.
+                let name = audience.name(speaker).unwrap_or_default();
                 let places = self
-                    .chat_places(audience.seated_ids(), expect.agent_id)
+                    .viewer_chat(
+                        ferroan_scene::chat::ViewerChat {
+                            speaker,
+                            name: name.to_owned(),
+                            kind: incoming.chat_data.type_,
+                            channel: incoming.chat_data.channel,
+                            message: text.to_owned(),
+                        },
+                        audience.seated_ids(),
+                    )
                     .await;
                 audience.publish(
-                    expect.agent_id,
+                    speaker,
                     incoming.chat_data.type_,
                     incoming.chat_data.channel,
                     &text,
@@ -5530,12 +5561,25 @@ impl State {
         Ok(())
     }
 
-    /// Forward the seated ids. The frame answers with the poses it has.
-    async fn chat_places(&self, ids: Vec<Uuid>, speaker: Uuid) -> HashMap<Uuid, [f32; 3]> {
+    /// Forward one `ChatFromViewer` (Q836). The frame runs the region's
+    /// registrations over the line first and answers with the poses it has for
+    /// the seated ids, so the script hears the line before this task serves the
+    /// avatars. No frame, a refused call and any other answer are no poses, as
+    /// the pose lookup alone answered: the line then reaches no viewer by
+    /// distance, and the listen half ran or did not on the frame's own side.
+    async fn viewer_chat(
+        &self,
+        chat: ferroan_scene::chat::ViewerChat,
+        ids: Vec<Uuid>,
+    ) -> HashMap<Uuid, [f32; 3]> {
         let Some(scene) = self.login_scene.clone() else {
             return HashMap::new();
         };
-        match scene(speaker, SceneCall::Places(ids)).reply().await {
+        let speaker = chat.speaker;
+        match scene(speaker, SceneCall::ViewerChat(chat, ids))
+            .reply()
+            .await
+        {
             Ok(SceneReply::Places(places)) => places,
             _ => HashMap::new(),
         }
@@ -9254,7 +9298,9 @@ mod tests {
                     })),
                     None => Ok(SceneReply::Missing),
                 },
-                SceneCall::Places(ids) => {
+                // Q836's viewer chat answers the poses this stub holds; its
+                // listen half is the frame's and not a scene's.
+                SceneCall::Places(ids) | SceneCall::ViewerChat(_, ids) => {
                     let places = ids
                         .into_iter()
                         .filter_map(|id| poses.get(&id).copied().map(|position| (id, position)))
