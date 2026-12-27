@@ -1216,7 +1216,11 @@ impl FetchCaps {
         // 116-119 and 124-133: the path is `GetNewCapPath()`, a bare random
         // UUID (`BunchOfCaps.cs` 166-169), registered on the agent's own
         // listener before the reply names it, with `MaxDataSize` 10000000.
-        if !self.routes().grant(exchange.agent_id, &path) {
+        // `grant_save` is the registration that carries it: the pin puts the
+        // limit on the handler, so the listener has to read a body past 10000000
+        // for `SimpleBinaryHandler.Handle` (103-107) to be the one that answers
+        // the bare 413 above it.
+        if !self.routes().grant_save(exchange.agent_id, &path) {
             return save_error("uploader path was not registered", Uuid::nil());
         }
         slots.push(pending);
@@ -5657,16 +5661,15 @@ mod tests {
     /// Pin10, and writes what they answered. Nothing below is produced by
     /// Ferroan's own encoder, so nothing here proves Ferroan to itself.
     ///
-    /// The three divergences `docs/found/Q857.md` records are asserted here
+    /// The two divergences `docs/found/Q857.md` records are asserted here
     /// rather than skipped: `absent-presence`, whose scene presence Ferroan's
-    /// caps handlers cannot reach (D6); `at-the-bound` and
-    /// `one-byte-over-the-bound`, whose bodies are past the caps listener's own
-    /// eight-mebibyte bound and so never reach this cap's ten-million-byte one;
-    /// and the viewer alerts, asserted as the set Ferroan does not send.
-    /// `an-inconsistent-item` was a fourth until the defaultless switch at 337
-    /// was ported as one: an item whose inventory type is neither notecard nor
-    /// script now stores here too. A fifth difference has no witness:
-    /// `Scene.StoreScriptCompileTarget`
+    /// caps handlers cannot reach (D6), and the viewer alerts, asserted as the
+    /// set Ferroan does not send. Two were divergences until this row ported
+    /// them: `an-inconsistent-item`, whose inventory type the defaultless switch
+    /// at 337 stores, and `at-the-bound` and `one-byte-over-the-bound`, whose
+    /// bodies the listener now reads past this cap's ten-million-byte bound so
+    /// that the handler answers each side of it. A third difference has no
+    /// witness: `Scene.StoreScriptCompileTarget`
     /// (`Scene.Inventory.cs` 720-731) keeps the editor's compile target in the
     /// item's flags, Ferroan reads the field and drops it, and both recorded
     /// script cases — one carrying `target` "mono", one none — record flags 0
@@ -5740,7 +5743,6 @@ mod tests {
             };
             let before = rig.waiting();
             let tasks = limit_hits(ferroan_diag::REGION_SAVE_TASK_REQUESTS);
-            let caps = limit_hits(ferroan_diag::REGION_CAP_BODY_BYTES);
             let request = case["request"].as_str().expect("the request");
             let (status, body) = if case["offer_method"].as_str().unwrap() == "GET" {
                 let response = http.get(path).send().await.unwrap();
@@ -5821,38 +5823,21 @@ mod tests {
             } else {
                 post_bytes(&http, &url, &payload).await
             };
-            if matches!(name, "at-the-bound" | "one-byte-over-the-bound") {
-                // The caps listener reads a body up to `CAP_BODY_LIMIT`, eight
-                // mebibytes (`crates/ferroan-client/src/caps.rs` 73), before any
-                // cap sees it, and reports the refusal as `region.cap-body-bytes`
-                // with a body of its own. That is tighter than this cap's own
-                // `MaxDataSize` of 10,000,000 (`UpdateItemAsset.cs` 131), so a
-                // body between the two is refused here and stored at the pin, and
-                // one past both is refused here with a body where the pin answers
-                // a bare 413. The save's own bound, its bare 413 and
-                // `region.save-upload-bytes` are proved by
-                // `a_save_is_bounded_by_its_own_byte_count`, which drives
-                // `Caps::handle` past the listener. `docs/found/Q857.md` records
-                // the window; the listener bound is another row's.
-                assert_eq!(status, 413, "{name}: the listener's bound answers 413");
-                assert!(
-                    !body.is_empty(),
-                    "{name}: with a body of its own, not the transport's bare 413"
-                );
-                assert!(
-                    limit_hits(ferroan_diag::REGION_CAP_BODY_BYTES) > caps,
-                    "{name}: reported under the listener's own id"
-                );
-                continue;
-            }
             assert_eq!(
                 status,
                 case["upload_status"].as_u64().expect("a status") as u16,
                 "{name}: the upload's status"
             );
             match case["upload_body"].as_str() {
-                // A refusal the transport itself answers — a method mismatch, a
-                // body of no bytes, one past the bound — carries no body at all.
+                // A refusal the handler itself answers — a method mismatch, a
+                // body of no bytes, one past `MaxDataSize` — carries no body at
+                // all. `at-the-bound` and `one-byte-over-the-bound` are the two
+                // sides of 10,000,000 (`UpdateItemAsset.cs` 131,
+                // `SimpleBinaryHandler.cs` 103-107): the listener reads a save
+                // uploader's body past that bound, because the pin carries the
+                // limit on the handler rather than on the transport, so the
+                // handler is what answers the 413 and what stores the bytes at
+                // the bound.
                 None => assert!(
                     body.is_empty(),
                     "{name}: the transport's refusal carries no body"
