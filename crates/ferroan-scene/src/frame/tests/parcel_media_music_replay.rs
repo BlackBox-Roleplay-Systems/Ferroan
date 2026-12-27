@@ -1098,7 +1098,10 @@ fn pmm_render(answer: &SceneAnswer, call: &PmmCall, case: &str) -> Vec<u8> {
     let value = match answer {
         SceneAnswer::Value(value) => value,
         SceneAnswer::ValueDelayed { value, .. } => value,
-        SceneAnswer::Failed(reason) => {
+        SceneAnswer::Failed(reason)
+        | SceneAnswer::FailedShouted {
+            message: reason, ..
+        } => {
             panic!("the case {case} was refused, which the pin does not do: {reason}")
         }
     };
