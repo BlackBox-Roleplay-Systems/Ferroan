@@ -480,6 +480,31 @@ pub const BOT_PERSISTENT_CELL_BYTES: &str = "region.bot-persistent-cell-bytes";
 pub const BOT_NAV_POINTS: &str = "region.bot-nav-points";
 pub const REGION_PENDING_UPLOADS: &str = "region.pending-uploads";
 pub const REGION_AGENT_UPLOADS: &str = "region.agent-uploads";
+/// One saved asset's bytes on the `UpdateScriptAgent` and
+/// `UpdateNotecardAgentInventory` uploaders (Q857): `SimpleBinaryHandler`'s
+/// `MaxDataSize = 10000000` at `UpdateItemAsset.cs` 131, the cap the pin sets
+/// on both savers and on neither `NewFileAgentInventory`'s. Charged under the
+/// route `save-asset`.
+pub const REGION_SAVE_UPLOAD_BYTES: &str = "region.save-upload-bytes";
+/// Waiting savers one region may hold (Q857). The pin holds none: every offer
+/// adds an `ItemUpdater` that `ExpiringCapBase.Start(30000)` removes, so the
+/// count is bounded by the expiry alone. Ferroan bounds it too and reports the
+/// refusal. Charged under the route `save-asset`.
+pub const REGION_SAVE_PENDING_UPLOADS: &str = "region.save-pending-uploads";
+/// Waiting savers one agent may hold (Q857), the same guard as
+/// `region.pending-uploads` on the same route.
+pub const REGION_SAVE_AGENT_UPLOADS: &str = "region.save-agent-uploads";
+/// One saved-asset capability reply (Q857), the same 2 MiB
+/// `inventory.fetch-llsd`, `region.object-media-llsd` and
+/// `region.experience-llsd` carry, on the savers' own route.
+pub const REGION_SAVE_LLSD: &str = "region.save-llsd";
+/// A `task_id`-bearing POST on either saver (Q857). The pin serves it: it
+/// saves into the object's task inventory through
+/// `Scene.CapsUpdateItemAsset` (`Scene.Inventory.cs` 750-770). Ferroan's
+/// object arm needs a task-inventory read and repoint door on the frame thread
+/// and has none yet, so the request is refused and reported rather than saved
+/// somewhere else. Configured 0 — nothing is served.
+pub const REGION_SAVE_TASK_REQUESTS: &str = "region.save-task-requests";
 pub const REGION_CAP_BODY_BYTES: &str = "region.cap-body-bytes";
 /// The seed and event-queue poll request body (`SEED_BODY_LIMIT`,
 /// `crates/ferroan-client/src/caps.rs`), charged under the routes `seed` and

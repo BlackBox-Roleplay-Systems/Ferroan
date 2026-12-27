@@ -1,0 +1,5 @@
+# `region.save-upload-bytes`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `region.save-upload-bytes` | 10,000,000 bytes on one saved asset | `crates/ferroan-region/src/fetch_caps.rs` | hard | no | `UpdateItemAsset.cs` 131 sets `SimpleBinaryHandler.MaxDataSize = 10000000` on the `ItemUpdater` both savers add, with the pin's own comment `// change per asset type?`. The bytes arrive on the second POST, at the random uploader path the offer granted. `SimpleBinaryHandler.Handle` 103-107 reads the request's own length and answers a bare 413 before `ItemUpdater.process` runs, so the refusal carries no LLSD, names no item, and — `Stop()` being `process`'s first act — leaves the uploader path in place for a body it will take. Ferroan answers the same 413 at the same point; a body of no bytes at all is the transport's other bare answer, 400, and is not a bound of its own. |
