@@ -618,10 +618,10 @@ pub fn commit_estate_terrain_texture(message: &msgs::EstateOwnerMessage) -> bool
 ///
 /// The case's other two parameters are other rows': `download filename`
 /// (11247-11250, Q737), which [`request_terrain`] reads, and `upload filename`
-/// (11252-11255, Q738), which has not landed. Each reads a second block and
-/// fires its own event, and for either — and for any other first parameter,
-/// whose `default` (11257-11258) breaks out — the case answers nothing here
-/// and `false` posts nothing.
+/// (11252-11255, Q738), which [`upload_terrain`] reads. Each reads a second
+/// block and fires its own event, and for either — and for any other first
+/// parameter, whose `default` (11257-11258) breaks out — the case answers
+/// nothing here and `false` posts nothing.
 ///
 /// The gate is not here, as every gated case's is: the region runs it before
 /// the bake, and the handler's own owner gate (`TerrainModule.cs` 1551)
@@ -678,6 +678,50 @@ pub fn request_terrain(message: &msgs::EstateOwnerMessage) -> Option<String> {
     }
     // 11248 reads the second block only when `ParamList.Length > 1`; a lone
     // `download filename` falls to the case's end (11262) and fires nothing.
+    let second = params.get(1)?;
+    Some(bytes_to_string(&second.parameter))
+}
+
+/// `LLClientView.cs` 11252-11255, the `terrain` case's `upload filename` arm
+/// (Q738, P5.18g): the viewer's terrain tool asked the region to take a file
+/// from it under a name of its own choosing. The arm shares the method name and
+/// the packet's gate with [`bake_terrain`] and [`request_terrain`] —
+/// `CanIssueEstateCommand(c.m_agentId, false)` at 11236, which the region runs
+/// where the staff state lives, ahead of all three — and reads the case's first
+/// block (11240) as it switches. Where the download arm fires
+/// `OnRequestTerrain`, this one fires `OnUploadTerrain` with the client and the
+/// viewer's own file name: the second parameter block, read through
+/// `Utils.BytesToString` and only when `messagePacket.ParamList.Length > 0`
+/// at 11238 guards the case and `ParamList.Length > 1` guards the read
+/// (11254). `EstateManagementModule` subscribes that event at 2353 and runs
+/// `HandleUploadTerrain` (1826-1856), which frees a stale place, refuses a
+/// second upload while one is in progress, opens an
+/// [`crate::xfer_upload`]-shaped transfer with the region's own size ceiling and
+/// sends the viewer the `RequestXfer` that asks it; that work is the region's,
+/// not this recognizer's.
+///
+/// The answer is the file name the viewer asked for, which is the name the
+/// region's transfer carries in its ask and the name the pin's
+/// `HandleTerrainApplication` (1733-1787) later hands the terrain module as the
+/// extension that selects the loader and names the "loaded as a … file" alert.
+/// `None` is every message this case does not fire on: another method, a first
+/// block that is not `upload filename` (`bake`, `download filename`, or the
+/// `default`'s anything else), or a list too short to carry the second block —
+/// all of which post nothing and answer nothing, exactly as the pin fires no
+/// event. A name that differs by case, by a second trailing NUL or by any other
+/// byte is another parameter: the pin's `switch` falls to its `default`
+/// (11257-11258).
+pub fn upload_terrain(message: &msgs::EstateOwnerMessage) -> Option<String> {
+    if bytes_to_string(&message.method_data.method) != "terrain" {
+        return None;
+    }
+    let params = message.param_list.as_slice();
+    let first = params.first()?;
+    if bytes_to_string(&first.parameter) != "upload filename" {
+        return None;
+    }
+    // 11254 reads the second block only when `ParamList.Length > 1`; a lone
+    // `upload filename` falls to the case's end (11262) and fires nothing.
     let second = params.get(1)?;
     Some(bytes_to_string(&second.parameter))
 }
@@ -1635,7 +1679,7 @@ mod tests {
         refresh_map_visibility, request_terrain, restart, set_region_debug, set_region_info,
         set_region_terrain, simulator_blue_box, single_en_us, split_fields, telehub,
         teleport_home_all_users, teleport_home_user, terrain_heights, terrain_textures,
-        to_int16_plain, to_u32_plain, try_parse_single_omv, uuid_try_parse,
+        to_int16_plain, to_u32_plain, try_parse_single_omv, upload_terrain, uuid_try_parse,
     };
     use ferroan_protocol::msgs;
     use uuid::Uuid;
@@ -2652,8 +2696,9 @@ mod tests {
         assert!(!bake_terrain(&message(b"terrain", &[])));
         // The case's other two parameters are other rows': download is
         // Q737 (P5.18e) and upload Q738 (P5.18g), each reading a second
-        // block; until they land neither posts, and the first parameter's
-        // own second block does not turn them into a bake.
+        // block and each with its own recognizer below, so neither posts a
+        // bake and the first parameter's own second block does not turn them
+        // into one.
         assert!(!bake_terrain(&message(
             b"terrain",
             &[b"download filename", b"terrain.raw"]
@@ -2787,6 +2832,133 @@ mod tests {
         );
         assert_eq!(
             request_terrain(&message(b"", &[b"download filename", b"terrain.raw"])),
+            None
+        );
+    }
+
+    /// Q738's recognizer: the `upload filename` arm of the `terrain` case
+    /// (LLClientView.cs 11252-11255). The expectations are the pin's and are
+    /// the download arm's read for read — the same method switch at 11241, the
+    /// same length guard at 11238, the same second-block guard at 11254 and
+    /// the same exact comparison of the decoded first block at 11255 — so each
+    /// row below is the message the pin's own `switch` would or would not raise
+    /// `OnUploadTerrain` on. What differs from [`request_terrain`] is only the
+    /// word the switch compares and the event that fires.
+    #[test]
+    fn upload_terrain_matches_the_upload_filename_parameter() {
+        // The upload: the case's two parameters this row ports, the viewer's
+        // own file name in the second block.
+        assert_eq!(
+            upload_terrain(&message(b"terrain", &[b"upload filename", b"terrain.raw"])).as_deref(),
+            Some("terrain.raw")
+        );
+        // The first block's one trailing NUL drops (Utils.BytesToString); the
+        // second block's own drops too, and only the second is the name.
+        assert_eq!(
+            upload_terrain(&message(
+                b"terrain",
+                &[b"upload filename\0", b"my map.raw\0"]
+            ))
+            .as_deref(),
+            Some("my map.raw")
+        );
+        // Blocks after the second ride along unseen: only ParamList[1] is read,
+        // so the name the region's transfer carries and the extension that
+        // selects the loader are the second block's and nothing else.
+        assert_eq!(
+            upload_terrain(&message(
+                b"terrain",
+                &[b"upload filename", b"terrain.raw", b"anything"]
+            ))
+            .as_deref(),
+            Some("terrain.raw")
+        );
+        // The name is the viewer's own text and the recognizer does not touch
+        // it: a name with no dot, one whose dot leads and one with spaces all
+        // reach the region whole, and the region's own extension rule is what
+        // answers each.
+        assert_eq!(
+            upload_terrain(&message(b"terrain", &[b"upload filename", b"terrain"])).as_deref(),
+            Some("terrain")
+        );
+        assert_eq!(
+            upload_terrain(&message(b"terrain", &[b"upload filename", b".hidden"])).as_deref(),
+            Some(".hidden")
+        );
+        assert_eq!(
+            upload_terrain(&message(
+                b"terrain",
+                &[b"upload filename", b"my terrain.raw"]
+            ))
+            .as_deref(),
+            Some("my terrain.raw")
+        );
+        // 11254 reads the second block only when the list is longer than one:
+        // a lone `upload filename` falls to the case's end and fires nothing.
+        assert_eq!(
+            upload_terrain(&message(b"terrain", &[b"upload filename"])),
+            None
+        );
+        // No parameter block: 11238's length check fails first.
+        assert_eq!(upload_terrain(&message(b"terrain", &[])), None);
+        // The case's other two parameters are not this arm: `bake` is Q739's
+        // and `download filename` Q737's, each with its own recognizer.
+        assert_eq!(upload_terrain(&message(b"terrain", &[b"bake"])), None);
+        assert_eq!(
+            upload_terrain(&message(
+                b"terrain",
+                &[b"download filename", b"terrain.raw"]
+            )),
+            None
+        );
+        // The switch compares the decoded first block exactly: case, padding,
+        // a prefix or suffix and an empty block are the `default`'s nothing.
+        for other in [
+            "Upload filename",
+            "UPLOAD FILENAME",
+            "upload  filename",
+            " upload filename",
+            "upload filename ",
+            "upload",
+            "upload filenameX",
+            "",
+        ] {
+            assert_eq!(
+                upload_terrain(&message(b"terrain", &[other.as_bytes(), b"terrain.raw"])),
+                None,
+                "{other:?} is another parameter"
+            );
+        }
+        // Only the `terrain` method reaches the switch: another method with an
+        // `upload filename`-shaped first block is not this case.
+        assert_eq!(
+            upload_terrain(&message(b"Terrain", &[b"upload filename", b"terrain.raw"])),
+            None
+        );
+        assert_eq!(
+            upload_terrain(&message(
+                b"terrain\0",
+                &[b"upload filename", b"terrain.raw"]
+            ))
+            .as_deref(),
+            Some("terrain.raw")
+        );
+        assert_eq!(
+            upload_terrain(&message(
+                b"terrain\0\0",
+                &[b"upload filename", b"terrain.raw"]
+            )),
+            None
+        );
+        assert_eq!(
+            upload_terrain(&message(
+                b"setregionterrain",
+                &[b"upload filename", b"terrain.raw"]
+            )),
+            None
+        );
+        assert_eq!(
+            upload_terrain(&message(b"", &[b"upload filename", b"terrain.raw"])),
             None
         );
     }

@@ -1079,6 +1079,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::EstateAccessDelta(_)
             | SceneCall::BakeTerrain
             | SceneCall::RequestTerrain(_)
+            | SceneCall::UploadTerrain(_)
             | SceneCall::SoundTrigger { .. }
             | SceneCall::EstateInfoRequest { .. }
             | SceneCall::SimulatorBlueBox(_)
@@ -1086,6 +1087,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::XferRequest { .. }
             | SceneCall::XferConfirm { .. }
             | SceneCall::XferAbort { .. }
+            | SceneCall::XferUploadPacket { .. }
             // Q809's permission answer is a post with no answer, like the five
             // above it.
             | SceneCall::ScriptAnswer { .. }
@@ -9438,9 +9440,9 @@ async fn estate_owner_message_refresh_map_visibility_posts_the_call() {
 /// gate at 11236 is the region's, so this posts for any client whose
 /// AgentData matches. The method's other parameter words post nothing for
 /// this call: `download filename` is Q737's and the test below carries its
-/// own post, `upload filename` is Q738's and has not landed, and a lone
-/// `download filename` posts nothing for either until its second block
-/// arrives. Neither does a doubled NUL in the name or the parameter, a packet
+/// own post, `upload filename` is Q738's and carries one in its own test
+/// below, and a lone `download filename` posts nothing for either until its
+/// second block arrives. Neither does a doubled NUL in the name or the parameter, a packet
 /// with no block, or another method name carrying the same word.
 #[tokio::test]
 async fn estate_owner_message_terrain_bake_posts_the_call() {
@@ -9527,7 +9529,8 @@ async fn estate_owner_message_terrain_bake_posts_the_call() {
         .unwrap();
     // The `terrain` case's other parameter words post nothing for the bake
     // call: `download filename` needs the second block 11248 reads and this
-    // message does not carry one, and `upload filename` is Q738's.
+    // message does not carry one, and `upload filename` is Q738's and needs
+    // the one 11254 reads.
     message.param_list[0].parameter = b"download filename".to_vec();
     let bytes = wire(&message, 8, &[]);
     state
@@ -9604,9 +9607,9 @@ async fn estate_owner_message_terrain_bake_posts_the_call() {
 /// save, registration and `InitiateDownload` are the scene's, so what this
 /// witness carries is the post and the name on it. The gate at 11236 is the
 /// region's, so this posts for any client whose AgentData matches. No other
-/// parameter word of the case posts a download: `upload filename` is Q738's,
-/// which has not landed, and `bake` is the case's other arm, which the list
-/// below posts as a bake and nothing of this — the two arms stay disjoint.
+/// parameter word of the case posts a download: `upload filename` is Q738's
+/// and `bake` is Q739's, and the word list below posts each as its own call
+/// and nothing of this one — the three arms stay disjoint.
 #[tokio::test]
 async fn estate_owner_message_terrain_download_posts_the_call() {
     let expect = identity(Uuid::from_u128(1));
@@ -9699,19 +9702,29 @@ async fn estate_owner_message_terrain_download_posts_the_call() {
         .unwrap();
     // The switch compares the decoded first block exactly (11243-11257): a
     // doubled NUL, another case, a name of another case and a prefix are all
-    // the `default`'s nothing. The one word in the list that is not nothing
-    // is `bake`, the case's other arm: it posts Q739's call and no download,
-    // which is what keeps the two arms apart.
-    for word in [
+    // the `default`'s nothing. Two words in the list are other arms of the
+    // case: `bake` posts Q739's call and `upload filename` posts Q738's, each
+    // and no download, which is what keeps the three arms apart.
+    //
+    // Each row carries its own sequence number. The circuit notes a reliable
+    // packet's sequence and drops a repeat of one (`circuit.rs` 3220), so a
+    // loop that re-sent a single sequence would post its first row and drop
+    // the five after it — the five rows below would then prove nothing about
+    // the arms they name, and Q738's `upload filename` row in particular would
+    // have looked like a word the case ignores.
+    for (index, word) in [
         b"bake".as_slice(),
         b"upload filename".as_slice(),
         b"download filename\0\0",
         b"Download filename",
         b"download",
         b"",
-    ] {
+    ]
+    .iter()
+    .enumerate()
+    {
         message.param_list[0].parameter = word.to_vec();
-        let bytes = wire(&message, 8, &[]);
+        let bytes = wire(&message, 20 + index as u32, &[]);
         state
             .handle(
                 &io,
@@ -9776,21 +9789,37 @@ async fn estate_owner_message_terrain_download_posts_the_call() {
     let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(
         seen.len(),
-        4,
-        "the three matching packets post the download, and the word list's one `bake` posts Q739's call"
+        5,
+        "the three matching packets post the download, the word list's `bake` \
+         posts Q739's call and its `upload filename` posts Q738's"
     );
     let mut downloads = 0;
+    let mut bakes = 0;
+    let mut uploads = 0;
     for call in seen.iter() {
         match call {
             SceneCall::RequestTerrain(name) => {
                 downloads += 1;
                 assert_eq!(name, "my terrain", "the post carries the viewer's name");
             }
-            SceneCall::BakeTerrain => {}
+            SceneCall::BakeTerrain => bakes += 1,
+            SceneCall::UploadTerrain(name) => {
+                uploads += 1;
+                assert_eq!(
+                    name, "my terrain",
+                    "the upload's post carries the same second block, which is \
+                     the viewer's own file name and nothing the download arm read"
+                );
+            }
             other => panic!("a call this case does not have posted: {other:?}"),
         }
     }
     assert_eq!(downloads, 3, "each matching packet posts the download once");
+    assert_eq!(bakes, 1, "the list's `bake` posts the bake once");
+    assert_eq!(
+        uploads, 1,
+        "the list's `upload filename` posts the upload once"
+    );
 }
 
 /// The 260 `estatechangecovenantid` packet posts the converted covenant ids.
@@ -18284,6 +18313,331 @@ async fn an_abort_xfer_decodes_to_the_frame_post() {
     assert_eq!(*xfer_id, 102);
 }
 
+/// The 18 `SendXferPacket` datagram of an upload (Q738, P5.18g) posts the
+/// upload's packet with the number and the payload the circuit decoded.
+/// `HandleSendXferPacket` (`LLClientView.cs` 10354-10358) reads the id, the
+/// packet number and `DataPacket.Data` and raises `OnXferReceive`, which the
+/// region's upload subscribed on the client that asked
+/// (`EstateManagementModule.cs` 1845)
+/// and the download did not, so this post is the upload's and the `RequestXfer` above
+/// is the download's. The number keeps the viewer's last-packet bit: 10357
+/// passes it as it arrived and the machine's own `LastPacket` test
+/// (`EstateTerrainXferHandler.cs` 42, 130) reads it that way, so masking it
+/// here would complete an upload one packet early. The template marks the
+/// message `NotTrusted` and it carries no `AgentData`, so no id check ran above;
+/// the client the circuit received it on rides the post instead, which is what
+/// 1845's per-client subscription does and what the frame compares against the
+/// place's viewer.
+#[tokio::test]
+async fn a_send_xfer_packet_decodes_to_the_upload_post() {
+    use ferroan_protocol::msgs::SendXferPacket;
+
+    let expect = identity(Uuid::from_u128(9));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let mut packet = SendXferPacket::default();
+    // `Util.GetNextXferID`'s first id (`Util.cs` 159, 691-700), which is what
+    // the region's own machine hands out for a begun upload.
+    packet.xfer_id.id = 5000;
+    packet.xfer_id.packet = 2 | 0x8000_0000;
+    packet.data_packet.data = vec![1, 2, 3];
+    handle_packet(&mut state, &io, &expect, &wire(&packet, 7, &[])).await;
+
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(seen.len(), 1, "one post: {seen:?}");
+    let SceneCall::XferUploadPacket {
+        xfer_id,
+        packet,
+        data,
+    } = &seen[0]
+    else {
+        panic!("expected an upload post, got {:?}", seen[0]);
+    };
+    assert_eq!(*xfer_id, 5000);
+    assert_eq!(
+        *packet,
+        2 | 0x8000_0000,
+        "the high bit rides to the machine, as 10357 passes it"
+    );
+    assert_eq!(data, &[1_u8, 2, 3], "the payload as the circuit decoded it");
+}
+
+/// The region's feed adapter, narrowed to the upload's three datagrams: it
+/// forwards the ask, the acks and the abort and drops the rest, the way
+/// `XferFeed` below narrows the download's.
+struct UploadFeed {
+    inner: Arc<ferroan_scene::terse::ViewerFeed>,
+}
+
+impl crate::EntityUpdates for UploadFeed {
+    fn has_updates(&self) -> bool {
+        self.inner.has_avatar_terse()
+    }
+
+    fn take_updates(&self, batch: &mut crate::TaskBatch) {
+        for block in self.inner.take_terse(batch.budget()) {
+            batch.push_terse(&block);
+        }
+    }
+
+    fn take_avatar_packets(&self, max: usize) -> Vec<AvatarPacket> {
+        self.inner
+            .take_avatar_packets(max)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                ferroan_scene::AvatarPacket::RequestXfer(ask) => {
+                    Some(AvatarPacket::RequestXfer(ask))
+                }
+                ferroan_scene::AvatarPacket::XferConfirm(confirm) => {
+                    Some(AvatarPacket::XferConfirm(confirm))
+                }
+                ferroan_scene::AvatarPacket::XferAbort(abort) => {
+                    Some(AvatarPacket::XferAbort(abort))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn take_land_pass(&self) -> bool {
+        self.inner.take_land_pass()
+    }
+}
+
+/// A region with one attached viewer, the upload's feed adapter on it, and the
+/// frame it belongs to, so a test can begin an upload and pump the datagrams
+/// the region sends back. The frame runs without a terrain map: the three
+/// datagrams below are all decided before the load, and the no-map path is
+/// `scene_terrain_upload.rs`'s own witness.
+struct UploadWalk {
+    state: State,
+    frame: Arc<ferroan_scene::TerrainFrame>,
+    io: FakeIo,
+    agent: Uuid,
+}
+
+impl UploadWalk {
+    async fn new(agent: Uuid) -> Self {
+        let frame = Arc::new(ferroan_scene::TerrainFrame::start_without_map().unwrap());
+        let feed = frame.new_feed();
+        let wake = feed.wake();
+        let link = ferroan_scene::ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(true.into()),
+            circuit_open: Arc::new(true.into()),
+            look: Arc::new(ferroan_scene::AvatarLook {
+                first_name: "Test".into(),
+                last_name: "User".into(),
+                title: String::new(),
+                visual_params: vec![],
+                texture: vec![],
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+            rights: ferroan_scene::DeleteRights::default(),
+            viewer_god: false,
+        };
+        frame.attach(agent, link).unwrap().wait().await.unwrap();
+        let mut state = State::new(captured_config(), ArrivalConfig::default());
+        state.peer = Some(peer());
+        state.feed = Some(EntityFeed {
+            updates: Arc::new(UploadFeed {
+                inner: Arc::clone(&feed),
+            }),
+            wake,
+        });
+        let io = FakeIo::default();
+        Self {
+            state,
+            frame,
+            io,
+            agent,
+        }
+    }
+}
+
+/// The upload's opening ask and its per-packet acks, on the wire
+/// (Q738, P5.18g). `SendXferRequest` (`LLClientView.cs` 6047-6057) forces
+/// `Header.Zerocoded = true` at 6055 and `OutPacket`s on the `Asset` category
+/// at 6056; the template marks 156 `Zerocoded`, so the force agrees with the
+/// coding the circuit gives and the datagram is zero-coded and reliable.
+/// `SendConfirmXfer` (6059-6066) forces the same flag at 6064 where the
+/// template marks 19 `Unencoded`, so that one is the coding the pin overrides
+/// and the circuit has to override with it. The `Asset` category is one this
+/// circuit does not model, as the comment on the `InitiateDownload` arm above
+/// records, so what is witnessed here is the number, the flag byte and the
+/// body.
+#[tokio::test]
+async fn the_upload_ask_and_its_confirms_go_out_zero_coded() {
+    use ferroan_protocol::{
+        PacketFlags,
+        msgs::{ConfirmXferPacket, RequestXfer},
+    };
+    use ferroan_scene::xfer_upload::LAST_PACKET;
+
+    let mut walk =
+        UploadWalk::new(Uuid::from_u128(0x7338_0000_0000_0000_0000_0000_0000_0001)).await;
+    walk.frame
+        .upload_terrain(walk.agent, "terrain.raw".to_owned())
+        .unwrap();
+
+    let (ask, next) = pump_for(&mut walk.state, &walk.io, RequestXfer::ID, 0, None).await;
+    let packet = parse_packet(&ask).unwrap();
+    assert_eq!(packet.id, RequestXfer::ID, "156, the template's number");
+    assert_ne!(
+        packet.flags & PacketFlags::ZEROCODED,
+        0,
+        "6055's force, which agrees with the template's `Zerocoded`"
+    );
+    assert_ne!(
+        packet.flags & PacketFlags::RELIABLE,
+        0,
+        "6056's `OutPacket`"
+    );
+    let request = packet.decode::<RequestXfer>().unwrap();
+    assert_eq!(
+        request.xfer_id.id,
+        ferroan_scene::xfer_upload::FIRST_XFER_ID,
+        "`Util.GetNextXferID`'s first id (`Util.cs` 159)"
+    );
+    assert_eq!(
+        request.xfer_id.filename, b"terrain.raw\0",
+        "the viewer's own name, counted with its one terminator (81)"
+    );
+
+    // One packet of the upload, whole and last: the machine takes it, confirms
+    // it and completes the file, so the ack is the one whose coding the pin
+    // overrides.
+    let mut body = i32::try_from(4_usize).unwrap().to_le_bytes().to_vec();
+    body.extend_from_slice(&[9, 8, 7, 6]);
+    walk.frame
+        .xfer_upload_packet(walk.agent, request.xfer_id.id, LAST_PACKET, body)
+        .unwrap();
+    let (ack, _after) =
+        pump_for(&mut walk.state, &walk.io, ConfirmXferPacket::ID, next, None).await;
+    let packet = parse_packet(&ack).unwrap();
+    assert_eq!(
+        packet.id,
+        ConfirmXferPacket::ID,
+        "19, the template's number"
+    );
+    assert_ne!(
+        packet.flags & PacketFlags::ZEROCODED,
+        0,
+        "6064's force, where the template marks 19 `Unencoded` — the one of \
+         the three whose coding the pin overrides"
+    );
+    assert_ne!(packet.flags & PacketFlags::RELIABLE, 0);
+    let confirm = packet.decode::<ConfirmXferPacket>().unwrap();
+    assert_eq!(confirm.xfer_id.id, request.xfer_id.id);
+    assert_eq!(
+        confirm.xfer_id.packet, LAST_PACKET,
+        "the ack carries the number the viewer sent with its high bit on"
+    );
+}
+
+/// The upload's abort, on the wire (Q738, P5.18g). The pin does not build a
+/// packet class here: `SendAbortXferPacket` (`LLClientView.cs` 3040-3059)
+/// copies a 10-byte header whose first byte is `Helpers.MSG_RELIABLE` and
+/// whose last four are `0xff 0xff 0 157`, writes the id at 10 and a zero
+/// result at 18, and sends 22 bytes on the `Asset` category. The generated
+/// `AbortXfer` is those same 22 bytes — plain coding, reliable, and the id
+/// field the OpenMetaverse oracle writes for a low number — so the
+/// datagram is compared against both the pin's layout and the committed
+/// oracle fixture for the message, whose own flag byte is the template's
+/// default and not the pin's hand-built one.
+#[tokio::test]
+async fn a_refused_upload_goes_out_as_the_pins_hand_built_abort() {
+    use ferroan_protocol::{PacketFlags, msgs::AbortXfer};
+
+    let mut walk =
+        UploadWalk::new(Uuid::from_u128(0x7338_0000_0000_0000_0000_0000_0000_0002)).await;
+    walk.frame
+        .upload_terrain(walk.agent, "terrain.raw".to_owned())
+        .unwrap();
+    let (ask, next) = pump_for(&mut walk.state, &walk.io, RequestXfer::ID, 0, None).await;
+    let request = parse_packet(&ask).unwrap().decode::<RequestXfer>().unwrap();
+
+    // A declared size past the region's figure: `MaxTerrainFileSize`
+    // (`EstateManagementModule.cs` 1799-1803) over a 256-square region is
+    // 16,842,752, so 20,000,000 is refused before a single body byte is
+    // written (`EstateTerrainXferHandler.cs` 114-118) and the refusal ends the
+    // upload with the hand-built abort (144-145).
+    let mut body = 20_000_000_i32.to_le_bytes().to_vec();
+    body.extend_from_slice(&[1, 2, 3, 4]);
+    walk.frame
+        .xfer_upload_packet(walk.agent, request.xfer_id.id, 0, body)
+        .unwrap();
+
+    let (abort, _after) = pump_for(&mut walk.state, &walk.io, AbortXfer::ID, next, None).await;
+    let bytes = &abort[..];
+    assert_eq!(
+        bytes.len(),
+        22,
+        "3058's `buf.DataLength = 22`: the 10-byte header, the id at 10 and \
+         the result at 18"
+    );
+    let packet = parse_packet(bytes).unwrap();
+    assert_eq!(packet.id, AbortXfer::ID);
+    let flags = packet.flags;
+    assert_ne!(
+        flags & PacketFlags::RELIABLE,
+        0,
+        "3041's `Helpers.MSG_RELIABLE`"
+    );
+    assert_eq!(
+        flags & PacketFlags::ZEROCODED,
+        0,
+        "3041's header sets no zero coding, which is the one of the three \
+         datagrams the pin builds plain"
+    );
+    // The id field the pin copies, witnessed against the committed oracle
+    // datagram for the same message rather than written out here: bytes 6 to
+    // 9 of `fixtures/oracle/packet/AbortXfer.bin` are the low-number field
+    // `0xff 0xff 0x00 0x9d`, which is what 3044 spells as `0xff, 0xff, 0, 157`.
+    let fixture = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/oracle/packet/AbortXfer.bin"),
+    )
+    .expect("the committed oracle datagram for AbortXfer");
+    assert_eq!(fixture.len(), 22, "the oracle's own length for the message");
+    assert_eq!(
+        &bytes[6..10],
+        &fixture[6..10],
+        "the id field the pin hand-copies and the oracle writes"
+    );
+    assert_eq!(
+        &bytes[6..10],
+        &[0xff, 0xff, 0x00, 0x9d],
+        "3044's `0xff, 0xff, 0, 157`, 157 big-endian in the low-number field"
+    );
+    assert_eq!(
+        &bytes[10..18],
+        &request.xfer_id.id.to_le_bytes(),
+        "3055 writes the id little-endian at 10"
+    );
+    assert_eq!(
+        &bytes[18..22],
+        &[0, 0, 0, 0],
+        "3056 writes the reason 0 at 18, the pin's own `TODO`"
+    );
+    let decoded = packet.decode::<AbortXfer>().unwrap();
+    assert_eq!(decoded.xfer_id.id, request.xfer_id.id);
+    assert_eq!(decoded.xfer_id.result, 0);
+}
+
 /// The region's feed adapter, narrowed to the xfer test: it forwards the
 /// terse pass and converts the one shape this walk produces, the way the
 /// region's `SceneFeed` does in `main.rs`, and drops the rest.
@@ -18388,7 +18742,7 @@ async fn an_xfer_download_walks_out_through_the_circuit_and_back() {
                 Ok(SceneReply::Applied)
             }
             SceneCall::XferAbort { xfer_id } => {
-                routed.xfer_abort(*xfer_id).unwrap();
+                routed.xfer_abort(agent, *xfer_id).unwrap();
                 Ok(SceneReply::Applied)
             }
             other => panic!("unexpected scene call {other:?}"),

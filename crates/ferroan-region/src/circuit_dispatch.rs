@@ -303,6 +303,19 @@ pub(super) async fn dispatch_circuits(
             if let SceneCall::RequestTerrain(client_filename) = call {
                 return request_terrain(&frame, estate_gate.clone(), agent, client_filename);
             }
+            // Q738: `terrain`/`upload filename` joins the same routed calls
+            // and takes the same gate. The pin reads both parameters inside the
+            // one `CanIssueEstateCommand(agentId, false)` ask at
+            // `LLClientView.cs` 11236 — `upload filename` is a case of the
+            // switch at 11241, and `HandleUploadTerrain`
+            // (`EstateManagementModule.cs` 1826-1856) runs no gate of its own,
+            // unlike the bake's `TerrainModule.cs` 1551 — so the rights check
+            // is the download's, word for word, and a failure is the pin's
+            // silent return at 11262: no alert, no `RequestXfer`, and the
+            // connection lives.
+            if let SceneCall::UploadTerrain(client_filename) = call {
+                return upload_terrain(&frame, estate_gate.clone(), agent, client_filename);
+            }
             if let SceneCall::SetRegionDebug(debug) = call {
                 return set_region_debug(&frame, &estate_gate, scene_commands, agent, debug);
             }
