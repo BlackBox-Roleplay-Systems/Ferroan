@@ -89,6 +89,24 @@
 //! (368) alone, `circuit.rs` 8642 being the only production caller of
 //! `send_group_memberships` — leaves the poll parked and the boundary is the
 //! quiet period.
+//!
+//! **The drain has to prove something before the post may go out.** A poll the
+//! region refused at the transport and a poll it held and answered with nothing
+//! are different facts, and [`EqPollError`] tells them apart as
+//! [`EqPollError::Unreachable`] and [`EqPollError::Retry`]. A drain whose every
+//! poll was refused reached
+//! nothing, so it holds no evidence of what the queue holds: the login's event
+//! is still sitting in it, and the first batch read after the post would be
+//! that event credited as the activate's. So [`QueueWindow::require_boundary`]
+//! seals the boundary only on evidence and the post goes out after the seal. On
+//! the C# region the evidence is the login's own membership rows, read and
+//! consumed; on the Ferroan region, which queues nothing at login, it is that
+//! the queue was reached at all — a batch or a `NoEvents` the region answered,
+//! or a drain whose every poll was still parked when the wait expired and that
+//! refused nothing. One answer carries the seal however many refusals came
+//! beside it, so a blip mid-drain does not fail the run. An unsealed window
+//! credits nothing whatever it reads, so a caller that skipped the seal cannot
+//! pass on the login's event.
 
 use std::time::{Duration, Instant};
 
@@ -133,7 +151,16 @@ const BOUNDARY_WAIT: Duration = Duration::from_secs(10);
 pub(super) async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, String> {
     let (mut actor, mut observer) =
         enter_observed_pair(http, harness, &harness.chat, &harness.owner).await?;
-    let driven = drive(http, &mut actor, &mut observer).await;
+    // Which region's login behavior the boundary is measured against. The
+    // harness knows it from the run's own `--region ferroan`, and the two
+    // regions queue the poster's rows at different times: the C# region at the
+    // login's rootification, the Ferroan region on the (368) alone.
+    let region = if harness.home_ferroan {
+        Region::Ferroan
+    } else {
+        Region::Pin
+    };
+    let driven = drive(http, &mut actor, &mut observer, region).await;
     let (rows, boundary) = match &driven {
         Ok(window) => (window.rows(), window.boundary_word()),
         Err(_) => (0, String::new()),
@@ -170,6 +197,34 @@ enum Phase {
     Post,
 }
 
+/// Which region this run drives, and so what the boundary has to prove.
+///
+/// The two regions queue the poster's membership rows at different times, and
+/// the difference is the whole of the boundary's evidence. It is read from
+/// [`Harness::home_ferroan`], which the grid harness sets from the run's own
+/// `--region ferroan`: the registration's `Pin8OrFerroan` flags allow only the
+/// Pin8 shape and `grid --region ferroan`, so its two forms are a C# home
+/// region and a Ferroan one and nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Region {
+    /// The C# region. `GroupsModule.OnMakeRoot` (249-250 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) calls
+    /// `SendAgentGroupDataUpdate(sp.ControllingClient, false)` for a presence
+    /// with no group information yet, and `ActivateGroup` (798) calls the same
+    /// method with `true`; both reach
+    /// `remoteClient.SendAgentGroupDataUpdate(agentID, membershipArray)` (1555).
+    /// So the queue holds a login event before the post, and a drain that
+    /// reached the queue read and consumed it.
+    Pin,
+    /// The Ferroan region. `send_group_memberships` has one production caller,
+    /// the (368) handler's `GroupRequest::Activate` arm
+    /// (`crates/ferroan-client/src/circuit.rs`), so nothing is queued at login,
+    /// an empty poll is held for `event_queue.rs`'s `HOLD` — the pin's 58
+    /// seconds — and a poll the region held and never woke is the evidence that
+    /// the queue was empty.
+    Ferroan,
+}
+
 /// The poster's event queue, and the rule for what on it is a witness.
 ///
 /// The queue's contents are the whole question. At Pin10 the poster's rows are
@@ -189,10 +244,30 @@ struct QueueWindow {
     /// The group the post names, and the name its row must carry.
     group: Uuid,
     group_name: &'static str,
+    /// Whose login behavior the boundary is measured against.
+    region: Region,
     /// The id of the last batch the boundary consumed, and how many batches it
     /// consumed. `None` and 0 together are the quiet period's answer.
     boundary: Option<i32>,
     consumed: usize,
+    /// How many of the drain's polls the region answered, with a batch or with
+    /// `NoEvents`. Either reply proves the queue was reached, because the region
+    /// read the request and replied to it, so this is the Ferroan region's
+    /// evidence and [`QueueWindow::require_boundary`] reads it first.
+    answered: usize,
+    /// How many of the drain's polls the region refused at the transport. Each
+    /// one is a poll that learned nothing about the queue, so a drain that
+    /// answered nothing and refused something has no evidence, and
+    /// [`QueueWindow::require_boundary`] refuses it.
+    unreachable: usize,
+    /// Whether a batch read before the post carried the poster's membership
+    /// rows for [`GROUP_ID`]. On [`Region::Pin`] that is the login's own event,
+    /// read and consumed, and the evidence the boundary carries.
+    login_membership: bool,
+    /// Whether [`QueueWindow::require_boundary`] has sealed the boundary. Only
+    /// a sealed window credits a post-side event, so a caller that skipped the
+    /// seal cannot pass on the login's event.
+    sealed: bool,
     /// The ack the next poll asks from: the id of the last batch read, so no
     /// batch is read twice. `None` until one is, which is what the first poll
     /// of a quiet queue sends.
@@ -202,13 +277,18 @@ struct QueueWindow {
 }
 
 impl QueueWindow {
-    fn new(actor_id: Uuid, group: Uuid, group_name: &'static str) -> Self {
+    fn new(actor_id: Uuid, group: Uuid, group_name: &'static str, region: Region) -> Self {
         Self {
             actor_id,
             group,
             group_name,
+            region,
             boundary: None,
             consumed: 0,
+            answered: 0,
+            unreachable: 0,
+            login_membership: false,
+            sealed: false,
             ack: None,
             rows: 0,
         }
@@ -222,9 +302,16 @@ impl QueueWindow {
     /// on either side — an event that is not the poster's, or that carries no
     /// row for the group, or whose row carries another name is a divergence and
     /// stops the run rather than being passed over — and only the credit
-    /// differs: a [`Phase::Pre`] event is consumed, a [`Phase::Post`] event is
-    /// the first witness once, and later ones are the same rows again and are
-    /// passed over.
+    /// differs: a [`Phase::Pre`] event is consumed and is the login's witness on
+    /// [`Region::Pin`], a [`Phase::Post`] event is the first witness once and
+    /// later ones are the same rows again and are passed over.
+    ///
+    /// A post-side event on a window whose boundary was never sealed is a
+    /// refusal and not a credit. [`drive`] seals before it posts, so this is a
+    /// second lock on the same rule rather than a path the run takes: the event
+    /// that a failed drain leaves in the queue is the one it would otherwise
+    /// credit, and refusing it here means no caller can pass on it by forgetting
+    /// the seal.
     fn observe(&mut self, phase: Phase, batch: &EqBatch) -> Result<(), String> {
         self.ack = Some(batch.id);
         if phase == Phase::Pre {
@@ -254,11 +341,87 @@ impl QueueWindow {
                     self.group, self.group_name
                 ));
             }
-            if phase == Phase::Post && self.rows == 0 {
+            if phase == Phase::Post && !self.sealed {
+                return Err(format!(
+                    "a membership event for {} was read after the post on an unsealed boundary: {} batch(es) answered before it, {} poll(s) refused at the transport",
+                    self.group, self.consumed, self.unreachable
+                ));
+            }
+            if phase == Phase::Pre {
+                self.login_membership = true;
+            } else if self.rows == 0 {
                 self.rows = count;
             }
         }
         Ok(())
+    }
+
+    /// Count one poll the region answered, whether with a batch or with
+    /// `NoEvents`. Only the drain calls this, on both of those arms.
+    fn note_answered(&mut self) {
+        self.answered += 1;
+    }
+
+    /// Count one poll the region refused at the transport.
+    ///
+    /// Only the drain calls this. A refused poll learned nothing about the queue,
+    /// so it is neither a consumed batch nor a quiet period, and the post-side
+    /// window is already sealed by the time one can arrive there.
+    fn note_unreachable(&mut self) {
+        self.unreachable += 1;
+    }
+
+    /// Seal the boundary, or refuse to carry the post without it.
+    ///
+    /// The post may go out only on evidence that the drain reached the poster's
+    /// queue and saw what the region had queued there. Without it the first
+    /// batch read after the post can be the login's own — the run the review
+    /// drove, where every pre-activation poll was refused at the transport and
+    /// the queue held a login event the whole time — and the window would credit
+    /// it as the activate's. Sealing is once: a second call finds it sealed and
+    /// succeeds without measuring again, so a post-side refusal cannot undo it.
+    fn require_boundary(&mut self) -> Result<(), String> {
+        if self.sealed {
+            return Ok(());
+        }
+        let proved = match self.region {
+            // The C# region queues the poster's rows when the presence becomes
+            // root, so a drain that reached the queue read them. A batch
+            // carrying something else proves only that the queue answered, and
+            // no batch at all proves nothing.
+            Region::Pin => self.login_membership,
+            // The Ferroan region queues nothing at login, so the evidence is
+            // that the queue was reached: a batch or a `NoEvents` the region
+            // answered, or a drain whose every poll was still parked when the
+            // wait expired and that refused nothing, the quiet period. A poll
+            // refused at the transport says nothing about the queue, so a drain
+            // that answered only refusals has none and refuses. One answer is
+            // enough however many refusals came beside it, and a refusal after
+            // the answer proves nothing against it.
+            Region::Ferroan => self.answered >= 1 || self.unreachable == 0,
+        };
+        if !proved {
+            return Err(self.unproved_word());
+        }
+        self.sealed = true;
+        Ok(())
+    }
+
+    /// Why the boundary carries no evidence, for the run's refusal.
+    fn unproved_word(&self) -> String {
+        match self.region {
+            Region::Pin => format!(
+                "the pre-activation drain proved nothing about the poster's event queue: {} batch(es) answered, {} poll(s) refused at the transport, and the login's membership for {} {}",
+                self.consumed,
+                self.unreachable,
+                self.group,
+                seen_word(self.login_membership),
+            ),
+            Region::Ferroan => format!(
+                "the pre-activation drain never reached the poster's event queue: {} poll(s) were refused at the transport and not one was answered, so the quiet period is not evidence that this region queued nothing at login",
+                self.unreachable,
+            ),
+        }
     }
 
     /// Whether the post-side membership event has arrived.
@@ -281,17 +444,26 @@ impl QueueWindow {
         self.rows
     }
 
-    /// The boundary, for the run's result line: what ended the drain and what
-    /// was consumed on the way.
+    /// The boundary, for the run's result line: whose queue it was drawn on,
+    /// what ended the drain, what was consumed on the way, and how many polls
+    /// were refused. The refusal count matters on the quiet period's answer,
+    /// which is the Ferroan region's evidence when nothing was answered: it
+    /// would mean nothing at all if every poll had been refused rather than
+    /// held, and that drain does not reach this line.
     fn boundary_word(&self) -> String {
+        let region = match self.region {
+            Region::Pin => "the C# region's",
+            Region::Ferroan => "the Ferroan region's",
+        };
         match self.boundary {
             Some(id) => format!(
-                "{} batch(es) consumed without credit before the post, the last at id {id}",
+                "{region} queue: {} batch(es) consumed without credit before the post, the last at id {id}",
                 self.consumed
             ),
             None => format!(
-                "no batch answered within the {}-second drain, so the poll was parked and the post's own event is the first on the queue",
+                "{region} queue: no batch answered within the {}-second drain, so the poll was parked and the post's own event is the first on it, {} poll(s) refused at the transport",
                 BOUNDARY_WAIT.as_secs(),
+                self.unreachable,
             ),
         }
     }
@@ -320,6 +492,15 @@ impl QueueWindow {
 /// costs a minute per side. A region that queued nothing leaves the poll parked,
 /// [`AbortPoll`]'s own drop aborts it at the deadline, and the boundary is the
 /// quiet period.
+///
+/// A poll the region refused at the transport is counted and not consumed: it
+/// learned nothing about the queue, so it is neither a batch nor a quiet period,
+/// and a drain made only of them has nothing to seal. The drain therefore does
+/// not return `Ok` at its deadline on the strength of the deadline alone: its
+/// last act is [`QueueWindow::require_boundary`], so a drain that reached nothing
+/// returns the refusal and [`drive`] sends no activate. That is the review's own
+/// case — "returns success at its deadline even if it never reached the queue" —
+/// closed in the function it named rather than in the caller.
 async fn drain(
     http: &reqwest::Client,
     queue: &str,
@@ -342,12 +523,19 @@ async fn drain(
             };
             match batch {
                 // Consumed without credit, whether or not it carried a
-                // membership event.
-                Ok(batch) => window.observe(Phase::Pre, &batch)?,
-                // The queue had nothing and the poll was held and dropped, or
-                // the region answered an empty queue at once. The ack has not
-                // moved, so the next poll asks from where this one left off.
-                Err(EqPollError::Retry) => {}
+                // membership event. Answered, so the queue was reached.
+                Ok(batch) => {
+                    window.note_answered();
+                    window.observe(Phase::Pre, &batch)?
+                }
+                // The region answered `NoEvents`: it held the poll and had
+                // nothing, so the queue was reached. The ack has not moved, so
+                // the next poll asks from where this one left off.
+                Err(EqPollError::Retry) => window.note_answered(),
+                // The region never answered. Counted, not consumed: the queue
+                // may still hold the login's event, and a drain of nothing but
+                // these has no evidence to seal on.
+                Err(EqPollError::Unreachable) => window.note_unreachable(),
                 Err(EqPollError::Stop) => {
                     return Err("the poster's event queue closed before the boundary".into());
                 }
@@ -361,7 +549,9 @@ async fn drain(
             break;
         }
     }
-    Ok(())
+    // The seal is the drain's own last act, so its `Ok` means the boundary
+    // proved something and not merely that the wait expired.
+    window.require_boundary()
 }
 
 /// Wait for the watcher to know the poster, draw the queue boundary, post the
@@ -372,10 +562,16 @@ async fn drain(
 /// driven throughout and the poster's queue is polled beside them, and the
 /// poster's (387) and its event are refused the moment they disagree with the
 /// seed.
+///
+/// The activate is sent only after the drain's boundary is sealed, on
+/// [`Region`]'s own evidence: a post sent from a drain that never reached the
+/// queue would leave the login's event in it for the first post-side poll to
+/// read and the window to credit as the activate's.
 async fn drive(
     http: &reqwest::Client,
     actor: &mut ObserverSession,
     observer: &mut ObserverSession,
+    region: Region,
 ) -> Result<QueueWindow, String> {
     // The departure check needs the watcher's local id for the poster, which
     // the arrival's full update carries. The arrival updates carry no title,
@@ -399,8 +595,13 @@ async fn drive(
         .get("EventQueueGet")
         .cloned()
         .ok_or("the login supplied no EventQueueGet")?;
-    let mut window = QueueWindow::new(actor_id, GROUP_ID, GROUP_NAME);
+    let mut window = QueueWindow::new(actor_id, GROUP_ID, GROUP_NAME, region);
     drain(http, &queue, actor, observer, &mut window).await?;
+    // [`drain`] seals as its last act, and this says the same thing again at the
+    // point of the send: nothing goes out on a boundary that proved nothing. The
+    // second call is the no-op it already is, so the guarantee stays visible
+    // where the packet is built rather than only inside the drain.
+    window.require_boundary()?;
     let message = ActivateGroup {
         agent_data: activate_group::AgentData {
             agent_id: actor_id,
@@ -494,10 +695,11 @@ async fn drive(
             };
             match batch {
                 Ok(batch) => window.observe(Phase::Post, &batch)?,
-                // The queue had nothing yet, or the poll was held and dropped.
-                // The ack has not moved, so the next poll asks from where this
-                // one left off.
-                Err(EqPollError::Retry) => {}
+                // The queue had nothing yet, the poll was held and dropped, or
+                // the region refused it. The boundary is sealed by now, so none
+                // of the three changes what is a witness; the ack has not moved,
+                // so the next poll asks from where this one left off.
+                Err(EqPollError::Retry | EqPollError::Unreachable) => {}
                 Err(EqPollError::Stop) => {
                     return Err("the poster's event queue closed before the membership rows".into());
                 }
@@ -798,11 +1000,16 @@ mod tests {
     /// passed here on the login's alone.
     #[test]
     fn the_boundary_consumes_the_login_event_and_only_a_later_one_credits() {
-        let mut window = QueueWindow::new(POSTER, GROUP_ID, GROUP_NAME);
+        let mut window = QueueWindow::new(POSTER, GROUP_ID, GROUP_NAME, Region::Pin);
         let login = poster_batch(7, POSTER, &poster_rows());
         window
             .observe(Phase::Pre, &login)
             .expect("the login's event is the poster's");
+        // The drain reached the queue and read the login's rows, so the boundary
+        // seals and the post may go out.
+        window
+            .require_boundary()
+            .expect("the login's membership was consumed before the post");
         assert!(
             !window.satisfied(),
             "the login's membership event was credited as the activate's"
@@ -861,9 +1068,16 @@ mod tests {
     /// window the drain never answered leaves the boundary at the quiet period,
     /// which is the Ferroan region's answer — it queues the rows on the (368)
     /// alone.
+    ///
+    /// The two halves are the two seals. A quiet period on the Ferroan region
+    /// seals, because nothing was queued at login and a poll the region held and
+    /// never woke says the queue was empty; an answered batch on the C# region
+    /// that carried no membership event does not seal, because that region
+    /// queues the poster's rows at the login and a batch without them means the
+    /// drain read something else or read nothing the rows were in.
     #[test]
     fn the_boundary_is_the_batch_and_the_quiet_period_has_none() {
-        let quiet = QueueWindow::new(POSTER, GROUP_ID, GROUP_NAME);
+        let mut quiet = QueueWindow::new(POSTER, GROUP_ID, GROUP_NAME, Region::Ferroan);
         assert_eq!(quiet.boundary, None, "an unanswered queue has a boundary");
         assert_eq!(quiet.ack(), None, "the first poll would carry an ack");
         assert!(!quiet.satisfied(), "an unanswered queue is satisfied");
@@ -872,8 +1086,16 @@ mod tests {
             word.contains("parked"),
             "the quiet period's word does not say the poll was parked: {word}"
         );
+        assert!(
+            word.contains("Ferroan"),
+            "the quiet period's word does not say whose queue it was: {word}"
+        );
+        quiet
+            .require_boundary()
+            .expect("the Ferroan quiet period is the boundary's evidence");
+        assert!(quiet.sealed, "the quiet period did not seal");
 
-        let mut window = QueueWindow::new(POSTER, GROUP_ID, GROUP_NAME);
+        let mut window = QueueWindow::new(POSTER, GROUP_ID, GROUP_NAME, Region::Pin);
         let unrelated = EqBatch {
             id: 3,
             events: vec![EqMessage {
@@ -895,6 +1117,14 @@ mod tests {
             !window.satisfied(),
             "an unrelated event satisfied the window"
         );
+        let refused = window
+            .require_boundary()
+            .expect_err("an answered batch with no membership event sealed");
+        assert!(
+            refused.contains("batch(es) answered") && refused.contains("missing"),
+            "the refusal does not name what the drain proved: {refused}"
+        );
+        assert!(!window.sealed, "a refused boundary sealed anyway");
     }
 
     /// An event that is not the poster's, that carries no row for the group, or
@@ -929,7 +1159,7 @@ mod tests {
             ("no rows at all", poster_batch(5, POSTER, &[]), Phase::Pre),
         ];
         for (what, batch, phase) in cases {
-            let mut window = QueueWindow::new(POSTER, GROUP_ID, GROUP_NAME);
+            let mut window = QueueWindow::new(POSTER, GROUP_ID, GROUP_NAME, Region::Pin);
             let refused = window
                 .observe(phase, &batch)
                 .expect_err(&format!("{what} was not refused"));
@@ -938,10 +1168,146 @@ mod tests {
                 "{what} was refused with no reason: {refused:?}"
             );
             assert!(
+                !refused.contains("unsealed"),
+                "{what} was refused for the seal and not for the seed: {refused:?}"
+            );
+            assert!(
                 !window.satisfied() && window.rows() == 0,
                 "{what} was credited before it was refused"
             );
         }
+    }
+
+    /// The review's own reproduction, at the rule's own level. Two loopback
+    /// viewer circuits, one login event in the poster's queue before the test
+    /// began, its connection closed on every pre-activation poll, and then the
+    /// region reachable again after the activation packet with **no** membership
+    /// event added.
+    ///
+    /// The drain reached nothing, so the boundary carries no evidence and the
+    /// seal refuses; the post is not sent, and had it been, the batch read after
+    /// it would have been the login's own event credited as the activate's. Both
+    /// locks are asserted: the seal refuses before the post, and the window
+    /// refuses to credit afterwards, so a caller that skipped the seal cannot
+    /// pass on the login's event either.
+    #[test]
+    fn a_drain_that_reached_nothing_neither_seals_nor_credits() {
+        let mut window = QueueWindow::new(POSTER, GROUP_ID, GROUP_NAME, Region::Pin);
+        // Every poll the drain made was refused at the transport. The queue
+        // still holds the login's event; nothing was read from it.
+        for _ in 0..50 {
+            window.note_unreachable();
+        }
+        let refused = window
+            .require_boundary()
+            .expect_err("a drain that reached nothing sealed");
+        assert!(
+            refused.contains("50 poll(s) refused") && refused.contains("0 batch(es) answered"),
+            "the refusal does not name the drain's own counts: {refused}"
+        );
+        assert!(!window.sealed, "a refused boundary sealed anyway");
+        // The region becomes reachable after the post and sends the agent update
+        // and the title, with no membership event added: the queue answers with
+        // the login's event, which is not the activate's.
+        let login = poster_batch(11, POSTER, &poster_rows());
+        let credited = window
+            .observe(Phase::Post, &login)
+            .expect_err("the login's event was credited after the post");
+        assert!(
+            credited.contains("unsealed"),
+            "the refusal is not the seal's: {credited}"
+        );
+        assert!(
+            !window.satisfied() && window.rows() == 0,
+            "the unsealed window credited the login's rows"
+        );
+        // The refusal stands on a second call: nothing about the queue changed
+        // between the two, and a seal that succeeded the second time would let a
+        // caller retry its way past the check.
+        assert!(
+            window.require_boundary().is_err(),
+            "the seal succeeded on retry"
+        );
+    }
+
+    /// The Ferroan separate case, four ways. The region queues nothing at login,
+    /// so the evidence is that the queue was reached: a drain whose polls were
+    /// held and never woke seals on the quiet period and a post-side event
+    /// credits; a drain whose polls were every one refused does not seal, because
+    /// a refusal is not evidence of an empty queue; and one answer of either kind
+    /// carries the seal whatever refusals came beside it, a batch or a `NoEvents`
+    /// alike, so a blip mid-drain fails nothing. The fourth case is the one the
+    /// first form of the rule got wrong: it read the *batch* count rather than
+    /// the answer count, so a drain that had been answered with `NoEvents` and
+    /// had one refusal along the way refused too, failing a run whose queue had
+    /// plainly been reached.
+    #[test]
+    fn the_ferroan_quiet_period_seals_and_a_refused_poll_does_not() {
+        let mut held = QueueWindow::new(POSTER, GROUP_ID, GROUP_NAME, Region::Ferroan);
+        held.require_boundary()
+            .expect("the Ferroan quiet period sealed");
+        assert!(held.sealed);
+        let activate = poster_batch(12, POSTER, &poster_rows());
+        held.observe(Phase::Post, &activate)
+            .expect("the Ferroan post-side event is the poster's");
+        assert!(held.satisfied(), "the Ferroan window never closed");
+        assert_eq!(
+            held.rows(),
+            2,
+            "the Ferroan rows were not the block's count"
+        );
+
+        let mut refused = QueueWindow::new(POSTER, GROUP_ID, GROUP_NAME, Region::Ferroan);
+        refused.note_unreachable();
+        let word = refused
+            .require_boundary()
+            .expect_err("a refused Ferroan poll sealed");
+        assert!(
+            word.contains("never reached"),
+            "the refusal does not say the queue was not reached: {word}"
+        );
+        assert!(!refused.sealed);
+
+        // One refusal along the way, and a batch answered: the queue was reached
+        // after all, so the boundary seals on the batch. `drain` counts the
+        // answer and then folds the batch in, and the test does the same.
+        let mut mixed = QueueWindow::new(POSTER, GROUP_ID, GROUP_NAME, Region::Ferroan);
+        mixed.note_unreachable();
+        mixed.note_answered();
+        mixed
+            .observe(
+                Phase::Pre,
+                &EqBatch {
+                    id: 4,
+                    events: vec![],
+                },
+            )
+            .expect("an empty batch is not a refusal");
+        mixed
+            .require_boundary()
+            .expect("an answered batch reached the queue whatever else was refused");
+
+        // The case the batch count missed. The region answered with `NoEvents`
+        // and nothing else, after one refusal: no batch was consumed, so a rule
+        // reading the batch count refuses, while the queue was answered and the
+        // rule reading the answer count seals. The refusal came before the
+        // answer, which is the order a reconnecting region produces.
+        let mut nothing = QueueWindow::new(POSTER, GROUP_ID, GROUP_NAME, Region::Ferroan);
+        nothing.note_unreachable();
+        nothing.note_answered();
+        assert_eq!(nothing.consumed(), 0, "the drain consumed no batch");
+        nothing
+            .require_boundary()
+            .expect("an answered NoEvents reached the queue whatever else was refused");
+        assert!(nothing.sealed);
+        // And the order the other way proves the same thing: the answer is what
+        // carries the seal, not the refusal's position beside it.
+        let mut after = QueueWindow::new(POSTER, GROUP_ID, GROUP_NAME, Region::Ferroan);
+        after.note_answered();
+        after.note_unreachable();
+        after
+            .require_boundary()
+            .expect("an answer before a refusal still reached the queue");
     }
 
     /// The title line is read from the block the pin writes: three lines,

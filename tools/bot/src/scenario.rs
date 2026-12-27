@@ -1903,7 +1903,11 @@ async fn cross_arrival(
                         }
                     }
                 }
-                Ok(Err(crate::caps::EqPollError::Retry)) => {}
+                // A refused poll and an answered-empty one alike: this loop
+                // wants the crossing hint, not proof of the queue's contents.
+                Ok(Err(
+                    crate::caps::EqPollError::Retry | crate::caps::EqPollError::Unreachable,
+                )) => {}
                 Ok(Err(crate::caps::EqPollError::Stop)) => polling = false,
                 Ok(Err(crate::caps::EqPollError::Fatal(text))) => return Err(text),
                 Err(_) => return Err("event queue poll stopped".to_string()),
