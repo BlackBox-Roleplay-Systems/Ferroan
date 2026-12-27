@@ -53,12 +53,17 @@
 //! runs on.
 //!
 //! The third covers what the recording's fifteen requests have in common and so
-//! cannot separate: every one of them arrives from the owner's own viewer, at
-//! its own address, under a user agent carrying the `SecondLife` mark, to a
-//! presence the arrival made a root. A port that dropped any one of the pin's
-//! four guards would still answer all fifteen, so the third test takes one guard
-//! away at a time and asks the same `llSetContentType(id, 1)` the recording's
-//! passing case asks.
+//! cannot separate: every one of them arrives under a user agent carrying the
+//! `SecondLife` mark, to one owner presence the oracle requires to be present,
+//! not a child and not deleted, whose viewer sits at the address its circuit
+//! published. The pin's fifth read the recording does separate, by a pair:
+//! twelve of the fifteen arrive from a stranger's address, and the HTML call
+//! there stores `text/plain`; three arrive from the owner's own viewer address,
+//! and the HTML call there stores `text/html`. A port that dropped any one of
+//! the first four guards would still answer all fifteen, so the third test takes
+//! one guard away at a time, sends the request from the owner's own address so
+//! the fifth still passes, and asks the same `llSetContentType(id, 1)` the
+//! recording's passing case asks.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -1168,18 +1173,22 @@ async fn stored_content_type(
 
 /// The owner test's four refusals, which the recording cannot reach.
 ///
-/// Every one of the fifteen recorded requests arrives from the owner's own
-/// viewer, at the address its circuit published, under a user agent carrying the
-/// `SecondLife` mark, to a presence the arrival made a root — so a port that
-/// dropped any one of the pin's four guards would still answer all fifteen as
-/// the pin answers them, and the recording alone would not tell the two apart.
-/// Each row below takes one guard away and asks the same `llSetContentType(id,
-/// 1)` the recording's third case asks; each must keep the table's default
-/// `text/plain`, because the pin stores `text/html` only when the whole test
-/// passes and after it has already stored the table's answer (LSLSystemAPI.cs
-/// 15371-15373 and 15376-15391). The last row is the control: the same call on
-/// the same seat and the same request stores `text/html`, which is the
-/// recording's own third case and the one its digest fixes.
+/// Every one of the fifteen recorded requests arrives under a user agent
+/// carrying the `SecondLife` mark, to one owner presence the oracle requires to
+/// be present, not a child and not deleted, whose viewer sits at the address its
+/// circuit published — so a port that dropped any one of the pin's first four
+/// reads would still answer all fifteen as the pin answers them. The fifth read
+/// the recording does separate, and by a pair: twelve of the fifteen arrive from
+/// a stranger's address, and the HTML call there stores `text/plain`; three
+/// arrive from the owner's own viewer address, and the HTML call there stores
+/// `text/html`. Each row below takes one of the first four guards away, sends
+/// the request from the owner's own address so the fifth still passes, and asks
+/// the same `llSetContentType(id, 1)` the recording's third case asks; each must
+/// keep the table's default `text/plain`, because the pin stores `text/html` only
+/// when the whole test passes and after it has already stored the table's answer
+/// (LSLSystemAPI.cs 15371-15373 and 15376-15391). The last row is the control:
+/// the same call on the same seat and the same request stores `text/html`, which
+/// is the recording's own third case and the one its digest fixes.
 ///
 /// These rows assert a ported rule against the pin's source, not against a
 /// recording: the pin answers them the same way for every row, because each row
