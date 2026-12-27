@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
 //! Q512's replay of `fixtures/script-oracle/ossl-attach.txt` against Ferroan.
 //!
 //! The recording is what the pin's gate and its `AttachmentsModule` did to the
@@ -189,11 +192,11 @@ const OA_SKIPPED: [(&str, &str); 7] = [
 const OA_UNDRIVEN: [(&str, &str); 3] = [
     (
         "allow-drop-ground",
-        "the script's own attach leaves no from-item on this path, so the pin's temp guard refuses the drop and the object stays worn — the Q571c gap",
+        "the script's own attach writes no from-item on Ferroan's path, so the pin's guard at `AttachmentsModule.cs` 845 refuses on this side and the object stays worn, where the section records it landed at `worn 0` — the Q571c gap",
     ),
     (
         "allow-drop-at",
-        "the same wear and the same refusal, on the positioned drop",
+        "the same wear and the same refusal on Ferroan's side, on the positioned drop",
     ),
     (
         "allow-detach-present",
