@@ -26,8 +26,18 @@ namespace Ferroan.ScriptOracle;
 /// under the same lock before running anything (1724-1732). A post made on another thread can therefore be
 /// consumed before the callback taps: `llRequestAgentData` dispatches its lookup on the thread pool
 /// (LSLSystemAPI.cs 16780) and the reply comes back through PhloxEngine.cs 2137-2160. The tap therefore also observes
-/// where a consumed post still is — the script's own queue and its running event (TapDrained) — and
-/// CheckRunning gives the callback its turn, bounded, before it stops the run.
+/// where a consumed post still is — the script's own queue and its running event (TapDrained).
+/// </para>
+/// <para>
+/// The callback's own scan is not enough on its own: the take at 1724-1732 runs inside a DoWork pass, after
+/// that pass's taps, so a post landing between them is in the scheduler's local batch when the callback scans —
+/// in neither the pending list nor the script's state — and the review of e3ffdd833b forced that ordering with
+/// scheduling barriers and stopped `agent-data` on an unseen DATASERVER. Each pump pass therefore reads the
+/// hook's call count before its taps (ScanBaseline), and CheckRunning's bounded wait re-observes through
+/// TapDrained whenever that count has moved since: a post since the scan is the one thing that can have been
+/// consumed unseen, so the observation is synchronized with the removal. The check keeps its teeth — an event
+/// that ran and cleared before any observation named it, and an event that ran with no post since the scan,
+/// are still named when the wait runs out.
 /// </para>
 /// </summary>
 internal sealed class EventTap
@@ -44,6 +54,11 @@ internal sealed class EventTap
     private readonly List<PostedEvent> m_order = new();
     private readonly List<string> m_sawLog = new();
     private int m_hookCalls;
+
+    /// <summary>The hook count as the last pump pass read it before its taps: the gate
+    /// <see cref="CheckRunning" /> opens its re-observation on is a post since this
+    /// number (Q853's review).</summary>
+    private int m_hookCallsAtScan;
     private readonly List<int> m_changedMasks = new();
 
     /// <summary>
@@ -92,7 +107,9 @@ internal sealed class EventTap
     }
 
     /// <summary>How many times the scheduler called the hooked work-arrived callback: a post the
-    /// hook never saw did not go through it, and a sensor failure quotes this number.</summary>
+    /// hook never saw did not go through it, a sensor failure quotes this number, and a count
+    /// that has moved since the pass's baseline is what opens <see cref="CheckRunning" />'s
+    /// re-observation.</summary>
     public int HookCalls => Volatile.Read(ref m_hookCalls);
 
     /// <summary>Every event the tap first saw in the pending list, in order, with the thread that saw it.</summary>
@@ -234,9 +251,19 @@ internal sealed class EventTap
     private bool GroupPassOnce(IReadOnlyList<EventTap> group)
     {
         object l = m_loaderWork.Invoke(m_loader, null);
-        foreach (EventTap tap in group) tap.Tap();
+        foreach (EventTap tap in group)
+        {
+            tap.ScanBaseline();
+            tap.Tap();
+        }
+
         Program.LanesDrained(m_h.Engine);
-        foreach (EventTap tap in group) tap.Tap();
+        foreach (EventTap tap in group)
+        {
+            tap.ScanBaseline();
+            tap.Tap();
+        }
+
         object e = m_exeWork.Invoke(m_exe, null);
         foreach (EventTap tap in group) tap.CheckRunning();
         return Pending(l) || Pending(e);
@@ -245,6 +272,9 @@ internal sealed class EventTap
     /// <summary>One DoWork of the execution scheduler alone.</summary>
     public void ExePass()
     {
+        // No ScanBaseline here: this pass taps nothing, so the number CheckRunning's
+        // gate reads is the last pump pass's, and a post this pass consumes is a post
+        // since that scan — the gate opens on it, as it should.
         m_exeWork.Invoke(m_exe, null);
         CheckRunning();
     }
@@ -252,6 +282,7 @@ internal sealed class EventTap
     private bool PumpOnce()
     {
         object l = m_loaderWork.Invoke(m_loader, null);
+        ScanBaseline();
         Tap();
         // The wait `GroupPassOnce` makes, for a tap that pumps alone. An object event
         // the scene raises reaches the scheduler through a thread pool work item per
@@ -265,11 +296,17 @@ internal sealed class EventTap
         // no wait between the script's own call and the pump. The wait costs nothing
         // where no post is in flight, which is every pass of a set that raises none.
         Program.LanesDrained(m_h.Engine);
+        ScanBaseline();
         Tap();
         object e = m_exeWork.Invoke(m_exe, null);
         CheckRunning();
         return Pending(l) || Pending(e);
     }
+
+    /// <summary>Reads the hook's call count as the pass's baseline: from here on, a post
+    /// moves the count, and <see cref="CheckRunning" />'s wait re-observes on a count that
+    /// has moved — the posts a pass's taps could have consumed unseen (Q853's review).</summary>
+    private void ScanBaseline() => Volatile.Write(ref m_hookCallsAtScan, Volatile.Read(ref m_hookCalls));
 
     private void Tap()
     {
@@ -309,10 +346,11 @@ internal sealed class EventTap
     /// <see cref="ChangedMasks" />: those three are what a recording set writes down,
     /// and an event observed here was not in the pending list when the tap's own scan
     /// ran, so counting it there would change what the run records. What it owes is
-    /// <see cref="CheckRunning" />, which waits for the work-arrived callback to reach
-    /// this method and then answers from <c>m_seen</c> — and it does not answer for
-    /// itself, so an event that reached neither the pending list nor this script's own
-    /// state is still the one that stops the run.
+    /// <see cref="CheckRunning" />, which answers from <c>m_seen</c>: the wait reaches
+    /// this method again on every post since the pass's baseline, so a consumed post the
+    /// callback's own scan missed is observed here before the run stops on it — and an
+    /// event that reached neither the pending list nor this script's own state is still
+    /// the one that stops the run.
     /// </para>
     /// </summary>
     private void TapDrained()
@@ -369,16 +407,28 @@ internal sealed class EventTap
         if (seen) return;
         // The work-arrived callback runs on the thread that posted, after PostEvent
         // released the queue's lock (PhloxExecutionScheduler.cs 754-759), so it can
-        // reach the tap after this pass has consumed the post and started it. Give
-        // that thread its turn, bounded, and answer from what it observed. The wait
-        // is not an observation of its own: nothing here wraps the event, so an event
-        // that no post made visible — the one this check exists to stop the run on —
-        // is still named (Q853's review).
+        // reach the tap after this pass has consumed the post and started it — and the
+        // take at 1724-1732 runs inside the pass, after its taps, so the callback's own
+        // scan can complete while the post is in the scheduler's local batch, in no
+        // place a tap reads (the review of e3ffdd833b, forced with scheduling barriers).
+        // The wait therefore re-observes on every post since the pass's baseline: the
+        // count is the one signal that a post may have been consumed unseen, and
+        // TapDrained reads where a consumed post still is — the script's own queue and
+        // its running event — under the same two locks in the same order Tap takes them.
+        // An event with no post since the baseline keeps the gate closed, and an event
+        // that ran and cleared before any observation named it is named when the wait
+        // runs out: the check for a missed event stays (Q853's review).
         DateTime until = DateTime.UtcNow + UnseenGrace;
         while (DateTime.UtcNow < until)
         {
             Thread.Sleep(1);
-            lock (queue) seen = m_seen.Contains(running);
+            lock (queue)
+            {
+                seen = m_seen.Contains(running);
+                if (!seen && Volatile.Read(ref m_hookCalls) != m_hookCallsAtScan) TapDrained();
+                seen = m_seen.Contains(running);
+            }
+
             if (seen) return;
         }
         throw new InvalidOperationException(
