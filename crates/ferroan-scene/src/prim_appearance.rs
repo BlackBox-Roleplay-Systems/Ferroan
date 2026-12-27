@@ -1063,11 +1063,14 @@ pub(crate) fn apply_edit(part: &mut ObjectPart, edit: &AppearanceEdit) -> Appear
                 changed: crate::changed::CHANGED_SHAPE,
             }
         }
-        // The same eighteen fields, the same `ScheduleFullUpdate`, and neither
-        // of the two side effects: `UpdateSlice` (`SceneObjectPart.cs`
-        // 5244-5289) sets no `Rezzed` and fires no changed event, and the two
-        // fields it moves are already the only ones the block differs in, so
-        // `apply_shape` writes them and nothing else moved.
+        // The same eighteen fields, the same `ScheduleFullUpdate` — which
+        // `UpdateSlice` (`SceneObjectPart.cs` 5244-5289) offers only where the
+        // pair moved, and `set_prim_slice` answers `None` where it did not, so
+        // an edit that reaches this arm is always one that moved and `full` is
+        // never an offer the pin would not make — and neither of the two side
+        // effects: `UpdateSlice` sets no `Rezzed` and fires no changed event,
+        // and the two fields it moves are already the only ones the block
+        // differs in, so `apply_shape` writes them and nothing else moved.
         AppearanceEdit::Slice { fields, .. } => {
             apply_shape(&mut part.shape, fields);
             AppearanceEffect {
