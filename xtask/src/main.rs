@@ -2179,6 +2179,8 @@ mod tests {
             "       cargo xtask live run set-appearance grid --physics basicphysics\n",
             "       cargo xtask live run attach grid --physics basicphysics\n",
             "       cargo xtask live run attach grid --region ferroan --physics basicphysics\n",
+            "       cargo xtask live run group-activate grid --region ferroan\n",
+            "       cargo xtask live run group-activate grid --physics basicphysics\n",
             "       cargo xtask live run login grid --region ferroan\n",
             "       cargo xtask live run limits grid --region ferroan\n",
             "       cargo xtask live run caps grid [--region ferroan]\n",

@@ -236,7 +236,9 @@ async fn wait_physics(
                     return Ok(());
                 }
             }
-            Err(EqPollError::Retry) => {}
+            // Either kind of empty answer keeps the wait going: this loop wants
+            // the event and not proof of what the queue holds.
+            Err(EqPollError::Retry | EqPollError::Unreachable) => {}
             Err(EqPollError::Stop) => {
                 return Err("event queue closed before ObjectPhysicsProperties".into());
             }
