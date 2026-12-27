@@ -54,7 +54,12 @@
 //   Source/OpenSim.Region.CoreModules/Framework/InventoryAccess/InventoryAccessModule.cs
 //     (`CapsUpdateInventoryItemAsset` 322-420)
 //   Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs
-//     (`CapsUpdateItemAsset` 743-757, the agent arm)
+//     (`CapsUpdateItemAsset` 743-757, the agent arm, and
+//      `StoreScriptCompileTarget` 721-731 with `SaveTargetHere` 314-315 and
+//      `ScriptEngineCodeFor` 294-308)
+//   Source/OpenSim.Framework/ScriptCompileTarget.cs
+//     (`ScriptCompileTargets` 39-166, the target a save keeps in the item's
+//      flags, and `ScriptEngineChoices` 187-262)
 //   Source/OpenSim.Framework.Servers.HttpServer/SimpleOSDMapHandler.cs (`Handle` 88-133)
 //   Source/OpenSim.Framework.Servers.HttpServer/SimpleBinaryHandler.cs (`Handle` 88-152)
 //   Source/OpenSim.Capabilities/LLSDHelpers.cs (`SerialiseLLSDReply` 39-53)
@@ -101,6 +106,7 @@ use ferroan_scene::{
     ViewerAlert,
     money::{MoneyModule, UploadMoney},
 };
+use ferroan_scripting::apply_save_target;
 use ferroan_services::{Asset, content_type};
 use ferroan_types::{PERM_COPY, PERM_MODIFY};
 use uuid::Uuid;
@@ -247,6 +253,13 @@ struct PendingSave {
     peer: Option<std::net::IpAddr>,
     expires: Instant,
     storing: bool,
+    /// The compile target the offer's map named, `compileTarget` in
+    /// `UpdateInventoryItemAsset` (`UpdateItemAsset.cs` 59 and 68-69), which
+    /// 127's closure carries to `ItemUpdated` (163-170) and
+    /// `Scene.CapsUpdateItemAsset` (755-756) hands to
+    /// `StoreScriptCompileTarget`. `None` is the pin's null: the field was
+    /// absent, or the cap was not the script's, and neither stores a target.
+    compile_target: Option<String>,
 }
 
 pub struct FetchCaps {
@@ -1178,13 +1191,23 @@ impl FetchCaps {
         }
         let item_id = body.get("item_id").as_uuid();
         let task_id = body.get("task_id").as_uuid();
-        // 67-69 reads `target` for a script only and carries it to
+        // 67-69 reads `target` for a script only — the cap's own asset type has
+        // to be `AssetType.LSLText` — and carries it to
         // `Scene.CapsUpdateItemAsset`, which stores it as the item's compile
         // target through `StoreScriptCompileTarget` (`Scene.Inventory.cs`
-        // 718-733) once the save succeeds. Ferroan has no
-        // `ScriptCompileTargets` port, so the field is read and dropped;
-        // `docs/found/Q857.md` records it.
-        let _compile_target = body.get("target").as_str();
+        // 721-731) once the save succeeds. `TryGetValue` makes the field's
+        // presence the difference between a target and no target, so `has` is
+        // the test and not `as_str`: an absent field is the pin's null (59),
+        // which 101-102 leaves the flags alone, while a field carrying any text
+        // at all reaches the rule.
+        //
+        // `AsString()` (69) is total, and every coercion but a string, a URI and
+        // a binary one gives text no rule can read: digits, `1`/`0`, `true`, a
+        // date or a UUID form. `as_str` empties those and a binary field with
+        // them, which parses to no Lua target either way, so the string form is
+        // all this field needs.
+        let compile_target = (asset_type == SAVE_ASSET_LSL_TEXT && body.has("target"))
+            .then(|| body.get("target").as_str().to_owned());
         // 73-80: a request that names no item is the pin's first refusal, and
         // its `identifier` is `UUID.Zero` rather than the item's.
         if item_id.is_nil() {
@@ -1245,6 +1268,7 @@ impl FetchCaps {
             peer: exchange.peer,
             expires: Instant::now() + SAVE_TTL,
             storing: false,
+            compile_target,
         };
         let mut slots = self
             .save
@@ -1377,6 +1401,7 @@ impl FetchCaps {
                 peer: slots[index].peer,
                 expires: slots[index].expires,
                 storing: true,
+                compile_target: slots[index].compile_target.clone(),
             };
             // 418's `Stop()`: the path is consumed before the save runs, so a
             // second POST misses and the entry leaves on the guard's drop.
@@ -1547,6 +1572,15 @@ impl FetchCaps {
         if let Some(client) = &self.inventory {
             let _ = client.update_item(&item).await;
         }
+        // 755-756: the scene stores the compile target the offer read once the
+        // module has answered. Its `!newAssetId.IsZero()` half is always true —
+        // 419 answers `asset.FullID`, the id `CreateAsset` minted
+        // (`Scene.Inventory.cs` 1650-1657), and every refusal above returned
+        // before it — so the target the offer carried is all that decides.
+        if let Some(target) = &pending.compile_target {
+            self.store_script_compile_target(pending.agent_id, pending.item_id, target)
+                .await;
+        }
         // 449-456: `LLSDAssetUploadComplete` with the stored asset, the item
         // the save repointed and `state` "complete"; `error` stays null and
         // the four mask fields keep the class default 0.
@@ -1559,6 +1593,43 @@ impl FetchCaps {
         map.insert("new_everyone_mask", 0);
         map.insert("inventory_item_flags", 0);
         save_llsd(map)
+    }
+
+    /// `Scene.StoreScriptCompileTarget` (`Scene.Inventory.cs` 721-731): keep the
+    /// compile target a script save named in the item's own flags, where
+    /// [`apply_save_target`] puts it.
+    ///
+    /// 723 re-reads the item from the service rather than reusing the copy the
+    /// save just wrote, so the flags this starts from are the ones the service
+    /// holds, and 724-725 leaves every kind of item but a script alone. 726
+    /// applies the rule, 727-728 writes nothing when the rule changed no bit —
+    /// so a save that names the target an item already carries costs no second
+    /// write — and 729-730 stores the item with the flags it now has.
+    ///
+    /// The pin's region hands the rule its own engine-name function
+    /// (`ScriptEngineCodeFor` 294-308) and filters an "engine:" target through
+    /// `SaveTargetHere` (314-315) on a region that keeps no engine choices.
+    /// Ferroan reads no door for `[Startup] ScriptEngineChoice`, whose code
+    /// default is `true` (`Scene.cs` 433) and which the shipped ini sets `true`
+    /// (`RegionServerDefaults.ini` 336), so the target reaches the rule as it is
+    /// and the rule answers engine names from its table alone.
+    async fn store_script_compile_target(&self, agent: Uuid, item_id: Uuid, target: &str) {
+        let Some(client) = &self.inventory else {
+            // No inventory service: 723 finds no item and 724-725 return.
+            return;
+        };
+        let Some(mut item) = client.get_item(agent, item_id).await.ok().flatten() else {
+            return;
+        };
+        if item.inv_type != SAVE_INV_LSL {
+            return;
+        }
+        let flags = apply_save_target(item.flags, Some(target));
+        if flags == item.flags {
+            return;
+        }
+        item.flags = flags;
+        let _ = client.update_item(&item).await;
     }
 
     /// Whether `agent` is a presence in the region's scene: the lookup
@@ -4413,15 +4484,31 @@ mod tests {
 
     /// What the mock inventory answers `GETITEM` with. A save reads the item
     /// twice — at the offer (`UpdateItemAsset.cs` 145-155 through
-    /// `ItemAssetType`) and at the save (`InventoryAccessModule.cs` 324-334)
-    /// — so the harness answers a queue and a test can make the two reads
-    /// differ.
+    /// `ItemAssetType`) and at the save (`InventoryAccessModule.cs` 324-334) —
+    /// and a third time when the offer named a compile target, because
+    /// `StoreScriptCompileTarget` (`Scene.Inventory.cs` 723) re-reads it to put
+    /// the target in its flags. So the harness answers a queue and a test can
+    /// make the reads differ.
     #[derive(Clone, Copy, Debug)]
     enum SaveItem {
-        /// The agent's own notecard: asset type and inventory type both 7.
+        /// The agent's own notecard: asset type and inventory type both 7, and
+        /// no flags.
         Notecard,
-        /// The agent's own script: both 10.
+        /// The agent's own script: both 10, and no flags — the shape both
+        /// recorded script cases carry.
         Script,
+        /// A script a previous save already marked Lua: the subtype 1 in the low
+        /// byte (`ScriptCompileTarget.Luau`), which a save naming "luau" again
+        /// leaves as it is (727-728).
+        ScriptLuau,
+        /// A script carrying a saved engine choice: `ScriptEngineChoices`
+        /// number 1 — YEngine — in bits 25 to 27, which a save naming a Lua
+        /// target clears and one naming an engine replaces.
+        ScriptEngine,
+        /// A script's asset type under another inventory type: the item the
+        /// script cap admits and `StoreScriptCompileTarget` (724-725) leaves
+        /// alone, the recording's `an-inconsistent-item` under the script's cap.
+        ScriptOfAnotherType,
         /// An item another agent owns, which the owner filter refuses as a
         /// missing one (`UpdateItemAsset.cs` 150).
         OtherOwned,
@@ -4437,12 +4524,19 @@ mod tests {
         Refused,
     }
 
+    /// `ScriptEngineChoices.YEngine` shifted into the choice bits: the flags a
+    /// script carries once a save named that engine.
+    const SCRIPT_ENGINE_FLAGS: u32 = 1 << 25;
+    /// The Lua subtype in the low byte, `ScriptCompileTargets.SubtypeMask`'s
+    /// only value a Lua script takes.
+    const SCRIPT_LUAU_FLAGS: u32 = 1;
+
     /// One `GETITEM` answer. The two type fields stand at the pin's own
     /// numbers — `AssetType.Notecard` and `InventoryItemBase.Notecard` 7,
     /// `AssetType.LSLText` and `InventoryItemBase.LSL` 10 — so the cap's type
     /// check and the save's switch read what the pin would.
     fn save_item_row(kind: SaveItem) -> String {
-        let (asset_type, inv_type, owner, permissions, name, description) = match kind {
+        let (asset_type, inv_type, owner, permissions, name, description, flags) = match kind {
             SaveItem::Notecard => (
                 7,
                 7,
@@ -4450,6 +4544,7 @@ mod tests {
                 SAVE_EDIT_MASK,
                 "the notecard",
                 "what it says",
+                0,
             ),
             SaveItem::Script => (
                 10,
@@ -4458,6 +4553,34 @@ mod tests {
                 SAVE_EDIT_MASK,
                 "the script",
                 "what it does",
+                0,
+            ),
+            SaveItem::ScriptLuau => (
+                10,
+                10,
+                save_agent(),
+                SAVE_EDIT_MASK,
+                "the script",
+                "what it does",
+                SCRIPT_LUAU_FLAGS,
+            ),
+            SaveItem::ScriptEngine => (
+                10,
+                10,
+                save_agent(),
+                SAVE_EDIT_MASK,
+                "the script",
+                "what it does",
+                SCRIPT_ENGINE_FLAGS,
+            ),
+            SaveItem::ScriptOfAnotherType => (
+                10,
+                7,
+                save_agent(),
+                SAVE_EDIT_MASK,
+                "the script",
+                "what it does",
+                0,
             ),
             SaveItem::OtherOwned => (
                 7,
@@ -4466,6 +4589,7 @@ mod tests {
                 SAVE_EDIT_MASK,
                 "a stranger's notecard",
                 "not ours",
+                0,
             ),
             SaveItem::WrongType => (
                 6,
@@ -4474,10 +4598,11 @@ mod tests {
                 SAVE_EDIT_MASK,
                 "an object",
                 "not a note",
+                0,
             ),
             // A notecard of the agent's own, without `Modify` or `Copy`: the
             // type the notecard cap offers, which the offer admits and
-            // `CanEditNotecard` (1465-1470) then refuses.
+            // `CanEditNotecard` (1466-1471) then refuses.
             SaveItem::NoEdit => (
                 7,
                 7,
@@ -4485,6 +4610,7 @@ mod tests {
                 ferroan_types::PERM_TRANSFER,
                 "a locked notecard",
                 "read only",
+                0,
             ),
             // The same locked item as a script, which is the shape
             // `CanViewScript`'s bits (2122-2124) refuse and its administrator
@@ -4496,10 +4622,11 @@ mod tests {
                 ferroan_types::PERM_TRANSFER,
                 "a locked script",
                 "read only",
+                0,
             ),
             // `Refused` never reaches a row: the mock answers it with a false
             // result and no `item` element.
-            SaveItem::Refused => (7, 7, save_agent(), SAVE_EDIT_MASK, "", ""),
+            SaveItem::Refused => (7, 7, save_agent(), SAVE_EDIT_MASK, "", "", 0),
         };
         save_item_xml(
             save_old_asset(),
@@ -4510,13 +4637,16 @@ mod tests {
             permissions,
             name,
             description,
+            flags,
         )
     }
 
-    /// The item a recorded case seeded, in the fields the two reads use. The
+    /// The item a recorded case seeded, in the fields the reads use. The
     /// old asset id is not in the recording — the oracle labels it — so the
     /// replay hands the row one of its own, and nothing compared depends on
-    /// which.
+    /// which. The flags are the recording's own: every recorded case carries 0,
+    /// which is why both recorded script cases start and finish with no target
+    /// in them.
     #[derive(Clone, Debug)]
     struct RecordedItem {
         id: Uuid,
@@ -4526,6 +4656,7 @@ mod tests {
         permissions: u32,
         name: String,
         description: String,
+        flags: u32,
     }
 
     /// A `GETITEM` answer: one of the kinds above, or a row of the pinned
@@ -4546,9 +4677,10 @@ mod tests {
         permissions: u32,
         name: &str,
         description: &str,
+        flags: u32,
     ) -> String {
         format!(
-            r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><item type="List"><AssetID>{old}</AssetID><AssetType>{asset_type}</AssetType><BasePermissions>1</BasePermissions><CreationDate>1700000000</CreationDate><CreatorId>the creator</CreatorId><CreatorData>creator-data</CreatorData><CurrentPermissions>{permissions}</CurrentPermissions><Description>{description}</Description><EveryOnePermissions>4</EveryOnePermissions><ExperienceID>{experience}</ExperienceID><Flags>0</Flags><Folder>{folder}</Folder><GroupID>00000000-0000-0000-0000-000000000000</GroupID><GroupOwned>False</GroupOwned><GroupPermissions>8</GroupPermissions><ID>{item}</ID><InvType>{inv_type}</InvType><Name>{name}</Name><NextPermissions>16</NextPermissions><Owner>{owner}</Owner><SalePrice>0</SalePrice><SaleType>0</SaleType></item></ServerResponse>"#,
+            r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><item type="List"><AssetID>{old}</AssetID><AssetType>{asset_type}</AssetType><BasePermissions>1</BasePermissions><CreationDate>1700000000</CreationDate><CreatorId>the creator</CreatorId><CreatorData>creator-data</CreatorData><CurrentPermissions>{permissions}</CurrentPermissions><Description>{description}</Description><EveryOnePermissions>4</EveryOnePermissions><ExperienceID>{experience}</ExperienceID><Flags>{flags}</Flags><Folder>{folder}</Folder><GroupID>00000000-0000-0000-0000-000000000000</GroupID><GroupOwned>False</GroupOwned><GroupPermissions>8</GroupPermissions><ID>{item}</ID><InvType>{inv_type}</InvType><Name>{name}</Name><NextPermissions>16</NextPermissions><Owner>{owner}</Owner><SalePrice>0</SalePrice><SaleType>0</SaleType></item></ServerResponse>"#,
             experience = save_experience(),
             folder = save_folder(),
         )
@@ -4650,6 +4782,17 @@ mod tests {
                 .collect()
         }
 
+        /// The `UPDATEITEM` forms, in the order the save made them: the
+        /// repointing at 416 and, when the offer named a compile target the
+        /// item's flags did not already carry, the write
+        /// `StoreScriptCompileTarget` (730) makes after it.
+        fn writes(&self) -> Vec<String> {
+            self.forms()
+                .into_iter()
+                .filter(|form| form_field(form, "METHOD") == "UPDATEITEM")
+                .collect()
+        }
+
         /// The one asset document the store posted.
         fn stored_asset(&self) -> Asset {
             let bodies: Vec<Vec<u8>> = self
@@ -4692,6 +4835,7 @@ mod tests {
                     row.permissions,
                     &row.name,
                     &row.description,
+                    row.flags,
                 ),
             }
         }
@@ -5130,15 +5274,26 @@ mod tests {
     /// from this handler's own answer; the test uses it as a request address,
     /// never as an expected value.
     async fn offered_save(rig: &SaveRig, cap: &str, peer: Option<std::net::IpAddr>) -> String {
+        offered_save_request(
+            rig,
+            cap,
+            peer,
+            save_request(save_item_id(), Uuid::nil(), ""),
+        )
+        .await
+    }
+
+    /// [`offered_save`] for a request the test builds itself, which is how a
+    /// test names a compile target: `offered_save` always names the empty one.
+    async fn offered_save_request(
+        rig: &SaveRig,
+        cap: &str,
+        peer: Option<std::net::IpAddr>,
+        request: Vec<u8>,
+    ) -> String {
         let answer = rig
             .caps
-            .handle(save_exchange(
-                save_agent(),
-                cap,
-                "/seed",
-                save_request(save_item_id(), Uuid::nil(), ""),
-                peer,
-            ))
+            .handle(save_exchange(save_agent(), cap, "/seed", request, peer))
             .await;
         assert_eq!(answer.status, StatusCode::OK);
         let reply = from_xml(&answer.body).unwrap();
@@ -5147,6 +5302,25 @@ mod tests {
         url.strip_prefix(&rig.base)
             .unwrap_or_else(|| panic!("the offer names a path under its own base: {url}"))
             .to_owned()
+    }
+
+    /// The bytes to the uploader path an offer named, and the save's completion.
+    /// The peer is the address the offer came from, which
+    /// `UpdateItemAsset.process` (398-402) compares against
+    /// `uploader.m_remoteAdress` (125), so it has to be the same one.
+    async fn saved(rig: &SaveRig, path: &str) -> Llsd {
+        let answer = rig
+            .caps
+            .handle(save_exchange(
+                save_agent(),
+                "",
+                path,
+                b"llsl text".to_vec(),
+                Some(std::net::IpAddr::from([127, 0, 0, 1])),
+            ))
+            .await;
+        assert_eq!(answer.status, StatusCode::OK);
+        from_xml(&answer.body).unwrap()
     }
 
     /// The whole path over the wire for a notecard: the offer names a fresh
@@ -5306,6 +5480,165 @@ mod tests {
         assert_eq!(stored.description, "what it does");
         assert_eq!(complete.get("new_asset").as_uuid(), stored.id);
         assert_eq!(complete.get("new_inventory_item").as_uuid(), save_item_id());
+    }
+
+    /// The compile target a script save named, kept in the item's flags
+    /// (`Scene.Inventory.cs` 721-731 over `ScriptCompileTarget.cs` 99-120).
+    ///
+    /// Both recorded script cases miss this. `script` names "mono", which
+    /// `Parse` (123-133) reads as no target and `WithTarget` (156-165) leaves the
+    /// flags at what they were; `script-without-a-target` names none at all, so
+    /// 101-102 returns. Each starts and finishes with flags 0 and 727-728
+    /// answers before either writes. The targets below are the ones the
+    /// editor's Lua entries send, and they change the flags.
+    ///
+    /// The mock answers `GETITEM` from a queue of seeded rows, so the re-read at
+    /// 723 hands back the item as it was seeded rather than as 416 repointed it,
+    /// and the second write carries the old asset id where the pin's service —
+    /// which stores at 416 before 723 reads — would carry the new one. The flags
+    /// are the field under test, and they are the item's own.
+    #[tokio::test]
+    async fn a_script_save_keeps_the_compile_target_the_editor_named() {
+        let loopback = std::net::IpAddr::from([127, 0, 0, 1]);
+        for (target, flags) in [
+            ("luau", 1u32),
+            ("lsl-luau", 0x0100_0000),
+            ("LUAU", 1),
+            ("  lsl-luau  ", 0x0100_0000),
+        ] {
+            let rig = save_rig(vec![SaveItem::Script; 3]).await;
+            let path = offered_save_request(
+                &rig,
+                "UpdateScriptAgent",
+                Some(loopback),
+                save_request(save_item_id(), Uuid::nil(), target),
+            )
+            .await;
+            let complete = saved(&rig, &path).await;
+            assert_eq!(complete.get("state").as_str(), "complete", "{target:?}");
+            let writes = rig.mock.writes();
+            assert_eq!(
+                writes.len(),
+                2,
+                "{target:?}: 416 repoints the item and 730 keeps its target"
+            );
+            assert_eq!(
+                form_field(&writes[0], "Flags"),
+                "0",
+                "{target:?}: 416 writes the flags the item had"
+            );
+            assert_eq!(
+                form_field(&writes[1], "ID"),
+                save_item_id().to_string(),
+                "{target:?}: 723 re-read the item the save repointed"
+            );
+            assert_eq!(
+                form_field(&writes[1], "Flags"),
+                flags.to_string(),
+                "{target:?}: 726 applied the rule and 729 stored what it gave"
+            );
+            // 449-456 answers the class default and reads neither the item nor
+            // its flags, so the completion names no target either.
+            assert_eq!(complete.get("inventory_item_flags").as_u64(), 0);
+        }
+    }
+
+    /// A script a previous save already marked Lua, saved as Lua again: 726 gives
+    /// the flags the item has and 727-728 returns, so the repointing is the only
+    /// write.
+    #[tokio::test]
+    async fn a_compile_target_an_item_already_carries_writes_nothing_a_second_time() {
+        let loopback = std::net::IpAddr::from([127, 0, 0, 1]);
+        let rig = save_rig(vec![SaveItem::ScriptLuau; 3]).await;
+        let path = offered_save_request(
+            &rig,
+            "UpdateScriptAgent",
+            Some(loopback),
+            save_request(save_item_id(), Uuid::nil(), "luau"),
+        )
+        .await;
+        let complete = saved(&rig, &path).await;
+        assert_eq!(complete.get("state").as_str(), "complete");
+        assert_eq!(rig.mock.writes().len(), 1, "726 changed no bit");
+    }
+
+    /// A script carrying a saved engine choice, over the rule's three outcomes
+    /// on a real item: a Lua target is kept and the choice goes with it
+    /// (115-119), an engine target replaces the choice and clears any Lua target
+    /// (104-113), and an engine target naming the engine the item already carries
+    /// changes nothing (727-728).
+    #[tokio::test]
+    async fn a_saved_engine_choice_is_cleared_replaced_or_already_there() {
+        let loopback = std::net::IpAddr::from([127, 0, 0, 1]);
+        for (target, flags) in [
+            // The Lua subtype survives the choice being cleared out of bits 25
+            // to 27, so the item ends at 1 rather than at nothing.
+            ("luau", Some("1")),
+            ("engine:InWorldz.Phlox", Some("67108864")),
+            ("engine:YEngine", None),
+        ] {
+            let rig = save_rig(vec![SaveItem::ScriptEngine; 3]).await;
+            let path = offered_save_request(
+                &rig,
+                "UpdateScriptAgent",
+                Some(loopback),
+                save_request(save_item_id(), Uuid::nil(), target),
+            )
+            .await;
+            let complete = saved(&rig, &path).await;
+            assert_eq!(complete.get("state").as_str(), "complete", "{target}");
+            let writes = rig.mock.writes();
+            match flags {
+                Some(flags) => {
+                    assert_eq!(writes.len(), 2, "{target}: 730 wrote the flags");
+                    assert_eq!(form_field(&writes[1], "Flags"), flags, "{target}");
+                }
+                None => assert_eq!(writes.len(), 1, "{target}: 727-728 returned"),
+            }
+        }
+    }
+
+    /// A script's asset type under another inventory type. The offer admits it,
+    /// because `ItemAssetType` (145-155) reads the asset type alone; the save's
+    /// switch falls through to the store with no permission check and no alert
+    /// (337); and `StoreScriptCompileTarget` (724-725) leaves the item alone,
+    /// because its `InvType` is not a script's. One write, the repointing.
+    #[tokio::test]
+    async fn a_compile_target_is_left_alone_on_an_item_that_is_not_a_script() {
+        let loopback = std::net::IpAddr::from([127, 0, 0, 1]);
+        let rig = save_rig(vec![SaveItem::ScriptOfAnotherType; 3]).await;
+        let path = offered_save_request(
+            &rig,
+            "UpdateScriptAgent",
+            Some(loopback),
+            save_request(save_item_id(), Uuid::nil(), "luau"),
+        )
+        .await;
+        let complete = saved(&rig, &path).await;
+        assert_eq!(complete.get("state").as_str(), "complete");
+        let writes = rig.mock.writes();
+        assert_eq!(writes.len(), 1, "724-725 returned before 726");
+        assert_eq!(form_field(&writes[0], "Flags"), "0");
+    }
+
+    /// The offer reads `target` for a script only (68) and the save keeps it for
+    /// a script item alone (724-725), so at the notecard cap the two gates point
+    /// the same way and this witnesses the outcome — a notecard save stores no
+    /// target — rather than which of the two answered.
+    #[tokio::test]
+    async fn a_notecard_save_stores_no_compile_target() {
+        let loopback = std::net::IpAddr::from([127, 0, 0, 1]);
+        let rig = save_rig(vec![SaveItem::Notecard; 3]).await;
+        let path = offered_save_request(
+            &rig,
+            "UpdateNotecardAgentInventory",
+            Some(loopback),
+            save_request(save_item_id(), Uuid::nil(), "luau"),
+        )
+        .await;
+        let complete = saved(&rig, &path).await;
+        assert_eq!(complete.get("state").as_str(), "complete");
+        assert_eq!(rig.mock.writes().len(), 1, "416 wrote and nothing followed");
     }
 
     /// One row of the offer's refusal table: the cap name, the items the mock
@@ -6275,6 +6608,7 @@ mod tests {
                     peer: None,
                     expires: Instant::now() + SAVE_TTL,
                     storing: false,
+                    compile_target: None,
                 });
             }
         }
@@ -6434,6 +6768,7 @@ mod tests {
             permissions: item["permissions"].as_u64().unwrap() as u32,
             name: item["name"].as_str().unwrap().to_owned(),
             description: item["description"].as_str().unwrap().to_owned(),
+            flags: item["flags"].as_u64().unwrap() as u32,
         }
     }
 
@@ -6727,12 +7062,7 @@ mod tests {
             );
 
             // ---- what the two services were asked to do ----
-            let writes: Vec<String> = rig
-                .mock
-                .forms()
-                .into_iter()
-                .filter(|form| form_field(form, "METHOD") == "UPDATEITEM")
-                .collect();
+            let writes = rig.mock.writes();
             let stored = rig
                 .mock
                 .paths()
