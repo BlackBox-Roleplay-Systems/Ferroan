@@ -55,14 +55,15 @@ pub use circuit::{
     CircuitStop, CircuitTiming, ExtraPhysicsUpdate, FlagUpdate, InventoryRez, LoginPose,
     LoginReservation, LoginScene, MAX_NAME_REPLIES, MovementComplete, ObjectEdit, ObjectSurface,
     PENDING_LOGINS, ParcelQuery, PermissionUpdate, RootArrival, SceneAgentData, SceneAnswer,
-    SceneCall, SceneDeparture, SceneMove, SceneRefused, SceneReply, SceneResult, ShapeUpdate,
+    SceneCall, SceneDeparture, SceneGroupMembership, SceneGroupProfile, SceneGroupTitle,
+    SceneGroupUpdate, SceneMove, SceneRefused, SceneReply, SceneResult, ShapeUpdate,
     TeleportRequest, UdpCounters, ViewerAddresses,
 };
 pub use cross_attachment::CrossAttachment;
 pub use entity_feed::{
     AVATAR_TERSE_LEN, AvatarPacket, EntityFeed, EntityUpdates, PropertySend, agent_alert,
     agent_alert_message, alert_message, attached_sound, attached_sound_gain_change,
-    avatar_animation, blue_box_message, coarse_update, kill_packets, preload_sound,
+    avatar_animation, blue_box_message, coarse_update, kill_packets, preload_sound, restart_notice,
     triggered_sound,
 };
 pub use estate_owner_message::{
