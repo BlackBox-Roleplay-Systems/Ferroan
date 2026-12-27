@@ -5511,17 +5511,21 @@ mod tests {
     /// Pin10, and writes what they answered. Nothing below is produced by
     /// Ferroan's own encoder, so nothing here proves Ferroan to itself.
     ///
-    /// Four of the five divergences `docs/found/Q857.md` records are asserted
-    /// here rather than skipped: `an-inconsistent-item`, whose inventory type
-    /// the pin's defaultless switch stores; `absent-presence`, whose scene
-    /// presence Ferroan's caps handlers cannot reach (D6); `at-the-bound` and
+    /// The four divergences `docs/found/Q857.md` records are asserted here
+    /// rather than skipped: `an-inconsistent-item`, whose inventory type the
+    /// pin's defaultless switch stores; `absent-presence`, whose scene presence
+    /// Ferroan's caps handlers cannot reach (D6); `at-the-bound` and
     /// `one-byte-over-the-bound`, whose bodies are past the caps listener's own
     /// eight-mebibyte bound and so never reach this cap's ten-million-byte one;
-    /// and the viewer alerts, asserted as the set Ferroan does not send. The
-    /// fifth, the compile target `Scene.StoreScriptCompileTarget`
-    /// (`Scene.Inventory.cs` 720-731) writes into the item's flags, has no
-    /// recorded case, the field being read and dropped. `a-task-item` is the
-    /// row's second part rather than a divergence. `another-address` and
+    /// and the viewer alerts, asserted as the set Ferroan does not send. A
+    /// fifth difference has no witness: `Scene.StoreScriptCompileTarget`
+    /// (`Scene.Inventory.cs` 720-731) keeps the editor's compile target in the
+    /// item's flags, Ferroan reads the field and drops it, and both recorded
+    /// script cases — one carrying `target` "mono", one none — record flags 0
+    /// and the same reply, the pin's `ApplySaveTarget` having returned
+    /// unchanged. The write's `Flags` is compared against the recorded item
+    /// flags below, so a case that moved them would fail here. `a-task-item` is
+    /// the row's second part rather than a divergence. `another-address` and
     /// `mapped-address` cannot be replayed at all, because a connection's
     /// source address is the one the listener records;
     /// `a_save_from_another_address_is_unauthorized` covers both through
@@ -5823,6 +5827,14 @@ mod tests {
                             ("Name", "name"),
                             ("Description", "description"),
                             ("CurrentPermissions", "permissions"),
+                            // The compile target the viewer's editor sent is
+                            // kept in the item's flags at the pin, by
+                            // `Scene.StoreScriptCompileTarget`, so this is the
+                            // comparison a case where the pin moved them would
+                            // fail: Ferroan reads `target` and drops it. Every
+                            // recorded case leaves the flags at 0, the pin's
+                            // own early return having found nothing to change.
+                            ("Flags", "flags"),
                         ] {
                             assert_eq!(
                                 form_text(form, field),
