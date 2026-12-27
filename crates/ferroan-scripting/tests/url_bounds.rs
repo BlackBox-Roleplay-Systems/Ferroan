@@ -6,7 +6,10 @@
 //! the release argument the pin's lookup miss no-ops, the key type the
 //! three calls hand the script, and the two suspensions a posted event's
 //! handler can suffer - a sleep and the drive's slice cap - each resumed
-//! after its queue entry was already popped.
+//! after its queue entry was already popped, and the inbound post a request
+//! arriving at a granted URL becomes (Q844a): the three arguments the pin's
+//! `UrlModule.HttpRequestHandler` carries (806), the three caps that refuse one
+//! before it queues, and the silent drop of a post whose item is gone.
 //!
 //! The recording replay (`crates/ferroan-region/tests/url_calls.rs`)
 //! proves the bridge against the pin's six module states, and no recorded
@@ -37,8 +40,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, EngineLayout, HostSay, RanEvent, RegionNote, RegionSink, ScheduleError,
-    ScriptThread, StartRouting, UrlHost, UrlRequestAnswer,
+    CHANGED_REGION_START, EngineLayout, HostSay, HttpRequestPost, POST_HTTP_REQUEST_BODY_BYTES,
+    POST_KEY_BYTES, RanEvent, RegionNote, RegionSink, ScheduleError, ScriptThread, StartRouting,
+    UrlHost, UrlRequestAnswer,
 };
 use uuid::Uuid;
 
@@ -793,4 +797,192 @@ fn a_url_handler_cut_by_the_slice_cap_resumes_on_a_later_drive() {
         "the handler's say arrived on a later drive, after the cap cut it and \
          with the post already popped"
     );
+}
+
+/// The inbound post (Q844a): a request that arrives at a granted URL is posted
+/// to the session as the three arguments the pin carries — the poll service's
+/// own request id as its 36-character text, the request line's method, and the
+/// body read off the input stream (`UrlModule.cs` 806 at Pin10
+/// `7dbaf74dd6`: `requestID.ToString()`, `request.HttpMethod`, `requestBody`).
+/// The id is not the URL's code, which is why the two below differ: the pin
+/// draws a fresh `UUID.Random()` per request.
+///
+/// This is the path `c167265d9d` added and no caller reached — the listener
+/// that makes the call is Q844b's — so until then this run is the only thing
+/// that witnesses `Command::PostHttpRequest`, the engine's queue push and the
+/// handler's three arguments. The grant's own event runs the handler first, so
+/// the four says are the two events in the order the session posted them, which
+/// is also what `events.rs` claims of the two producers sharing one queue.
+#[test]
+fn an_inbound_post_reaches_the_handler_with_its_three_arguments() {
+    let source = r#"default {
+        state_entry() {
+            llRequestURL();
+        }
+        http_request(key id, string method, string body) {
+            if (method == "URL_REQUEST_GRANTED") {
+                llSay(0, "grant");
+            } else {
+                llSay(0, "id " + (string)id);
+                llSay(0, "method " + method);
+                llSay(0, "body " + body);
+            }
+        }
+    }"#;
+    let mut thread = ScriptThread::start().expect("the script thread starts");
+    let item = Uuid::from_u128(0x373_0000_0000_0000_0000_0000_0000_00C7);
+    let (sink, notes) = channel_sink();
+    let host: Arc<dyn UrlHost> = Arc::new(FixedHost {
+        body: "http://localhost:8080/lslhttp/37333733-0000-4000-8000-000000000006/".to_owned(),
+    });
+    let start = thread
+        .region_start(
+            item,
+            Uuid::from_u128(0x373_0000_0000_0000_0000_0000_0000_00A7),
+            source.as_bytes(),
+            CHANGED_REGION_START,
+            true,
+            sink,
+            test_routing(),
+            Some(host),
+        )
+        .expect("the start is admitted");
+    assert!(
+        start.ran_state_entry,
+        "the handler ran, and it is where the post lands"
+    );
+
+    thread
+        .post_http_request(
+            item,
+            HttpRequestPost {
+                request_id: b"37333733-0000-4000-8000-000000000007".to_vec(),
+                method: b"POST".to_vec(),
+                body: b"hello from the listener".to_vec(),
+            },
+        )
+        .expect("the post is under every cap");
+
+    let says = says_then_settle(&notes, 4);
+    wait_finished(&mut thread, item);
+    thread.stop().expect("the thread stops");
+
+    assert_eq!(
+        says.len(),
+        4,
+        "the grant's line and the inbound post's three, and nothing else"
+    );
+    assert_eq!(
+        &says[0].message, b"grant",
+        "the grant's own event ran the handler first"
+    );
+    assert_eq!(
+        &says[1].message, b"id 37333733-0000-4000-8000-000000000007",
+        "the first argument is not the request's own id as its text"
+    );
+    assert_eq!(
+        &says[2].message, b"method POST",
+        "the second argument is not the request line's method"
+    );
+    assert_eq!(
+        &says[3].message, b"body hello from the listener",
+        "the third argument is not the request's body"
+    );
+}
+
+/// The three caps (Q844a): an inbound post is outside input the region has not
+/// read yet, so the id and the method are bounded at `POST_KEY_BYTES` and the
+/// body at the URL module's own inbound cap, each refused before the command
+/// queues and reported under `script.http-request-post-bytes` with the byte
+/// length that would have been copied. The last section is the pin's silent
+/// drop: a post whose item the thread does not hold reaches no session and
+/// answers nothing, which is what `UrlModule.cs` 806 does when the script was
+/// removed between the listener's hit and the post.
+///
+/// The caps are read absolutely, as the rest of this file reads them: a test
+/// that read the constants would pass with a changed bound.
+#[test]
+fn an_inbound_post_over_its_caps_is_refused_before_it_queues() {
+    let mut thread = ScriptThread::start().expect("the script thread starts");
+    let item = Uuid::from_u128(0x373_0000_0000_0000_0000_0000_0000_00C8);
+    let (_sink, notes) = channel_sink();
+    let before = hit_count(ferroan_diag::SCRIPT_HTTP_REQUEST_POST, "refuse");
+
+    let id = thread
+        .post_http_request(
+            item,
+            HttpRequestPost {
+                request_id: vec![b'a'; POST_KEY_BYTES + 1],
+                method: b"GET".to_vec(),
+                body: b"body".to_vec(),
+            },
+        )
+        .expect_err("an id one byte past the cap was admitted");
+    assert_eq!(
+        id,
+        ScheduleError::Engine("http-request id exceeds the cap".to_owned()),
+        "an id past the cap was not refused as the id cap's"
+    );
+
+    let method = thread
+        .post_http_request(
+            item,
+            HttpRequestPost {
+                request_id: b"37333733-0000-4000-8000-000000000008".to_vec(),
+                method: vec![b'a'; POST_KEY_BYTES + 1],
+                body: b"body".to_vec(),
+            },
+        )
+        .expect_err("a method one byte past the cap was admitted");
+    assert_eq!(
+        method,
+        ScheduleError::Engine("http-request method exceeds the cap".to_owned()),
+        "a method past the cap was not refused as the method cap's"
+    );
+
+    let body = thread
+        .post_http_request(
+            item,
+            HttpRequestPost {
+                request_id: b"37333733-0000-4000-8000-000000000008".to_vec(),
+                method: b"GET".to_vec(),
+                body: vec![b'a'; POST_HTTP_REQUEST_BODY_BYTES + 1],
+            },
+        )
+        .expect_err("a body one byte past the cap was admitted");
+    assert_eq!(
+        body,
+        ScheduleError::Engine("http-request body exceeds the cap".to_owned()),
+        "a body past the cap was not refused as the body cap's"
+    );
+
+    assert_eq!(
+        hit_count(ferroan_diag::SCRIPT_HTTP_REQUEST_POST, "refuse") - before,
+        3,
+        "the three refusals did not each report once under the limit id"
+    );
+
+    // The item is one the thread holds no session for, so the command is
+    // dropped on its loop and nothing reaches a script.
+    thread
+        .post_http_request(
+            item,
+            HttpRequestPost {
+                request_id: b"37333733-0000-4000-8000-000000000009".to_vec(),
+                method: b"GET".to_vec(),
+                body: b"hello".to_vec(),
+            },
+        )
+        .expect("the post under every cap was admitted");
+    let mut reached = false;
+    while let Ok(note) = notes.recv_timeout(SETTLE) {
+        if !matches!(note, RegionNote::Ran(_)) {
+            reached = true;
+        }
+    }
+    assert!(
+        !reached,
+        "a post whose item the thread does not hold reached a session"
+    );
+    thread.stop().expect("the thread stops");
 }
