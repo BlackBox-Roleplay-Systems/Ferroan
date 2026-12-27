@@ -98,8 +98,8 @@ use axum::http::StatusCode;
 use ferroan_client::{CapAnswer, CapExchange, CapService, UploaderRoutes};
 use ferroan_diag::{
     self, INVENTORY_FETCH_FOLDERS, INVENTORY_FETCH_ITEMS, INVENTORY_FETCH_LLSD, Kind,
-    REGION_SAVE_AGENT_UPLOADS, REGION_SAVE_LLSD, REGION_SAVE_PENDING_UPLOADS,
-    REGION_SAVE_TASK_REQUESTS, REGION_SAVE_UPLOAD_BYTES,
+    REGION_SAVE_AGENT_UPLOADS, REGION_SAVE_COMPILE_TARGET, REGION_SAVE_LLSD,
+    REGION_SAVE_PENDING_UPLOADS, REGION_SAVE_TASK_REQUESTS, REGION_SAVE_UPLOAD_BYTES,
 };
 use ferroan_llsd::{Llsd, from_xml, to_xml};
 use ferroan_scene::{
@@ -149,6 +149,22 @@ const MAX_SAVE_BODY: usize = 10_000_000;
 /// none: its only bound is the thirty second expiry.
 const MAX_PENDING_SAVES: usize = 128;
 const MAX_AGENT_SAVES: usize = 8;
+/// The compile target one script offer may name, in UTF-16 code units, measured
+/// and retained trimmed. The pin bounds nothing here: `UpdateItemAsset.cs`
+/// 67-69 takes the field with `OSD.AsString()` and `ScriptCompileTargets.Parse`
+/// (`ScriptCompileTarget.cs` 123-133) reads it whole. Ferroan cannot retain it
+/// whole, because the offer body arrives under `region.cap-body-bytes`, so the
+/// text is outside-chosen, and a waiting saver holds it for `SAVE_TTL` and for
+/// as many as `MAX_PENDING_SAVES` savers at once. Past the bound the offer is
+/// refused rather than cut short: the rule reads the text to decide a script's
+/// engine, so a cut text decides a different one, and an `engine:` target whose
+/// name falls past the bound would name no engine where the pin names it.
+/// `region.save-compile-target` holds the readout.
+///
+/// 64 is the number `MAX_UPLOAD_NAME_UNITS` already carries, and well past the
+/// longest target the engine table can name (`engine:InWorldz.Phlox`, 21 units),
+/// so no target a viewer sends to choose an engine reaches it.
+const MAX_SAVE_TARGET_UNITS: usize = 64;
 /// `AssetType.Notecard` and `AssetType.LSLText`, the two types the pin's
 /// agent-inventory savers carry (`UpdateItemAsset.cs` 21-49). The item's own
 /// `asset_type` is the number the pin compares against (`ItemAssetType`,
@@ -1207,8 +1223,13 @@ impl FetchCaps {
         // date or a UUID form. `as_str` empties those and a binary field with
         // them, which parses to no Lua target either way, so the string form is
         // all this field needs.
+        // Trimmed here and not at the completion, because the bound below
+        // measures what the rule reads and the rule trims: `Parse` (123-133)
+        // and `EngineNameOf` (260-261) both do, so trimming earlier changes no
+        // answer and keeps a target whose only excess is whitespace under the
+        // bound rather than past it.
         let compile_target = (asset_type == SAVE_ASSET_LSL_TEXT && body.has("target"))
-            .then(|| body.get("target").as_str().to_owned());
+            .then(|| body.get("target").as_str().trim().to_owned());
         // 73-80: a request that names no item is the pin's first refusal, and
         // its `identifier` is `UUID.Zero` rather than the item's.
         if item_id.is_nil() {
@@ -1234,6 +1255,27 @@ impl FetchCaps {
                 agent_id: Some(&agent),
             });
             return CapAnswer::miss();
+        }
+        // Ferroan's own bound on the target read above, and the one refusal
+        // here the pin does not also reach: the text is outside-chosen and a
+        // waiting saver retains it, which [`MAX_SAVE_TARGET_UNITS`] holds why
+        // cutting it would not do. It runs before the item is read, so a
+        // request refused here reads nothing else either.
+        if let Some(target) = &compile_target {
+            let units = target.encode_utf16().count();
+            if units > MAX_SAVE_TARGET_UNITS {
+                let agent = exchange.agent_id.to_string();
+                ferroan_diag::hit(&ferroan_diag::Hit {
+                    id: REGION_SAVE_COMPILE_TARGET,
+                    kind: Kind::Hard,
+                    configured: MAX_SAVE_TARGET_UNITS as u64,
+                    observed: units as u64,
+                    action: ferroan_diag::Action::Refuse,
+                    route: SAVE_ROUTE,
+                    agent_id: Some(&agent),
+                });
+                return CapAnswer::miss();
+            }
         }
         // 104-114 with `ItemAssetType`'s agent arm (145-155): the item the
         // agent owns and nothing else. A missing item and one another agent
@@ -5820,6 +5862,96 @@ mod tests {
             ferroan_diag::metrics().contains("region.save-task-requests"),
             "the refusal reports through its own limit id"
         );
+    }
+
+    /// The compile target the offer retains is bounded, and the bound refuses
+    /// rather than cuts. [`MAX_SAVE_TARGET_UNITS`] holds why: the rule reads the
+    /// whole text to decide a script's engine, so cutting one short decides a
+    /// different engine, and an `engine:` target whose name falls past the bound
+    /// names none where the pin names it. The bound measures the trimmed text,
+    /// which is the text the rule reads, so a target whose only excess is
+    /// whitespace is served as the pin serves it.
+    #[tokio::test]
+    async fn a_save_target_past_its_own_bound_is_refused_and_counted() {
+        let loopback = std::net::IpAddr::from([127, 0, 0, 1]);
+        // At the bound: the 21 units an engine name needs and 43 of padding,
+        // which the trim leaves off.
+        let padded = format!("engine:InWorldz.Phlox{}", " ".repeat(43));
+        assert_eq!(
+            padded.encode_utf16().count(),
+            64,
+            "the case is at the bound"
+        );
+        let rig = save_rig(vec![SaveItem::Script; 3]).await;
+        let path = offered_save_request(
+            &rig,
+            "UpdateScriptAgent",
+            Some(loopback),
+            save_request(save_item_id(), Uuid::nil(), &padded),
+        )
+        .await;
+        assert!(
+            !rig.caps.save.lock().unwrap().is_empty(),
+            "a target at the bound is retained and the offer is served"
+        );
+        assert_eq!(
+            saved(&rig, &path).await.get("state").as_str(),
+            "complete",
+            "and the save it named runs"
+        );
+
+        // Past the bound, three ways, and each refuses before the item is read.
+        // The label stands in for the text in the message: the first two are
+        // long and the last is not printable on one line.
+        for (label, target) in [
+            (
+                "an engine name the table cannot hold, past padding that keeps \
+                 the prefix, which is the case a cut would answer with no engine",
+                format!("engine:InWorldz.Phlox{}", "x".repeat(64)),
+            ),
+            ("a run of text no rule can read", "x".repeat(65)),
+            (
+                // U+1F600 sits outside the basic plane, so it counts two units a
+                // character and 33 of them are 66.
+                "a non-ASCII run that counts two units a character",
+                "\u{1f600}".repeat(33),
+            ),
+        ] {
+            assert!(
+                target.encode_utf16().count() > MAX_SAVE_TARGET_UNITS,
+                "{label}: the case has to be past the bound to be one"
+            );
+            let rig = save_rig(vec![SaveItem::Script; 3]).await;
+            let before = limit_hits("region.save-compile-target");
+            let answer = rig
+                .caps
+                .handle(save_exchange(
+                    save_agent(),
+                    "UpdateScriptAgent",
+                    "/seed",
+                    save_request(save_item_id(), Uuid::nil(), &target),
+                    Some(loopback),
+                ))
+                .await;
+            assert!(
+                !answer.handled,
+                "{label}: the miss, which the listener answers 404"
+            );
+            assert_eq!(answer.status, StatusCode::NOT_FOUND, "{label}");
+            assert!(answer.body.is_empty(), "{label}");
+            assert!(
+                rig.caps.save.lock().unwrap().is_empty(),
+                "{label}: nothing waits behind a refused offer"
+            );
+            assert!(
+                rig.mock.paths().is_empty(),
+                "{label}: the item is never read, the bound running first"
+            );
+            assert!(
+                limit_hits("region.save-compile-target") > before,
+                "{label}: the refusal reports through its own limit id"
+            );
+        }
     }
 
     /// The upload must arrive from the address the offer came from

@@ -522,6 +522,16 @@ pub const REGION_SAVE_LLSD: &str = "region.save-llsd";
 /// and has none yet, so the request is refused and reported rather than saved
 /// somewhere else. Configured 0 — nothing is served.
 pub const REGION_SAVE_TASK_REQUESTS: &str = "region.save-task-requests";
+/// The compile target one script offer names (Q857): the `target` text of the
+/// offer's own body, trimmed, in UTF-16 code units. The pin bounds nothing
+/// here — `UpdateItemAsset.cs` 67-69 takes the field with `OSD.AsString()` and
+/// `ScriptCompileTargets.Parse` (`ScriptCompileTarget.cs` 123-133) reads it
+/// whole — and Ferroan cannot retain it whole, because the offer body arrives
+/// under `region.cap-body-bytes` and a waiting saver holds the text. A target
+/// past the bound refuses the offer with an empty 404 rather than being cut
+/// short, since the rule reads the text to decide a script's engine and a cut
+/// text decides a different one. Charged under the route `save-asset`.
+pub const REGION_SAVE_COMPILE_TARGET: &str = "region.save-compile-target";
 /// The transport's own read bound on a saved item's uploader path
 /// (`SAVE_BODY_LIMIT`, `crates/ferroan-client/src/caps.rs`), 16 MiB and charged
 /// under the route `uploader` (Q857). The pin carries the limit on the handler
