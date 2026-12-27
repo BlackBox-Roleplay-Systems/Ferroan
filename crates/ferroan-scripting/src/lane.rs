@@ -1448,6 +1448,20 @@ impl Lane {
         }
     }
 
+    /// Drops the parked entry of a session that is still held but whose
+    /// script has left the call (Q850): a reset from outside a drive destroys
+    /// the frame the call was made in, so there is no handler for an answer to
+    /// resume. The entry goes and nothing else does — the outstanding call is
+    /// left to the sweep and the item's registered bodies stay, a reset
+    /// releasing neither (`ReleaseScriptResources`' Reset arm releases the
+    /// script's HTTP requests and nothing of the lane's). The sweep's return
+    /// then arrives for a session no longer parked, and [`Self::guard_return`]
+    /// drops it and counts it stale, the same path a late answer for a
+    /// derezzed script takes.
+    pub(crate) fn unpark(&mut self, item: Uuid) {
+        self.parked.remove(&item);
+    }
+
     /// Forgets a session the thread is closing (derezzed or faulted): its
     /// parked entry goes, and a service call it still holds is left to the
     /// sweep, whose return the guard then drops.
@@ -1739,5 +1753,108 @@ mod tests {
         // A worker's own answer still rouses, and still coalesces.
         core.post(rouse_return());
         assert_eq!(rouses.load(Ordering::SeqCst), 1);
+    }
+
+    /// A session parked in a service call on an `Always` lane, the registration
+    /// and the answer's item both `Uuid::from_u128(9)`. The call is handed to a
+    /// worker and stays outstanding; nothing here applies its answer, so the
+    /// park the guard reads is the one the hand wrote.
+    fn parked_lane() -> (Arc<LaneCore>, Lane) {
+        let core = LaneCore::new(Arc::new(|| true));
+        let mut lane = Lane::new(
+            Arc::clone(&core),
+            LaneMode::Always,
+            LaneClock::Injected {
+                cell: Arc::new(AtomicU64::new(0)),
+            },
+        );
+        let item = Uuid::from_u128(9);
+        lane.register_for(
+            item,
+            "llGetNextEmail".to_owned(),
+            LaneRegistration {
+                kind: LaneKind::Service,
+                failure: LaneAnswer::Void,
+                body: Arc::new(|_args| {
+                    Ok(LaneOutcome {
+                        value: LaneAnswer::Void,
+                        delay_ms: 0,
+                        event: None,
+                        email: None,
+                    })
+                }),
+            },
+        );
+        match lane.defer(item, "llGetNextEmail", Vec::new()) {
+            Ok(LanePark::Handed) => {}
+            _ => panic!("an Always lane hands the call and parks the session"),
+        }
+        (core, lane)
+    }
+
+    /// The control for [`Lane::unpark`]'s tests: while the park stands and the
+    /// session is held, the answer for the call the park names passes the
+    /// guarded apply and clears the park.
+    #[test]
+    fn a_parked_answer_passes_the_guard_while_the_park_stands() {
+        let (_core, mut lane) = parked_lane();
+        let item = Uuid::from_u128(9);
+        let seq = lane.parked[&item];
+        let ret = LaneReturn {
+            item,
+            seq,
+            value: LaneAnswer::Void,
+            delay_ms: 0,
+            event: None,
+            email: None,
+            fault: None,
+        };
+        assert!(lane.guard_return(&ret, true), "the park names the call");
+        assert!(
+            !lane.parked.contains_key(&item),
+            "the guarded apply clears it"
+        );
+        assert_eq!(lane.stats().stale_returns_dropped, 0);
+    }
+
+    /// A reset from outside a drive destroys the frame the parked call was made
+    /// in, so there is no handler for its answer to resume: the park goes with
+    /// the frame and the sweep's return, when it comes, arrives for a session
+    /// no longer parked and is dropped and counted ([`Lane::unpark`], Q850).
+    /// What `unpark` retires is the park and nothing else — unlike
+    /// [`Lane::forget`], a reset releases neither the item's registered bodies
+    /// nor the outstanding call, which the sweep still owns.
+    #[test]
+    fn unpark_drops_the_park_and_the_late_answer_counts_stale() {
+        let (_core, mut lane) = parked_lane();
+        let item = Uuid::from_u128(9);
+        let seq = lane.parked[&item];
+        lane.unpark(item);
+        assert!(
+            !lane.parked.contains_key(&item),
+            "the reset left a park whose frame it destroyed"
+        );
+        let ret = LaneReturn {
+            item,
+            seq,
+            value: LaneAnswer::Void,
+            delay_ms: 0,
+            event: None,
+            email: None,
+            fault: None,
+        };
+        assert!(
+            !lane.guard_return(&ret, true),
+            "the session is held, but the call the answer names is gone"
+        );
+        assert_eq!(
+            lane.stats().stale_returns_dropped,
+            1,
+            "a dropped late answer must reach the lane's readout"
+        );
+        assert!(
+            lane.per_item.contains_key(&item),
+            "a reset is not a derez: the item's bodies stay registered"
+        );
     }
 }
