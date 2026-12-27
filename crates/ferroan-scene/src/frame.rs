@@ -38166,6 +38166,7 @@ mod tests {
     mod save_appearance_replay;
     mod scale_replay;
     mod scene_admin;
+    mod scene_grab_movement;
     mod scene_grab_replay;
     mod script_accounting_replay;
     mod script_rez_queue;
@@ -88168,6 +88169,58 @@ mod tests {
         }
     }
 
+    /// `PrimUpdateFlags.TerseUpdate` (`IClientAPI.cs` 645): `Position |
+    /// Rotation | Velocity | Acceleration | AngularVelocity`, 0x1F000. A terse
+    /// block carries no flags word of its own — the kind of the update is the
+    /// flags — so a recorded row at this value is the one
+    /// `SendGroupTerseUpdate` (`SceneObjectGroup.cs` 4156–4174) raises, and the
+    /// drag and turn handlers raise it through `Scene.PacketHandlers.cs`
+    /// 375, 404–409 and 464–468.
+    const LINK_TERSE_FLAGS: u32 = 0x0001_F000;
+
+    /// One drain pass: the queued full updates and the terse blocks as
+    /// `(local id, flags)` pairs, a terse block recorded at
+    /// [`LINK_TERSE_FLAGS`], and the killed ids. Everything else the pass
+    /// drops.
+    fn wire_updates_and_kills(feed: &ViewerFeed) -> (Vec<(u32, u32)>, Vec<u32>) {
+        let mut batch: (Vec<(u32, u32)>, Vec<u32>) = (Vec::new(), Vec::new());
+        feed.drain_pass(
+            false,
+            &mut batch,
+            |_: &(Vec<(u32, u32)>, Vec<u32>), _| true,
+            |batch, update| match update {
+                ViewerUpdate::Full { part, queued, .. } => {
+                    batch.0.push((part.local_id, queued.flags))
+                }
+                ViewerUpdate::PrimTerse { block, .. } => batch.0.push((
+                    u32::from_le_bytes(block[0..4].try_into().expect("four bytes")),
+                    LINK_TERSE_FLAGS,
+                )),
+                ViewerUpdate::Kill { local_id } => batch.1.push(local_id),
+                _ => {}
+            },
+        );
+        batch
+    }
+
+    /// Wait until the drain holds at least `expected` updates of either kind
+    /// and return them, with no kill among them.
+    fn wait_updates(feed: &ViewerFeed, expected: usize) -> Vec<(u32, u32)> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let (updates, kills) = wire_updates_and_kills(feed);
+            assert!(kills.is_empty(), "a kill arrived: {kills:?}");
+            if updates.len() >= expected {
+                return updates;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the operation did not queue its updates"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Wait until the drain holds at least `expected` full updates and return
     /// their local id, queued flags and texture bytes, with no kill among
     /// them. The texture bytes are the block's own `texture_entry`, read the
@@ -91926,7 +91979,7 @@ mod tests {
         );
         let cases: serde_json::Value = serde_json::from_str(text).expect("the link fixture parses");
         let cases = cases.as_array().expect("the link fixture is an array");
-        assert_eq!(cases.len(), 32, "the link fixture case count");
+        assert_eq!(cases.len(), 40, "the link fixture case count");
         for case in cases {
             replay_link_case(case);
         }
@@ -92039,6 +92092,23 @@ mod tests {
                 )
             })
             .collect();
+        // The drag and the turn name the part the way the pin's handlers take
+        // it: `ProcessObjectGrab` by local id, `ProcessObjectGrabUpdate`,
+        // `ProcessSpinStart`, `ProcessSpinObject` and `ProcessSpinObjectStop`
+        // by uuid (`Scene.PacketHandlers.cs` 315–353, 355–397, 437–447,
+        // 455–469, 475–478).
+        let name_uuid: HashMap<&str, Uuid> = part_names
+            .iter()
+            .map(|(part_name, uuid)| (part_name.as_str(), *uuid))
+            .collect();
+        let part_uuid = |value: &serde_json::Value| -> Uuid {
+            let part_name = value
+                .as_str()
+                .unwrap_or_else(|| panic!("{name}: a part name"));
+            *name_uuid
+                .get(part_name)
+                .unwrap_or_else(|| panic!("{name}: part {part_name}"))
+        };
 
         // The operation, resolved through the fixture's part names.
         let input = &case["input"];
@@ -92097,6 +92167,55 @@ mod tests {
                     )
                     .unwrap();
             }
+            // Q859's drag: `ProcessObjectGrab` then one `ProcessObjectGrabUpdate`
+            // per recorded position, and the optional degrab
+            // (`Scene.PacketHandlers.cs` 315–353, 355–397, 400–429).
+            "drag" => {
+                let local = resolve(&input["part"]);
+                let uuid = part_uuid(&input["part"]);
+                // `GrabMovement`'s 250 ms window (`SceneObjectGroup.cs`
+                // 4921–4927) reads `Util.GetTimeStampMS`, milliseconds since
+                // boot, against a `lastTouchTime` that starts at 0 (4850). The
+                // pin's oracle has been up for seconds by the time it drags, so
+                // the replay freezes the same clock well past the window and
+                // the drag is measured on the movement and not on how long the
+                // frame has been building.
+                frame.set_collision_clock_override(Some(10_000));
+                frame.object_grab(agent, local, None).unwrap();
+                for position in input["positions"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{name}: a drag records its positions"))
+                {
+                    frame
+                        .object_grab_update(agent, uuid, link_fixture_vec(position), None)
+                        .unwrap();
+                }
+                if input["end"].as_str() == Some("degrab") {
+                    frame.object_de_grab(agent, local, None).unwrap();
+                }
+                // Two or three posts on one queue, and the offers each raises,
+                // so this case drains more frames than a single-operation one.
+                wait_frames(&frame, 8);
+            }
+            // Q859's turn: `ProcessSpinStart` then one `ProcessSpinObject` per
+            // recorded rotation, and the optional spin stop
+            // (`Scene.PacketHandlers.cs` 437–447, 455–469, 475–478).
+            "turn" => {
+                let uuid = part_uuid(&input["part"]);
+                frame.object_spin_start(agent, uuid).unwrap();
+                for rotation in input["rotations"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{name}: a turn records its rotations"))
+                {
+                    frame
+                        .object_spin_update(agent, uuid, link_fixture_quat(rotation))
+                        .unwrap();
+                }
+                if input["end"].as_str() == Some("spinstop") {
+                    frame.object_spin_stop(agent, uuid).unwrap();
+                }
+                wait_frames(&frame, 8);
+            }
             other => panic!("{name}: op {other}"),
         }
         // The pin's one throwing case: the duplicated child listing. The pin
@@ -92107,6 +92226,11 @@ mod tests {
         // dedupes by root and merges once; the replay compares that part
         // against the single-merge transform (docs/found/Q71.md).
         let artifact = case["threw"].as_str().map(|_| {
+            assert_eq!(
+                input["op"].as_str(),
+                Some("link"),
+                "{name}: a throwing case the replay has no rule for"
+            );
             let child_name = input["children"][0].as_str().expect("a child name");
             let parent_name = input["parent"].as_str().expect("a parent name");
             let world_part = |part_name: &str| {
@@ -92573,9 +92697,18 @@ mod tests {
         }
     }
 
-    /// The wire: each client's queued full updates as a multiset of
+    /// The wire: each client's queued updates as a multiset of
     /// `(ferroan local, flags)`, the properties count, no kills and no
     /// alerts.
+    ///
+    /// The pin records a terse update and a full update in one `updates` list,
+    /// each with the flags it queued them under, and the two cannot be told
+    /// apart by any other field — so a row whose flags are
+    /// [`LINK_TERSE_FLAGS`] is compared against a ferroan terse block and every
+    /// other row against a queued full update. Q859's drag and turn are the
+    /// first cases to record a terse row: `SendGroupTerseUpdate`
+    /// (`SceneObjectGroup.cs` 4156–4174) reaches every client, including when
+    /// `CanMoveObject` refused the movement and the group did not move.
     fn compare_link_wire(
         name: &str,
         wire_clients: &[serde_json::Value],
@@ -92612,8 +92745,8 @@ mod tests {
                     )
                 })
                 .collect();
-            let mut got = wait_fulls(feed, want.len());
-            let (extra, kills) = wire_fulls_and_kills(feed);
+            let mut got = wait_updates(feed, want.len());
+            let (extra, kills) = wire_updates_and_kills(feed);
             assert!(kills.is_empty(), "{name}: a kill arrived: {kills:?}");
             assert!(
                 extra.is_empty(),
@@ -92676,6 +92809,12 @@ mod tests {
         part.creation_date = world["creation_date"].as_i64().expect("a date") as i32;
         part.sale_type = spec["sale_type"].as_u64().expect("a sale type") as u8;
         part.sale_price = spec["sale_price"].as_i64().expect("a sale price") as i32;
+        // The pin's `BlockGrab`, which `GrabMovement` refuses a drag on before
+        // its physics branch (`SceneObjectGroup.cs` 4896–4900) and reports in
+        // the part's status word. Only the row that sets it carries the field:
+        // the thirty-two cases recorded before Q859 name no part that blocks a
+        // grab, and a field every row carried would churn the whole fixture.
+        part.block_grab = spec["block_grab"].as_bool().unwrap_or(false);
         let position = link_fixture_vec(&spec["position"]);
         part.group_position = root_position;
         part.offset = [

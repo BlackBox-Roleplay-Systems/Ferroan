@@ -1058,6 +1058,9 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ObjectGrab { .. }
             | SceneCall::ObjectGrabUpdate { .. }
             | SceneCall::ObjectDeGrab { .. }
+            | SceneCall::ObjectSpinStart { .. }
+            | SceneCall::ObjectSpinUpdate { .. }
+            | SceneCall::ObjectSpinStop { .. }
             | SceneCall::EconomyDataRequest
             | SceneCall::MoneyBalance { .. }
             | SceneCall::RequestPayPrice { .. }
@@ -11521,6 +11524,223 @@ async fn the_pinned_object_de_grab_datagram_posts_its_first_surface() {
         }
         other => panic!("expected the de-grab, got {other:?}"),
     }
+}
+
+/// The pin library's own datagram for `ObjectSpinStart`
+/// (`fixtures/oracle/packet/ObjectSpinStart.bin`, reliable and not zerocoded,
+/// flags 64): the same fill values, agent and session first and then the
+/// object by uuid. `HandleObjectSpinStart` (`LLClientView.cs` 9973–9979)
+/// checks the two ids against the circuit's own and invokes `OnSpinStart`
+/// with `ObjectData.ObjectID` alone, so the post carries the uuid and nothing
+/// else.
+#[tokio::test]
+async fn the_pinned_object_spin_start_datagram_posts_the_object_uuid() {
+    let fill = Uuid::from_bytes([
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ]);
+    let expect = CircuitExpect {
+        agent_id: fill,
+        session_id: fill,
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/oracle/packet/ObjectSpinStart.bin");
+    let bytes = std::fs::read(path).expect("the packet oracle fixture");
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    match seen.as_slice() {
+        [SceneCall::ObjectSpinStart { object_id }] => assert_eq!(*object_id, fill),
+        other => panic!("expected the spin start, got {other:?}"),
+    }
+}
+
+/// The pin library's own datagram for `ObjectSpinUpdate`
+/// (`fixtures/oracle/packet/ObjectSpinUpdate.bin`, flags 192): the same fill
+/// values, the object by uuid, and the `LLQuaternion` after it. The generator
+/// fills that quaternion with zeroes, so the three fields the wire carries are
+/// zero and the decoder reconstructs `w` as 1 — which is the witness this test
+/// wants: the arm reads `ObjectData.Rotation` at its own offset, and a reader
+/// pointed anywhere else in the 60-byte body would report the fill uuid's own
+/// bytes rather than zeroes. `HandleObjectSpinUpdate`
+/// (`LLClientView.cs` 9981–9990) checks neither id and passes the quaternion
+/// on in the wire's own order, leaving the normalisation to the scene.
+#[tokio::test]
+async fn the_pinned_object_spin_update_datagram_posts_the_rotation() {
+    let fill = Uuid::from_bytes([
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ]);
+    let expect = CircuitExpect {
+        agent_id: fill,
+        session_id: fill,
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/oracle/packet/ObjectSpinUpdate.bin");
+    let bytes = std::fs::read(path).expect("the packet oracle fixture");
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    match seen.as_slice() {
+        [
+            SceneCall::ObjectSpinUpdate {
+                object_id,
+                rotation,
+            },
+        ] => {
+            assert_eq!(*object_id, fill);
+            assert_eq!(*rotation, [0.0, 0.0, 0.0, 1.0]);
+        }
+        other => panic!("expected the spin update, got {other:?}"),
+    }
+}
+
+/// The pin library's own datagram for `ObjectSpinStop`
+/// (`fixtures/oracle/packet/ObjectSpinStop.bin`, flags 64): the same fill
+/// values and the object by uuid. `HandleObjectSpinStop`
+/// (`LLClientView.cs` 9992–9998) checks the session and the agent as
+/// `HandleObjectSpinStart` does and invokes `OnSpinStop` with the uuid alone.
+#[tokio::test]
+async fn the_pinned_object_spin_stop_datagram_posts_the_object_uuid() {
+    let fill = Uuid::from_bytes([
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ]);
+    let expect = CircuitExpect {
+        agent_id: fill,
+        session_id: fill,
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/oracle/packet/ObjectSpinStop.bin");
+    let bytes = std::fs::read(path).expect("the packet oracle fixture");
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    match seen.as_slice() {
+        [SceneCall::ObjectSpinStop { object_id }] => assert_eq!(*object_id, fill),
+        other => panic!("expected the spin stop, got {other:?}"),
+    }
+}
+
+/// A spin packet whose AgentData does not name this circuit posts nothing, for
+/// all three. `HandleObjectSpinUpdate` checks neither id itself
+/// (`LLClientView.cs` 9981–9990), but all three templates declare `AgentData`
+/// with both ids, so `NeedValidateIDs` (`LLUDPServer.cs` 1327–1331) holds the
+/// packet's own two against the circuit before any handler runs and the packet
+/// never reaches one. The packets are the oracle's own bytes; only the
+/// circuit's expectation of the session differs.
+#[tokio::test]
+async fn a_spin_packet_from_another_session_posts_nothing() {
+    let fill = Uuid::from_bytes([
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ]);
+    let expect = CircuitExpect {
+        agent_id: fill,
+        session_id: Uuid::from_u128(99),
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    for name in ["ObjectSpinStart", "ObjectSpinUpdate", "ObjectSpinStop"] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/oracle/packet")
+            .join(format!("{name}.bin"));
+        let bytes = std::fs::read(path).expect("the packet oracle fixture");
+        state
+            .handle(
+                &io,
+                peer(),
+                &expect,
+                &parse_packet(&bytes).unwrap(),
+                bytes.len(),
+            )
+            .await
+            .unwrap();
+    }
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty(),
+        "a mismatched session must not reach the scene"
+    );
 }
 
 /// A grab packet whose AgentData does not name this circuit posts nothing:

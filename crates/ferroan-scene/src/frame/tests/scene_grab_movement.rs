@@ -1,0 +1,616 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q859's drag and turn on a non-physical object, through the packet doors.
+//!
+//! Every case here pushes one of the region's six inbound posts —
+//! `object_grab`, `object_grab_update`, `object_de_grab`, `object_spin_start`,
+//! `object_spin_update` and `object_spin_stop` — the way the circuit's decode
+//! arm pushes it, waits for the frame loop to take it, and then reads the
+//! answer off the store and off the viewer's feed. The answer is the group's
+//! pose and the terse offer, which is what the pin's handlers produce:
+//! `GrabMovement`'s non-physical branch writes `UpdateGroupPosition`
+//! (`SceneObjectGroup.cs` 4936–4937), `NonPhysicalSpinMovement`'s writes
+//! `UpdateGroupRotationR` (5314–5318), and both handlers send
+//! `SendGroupTerseUpdate` (4156–4174) outside the `CanMoveObject` gate at
+//! `Scene.PacketHandlers.cs` 366–375 and 460–468.
+//!
+//! These parts are non-physical and, but for two cases, carry no script. That
+//! is the half of the row this file closes and the half the pin takes the plain
+//! branch for: a physical root has a `PhysActor` and is steered instead (4904,
+//! 5286), and a scripted group is refused the turn by `ScriptCount` (5316). The
+//! physical half is pending in `docs/found/Q859.md`.
+//!
+//! `the_link_fixture_matches_pin10` in the parent module replays the same
+//! eight operations against the pin's own recording (`fixtures/link/cases.json`);
+//! this file is the packet-to-answer test beside it, and `scene_grab_replay.rs`
+//! is the recording of the three grab packets' touch events, which carries no
+//! movement.
+
+use super::*;
+use std::time::Duration;
+
+/// The revision every line number above is read at, and the one
+/// `fixtures/link/revision.txt` records.
+const MOVE_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+const MOVE_OWNER: u128 = 0x859_0001;
+const MOVE_STRANGER: u128 = 0x859_0002;
+const MOVE_ROOT_UUID: u128 = 0x859_0010;
+const MOVE_CHILD_UUID: u128 = 0x859_0011;
+const MOVE_ITEM: u128 = 0x859_0021;
+
+/// The group's place before the drag, the place the packet asks for, the
+/// stranger's own place, and the child's offset from the root.
+const MOVE_AT: [f32; 3] = [120.0, 64.0, 25.0];
+const MOVE_TO: [f32; 3] = [123.0, 64.0, 25.0];
+const MOVE_CHILD_OFFSET: [f32; 3] = [6.0, 0.0, 0.0];
+const MOVE_STRANGER_AT: [f32; 3] = [124.0, 64.0, 25.0];
+
+/// A quarter turn about z, the rotation the fixture's turn cases carry. A
+/// unit quaternion about an axis, so one `Normalize`
+/// (`SceneObjectPart.cs` 1015) must leave it alone to within the ULP
+/// [`move_turn_matches`] allows.
+const MOVE_Z90: [f32; 4] = [
+    0.0,
+    0.0,
+    std::f32::consts::FRAC_1_SQRT_2,
+    std::f32::consts::FRAC_1_SQRT_2,
+];
+const MOVE_UNTURNED: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+/// Milliseconds past `GrabMovement`'s window, which reads `Util.GetTimeStampMS`
+/// (`Util.cs` 3685–3688) against a `lastTouchTime` that starts at 0
+/// (`SceneObjectGroup.cs` 4850). The pin's oracle has been up for seconds by
+/// the time it drags; freezing the frame's own clock here keeps the movement
+/// measured on the movement and not on how long the frame has been building.
+const MOVE_AGE_MS: i64 = 10_000;
+
+const MOVE_WAIT: Duration = Duration::from_secs(5);
+
+/// A turn, read the way the fixture's own scene comparison reads a rotation:
+/// within `1e-4`, and not exactly. The group's rotation is written through the
+/// part's `Normalize` (`SceneObjectPart.cs` 1012–1016), and at this magnitude
+/// ferroan's lands one ULP above the pin's — `0.7071068` where the recording
+/// carries `0.70710677` — which is the drift `the_link_fixture_matches_pin10`
+/// compares at, and passes. `docs/found/Q859.md` records it.
+fn move_turn_matches(got: [f32; 4], want: [f32; 4]) -> bool {
+    got.iter()
+        .zip(want)
+        .all(|(left, right)| (left - right).abs() <= 1e-4)
+}
+
+/// One stored part: a blank box the given agent owns outright, at the given
+/// place, optionally blocking a grab and optionally holding one running LSL
+/// item — the stand-in [`Scene::holds_anytouch`] reads for the pin's
+/// `ScriptEvents` mask (`docs/found/Q466.md`).
+fn move_part(
+    uuid: u128,
+    at: [f32; 3],
+    owner: Uuid,
+    block_grab: bool,
+    scripted: bool,
+) -> ObjectPart {
+    let mut part = crate::xml::blank_part();
+    part.uuid = Uuid::from_u128(uuid);
+    part.group_position = at;
+    part.owner_id = owner;
+    part.base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+    part.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+    part.block_grab = block_grab;
+    if scripted {
+        let mut row = crate::xml::blank_item(1);
+        row.item_id = Uuid::from_u128(MOVE_ITEM);
+        row.inv_type = INV_TYPE_LSL;
+        row.asset_type = crate::stored_scene::ASSET_TYPE_LSL_TEXT;
+        row.running = true;
+        part.items.push(row);
+    }
+    part
+}
+
+/// A frame holding the given parts on the fixture's parcel, built the way
+/// `link_test_frame` builds one: the parcel is what `CanMoveObject` matches the
+/// owner against, and a part's own place is stored and not settled.
+fn move_frame(owner: Uuid, parts: Vec<ObjectPart>) -> TerrainFrame {
+    let flags = 1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29);
+    let parcels = crate::parcels::ParcelMap::test_cover(owner, flags);
+    let groups = vec![ObjectGroup {
+        from_item_id: Uuid::nil(),
+        rez_parameter: None,
+        parts,
+    }];
+    TerrainFrame::with_object_settings(
+        None,
+        Some(parcels),
+        Arc::new(groups),
+        None,
+        PhysicsScaleLimits::default(),
+        true,
+        false,
+        String::new(),
+        default_jolt_config().expect("the jolt config"),
+    )
+    .expect("the frame opened")
+}
+
+fn move_agent(uuid: u128) -> Uuid {
+    Uuid::from_u128(uuid)
+}
+
+/// The owner and a stranger, each attached and logged in beside the object, as
+/// the fixture's two clients are.
+fn move_seats(frame: &TerrainFrame) -> (Uuid, Uuid, Arc<ViewerFeed>, Arc<ViewerFeed>) {
+    let owner = move_agent(MOVE_OWNER);
+    let stranger = move_agent(MOVE_STRANGER);
+    let (_owner_id, owner_feed, _owner_seeds) = attach(frame, owner);
+    let (_stranger_id, stranger_feed, _stranger_seeds) = attach(frame, stranger);
+    login(frame, owner, pose_at(MOVE_AT));
+    login(frame, stranger, pose_at(MOVE_STRANGER_AT));
+    wait_frames(frame, 3);
+    (owner, stranger, owner_feed, stranger_feed)
+}
+
+fn move_local(frame: &TerrainFrame, uuid: u128) -> u32 {
+    frame
+        .objects
+        .local_of_uuid(Uuid::from_u128(uuid))
+        .expect("the frame stored the part")
+}
+
+/// The group's place and turn as the store reports them: the root's
+/// `GroupPosition` — `ParentGroup.AbsolutePosition` — and the root's own
+/// `GetWorldRotation`.
+fn move_pose(frame: &TerrainFrame, root: u32) -> ([f32; 3], [f32; 4]) {
+    let pose = frame
+        .objects
+        .part_pose(root)
+        .unwrap_or_else(|| panic!("the group root {root} is not live"));
+    (pose.root_position, pose.root_rotation)
+}
+
+/// One door, then the frames that drain it: a packet's post is one inbound slot
+/// with no answer, so the test waits for the frame loop to take it as the
+/// region's tick does.
+fn move_grab(frame: &TerrainFrame, agent: Uuid, local: u32) {
+    frame
+        .object_grab(agent, local, None)
+        .expect("the grab door took the post");
+    wait_frames(frame, 3);
+}
+
+fn move_grab_update(frame: &TerrainFrame, agent: Uuid, uuid: Uuid, at: [f32; 3]) {
+    frame
+        .object_grab_update(agent, uuid, at, None)
+        .expect("the grab update door took the post");
+    wait_frames(frame, 3);
+}
+
+fn move_de_grab(frame: &TerrainFrame, agent: Uuid, local: u32) {
+    frame
+        .object_de_grab(agent, local, None)
+        .expect("the degrab door took the post");
+    wait_frames(frame, 3);
+}
+
+fn move_spin_start(frame: &TerrainFrame, agent: Uuid, uuid: Uuid) {
+    frame
+        .object_spin_start(agent, uuid)
+        .expect("the spin start door took the post");
+    wait_frames(frame, 3);
+}
+
+fn move_spin_update(frame: &TerrainFrame, agent: Uuid, uuid: Uuid, rotation: [f32; 4]) {
+    frame
+        .object_spin_update(agent, uuid, rotation)
+        .expect("the spin update door took the post");
+    wait_frames(frame, 3);
+}
+
+fn move_spin_stop(frame: &TerrainFrame, agent: Uuid, uuid: Uuid) {
+    frame
+        .object_spin_stop(agent, uuid)
+        .expect("the spin stop door took the post");
+    wait_frames(frame, 3);
+}
+
+/// The terse blocks one viewer was left holding, as sorted local ids. A drag
+/// offers one per part of the group and `SendGroupTerseUpdate`
+/// (`SceneObjectGroup.cs` 4171–4173) offers to every client, so a two-part
+/// linkset yields two ids per viewer.
+fn move_terse_ids(feed: &ViewerFeed, expected: usize) -> Vec<u32> {
+    let deadline = std::time::Instant::now() + MOVE_WAIT;
+    let mut ids = Vec::new();
+    while ids.len() < expected {
+        match feed.take_update() {
+            Some(ViewerUpdate::PrimTerse { block, .. }) => {
+                ids.push(u32::from_le_bytes(
+                    block[0..4].try_into().expect("four bytes"),
+                ));
+            }
+            Some(_) => panic!("the viewer was offered an update that was not a terse block"),
+            None => assert!(
+                std::time::Instant::now() < deadline,
+                "the handler offered no terse update"
+            ),
+        }
+        if ids.len() < expected {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    ids.sort_unstable();
+    ids
+}
+
+// ── The drag ─────────────────────────────────────────────────────────────────
+
+/// The owner's drag on a non-physical root it may move: the group goes to the
+/// position the packet carries and the viewer is left holding the terse update.
+/// This is `GrabMovement`'s non-physical branch end to end — the gate at
+/// `Scene.PacketHandlers.cs` 366, then `UpdateGroupPosition` at
+/// `SceneObjectGroup.cs` 4936–4937, then the handler's own
+/// `SendGroupTerseUpdate` at 375. The fixture's `drag-own-solo` recorded the
+/// same three facts: the group at [123, 64, 25] and one terse update at 0x1F000
+/// to each of its two clients.
+#[test]
+fn an_admitted_drag_moves_the_group_and_offers_the_terse_update() {
+    let owner = move_agent(MOVE_OWNER);
+    let frame = move_frame(
+        owner,
+        vec![move_part(MOVE_ROOT_UUID, MOVE_AT, owner, false, false)],
+    );
+    let (owner, _stranger, owner_feed, stranger_feed) = move_seats(&frame);
+    let root = move_local(&frame, MOVE_ROOT_UUID);
+    let uuid = Uuid::from_u128(MOVE_ROOT_UUID);
+    frame.set_collision_clock_override(Some(MOVE_AGE_MS));
+
+    move_grab_update(&frame, owner, uuid, MOVE_TO);
+
+    let (position, rotation) = move_pose(&frame, root);
+    assert_eq!(position, MOVE_TO, "the drag did not move the group");
+    assert_eq!(rotation, MOVE_UNTURNED, "a drag wrote the group's turn");
+    assert_eq!(
+        move_terse_ids(&owner_feed, 1),
+        vec![root],
+        "the owner's terse update"
+    );
+    assert_eq!(
+        move_terse_ids(&stranger_feed, 1),
+        vec![root],
+        "SendGroupTerseUpdate sends to every client, not the dragger alone"
+    );
+}
+
+/// A stranger's drag: `CanMoveObject` refuses, the group does not move, and the
+/// terse update still goes out. The pin says why at `Scene.PacketHandlers.cs`
+/// 371–374 — a moving user's client must learn the simulator's position even
+/// when the object is locked, so that it snaps back — and
+/// `SendGroupTerseUpdate` sits outside the gate for exactly that. The fixture's
+/// `drag-stranger-refused` recorded the group unmoved and one terse update to
+/// each client.
+#[test]
+fn a_strangers_drag_moves_nothing_and_still_offers_the_terse_update() {
+    let owner = move_agent(MOVE_OWNER);
+    let frame = move_frame(
+        owner,
+        vec![move_part(MOVE_ROOT_UUID, MOVE_AT, owner, false, false)],
+    );
+    let (_owner, stranger, _owner_feed, stranger_feed) = move_seats(&frame);
+    let root = move_local(&frame, MOVE_ROOT_UUID);
+    let uuid = Uuid::from_u128(MOVE_ROOT_UUID);
+    frame.set_collision_clock_override(Some(MOVE_AGE_MS));
+
+    move_grab_update(&frame, stranger, uuid, MOVE_TO);
+
+    let (position, _rotation) = move_pose(&frame, root);
+    assert_eq!(
+        position, MOVE_AT,
+        "a refused drag moved the group the stranger may not move"
+    );
+    assert_eq!(
+        move_terse_ids(&stranger_feed, 1),
+        vec![root],
+        "the refused drag still offered the snap-back"
+    );
+}
+
+/// `BlockGrab`, refused at `SceneObjectGroup.cs` 4896–4900 before the physics
+/// branch, so the group neither moves nor schedules from the movement. The
+/// handler's own terse update still follows, outside the gate — which is what
+/// the fixture's `drag-block-grab-refused` recorded, and the one row whose world
+/// carries `block_grab`.
+#[test]
+fn a_block_grab_part_refuses_the_drag() {
+    let owner = move_agent(MOVE_OWNER);
+    let frame = move_frame(
+        owner,
+        vec![move_part(MOVE_ROOT_UUID, MOVE_AT, owner, true, false)],
+    );
+    let (owner, _stranger, owner_feed, _stranger_feed) = move_seats(&frame);
+    let root = move_local(&frame, MOVE_ROOT_UUID);
+    let uuid = Uuid::from_u128(MOVE_ROOT_UUID);
+    frame.set_collision_clock_override(Some(MOVE_AGE_MS));
+
+    move_grab_update(&frame, owner, uuid, MOVE_TO);
+
+    let (position, _rotation) = move_pose(&frame, root);
+    assert_eq!(position, MOVE_AT, "BlockGrab did not refuse the drag");
+    assert_eq!(
+        move_terse_ids(&owner_feed, 1),
+        vec![root],
+        "the refused drag still offered the snap-back"
+    );
+}
+
+/// A child's drag moves the whole group. `GrabMovement` takes the packet's
+/// position as the group's own absolute place and `UpdateGroupPosition` writes
+/// the root's (5881), so the child travels with it and ends up six metres past
+/// where the viewer asked: the pin keeps no grabbed point for a non-physical
+/// group, unlike the steer branch's anchor at 4964. The fixture's
+/// `drag-child-moves-root` recorded the root at [123, 64, 25], the child's
+/// absolute at [129, 64, 25] and two terse updates to each client, one per part.
+#[test]
+fn a_drag_on_a_child_moves_the_whole_group() {
+    let owner = move_agent(MOVE_OWNER);
+    let mut child = move_part(MOVE_CHILD_UUID, MOVE_AT, owner, false, false);
+    child.offset = MOVE_CHILD_OFFSET;
+    let frame = move_frame(
+        owner,
+        vec![
+            move_part(MOVE_ROOT_UUID, MOVE_AT, owner, false, false),
+            child,
+        ],
+    );
+    let (owner, _stranger, owner_feed, _stranger_feed) = move_seats(&frame);
+    let root = move_local(&frame, MOVE_ROOT_UUID);
+    let child_local = move_local(&frame, MOVE_CHILD_UUID);
+    let uuid = Uuid::from_u128(MOVE_CHILD_UUID);
+    frame.set_collision_clock_override(Some(MOVE_AGE_MS));
+
+    move_grab_update(&frame, owner, uuid, MOVE_TO);
+
+    let (position, _rotation) = move_pose(&frame, root);
+    assert_eq!(
+        position, MOVE_TO,
+        "dragging the child did not move the group's root"
+    );
+    let pose = frame
+        .objects
+        .part_pose(child_local)
+        .expect("the child is live");
+    assert_eq!(
+        pose.world_position,
+        [MOVE_TO[0] + MOVE_CHILD_OFFSET[0], MOVE_TO[1], MOVE_TO[2]],
+        "the child did not travel with its root"
+    );
+    let mut want = vec![root, child_local];
+    want.sort_unstable();
+    assert_eq!(
+        move_terse_ids(&owner_feed, 2),
+        want,
+        "a two-part group offers one terse update per part"
+    );
+}
+
+/// The degrab after a drag. `ReleaseGrab` and `ReleaseSpin`
+/// (`Scene.PacketHandlers.cs` 325–326, 408–409) end a hold, and a non-physical
+/// group holds none — `m_grabbed` is set only behind `pa.IsPhysical` at 4987 and
+/// 4904, and `SceneObjectPart.OnGrab` (2783–2785) is an empty virtual — so the
+/// group keeps the place the drag left it and the release schedules nothing. The
+/// fixture's `drag-then-degrab` recorded exactly one terse update per client,
+/// the drag's and not the release's.
+#[test]
+fn a_degrab_leaves_the_group_where_the_drag_put_it() {
+    let owner = move_agent(MOVE_OWNER);
+    let frame = move_frame(
+        owner,
+        vec![move_part(MOVE_ROOT_UUID, MOVE_AT, owner, false, false)],
+    );
+    let (owner, _stranger, owner_feed, _stranger_feed) = move_seats(&frame);
+    let root = move_local(&frame, MOVE_ROOT_UUID);
+    let uuid = Uuid::from_u128(MOVE_ROOT_UUID);
+    frame.set_collision_clock_override(Some(MOVE_AGE_MS));
+
+    move_grab(&frame, owner, root);
+    move_grab_update(&frame, owner, uuid, MOVE_TO);
+    let dragged = move_terse_ids(&owner_feed, 1);
+    move_de_grab(&frame, owner, root);
+
+    let (position, _rotation) = move_pose(&frame, root);
+    assert_eq!(
+        position, MOVE_TO,
+        "the release moved the group the drag had placed"
+    );
+    assert_eq!(dragged, vec![root]);
+    assert!(
+        owner_feed.take_update().is_none(),
+        "the release scheduled an update of its own"
+    );
+}
+
+/// The 250 ms window a refusal opens: `GrabMovement` refuses a drag whose
+/// `now - lastTouchTime` is under 250 (`SceneObjectGroup.cs` 4921–4927) and
+/// re-stamps, so the window is measured from the refusal and not from the touch.
+/// `lastTouchTime` starts at 0 (4850), and on this unscripted part no grab ever
+/// stamps it — `Scene::stamp_last_touch` stamps only a part holding a script —
+/// so the first reading is the region's own age, and a region less than the
+/// window old refuses its first drag. This is the pin's arithmetic on a frozen
+/// clock; `docs/found/Q859.md` records that a real region reaches the window
+/// only through a scripted part's stamp.
+#[test]
+fn a_drag_inside_the_touch_window_is_refused_and_the_next_one_admitted() {
+    let owner = move_agent(MOVE_OWNER);
+    let frame = move_frame(
+        owner,
+        vec![move_part(MOVE_ROOT_UUID, MOVE_AT, owner, false, false)],
+    );
+    let (owner, _stranger, _owner_feed, _stranger_feed) = move_seats(&frame);
+    let root = move_local(&frame, MOVE_ROOT_UUID);
+    let uuid = Uuid::from_u128(MOVE_ROOT_UUID);
+    frame.set_collision_clock_override(Some(100));
+
+    // 100 ms into the region's life and `lastTouchTime` still 0: refused, and
+    // re-stamped at 100.
+    move_grab_update(&frame, owner, uuid, MOVE_TO);
+    let (young, _rotation) = move_pose(&frame, root);
+    assert_eq!(young, MOVE_AT, "a drag 100 ms in was admitted");
+
+    // 249 ms after that refusal: still inside, so refused again and re-stamped
+    // at 349.
+    frame.set_collision_clock_override(Some(349));
+    move_grab_update(&frame, owner, uuid, MOVE_TO);
+    let (still, _rotation) = move_pose(&frame, root);
+    assert_eq!(
+        still, MOVE_AT,
+        "a drag 249 ms after the refusal was admitted"
+    );
+
+    // 250 ms after that refusal: the window has passed, the group takes the
+    // position and the stamp goes back to 0 (4936).
+    frame.set_collision_clock_override(Some(599));
+    move_grab_update(&frame, owner, uuid, MOVE_TO);
+    let (after, _rotation) = move_pose(&frame, root);
+    assert_eq!(
+        after, MOVE_TO,
+        "a drag 250 ms after the refusal was refused"
+    );
+}
+
+// ── The turn ─────────────────────────────────────────────────────────────────
+
+/// The owner's turn on a non-physical root with no script:
+/// `NonPhysicalSpinMovement` (5314–5318) reaches `UpdateGroupRotationR`, so the
+/// group takes the rotation the packet carries, normalised as the part's own
+/// setter normalises it (`SceneObjectPart.cs` 1012–1016), and the viewer is left
+/// holding the terse update `ProcessSpinObject` sends at 468. The fixture's
+/// `turn-own-solo` recorded the same rotation and one terse update per client.
+#[test]
+fn an_admitted_turn_writes_the_group_rotation() {
+    let owner = move_agent(MOVE_OWNER);
+    let frame = move_frame(
+        owner,
+        vec![move_part(MOVE_ROOT_UUID, MOVE_AT, owner, false, false)],
+    );
+    let (owner, _stranger, owner_feed, stranger_feed) = move_seats(&frame);
+    let root = move_local(&frame, MOVE_ROOT_UUID);
+    let uuid = Uuid::from_u128(MOVE_ROOT_UUID);
+
+    move_spin_start(&frame, owner, uuid);
+    move_spin_update(&frame, owner, uuid, MOVE_Z90);
+
+    let (position, rotation) = move_pose(&frame, root);
+    assert_eq!(position, MOVE_AT, "a turn moved the group");
+    assert!(
+        move_turn_matches(rotation, MOVE_Z90),
+        "the turn did not write the rotation: {rotation:?}"
+    );
+    assert_eq!(move_terse_ids(&owner_feed, 1), vec![root]);
+    assert_eq!(
+        move_terse_ids(&stranger_feed, 1),
+        vec![root],
+        "SendGroupTerseUpdate sends the turn to every client"
+    );
+}
+
+/// A stranger's turn: the gate at `Scene.PacketHandlers.cs` 460 refuses, the
+/// group does not turn, and `ProcessSpinObject`'s terse update still goes to
+/// every client (464–468). The fixture's `turn-stranger-refused` recorded the
+/// group unturned and one terse update to each client — the turn's own
+/// out-of-gate witness, where the drag's is `drag-stranger-refused`.
+#[test]
+fn a_strangers_turn_writes_nothing_and_still_offers() {
+    let owner = move_agent(MOVE_OWNER);
+    let frame = move_frame(
+        owner,
+        vec![move_part(MOVE_ROOT_UUID, MOVE_AT, owner, false, false)],
+    );
+    let (_owner, stranger, _owner_feed, stranger_feed) = move_seats(&frame);
+    let root = move_local(&frame, MOVE_ROOT_UUID);
+    let uuid = Uuid::from_u128(MOVE_ROOT_UUID);
+
+    move_spin_start(&frame, stranger, uuid);
+    move_spin_update(&frame, stranger, uuid, MOVE_Z90);
+
+    let (position, rotation) = move_pose(&frame, root);
+    assert_eq!(position, MOVE_AT, "a refused turn moved the group");
+    assert_eq!(rotation, MOVE_UNTURNED, "a refused turn wrote the rotation");
+    assert_eq!(
+        move_terse_ids(&stranger_feed, 1),
+        vec![root],
+        "the refused turn still offered the snap-back"
+    );
+}
+
+/// A scripted group is refused the turn: `NonPhysicalSpinMovement` (5314–5318)
+/// turns only when the group holds no script, the pin's own comment saying
+/// "scripted objects must be blocked from spinning". The terse update still
+/// follows, because `ProcessSpinObject` sends it outside `SpinMovement`
+/// altogether. Ferroan reads the script count through the LSL item the part
+/// holds, the stand-in `docs/found/Q466.md` records for `ScriptEvents`.
+#[test]
+fn a_scripted_group_refuses_the_turn() {
+    let owner = move_agent(MOVE_OWNER);
+    let frame = move_frame(
+        owner,
+        vec![move_part(MOVE_ROOT_UUID, MOVE_AT, owner, false, true)],
+    );
+    let (owner, _stranger, owner_feed, _stranger_feed) = move_seats(&frame);
+    let root = move_local(&frame, MOVE_ROOT_UUID);
+    let uuid = Uuid::from_u128(MOVE_ROOT_UUID);
+
+    move_spin_start(&frame, owner, uuid);
+    move_spin_update(&frame, owner, uuid, MOVE_Z90);
+
+    let (position, rotation) = move_pose(&frame, root);
+    assert_eq!(position, MOVE_AT, "a scripted group was moved by a turn");
+    assert_eq!(rotation, MOVE_UNTURNED, "a scripted group took the turn");
+    assert_eq!(
+        move_terse_ids(&owner_feed, 1),
+        vec![root],
+        "the refused turn still offered the snap-back"
+    );
+}
+
+/// The spin stop after a turn: `ReleaseSpin` (5182–5189) ends a hold the group
+/// never took — `m_spinning` is set only by `SteerSpin` (5250), reached only from
+/// the physical branch at 5286 — so the turn stands and the release schedules
+/// nothing. The fixture's `turn-then-spinstop` recorded the turn standing and one
+/// terse update per client.
+#[test]
+fn a_spin_stop_leaves_the_turn_standing() {
+    let owner = move_agent(MOVE_OWNER);
+    let frame = move_frame(
+        owner,
+        vec![move_part(MOVE_ROOT_UUID, MOVE_AT, owner, false, false)],
+    );
+    let (owner, _stranger, owner_feed, _stranger_feed) = move_seats(&frame);
+    let root = move_local(&frame, MOVE_ROOT_UUID);
+    let uuid = Uuid::from_u128(MOVE_ROOT_UUID);
+
+    move_spin_start(&frame, owner, uuid);
+    move_spin_update(&frame, owner, uuid, MOVE_Z90);
+    let turned = move_terse_ids(&owner_feed, 1);
+    move_spin_stop(&frame, owner, uuid);
+
+    let (_position, rotation) = move_pose(&frame, root);
+    assert!(
+        move_turn_matches(rotation, MOVE_Z90),
+        "the release un-turned the group: {rotation:?}"
+    );
+    assert_eq!(turned, vec![root]);
+    assert!(
+        owner_feed.take_update().is_none(),
+        "the release scheduled an update of its own"
+    );
+}
+
+/// The revision `fixtures/link/revision.txt` records, which is the one every
+/// line number above is read at and the one the fixture's drag and turn cases
+/// were recorded from.
+#[test]
+fn the_movement_cases_cite_the_revision_the_fixture_was_recorded_at() {
+    assert_eq!(
+        include_str!("../../../../../fixtures/link/revision.txt").trim(),
+        MOVE_PIN
+    );
+}

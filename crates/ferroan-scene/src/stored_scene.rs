@@ -1197,6 +1197,19 @@ struct RuntimeObjects {
     /// the fields hold their defaults (inactive, zero), and the entry
     /// retires as [`Self::move_state`]'s does.
     hover_state: HashMap<u32, HoverState>,
+    /// The pin's `SceneObjectGroup.lastTouchTime` (Q859): the millisecond
+    /// instant a grab last blocked the group's drag, keyed by the root's local
+    /// id. `ObjectGrabHandler` (`SceneObjectGroup.cs` 2970–2987) stamps it when
+    /// the part the hand landed on, or the root, holds an `anytouch` script
+    /// event, and `GrabMovement`'s non-physical branch (4923–4936) reads it as
+    /// the 250 ms window and clears it to 0 when a drag is admitted. Absent
+    /// means the field holds its own initialiser 0 (4850), which the window
+    /// reads as "a long time ago" once the region has run for 250 ms and as
+    /// "just now" for the first 250 ms of one — the pin's own arithmetic on a
+    /// boot clock, reproduced. No column carries it, so a restored group reads
+    /// 0 again. It retires with the root's runtime state as the three above
+    /// do, for the reason `look_at` above names.
+    last_touch: HashMap<u32, i64>,
     /// The pin's root part `m_buoyancy` (Q466a), by root local id: the value
     /// `llSetBuoyancy` stored on the root whatever prim the script ran on
     /// (`SceneObjectPart.cs` 1730-1758's setter, which every part writes the
@@ -4612,6 +4625,26 @@ impl StoredScene {
         self.runtime().buoyancy.get(&root).copied().unwrap_or(0.0)
     }
 
+    /// The pin's `lastTouchTime` stamp (Q859): `ObjectGrabHandler`
+    /// (`SceneObjectGroup.cs` 2970-2987) writes `Util.GetTimeStampMS()` when the
+    /// grabbed part — or, for a root grab, the root alone — holds an `anytouch`
+    /// script event, and `GrabMovement`'s non-physical branch (4923-4936) writes
+    /// the same reading when it refuses a drag inside the window and 0 when it
+    /// admits one. The clock is the one `Scene::collision_now_ms` reads, which
+    /// `frame/scene_state.rs` records as carrying the pin's `GetTimeStampMS` for
+    /// the group windows.
+    pub(crate) fn set_last_touch(&self, root: u32, when_ms: i64) {
+        self.runtime().last_touch.insert(root, when_ms);
+    }
+
+    /// One root's stored `lastTouchTime` (Q859), 0 for a root no grab stamped —
+    /// the field's own initialiser at 4850, which the window reads as "just now"
+    /// only while the region has run for less than 250 ms. `GrabMovement`'s
+    /// non-physical branch reads it on every drag update.
+    pub(crate) fn last_touch(&self, root: u32) -> i64 {
+        self.runtime().last_touch.get(&root).copied().unwrap_or(0)
+    }
+
     /// `UpdateRotation` (5188-5199) through the `RotationOffset` setter
     /// (1011-1042): the raw target is gated against the stored rotation with
     /// C#'s component `!=` — a NaN target differs from anything, a positive
@@ -5509,6 +5542,7 @@ impl StoredScene {
             runtime.move_state.remove(id);
             runtime.hover_state.remove(id);
             runtime.buoyancy.remove(id);
+            runtime.last_touch.remove(id);
             // The stored pair is not retired here (Q464): the pin
             // keeps `m_force` and `m_torque` on the part (`SceneObjectPart.cs`
             // 404-405) and the group never assigns them, so after a link the
@@ -5580,6 +5614,7 @@ impl StoredScene {
         runtime.move_state.remove(&id);
         runtime.hover_state.remove(&id);
         runtime.buoyancy.remove(&id);
+        runtime.last_touch.remove(&id);
         // The stored pair is not retired here (Q464): a delinked
         // part keeps the vector its own scripts wrote, the way it keeps its
         // linkset store below (Q440) — `m_force` and `m_torque` are fields of
@@ -9778,6 +9813,7 @@ impl StoredScene {
                     runtime.move_state.remove(id);
                     runtime.hover_state.remove(id);
                     runtime.buoyancy.remove(id);
+                    runtime.last_touch.remove(id);
                     runtime.script_forces.remove(id);
                     runtime.linkset.remove(id);
                     runtime.link_of.remove(id);
@@ -9813,6 +9849,7 @@ impl StoredScene {
             runtime.move_state.remove(&root_local_id);
             runtime.hover_state.remove(&root_local_id);
             runtime.buoyancy.remove(&root_local_id);
+            runtime.last_touch.remove(&root_local_id);
             runtime.script_forces.remove(&root_local_id);
             runtime.linkset.remove(&root_local_id);
             self.actor_overrides().forget(root_local_id);
@@ -9864,6 +9901,7 @@ impl StoredScene {
             runtime.move_state.remove(&id);
             runtime.hover_state.remove(&id);
             runtime.buoyancy.remove(&id);
+            runtime.last_touch.remove(&id);
             runtime.script_forces.remove(&id);
             runtime.linkset.remove(&id);
             runtime.attachments.remove(&id);

@@ -9478,5 +9478,1501 @@
         }
       ]
     }
+  },
+  {
+    "name": "drag-own-solo",
+    "input": {
+      "name": "drag-own-solo",
+      "op": "drag",
+      "agent": "owner",
+      "part": "a-root",
+      "initial": [
+        1.5,
+        -2.5,
+        3.5
+      ],
+      "positions": [
+        [
+          123,
+          64,
+          25
+        ]
+      ]
+    },
+    "threw": null,
+    "before": {
+      "parts": [
+        {
+          "name": "a-root",
+          "uuid": "71000000-0000-4000-8000-000000000300",
+          "crc": 7401,
+          "word": 0,
+          "flags": 0
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71000000-0000-4000-8000-000000000300",
+          "local": 740001,
+          "prims": 1,
+          "owner": "71000000-0000-4000-8000-0000000000aa",
+          "group": "00000000-0000-0000-0000-000000000000",
+          "selected": false,
+          "changed": true,
+          "position": [
+            123,
+            64,
+            25
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71000000-0000-4000-8000-000000000300",
+              "local": 740001,
+              "parent": 0,
+              "link_num": 0,
+              "owner": "71000000-0000-4000-8000-0000000000aa",
+              "last_owner": "71000000-0000-4000-8000-000000000011",
+              "rezzer": "71000000-0000-4000-8000-000000000022",
+              "group": "00000000-0000-0000-0000-000000000000",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 0,
+              "sale_price": 0,
+              "offset": [
+                0,
+                0,
+                0
+              ],
+              "offset_rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "group_position": [
+                123,
+                64,
+                25
+              ],
+              "absolute": [
+                123,
+                64,
+                25
+              ],
+              "absolute_rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "crc": 7402,
+              "word": 0,
+              "flags": 0,
+              "rezzed": "2024-01-02T03:04:05.0000000Z",
+              "creation_date": 1700000000,
+              "linkset_data": null
+            }
+          ]
+        }
+      ]
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "updates": [
+            {
+              "local": 740001,
+              "flags": 126976
+            }
+          ],
+          "props": [],
+          "packets": []
+        },
+        {
+          "who": "stranger",
+          "updates": [
+            {
+              "local": 740001,
+              "flags": 126976
+            }
+          ],
+          "props": [],
+          "packets": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71000000-0000-4000-8000-0000000000aa",
+        "stranger": "71000000-0000-4000-8000-0000000000ca",
+        "deed": "71000000-0000-4000-8000-0000000000d1",
+        "third": "71000000-0000-4000-8000-0000000000da",
+        "group_g": "71000000-0000-4000-8000-0000000000e1",
+        "region": "71000000-0000-4000-8000-000000000002"
+      },
+      "last_owner": "71000000-0000-4000-8000-000000000011",
+      "rezzer": "71000000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "land_create_objects": false,
+      "linkset_capacity": 0,
+      "local_id_base": 740000,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71000000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 0,
+              "sale_price": 0
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "drag-stranger-refused",
+    "input": {
+      "name": "drag-stranger-refused",
+      "op": "drag",
+      "agent": "stranger",
+      "part": "a-root",
+      "positions": [
+        [
+          123,
+          64,
+          25
+        ]
+      ]
+    },
+    "threw": null,
+    "before": {
+      "parts": [
+        {
+          "name": "a-root",
+          "uuid": "71000000-0000-4000-8000-000000000300",
+          "crc": 7401,
+          "word": 0,
+          "flags": 0
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71000000-0000-4000-8000-000000000300",
+          "local": 740001,
+          "prims": 1,
+          "owner": "71000000-0000-4000-8000-0000000000aa",
+          "group": "00000000-0000-0000-0000-000000000000",
+          "selected": false,
+          "changed": true,
+          "position": [
+            120,
+            64,
+            25
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71000000-0000-4000-8000-000000000300",
+              "local": 740001,
+              "parent": 0,
+              "link_num": 0,
+              "owner": "71000000-0000-4000-8000-0000000000aa",
+              "last_owner": "71000000-0000-4000-8000-000000000011",
+              "rezzer": "71000000-0000-4000-8000-000000000022",
+              "group": "00000000-0000-0000-0000-000000000000",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 0,
+              "sale_price": 0,
+              "offset": [
+                0,
+                0,
+                0
+              ],
+              "offset_rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "group_position": [
+                120,
+                64,
+                25
+              ],
+              "absolute": [
+                120,
+                64,
+                25
+              ],
+              "absolute_rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "crc": 7401,
+              "word": 0,
+              "flags": 0,
+              "rezzed": "2024-01-02T03:04:05.0000000Z",
+              "creation_date": 1700000000,
+              "linkset_data": null
+            }
+          ]
+        }
+      ]
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "updates": [
+            {
+              "local": 740001,
+              "flags": 126976
+            }
+          ],
+          "props": [],
+          "packets": []
+        },
+        {
+          "who": "stranger",
+          "updates": [
+            {
+              "local": 740001,
+              "flags": 126976
+            }
+          ],
+          "props": [],
+          "packets": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71000000-0000-4000-8000-0000000000aa",
+        "stranger": "71000000-0000-4000-8000-0000000000ca",
+        "deed": "71000000-0000-4000-8000-0000000000d1",
+        "third": "71000000-0000-4000-8000-0000000000da",
+        "group_g": "71000000-0000-4000-8000-0000000000e1",
+        "region": "71000000-0000-4000-8000-000000000002"
+      },
+      "last_owner": "71000000-0000-4000-8000-000000000011",
+      "rezzer": "71000000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "land_create_objects": false,
+      "linkset_capacity": 0,
+      "local_id_base": 740000,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71000000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 0,
+              "sale_price": 0
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "drag-block-grab-refused",
+    "input": {
+      "name": "drag-block-grab-refused",
+      "op": "drag",
+      "agent": "owner",
+      "part": "a-root",
+      "positions": [
+        [
+          123,
+          64,
+          25
+        ]
+      ]
+    },
+    "threw": null,
+    "before": {
+      "parts": [
+        {
+          "name": "a-root",
+          "uuid": "71000000-0000-4000-8000-000000000300",
+          "crc": 7401,
+          "word": 0,
+          "flags": 0
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71000000-0000-4000-8000-000000000300",
+          "local": 740001,
+          "prims": 1,
+          "owner": "71000000-0000-4000-8000-0000000000aa",
+          "group": "00000000-0000-0000-0000-000000000000",
+          "selected": false,
+          "changed": true,
+          "position": [
+            120,
+            64,
+            25
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71000000-0000-4000-8000-000000000300",
+              "local": 740001,
+              "parent": 0,
+              "link_num": 0,
+              "owner": "71000000-0000-4000-8000-0000000000aa",
+              "last_owner": "71000000-0000-4000-8000-000000000011",
+              "rezzer": "71000000-0000-4000-8000-000000000022",
+              "group": "00000000-0000-0000-0000-000000000000",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 0,
+              "sale_price": 0,
+              "offset": [
+                0,
+                0,
+                0
+              ],
+              "offset_rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "group_position": [
+                120,
+                64,
+                25
+              ],
+              "absolute": [
+                120,
+                64,
+                25
+              ],
+              "absolute_rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "crc": 7401,
+              "word": 0,
+              "flags": 0,
+              "rezzed": "2024-01-02T03:04:05.0000000Z",
+              "creation_date": 1700000000,
+              "linkset_data": null
+            }
+          ]
+        }
+      ]
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "updates": [
+            {
+              "local": 740001,
+              "flags": 126976
+            }
+          ],
+          "props": [],
+          "packets": []
+        },
+        {
+          "who": "stranger",
+          "updates": [
+            {
+              "local": 740001,
+              "flags": 126976
+            }
+          ],
+          "props": [],
+          "packets": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71000000-0000-4000-8000-0000000000aa",
+        "stranger": "71000000-0000-4000-8000-0000000000ca",
+        "deed": "71000000-0000-4000-8000-0000000000d1",
+        "third": "71000000-0000-4000-8000-0000000000da",
+        "group_g": "71000000-0000-4000-8000-0000000000e1",
+        "region": "71000000-0000-4000-8000-000000000002"
+      },
+      "last_owner": "71000000-0000-4000-8000-000000000011",
+      "rezzer": "71000000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "land_create_objects": false,
+      "linkset_capacity": 0,
+      "local_id_base": 740000,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71000000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 0,
+              "sale_price": 0,
+              "block_grab": true
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "drag-child-moves-root",
+    "input": {
+      "name": "drag-child-moves-root",
+      "op": "drag",
+      "agent": "owner",
+      "part": "a-child",
+      "positions": [
+        [
+          123,
+          64,
+          25
+        ]
+      ]
+    },
+    "threw": null,
+    "before": {
+      "parts": [
+        {
+          "name": "a-root",
+          "uuid": "71000000-0000-4000-8000-000000000300",
+          "crc": 7401,
+          "word": 0,
+          "flags": 0
+        },
+        {
+          "name": "a-child",
+          "uuid": "71000000-0000-4000-8000-000000000301",
+          "crc": 7401,
+          "word": 0,
+          "flags": 0
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71000000-0000-4000-8000-000000000300",
+          "local": 740001,
+          "prims": 2,
+          "owner": "71000000-0000-4000-8000-0000000000aa",
+          "group": "00000000-0000-0000-0000-000000000000",
+          "selected": false,
+          "changed": true,
+          "position": [
+            123,
+            64,
+            25
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71000000-0000-4000-8000-000000000300",
+              "local": 740001,
+              "parent": 0,
+              "link_num": 1,
+              "owner": "71000000-0000-4000-8000-0000000000aa",
+              "last_owner": "71000000-0000-4000-8000-000000000011",
+              "rezzer": "71000000-0000-4000-8000-000000000022",
+              "group": "00000000-0000-0000-0000-000000000000",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 0,
+              "sale_price": 0,
+              "offset": [
+                0,
+                0,
+                0
+              ],
+              "offset_rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "group_position": [
+                123,
+                64,
+                25
+              ],
+              "absolute": [
+                123,
+                64,
+                25
+              ],
+              "absolute_rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "crc": 7402,
+              "word": 0,
+              "flags": 0,
+              "rezzed": "2024-01-02T03:04:05.0000000Z",
+              "creation_date": 1700000000,
+              "linkset_data": null
+            },
+            {
+              "name": "a-child",
+              "uuid": "71000000-0000-4000-8000-000000000301",
+              "local": 740002,
+              "parent": 740001,
+              "link_num": 2,
+              "owner": "71000000-0000-4000-8000-0000000000aa",
+              "last_owner": "71000000-0000-4000-8000-000000000011",
+              "rezzer": "71000000-0000-4000-8000-000000000022",
+              "group": "00000000-0000-0000-0000-000000000000",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 0,
+              "sale_price": 0,
+              "offset": [
+                6,
+                0,
+                0
+              ],
+              "offset_rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "group_position": [
+                123,
+                64,
+                25
+              ],
+              "absolute": [
+                129,
+                64,
+                25
+              ],
+              "absolute_rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "crc": 7401,
+              "word": 0,
+              "flags": 0,
+              "rezzed": "2024-01-02T03:04:05.0000000Z",
+              "creation_date": 1700000000,
+              "linkset_data": null
+            }
+          ]
+        }
+      ]
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "updates": [
+            {
+              "local": 740001,
+              "flags": 126976
+            },
+            {
+              "local": 740002,
+              "flags": 126976
+            }
+          ],
+          "props": [],
+          "packets": []
+        },
+        {
+          "who": "stranger",
+          "updates": [
+            {
+              "local": 740001,
+              "flags": 126976
+            },
+            {
+              "local": 740002,
+              "flags": 126976
+            }
+          ],
+          "props": [],
+          "packets": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71000000-0000-4000-8000-0000000000aa",
+        "stranger": "71000000-0000-4000-8000-0000000000ca",
+        "deed": "71000000-0000-4000-8000-0000000000d1",
+        "third": "71000000-0000-4000-8000-0000000000da",
+        "group_g": "71000000-0000-4000-8000-0000000000e1",
+        "region": "71000000-0000-4000-8000-000000000002"
+      },
+      "last_owner": "71000000-0000-4000-8000-000000000011",
+      "rezzer": "71000000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "land_create_objects": false,
+      "linkset_capacity": 0,
+      "local_id_base": 740000,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71000000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 0,
+              "sale_price": 0
+            },
+            {
+              "name": "a-child",
+              "uuid": "71000000-0000-4000-8000-000000000301",
+              "position": [
+                126,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 0,
+              "sale_price": 0
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "drag-then-degrab",
+    "input": {
+      "name": "drag-then-degrab",
+      "op": "drag",
+      "agent": "owner",
+      "part": "a-root",
+      "positions": [
+        [
+          123,
+          64,
+          25
+        ]
+      ],
+      "end": "degrab"
+    },
+    "threw": null,
+    "before": {
+      "parts": [
+        {
+          "name": "a-root",
+          "uuid": "71000000-0000-4000-8000-000000000300",
+          "crc": 7401,
+          "word": 0,
+          "flags": 0
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71000000-0000-4000-8000-000000000300",
+          "local": 740001,
+          "prims": 1,
+          "owner": "71000000-0000-4000-8000-0000000000aa",
+          "group": "00000000-0000-0000-0000-000000000000",
+          "selected": false,
+          "changed": true,
+          "position": [
+            123,
+            64,
+            25
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71000000-0000-4000-8000-000000000300",
+              "local": 740001,
+              "parent": 0,
+              "link_num": 0,
+              "owner": "71000000-0000-4000-8000-0000000000aa",
+              "last_owner": "71000000-0000-4000-8000-000000000011",
+              "rezzer": "71000000-0000-4000-8000-000000000022",
+              "group": "00000000-0000-0000-0000-000000000000",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 0,
+              "sale_price": 0,
+              "offset": [
+                0,
+                0,
+                0
+              ],
+              "offset_rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "group_position": [
+                123,
+                64,
+                25
+              ],
+              "absolute": [
+                123,
+                64,
+                25
+              ],
+              "absolute_rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "crc": 7402,
+              "word": 0,
+              "flags": 0,
+              "rezzed": "2024-01-02T03:04:05.0000000Z",
+              "creation_date": 1700000000,
+              "linkset_data": null
+            }
+          ]
+        }
+      ]
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "updates": [
+            {
+              "local": 740001,
+              "flags": 126976
+            }
+          ],
+          "props": [],
+          "packets": []
+        },
+        {
+          "who": "stranger",
+          "updates": [
+            {
+              "local": 740001,
+              "flags": 126976
+            }
+          ],
+          "props": [],
+          "packets": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71000000-0000-4000-8000-0000000000aa",
+        "stranger": "71000000-0000-4000-8000-0000000000ca",
+        "deed": "71000000-0000-4000-8000-0000000000d1",
+        "third": "71000000-0000-4000-8000-0000000000da",
+        "group_g": "71000000-0000-4000-8000-0000000000e1",
+        "region": "71000000-0000-4000-8000-000000000002"
+      },
+      "last_owner": "71000000-0000-4000-8000-000000000011",
+      "rezzer": "71000000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "land_create_objects": false,
+      "linkset_capacity": 0,
+      "local_id_base": 740000,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71000000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 0,
+              "sale_price": 0
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "turn-own-solo",
+    "input": {
+      "name": "turn-own-solo",
+      "op": "turn",
+      "agent": "owner",
+      "part": "a-root",
+      "rotations": [
+        [
+          0,
+          0,
+          0.7071067690849304,
+          0.7071067690849304
+        ]
+      ]
+    },
+    "threw": null,
+    "before": {
+      "parts": [
+        {
+          "name": "a-root",
+          "uuid": "71000000-0000-4000-8000-000000000300",
+          "crc": 7401,
+          "word": 0,
+          "flags": 0
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71000000-0000-4000-8000-000000000300",
+          "local": 740001,
+          "prims": 1,
+          "owner": "71000000-0000-4000-8000-0000000000aa",
+          "group": "00000000-0000-0000-0000-000000000000",
+          "selected": false,
+          "changed": true,
+          "position": [
+            120,
+            64,
+            25
+          ],
+          "rotation": [
+            0,
+            0,
+            0.7071067690849304,
+            0.7071067690849304
+          ],
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71000000-0000-4000-8000-000000000300",
+              "local": 740001,
+              "parent": 0,
+              "link_num": 0,
+              "owner": "71000000-0000-4000-8000-0000000000aa",
+              "last_owner": "71000000-0000-4000-8000-000000000011",
+              "rezzer": "71000000-0000-4000-8000-000000000022",
+              "group": "00000000-0000-0000-0000-000000000000",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 0,
+              "sale_price": 0,
+              "offset": [
+                0,
+                0,
+                0
+              ],
+              "offset_rotation": [
+                0,
+                0,
+                0.7071067690849304,
+                0.7071067690849304
+              ],
+              "group_position": [
+                120,
+                64,
+                25
+              ],
+              "absolute": [
+                120,
+                64,
+                25
+              ],
+              "absolute_rotation": [
+                0,
+                0,
+                0.7071067690849304,
+                0.7071067690849304
+              ],
+              "crc": 7402,
+              "word": 0,
+              "flags": 0,
+              "rezzed": "2024-01-02T03:04:05.0000000Z",
+              "creation_date": 1700000000,
+              "linkset_data": null
+            }
+          ]
+        }
+      ]
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "updates": [
+            {
+              "local": 740001,
+              "flags": 126976
+            }
+          ],
+          "props": [],
+          "packets": []
+        },
+        {
+          "who": "stranger",
+          "updates": [
+            {
+              "local": 740001,
+              "flags": 126976
+            }
+          ],
+          "props": [],
+          "packets": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71000000-0000-4000-8000-0000000000aa",
+        "stranger": "71000000-0000-4000-8000-0000000000ca",
+        "deed": "71000000-0000-4000-8000-0000000000d1",
+        "third": "71000000-0000-4000-8000-0000000000da",
+        "group_g": "71000000-0000-4000-8000-0000000000e1",
+        "region": "71000000-0000-4000-8000-000000000002"
+      },
+      "last_owner": "71000000-0000-4000-8000-000000000011",
+      "rezzer": "71000000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "land_create_objects": false,
+      "linkset_capacity": 0,
+      "local_id_base": 740000,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71000000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 0,
+              "sale_price": 0
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "turn-stranger-refused",
+    "input": {
+      "name": "turn-stranger-refused",
+      "op": "turn",
+      "agent": "stranger",
+      "part": "a-root",
+      "rotations": [
+        [
+          0,
+          0,
+          0.7071067690849304,
+          0.7071067690849304
+        ]
+      ]
+    },
+    "threw": null,
+    "before": {
+      "parts": [
+        {
+          "name": "a-root",
+          "uuid": "71000000-0000-4000-8000-000000000300",
+          "crc": 7401,
+          "word": 0,
+          "flags": 0
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71000000-0000-4000-8000-000000000300",
+          "local": 740001,
+          "prims": 1,
+          "owner": "71000000-0000-4000-8000-0000000000aa",
+          "group": "00000000-0000-0000-0000-000000000000",
+          "selected": false,
+          "changed": true,
+          "position": [
+            120,
+            64,
+            25
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71000000-0000-4000-8000-000000000300",
+              "local": 740001,
+              "parent": 0,
+              "link_num": 0,
+              "owner": "71000000-0000-4000-8000-0000000000aa",
+              "last_owner": "71000000-0000-4000-8000-000000000011",
+              "rezzer": "71000000-0000-4000-8000-000000000022",
+              "group": "00000000-0000-0000-0000-000000000000",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 0,
+              "sale_price": 0,
+              "offset": [
+                0,
+                0,
+                0
+              ],
+              "offset_rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "group_position": [
+                120,
+                64,
+                25
+              ],
+              "absolute": [
+                120,
+                64,
+                25
+              ],
+              "absolute_rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "crc": 7401,
+              "word": 0,
+              "flags": 0,
+              "rezzed": "2024-01-02T03:04:05.0000000Z",
+              "creation_date": 1700000000,
+              "linkset_data": null
+            }
+          ]
+        }
+      ]
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "updates": [
+            {
+              "local": 740001,
+              "flags": 126976
+            }
+          ],
+          "props": [],
+          "packets": []
+        },
+        {
+          "who": "stranger",
+          "updates": [
+            {
+              "local": 740001,
+              "flags": 126976
+            }
+          ],
+          "props": [],
+          "packets": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71000000-0000-4000-8000-0000000000aa",
+        "stranger": "71000000-0000-4000-8000-0000000000ca",
+        "deed": "71000000-0000-4000-8000-0000000000d1",
+        "third": "71000000-0000-4000-8000-0000000000da",
+        "group_g": "71000000-0000-4000-8000-0000000000e1",
+        "region": "71000000-0000-4000-8000-000000000002"
+      },
+      "last_owner": "71000000-0000-4000-8000-000000000011",
+      "rezzer": "71000000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "land_create_objects": false,
+      "linkset_capacity": 0,
+      "local_id_base": 740000,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71000000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 0,
+              "sale_price": 0
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "turn-then-spinstop",
+    "input": {
+      "name": "turn-then-spinstop",
+      "op": "turn",
+      "agent": "owner",
+      "part": "a-root",
+      "rotations": [
+        [
+          0,
+          0,
+          0.7071067690849304,
+          0.7071067690849304
+        ]
+      ],
+      "end": "spinstop"
+    },
+    "threw": null,
+    "before": {
+      "parts": [
+        {
+          "name": "a-root",
+          "uuid": "71000000-0000-4000-8000-000000000300",
+          "crc": 7401,
+          "word": 0,
+          "flags": 0
+        }
+      ]
+    },
+    "scene": {
+      "groups": [
+        {
+          "name": "a",
+          "uuid": "71000000-0000-4000-8000-000000000300",
+          "local": 740001,
+          "prims": 1,
+          "owner": "71000000-0000-4000-8000-0000000000aa",
+          "group": "00000000-0000-0000-0000-000000000000",
+          "selected": false,
+          "changed": true,
+          "position": [
+            120,
+            64,
+            25
+          ],
+          "rotation": [
+            0,
+            0,
+            0.7071067690849304,
+            0.7071067690849304
+          ],
+          "members": [
+            {
+              "name": "a-root",
+              "uuid": "71000000-0000-4000-8000-000000000300",
+              "local": 740001,
+              "parent": 0,
+              "link_num": 0,
+              "owner": "71000000-0000-4000-8000-0000000000aa",
+              "last_owner": "71000000-0000-4000-8000-000000000011",
+              "rezzer": "71000000-0000-4000-8000-000000000022",
+              "group": "00000000-0000-0000-0000-000000000000",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "sale_type": 0,
+              "sale_price": 0,
+              "offset": [
+                0,
+                0,
+                0
+              ],
+              "offset_rotation": [
+                0,
+                0,
+                0.7071067690849304,
+                0.7071067690849304
+              ],
+              "group_position": [
+                120,
+                64,
+                25
+              ],
+              "absolute": [
+                120,
+                64,
+                25
+              ],
+              "absolute_rotation": [
+                0,
+                0,
+                0.7071067690849304,
+                0.7071067690849304
+              ],
+              "crc": 7402,
+              "word": 0,
+              "flags": 0,
+              "rezzed": "2024-01-02T03:04:05.0000000Z",
+              "creation_date": 1700000000,
+              "linkset_data": null
+            }
+          ]
+        }
+      ]
+    },
+    "wire": {
+      "clients": [
+        {
+          "who": "owner",
+          "updates": [
+            {
+              "local": 740001,
+              "flags": 126976
+            }
+          ],
+          "props": [],
+          "packets": []
+        },
+        {
+          "who": "stranger",
+          "updates": [
+            {
+              "local": 740001,
+              "flags": 126976
+            }
+          ],
+          "props": [],
+          "packets": []
+        }
+      ]
+    },
+    "world": {
+      "agents": {
+        "owner": "71000000-0000-4000-8000-0000000000aa",
+        "stranger": "71000000-0000-4000-8000-0000000000ca",
+        "deed": "71000000-0000-4000-8000-0000000000d1",
+        "third": "71000000-0000-4000-8000-0000000000da",
+        "group_g": "71000000-0000-4000-8000-0000000000e1",
+        "region": "71000000-0000-4000-8000-000000000002"
+      },
+      "last_owner": "71000000-0000-4000-8000-000000000011",
+      "rezzer": "71000000-0000-4000-8000-000000000022",
+      "rezzed": "2024-01-02T03:04:05.0000000Z",
+      "creation_date": 1700000000,
+      "land_create_objects": false,
+      "linkset_capacity": 0,
+      "local_id_base": 740000,
+      "groups": [
+        {
+          "name": "a",
+          "parts": [
+            {
+              "name": "a-root",
+              "uuid": "71000000-0000-4000-8000-000000000300",
+              "position": [
+                120,
+                64,
+                25
+              ],
+              "owner": "owner",
+              "base_mask": 647168,
+              "owner_mask": 647168,
+              "group_mask": 0,
+              "everyone_mask": 0,
+              "next_owner_mask": 532480,
+              "mesh": false,
+              "animations": false,
+              "sale_type": 0,
+              "sale_price": 0
+            }
+          ]
+        }
+      ]
+    }
   }
 ]
