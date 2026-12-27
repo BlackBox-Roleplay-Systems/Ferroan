@@ -1139,3 +1139,113 @@ pub fn explain_list(text: &str, host_names: bool, dns: &Dns) -> Result<ParsedLis
             .collect(),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What one minute of refresh interval is, in ticks.
+    const MINUTE: i64 = 60 * TICKS_PER_SECOND;
+
+    /// A filter built at tick `0` whose exception list carries one hostname, so its
+    /// deadline is the minute and the hostname is one [`Filter::refresh`] has to
+    /// look up.
+    ///
+    /// The hostname is asserted held rather than assumed: [`Filter::refresh_due`]
+    /// answers false for a filter with no exception hostname, so a list that did
+    /// not parse would leave every assertion below true for the wrong reason.
+    fn filter_holding_one_exception_hostname(dns: &Dns) -> Filter {
+        let filter = Filter::new("", "exception.test:8080", 1, 0, dns)
+            .expect("the operator's own list builds");
+        assert_eq!(
+            filter.exception_hosts(),
+            ["exception.test".to_owned()],
+            "the exception hostname is not held, so a refresh would do no work"
+        );
+        assert!(filter.refresh_due(MINUTE), "the deadline has passed");
+        filter
+    }
+
+    /// A refresh that could resolve nothing leaves the deadline unspent when the
+    /// caller it ran on cannot resolve at all.
+    ///
+    /// The region's frame loop is that caller: it answers the script thread's scene
+    /// calls and so is given the operator's map alone ([`Dns::has_resolver`] false).
+    /// Spending the interval there would keep the addresses the region started with
+    /// for the life of the region, which is the staleness Q843 removes, and would
+    /// leave the caller that *can* resolve to find the interval spent. So the
+    /// deadline stays where it was and the refresh is still due.
+    ///
+    /// This is the half of [`Filter::refresh`]'s condition the wire test cannot
+    /// reach. `an_exception_hostname_is_resolved_again_when_the_refresh_is_due` in
+    /// `crates/ferroan-region/tests/script_outbound_door.rs` drives the
+    /// resolver-carrying wire, where the resolver arm of the condition is the one
+    /// that spends the interval; a door-side test's exception list is an IP
+    /// endpoint and carries no hostname at all. Only a filter-level test over a
+    /// resolver-less [`Dns`] reddens when the condition is dropped.
+    #[test]
+    fn a_refresh_that_could_not_resolve_leaves_the_deadline_unspent() {
+        let dns = Dns::default();
+        assert!(
+            !dns.has_resolver(),
+            "the map alone carries no resolver, which is the frame loop's case"
+        );
+        let mut filter = filter_holding_one_exception_hostname(&dns);
+
+        filter.refresh(MINUTE, &dns);
+
+        assert_eq!(
+            filter.next_refresh, MINUTE,
+            "a caller that cannot resolve and a hostname that missed the map spent the interval"
+        );
+        assert!(
+            filter.refresh_due(MINUTE),
+            "the deadline is unspent, so the refresh is still due at the deadline"
+        );
+        assert!(
+            filter.refresh_due(MINUTE + 1),
+            "the deadline is unspent, so the refresh is still due past it"
+        );
+        assert_eq!(
+            filter.exception_hosts(),
+            ["exception.test".to_owned()],
+            "a lookup that failed keeps the address the hostname was held with"
+        );
+    }
+
+    /// A refresh that resolved nothing still spends the interval when the caller can
+    /// resolve: the pin resolves through its own resolver and then writes the
+    /// deadline (`OutboundUrlFilter.cs` 394-401, 411-413), so a resolver-carrying
+    /// [`Dns`] spends the interval whether the hostname answered or not, and a
+    /// hostname that misses is not a reason to spend it twice.
+    #[test]
+    fn a_refresh_over_a_resolver_that_answers_nothing_spends_the_interval() {
+        let dns = Dns::default().with_resolver(Arc::new(|_: &str| -> Vec<IpAnswer> { Vec::new() }));
+        assert!(
+            dns.has_resolver(),
+            "the resolver is attached, which is the wire's case"
+        );
+        assert_eq!(
+            dns.lookup("exception.test"),
+            Err(()),
+            "a resolver that answers nothing is the pin's lookup failure"
+        );
+        let mut filter = filter_holding_one_exception_hostname(&dns);
+
+        filter.refresh(MINUTE, &dns);
+
+        assert_eq!(
+            filter.next_refresh,
+            MINUTE * 2,
+            "a caller that can resolve spends the interval whether the hostname answered or not"
+        );
+        assert!(
+            !filter.refresh_due(MINUTE),
+            "the interval is spent, so the refresh is not due again at the old deadline"
+        );
+        assert!(
+            filter.refresh_due(MINUTE * 2),
+            "the deadline moved one whole interval past the refresh"
+        );
+    }
+}
