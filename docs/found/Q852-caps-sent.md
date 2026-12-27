@@ -1,6 +1,6 @@
 # Q852 — caps, send packets and events
 
-Three tables: the caps the pin's client-stack modules register (77 names, one row each), the pin's `public void Send*` surface (112 packet names after the two hand-built-wrapper artifacts drop out), and the event-queue event names. Ferroan line numbers are at `a242fe86e4`; pin line numbers at `7dbaf74dd6`. The legend and the gaps-with-no-row list are in [Q852.md](Q852.md).
+Three tables: the caps the pin's client-stack modules register (77 names, one row each), the pin's `public void Send*` surface — 112 names in the table below, of which 109 are packet names and three are artifacts of the extraction that name no packet — and the event-queue event names. Ferroan line numbers are at `a242fe86e4`; pin line numbers at `7dbaf74dd6`. The legend and the gaps-with-no-row list are in [Q852.md](Q852.md).
 
 ## The caps
 
@@ -201,7 +201,7 @@ Three tables: the caps the pin's client-stack modules register (77 names, one ro
 | UserInfoReply | `SendUserInfoReply` (LLClientView.cs:4453) | — | nothing — dropped | no row |
 | ViewerEffect | `SendViewerEffect` (LLClientView.cs:3367) | — | nothing — dropped | no row |
 
-Of 112 packet names the pin's send methods touch: 50 have a Ferroan send site, 59 do not (the rest are the two wrapper artifacts).
+The table holds 112 names: 109 packet names, of which 50 have a Ferroan send site and 59 do not, and three artifacts of the extraction that name no packet and so carry no verdict. They stay in the table because they are what the extraction produced, and the three are: `Out` from `OutPacket`, `LLClientView`'s own send entry point (`LLClientView.cs:12895`); `Outgoing` from `OutgoingPacket`, the wrapper that carries a send's client, buffer, sequence number and throttle category (`OutgoingPacket.cs:42`); and `SendUDP` from `SendUDPPacket`, the UDP server's send method (`LLUDPServer.cs:896`). Q738, merged after this survey's base, gave `ConfirmXfer` a send site, so the split reads 51 and 58 at the merged tip.
 
 ## Event-queue events the pin sends to a viewer
 
