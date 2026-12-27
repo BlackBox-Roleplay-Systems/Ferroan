@@ -3437,8 +3437,9 @@ mod tests {
             }),
             "the modifier bit beside the key add, `owner-fanout-adds-key`"
         );
-        // The no-reply bit and the allowed list's add bit together, and the
-        // flat id spelling `uuid260 flat` records.
+        // The no-reply bit over the fan-out row's own pair — the do-other-estates
+        // bit and the key list's add — and the flat id spelling `uuid260 flat`
+        // records.
         let mut silent = message(
             b"estateexperiencedelta",
             &[b"ignored", b"1029", b"00000000000000000000000000000700"],
@@ -3451,7 +3452,7 @@ mod tests {
                 access_type: 1029,
                 experience: Uuid::parse_str("00000000-0000-0000-0000-000000000700").unwrap(),
             }),
-            "the no-reply bit with the allowed add, `owner-fanout-no-reply-bit`"
+            "the no-reply bit over the key add and the do-other-estates bit, `owner-fanout-no-reply-bit`"
         );
         // Both parameters in the form a viewer writes: `Utils.StringToBytes`
         // writes the text and its terminator, so parameter 1 arrives as
