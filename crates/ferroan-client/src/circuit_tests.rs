@@ -1126,7 +1126,10 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
                 .map_or(SceneReply::Missing, |position| {
                     SceneReply::Pose(stored_pose(position))
                 })),
-            SceneCall::Places(ids) => {
+            // Q836's viewer chat answers the poses this stub holds; its listen
+            // half is the frame's and not a scene's, so the stub answers the
+            // same map either way.
+            SceneCall::Places(ids) | SceneCall::ViewerChat(_, ids) => {
                 let places = ids
                     .into_iter()
                     .filter_map(|id| poses.get(&id).copied().map(|position| (id, position)))
@@ -12006,8 +12009,18 @@ async fn a_refused_always_run_is_sent_again_by_maintenance() {
     assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
 }
 
+/// Every channel asks the scene, because the pin raises the script engine's
+/// event before it returns on a channel the avatars do not hear:
+/// `ChatModule.OnChatFromClient` triggers at 164 and returns at 167, at Pin10.
+/// So a listen on a private channel is served, the count grows on every channel
+/// and not on channel 0 alone. The viewer fan-out keeps the gate of its own
+/// inside `ChatAudience::publish`, which
+/// `typing_has_no_distance_cap_and_other_channels_are_dropped` in `chat.rs`
+/// pins on that function — not the typed-chat cases, which pin
+/// `deliver_object_chat`. The case below pins the same gate on this path, with
+/// a seat that holds a pose. Q836 (P4.F3.3a) removed the circuit's gate.
 #[tokio::test]
-async fn chat_on_another_channel_does_not_ask_the_scene() {
+async fn every_chat_channel_asks_the_scene_so_a_script_hears_it() {
     let expect = identity(Uuid::from_u128(1));
     let mut state = State::new(captured_config(), ArrivalConfig::default());
     state.peer = Some(peer());
@@ -12020,7 +12033,7 @@ async fn chat_on_another_channel_does_not_ask_the_scene() {
         Ok(SceneReply::Places(HashMap::new())).into()
     }));
     let io = FakeIo::default();
-    for (channel, sequence, expected_calls) in [(5, 4, 0), (0, 5, 1), (i32::MAX, 6, 2)] {
+    for (channel, sequence, expected_calls) in [(5, 4, 1), (0, 5, 2), (i32::MAX, 6, 3)] {
         let mut message = ChatFromViewer::default();
         message.agent_data.agent_id = expect.agent_id;
         message.agent_data.session_id = expect.session_id;
@@ -12038,11 +12051,82 @@ async fn chat_on_another_channel_does_not_ask_the_scene() {
             )
             .await
             .unwrap();
+        let asked = calls.load(std::sync::atomic::Ordering::Relaxed);
         assert_eq!(
-            calls.load(std::sync::atomic::Ordering::Relaxed),
-            expected_calls
+            asked, expected_calls,
+            "the scene was asked {asked} times after the chat on channel {channel}"
         );
     }
+}
+
+/// The seat here holds a pose, so the fan-out is live on this path and the
+/// channel gate inside `ChatAudience::publish` is the only thing that can
+/// silence the private line: channel 5 asks the scene and tells the seat
+/// nothing, and channel 0 asks it again and the seat hears the say. That is the
+/// pin's own order and not two rules — `ChatModule.OnChatFromClient` triggers
+/// the engine at 164 and returns at 167 before `DeliverChatToAvatars` serves
+/// the presences at 185 — and the fan-out the seat's queue stands in for is
+/// `TrySendChatMessage` (418-462 at Pin10), whose range test the speaker's own
+/// zero distance passes, so the speaker hears its channel-0 line.
+#[tokio::test]
+async fn a_seated_viewer_hears_channel_zero_and_nothing_on_a_private_channel() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let chat = RegionChat::new();
+    state.chat = Some(chat.seat(expect.agent_id, "Test User".into()));
+    let speaker = expect.agent_id;
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    state.login_scene = Some(Arc::new(move |_agent, _call| {
+        counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // The speaker's own pose, so a line that reaches `publish`'s fan-out is
+        // delivered and the silence on the private channel is the gate's.
+        Ok(SceneReply::Places(HashMap::from([(speaker, [0.0; 3])]))).into()
+    }));
+    let io = FakeIo::default();
+    let speak = |channel: i32, sequence: u32| {
+        let mut message = ChatFromViewer::default();
+        message.agent_data.agent_id = expect.agent_id;
+        message.agent_data.session_id = expect.session_id;
+        message.chat_data.channel = channel;
+        // Say, at the pin's own number (`ChatTypeEnum.cs` 30-42: Say 1).
+        message.chat_data.type_ = 1;
+        message.chat_data.message = ferroan_protocol::str_field("hello");
+        wire(&message, sequence, &[])
+    };
+
+    // A private channel: the scene is asked, and no seat is told.
+    let bytes = speak(5, 4);
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::Relaxed),
+        1,
+        "a private channel still asks the scene, so a listen on it is served"
+    );
+    assert!(
+        matches!(
+            state.chat.as_mut().unwrap().rx.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ),
+        "a private channel reaches no seat"
+    );
+
+    // Channel 0 through the same seat and the same pose: the say arrives, so
+    // the silence above is the gate's and not a missing pose or a dead path.
+    let bytes = speak(0, 5);
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+    let crate::chat::ViewerBound::Chat(said) = state.chat.as_mut().unwrap().rx.try_recv().unwrap()
+    else {
+        panic!("channel 0 queued something other than a chat");
+    };
+    assert_eq!(said.chat_data.source_id, expect.agent_id);
+    assert_eq!(said.chat_data.chat_type, 1);
+    assert_eq!(
+        ferroan_protocol::field_str(&said.chat_data.message),
+        "hello"
+    );
 }
 
 #[tokio::test]

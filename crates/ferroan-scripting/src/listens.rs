@@ -68,12 +68,14 @@
 //! (Q249); `llRegionSayTo`'s destination is P4.F3.2 (Q365); the scene wiring
 //! that feeds the builtins' chat and the scene's positions here, including
 //! the worn-attachment fold, is P4.F3.1 (Q364); the rate cap's log runs
-//! (`CapRun`) are the diag readout's. This row adds [`ListenRouter`], the
-//! region-owned manager and the per-script event queues the channel-0
-//! object say path (`deliver_script_say` in `ferroan-client`) delivers
-//! through: the router has one owner and is `Send` so the say path moves it
-//! to the script thread under [D6](../../docs/DECISIONS.md), and stays
-//! single-owner and not `Sync`.
+//! (`CapRun`) are the diag readout's. Q836 (P4.F3.3a) gave the manager its
+//! one owner and every chat line its one route: the region frame runs the
+//! match on the frame thread, because the registrations are scene state and
+//! both resolvers read the scene, and only a matched event crosses over,
+//! through `ScriptThread::post_listen`, which never waits, so the frame does
+//! not wait for the script thread under [D6](../../docs/DECISIONS.md). The
+//! second manager the chat-delivery thread used to own is gone; two stores
+//! that must be kept in step are not an answer.
 //!
 //! `fixtures/script-oracle/listens.txt` is written by `tools/script-oracle`
 //! (P4.19c, Q259): a real Phlox engine at the pin delivered chat to listens
@@ -105,10 +107,8 @@
 //! expected values are the recording; the row itself gives the filter order,
 //! the caps, the refused 65th listen and the exact-range refusal.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
-
-use crate::events::{EventQueue, Posted, PostedEvent};
 
 use ferroan_config::Config;
 use ferroan_diag::{
@@ -186,6 +186,30 @@ pub const CHAT_WHISPER: u8 = 0;
 pub const CHAT_SAY: u8 = 1;
 /// `ChatTypeEnum.Shout`: the shout range applies.
 pub const CHAT_SHOUT: u8 = 2;
+/// `ChatTypeEnum.DebugChannel`: heard at the type the line was spoken with,
+/// not at its own — [`deliver_chat`](ListenManager::deliver_chat) applies the
+/// pin's normalisation before the range switch. Three routes carry the type in
+/// the pin and two of them are not this manager's. A Phlox script's own line
+/// does: `ChatModule.DeliverChatToAvatars` mutates the one shared message's type
+/// to this value on `DEBUG_CHANNEL` (`ChatModule.cs` 212 at Pin10) before the
+/// engine's own `OnChatFromWorld` subscription sees it, as the pin's two comments
+/// on that order state (492–496, `LSLSystemAPI.cs` 666–668), and `ShoutError`
+/// raises it with the type `Say` (662). Another engine's run-time error does
+/// too, which `YEngineError` `SimChat`s on this type with no spoken type (15216).
+/// An avatar's packet does as well, and the engine hears that line through
+/// `TriggerOnChatFromClient` (`ChatModule.cs` 164), ahead of the 212 rewrite, so
+/// the type it carries is the packet's own byte passed raw
+/// (`PhloxEngine.cs` 1048 at Pin10).
+///
+/// The first two are not this manager's routes: a Ferroan script's line carries
+/// the type it spoke — `ferroan-scene`'s `build_chat` and `spoken_line` take
+/// whisper, say, shout, region, direct and owner, and the rewrite to this value
+/// is the *viewer packet's* alone (`object_chat_packet`) — and Ferroan links no
+/// other engine. The avatar's packet is the one that arrives, and on it the pin's
+/// `SpokenType` is null too: it is `[ThreadStatic]` (464) and is set only around
+/// `HostSimChat` (674–681). So the normalisation answers [`CHAT_SAY`] here as it
+/// answers there, and the line is heard at say range (498).
+pub const CHAT_DEBUG_CHANNEL: u8 = 6;
 /// `ChatTypeEnum.Region`: no range; every listen on the channel hears it.
 pub const CHAT_REGION: u8 = 7;
 /// `ChatTypeEnum.Owner` (`llOwnerSay`, Q365): reaches no listen, because the
@@ -200,7 +224,13 @@ pub const CHAT_OWNER: u8 = 8;
 /// delivers it to the destination prim's listens, or to the listens in the
 /// destination avatar's attachments (`PhloxListenManager.cs` 540–558,
 /// `DestIdMatches` 589–596), and to no listen elsewhere in the region: the
-/// type carries no range (506-508), so the destination is the only filter.
+/// type carries no range (506-508), so the destination is the only filter. A
+/// line carrying it with no destination is unaddressed rather than refused, and
+/// reaches the whole region: an avatar's packet type arrives raw
+/// (`PhloxEngine.cs` 1048 at Pin10), the pin's range for the type is positive
+/// infinity (506-507) and its destination test fails (540), so both are false
+/// and the walk posts the event to every listen on the channel (581).
+/// `llRegionSayTo` itself refuses the key that would produce that line (1649).
 pub const CHAT_DIRECT: u8 = 9;
 
 /// The most listens one script may hold with no
@@ -406,10 +436,14 @@ impl Default for ListenLimits {
 #[derive(Debug, Clone, Copy)]
 pub struct Chat<'a> {
     /// A `ChatTypeEnum` value: [`CHAT_WHISPER`], [`CHAT_SAY`], [`CHAT_SHOUT`],
-    /// [`CHAT_REGION`], [`CHAT_DIRECT`] or [`CHAT_OWNER`]. Every other value
-    /// reaches no listen, as Phlox's `default: return` (508) does;
-    /// [`CHAT_OWNER`] reaches none because the pin never calls `DeliverChat`
-    /// for an owner say at all (`LSLSystemAPI.cs` 1594-1605 at Pin10).
+    /// [`CHAT_DEBUG_CHANNEL`], [`CHAT_REGION`], [`CHAT_DIRECT`] or
+    /// [`CHAT_OWNER`]. Every other value reaches no listen, as Phlox's
+    /// `default: return` (508) does; [`CHAT_OWNER`] reaches none because the pin
+    /// never calls `DeliverChat` for an owner say at all
+    /// (`LSLSystemAPI.cs` 1594-1605 at Pin10), and [`CHAT_DEBUG_CHANNEL`] is
+    /// heard at say range because [`deliver_chat`](ListenManager::deliver_chat)
+    /// applies the pin's normalisation to it (497-498 at Pin10) before that
+    /// switch.
     pub kind: u8,
     pub channel: i32,
     pub speaker_name: &'a str,
@@ -420,7 +454,10 @@ pub struct Chat<'a> {
     /// `DeliverChat`'s `destId` (`PhloxListenManager.cs` 485-486 at Pin10):
     /// an addressed chat carries no range (506-508) and only a destination
     /// that matches a listen's host hears it (540-558, `DestIdMatches`
-    /// 589-596).
+    /// 589-596). A nil destination leaves the line unaddressed, so a
+    /// [`CHAT_DIRECT`] line with none is region-wide and not refused — the
+    /// pin's own answer when both its range test and its destination test are
+    /// false (540, 581).
     pub destination: Uuid,
 }
 
@@ -464,8 +501,9 @@ pub struct ListenEvent {
 /// queues it for the listening script under the manager's lock; a listen
 /// removed before the post lands is not posted, and that check comes with
 /// removal (P4.11, P4.F3.3). `listen` is not an overflow event, so it counts
-/// toward the script's 64. [`ListenRouter`] implements this over the script
-/// thread; P4.F3.1 (Q364) extends it over the builtins' chat.
+/// toward the script's 64. The region frame implements this over the script
+/// thread's own post queue (Q836), which is where a matched event leaves this
+/// crate; P4.F3.1 (Q364) extends the delivery over the builtins' chat.
 pub trait ListenSink {
     /// Queue one matched listen for the script that holds it.
     fn post(&mut self, event: ListenEvent);
@@ -505,11 +543,11 @@ struct ListenEntry {
 
 /// The region's listens: `PhloxListenManager`. One manager belongs to one
 /// owner. Phlox's lock is the caller's thread discipline here: `add` and
-/// `deliver_chat` run on the thread that owns the manager. The
-/// [`ListenRouter`] below is the owner's unit: it is `Send` so the
-/// channel-0 object say path can move it to the script thread under
-/// [D6](../../docs/DECISIONS.md), and it stays single-owner and not `Sync`.
-/// P4.F3.1 (Q364) extends it over the full chat builtins.
+/// `deliver_chat` run on the thread that owns the manager, which since Q836
+/// is the region frame alone — the one owner every chat line runs through,
+/// under [D6](../../docs/DECISIONS.md), and the one place the scene facts
+/// both resolvers read. It stays single-owner and not `Sync`. P4.F3.1 (Q364)
+/// extends it over the full chat builtins.
 pub struct ListenManager {
     limits: ListenLimits,
     per_script: usize,
@@ -526,9 +564,8 @@ pub struct ListenManager {
     listen_count: usize,
     /// Listen events the rate cap has dropped.
     dropped: u64,
-    /// The wall-clock second the rate cap counts in. `Send` so the
-    /// [`ListenRouter`] can carry the manager to the script thread; the
-    /// closure itself stays on the one owner.
+    /// The wall-clock second the rate cap counts in. `Send` with the manager
+    /// it counts in; the closure itself stays on the one owner.
     current_second: Box<dyn Fn() -> i64 + Send>,
 }
 
@@ -759,7 +796,39 @@ impl ListenManager {
         hosts: &dyn Fn(Uuid) -> Option<ListenHost>,
         sink: &mut dyn ListenSink,
     ) {
-        let (range, ranged) = match chat.kind {
+        // The type normalisation, ahead of the switch, as the pin's does
+        // (497-498 at Pin10): a `DebugChannel` line is heard at the type it was
+        // spoken with and not at its own, `SpokenType ?? ChatTypeEnum.Say`.
+        // Ferroan holds no `SpokenType` and needs none here. The pin sets it
+        // only inside `HostSimChat`, around the `SimChat` a script's own call
+        // raises (`LSLSystemAPI.cs` 674-681 at Pin10), and the field exists for
+        // that route: the chat module's rewrite of the shared message to
+        // `DebugChannel` (`ChatModule.cs` 212 at Pin10) runs ahead of the
+        // engine's own `OnChatFromWorld` subscription, as the pin's two comments
+        // on the order state (492-496, `LSLSystemAPI.cs` 666-668). A Ferroan
+        // script's own line carries the type it spoke: `ferroan-scene`'s
+        // `build_chat` and `spoken_line` take whisper, say, shout, region,
+        // direct and owner, and the rewrite to [`CHAT_DEBUG_CHANNEL`] is the
+        // *viewer packet's* alone (`object_chat_packet`). So the only 6 that
+        // reaches this manager is an avatar's packet type, and the engine hears
+        // that line through `TriggerOnChatFromClient` (`ChatModule.cs` 164 at
+        // Pin10), ahead of the 212 rewrite, with the byte the packet carries
+        // passed on raw exactly as the pin passes `chat.Type`
+        // (`PhloxEngine.cs` 1048 at Pin10,
+        // `crates/ferroan-client/src/circuit.rs`). On that route the pin's
+        // `SpokenType` is null too — it is `[ThreadStatic]` (464) and is written
+        // only around a script's own host call — so both sides answer
+        // [`CHAT_SAY`]. The pin's other route with a null `SpokenType`,
+        // `YEngineError`'s `SimChat` on `DEBUG_CHANNEL` (15216 at Pin10), is
+        // heard at say range there as it is here, and Ferroan links no other
+        // engine. Without the normalisation a type byte of 6 met the
+        // `default: return` arm and the listen was not posted.
+        let kind = if chat.kind == CHAT_DEBUG_CHANNEL {
+            CHAT_SAY
+        } else {
+            chat.kind
+        };
+        let (range, ranged) = match kind {
             CHAT_WHISPER => (self.limits.whisper_distance as f32, true),
             CHAT_SAY => (self.limits.say_distance as f32, true),
             CHAT_SHOUT => (self.limits.shout_distance as f32, true),
@@ -775,20 +844,23 @@ impl ListenManager {
             // Every other ChatTypeEnum reaches no listen, the pin's
             // `default: return` (508). `CHAT_OWNER` is one: the pin never
             // calls `DeliverChat` for an owner say, and a delivery that did
-            // would meet this arm.
+            // would meet this arm. [`CHAT_DEBUG_CHANNEL`] is not: the
+            // normalisation above answers it before this switch.
             _ => return,
         };
-        // An addressed chat is `llRegionSayTo`'s and carries its destination.
-        // The pin refuses a key that does not parse or is `NULL_KEY` before it
-        // calls `DeliverChat` (`LSLSystemAPI.cs` 1649 at Pin10), so a Direct
-        // line with no destination is a caller that did not supply one: it
-        // reaches no listen here rather than the whole region, the fail-closed
-        // side of a case the pin cannot produce.
-        if chat.kind == CHAT_DIRECT && chat.destination.is_nil() {
-            return;
-        }
-        // The addressed test, as the pin's: every one of its three reads
-        // tests `destId != UUID.Zero` (540, 547 and 554).
+        // An addressed chat is `llRegionSayTo`'s and carries its destination. A
+        // Direct line with none is not refused here: the pin's range for Direct
+        // is positive infinity (506-507) and its host block runs only for a
+        // ranged chat or a non-zero destination (540), so with both false the
+        // walk skips it and posts the event to every listen on the channel
+        // (581) — region-wide, as an unaddressed chat is. `llRegionSayTo` never
+        // produces that line, the pin refusing a key that does not parse or is
+        // `NULL_KEY` before it calls `DeliverChat` (`LSLSystemAPI.cs` 1649 at
+        // Pin10) and `ferroan-scene`'s arm answering the same two with no chat;
+        // but an avatar's packet carries its type byte raw, so a viewer's type
+        // 9 arrives here unaddressed and is region-wide as the pin's is. The
+        // addressed test is the pin's: every one of its three reads tests
+        // `destId != UUID.Zero` (540, 547 and 554).
         let addressed = !chat.destination.is_nil();
         // The delivered-text bound: the pin's PostListenEvent copies the
         // speaker name and message as the scene holds them, with no cap
@@ -1038,9 +1110,11 @@ impl ListenManager {
     /// `ferroan-diag` on the D131 bound the match runs under
     /// (`regex.match-timeout`), which is the readout the log line is. The
     /// notice and the save mark need a say path a delivery can speak through,
-    /// and that is the chat wiring's (P4.F3.1, Q364): nothing delivers chat
-    /// to a listen in production yet, so there is no outbox for the notice.
-    /// [`LISTEN_REGEX_TIMED_OUT_NOTICE`] holds the pin's text for that row.
+    /// and the manager has none: a match leaves through [`ListenSink`] and
+    /// nothing else, so raising the shout is the frame's to do and not this
+    /// row's. Q364 (P4.F3.1) gave the chat wiring and Q836 (P4.F3.3a) gave it
+    /// the registrations; the notice is still owed by whichever row speaks it.
+    /// [`LISTEN_REGEX_TIMED_OUT_NOTICE`] holds the pin's text.
     fn time_out(&mut self, item: Uuid, handle: i32) {
         if let Some(entry) = self
             .by_item
@@ -1101,172 +1175,6 @@ impl ListenManager {
         // A new second: the count starts again.
         self.rate_tracker.insert(item, (1, now));
         false
-    }
-}
-
-/// The region's listen wiring: a region-owned [`ListenManager`] and the
-/// per-script [`EventQueue`] a delivered listen posts to. One owner, on the
-/// script thread under [D6](../../docs/DECISIONS.md): the channel-0 object
-/// say path (`deliver_script_say` in `ferroan-client`) moves the router
-/// there once, and the script thread delivers and takes. The queues are the
-/// P4.2 ones: `listen` is not an overflow event, so it counts toward the
-/// script's 64, and a drop reports through `script.event-queue`. The
-/// contents wait behind the queue entries, as the pin's queue holds the
-/// posted event, and a take moves them with it. P4.F3.1 (Q364) extends this
-/// over the builtins' chat and the scene's positions, including the
-/// worn-attachment fold.
-pub struct ListenRouter {
-    manager: ListenManager,
-    /// The queues the delivered listens post to, per listening script item.
-    queues: HashMap<Uuid, EventQueue>,
-    /// The matched listens behind the queues, per item: the four arguments
-    /// the `listen` handler takes, in queue order.
-    pending: HashMap<Uuid, VecDeque<ListenEvent>>,
-}
-
-impl ListenRouter {
-    /// A router with the caps and ranges given, as [`ListenManager::new`]
-    /// takes them: the shipped region passes 64, 1000, 20 and the 10, 20,
-    /// 100 ranges.
-    pub fn new(limits: ListenLimits) -> Self {
-        Self {
-            manager: ListenManager::new(limits),
-            queues: HashMap::new(),
-            pending: HashMap::new(),
-        }
-    }
-
-    /// The region's manager: the caps, the counts and the rate window.
-    pub fn manager(&mut self) -> &mut ListenManager {
-        &mut self.manager
-    }
-
-    /// Register one listen for a script, as [`ListenManager::add`] does: the
-    /// handle, or -1 at a cap or over the text bound.
-    pub fn add(
-        &mut self,
-        item: Uuid,
-        host: Uuid,
-        channel: i32,
-        name: &str,
-        key: Uuid,
-        msg: &str,
-    ) -> i32 {
-        self.manager.add(item, host, channel, name, key, msg)
-    }
-
-    /// Deliver one line of object chat — the channel-0 say path's text —
-    /// through the manager with this router as the sink. The kind is
-    /// [`CHAT_SAY`]: object chat is a say. The whisper and shout builtins
-    /// (Q364) use [`deliver_object_chat`](Self::deliver_object_chat) with
-    /// their own kind, and Q365's three use it with [`CHAT_REGION`],
-    /// [`CHAT_DIRECT`] and [`CHAT_OWNER`]. A say is never addressed, so the
-    /// destination is nil and the host resolver is never asked: Q365's
-    /// `deliver_chat` consults `hosts` only for an addressed chat.
-    pub fn deliver_object_say(
-        &mut self,
-        source: Uuid,
-        channel: i32,
-        name: &str,
-        message: &str,
-        position: [f32; 3],
-        positions: &dyn Fn(Uuid) -> Option<[f32; 3]>,
-    ) {
-        self.deliver_object_chat(
-            CHAT_SAY,
-            source,
-            channel,
-            name,
-            message,
-            position,
-            Uuid::nil(),
-            positions,
-            &|_| None,
-        );
-    }
-
-    /// Deliver one line of typed object chat through the manager with this
-    /// router as the sink (Q364): `kind` is a `ChatTypeEnum` value —
-    /// [`CHAT_WHISPER`], [`CHAT_SAY`], [`CHAT_SHOUT`], [`CHAT_REGION`],
-    /// [`CHAT_DIRECT`] or [`CHAT_OWNER`] — and fixes the range
-    /// [`ListenManager::deliver_chat`] applies (10, 20 and 100 metres; a
-    /// speaker exactly at the range is not heard; region and direct none, the
-    /// whole region; owner none at all). Q365 adds [`CHAT_REGION`], which
-    /// `llRegionSay` speaks, and [`CHAT_DIRECT`] with `destination`, which
-    /// `llRegionSayTo` addresses. The two cuts are not the same width: object
-    /// chat arrives cut to `script.chat-bytes`, as the pin's `CapChatBytes`
-    /// does, and a listener and a viewer's packet carry that one text alike,
-    /// while `llRegionSay` arrives cut in `CapCharacters`' code units and can
-    /// carry up to [`LISTEN_TEXT_BYTES`] of it, which the listener hears in full
-    /// and the viewer's packet field shortens again.
-    ///
-    /// The NPC's four chat doors reach the same method with the kind their
-    /// `ChatTypeEnum` gives (Q630), unaddressed, and so does every later
-    /// chat builtin: `PhloxEngine.DeliverSceneChat` (`PhloxEngine.cs`
-    /// 1057–1072) passes `chat.Type`, `chat.Channel`, the speaker name and
-    /// key, the message and the position to the one `DeliverChat`, whatever
-    /// spoke.
-    #[allow(clippy::too_many_arguments)]
-    pub fn deliver_object_chat(
-        &mut self,
-        kind: u8,
-        source: Uuid,
-        channel: i32,
-        name: &str,
-        message: &str,
-        position: [f32; 3],
-        destination: Uuid,
-        positions: &dyn Fn(Uuid) -> Option<[f32; 3]>,
-        hosts: &dyn Fn(Uuid) -> Option<ListenHost>,
-    ) {
-        let chat = Chat {
-            kind,
-            channel,
-            speaker_name: name,
-            speaker_key: source,
-            message,
-            speaker_position: position,
-            destination,
-        };
-        let mut sink = RouterSink {
-            queues: &mut self.queues,
-            pending: &mut self.pending,
-        };
-        self.manager
-            .deliver_chat(&chat, positions, hosts, &mut sink);
-    }
-
-    /// The listening script's next queued listen, with its four arguments,
-    /// or `None` when its queue is empty. A take moves the contents with
-    /// the queue entry, as a queue pop frees the slot.
-    pub fn take(&mut self, item: Uuid) -> Option<ListenEvent> {
-        let queue = self.queues.get_mut(&item)?;
-        queue.pop()?;
-        self.pending.get_mut(&item)?.pop_front()
-    }
-
-    /// How many events the script's queue holds.
-    pub fn queue_len(&self, item: Uuid) -> usize {
-        self.queues.get(&item).map_or(0, EventQueue::len)
-    }
-}
-
-/// The router's sink: the queues and the pending contents, borrowed apart
-/// so `deliver_object_say` can hold the manager and the sink at once.
-struct RouterSink<'a> {
-    queues: &'a mut HashMap<Uuid, EventQueue>,
-    pending: &'a mut HashMap<Uuid, VecDeque<ListenEvent>>,
-}
-
-impl ListenSink for RouterSink<'_> {
-    fn post(&mut self, event: ListenEvent) {
-        // `listen` is not an overflow event: it counts toward the
-        // script's 64, and the queue reports a drop. The contents wait
-        // with the queue entry only when it queued.
-        let queue = self.queues.entry(event.item).or_default();
-        if queue.push(PostedEvent::new(Posted::Ordinary)) {
-            self.pending.entry(event.item).or_default().push_back(event);
-        }
     }
 }
 
@@ -2950,7 +2858,11 @@ could be what refuses it and the name check would show nothing"
     /// part nor a presence is not heard (553). An addressed chat carries no
     /// range (506–507), so a destination that matches is heard at any
     /// distance, and the position resolver is never asked for it. Region chat
-    /// still reaches the whole region.
+    /// still reaches the whole region, and so does a `Direct` line with no
+    /// destination: the type's range is positive infinity (506–507) and the
+    /// host block runs only for a ranged chat or a non-zero destination (540),
+    /// so with both false the walk posts the event with neither test applied
+    /// (581).
     ///
     /// This replaces Q241's
     /// `an_addressed_chat_reaches_no_listen_until_the_destination_arrives`,
@@ -3094,20 +3006,37 @@ could be what refuses it and the name check would show nothing"
             "a prim heard its own addressed chat"
         );
 
-        // A Direct line with no destination is the case the pin's own
-        // `llRegionSayTo` cannot produce: `LSLSystemAPI.cs` 1649 at Pin10
-        // refuses a key that does not parse or is NULL_KEY before the call.
-        // It reaches no listen rather than the whole region.
+        // A Direct line with no destination is unaddressed, and the pin delivers
+        // it region-wide. The type's range is positive infinity (506-507), so
+        // `ranged` is false, and the host block runs only for a ranged chat or a
+        // non-zero destination (540), so with both false the walk skips it and
+        // posts the event at 581 to every listen on the channel: the same set
+        // region chat reaches below. `llRegionSayTo` never produces that line,
+        // `LSLSystemAPI.cs` 1649 at Pin10 refusing a key that does not parse or
+        // is NULL_KEY before the call, but an avatar's packet carries its type
+        // byte raw (`PhloxEngine.cs` 1048 at Pin10) and so can.
+        let sender_item = items
+            .iter()
+            .find(|(host, _)| *host == speaker)
+            .map(|(_, item)| *item)
+            .expect("the sender holds a listen of its own");
+        let unaddressed: Vec<Uuid> = items
+            .iter()
+            .map(|(_, item)| *item)
+            .filter(|item| *item != sender_item)
+            .collect();
         let mut bare = ReplaySink::new();
         manager.deliver_chat(&addressed(Uuid::nil()), &no_places, &answer, &mut bare);
-        assert!(
-            bare.delivered.is_empty(),
-            "an unaddressed Direct line reached a listen"
+        let bare_heard: Vec<Uuid> = bare.delivered.iter().map(|event| event.item).collect();
+        assert_eq!(
+            bare_heard, unaddressed,
+            "an unaddressed Direct line did not reach every listen on the channel \
+             but the sender's own"
         );
 
         // Region chat is not addressed and reaches the whole region — every
         // host above, the unresolved key included, with no destination filter
-        // and no range (506-508).
+        // and no range (506-508): the set the unaddressed Direct line reached.
         let mut region_sink = ReplaySink::new();
         manager.deliver_chat(
             &Chat {
@@ -3118,9 +3047,13 @@ could be what refuses it and the name check would show nothing"
             &answer,
             &mut region_sink,
         );
+        let region_heard: Vec<Uuid> = region_sink
+            .delivered
+            .iter()
+            .map(|event| event.item)
+            .collect();
         assert_eq!(
-            region_sink.delivered.len(),
-            items.len() - 1,
+            region_heard, unaddressed,
             "region chat did not reach every listen on the channel but the sender's own"
         );
     }
@@ -3513,6 +3446,93 @@ could be what refuses it and the name check would show nothing"
         assert!(
             !heard(&mut manager, CHAT_SHOUT, 150.0),
             "a shout beyond the shout range was heard"
+        );
+    }
+
+    /// The `DebugChannel` arm, which the pin answers *before* its range switch
+    /// (`PhloxListenManager.cs` 497–498 at Pin10): a line carrying that type is
+    /// heard at the type it was spoken with and not at its own, `SpokenType ??
+    /// ChatTypeEnum.Say`. The chat module rewrites the shared message's type to
+    /// `DebugChannel` on `DEBUG_CHANNEL` (`ChatModule.cs` 212) ahead of the
+    /// script engine's handler, which is why the field exists; `SpokenType` is
+    /// `[ThreadStatic]` (464) and is written only around `HostSimChat`
+    /// (`LSLSystemAPI.cs` 674–681), so the route a Ferroan script's own line
+    /// takes never hands the manager a 6 — `ferroan-scene`'s `build_chat` and
+    /// `spoken_line` carry the type spoken and the rewrite to `DebugChannel` is
+    /// the viewer packet's alone — and the only 6 that arrives here is an
+    /// avatar's packet type, passed on raw (`PhloxEngine.cs` 1048), where the
+    /// pin's own field is null too and the line is heard at say range.
+    ///
+    /// So the arm is witnessed as the say arm and not as a region arm: a speaker
+    /// inside the say range is heard, one at the exact range and one beyond it
+    /// are not, and one far outside the shout range is not either — a rewrite to
+    /// `Region` would hear all four and the `default: return` arm (508) would
+    /// hear none. The agreement with a say at all four distances is the whole
+    /// claim, and the type no constant names is still refused at a distance
+    /// every range would admit, so the normalisation widened nothing.
+    #[test]
+    fn a_debug_channel_line_is_heard_at_say_range() {
+        let mut manager = ListenManager::new(ListenLimits::default());
+        let item = Uuid::from_u128(0x1400);
+        let host = Uuid::from_u128(0x1500);
+        let speaker = Uuid::from_u128(0x1600);
+        assert!(manager.add(item, host, 7, "", Uuid::nil(), "") > 0);
+        // One delivery of one kind from one distance: heard or not, read the
+        // way the range test above reads it.
+        let heard = |manager: &mut ListenManager, kind: u8, at: f32| -> bool {
+            let mut sink = ReplaySink::new();
+            let chat = Chat {
+                kind,
+                channel: 7,
+                speaker_name: "Named",
+                speaker_key: speaker,
+                message: "hello",
+                speaker_position: [at, 0.0, 0.0],
+                destination: Uuid::nil(),
+            };
+            // The resolver knows both keys, as `DeliverChat` re-reads them: the
+            // listener's prim at the origin, the speaker at its distance.
+            let places = |who: Uuid| match who {
+                w if w == host => Some([0.0_f32; 3]),
+                w if w == speaker => Some([at, 0.0, 0.0]),
+                _ => None,
+            };
+            manager.deliver_chat(&chat, &places, &|_| None, &mut sink);
+            !sink.delivered.is_empty()
+        };
+        // The code defaults: whisper 10, say 20, shout 100 (180–182).
+        assert!(
+            heard(&mut manager, CHAT_DEBUG_CHANNEL, 15.0),
+            "a debug channel line inside the say range was not heard"
+        );
+        assert!(
+            !heard(&mut manager, CHAT_DEBUG_CHANNEL, 20.0),
+            "a speaker exactly at the say range was heard"
+        );
+        assert!(
+            !heard(&mut manager, CHAT_DEBUG_CHANNEL, 50.0),
+            "a debug channel line inside the shout range was heard, so the \
+             rewrite answered a wider type than say"
+        );
+        assert!(
+            !heard(&mut manager, CHAT_DEBUG_CHANNEL, 500.0),
+            "a debug channel line beyond every range was heard, so the rewrite \
+             answered the region arm and not say"
+        );
+        // The whole claim: the same four distances answered as a say is.
+        for at in [15.0_f32, 20.0, 50.0, 500.0] {
+            assert_eq!(
+                heard(&mut manager, CHAT_DEBUG_CHANNEL, at),
+                heard(&mut manager, CHAT_SAY, at),
+                "a debug channel line at {at} m is not heard as a say is"
+            );
+        }
+        // `ChatTypeEnum.Broadcast` (0xFF, `ChatTypeEnum.cs` 43 at the pin's
+        // revision), the one type no constant here names: refused at a metre,
+        // where every range would admit it.
+        assert!(
+            !heard(&mut manager, 0xFF, 1.0),
+            "a broadcast reached a listen"
         );
     }
 
