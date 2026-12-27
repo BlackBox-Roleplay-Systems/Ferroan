@@ -190,8 +190,9 @@ impl Scene {
         // 12962: the door. The point narrows into the door's `u8` where the pin
         // casts to `uint`, and costs nothing: the door's own `&= 0x7f` keeps the
         // low seven bits ahead of the last-valid-point bound, and a `u8`
-        // truncation preserves them, so 632 wears at Chest in both and -1 is
-        // refused in both.
+        // truncation preserves bits 0-7, so the masked point is the same for
+        // every `int`. 257 wears at Chest in both, its low seven bits being 1;
+        // 632 and -1 are refused in both, 120 and 127 being past the bound.
         self.attach_object(
             facts.owner_id,
             facts.root_local_id,

@@ -36,7 +36,9 @@
 // block's first integer slot, inside the block's five-slot cap that the
 // marker's single `i` is well within, and narrows into the door's `u8` where
 // the pin casts to `uint`: the door's own `&= 0x7f` keeps the low seven bits
-// ahead of the last-valid-point bound, so 632 wears at point 56 in both.
+// ahead of the last-valid-point bound, and a `u8` truncation preserves bits
+// 0-7, so 257 wears at Chest in both and 632 — 120 after the mask, past the
+// bound as -1's 127 is — is refused in both.
 //
 // The marker takes the generated master-switch test in front, as every `ossl`
 // scene marker does; the `High` threat test and the shipped
