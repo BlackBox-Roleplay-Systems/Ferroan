@@ -96,6 +96,7 @@
 //   PRIM_OMEGA (32), PRIM_COLLISION_SOUND (53) and the physics actor reaches are
 //   not ported at all - docs/found/Q504.md names each. No C# source is copied
 //   into this file.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! Q504 (P4.G12.7d), the physics, sit and behaviour rules of the two
