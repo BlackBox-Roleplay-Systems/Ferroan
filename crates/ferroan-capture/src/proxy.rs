@@ -1463,9 +1463,51 @@ mod tests {
         assert!(!finish.is_finished());
         release_tx.send(()).unwrap();
         assert!(client.await.unwrap().starts_with(b"HTTP/1.1 200 OK"));
-        finish.await.unwrap().unwrap();
-        task.await.unwrap().unwrap();
-        server.await.unwrap();
+        // Every result is collected before any of them is reported. `finish`
+        // answers with the aggregate — "HTTP proxy recorded N failure(s)" — and
+        // names neither exchange nor reason, so unwrapping it on one line and
+        // reaching the serving task's own error on the next left that error
+        // unseen exactly when it was the one worth reading. Each handle is
+        // waited on under its own bound: a `finish` that ran out of time may
+        // leave the serving task running, and an unbounded await behind it would
+        // hang this binary instead of reporting what stopped it.
+        let mut reported: Vec<String> = Vec::new();
+        match timeout(IO_WAIT, finish).await {
+            Err(_) => reported.push(format!(
+                "finish() did not return within {}s",
+                IO_WAIT.as_secs()
+            )),
+            Ok(Err(error)) => reported.push(format!("the finish task did not join: {error}")),
+            Ok(Ok(Err(error))) => reported.push(format!("finish() failed: {error}")),
+            Ok(Ok(Ok(()))) => {}
+        }
+        match timeout(IO_WAIT, task).await {
+            Err(_) => reported.push(format!(
+                "the serving task did not stop within {}s",
+                IO_WAIT.as_secs()
+            )),
+            Ok(Err(error)) => reported.push(format!("the serving task did not join: {error}")),
+            Ok(Ok(Err(error))) => reported.push(format!(
+                "the serving task's own error: {error:?} (kind {:?})",
+                error.kind()
+            )),
+            Ok(Ok(Ok(()))) => {}
+        }
+        match timeout(IO_WAIT, server).await {
+            Err(_) => reported.push(format!(
+                "the upstream did not finish its exchange within {}s",
+                IO_WAIT.as_secs()
+            )),
+            Ok(Err(error)) => reported.push(format!("the upstream task did not join: {error}")),
+            Ok(Ok(())) => {}
+        }
+        assert!(
+            reported.is_empty(),
+            "the proxy served the exchange and then failed anyway, with \
+             {} recorded failure(s): {}",
+            status.failures(),
+            reported.join("; ")
+        );
         assert_eq!(status.failures(), 0);
         assert_eq!(
             read_capture(&std::fs::read(&path).unwrap()).unwrap().len(),
