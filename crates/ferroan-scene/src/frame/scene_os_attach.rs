@@ -263,9 +263,10 @@ impl Scene {
 
     /// `osForceDropAttachmentAt` (`LSLSystemAPI.cs` 13037-13044): the same leg
     /// and Q571d's positioned door, with the script's own place and orientation
-    /// written straight onto the rezzed group — `AbsolutePosition` at 869 and
-    /// `UpdateGroupRotationR` at 875, which the pin runs only when the rotation
-    /// is not `Quaternion.Identity`. No wearer pose and no offset is in it.
+    /// written straight onto the rezzed group — `AbsolutePosition` at 874 and the
+    /// `UpdateGroupRotationR` at 877, which 875's test runs only when the
+    /// rotation is not `Quaternion.Identity`. No wearer pose and no offset is in
+    /// it.
     pub(super) fn scene_force_drop_attachment_at(&mut self, call: &SceneCall) -> SceneAnswer {
         if let Some(answer) = self.ossl_stop(ThreatLevel::High, "osForceDropAttachmentAt", call) {
             return answer;

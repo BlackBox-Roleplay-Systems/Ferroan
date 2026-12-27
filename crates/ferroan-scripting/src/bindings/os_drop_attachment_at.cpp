@@ -24,11 +24,11 @@
 //
 // The two arguments are absolute. The positioned form (`AttachmentsModule.cs`
 // 826-903) writes them straight onto the rezzed group — `AbsolutePosition` at
-// 869 and `UpdateGroupRotationR(absoluteRot)` at 875, which the pin runs only
-// when the rotation is not `Quaternion.Identity` — so the object lands where
-// the script said and holds the orientation it said. The handler rides Q571d's
-// `detach_single_attachment_to_ground_at` door with both arguments as they
-// crossed and writes no second way to detach. The vector takes the block's
+// 874 and `UpdateGroupRotationR(absoluteRot)` at 877, which 875's test runs
+// only when the rotation is not `Quaternion.Identity` — so the object lands
+// where the script said and holds the orientation it said. The handler rides
+// Q571d's `detach_single_attachment_to_ground_at` door with both arguments as
+// they crossed and writes no second way to detach. The vector takes the block's
 // first vector slot and the rotation its first rotation slot, each inside the
 // block's three-vector and two-rotation caps that the marker's `vr` is within.
 //

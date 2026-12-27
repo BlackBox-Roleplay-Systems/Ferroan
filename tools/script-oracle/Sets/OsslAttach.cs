@@ -139,11 +139,12 @@ internal static partial class Program
     private static readonly Vector3 OsslOtherAt = new(18.5f, 46f, 23f);
 
     // The drop-at section's absolute place and rotation. Every component is a
-    // binary fraction, so the position and the rotation the module writes at
-    // 884-887 round-trip through the recording's decimal floats and through an
-    // `f32` on the Rust side without a last-bit disagreement. The rotation is
-    // 180 degrees about X and is not the identity, which is what 885's test
-    // reads: an identity rotation leaves the group's own rotation alone.
+    // binary fraction, so the position the module writes at 874 and the rotation
+    // at 877 round-trip through the recording's own words — decimal for the
+    // position, hex bits for the rotation — and through an `f32` on the Rust side
+    // without a last-bit disagreement. The rotation is 180 degrees about X and is
+    // not the identity, which is what 875's test reads: an identity rotation
+    // leaves the group's own rotation alone.
     private const string OsslDropAtText = "<31.25, 12.5, 24.75>";
     private const string OsslDropRotText = "<1, 0, 0, 0>";
     private static readonly Vector3 OsslDropAt = new(31.25f, 12.5f, 24.75f);
@@ -490,8 +491,9 @@ internal static partial class Program
 
     /// <summary>
     /// The `osDropAttachmentAt` with the permission it reads: the group lands at
-    /// the script's absolute place and takes the script's rotation, 884-887, the
-    /// rotation being applied only because it is not the identity.
+    /// the script's absolute place and takes the script's rotation, 874-877, the
+    /// rotation being applied only because 875's test finds it is not the
+    /// identity.
     /// </summary>
     private static string OsslDropAtAllowedScript => OsslPreamble("drop at, allowed") + "default\n{\n"
         + "    state_entry()\n    {\n"

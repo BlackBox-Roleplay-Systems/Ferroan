@@ -1803,16 +1803,24 @@ fn ossl_attach_drop_at_lands_where_the_recording_landed() {
     oa_compare_rot("group rot", "drop-at", want.rot, rot);
 }
 
-/// The rotation half of the positioned door, which the identity literal above
-/// cannot witness: the pin runs `UpdateGroupRotationR` only when the rotation is
-/// not `Quaternion.Identity` (875), so an identity drop writes no orientation at
-/// all and a handler that dropped the script's rotation would match it. This one
-/// asks for a quarter turn about +Z and expects the group to carry it.
+/// The rotation half of the positioned door, asked at a second orientation. The
+/// literal above is `<1, 0, 0, 0>`, which in the (x, y, z, w) order both sides
+/// read an LSL rotation vector in is 180 degrees about +X and not the identity:
+/// the pin's 875 test reads it as not the identity, and the section's own
+/// `group rot` carries `3f800000 00000000 00000000 00000000`. Its one non-zero
+/// word sits in the first slot, so what that drive cannot see is a swap among
+/// the three zeros; this one asks a quarter turn about +Z, its two non-zero
+/// words in the last two slots, and expects the group to carry them.
 ///
 /// The turn's words live once, as the text a script writes, and the expectation
 /// parses them back with [`oa_drop_rot`] rather than restating them as a Rust
 /// float: the two spellings of 1/√2 are the same number to a script and two
-/// literals to the compiler, and only one of them is the pin's.
+/// literals to the compiler, and only one of them is the pin's. The pin stores
+/// the rotation it is asked for as it is asked, 877 handing it to
+/// `UpdateGroupRotationR`, which assigns the part's `RotationOffset` outright
+/// (`SceneObjectGroup.cs` 5973-5975 and `SceneObjectPart.cs` 5188-5198), so the
+/// text a script writes is the whole of what either side can be right about and
+/// no recorded rotation of the same ask could say more.
 const OA_QUARTER_TURN: &str = "0.0, 0.0, 0.7071068, 0.7071068";
 
 #[test]
