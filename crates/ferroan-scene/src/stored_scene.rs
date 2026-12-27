@@ -2525,6 +2525,23 @@ pub(crate) enum ScriptFieldEdit {
     Particles { blob: Vec<u8> },
     /// `PartSetSitFlags`: the two property bits and the stored mask.
     SitFlags { flags: i32 },
+    /// `PrimSetSitTarget` (Q479, `LSLSystemAPI.cs` 4058-4068): the part's sit
+    /// target as `SceneObjectPart.SetSitTarget` (`SceneObjectPart.cs`
+    /// 211-216) leaves it — the active flag, the offset and the rotation, the
+    /// three fields that setter writes and nothing else. The callers
+    /// (`llSitTarget` and `llLinkSitTarget`'s frame handlers) hold the offset
+    /// to SL's [-300, 300] m on each axis and normalise the rotation
+    /// (`NormalizedRot`, `LSLSystemAPI.cs` 2028-2032: its own test at 2031
+    /// reads a length under 1e-6 — zero included — or a NaN one as identity)
+    /// before the edit arrives, and pass the zero offset with the identity
+    /// rotation for a removed target, as the pin's
+    /// inactive branch does. The mark and the one scheduled full update are the
+    /// pin's `HasGroupChanged` and `ScheduleFullUpdate` (4066-4067).
+    SitTarget {
+        active: bool,
+        offset: [f32; 3],
+        rotation: [f32; 4],
+    },
     /// `SoundModule.LoopSound` (`SoundModule.cs` 338–342, 360–364): the part's
     /// `Sound`, `SoundGain` and `SoundFlags`, and its `SoundRadius` when the
     /// pin wrote `MaxDistance` back over a zero. `radius` is `None` when the
@@ -8032,6 +8049,16 @@ impl StoredScene {
                 part.sit_flags_stored =
                     flags & (Self::SIT_FLAG_NO_COLLIDE | Self::SIT_FLAG_NO_DAMAGE);
                 (0, false, true)
+            }
+            ScriptFieldEdit::SitTarget {
+                active,
+                offset,
+                rotation,
+            } => {
+                part.sit_target_active = *active;
+                part.sit_target_position = *offset;
+                part.sit_target_rotation = *rotation;
+                (1, false, true)
             }
             ScriptFieldEdit::Sound {
                 sound,
