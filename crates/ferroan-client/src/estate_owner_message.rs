@@ -488,6 +488,103 @@ pub fn set_region_debug(message: &msgs::EstateOwnerMessage) -> Option<RegionDebu
     })
 }
 
+/// One `restart` message with the seconds of every parameter block the pin
+/// converts, in block order (Q726). `LLClientView.cs` 11126–11136 gates on
+/// `CanIssueEstateCommand(c.m_agentId, false)` — the manager fold, the region's
+/// to run where the staff state lives, and a refusal is the pin's silent
+/// `return` (11262's sibling at 11135) — then walks **every** block of the
+/// `ParamList`: each block whose [`try_parse_single_omv`] converts fires
+/// `OnEstateRestartSimRequest` with `(int)timeSeconds` (11132–11133). The
+/// comment at 11129 says there is only one block in practice, but the case is a
+/// `foreach`, so this carries one `i32` per converting block and an empty vec
+/// when the method matched and no block converted.
+///
+/// The cast is the pin's `(int)timeSeconds` at 11133. For a value inside the
+/// `i32` range it truncates toward zero, as C# does. A non-finite value is
+/// dropped before the cast and posts no delay. Rust's `NaN as i32` is `0`, not
+/// saturation, which would schedule an immediate restart, while the pin's
+/// `(int)NaN` is INT_MIN on the x86 CLR it ships — a negative delay builds an
+/// empty ladder whose `m_Alerts[0]` read throws, so the pin restarts nothing
+/// (docs/found/Q726.md). `±inf` and a finite magnitude past the range saturate
+/// in Rust to `i32::MAX`/`i32::MIN`; the week cap (`estate.restart-countdown`)
+/// refuses a delay past a week and a negative delay stands the ladder down, so
+/// both already answer nothing-restarts as the pin does there, and they are
+/// dropped with `NaN` rather than cast. A block that does not convert is
+/// skipped, not a stop: `TryParseSingle` answers a bool and throws nothing, so
+/// the `foreach` continues to the next block, unlike the covenant walk's
+/// constructor at 11142, whose throw escapes.
+///
+/// A name that differs by case, by a second trailing NUL or by any other byte
+/// is another method: the pin's `switch` falls to its `default` (11329–11341),
+/// which logs the unknown method and answers nothing.
+pub fn restart(message: &msgs::EstateOwnerMessage) -> Option<Vec<i32>> {
+    if bytes_to_string(&message.method_data.method) != "restart" {
+        return None;
+    }
+    let mut seconds = Vec::new();
+    for block in message.param_list.as_slice() {
+        if let Some(value) =
+            try_parse_single_omv(&bytes_to_string(&block.parameter)).filter(|v| v.is_finite())
+        {
+            seconds.push(value as i32);
+        }
+    }
+    Some(seconds)
+}
+
+/// The prey of one `teleporthomeuser` message, or `None` when the pin posts
+/// nothing (Q726). `LLClientView.cs` 11216–11222 gates on
+/// `CanIssueEstateCommand(c.m_agentId, false)` — silent on refusal, as every
+/// gated case's is — then reads `ParamList[1]`, the **second** block, through
+/// [`uuid_try_parse`]: a list shorter than two throws `IndexOutOfRangeException`
+/// into the job queue, which logs and continues (`JobEngine.cs` 218–252) and
+/// posts nothing, and a list whose second block is not a `UUID.TryParse` id
+/// leaves the `if` at 11219 false and posts nothing too. Both answer `None`
+/// here. A converting block fires `OnEstateTeleportOneUserHomeRequest` with the
+/// invoice, the requester, the prey and `kick: false` (11220); the `false` is
+/// this recognizer's half of the pair with [`kick_estate`], which reads the
+/// **first** block and fires the same event with `kick: true`.
+pub fn teleport_home_user(message: &msgs::EstateOwnerMessage) -> Option<Uuid> {
+    if bytes_to_string(&message.method_data.method) != "teleporthomeuser" {
+        return None;
+    }
+    let block = message.param_list.as_slice().get(1)?;
+    uuid_try_parse(&bytes_to_string(&block.parameter))
+}
+
+/// The prey of one `teleporthomeallusers` message, or `false` for any other
+/// method (Q726). `LLClientView.cs` 11223–11228 gates on
+/// `CanIssueEstateCommand(c.m_agentId, false)` — silent on refusal — then fires
+/// `OnEstateTeleportAllUsersHomeRequest` with the invoice and the requester and
+/// reads **no** parameter block (11226): the method name, decoded by
+/// [`bytes_to_string`] like every other case's, is the whole input. The handler
+/// walks the estate's regions and sends every root avatar home; that work is the
+/// region's, not this recognizer's. A name that differs by case, by a second
+/// trailing NUL or by any other byte is another method: the pin's `switch`
+/// falls to its `default` (11329–11341), which logs and answers nothing.
+pub fn teleport_home_all_users(message: &msgs::EstateOwnerMessage) -> bool {
+    bytes_to_string(&message.method_data.method) == "teleporthomeallusers"
+}
+
+/// The prey of one `kickestate` message, or `None` when the pin posts nothing
+/// (Q726). `LLClientView.cs` 11319–11327 gates on `CanIssueEstateCommand(c.m_agentId, false)`
+/// — silent on refusal — then reads `ParamList[0]`, the **first** block, through
+/// [`uuid_try_parse`], where [`teleport_home_user`] reads the second. A list
+/// with no block throws `IndexOutOfRangeException` into the job queue and posts
+/// nothing, as does a first block that is not a `UUID.TryParse` id; both answer
+/// `None` here. A converting block fires the **same** `OnEstateTeleportOneUserHomeRequest`
+/// as `teleporthomeuser`, with `kick: true` (11324–11325): the estate's kick and
+/// home are one event differing only in that flag, and the region's override
+/// (`EstateModule.cs` 239) kicks the prey out instead of sending it home when
+/// the flag is set.
+pub fn kick_estate(message: &msgs::EstateOwnerMessage) -> Option<Uuid> {
+    if bytes_to_string(&message.method_data.method) != "kickestate" {
+        return None;
+    }
+    let block = message.param_list.as_slice().first()?;
+    uuid_try_parse(&bytes_to_string(&block.parameter))
+}
+
 /// Whether a (260) message carries the `texturecommit` method
 /// (LLClientView.cs 11092–11094). The case reads no parameter block and no
 /// other field of the message: the method name, decoded by [`bytes_to_string`]
@@ -1187,24 +1284,41 @@ fn single_en_us(field: &str) -> Result<f32, ConversionError> {
     Ok(parse_double_en_us(field)? as f32)
 }
 
-/// `Double.Parse` under `NumberStyles.Float | NumberStyles.AllowThousands` in
-/// the en-US culture, which is what [`single_en_us`] parses with: the field
-/// trims with the .NET parser's white set, takes one optional leading sign,
-/// one optional `e`/`E` exponent whose tail is an optional sign and digits to
-/// the end, a mantissa of ASCII digits with at most one dot, and group commas
-/// skipped only in the integer part and only after a digit. At least one digit
-/// is required. The `infinity` words and `inf` do not parse under these
+/// [`parse_double_en_us_with`] with the group-thousands arm on: the exact
+/// `NumberStyles.Float | NumberStyles.AllowThousands` the cap's String
+/// coercions and [`single_en_us`] parse with.
+fn parse_double_en_us(field: &str) -> Result<f64, ConversionError> {
+    parse_double_en_us_with(field, true)
+}
+
+/// `Double.Parse` under `NumberStyles.Float`, plus the group-thousands arm only
+/// when `allow_thousands`, in the en-US culture: the field trims with the .NET
+/// parser's white set, takes one optional leading sign, one optional `e`/`E`
+/// exponent whose tail is an optional sign and digits to the end, a mantissa of
+/// ASCII digits with at most one dot, and — with `allow_thousands` — group
+/// commas skipped only in the integer part and only after a digit. At least one
+/// digit is required. The `infinity` words and `inf` do not parse under these
 /// styles; the culture's symbol words are retried on `value.Trim()` when the
 /// grammar fails.
 ///
-/// This is the same measured grammar
+/// `allow_thousands` is the one difference between this and the grammar the
+/// `restart` recognizer runs. `Utils.TryParseSingle` — the OpenMetaverse
+/// `float.TryParse` the pin's restart case calls at LLClientView.cs
+/// 11126–11136, measured against UtopiaSkye.OpenMetaverse 1.2.9 on .NET 10,
+/// its rows recorded in `fixtures/estate-restart/try-parse-single.txt` — parses
+/// under `NumberStyles.Float` alone in en-US, so it refuses the group comma
+/// [`parse_double_en_us`] skips. [`try_parse_single_omv`] is that variant; the
+/// symbol retry, the sign, the exponent and the leading-zero and
+/// underflow/overflow rules are the same on both sides.
+///
+/// The `allow_thousands` arm is the same measured grammar
 /// `ferroan-region`'s `region_info_write` carries for the cap's String
 /// coercions, recorded in `fixtures/region-write/cases/coerce.txt`'s
 /// `coerce real String` rows and re-measured here by the `terrain260 single`
 /// rows. The copy stays in this crate because the (260) decode runs on the
 /// circuit and `ferroan-client` sits below `ferroan-region`;
 /// docs/found/Q621.md records it.
-fn parse_double_en_us(field: &str) -> Result<f64, ConversionError> {
+fn parse_double_en_us_with(field: &str, allow_thousands: bool) -> Result<f64, ConversionError> {
     // The symbol retry runs first: the two stages are disjoint, so the order
     // is unobservable, and the fixture pins both sides of it.
     if let Some(symbol) = parse_symbol_word(field) {
@@ -1252,8 +1366,10 @@ fn parse_double_en_us(field: &str) -> Result<f64, ConversionError> {
             digits.push('.');
         } else if character == ',' {
             // The lenient group separator: allowed in the integer part, only
-            // after a digit, and skipped rather than counted.
-            if saw_dot || integer_digits == 0 {
+            // after a digit, and skipped rather than counted. `Utils.TryParseSingle`
+            // parses under `NumberStyles.Float` alone, so it refuses the comma
+            // wherever it sits (fixtures/estate-restart/try-parse-single.txt).
+            if !allow_thousands || saw_dot || integer_digits == 0 {
                 return Err(ConversionError::Format);
             }
         } else {
@@ -1274,6 +1390,23 @@ fn parse_double_en_us(field: &str) -> Result<f64, ConversionError> {
         cleaned.push_str(&exponent);
     }
     cleaned.parse::<f64>().map_err(|_| ConversionError::Format)
+}
+
+/// `Utils.TryParseSingle(text, out float)` — the OpenMetaverse `float.TryParse`
+/// the pin's `restart` case calls at LLClientView.cs 11132 — as `Some` when the
+/// field converts and `None` when the case's `if` is false and fires no event.
+/// It is [`parse_double_en_us_with`] with the group-thousands arm off
+/// (`NumberStyles.Float` alone), then the `f32` narrowing the pin's `out float`
+/// takes, so a mantissa too wide for an `f32` answers `±inf` exactly as the
+/// measured assembly does (`1e400` → `+inf`, `1e-400` → `0`, `3.4028236e38` →
+/// `+inf`). The `(int)timeSeconds` cast the case runs on the result is the
+/// region's, not this recognizer's; the measured grammar is
+/// `fixtures/estate-restart/try-parse-single.txt` and docs/found/Q726.md
+/// records the cast's divergence on `NaN`/`±inf`.
+fn try_parse_single_omv(field: &str) -> Option<f32> {
+    parse_double_en_us_with(field, false)
+        .ok()
+        .map(|value| value as f32)
 }
 
 /// The symbol words .NET's `Double` parse retries when the number grammar
@@ -1337,6 +1470,46 @@ fn parse_uuid_ctor(text: &str) -> Option<Uuid> {
             return None;
         }
         body.push(character);
+    }
+    Uuid::parse_str(&body).ok()
+}
+
+/// `UUID.TryParse(text, out result)` — what the pin's `teleporthomeuser`
+/// (LLClientView.cs 11219) and `kickestate` (11323) read their prey with, as
+/// opposed to the constructor [`parse_uuid_ctor`] the covenant walk uses. It is
+/// the constructor plus the tail the constructor ignores: after the 36- or
+/// 32-character body only ASCII spaces may follow, so a trailing word, tab or
+/// NUL answers false and the case's `if` fires no event. This is exactly
+/// `ferroan-services`' `dotnet::parse_uuid` (`ignore_tail = false`), probed on
+/// .NET 10 against UtopiaSkye.OpenMetaverse.Types 1.2.9 and recorded in the
+/// fixture's `uuid260` rows; the copy stays in this crate for the reason
+/// [`parse_double_en_us`] gives.
+fn uuid_try_parse(text: &str) -> Option<Uuid> {
+    let rest = text.trim_start_matches(' ');
+    let chars: Vec<char> = rest.chars().collect();
+    if chars.len() < 32 {
+        return None;
+    }
+    let hyphenated = chars[8] == '-';
+    let body_len = if hyphenated { 36 } else { 32 };
+    if chars.len() < body_len {
+        return None;
+    }
+    if hyphenated && (chars[13] != '-' || chars[18] != '-' || chars[23] != '-') {
+        return None;
+    }
+    // TryParse reads the tail the constructor ignores: only ASCII spaces may
+    // follow the body, so a trailing word, tab or NUL answers false.
+    if chars[body_len..].iter().any(|ch| *ch != ' ') {
+        return None;
+    }
+    let mut body = String::with_capacity(body_len);
+    for (index, ch) in chars.into_iter().take(body_len).enumerate() {
+        let hyphen_slot = hyphenated && matches!(index, 8 | 13 | 18 | 23);
+        if !hyphen_slot && !ch.is_ascii_hexdigit() {
+            return None;
+        }
+        body.push(ch);
     }
     Uuid::parse_str(&body).ok()
 }
@@ -1504,10 +1677,11 @@ mod tests {
         TelehubMessage, TerrainHeightsMessage, TerrainTextureMessage, bake_terrain,
         bytes_to_string, commit_estate_terrain_texture, convert_param_string_to_bool,
         decimal_en_us, estate_access_delta, estate_blue_box, estate_covenant_change,
-        estate_info_invoice, int16_from_text, omv_uuid_ctor, parse_uuid_ctor,
-        refresh_map_visibility, request_terrain, set_region_debug, set_region_info,
+        estate_info_invoice, int16_from_text, kick_estate, omv_uuid_ctor, parse_uuid_ctor,
+        refresh_map_visibility, request_terrain, restart, set_region_debug, set_region_info,
         set_region_terrain, simulator_blue_box, single_en_us, split_fields, telehub,
-        terrain_heights, terrain_textures, to_int16_plain, to_u32_plain, upload_terrain,
+        teleport_home_all_users, teleport_home_user, terrain_heights, terrain_textures,
+        to_int16_plain, to_u32_plain, try_parse_single_omv, upload_terrain, uuid_try_parse,
     };
     use ferroan_protocol::msgs;
     use uuid::Uuid;
@@ -2164,6 +2338,295 @@ mod tests {
                 "{other:?} is another method"
             );
         }
+    }
+
+    /// `Utils.TryParseSingle` (the OpenMetaverse `float.TryParse` the restart
+    /// case calls, LLClientView.cs 11132): `NumberStyles.Float` alone in en-US,
+    /// then the `f32` narrowing. The rows are the ones the .NET 10 probe against
+    /// UtopiaSkye.OpenMetaverse 1.2.9 recorded in
+    /// `fixtures/estate-restart/try-parse-single.txt`, every expectation below
+    /// being a row of that sample's OM column; finite values compare exactly,
+    /// the symbols do not.
+    #[test]
+    fn try_parse_single_omv_is_float_without_the_group_comma() {
+        let finite = [
+            ("0", 0.0_f32),
+            ("120", 120.0),
+            ("-1", -1.0),
+            ("120.5", 120.5),
+            ("0.0001", 0.0001),
+            ("1e3", 1000.0),
+            ("1E3", 1000.0),
+            ("1e+3", 1000.0),
+            ("1e-3", 0.001),
+            (" 120 ", 120.0),
+            ("\t120", 120.0),
+            ("120\t", 120.0),
+            ("+120", 120.0),
+            ("00120", 120.0),
+        ];
+        for (text, expected) in finite {
+            assert_eq!(try_parse_single_omv(text), Some(expected), "{text:?}");
+        }
+
+        // The group comma is the one difference from `single_en_us`: with no
+        // `AllowThousands`, every comma-bearing field refuses.
+        for text in [
+            "1,500",
+            "12,345,678.5",
+            "1,5",
+            "Infinity",
+            "-Infinity",
+            "+Infinity",
+            "INFINITY",
+            "inf",
+            "INF",
+            "",
+            " ",
+            "12.34.56",
+            "1.2.3",
+            ".",
+            "0x10",
+            "1_000",
+            "120abc",
+            "abc120",
+            "1e",
+            "1e+",
+            "1e++5",
+            "١٢٠",
+            "１２０",
+            "१२०",
+        ] {
+            assert_eq!(try_parse_single_omv(text), None, "{text:?} must not parse");
+        }
+
+        // The en-US symbols the parser retries: U+221E answers ±inf with the
+        // sign, `NaN` in any case answers NaN and the sign does not change it.
+        assert!(matches!(
+            try_parse_single_omv("∞"),
+            Some(value) if value.is_infinite() && value > 0.0
+        ));
+        assert!(matches!(
+            try_parse_single_omv("-∞"),
+            Some(value) if value.is_infinite() && value < 0.0
+        ));
+        assert!(matches!(
+            try_parse_single_omv("+∞"),
+            Some(value) if value.is_infinite() && value > 0.0
+        ));
+        for word in ["NaN", "nan", "NAN", "Nan", "nAn", "+NaN", "-NaN"] {
+            assert!(
+                matches!(try_parse_single_omv(word), Some(value) if value.is_nan()),
+                "{word:?} is NaN"
+            );
+        }
+
+        // The f32 narrowing: an exponent past the f32 range answers ±inf and an
+        // underflow answers zero, exactly as the measured assembly does.
+        assert!(matches!(
+            try_parse_single_omv("1e400"),
+            Some(value) if value.is_infinite() && value > 0.0
+        ));
+        assert_eq!(try_parse_single_omv("1e-400"), Some(0.0));
+        assert!(matches!(
+            try_parse_single_omv("3.4028236e38"),
+            Some(value) if value.is_infinite() && value > 0.0
+        ));
+    }
+
+    /// The `restart` case (LLClientView.cs 11126–11136): the gate is the region's,
+    /// the recognizer walks every block of the `ParamList`, converts each through
+    /// [`try_parse_single_omv`] and casts with the pin's `(int)timeSeconds`.
+    #[test]
+    fn restart_walks_every_block_and_casts_to_i32() {
+        let method = b"restart";
+        // One block, the common case the pin's comment at 11129 names.
+        assert_eq!(restart(&message(method, &[b"120"])), Some(vec![120]));
+        // The region manager's delay: -1, which the handler turns into
+        // DelayRestart(3600) (EstateManagementModule.cs 758–770).
+        assert_eq!(restart(&message(method, &[b"-1"])), Some(vec![-1]));
+        // A fractional delay truncates toward zero, as the pin's `(int)` does.
+        assert_eq!(restart(&message(method, &[b"120.9"])), Some(vec![120]));
+        // The foreach walks every block: a converting block fires, a refused one
+        // is skipped and the walk continues, because TryParseSingle throws
+        // nothing (unlike the covenant walk's constructor at 11142).
+        assert_eq!(
+            restart(&message(
+                method,
+                &[b"60", b"not a number", b"300", b"1,500"]
+            )),
+            Some(vec![60, 300]),
+            "the refused blocks are skipped, not a stop"
+        );
+        // The method with no converting block is still the method: an empty vec,
+        // so the region's arm fires nothing.
+        assert_eq!(restart(&message(method, &[])), Some(vec![]));
+        assert_eq!(restart(&message(method, &[b"garbage"])), Some(vec![]));
+        // A non-finite delay is dropped, not cast, and posts no delay: `1e400`
+        // overflows to +inf, `-1e400` to -inf, and `NaN`/`+NaN`/`-NaN` parse to
+        // NaN, all non-finite. Rust's `NaN as i32` is 0, which would schedule an
+        // immediate restart, while the pin's `(int)NaN` is INT_MIN — a negative
+        // delay whose empty ladder throws, so the pin restarts nothing; dropping
+        // matches it (docs/found/Q726.md). ±inf saturates to i32::MAX/MIN in
+        // Rust, which the week cap and the negative stand-down already refuse, so
+        // it is dropped with NaN rather than left to saturate.
+        assert_eq!(restart(&message(method, &[b"1e400"])), Some(vec![]));
+        assert_eq!(restart(&message(method, &[b"-1e400"])), Some(vec![]));
+        assert_eq!(restart(&message(method, &[b"NaN"])), Some(vec![]));
+        assert_eq!(restart(&message(method, &[b"+NaN"])), Some(vec![]));
+        assert_eq!(restart(&message(method, &[b"-NaN"])), Some(vec![]));
+        // The walk continues past a dropped block, as it does past a refused one.
+        assert_eq!(restart(&message(method, &[b"NaN", b"60"])), Some(vec![60]));
+        // A finite magnitude past the range still saturates: only non-finite is
+        // dropped. 3e9 fits an f32 but not an i32, so `as i32` gives i32::MAX,
+        // which the week cap (`estate.restart-countdown`) then refuses.
+        assert_eq!(restart(&message(method, &[b"3e9"])), Some(vec![i32::MAX]));
+        // One trailing NUL on the name drops (Utils.BytesToString); two do not.
+        assert_eq!(restart(&message(b"restart\0", &[b"5"])), Some(vec![5]));
+        assert_eq!(restart(&message(b"restart\0\0", &[b"5"])), None);
+        // A prefix, a variant or another estate method is not this case.
+        assert_eq!(restart(&message(b"restartall", &[b"5"])), None);
+        assert_eq!(restart(&message(b"teleporthomeuser", &[b"5"])), None);
+    }
+
+    /// `UUID.TryParse` against the constructor: the same body, but the tail is
+    /// read, so only ASCII spaces may follow it (LLClientView.cs 11219, 11323;
+    /// ferroan-services `dotnet::parse_uuid`, the `ignore_tail = false` arm).
+    #[test]
+    fn uuid_try_parse_refuses_a_tail_the_constructor_ignores() {
+        let id_text = "b8d3965a-ad78-bf43-699b-bff8eca6c975";
+        let parsed = Uuid::parse_str(id_text).unwrap();
+        // The bare body, the flat 32-hex spelling and leading spaces parse.
+        assert_eq!(uuid_try_parse(id_text), Some(parsed));
+        assert_eq!(
+            uuid_try_parse(&format!("  {id_text}")),
+            Some(parsed),
+            "leading ASCII spaces are skipped"
+        );
+        assert_eq!(
+            uuid_try_parse("b8d3965aad78bf43699bbff8eca6c975"),
+            Some(parsed),
+            "the flat spelling parses"
+        );
+        // ASCII spaces may follow the body.
+        assert_eq!(uuid_try_parse(&format!("{id_text}   ")), Some(parsed));
+        // TryParse reads the tail the constructor ignores: a word, a tab, a NUL,
+        // a brace or a CR/LF after the body answers false, where the constructor
+        // constructs from the body alone.
+        for tail in [" garbage", "\t", "\0", "x", "{", "}", "\r\n"] {
+            let text = format!("{id_text}{tail}");
+            assert_eq!(
+                uuid_try_parse(&text),
+                None,
+                "{tail:?} after the body must refuse"
+            );
+            assert_eq!(
+                omv_uuid_ctor(&text),
+                Some(parsed),
+                "{tail:?} is the ctor's tail"
+            );
+        }
+        // A body one character short, and a non-hex body, refuse for both.
+        assert_eq!(uuid_try_parse("b8d3965a-ad78-bf43-699b-bff8eca6c97"), None);
+        assert_eq!(uuid_try_parse("z8d3965a-ad78-bf43-699b-bff8eca6c975"), None);
+    }
+
+    /// `teleporthomeuser` reads `ParamList[1]`, the second block (LLClientView.cs
+    /// 11219): the first block is the invoice, and a list shorter than two throws
+    /// into the job queue and posts nothing.
+    #[test]
+    fn teleport_home_user_reads_the_second_block() {
+        let method = b"teleporthomeuser";
+        let prey = b"b8d3965a-ad78-bf43-699b-bff8eca6c975";
+        let id = Uuid::parse_str("b8d3965a-ad78-bf43-699b-bff8eca6c975").unwrap();
+        assert_eq!(
+            teleport_home_user(&message(method, &[b"invoice", prey])),
+            Some(id)
+        );
+        // A list shorter than two, and a second block that is not an id, post
+        // nothing; so does the constructor-ignored tail TryParse refuses.
+        assert_eq!(teleport_home_user(&message(method, &[])), None);
+        assert_eq!(teleport_home_user(&message(method, &[prey])), None);
+        assert_eq!(
+            teleport_home_user(&message(method, &[b"invoice", b"not a uuid"])),
+            None
+        );
+        assert_eq!(
+            teleport_home_user(&message(
+                method,
+                &[b"invoice", b"b8d3965a-ad78-bf43-699b-bff8eca6c975 x"]
+            )),
+            None
+        );
+        // One trailing NUL on the name drops; another estate method is not this.
+        assert_eq!(
+            teleport_home_user(&message(b"teleporthomeuser\0", &[b"i", prey])),
+            Some(id)
+        );
+        assert_eq!(teleport_home_user(&message(b"kickestate", &[prey])), None);
+    }
+
+    /// `kickestate` reads `ParamList[0]`, the first block (LLClientView.cs
+    /// 11323) — the asymmetry with `teleporthomeuser`, which reads the second —
+    /// and fires the same event with `kick: true`.
+    #[test]
+    fn kick_estate_reads_the_first_block() {
+        let method = b"kickestate";
+        let prey = b"b8d3965a-ad78-bf43-699b-bff8eca6c975";
+        let id = Uuid::parse_str("b8d3965a-ad78-bf43-699b-bff8eca6c975").unwrap();
+        assert_eq!(kick_estate(&message(method, &[prey])), Some(id));
+        assert_eq!(
+            kick_estate(&message(method, &[prey, b"ignored"])),
+            Some(id),
+            "only the first block is read"
+        );
+        // An empty list throws and posts nothing; a first block that is not an id
+        // posts nothing too, and the TryParse-refused tail does as well.
+        assert_eq!(kick_estate(&message(method, &[])), None);
+        assert_eq!(kick_estate(&message(method, &[b"not a uuid"])), None);
+        assert_eq!(
+            kick_estate(&message(
+                method,
+                &[b"b8d3965a-ad78-bf43-699b-bff8eca6c975 x"]
+            )),
+            None
+        );
+        assert_eq!(kick_estate(&message(b"kickestate\0", &[prey])), Some(id));
+        // Where home reads block 1 and finds the prey, kick reads block 0 — the
+        // invoice — and finds no id, so it posts nothing for the same packet.
+        assert_eq!(
+            kick_estate(&message(method, &[b"invoice", prey])),
+            None,
+            "block 0 is the invoice, not a uuid"
+        );
+    }
+
+    /// `teleporthomeallusers` reads no parameter block (LLClientView.cs
+    /// 11223–11228): the method name is the whole input.
+    #[test]
+    fn teleport_home_all_users_matches_only_its_name() {
+        assert!(teleport_home_all_users(&message(
+            b"teleporthomeallusers",
+            &[]
+        )));
+        assert!(teleport_home_all_users(&message(
+            b"teleporthomeallusers",
+            &[b"anything"]
+        )));
+        assert!(teleport_home_all_users(&message(
+            b"teleporthomeallusers\0",
+            &[]
+        )));
+        assert!(!teleport_home_all_users(&message(
+            b"teleporthomeallusers\0\0",
+            &[]
+        )));
+        assert!(!teleport_home_all_users(&message(b"teleporthomeuser", &[])));
+        assert!(!teleport_home_all_users(&message(b"kickestate", &[])));
+        assert!(!teleport_home_all_users(&message(
+            b"TeleportHomeAllUsers",
+            &[]
+        )));
     }
 
     /// The `texturecommit` name match (Q623): the case at LLClientView.cs
