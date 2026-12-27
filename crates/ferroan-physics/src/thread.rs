@@ -2531,9 +2531,10 @@ impl Physics {
     }
 
     /// The backend contact reports the region scene pushed during the
-    /// heartbeats since the last drain, in push order (`PushContact`,
-    /// `JoltPhysicsBackend.cs` 1607–1680, Pin9). A drain empties the hold;
-    /// a report past its cap is counted as `physics.contacts` and not held.
+    /// heartbeats since this door was last read, in push order (`PushContact`,
+    /// `JoltPhysicsBackend.cs` 1607–1680, Pin9). A read empties the hold, and a
+    /// report past the hold's cap is counted as a `physics.contact-hold` drop
+    /// and not held; `physics.contacts` stays the ring's own drops.
     ///
     /// Since Q814 (P3.14c2) the ring also carries a character's own reports:
     /// `PushCharacterBodyContact` (3195–3216) from `OnContactRemoved`'s `End`
@@ -5955,7 +5956,7 @@ mod tests {
         let cap = crate::native::CONTACT_RING_CAP;
         let mut held = Vec::new();
         // A heartbeat's worth inside the cap is held whole and in push order, and
-        // a read empties it — the other half of "since the last drain".
+        // a read empties it — the other half of "since this door was last read".
         hold_unread(&mut held, reports(7));
         assert_eq!(held.len(), 7);
         assert_eq!(
