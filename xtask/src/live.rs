@@ -2552,20 +2552,20 @@ pub(crate) fn require_jolt_physics(
 const FERROAN_JOLT_SELECTION: &str =
     "[Startup] physics = Jolt; the Jolt characters write an avatar's position";
 
-/// The warning `ferroan-physics` logs for any `[Startup] physics` value that
-/// is not exactly `Jolt` (`jolt_config.rs`, `startup_physics_warning`).
-const FERROAN_NOT_JOLT_WARNING: &str = "is not Jolt; running Jolt.";
-
-/// A Ferroan region logged the Jolt selection and did not log the warning that
-/// says its ini asked for something else.
+/// A Ferroan region logged the Jolt selection.
 ///
-/// The warning half is what makes the selection a witness and not a greeting.
-/// Both halves read the same key through the same function, so on a run this
-/// harness wrote - which carries `physics = Jolt` and nothing else - the two
-/// cannot meet; the test feeds a log that carries both and requires the refusal,
-/// which is the shape a region reading a near-miss value would leave.
+/// The one line is the whole witness. `PoseOwner::resolve` is the one reader of
+/// `[Startup] physics` on the region's own ini and admits characters only for
+/// the exact value `Jolt`, and `startup_line` is the decision's own name, so a
+/// region that logs this line is a region whose characters write the pose. A
+/// region that never left the stand-in - a near-miss value, an absent key -
+/// logs `ferroan-physics`' not-Jolt warning instead (`jolt_config.rs`,
+/// `startup_physics_warning`), which carries no selection line, so this one
+/// conjunct refuses it. There is no warning conjunct beside it: both lines read
+/// the same key through the same function, so on no start can they meet, and a
+/// conjunct against the warning would be inert on every reachable log.
 fn ferroan_jolt_log_ok(text: &str) -> bool {
-    text.contains(FERROAN_JOLT_SELECTION) && !text.contains(FERROAN_NOT_JOLT_WARNING)
+    text.contains(FERROAN_JOLT_SELECTION)
 }
 
 /// The Ferroan side of a `--physics jolt` run (Q842c).
@@ -2588,7 +2588,7 @@ pub(crate) fn require_ferroan_jolt_physics(
         Ok(())
     } else {
         Err(format!(
-            "--physics jolt did not select Jolt for the Ferroan region {region}: this start's log carries neither `{FERROAN_JOLT_SELECTION}` nor is free of `{FERROAN_NOT_JOLT_WARNING}`"
+            "--physics jolt did not select Jolt for the Ferroan region {region}: this start's log does not carry `{FERROAN_JOLT_SELECTION}`, so the region never left the stand-in; its own ini must put `[Startup] physics` at exactly `Jolt`"
         ))
     }
 }
@@ -3602,11 +3602,21 @@ mod tests {
         assert_eq!(literal, FERROAN_JOLT_SELECTION);
     }
 
-    /// Q842c: the Ferroan witness. The third case is the one the C# gate has no
-    /// equivalent of: a log carrying both the selection and the not-Jolt warning
-    /// is refused. The two halves read one key through one function, so on a run
-    /// this harness wrote they cannot meet, and a gate that passed one would be
-    /// green on a region that never left the stand-in.
+    /// The log a near-miss region leaves: `ferroan-physics`' not-Jolt warning
+    /// for the value `jolt` and nothing else, the shape every start whose ini
+    /// does not carry the exact `Jolt` produces. The gate reads no warning -
+    /// the refusal of this shape is the missing selection line - and the copy
+    /// is tied to the emitter's source by
+    /// `the_near_miss_log_is_the_emitter_s_own_line` below.
+    const FERROAN_NEAR_MISS_LOG: &str = "[Startup] physics = \"jolt\" is not Jolt; running Jolt.\n";
+
+    /// Q842c: the Ferroan witness. The third case is the stand-in's own log: a
+    /// region whose ini asked for a near-miss value stays on the stand-in and
+    /// logs the not-Jolt warning instead of the selection, so the refusal is
+    /// the missing line. That is a shape a real run leaves - every start whose
+    /// ini does not carry the exact `Jolt` logs the warning - and it reddens a
+    /// predicate loosened to any `[Startup] physics` line or to the word `Jolt`
+    /// alone, which the first two cases do not catch.
     #[test]
     fn the_ferroan_witness_reads_one_start_and_refuses_a_near_miss() {
         assert!(
@@ -3618,10 +3628,8 @@ mod tests {
             "a start that logged nothing satisfied the witness"
         );
         assert!(
-            !ferroan_jolt_log_ok(&format!(
-                "{FERROAN_JOLT_SELECTION}\n[Startup] physics = \"jolt\" is not Jolt; running Jolt.\n"
-            )),
-            "a log carrying both halves was read as a pass"
+            !ferroan_jolt_log_ok(FERROAN_NEAR_MISS_LOG),
+            "a near-miss region's log was read as a pass"
         );
 
         let dir = ferroan_testkit::TempDir::new("ferroan-q842c-jolt-witness");
@@ -3634,6 +3642,27 @@ mod tests {
         fs::write(&log, format!("{FERROAN_JOLT_SELECTION}\n")).unwrap();
         require_ferroan_jolt_physics(&log, cwd, "Ferroan Test", &window).unwrap();
         dir.assert_removed();
+    }
+
+    /// Q842c's first-pass fix: the near-miss log is `ferroan-physics`' own
+    /// warning for that value, and the emitter is not linked here, so the copy
+    /// is tied to its source the way [`FERROAN_JOLT_SELECTION`] is tied by
+    /// `ferroan_jolt_selection_matches_the_region`. A reword of the emitter
+    /// reddens this rather than leaving the illustration stale.
+    #[test]
+    fn the_near_miss_log_is_the_emitter_s_own_line() {
+        const PHYSICS: &str = include_str!("../../crates/ferroan-physics/src/jolt_config.rs");
+        // The emitter's format string as it stands in the source: the log's
+        // value interpolated and the quotes escaped the way the literal writes
+        // them.
+        let shape = FERROAN_NEAR_MISS_LOG
+            .trim_end_matches('\n')
+            .replace("jolt", "{value}")
+            .replace('"', "\\\"");
+        assert!(
+            PHYSICS.contains(&shape),
+            "ferroan-physics no longer formats the warning the near-miss log copies: {shape}"
+        );
     }
 
     #[test]
