@@ -1439,7 +1439,7 @@ impl FetchCaps {
         // after the avatar left is refused here rather than stored. A frame
         // that is not up has no scene to look in, and a read the frame cannot
         // answer is the same absence: the pin's lookup does not throw, it
-        // answers `false` (`SceneManager.cs` 454-465).
+        // answers `false` (`SceneManager.cs` 454-467).
         if !self.seated(pending.agent_id).await {
             tracing::warn!(
                 "ferroan-region: [CapsUpdateItemAsset]: Avatar {} cannot be found to update item asset",
@@ -1638,7 +1638,7 @@ impl FetchCaps {
     /// through the same presence as `avatar.ControllingClient` (341-358).
     /// Every way the lookup comes back without a presence answers `false`,
     /// which is what the pin's own lookup answers when the agent is not in the
-    /// scene (`SceneManager.cs` 454-465): a frame that is not up, an agent the
+    /// scene (`SceneManager.cs` 454-467): a frame that is not up, an agent the
     /// frame holds no pose for, and a frame that cannot answer the read.
     async fn seated(&self, agent: Uuid) -> bool {
         let Some(frame) = self.frame.get() else {
@@ -4520,7 +4520,7 @@ mod tests {
         /// reads the configured editor set and the administrator override.
         NoEditScript,
         /// `RESULT False` and no `item` element, which the connector answers
-        /// null for (`XInventoryServicesConnector.cs` 536-560).
+        /// null for (`XInventoryServicesConnector.cs` 536-561).
         Refused,
     }
 
@@ -4923,8 +4923,10 @@ mod tests {
 
         /// Drops the agent's presence, so the next completion meets the
         /// `TryGetScenePresence` failure `Scene.CapsUpdateItemAsset` (745-749)
-        /// answers. The offer and the transport do not read the presence, so a
-        /// rig can be unseated after its names were exchanged.
+        /// answers. The seed exchange that answers a cap's names and the offer
+        /// behind it read no presence, so a rig can be unseated after its names
+        /// were exchanged and still hold working paths. Only the completion
+        /// reads it, which is what the recorded `absent-presence` case is for.
         async fn unseat(&self, agent: Uuid) {
             self.frame
                 .remove(agent)
@@ -6791,14 +6793,15 @@ mod tests {
     /// `at-the-bound` and `one-byte-over-the-bound`, whose bodies the listener
     /// now reads past this cap's ten-million-byte bound so that the handler
     /// answers each side of it; and the four viewer alerts, compared as the
-    /// recipient, the text and the modal flag the recording names. A fifth
-    /// difference has no witness: `Scene.StoreScriptCompileTarget`
-    /// (`Scene.Inventory.cs` 720-731) keeps the editor's compile target in the
-    /// item's flags, Ferroan reads the field and drops it, and both recorded
-    /// script cases — one carrying `target` "mono", one none — record flags 0
-    /// and the same reply, the pin's `ApplySaveTarget` having returned
-    /// unchanged. The write's `Flags` is compared against the recorded item
-    /// flags below, so a case that moved them would fail here. `a-task-item` is
+    /// recipient, the text and the modal flag the recording names. The compile
+    /// target is ported with them and is the one difference the recording
+    /// cannot witness: `Scene.StoreScriptCompileTarget` (`Scene.Inventory.cs`
+    /// 721-731) keeps the editor's target in the item's flags, and both
+    /// recorded script cases — one carrying `target` "mono", one none — record
+    /// flags 0 and the same reply, the pin's rule having found nothing to
+    /// change in either. The write's `Flags` is compared against the recorded
+    /// item flags below, so a case that moved them would fail here, and the
+    /// tests here drive a target that does. `a-task-item` is
     /// the row's second part rather than a divergence. `another-address` and
     /// `mapped-address` cannot be replayed at all, because a connection's
     /// source address is the one the listener records;
@@ -6827,9 +6830,9 @@ mod tests {
         let http = save_http();
         let served = save_rig(Vec::new()).await;
         let bypassed = save_rig_with(Vec::new(), true, true, true).await;
-        // `absent-presence` runs against a rig whose agent has left. Neither
-        // the offer nor the transport reads the presence, so the rig is
-        // unseated after its names were exchanged and before the upload.
+        // `absent-presence` runs against a rig whose agent has left. The seed
+        // exchange that answers the two cap names reads no presence, so the rig
+        // is unseated after its names were exchanged and before any upload.
         let unseated = save_rig(Vec::new()).await;
         unseated.unseat(save_agent()).await;
         let served_paths = served.names(&http).await;
@@ -7127,11 +7130,11 @@ mod tests {
                             ("CurrentPermissions", "permissions"),
                             // The compile target the viewer's editor sent is
                             // kept in the item's flags at the pin, by
-                            // `Scene.StoreScriptCompileTarget`, so this is the
-                            // comparison a case where the pin moved them would
-                            // fail: Ferroan reads `target` and drops it. Every
+                            // `Scene.StoreScriptCompileTarget`, and Ferroan
+                            // applies the same rule, so this is the comparison
+                            // a case whose target moved a bit turns on. Every
                             // recorded case leaves the flags at 0, the pin's
-                            // own early return having found nothing to change.
+                            // own rule having found nothing to change.
                             ("Flags", "flags"),
                         ] {
                             assert_eq!(
