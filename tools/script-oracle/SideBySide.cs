@@ -979,9 +979,17 @@ internal static class ParentRun
                     if (!WorkQueue.Exists(Path.Combine(staged, name)))
                         problems.Add($"script oracle: the set {set.Name} staged no {name}");
                 }
-                string digest = Path.Combine(staged, set.Name + ".sha256");
-                if (WorkQueue.Exists(digest)) result.Files.Add((set.Name + ".sha256", File.ReadAllBytes(digest)));
-                else problems.Add($"script oracle: the set {set.Name} staged no {set.Name}.sha256");
+                // The digest of the recording this process read a moment ago, and
+                // not a digest a child computed and staged beside it (Q853's
+                // review: one completed set's staged digest was replaced with 64
+                // zeros while the next set ran, the parent copied the zeros into
+                // its output and `generate` published them and answered 0). The
+                // row asks for the digest of what the run recorded, the parent
+                // holds those bytes in `recording` and hands the same array on to
+                // `Program.Main` to write, so it computes the digest from them and
+                // not from a file it did not read. `ChildRun.Stage` stages none.
+                result.Files.Add((set.Name + ".sha256",
+                    Encoding.UTF8.GetBytes(Program.Hex(SHA256.HashData(recording)) + "\n")));
                 // Both halves of the pair are clock-borne: the recording carries
                 // the instants, and its digest is the digest of a recording this
                 // run cannot reproduce.
@@ -1230,19 +1238,37 @@ internal static class ChildRun
     }
 
     /// <summary>
-    /// Writes one set's files where the parent reads them: its recording, the
-    /// input files it lists, and the digest of the recording alone. The parent
-    /// writes them into the fixture directory, so a run that stopped leaves
-    /// nothing half written there.
+    /// Writes one set's files where the parent reads them: its recording and the
+    /// input files it lists. The parent writes them into the fixture directory, so
+    /// a run that stopped leaves nothing half written there. It computes the
+    /// recording's digest itself and stages none (Q853's review).
     /// </summary>
     private static void Stage(RunPlan plan, UTF8Encoding utf8, RecordingSet set, string text)
     {
+        // Every name is settled before one byte is written (Q853's review: a set
+        // supplying two different `expr.lsl` inputs wrote the first and then the
+        // second over it, and by the time `Program.Main` checked the staged list
+        // there was one file where two had been asked for — and the run passed,
+        // because the bytes that survived happened to match the fixture). A set's
+        // inputs are not all known until its sections have run, so this is the
+        // earliest place the whole list exists, and the only place a collision can
+        // still be reported against the set that produced it. The list is read once
+        // and used twice: `RegionSayOwnerSay.cs` yields its inputs from a field its
+        // own sections fill (246, 250-254, 260), so two reads need not agree.
+        var inputs = set.Inputs.ToList();
+        var names = new HashSet<string>(StringComparer.Ordinal) { set.Name + ".txt", set.Name + ".sha256" };
+        foreach (var (name, _) in inputs)
+        {
+            if (!RecordingSet.IsFileName(name) || !names.Add(name))
+                throw new InvalidOperationException(
+                    $"the set {set.Name} lists an input named '{name}', which is not a usable file name "
+                    + "or which this set's recording, digest or another input already claims");
+        }
+
         string folder = WorkQueue.Staged(plan.RunRoot!, set.Name);
         Directory.CreateDirectory(folder);
         byte[] recording = utf8.GetBytes(text);
         File.WriteAllBytes(Path.Combine(folder, set.Name + ".txt"), recording);
-        foreach (var (name, input) in set.Inputs) File.WriteAllBytes(Path.Combine(folder, name), utf8.GetBytes(input));
-        File.WriteAllBytes(Path.Combine(folder, set.Name + ".sha256"),
-            utf8.GetBytes(Program.Hex(SHA256.HashData(recording)) + "\n"));
+        foreach (var (name, input) in inputs) File.WriteAllBytes(Path.Combine(folder, name), utf8.GetBytes(input));
     }
 }
