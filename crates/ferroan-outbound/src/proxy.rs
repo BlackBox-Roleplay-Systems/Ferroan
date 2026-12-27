@@ -743,9 +743,8 @@ mod tests {
         let built = route(&proxy, Some(&row[2]))
             .expect("the list builds")
             .expect("a route with a value");
-        assert_eq!(
-            built.bypassed(&host_of(&row[3])),
-            false,
+        assert!(
+            !built.bypassed(&host_of(&row[3])),
             "a list that carries no empty element carries the request"
         );
 
