@@ -1277,6 +1277,11 @@ pub const LIVE_PORT_BASE: &str = "live.port-base";
 pub const CAPTURE_WRITER_QUEUE: &str = "capture.writer-queue";
 pub const CAPTURE_FILE_BYTES: &str = "capture.file-bytes";
 pub const LIVE_LOG_BYTES: &str = "live.log-bytes";
+/// The bytes one start's evidence text may hold in the live grid harness (Q830):
+/// the process capture, every region Serilog file read beside it, and the text
+/// the two join into. Each read stops at the bound and refuses past it, and the
+/// join is checked before the append, so no file is allocated from in full.
+pub const LIVE_EVIDENCE_LOG_BYTES: &str = "live.evidence-log-bytes";
 pub const LIVE_HG_LOG_BYTES: &str = "live.hg-log-bytes";
 /// One probe reply the hypergrid pair's recording reads from a grid's Robust
 /// (Q37a1b): the read stops at the bound and refuses past it.

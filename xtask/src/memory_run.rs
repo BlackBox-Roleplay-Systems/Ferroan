@@ -401,6 +401,7 @@ fn start(
             viewer_cache: false,
             probe_parts: false,
             sit_store: false,
+            physics_course: false,
             // `live memory` measures the two servers on the C# regions'
             // BasicPhysics form; the Ferroan side carries no selection.
             physics: if ferroan {
