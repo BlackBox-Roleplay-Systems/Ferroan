@@ -47,6 +47,11 @@
 // It also writes scene-contacts.txt: the backend contact reports PushContact
 // builds for a watched drop, a quiet drop and a tilted spin onto one static
 // platform, driven on the backend itself (ContactsOracle.cs).
+// It also writes prim-contacts.txt: the four user-data words the solver path
+// carries, over prim against prim watched and quiet, a linkset's welded child
+// struck by a solo box, and a prim against the cooked heightfield, every report
+// line carrying all eleven ContactReport fields with the End phase included
+// (PrimContactsOracle.cs).
 // It also writes linkset.txt: a two-part linkset through the deferred weld,
 // its unequal densities and turned child, the mass-weighted centre, the
 // spinning-child delink and the shape counts (LinksetOracle.cs).
@@ -362,6 +367,7 @@ static partial class RecordOracle
         manifest.Append("hull-cells").Append('\n');
         manifest.Append("scene-contacts").Append('\n');
         manifest.Append("avatar-contacts").Append('\n');
+        manifest.Append("prim-contacts").Append('\n');
         manifest.Append("linkset").Append('\n');
         manifest.Append("linkset-cyl").Append('\n');
         manifest.Append("prim-cells").Append('\n');
@@ -578,6 +584,9 @@ static partial class RecordOracle
         string avatarContacts = AvatarContactsText();
         RejectMachinePaths(avatarContacts, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-contacts.txt"), avatarContacts);
+        string primContacts = PrimContactsText();
+        RejectMachinePaths(primContacts, reference);
+        File.WriteAllText(Path.Combine(directory, "prim-contacts.txt"), primContacts);
         string linkset = LinksetText();
         RejectMachinePaths(linkset, reference);
         File.WriteAllText(Path.Combine(directory, "linkset.txt"), linkset);
