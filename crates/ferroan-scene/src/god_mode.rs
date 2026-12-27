@@ -341,10 +341,17 @@ mod tests {
         assert_eq!(automatic.last_level_to_viewer(), 200);
         // A second sync is silent: the viewer was already told 200.
         assert_eq!(automatic.sync_viewer_state(false), None);
-        // After the viewer toggles off and back on, the sync answers again.
+        // A toggle moves `m_lastLevelToViewer` with the level it answers
+        // (`RequestGodMode` 220), so the arrival sync after one is silent: the
+        // viewer was already told the level it now holds. Off takes both levels
+        // to zero (182-195) and on brings them back, and neither leaves the two
+        // fields apart for the sync to find.
         automatic.request_god_mode(false);
         assert_eq!(automatic.last_level_to_viewer(), 0);
-        assert_eq!(automatic.sync_viewer_state(false), Some(200));
+        assert_eq!(automatic.sync_viewer_state(false), None);
+        automatic.request_god_mode(true);
+        assert_eq!(automatic.last_level_to_viewer(), 200);
+        assert_eq!(automatic.sync_viewer_state(false), None);
 
         // implicit_gods fills only m_godlevel (116-120), leaving
         // m_viewergodlevel at zero. The sync compares 0 to 0 and is silent.

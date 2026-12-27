@@ -97,23 +97,16 @@ impl Scene {
         // The borrow ends here so the sends below can take `&self`.
         // 5123: `wasgod` is the viewer god flag before the toggle, which
         // 5129-5130 compares to the flag after to decide whether to sweep.
-        // Q858 FIX 3 and FIX 4: also capture `is_god` before and after so the
-        // mirror can be updated with both flags.
-        let (was_god, _was_is_god, now_god, now_is_god, level) = {
+        // Q858 FIX 3 and FIX 4: the mirror the region reads carries both flags,
+        // so both are read after the toggle and neither is read before it.
+        let (was_god, now_god, now_is_god, level) = {
             let Some(viewer) = self.viewers.get_mut(&agent) else {
                 return;
             };
             let god = &mut viewer.link.god;
             let was_god = god.viewer_ui_god();
-            let was_is_god = god.is_god();
             let level = god.request_god_mode(godlike);
-            (
-                was_god,
-                was_is_god,
-                god.viewer_ui_god(),
-                god.is_god(),
-                level,
-            )
+            (was_god, god.viewer_ui_god(), god.is_god(), level)
         };
         // Publish the new flags to the mirror the region reads.
         self.live_god_flags.set(agent, now_is_god, now_god);

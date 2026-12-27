@@ -66,19 +66,34 @@ fn mortal_viewer(scene: &mut Scene, agent: Uuid) -> Arc<ViewerFeed> {
 }
 
 /// 5128's controller answers the level it settled on, and 217's guard makes a
-/// second request that lands where the viewer already is silent. The viewer
-/// here starts as a god — `automatic_gods` filled `m_viewergodlevel` at the
-/// constructor (121-125) but `m_lastLevelToViewer` is still zero, so the
-/// first "on" is a level the pin reports and the second is not.
+/// request that lands where the viewer already is silent. The viewer here starts
+/// as a god — `automatic_gods` filled `m_viewergodlevel` at the constructor
+/// (121-125) — and Q858 FIX 1's arrival `SyncViewerState` (`ScenePresence.cs`
+/// 2478) tells it that level first and moves `m_lastLevelToViewer` to 200, so
+/// the first "on" below is already the level it was told. Each level is
+/// answered once and then not again: on, off, on.
 #[test]
 fn the_toggle_answers_each_level_once_and_is_silent_after() {
     let mut scene = bare_scene();
     let agent = Uuid::from_u128(0x858_0001);
-    let feed = god_viewer(&mut scene, agent);
+    // Attached and arrived without the drain [`god_viewer`] does, so the
+    // arrival arm's own answer is read rather than thrown away with it.
+    let (feed, _) = open_viewer_god(&mut scene, agent, true);
+    arrive_in(&mut scene, agent, [128.0, 128.0, 100.0]);
+    let (levels, alerts) = answers(&feed);
+    assert_eq!(
+        levels,
+        vec![crate::god_mode::GOD_LEVEL],
+        "FIX 1: SyncViewerState at CompleteMovement tells an automatic-gods viewer the level it arrived at"
+    );
+    assert!(alerts.is_empty(), "and the arrival is not a denial");
 
     scene.apply_request_godlike_powers(agent, true);
     let (levels, alerts) = answers(&feed);
-    assert_eq!(levels, vec![crate::god_mode::GOD_LEVEL], "the first on");
+    assert!(
+        levels.is_empty(),
+        "217: the arrival already told it 200, so the first on moves nothing"
+    );
     assert!(
         alerts.is_empty(),
         "a viewer who became a god is not told no"
@@ -101,6 +116,21 @@ fn the_toggle_answers_each_level_once_and_is_silent_after() {
     let (levels, alerts) = answers(&feed);
     assert!(levels.is_empty(), "and is silent again");
     assert!(alerts.is_empty());
+
+    // Back on: the off step moved `m_lastLevelToViewer` to zero, so 200 is a
+    // level the viewer has not been told since and 217 lets it through once.
+    scene.apply_request_godlike_powers(agent, true);
+    let (levels, alerts) = answers(&feed);
+    assert_eq!(
+        levels,
+        vec![crate::god_mode::GOD_LEVEL],
+        "and on again after an off"
+    );
+    assert!(alerts.is_empty());
+
+    scene.apply_request_godlike_powers(agent, true);
+    let (levels, _alerts) = answers(&feed);
+    assert!(levels.is_empty(), "217: and silent after that");
 }
 
 /// `GodsModule.cs` 169-170: a request for god mode from a viewer whose rights
