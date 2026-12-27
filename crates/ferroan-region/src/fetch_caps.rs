@@ -105,10 +105,11 @@ use ferroan_services::{Asset, content_type};
 use ferroan_types::{PERM_COPY, PERM_MODIFY};
 use uuid::Uuid;
 
-use crate::config::{RegionConfig, StaffPermissions};
+use crate::config::{RegionConfig, ScriptEditors, StaffPermissions};
 use crate::inventory::{Collection, InvFolder, InvItem, InventoryClient};
 use crate::library::{Library, LibraryItem};
 use crate::remote_asset::AssetClient;
+use crate::staff::StaffGate;
 
 const MAX_FOLDERS: usize = 64;
 const MAX_ITEM_IDS: usize = 256;
@@ -269,6 +270,19 @@ pub struct FetchCaps {
     /// runtime-settable `m_bypassPermissionsValue` (483) has no door here and
     /// stays at its default.
     permissions_bypass: bool,
+    /// `PermissionsModule.m_allowedScriptEditors` (102, read at 177-178 and
+    /// applied at 1426): under `Administrators` a non-administrator is refused
+    /// a script save whatever the item's bits say. Only the script arm reads
+    /// it — `CanEditNotecard` (1443-1518) has no such gate.
+    script_editors: ScriptEditors,
+    /// The region's live staff gate, bound once the simulation is up
+    /// (`startup.rs`), which answers `PermissionsModule.IsAdministrator`
+    /// (617-631) — the read `CanEditScript` (1426) makes and `CanViewScript`
+    /// (2089) opens with. An unbound gate answers no administrator, the answer
+    /// `StaffGate::is_administrator` gives without a permissions module; the
+    /// only setting that loads the module is the one that reaches these reads
+    /// at all.
+    gate: std::sync::OnceLock<StaffGate>,
     routes: std::sync::OnceLock<UploaderRoutes>,
     /// Temporary local bakes. `RegionAssetConnector.Get` reads its cache
     /// before the asset service, so a bake fetch never leaves the region.
@@ -346,6 +360,8 @@ impl FetchCaps {
             upload: Mutex::new(Vec::new()),
             save: Mutex::new(Vec::new()),
             permissions_bypass: config.staff_permissions != StaffPermissions::Enforce,
+            script_editors: config.script_editors,
+            gate: std::sync::OnceLock::new(),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
             dynamic: std::sync::OnceLock::new(),
@@ -375,6 +391,18 @@ impl FetchCaps {
     /// precedent of `parcel_properties.rs`), so this is the same handle.
     pub fn bind_frame(&self, frame: Arc<ferroan_scene::TerrainFrame>) {
         let _ = self.frame.set(frame);
+    }
+
+    /// Bind the region's staff gate, which answers
+    /// `PermissionsModule.IsAdministrator` (617-631) for the script arm of a
+    /// save: `CanEditScript` (1426) refuses a non-administrator under
+    /// `allowed_script_editors = Administrators`, and `CanViewScript` (2089)
+    /// admits an administrator whatever the item's bits say. The region holds
+    /// one gate and updates it as the estate tables and the account levels
+    /// arrive, so this takes a clone of the live one and not a copy taken from
+    /// the config.
+    pub fn bind_staff(&self, gate: StaffGate) {
+        let _ = self.gate.set(gate);
     }
 
     /// Serve the region's temporary local bakes ahead of the asset service.
@@ -1445,20 +1473,30 @@ impl FetchCaps {
         // viewer circuit. The switch's four other arms — AnimationSet (361),
         // Gesture (379), Settings (390) and Material (401) — belong to the row's
         // second part and, like the pin's default, fall through with no alert.
+        //
+        // The two arms do not ask the same question, so they are not one guard.
+        // The notecard's is `CanEditNotecard` (341), whose agent-inventory
+        // branch (1448-1471) reads nothing but the item's Modify and Copy bits.
+        // The script's is `CanEditScript` (352), which first applies the
+        // configured editor set (1426-1427) and then `CanViewScript` (1432),
+        // which opens with an administrator override (2089-2090) before the
+        // same two bits (2122-2124). One item can therefore receive the
+        // opposite decision under the two types, and an administrator can save
+        // a script whose bits refuse it.
         match item.inv_type {
-            SAVE_INV_NOTECARD | SAVE_INV_LSL
-                if !self.permissions_bypass && !can_edit_item(&item) =>
+            SAVE_INV_NOTECARD if !self.permissions_bypass && !can_edit_item(&item) => {
+                self.alert(
+                    &pending.agent_id,
+                    ViewerAlert::Dialog(SAVE_REFUSE_NOTECARD.to_owned(), false),
+                );
+                return save_error("Failed to update inventory item asset", pending.item_id);
+            }
+            SAVE_INV_LSL
+                if !self.permissions_bypass && !self.can_edit_script(pending.agent_id, &item) =>
             {
                 self.alert(
                     &pending.agent_id,
-                    ViewerAlert::Dialog(
-                        if item.inv_type == SAVE_INV_NOTECARD {
-                            SAVE_REFUSE_NOTECARD.to_owned()
-                        } else {
-                            SAVE_REFUSE_SCRIPT.to_owned()
-                        },
-                        false,
-                    ),
+                    ViewerAlert::Dialog(SAVE_REFUSE_SCRIPT.to_owned(), false),
                 );
                 return save_error("Failed to update inventory item asset", pending.item_id);
             }
@@ -1626,6 +1664,41 @@ impl FetchCaps {
         }
     }
 
+    /// `PermissionsModule.IsAdministrator` (617-631) through the region's live
+    /// gate, answering no administrator before [`Self::bind_staff`] has run.
+    /// The pin asks it twice on the way to a script decision — 1426 for the
+    /// editor set and 2089 for the override — and one read answers both,
+    /// nothing between them changing the answer.
+    fn is_administrator(&self, agent: Uuid) -> bool {
+        self.gate
+            .get()
+            .is_some_and(|gate| gate.is_administrator(agent))
+    }
+
+    /// `CanEditScript` (1421-1433) for an item in the agent's own inventory,
+    /// the only shape a saved-item save reaches: both arms pass `UUID.Zero` as
+    /// the object id (`InventoryAccessModule.cs` 341 and 352), so the
+    /// permissions module takes the agent-inventory branch of each read and the
+    /// prim-inventory arms (1472-1516, 2127-) belong to the object arm this row
+    /// does not serve.
+    ///
+    /// Bypass is not asked here. The caller's guard has already answered it,
+    /// which is the order the pin's own two reads keep — `CanEditScript` 1424
+    /// and `CanViewScript` 2086 each return `m_bypassPermissionsValue` first,
+    /// and `permissions_bypass` is that value.
+    fn can_edit_script(&self, agent: Uuid, item: &InvItem) -> bool {
+        let administrator = self.is_administrator(agent);
+        // 1426-1427: the configured editor set overrides the item's bits.
+        if self.script_editors == ScriptEditors::Administrators && !administrator {
+            return false;
+        }
+        // 2089-2090: a god is a god is a god, and the bits never run.
+        if administrator {
+            return true;
+        }
+        can_edit_item(item)
+    }
+
     fn is_bad(&self, id: Uuid) -> bool {
         let mut cache = self.bad.lock().unwrap_or_else(|poison| poison.into_inner());
         let now = Instant::now();
@@ -1753,16 +1826,20 @@ fn save_plain(status: StatusCode) -> CapAnswer {
     }
 }
 
-/// `CanEditNotecard`'s and `CanViewScript`'s agent-inventory arm
-/// (`PermissionsModule.cs` 1443-1471 and 2083-2126 at Pin10): the item's own
-/// current permissions must carry both Modify and Copy, or the save is
-/// refused. `CanEditScript` 1421-1433 adds the `UserSet.Administrators`
-/// script-editor gate and then calls this. Both arms reach their library
-/// fallback only when `InventoryService.GetItem` returned null, which the
-/// offer's `ItemAssetType` has already refused; `CanViewScript` also opens
-/// with `IsAdministrator` 2089, which Ferroan's frame keeps private. Both
-/// omissions are recorded in `docs/found/Q857.md`. The prim-inventory arms of
-/// the same two functions belong to the object arm this row does not serve.
+/// The item's own current permissions, both Modify and Copy: the test
+/// `CanEditNotecard`'s agent-inventory branch ends with
+/// (`PermissionsModule.cs` 1443-1518 at Pin10, the branch at 1448-1472 and the
+/// bits at 1466-1471) and the test `CanViewScript`'s ends with (2083-2090 and
+/// 2092-2125, the bits at 2122-2124). A notecard save asks this and nothing
+/// else. A script save asks [`FetchCaps::can_edit_script`], which puts the
+/// configured editor set and an administrator read in front of it.
+///
+/// Both functions reach their `LibraryRootFolder.FindItem` fallback (1452-1458
+/// and 2096-2102) only when `InventoryService.GetItem` answered null, and the
+/// item here is not null: a save without one answered `Failed to update
+/// inventory item asset` before it reached the switch. The prim-inventory arms
+/// of the same two functions (1473-1517 and 2126-) belong to the object arm
+/// this row does not serve.
 fn can_edit_item(item: &InvItem) -> bool {
     item.current_permissions & (PERM_MODIFY | PERM_COPY) == (PERM_MODIFY | PERM_COPY)
 }
@@ -2208,6 +2285,8 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             save: Mutex::new(Vec::new()),
             permissions_bypass: false,
+            script_editors: ScriptEditors::All,
+            gate: std::sync::OnceLock::new(),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
             dynamic: std::sync::OnceLock::new(),
@@ -2268,6 +2347,8 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             save: Mutex::new(Vec::new()),
             permissions_bypass: false,
+            script_editors: ScriptEditors::All,
+            gate: std::sync::OnceLock::new(),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
             dynamic: std::sync::OnceLock::new(),
@@ -2324,6 +2405,8 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             save: Mutex::new(Vec::new()),
             permissions_bypass: false,
+            script_editors: ScriptEditors::All,
+            gate: std::sync::OnceLock::new(),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
             dynamic: std::sync::OnceLock::new(),
@@ -2469,6 +2552,8 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             save: Mutex::new(Vec::new()),
             permissions_bypass: false,
+            script_editors: ScriptEditors::All,
+            gate: std::sync::OnceLock::new(),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
             dynamic: std::sync::OnceLock::new(),
@@ -2616,6 +2701,8 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             save: Mutex::new(Vec::new()),
             permissions_bypass: false,
+            script_editors: ScriptEditors::All,
+            gate: std::sync::OnceLock::new(),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
             dynamic: std::sync::OnceLock::new(),
@@ -2681,6 +2768,8 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             save: Mutex::new(Vec::new()),
             permissions_bypass: false,
+            script_editors: ScriptEditors::All,
+            gate: std::sync::OnceLock::new(),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
             dynamic: std::sync::OnceLock::new(),
@@ -3226,6 +3315,8 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             save: Mutex::new(Vec::new()),
             permissions_bypass: false,
+            script_editors: ScriptEditors::All,
+            gate: std::sync::OnceLock::new(),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
             dynamic: std::sync::OnceLock::new(),
@@ -3369,6 +3460,8 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             save: Mutex::new(Vec::new()),
             permissions_bypass: false,
+            script_editors: ScriptEditors::All,
+            gate: std::sync::OnceLock::new(),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
             dynamic: std::sync::OnceLock::new(),
@@ -3527,6 +3620,8 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             save: Mutex::new(Vec::new()),
             permissions_bypass: false,
+            script_editors: ScriptEditors::All,
+            gate: std::sync::OnceLock::new(),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
             dynamic: std::sync::OnceLock::new(),
@@ -3601,6 +3696,8 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             save: Mutex::new(Vec::new()),
             permissions_bypass: false,
+            script_editors: ScriptEditors::All,
+            gate: std::sync::OnceLock::new(),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
             dynamic: std::sync::OnceLock::new(),
@@ -3680,6 +3777,8 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             save: Mutex::new(Vec::new()),
             permissions_bypass: false,
+            script_editors: ScriptEditors::All,
+            gate: std::sync::OnceLock::new(),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
             dynamic: std::sync::OnceLock::new(),
@@ -3752,6 +3851,8 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             save: Mutex::new(Vec::new()),
             permissions_bypass: false,
+            script_editors: ScriptEditors::All,
+            gate: std::sync::OnceLock::new(),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
             dynamic: std::sync::OnceLock::new(),
@@ -3862,6 +3963,8 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             save: Mutex::new(Vec::new()),
             permissions_bypass: false,
+            script_editors: ScriptEditors::All,
+            gate: std::sync::OnceLock::new(),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
             dynamic: std::sync::OnceLock::new(),
@@ -3948,6 +4051,8 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             save: Mutex::new(Vec::new()),
             permissions_bypass: false,
+            script_editors: ScriptEditors::All,
+            gate: std::sync::OnceLock::new(),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
             dynamic: std::sync::OnceLock::new(),
@@ -4026,6 +4131,8 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             save: Mutex::new(Vec::new()),
             permissions_bypass: false,
+            script_editors: ScriptEditors::All,
+            gate: std::sync::OnceLock::new(),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
             dynamic: std::sync::OnceLock::new(),
@@ -4191,6 +4298,8 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             save: Mutex::new(Vec::new()),
             permissions_bypass: false,
+            script_editors: ScriptEditors::All,
+            gate: std::sync::OnceLock::new(),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
             dynamic: std::sync::OnceLock::new(),
@@ -4320,6 +4429,9 @@ mod tests {
         WrongType,
         /// An item the agent owns but may not edit.
         NoEdit,
+        /// A locked script: the same bits as `NoEdit` under the type whose arm
+        /// reads the configured editor set and the administrator override.
+        NoEditScript,
         /// `RESULT False` and no `item` element, which the connector answers
         /// null for (`XInventoryServicesConnector.cs` 536-560).
         Refused,
@@ -4372,6 +4484,17 @@ mod tests {
                 save_agent(),
                 ferroan_types::PERM_TRANSFER,
                 "a locked notecard",
+                "read only",
+            ),
+            // The same locked item as a script, which is the shape
+            // `CanViewScript`'s bits (2122-2124) refuse and its administrator
+            // override (2089-2090) admits: one item, two roles, two answers.
+            SaveItem::NoEditScript => (
+                10,
+                10,
+                save_agent(),
+                ferroan_types::PERM_TRANSFER,
+                "a locked script",
                 "read only",
             ),
             // `Refused` never reaches a row: the mock answers it with a false
@@ -4610,6 +4733,11 @@ mod tests {
         /// The other registered agent's feed, which carries none of them: the
         /// module sends to the saving avatar and to nobody else.
         stranger_feed: Arc<ferroan_scene::terse::ViewerFeed>,
+        /// The staff gate the script arm's administrator read answers from, and
+        /// the one the cap holds: a test notes an account level here and the
+        /// save sees it, the estate identities and the level cache living behind
+        /// the gate's own locks.
+        gate: StaffGate,
     }
 
     impl SaveRig {
@@ -4664,13 +4792,45 @@ mod tests {
 
         /// Every alert packet the save queued on the agent's viewer, in the
         /// order the frame sent them.
-        fn alerts(&self) -> Vec<ferroan_scene::AvatarPacket> {
+        ///
+        /// It waits, because the frame sends an alert on its own thread.
+        /// `TerrainFrame::viewer_alert` posts onto the request channel and the
+        /// frame's loop answers it with a scene send, so the packet is on the
+        /// feed only once that thread has run it, while the cap has already
+        /// answered its caller. Reading the feed straight after the answer raced
+        /// it: it repeatedly found an empty feed, here and in the replay of the
+        /// recorded cases below, and a refusal read as no alert at all.
+        async fn alerts(&self) -> Vec<ferroan_scene::AvatarPacket> {
+            self.settled().await;
             queued_alerts(&self.feed)
         }
 
         /// The other registered agent's alerts, which the save must leave alone.
-        fn stranger_alerts(&self) -> Vec<ferroan_scene::AvatarPacket> {
+        /// Waits as [`Self::alerts`] does: an empty read is the one a race
+        /// produces, so this one has to be settled before it can mean anything.
+        async fn stranger_alerts(&self) -> Vec<ferroan_scene::AvatarPacket> {
+            self.settled().await;
             queued_alerts(&self.stranger_feed)
+        }
+
+        /// Asks the frame one read-only question and waits for the answer, which
+        /// settles every request queued before it.
+        ///
+        /// The frame's request channel is ordered and its loop takes one request
+        /// and answers it before it takes the next, so an answer to a question
+        /// sent after the alert is proof the alert was answered first.
+        /// [`TerrainFrame::frames`] is the question: it replies with the frame's
+        /// own tick count, changes nothing and reaches no viewer, so settling
+        /// costs one reply and leaves the feeds holding exactly what the save
+        /// queued. It does not block this thread, which is a current-thread
+        /// runtime.
+        async fn settled(&self) {
+            self.frame
+                .frames()
+                .expect("a frame that is up takes a request")
+                .wait()
+                .await
+                .expect("the frame answers the question");
         }
     }
 
@@ -4760,14 +4920,26 @@ mod tests {
     }
 
     /// `save_rig` with the three flags that turn a save down: the asset
-    /// store, the inventory write, and `m_bypassPermissions`.
+    /// store, the inventory write, and `m_bypassPermissions`. The configured
+    /// editor set stays at the shipped default, which admits everyone.
     async fn save_rig_with(
         answers: Vec<SaveAnswer>,
         store: bool,
         update: bool,
         bypass: bool,
     ) -> SaveRig {
-        save_rig_full(answers, store, update, bypass, true).await
+        save_rig_full(answers, store, update, bypass, ScriptEditors::All, true).await
+    }
+
+    /// `save_rig_with` with the configured editor set the script arm reads
+    /// (`PermissionsModule.cs` 177-178, applied at 1426), for a test that has
+    /// to tell an administrator from everybody else.
+    async fn save_rig_editors(
+        answers: Vec<SaveAnswer>,
+        bypass: bool,
+        script_editors: ScriptEditors,
+    ) -> SaveRig {
+        save_rig_full(answers, true, true, bypass, script_editors, true).await
     }
 
     /// `save_rig_with` with no inventory-access module: the pin's
@@ -4776,7 +4948,28 @@ mod tests {
     /// did not pass the `[Server]` comparison, so `AddRegion` (107-117) never
     /// registered one and the completion answers zero without reading the item.
     async fn save_rig_no_module(answers: Vec<SaveAnswer>) -> SaveRig {
-        save_rig_full(answers, true, true, false, false).await
+        save_rig_full(answers, true, true, false, ScriptEditors::All, false).await
+    }
+
+    /// A staff gate whose only administrator is whoever an account level of
+    /// `GOD_USER_LEVEL` names: a fixture `[Permissions]` section carrying
+    /// `allow_grid_gods` and nothing else, so `StaffPermissions::read` answers
+    /// `Enforce` — the one setting that reaches the script arm's reads at all —
+    /// and `StaffGate::is_god` refuses both estate paths, the fixture naming
+    /// no owner and no manager.
+    fn save_gate() -> StaffGate {
+        let base = "http://127.0.0.1:9";
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n[GridService]\nGridServerURI={base}\n[PresenceService]\nPresenceServerURI={base}\n[GridUserService]\nGridUserServerURI={base}\n[Map]\nGenerateMaptiles=false\n[Permissions]\nallow_grid_gods=true\n"
+        ))
+        .expect("the save fixture server config parses");
+        let regions = ferroan_config::Config::parse(
+            "[Fixture Region]\nRegionUUID=00000000-0000-0000-0000-000000000007\nLocation=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\nExternalHostName=127.0.0.1\n",
+        )
+        .expect("the save fixture region config parses");
+        let config = crate::config::RegionConfig::from_configs(&server, &regions)
+            .expect("the save fixture region config builds");
+        StaffGate::from_config(&config)
     }
 
     async fn save_rig_full(
@@ -4784,6 +4977,7 @@ mod tests {
         store: bool,
         update: bool,
         bypass: bool,
+        script_editors: ScriptEditors,
         inventory_access: bool,
     ) -> SaveRig {
         let mock = Arc::new(SaveMock {
@@ -4874,6 +5068,8 @@ mod tests {
             upload: Mutex::new(Vec::new()),
             save: Mutex::new(Vec::new()),
             permissions_bypass: bypass,
+            script_editors,
+            gate: std::sync::OnceLock::new(),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
             dynamic: std::sync::OnceLock::new(),
@@ -4883,6 +5079,8 @@ mod tests {
             inventory_access,
         });
         caps.bind_frame(Arc::clone(&frame));
+        let gate = save_gate();
+        caps.bind_staff(gate.clone());
         let mut grants = ferroan_client::CapGrantSet::default();
         grants.grant("UpdateScriptAgent", ferroan_client::CapTarget::Local);
         grants.grant(
@@ -4924,6 +5122,7 @@ mod tests {
             frame,
             feed,
             stranger_feed,
+            gate,
         }
     }
 
@@ -5763,6 +5962,173 @@ mod tests {
         assert_eq!(rig.mock.stored_asset().name, "a locked notecard");
     }
 
+    /// What the module answers a save: the completion behind 412-419, or the
+    /// error map behind 337 with the module's own alert text ahead of it.
+    #[derive(Clone, Copy, Debug)]
+    enum SaveDecision {
+        Admit,
+        Refuse(&'static str),
+    }
+
+    /// The two arms ask different questions, and this is the difference.
+    /// `CanEditNotecard` (1443-1518) reads nothing but the item's Modify and
+    /// Copy bits. `CanEditScript` (1421-1433) first applies the configured
+    /// editor set (1426-1427, read from `[Permissions] allowed_script_editors`
+    /// at 177-178, whose key is the script editor list at 102) and then
+    /// `CanViewScript` (1432), which opens with an administrator override
+    /// (2089-2090) before the same two bits (2122-2124). One item's permissions
+    /// therefore earn the opposite decision from the two inventory types, from
+    /// the configured editor set, and from the saving avatar's role, and a
+    /// region that tests the bits once for both types answers wrong in all
+    /// three.
+    ///
+    /// The administrator is the region's own `StaffGate`, bound at startup
+    /// (`crates/ferroan-region/src/startup.rs`), so the level a case notes is
+    /// the one `IsAdministrator` (617-631) reads. Both roles are in the table
+    /// because the override is a role read and not an item read, and neither
+    /// role can be left to the other's case.
+    #[tokio::test]
+    async fn a_save_asks_the_permission_its_inventory_type_asks_for() {
+        let loopback = std::net::IpAddr::from([127, 0, 0, 1]);
+        let cases: Vec<(SaveItem, &str, ScriptEditors, bool, SaveDecision, &str)> = vec![
+            (
+                SaveItem::NoEditScript,
+                "UpdateScriptAgent",
+                ScriptEditors::All,
+                false,
+                SaveDecision::Refuse(SAVE_REFUSE_SCRIPT),
+                "the bits refuse and nothing else is read",
+            ),
+            (
+                SaveItem::NoEditScript,
+                "UpdateScriptAgent",
+                ScriptEditors::All,
+                true,
+                SaveDecision::Admit,
+                "2089-2090: the administrator override runs before the bits",
+            ),
+            (
+                SaveItem::NoEditScript,
+                "UpdateScriptAgent",
+                ScriptEditors::Administrators,
+                false,
+                SaveDecision::Refuse(SAVE_REFUSE_SCRIPT),
+                "1426-1427: the configured set admits no one but an administrator",
+            ),
+            (
+                SaveItem::NoEditScript,
+                "UpdateScriptAgent",
+                ScriptEditors::Administrators,
+                true,
+                SaveDecision::Admit,
+                "the configured set and the override agree",
+            ),
+            (
+                SaveItem::Script,
+                "UpdateScriptAgent",
+                ScriptEditors::Administrators,
+                false,
+                SaveDecision::Refuse(SAVE_REFUSE_SCRIPT),
+                "1426-1427 overrides the bits, which one bit test would admit",
+            ),
+            (
+                SaveItem::NoEdit,
+                "UpdateNotecardAgentInventory",
+                ScriptEditors::All,
+                true,
+                SaveDecision::Refuse(SAVE_REFUSE_NOTECARD),
+                "1443-1518 reads the bits alone: no override reaches this arm",
+            ),
+            (
+                SaveItem::NoEdit,
+                "UpdateNotecardAgentInventory",
+                ScriptEditors::Administrators,
+                true,
+                SaveDecision::Refuse(SAVE_REFUSE_NOTECARD),
+                "the configured set is a script setting (102)",
+            ),
+            (
+                SaveItem::Notecard,
+                "UpdateNotecardAgentInventory",
+                ScriptEditors::Administrators,
+                false,
+                SaveDecision::Admit,
+                "the case above's arm on the other item's bits: 1443-1518 admits",
+            ),
+        ];
+        for (item, cap, editors, administrator, decision, why) in cases {
+            let rig = save_rig_editors(
+                vec![SaveAnswer::Kind(item), SaveAnswer::Kind(item)],
+                false,
+                editors,
+            )
+            .await;
+            if administrator {
+                rig.gate
+                    .note_level(save_agent(), crate::staff::GOD_USER_LEVEL);
+            }
+            let path = offered_save(&rig, cap, Some(loopback)).await;
+            let answer = rig
+                .caps
+                .handle(save_exchange(
+                    save_agent(),
+                    "",
+                    &path,
+                    b"bytes".to_vec(),
+                    Some(loopback),
+                ))
+                .await;
+            assert_eq!(answer.status, StatusCode::OK, "{why}");
+            let reply = from_xml(&answer.body).unwrap();
+            let alerts = rig.alerts().await;
+            match decision {
+                SaveDecision::Admit => {
+                    assert_eq!(reply.get("state").as_str(), "complete", "{why}");
+                    let text = match item {
+                        SaveItem::Script | SaveItem::NoEditScript => SAVE_ALERT_SCRIPT,
+                        _ => SAVE_ALERT_NOTECARD,
+                    };
+                    assert_eq!(
+                        alerts,
+                        vec![ferroan_scene::AvatarPacket::Alert(text.to_owned())],
+                        "{why}: 347 and 358 send the item's own alert and nothing else"
+                    );
+                    assert_eq!(
+                        rig.mock.stored_asset().type_code,
+                        match item {
+                            SaveItem::Script | SaveItem::NoEditScript => SAVE_ASSET_LSL_TEXT,
+                            _ => SAVE_ASSET_NOTECARD,
+                        },
+                        "{why}: 412 stores under the item's own asset type"
+                    );
+                }
+                SaveDecision::Refuse(text) => {
+                    assert_eq!(
+                        reply.get("message").as_str(),
+                        "Failed to update inventory item asset",
+                        "{why}"
+                    );
+                    assert_eq!(
+                        alerts,
+                        vec![ferroan_scene::AvatarPacket::AgentAlertModal(
+                            text.to_owned(),
+                            false,
+                        )],
+                        "{why}: 341-345 and 352-356 send the refusal and nothing else"
+                    );
+                    assert!(
+                        !rig.mock.paths().iter().any(|path| path == "/assets/"),
+                        "{why}: 412 never runs behind a refusal"
+                    );
+                }
+            }
+            assert!(
+                rig.caps.save.lock().unwrap().is_empty(),
+                "{why}: the path is consumed"
+            );
+        }
+    }
+
     /// `Stop()` (418) runs before the save, so a second POST at the same path
     /// finds no handler and answers the miss — the same answer an expired
     /// saver gives, whose handler `ExpiringCapBase.Start(30000)` (406) has
@@ -6307,7 +6673,7 @@ mod tests {
             // refuse at the offer carry no alerts block at all: the module never
             // runs for them.
             if let Some(recorded) = case.get("alerts") {
-                let queued = rig.alerts();
+                let queued = rig.alerts().await;
                 let chat: Vec<String> = queued
                     .iter()
                     .filter_map(|packet| match packet {
@@ -6356,7 +6722,7 @@ mod tests {
             // (341-358), and the other registered agent's circuit carries none
             // of it.
             assert!(
-                rig.stranger_alerts().is_empty(),
+                rig.stranger_alerts().await.is_empty(),
                 "{name}: the module sends to the saving avatar and to nobody else"
             );
 
@@ -7162,6 +7528,8 @@ mod caps_fuzz {
             upload: Mutex::new(Vec::new()),
             save: Mutex::new(Vec::new()),
             permissions_bypass: false,
+            script_editors: ScriptEditors::All,
+            gate: std::sync::OnceLock::new(),
             routes: std::sync::OnceLock::new(),
             local: std::sync::OnceLock::new(),
             dynamic: std::sync::OnceLock::new(),
@@ -7240,6 +7608,8 @@ mod caps_fuzz {
                 upload: Mutex::new(Vec::new()),
                 save: Mutex::new(Vec::new()),
                 permissions_bypass: false,
+                script_editors: ScriptEditors::All,
+                gate: std::sync::OnceLock::new(),
                 routes: std::sync::OnceLock::new(),
                 local: std::sync::OnceLock::new(),
                 dynamic: std::sync::OnceLock::new(),

@@ -261,6 +261,13 @@ pub struct RegionConfig {
     /// `implicit_gods` branch suppresses `automatic_gods`' viewer level, so
     /// this reads false for the viewer-god flag. Code default is false.
     pub implicit_gods: bool,
+    /// `allowed_script_editors`, the `[Permissions]` over `[Startup]` key
+    /// `PermissionsModule` reads at 177-178 and `CanEditScript` applies at
+    /// 1426: who may save a script, which overrides the item's own
+    /// permissions. Code default is `All` (102). A value the pin cannot parse
+    /// keeps that default behind a log line (600-605) instead of refusing the
+    /// start, so [`ScriptEditors::read`] fails on nothing either.
+    pub script_editors: ScriptEditors,
     /// `[UserAccountService] UserAccountServerURI`. Empty skips the level lookup.
     pub user_account_server_uri: String,
     /// `[AuthenticationService] AuthenticationServerURI`, the section and key
@@ -989,6 +996,7 @@ impl RegionConfig {
             permission_flag(server, "automatic_gods", false)?,
             permission_flag(server, "implicit_gods", false)?,
         );
+        let script_editors = ScriptEditors::read(server);
         let user_account_server_uri =
             optional_uri(server, "UserAccountService", "UserAccountServerURI")?;
         // The pin's base connector throws on a missing section or on an absent
@@ -1042,6 +1050,7 @@ impl RegionConfig {
             region_manager_is_god,
             automatic_gods,
             implicit_gods,
+            script_editors,
             user_account_server_uri,
             authentication_server_uri,
             groups: crate::groups::GroupsClient::from_config(server)?,
@@ -2860,6 +2869,41 @@ impl StaffPermissions {
             Ok(Self::Enforce)
         } else {
             Ok(Self::Bypass)
+        }
+    }
+}
+
+/// Who may save a script: `PermissionsModule.UserSet` (70-74), the two values
+/// `allowed_script_editors` names, and all the region needs of it, because
+/// `CanEditScript` (1426) tests nothing but `== UserSet.Administrators`. The
+/// shipped `[Permissions]` block carries the key commented out with `all` as
+/// its documented default (`RegionServerDefaults.ini` 599-603), so `All` is
+/// what a stock region answers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScriptEditors {
+    All,
+    Administrators,
+}
+
+impl ScriptEditors {
+    /// `ParseUserSetConfigSetting` (`PermissionsModule.cs` 583-610) for
+    /// `allowed_script_editors`: the sections 587-588 names, read by
+    /// `Util.GetConfigVarFromSections`, which documents the latter as
+    /// overwriting the former (`Util.cs` 2140-2174), so `[Permissions]` over
+    /// `[Startup]`; the default spelled as its own name; `gods` folded into
+    /// `Administrators` before the match (592-593); a case-insensitive match
+    /// (598); and anything else left at the default behind the pin's error log
+    /// (600-605). A value the pin cannot parse therefore does not stop the
+    /// region here either, which is why this reads no `Result` where
+    /// [`permission_flag`] does.
+    pub(crate) fn read(config: &Config) -> Self {
+        let raw = nonempty(config, "Permissions", "allowed_script_editors")
+            .or_else(|| nonempty(config, "Startup", "allowed_script_editors"))
+            .unwrap_or("All");
+        if raw.eq_ignore_ascii_case("gods") || raw.eq_ignore_ascii_case("administrators") {
+            Self::Administrators
+        } else {
+            Self::All
         }
     }
 }

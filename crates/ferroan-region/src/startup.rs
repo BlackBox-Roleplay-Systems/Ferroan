@@ -217,6 +217,14 @@ pub(super) async fn serve(
     // in this file uses, and an unset `asset_server_uri` answers `None`, which
     // is the pin's null service and leaves the day-asset arm's 501 to say so.
     environment_caps.bind_gate(simulation.staff_gate());
+    // The script arm of a saved item (Q857) asks
+    // `PermissionsModule.IsAdministrator` (617-631) twice — 1426 for the
+    // configured editor set and 2089 for the override — and it takes the
+    // region's own gate, cloned here on the precedent above: the estate owner
+    // and the manager list it answers from live behind the gate's own locks and
+    // the estate load below writes through them, while the flags it copies come
+    // from the config and nothing at runtime changes one.
+    fetch.bind_staff(simulation.staff_gate());
     let environment_assets = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
