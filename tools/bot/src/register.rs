@@ -1081,7 +1081,7 @@ pub const SCENARIOS: &[Scenario] = &[
     )
     .seed(Seed::Empty)
     .settle_second()
-    .help(116, HELP_GROUP_ACTIVATE),
+    .help(117, HELP_GROUP_ACTIVATE),
 ];
 
 pub fn get(name: &str) -> Option<&'static Scenario> {
