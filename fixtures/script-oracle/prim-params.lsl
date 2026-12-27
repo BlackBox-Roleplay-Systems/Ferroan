@@ -228,6 +228,121 @@ string ChildCap()
     return RLink(2, [33]);
 }
 
+string WR(list w, list r)
+{
+    llSetPrimitiveParams(w);
+    return R(llGetPrimitiveParams(r));
+}
+
+string WSliceBox(vector s)
+{
+    llSetPrimitiveParams([9, 0, 0, <0.5,0.5,0.5>, 0.0, <0.0,0.0,0.0>, <0.0,0.0,0.0>, <0.0,0.0,0.0>]);
+    llSetPrimitiveParams([35, s]);
+    return GP([35]);
+}
+
+string WSliceCyl(vector s)
+{
+    llSetPrimitiveParams([9, 1, 16, <0.4,0.4,0.4>, 0.5, <0.0,0.0,0.0>, <0.0,0.0,0.0>, <0.0,0.0,0.0>]);
+    llSetPrimitiveParams([35, s]);
+    return GP([35]);
+}
+
+string WSliceSphere(vector s)
+{
+    llSetPrimitiveParams([9, 3, 0, <0.5,0.5,0.5>, 0.0, <0.0,0.0,0.0>, <0.0,0.0,0.0>]);
+    llSetPrimitiveParams([35, s]);
+    return GP([35]);
+}
+
+string WSliceSculpt(vector s)
+{
+    llSetPrimitiveParams([9, 7, "50200000-0000-4000-8000-000000000001", 1]);
+    llSetPrimitiveParams([35, s]);
+    return GP([35]);
+}
+
+string WMaterial(integer m)
+{
+    llSetPrimitiveParams([2, m]);
+    return GP([2]);
+}
+
+string WMaterialText(string m)
+{
+    llSetPrimitiveParams([2, m]);
+    return GP([2]);
+}
+
+string WFlexi(integer on, integer softness, float gravity, float drag, float wind, float tension, vector force)
+{
+    llSetPrimitiveParams([9, 0, 0, <0.5,0.5,0.5>, 0.0, <0.0,0.0,0.0>, <0.0,0.0,0.0>, <0.0,0.0,0.0>]);
+    llSetPrimitiveParams([21, on, softness, gravity, drag, wind, tension, force]);
+    return GP([21]);
+}
+
+string WFlexiShort(integer on, integer softness, float gravity)
+{
+    llSetPrimitiveParams([9, 0, 0, <0.5,0.5,0.5>, 0.0, <0.0,0.0,0.0>, <0.0,0.0,0.0>, <0.0,0.0,0.0>]);
+    llSetPrimitiveParams([21, on, softness, gravity]);
+    return GP([21]);
+}
+
+string WLight(integer on, vector color, float intensity, float radius, float falloff)
+{
+    llSetPrimitiveParams([23, on, color, intensity, radius, falloff]);
+    return GP([23]);
+}
+
+string WLightShort(integer on, vector color)
+{
+    llSetPrimitiveParams([23, on, color]);
+    return GP([23]);
+}
+
+string WProjector(string texture, float fov, float focus, float ambiance)
+{
+    llSetPrimitiveParams([42, texture, fov, focus, ambiance]);
+    return GP([42]);
+}
+
+string WProbe(integer on, float ambiance, float clip, integer flags)
+{
+    llSetPrimitiveParams([44, on, ambiance, clip, flags]);
+    return GP([44]);
+}
+
+string WTypeSculptNil()
+{
+    llSetPrimitiveParams([9, 0, 0, <0.5,0.5,0.5>, 0.0, <0.0,0.0,0.0>, <0.0,0.0,0.0>, <0.0,0.0,0.0>]);
+    llSetPrimitiveParams([9, 7, "PPNoSuchTexture", 1]);
+    return GP([9]);
+}
+
+string Phantom()
+{
+    return (string)llGetStatus(16);
+}
+
+string FlexiPhantomCleared()
+{
+    llSetStatus(16, 0);
+    return Phantom();
+}
+
+string FlexiPhantomOn()
+{
+    llSetStatus(16, 0);
+    WFlexi(1, 0, 0.0, 0.0, 0.0, 0.0, <0.0,0.0,0.0>);
+    return Phantom();
+}
+
+string FlexiPhantomOff()
+{
+    WFlexi(0, 0, 0.0, 0.0, 0.0, 0.0, <0.0,0.0,0.0>);
+    return Phantom();
+}
+
 default
 {
     state_entry()
@@ -281,6 +396,48 @@ default
         llSay(0, "child_cap " + ChildCap());
         llSay(0, "fast_form " + WLinkFast(-1, [7, <0.375,0.625,0.375>]));
         llSay(0, "nonfast_form " + WLink(-1, [7, <0.625,0.375,0.625>]));
+        llSay(0, "get_type_initial " + GP([9]));
+        llSay(0, "type_box " + WR([9, 0, 0, <0.5,0.5,0.5>, 0.25, <0.1,0.2,0.0>, <0.3,0.0,0.0>, <0.0,0.1,0.0>], [9]));
+        llSay(0, "type_cylinder " + WR([9, 1, 16, <0.4,0.4,0.4>, 0.5, <0.0,0.0,0.0>, <0.0,0.0,0.0>, <0.0,0.0,0.0>], [9]));
+        llSay(0, "type_prism " + WR([9, 2, 48, <0.3,0.3,0.3>, 0.0, <0.0,0.0,0.0>, <1.0,0.0,0.0>, <0.0,0.0,0.0>], [9]));
+        llSay(0, "type_sphere " + WR([9, 3, 0, <0.5,0.5,0.5>, 0.25, <0.0,0.0,0.0>, <0.0,0.0,0.0>], [9]));
+        llSay(0, "type_torus " + WR([9, 4, 1, <0.2,0.2,0.2>, 0.0, <0.0,0.0,0.0>, <0.5,0.5,0.5>, <0.0,0.0,0.0>, <0.1,0.9,0.0>, <0.5,0.0,0.0>, 2.0, 0.5, 0.3], [9]));
+        llSay(0, "type_tube " + WR([9, 5, 1, <0.2,0.2,0.2>, 0.0, <0.0,0.0,0.0>, <0.5,0.5,0.5>, <0.0,0.0,0.0>, <0.1,0.9,0.0>, <0.5,0.0,0.0>, 3.0, 0.25, 0.0], [9]));
+        llSay(0, "type_ring " + WR([9, 6, 1, <0.2,0.2,0.2>, 0.0, <0.0,0.0,0.0>, <0.5,0.5,0.5>, <0.0,0.0,0.0>, <0.1,0.9,0.0>, <0.5,0.0,0.0>, 4.0, 0.75, 0.9], [9]));
+        llSay(0, "type_clamp " + WR([9, 0, 99, <2.0,-1.0,0.5>, 5.0, <9.0,-9.0,0.0>, <9.0,-9.0,0.0>, <9.0,9.0,0.0>], [9]));
+        llSay(0, "type_short_box " + WR([9, 0, 0, <0.5,0.5,0.5>], [9]));
+        llSay(0, "type_sculpt_key " + WR([9, 7, "50200000-0000-4000-8000-000000000001", 1], [9]));
+        llSay(0, "type_sculpt_type5 " + WR([9, 7, "50200000-0000-4000-8000-000000000001", 5], [9]));
+        llSay(0, "type_sculpt_unknown_name " + WR([9, 7, "PPNoSuchTexture", 1], [9]));
+        llSay(0, "slice_after_box " + WSliceBox(<0.2,0.8,0.0>));
+        llSay(0, "slice_after_cylinder " + WSliceCyl(<0.3,0.9,0.0>));
+        llSay(0, "slice_after_sphere " + WSliceSphere(<0.3,0.9,0.0>));
+        llSay(0, "slice_after_sculpt " + WSliceSculpt(<0.1,0.5,0.0>));
+        llSay(0, "slice_tight " + WSliceBox(<0.5,0.505,0.0>));
+        llSay(0, "material_seven " + WMaterial(7));
+        llSay(0, "material_text " + WMaterialText("3"));
+        llSay(0, "material_refused " + WMaterial(8));
+        llSay(0, "flexi_on " + WFlexi(1, 2, 1.234, 0.5678, 2.3456, 3.4567, <1.0,2.0,3.0>));
+        llSay(0, "flexi_clamp " + WFlexi(1, 9, -50.0, 99.0, -99.0, 99.0, <0.0,0.0,0.0>));
+        llSay(0, "flexi_short " + WFlexiShort(1, 2, 0.5));
+        llSay(0, "flexi_off " + WFlexi(0, 0, 0.0, 0.0, 0.0, 0.0, <0.0,0.0,0.0>));
+        llSay(0, "light_on " + WLight(1, <0.4,0.7,0.9>, 0.75, 5.0, 0.5));
+        llSay(0, "light_clamp " + WLight(1, <2.0,-1.0,0.5>, 5.0, 0.001, 99.0));
+        llSay(0, "light_short " + WLightShort(1, <1.0,1.0,1.0>));
+        llSay(0, "light_off " + WLight(0, <0.0,0.0,0.0>, 0.0, 1.0, 0.1));
+        llSay(0, "projector_off " + WProjector("", 1.0, 0.0, 0.5));
+        llSay(0, "projector_on " + WProjector("50200000-0000-4000-8000-000000000002", 1.0, 0.0, 0.5));
+        llSay(0, "projector_clamp " + WProjector("50200000-0000-4000-8000-000000000002", 99.0, -99.0, 99.0));
+        llSay(0, "projector_name_missing " + WProjector("PPNoSuchTexture", 1.0, 0.0, 0.5));
+        llSay(0, "projector_name_found " + WProjector("PPNamedTexture", 1.0, 0.0, 0.5));
+        llSay(0, "probe_on " + WProbe(1, 50.123, 100.456, 3));
+        llSay(0, "probe_clamp " + WProbe(1, 999.0, 9999.0, 300));
+        llSay(0, "probe_off " + WProbe(0, 0.0, 0.0, 0));
+        llSay(0, "type_sculpt_nil_after_box " + WTypeSculptNil());
+        llSay(0, "flexi_phantom_cleared " + FlexiPhantomCleared());
+        llSay(0, "flexi_phantom_on " + FlexiPhantomOn());
+        llSay(0, "flexi_phantom_off " + FlexiPhantomOff());
+        llSay(0, "flexi_curve_on " + WFlexi(1, 0, 0.0, 0.0, 0.0, 0.0, <0.0,0.0,0.0>));
         llSay(0, "final_text " + GP([26]));
         llSay(0, "final_all " + GP([7, 6, 33, 8, 29, 26, 27, 28]));
     }
