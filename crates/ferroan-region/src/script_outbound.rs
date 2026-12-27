@@ -136,10 +136,12 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::Duration;
+use std::time::Instant;
 
 use ferroan_config::Config;
 use ferroan_diag::Kind;
 use ferroan_diag::SCRIPT_OUTBOUND_DNS;
+use ferroan_diag::SCRIPT_OUTBOUND_DNS_QUEUE;
 use ferroan_diag::refuse;
 use ferroan_outbound::Dns;
 use ferroan_outbound::IpAnswer;
@@ -228,8 +230,32 @@ fn system_lookup(host: &str) -> Vec<IpAnswer> {
     answers
 }
 
+/// How many questions the resolver's queue holds, reported under
+/// `region.script-outbound-dns-queue`.
+///
+/// The wait on one question bounds how long its caller waits and says nothing
+/// about how many callers can be waiting: while the one resolver thread is
+/// stuck in a `getaddrinfo` that cannot be cancelled, every question put behind
+/// it stays queued until its own wait runs out, and the traffic that puts them
+/// there is script traffic. This is the admission bound on that queue, and the
+/// figure is the shape the workspace's other one-question-per-thread queues
+/// carry rather than a measurement — one wire worker and the region start's own
+/// task are the only two callers a region has, so 64 questions is thirty-two
+/// times what a region can legitimately have in flight, and the bound is for the
+/// stuck-resolver case and not for ordinary traffic.
+const DNS_QUEUE_CAP: usize = 64;
+
 /// One question to the host's resolver, run on the shared resolver thread.
-type DnsJob = Box<dyn FnOnce() + Send>;
+///
+/// `until` is the moment the question stopped being worth answering: its
+/// caller's wait ran out, or the batch it belongs to ran out. The worker drops
+/// an expired question rather than running it, so a name the host cannot answer
+/// does not make the thread spend a minute on a caller that was answered with
+/// the failure while a later caller waits behind it for that minute.
+struct DnsJob {
+    until: Instant,
+    job: Box<dyn FnOnce() + Send>,
+}
 
 /// The process's one resolver thread, started on the first question and **never
 /// joined**: its sender lives in a `static`, so the thread outlives every region
@@ -249,20 +275,30 @@ type DnsJob = Box<dyn FnOnce() + Send>;
 ///
 /// `None` when the OS refuses the thread, which the caller answers as a lookup it
 /// could not make.
-fn resolver_tx() -> Option<&'static mpsc::Sender<DnsJob>> {
-    static WORKER: OnceLock<mpsc::Sender<DnsJob>> = OnceLock::new();
+///
+/// The queue is [`DNS_QUEUE_CAP`] deep and not unbounded, and a question whose
+/// moment has passed is dropped rather than run.
+fn resolver_tx() -> Option<&'static mpsc::SyncSender<DnsJob>> {
+    static WORKER: OnceLock<mpsc::SyncSender<DnsJob>> = OnceLock::new();
     if let Some(tx) = WORKER.get() {
         return Some(tx);
     }
-    let (tx, rx) = mpsc::channel::<DnsJob>();
+    let (tx, rx) = mpsc::sync_channel::<DnsJob>(DNS_QUEUE_CAP);
     let started = std::thread::Builder::new()
         .name("ferroan-outbound-dns".to_owned())
         .spawn(move || {
             while let Ok(job) = rx.recv() {
+                // A question whose caller has already been answered with the
+                // failure is not worth the thread's time: the next question in
+                // the queue is the one somebody is waiting for, and running this
+                // one first is what made a stuck name delay the recovery.
+                if Instant::now() >= job.until {
+                    continue;
+                }
                 // A lookup that panics must not take the thread with it: the
                 // sender is still owed an answer, and the next question is still
                 // waiting for this thread.
-                let _ = std::panic::catch_unwind(AssertUnwindSafe(job));
+                let _ = std::panic::catch_unwind(AssertUnwindSafe(job.job));
             }
         });
     if started.is_err() {
@@ -292,9 +328,26 @@ fn resolver_tx() -> Option<&'static mpsc::Sender<DnsJob>> {
 /// until the OS answers or fails, and the next question waits for that thread
 /// while its own caller waits out its own `wait`. That is why the thread is
 /// shared and serial and why every caller carries its own wait rather than
-/// joining one already running.
+/// joining one already running — and why the queue is bounded at
+/// [`DNS_QUEUE_CAP`] and reports [`SCRIPT_OUTBOUND_DNS_QUEUE`] when it is full:
+/// the wait bounds one caller's time and an unbounded queue would let script
+/// traffic grow retained memory for the whole time the resolver is stuck.
 fn bounded_answers(
     host: &str,
+    wait: Duration,
+    lookup: impl FnOnce(&str) -> Vec<IpAnswer> + Send + 'static,
+) -> Vec<IpAnswer> {
+    ask(host, Instant::now() + wait, wait, lookup)
+}
+
+/// One question on the resolver thread, with the moment it stops being worth
+/// answering and the wait this caller gives it. `until` is what the worker drops
+/// an expired question by; `wait` is what is reported when this caller's own wait
+/// runs out, which is not always the whole of `until` — a batch shares one moment
+/// and each of its questions a fraction of it.
+fn ask(
+    host: &str,
+    until: Instant,
     wait: Duration,
     lookup: impl FnOnce(&str) -> Vec<IpAnswer> + Send + 'static,
 ) -> Vec<IpAnswer> {
@@ -307,16 +360,41 @@ fn bounded_answers(
     };
     let owned = host.to_owned();
     let (answer_tx, answer_rx) = mpsc::channel();
-    let job: DnsJob = Box::new(move || {
-        let answers = lookup(&owned);
-        // A caller whose wait ran out has dropped its end; the answer is owed to
-        // nobody and the thread goes on to the next question.
-        let _ = answer_tx.send(answers);
-    });
-    if tx.send(job).is_err() {
-        return Vec::new();
+    let job = DnsJob {
+        until,
+        job: Box::new(move || {
+            let answers = lookup(&owned);
+            // A caller whose wait ran out has dropped its end; the answer is owed to
+            // nobody and the thread goes on to the next question.
+            let _ = answer_tx.send(answers);
+        }),
+    };
+    match tx.try_send(job) {
+        Ok(()) => {}
+        // The queue is full, which means the resolver is stuck and every question
+        // behind it is one whose caller will wait the whole wait out. Refusing
+        // here answers the pin's lookup failure and says so, because a bound that
+        // leaves no readout is not a bound.
+        Err(mpsc::TrySendError::Full(_)) => {
+            let cap = u64::try_from(DNS_QUEUE_CAP).unwrap_or(u64::MAX);
+            refuse(
+                SCRIPT_OUTBOUND_DNS_QUEUE,
+                Kind::Hard,
+                cap,
+                cap.saturating_add(1),
+                "outbound",
+            );
+            tracing::warn!(
+                "the outbound resolver's queue is full at {DNS_QUEUE_CAP}; \
+                 {host} will not be resolved"
+            );
+            return Vec::new();
+        }
+        // The resolver thread ended. Nothing else can answer it, and the empty
+        // list is the failure shape above.
+        Err(mpsc::TrySendError::Disconnected(_)) => return Vec::new(),
     }
-    match answer_rx.recv_timeout(wait) {
+    match answer_rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
         Ok(answers) => answers,
         Err(mpsc::RecvTimeoutError::Timeout) => {
             let waited = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
@@ -324,9 +402,25 @@ fn bounded_answers(
             tracing::warn!("the outbound script lookup for {host} ran past its wait");
             Vec::new()
         }
-        // The resolver thread ended under the question. Nothing else can answer
-        // it, and the empty list is the failure shape above.
-        Err(mpsc::RecvTimeoutError::Disconnected) => Vec::new(),
+        // The answer channel ended without an answer, which two things do. The
+        // resolver thread dropped this question because its moment had passed —
+        // the caller's own wait running out, which is the failure the arm above
+        // reports and has to report whichever way the answer arrives, because a
+        // worker quick enough to reach the question before its caller starts
+        // waiting would otherwise leave the bound with no readout at all. Or the
+        // thread ended under it, which is the failure this arm answered before
+        // the queue existed, and which the moment tells apart from the first.
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            if Instant::now() >= until {
+                let waited = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+                refuse(SCRIPT_OUTBOUND_DNS, Kind::Hard, waited, waited, "outbound");
+                tracing::warn!(
+                    "the outbound script lookup for {host} was dropped by the \
+                     resolver because its wait had run out"
+                );
+            }
+            Vec::new()
+        }
     }
 }
 
@@ -1538,6 +1632,26 @@ mod tests {
             .unwrap_or(0)
     }
 
+    /// The queue's own counter, the one a full queue reports under.
+    fn outbound_dns_queue_refusals() -> u64 {
+        let prefix = "ferroan_limit_hits_total{limit=\"region.script-outbound-dns-queue\",action=\"refuse\"} ";
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// Releases the resolver thread's held question whatever the run's assertions
+    /// do, so a failing run does not wedge the process's one resolver thread for
+    /// every test after it.
+    struct Release(Arc<AtomicBool>);
+
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
+    }
+
     /// A name the host's resolver does not answer inside the wait is the pin's
     /// lookup failure and not a region that stops: the caller is back with an
     /// empty list, the wait that ran out reports under its own id, and the
@@ -1626,6 +1740,129 @@ mod tests {
         assert!(
             !body.contains("to_socket_addrs"),
             "the resolver a region ships calls the host's resolver bare: {body}"
+        );
+    }
+
+    /// The queue is bounded and the bound reports itself. With the resolver
+    /// thread held on one question, the callers past [`DNS_QUEUE_CAP`] are
+    /// refused under `region.script-outbound-dns-queue` and answered with the
+    /// pin's lookup failure, so script traffic does not grow retained memory
+    /// for the whole time a name is stuck.
+    ///
+    /// The wait cannot witness this. It bounds one caller's time and says nothing
+    /// about how many callers can be waiting behind it, which is the difference
+    /// between a bound and a queue that grows for as long as the resolver is
+    /// stuck.
+    #[test]
+    fn a_full_resolver_queue_refuses_and_reports_rather_than_growing() {
+        let _hold = resolver_lock();
+        let before = outbound_dns_queue_refusals();
+        let held = Arc::new(AtomicBool::new(true));
+        // Dropped at the end of this test whatever its assertions do, so a
+        // failing run does not leave the thread held for the tests after it.
+        let _release = Release(Arc::clone(&held));
+        // More callers than the queue holds, every one waiting out its own wait
+        // while the thread is held on the first question it is given.
+        let mut waiters = Vec::new();
+        for index in 0..DNS_QUEUE_CAP + 16 {
+            let spin = Arc::clone(&held);
+            waiters.push(std::thread::spawn(move || {
+                bounded_answers(
+                    &format!("queue-{index}.example"),
+                    Duration::from_millis(40),
+                    move |_| {
+                        while spin.load(Ordering::Acquire) {
+                            std::thread::yield_now();
+                        }
+                        Vec::new()
+                    },
+                )
+            }));
+        }
+        for waiter in waiters {
+            let answers = waiter.join().expect("a waiter answers");
+            assert!(
+                answers.is_empty(),
+                "a question the queue refused or dropped answered {} address(es), so \
+                 the refusal is not the failure the caller was given",
+                answers.len()
+            );
+        }
+        assert!(
+            outbound_dns_queue_refusals() > before,
+            "the resolver's queue took more than its {DNS_QUEUE_CAP} questions and \
+             reported nothing under its own id"
+        );
+        // The thread is idle again before this test lets the lock go. The
+        // questions the run left queued have to be behind it, or the next test's
+        // question is refused by a queue this test filled. Releasing the held
+        // question is what lets them run: every one of them waits on the same
+        // flag, so until it goes down the thread holds the first and the queue
+        // holds the rest.
+        drop(_release);
+        // The thread has to come back before a question can be put on the queue
+        // at all, and the questions this run left are ahead of it. The wait is
+        // bounded and ends on the answer rather than on a sleep.
+        let mut answers = Vec::new();
+        let until = Instant::now() + Duration::from_secs(10);
+        while answers.is_empty() && Instant::now() < until {
+            answers = bounded_answers("drained.example", Duration::from_millis(50), |_| {
+                vec![IpAnswer::V4(0x0300_007F)]
+            });
+        }
+        assert_eq!(
+            answers,
+            vec![IpAnswer::V4(0x0300_007F)],
+            "the resolver thread never came back to answer a question after the ones \
+             this run queued, so the run left the queue it is about full"
+        );
+    }
+
+    /// A question whose moment has passed is dropped rather than run, so a name
+    /// the host cannot answer does not make the resolver thread spend a minute on
+    /// a caller that was already answered with the failure while a later caller
+    /// waits behind it for that minute.
+    ///
+    /// The wait bounds the caller and not the thread. Without the drop an expired
+    /// question still runs to completion on the shared thread, which is the work
+    /// the drop exists to skip.
+    #[test]
+    fn a_question_whose_moment_has_passed_is_not_run() {
+        let _hold = resolver_lock();
+        let before = outbound_dns_refusals();
+        let ran = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&ran);
+        let answers = bounded_answers("expired.example", Duration::ZERO, move |_| {
+            seen.store(true, Ordering::Release);
+            vec![IpAnswer::V4(0x0400_007F)]
+        });
+        assert!(
+            answers.is_empty(),
+            "a question with no wait left answered {} address(es)",
+            answers.len()
+        );
+        assert!(
+            outbound_dns_refusals() > before,
+            "a question dropped for want of its wait reported nothing"
+        );
+        // A second question this one waits for. The thread answers it only after
+        // it has taken the expired question off the queue, so the reading below
+        // is made once the thread has had its chance to run the expired lookup
+        // and not before it got there: the queue is first in first out, and the
+        // wait ends on the answer rather than on a sleep.
+        let live = bounded_answers("live.example", Duration::from_secs(10), |_| {
+            vec![IpAnswer::V4(0x0500_007F)]
+        });
+        assert_eq!(
+            live,
+            vec![IpAnswer::V4(0x0500_007F)],
+            "the resolver thread never answered the question that follows the \
+             expired one, so this run cannot say what it did with the expired one"
+        );
+        assert!(
+            !ran.load(Ordering::Acquire),
+            "a question whose caller's wait had already run out was run on the \
+             resolver thread anyway"
         );
     }
 }

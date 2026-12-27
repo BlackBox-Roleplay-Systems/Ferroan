@@ -1280,6 +1280,15 @@ pub const NEIGHBOUR_DNS: &str = "region.neighbour-dns";
 /// wire's worker, which resolves each request's own host. A lookup that runs
 /// past the wait answers the pin's lookup failure and reports here.
 pub const SCRIPT_OUTBOUND_DNS: &str = "region.script-outbound-dns";
+/// How many outbound name lookups the resolver's queue holds (Q843): the wait on
+/// one lookup bounds its own caller and nothing else, so while the one resolver
+/// thread is stuck in a `getaddrinfo` that cannot be cancelled, the questions put
+/// behind it would otherwise grow with script traffic and be answered to callers
+/// that already left. Admission past the bound answers the pin's lookup failure
+/// and reports here; a question whose caller's moment has passed is dropped
+/// instead of run, so the thread works on a question somebody is still waiting
+/// for.
+pub const SCRIPT_OUTBOUND_DNS_QUEUE: &str = "region.script-outbound-dns-queue";
 pub const LIVE_PORT_BASE: &str = "live.port-base";
 pub const CAPTURE_WRITER_QUEUE: &str = "capture.writer-queue";
 pub const CAPTURE_FILE_BYTES: &str = "capture.file-bytes";
