@@ -236,8 +236,15 @@ pub struct CrossingHint {
 
 #[derive(Debug)]
 pub enum EqPollError {
-    /// The poll was held and then dropped, or the region had nothing yet.
+    /// The region answered `NoEvents`: it held the poll and then said it had
+    /// nothing. The queue was reached, so the silence is evidence of an empty
+    /// queue and not of a broken one.
     Retry,
+    /// The poll got no answer at all — the request failed at the transport, or
+    /// its body could not be read to the end. The queue was **not** reached, so
+    /// nothing it holds was observed and the silence is not evidence of
+    /// anything. A caller that needs proof of the queue's contents has none.
+    Unreachable,
     /// The queue is gone. The caller can still finish from UDP.
     Stop,
     Fatal(String),
@@ -245,10 +252,14 @@ pub enum EqPollError {
 
 /// POST one event-queue poll. The first poll sends `done` and no `ack`.
 ///
-/// A failed transport and a 502 from `EventQueueGetModule.NoEvents` are
-/// [`EqPollError::Retry`]; a URL that is not http or https is
-/// [`EqPollError::Fatal`]. The per-request limit outlasts Tranquillity's
-/// 58-second held poll and overrides the HTTP client's shorter default.
+/// A 502 from `EventQueueGetModule.NoEvents` is [`EqPollError::Retry`], the
+/// region having answered; a request that failed at the transport, or a body
+/// that could not be read, is [`EqPollError::Unreachable`], the region not
+/// having answered. The two are told apart because a caller that measures what
+/// the queue holds cannot read the second as the first. A URL that is not http
+/// or https is [`EqPollError::Fatal`]. The per-request limit outlasts
+/// Tranquillity's 58-second held poll and overrides the HTTP client's shorter
+/// default.
 pub async fn poll_event_queue(
     http: &reqwest::Client,
     url: &str,
@@ -282,14 +293,14 @@ pub(crate) async fn poll_event_queue_body(
         .await
     {
         Ok(response) => response,
-        Err(_) => return Err(EqPollError::Retry),
+        Err(_) => return Err(EqPollError::Unreachable),
     };
     let status = response.status().as_u16();
     let response_type = content_type(&response);
     let bytes = read_limited(response, MAX_EVENT_BODY)
         .await
         .map_err(|error| match error {
-            BodyError::Transport => EqPollError::Retry,
+            BodyError::Transport => EqPollError::Unreachable,
             BodyError::TooLarge(got) => {
                 ferroan_diag::refuse(
                     BOT_EVENT_BODY,
