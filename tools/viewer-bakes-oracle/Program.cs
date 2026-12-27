@@ -113,6 +113,7 @@ static class Program
             ["upload"] = Upload(),
             ["validate"] = ValidateCases(),
             ["saved_item_asset"] = SavedItemAsset(),
+            ["user_set_parse"] = UserSetParse(),
             ["json_rpc_root"] = JsonRpcRootCases()
         };
     }
@@ -1581,6 +1582,20 @@ static class Program
         // bypass flag the `bypassed` rig carries.
         SaveRig editors = SaveRig.Open(true, false, 0x857_4000, "Administrators", 0);
         SaveRig administrator = SaveRig.Open(true, false, 0x857_5000, "Administrators", 200);
+        // The three configurations the remaining reads turn on. The first writes
+        // `allowed_script_editors` as the number 1, which `Enum.Parse` (598) reads
+        // as `Administrators` exactly as the name does, so 1426-1427 refuses the
+        // script whatever the bits say. The second turns `[Startup]
+        // ScriptEngineChoice` off, which closes `SaveTargetHere` (Scene.Inventory.cs
+        // 314-315) and `ScriptEngineCodeFor` (295-296) on a save, so an engine
+        // target reaches 726 with nothing in it. The third carries the Hypergrid
+        // module name the pin's own shipped configurations use (GridHypergrid.ini 28,
+        // StandaloneHypergrid.ini 26): that module enables itself on its own name
+        // (81-118), registers the interface through the base (120-125) and runs its
+        // save through it (291).
+        SaveRig numericEditors = SaveRig.Open(true, false, 0x857_6000, "1", 0);
+        SaveRig noEngineChoice = SaveRig.Open(true, false, 0x857_7000, engineChoice: false);
+        SaveRig hypergrid = SaveRig.Open(true, false, 0x857_8000, inventoryModule: "HGInventoryAccessModule");
         var cases = new JsonArray
         {
             SaveCase(seated, new() { Name = "notecard" }),
@@ -1668,6 +1683,83 @@ static class Program
                 Name = "bypassed-region",
                 Permissions = (uint)OpenSim.Framework.PermissionMask.Transfer
             }),
+            // The numeric form of the editor set the named pair above uses.
+            // `ParseUserSetConfigSetting` (583-612) folds only the whole string
+            // "gods" (592-593) and hands the rest to `Enum.Parse` (598), which
+            // reads 1 as `Administrators` exactly as the name does, so 1426
+            // refuses the script on this region too and the notecard beside it —
+            // whose arm (1443-1518) never reads the setting — is saved.
+            SaveCase(numericEditors, new()
+            {
+                Name = "a-script-the-numeric-editor-set-refuses", Cap = "UpdateScriptAgent",
+                InvType = InventoryType.LSL, Asset = AssetType.LSLText
+            }),
+            SaveCase(numericEditors, new()
+            {
+                Name = "a-notecard-the-numeric-editor-set-does-not-refuse"
+            }),
+            // The engine-choice switch, on and off, over the one target that moves
+            // a bit only where choices are kept. "engine:YEngine" is in
+            // `ScriptEngineChoices`'s table (208-212) on every region, so with
+            // `[Startup] ScriptEngineChoice` true the save resolves code 1 and 726
+            // sets bits 25 to 27, which makes 730 a second write. With it false,
+            // `SaveTargetHere` (314-315) hands 726 no target and
+            // `ScriptEngineCodeFor` (294-308, guard 296-297) would answer `None`
+            // for the same name, so the item keeps the flags it had and the save
+            // writes once.
+            SaveCase(seated, new()
+            {
+                Name = "an-engine-target-on-a-region-that-keeps-choices",
+                Cap = "UpdateScriptAgent", InvType = InventoryType.LSL, Asset = AssetType.LSLText,
+                Target = "engine:YEngine"
+            }),
+            SaveCase(noEngineChoice, new()
+            {
+                Name = "an-engine-target-on-a-region-that-keeps-no-choices",
+                Cap = "UpdateScriptAgent", InvType = InventoryType.LSL, Asset = AssetType.LSLText,
+                Target = "engine:YEngine"
+            }),
+            // The control beside it: "luau" is a compile target and not an engine
+            // name, so `SaveTargetHere` leaves it alone and `ApplySaveTarget`
+            // (115-119) keeps it without ever asking the region. The switch
+            // narrows an engine target only, which is what makes the pair above a
+            // witness of the switch rather than of every target.
+            SaveCase(noEngineChoice, new()
+            {
+                Name = "a-luau-target-on-a-region-that-keeps-no-choices",
+                Cap = "UpdateScriptAgent", InvType = InventoryType.LSL, Asset = AssetType.LSLText,
+                Target = "luau"
+            }),
+            // The Hypergrid configuration the pin's own shipped setups carry
+            // (GridHypergrid.ini 28, StandaloneHypergrid.ini 26). That module
+            // enables itself on its own name (81-118, comparison 87), `AddRegion`
+            // registers the interface through the base (120-125 over 115) and only
+            // then turns itself off for a region with no Hypergrid config (126-129),
+            // so a local resident's save is admitted and runs the base first (291).
+            // The post that follows (304) finds a local user and does nothing
+            // (216-228 over 444-447), so what this records is the basic module's
+            // own outcome under the other name.
+            SaveCase(hypergrid, new()
+            {
+                Name = "a-local-resident-saves-on-the-hypergrid-configuration"
+            }),
+            // The two outcomes of a store that did not take the asset. The first is
+            // the refusal `AssetService.Store` answers itself (177-180): 414
+            // returns, 416 runs, the item is repointed at an asset nothing stored
+            // and the viewer is told the save completed with the new id. The second
+            // is the fault the same method raises when `m_Database` cannot answer
+            // (172, 177): 416 and 756 are never reached, the item keeps the
+            // reference it had and the transport answers a bare 500 with no body
+            // (`SimpleBinaryHandler.cs` 147-150), the uploader path already
+            // consumed by `Stop()` (418).
+            SaveCase(seated, new()
+            {
+                Name = "an-asset-store-that-refuses", AssetStore = "refuses"
+            }),
+            SaveCase(seated, new()
+            {
+                Name = "an-asset-store-that-throws", AssetStore = "throws"
+            }),
             SaveCase(unseated, new() { Name = "absent-presence" }),
             SaveCase(seated, new() { Name = "another-address", UploadFrom = "127.0.0.2" }),
             SaveCase(seated, new()
@@ -1704,6 +1796,134 @@ static class Program
             },
             ["registration"] = SavedCapRegistration(seated),
             ["cases"] = cases
+        };
+    }
+
+    /// <summary>
+    /// What <c>DefaultPermissionsModule.ParseUserSetConfigSetting</c>
+    /// (<c>PermissionsModule.cs</c> 583-610) makes of the
+    /// <c>allowed_script_editors</c> value, and which section it reads. The
+    /// method and the <c>UserSet</c> enum it returns (70-74) are both private, so
+    /// this reaches them by reflection rather than by writing the grammar out
+    /// again: the decision the save reads is
+    /// <c>m_allowedScriptEditors == UserSet.Administrators</c> at 1426, and every
+    /// value the parse at 598 throws on leaves the default the field carries
+    /// (102, kept by the catch at 600-607).
+    ///
+    /// <c>administrators</c> is that decision and <c>parsed</c> the member's own
+    /// name, so a value that parses to no member (<c>2</c>, <c>-1</c>) is told
+    /// from one that does not parse at all. <c>sections</c> is the read the
+    /// helper makes at 587-588 through <c>Util.GetConfigVarFromSections</c> over
+    /// the two sections it names, which is what decides between a value in
+    /// <c>[Permissions]</c> and one in <c>[Startup]</c>; row 0 is the answer for
+    /// a region whose configuration names no such section at all, and the rows
+    /// whose <c>permissions</c> is empty or blank are the answer for one that
+    /// names the section and leaves the key with nothing to read.
+    /// </summary>
+    static JsonObject UserSetParse()
+    {
+        MethodInfo parse = typeof(OpenSim.Region.CoreModules.World.Permissions.DefaultPermissionsModule)
+            .GetMethod("ParseUserSetConfigSetting", BindingFlags.NonPublic | BindingFlags.Static)
+            ?? throw new InvalidOperationException("no ParseUserSetConfigSetting");
+        Type userSet = typeof(OpenSim.Region.CoreModules.World.Permissions.DefaultPermissionsModule)
+            .GetNestedType("UserSet", BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("no nested UserSet");
+        object administrators = Enum.Parse(userSet, "Administrators");
+        object everybody = Enum.Parse(userSet, "All");
+
+        JsonObject Outcome(string startup, string permissions)
+        {
+            var config = new IniConfigSource();
+            if (startup is not null)
+                config.AddConfig("Startup").Set("allowed_script_editors", startup);
+            if (permissions is not null)
+                config.AddConfig("Permissions").Set("allowed_script_editors", permissions);
+            object parsed = parse.Invoke(null, new object[]
+            {
+                config, "allowed_script_editors", everybody
+            });
+            return new JsonObject
+            {
+                ["startup"] = startup,
+                ["permissions"] = permissions,
+                ["parsed"] = parsed.ToString(),
+                ["administrators"] = parsed.Equals(administrators)
+            };
+        }
+
+        var values = new JsonArray();
+        foreach (string raw in new[]
+        {
+            // Nothing at all, and the words a YAML-or-JSON habit would put here.
+            "", " ", "null", "true", "false",
+            // The two names the enum declares, in the cases the parse compares.
+            "All", "Administrators", "all", "administrators", "ADMINISTRATORS",
+            "AdMiNiStRaToRs",
+            // The whitespace the parse trims, and the fold it does not trim for.
+            " Administrators", "Administrators ", " Administrators ", "\tAdministrators",
+            "gods", "Gods", "GODS", " gods ", "GODS\n",
+            // A number naming a value by its own, up to the underlying type's
+            // range, and the forms that are neither a name nor a decimal.
+            "0", "1", "01", "+1", "-1", "-0", "2", "2147483647", "2147483648",
+            "4294967296", "9999999999999999999999", " 1", "1 ", " 1 ",
+            "1.0", "0x1", "1e0", "1_0",
+            // A list of names, which the parse combines, and a list carrying a
+            // number or a name the enum does not declare, which it refuses.
+            "All,All", "Administrators,Administrators", "All,Administrators",
+            "Administrators,All", "all,administrators", "ADMINISTRATORS,all",
+            "All, Administrators", "All , Administrators",
+            "1,1", "Administrators,1", "1,Administrators", "0,1", "1,0",
+            "YEngine,All", "All,YEngine", "one,All", "All,one",
+            ",", "All,", ",All", "All,,Administrators", "All, ,Administrators",
+            // Digits and letters no ASCII comparison reaches.
+            "１", "ａｌｌ", "Ⅰ", "YEngine",
+        })
+        {
+            // No `[Startup]` section here, so the walk at `Util.cs` 2156-2172 has
+            // one section to carry and the parse is handed `raw` and nothing else.
+            // A blank therefore reaches the parse rather than falling through to a
+            // value underneath, which is the shape the rows below the sections
+            // array are built to tell apart.
+            values.Add(Outcome(null, raw));
+        }
+
+        // The two sections 587-588 names, in the order `GetConfigVarFromSections`
+        // walks them. The first row holds neither, which is the case the shipped
+        // ini is in: no section exists to read, so the parse is handed the
+        // default's own name and answers the default. A row whose `permissions`
+        // is empty holds the section with the key set to nothing, which Nini
+        // 0.9.2.16 keeps as an empty value rather than dropping -- measured with
+        // the pinned package, where `Configs["Permissions"].GetString(key, "All")`
+        // answers `""` for both `key =` in a file and `Set(key, "")` -- so the
+        // section wins the walk, the parse throws on the empty string, and the
+        // default is left. That is what makes `gods` in `[Startup]` unable to
+        // answer under an empty `[Permissions]` key, which the `("gods", "")` and
+        // `("gods", "   ")` rows record.
+        var sections = new JsonArray
+        {
+            Outcome(null, null),
+            Outcome(null, "Administrators"),
+            Outcome("Administrators", null),
+            Outcome("Administrators", "Administrators"),
+            Outcome("All", "Administrators"),
+            Outcome("Administrators", "All"),
+            Outcome("1", "All"),
+            Outcome("All", "1"),
+            Outcome("gods", "All"),
+            Outcome("All", "gods"),
+            Outcome("Administrators", "not a value"),
+            Outcome("gods", ""),
+            Outcome("gods", "   "),
+            Outcome("", "Administrators"),
+            Outcome(null, ""),
+            Outcome(null, " "),
+        };
+        return new JsonObject
+        {
+            ["setting"] = "allowed_script_editors",
+            ["enum"] = "UserSet",
+            ["values"] = values,
+            ["sections"] = sections
         };
     }
 
@@ -1765,6 +1985,87 @@ static class Program
         /// Replaces the LLSD body the settings would build, for the two cases
         /// that send a body the pin's own parser refuses.
         public string Raw;
+
+        /// <summary>
+        /// The asset service the upload's 414 reaches, in place of the one the
+        /// rig loaded: <c>null</c> leaves it alone, <c>"refuses"</c> installs the
+        /// refusal <c>AssetService.Store</c> itself answers and <c>"throws"</c>
+        /// installs the fault the same method raises. The two are the pin's only
+        /// two outcomes for a store that did not take the asset, and they differ
+        /// in whether 416 runs.
+        /// </summary>
+        public string AssetStore;
+    }
+
+    /// <summary>
+    /// Sets the scene's asset service, the protected field <c>Scene.AssetService</c>
+    /// (613-623) reads and caches, which is the only door a case has onto the
+    /// service the save's 414 reaches.
+    /// </summary>
+    static void SetAssetService(Scene scene, IAssetService service)
+    {
+        FieldInfo field = typeof(Scene).GetField(
+            "m_AssetService", BindingFlags.Instance | BindingFlags.NonPublic);
+        if (field is null)
+            throw new InvalidOperationException("Scene carries no m_AssetService field");
+        field.SetValue(scene, service);
+    }
+
+    /// <summary>
+    /// An asset service standing in for the one the save's 414 reaches, in the
+    /// two ways a real service differs from the one a rig loads.
+    ///
+    /// `refuses` is the refusal <c>AssetService.Store</c> answers itself
+    /// (`AssetService.cs` 170-189): <c>m_Database.StoreAsset</c> returned false,
+    /// so <c>Store</c> answers <c>UUID.Zero.ToString()</c> (177-180) and nothing
+    /// was stored. `throws` is the other outcome the same method has, when
+    /// <c>m_Database</c> (172, 177) cannot answer at all: the exception leaves 414
+    /// before 416 and reaches the bare 500 at `SimpleBinaryHandler.cs` 147-150.
+    ///
+    /// Every other member raises in both modes. A case that installs one reads
+    /// nothing back through it — <c>CreateAsset</c> (412) is a local builder and
+    /// the item service is the rig's own — and the real service goes back before
+    /// the recording looks anything up.
+    /// </summary>
+    sealed class StubAssetService : IAssetService
+    {
+        /// <summary>How many times 414 reached this service.</summary>
+        public int Stores;
+
+        readonly bool _throws;
+
+        public StubAssetService(bool throws) => _throws = throws;
+
+        public AssetBase Get(string id) => throw new NotSupportedException(id);
+
+        public AssetBase Get(string id, string foreignAssetService, bool storeOnLocalGrid)
+            => throw new NotSupportedException(id);
+
+        public AssetMetadata GetMetadata(string id) => throw new NotSupportedException(id);
+
+        public byte[] GetData(string id) => throw new NotSupportedException(id);
+
+        public AssetBase GetCached(string id) => throw new NotSupportedException(id);
+
+        public bool Get(string id, object sender, AssetRetrieved handler)
+            => throw new NotSupportedException(id);
+
+        public void Get(string id, string foreignAssetService, bool storeOnLocalGrid,
+            SimpleAssetRetrieved callBack) => throw new NotSupportedException(id);
+
+        public bool[] AssetsExist(string[] ids) => throw new NotSupportedException();
+
+        public string Store(AssetBase asset)
+        {
+            Stores++;
+            if (_throws)
+                throw new InvalidOperationException("the asset database could not take the asset");
+            return UUID.Zero.ToString();
+        }
+
+        public bool UpdateContent(string id, byte[] data) => throw new NotSupportedException(id);
+
+        public bool Delete(string id) => throw new NotSupportedException(id);
     }
 
     static JsonObject SaveCase(SaveRig rig, SaveSettings s)
@@ -1788,11 +2089,15 @@ static class Program
             ["cap"] = s.Cap,
             ["seated"] = rig.Seated,
             ["bypass"] = rig.Bypass,
-            // The two configuration facts the rig was built with, so a replay can
-            // run the case on a region that reads the same editor set and the same
-            // account level. `null` is the shipped default, `UserSet.All` (102).
+            // The configuration facts the rig was built with, so a replay can
+            // run the case on a region that reads the same editor set, the same
+            // account level, the same inventory module and the same engine-choice
+            // switch. `null` is the shipped default, `UserSet.All` (102).
             ["script_editors"] = rig.ScriptEditors,
             ["account_level"] = rig.AccountLevel,
+            ["inventory_access_module"] = rig.InventoryModule,
+            ["script_engine_choice"] = rig.ScriptEngineChoice,
+            ["asset_store"] = s.AssetStore,
             ["request"] = s.Raw ?? Encoding.UTF8.GetString(request),
             ["item"] = rig.Item is null ? null : rig.Describe(rig.Item),
             ["offer_method"] = s.OfferMethod,
@@ -1832,11 +2137,30 @@ static class Program
         result["max_data_size"] = binary is SimpleBinaryHandler simple ? simple.MaxDataSize : (int?)null;
         if (binary == null)
             return result;
+        // `s.AssetStore` installs the service 414 reaches. `Scene.AssetService`
+        // (613-623) caches the module's service into `m_AssetService` on its first
+        // read, so the real one is read here first and put back below: the seed
+        // ran before this and needed it, and `Stored` reads it after. A refusal
+        // leaves 416 to run and the item to be repointed at an asset nothing
+        // stored; a throw leaves 416 and 756 unwritten and reaches the bare 500 at
+        // `SimpleBinaryHandler.cs` 147-150.
+        IAssetService kept = rig.Scene.AssetService;
+        StubAssetService stub = null;
+        if (s.AssetStore is not null)
+        {
+            stub = new StubAssetService(s.AssetStore == "throws");
+            SetAssetService(rig.Scene, stub);
+        }
         var uploadReply = new TestOSHttpResponse();
         binary.Handle(
             new PostedBody(s.UploadMethod, uploaderPath, IPAddress.Parse(s.UploadFrom),
                 new MemoryStream(s.Body)),
             uploadReply);
+        if (stub is not null)
+        {
+            SetAssetService(rig.Scene, kept);
+            result["asset_store_calls"] = stub.Stores;
+        }
         result["upload_status"] = uploadReply.StatusCode;
         result["upload_content_type"] = uploadReply.ContentType;
         // `Stop()` is `process`'s first act, so the path is gone whether the
@@ -1904,23 +2228,40 @@ static class Program
         public long Base;
         public string ScriptEditors;
         public int AccountLevel;
+        /// <summary>The `[Modules] InventoryAccessModule` name the rig was built with.</summary>
+        public string InventoryModule = "BasicInventoryAccessModule";
+        /// <summary>The rig's `[Startup] ScriptEngineChoice`, whose code default is true.</summary>
+        public bool ScriptEngineChoice = true;
         int Serial = 1;
         readonly List<string> Alerts = new();
         readonly List<(string Message, bool Modal)> AgentAlerts = new();
 
         public static SaveRig Open(
-            bool seated, bool bypass, long itemBase, string scriptEditors = null, int accountLevel = 0)
+            bool seated, bool bypass, long itemBase, string scriptEditors = null, int accountLevel = 0,
+            string inventoryModule = "BasicInventoryAccessModule", bool engineChoice = true)
         {
             var config = new IniConfigSource();
-            config.AddConfig("Startup")
-                .Set("serverside_object_permissions", bypass ? "false" : "true");
-            // `BasicInventoryAccessModule.Initialise` turns the module on only when
-            // the [Modules] section names it, and `AddRegion` returns before
-            // `RegisterModuleInterface<IInventoryAccessModule>` while it is off, so
-            // without this the agent arm of `Scene.CapsUpdateItemAsset` finds no
-            // module and every save answers the transport's failure untouched.
+            IConfig startup = config.AddConfig("Startup");
+            startup.Set("serverside_object_permissions", bypass ? "false" : "true");
+            // `[Startup] ScriptEngineChoice` (Scene.cs 1079, field default true at
+            // 433) is the switch `SaveTargetHere` (Scene.Inventory.cs 314-315) and
+            // `ScriptEngineCodeFor` (295-296) close on a save, and the shipped
+            // region sets it true (RegionServerDefaults.ini 336), so only the
+            // region that keeps no choices is worth a key of its own.
+            if (!engineChoice)
+                startup.Set("ScriptEngineChoice", "false");
+            // `BasicInventoryAccessModule.Initialise` (76-91) and
+            // `HGInventoryAccessModule.Initialise` (81-118) each turn their module
+            // on only when the [Modules] section names it, and `AddRegion` returns
+            // before `RegisterModuleInterface<IInventoryAccessModule>` while it is
+            // off, so without this the agent arm of `Scene.CapsUpdateItemAsset`
+            // finds no module and every save answers the transport's failure
+            // untouched. The Hypergrid name is what the pin's own shipped
+            // configurations carry (GridHypergrid.ini 28,
+            // StandaloneHypergrid.ini 26); that module derives from the basic one
+            // (43) and runs its save through it (291).
             config.AddConfig("Modules")
-                .Set("InventoryAccessModule", "BasicInventoryAccessModule");
+                .Set("InventoryAccessModule", inventoryModule);
             // Both keys are read through `Util.GetConfigVarFromSections` over the
             // sections 155 names, `[Startup]` and `[Permissions]`, and
             // `[Permissions]` is the one the shipped ini documents, so one section
@@ -1941,7 +2282,7 @@ static class Program
             SceneHelpers.SetupSceneModules(
                 new[] { scene }, config,
                 new OpenSim.Region.CoreModules.World.Permissions.DefaultPermissionsModule(),
-                new OpenSim.Region.CoreModules.Framework.InventoryAccess.BasicInventoryAccessModule());
+                OpenInventoryModule(inventoryModule));
             // `UserAccountHelpers.CreateUserWithInventory`'s own account, the
             // chain 123-137 reaches into 150-155, with the level a rig names: the
             // store keeps it (`UserAccountService.cs` 332-348) and `ScenePresence`
@@ -1964,7 +2305,9 @@ static class Program
                 Bypass = bypass,
                 Base = itemBase,
                 ScriptEditors = scriptEditors,
-                AccountLevel = accountLevel
+                AccountLevel = accountLevel,
+                InventoryModule = inventoryModule,
+                ScriptEngineChoice = engineChoice
             };
             rig.Bunch = new OpenSim.Region.ClientStack.LindenCaps.BunchOfCaps(
                 scene, Agent, caps, new OpenSim.Region.ClientStack.LindenCaps.BunchOfCapsConfigOptions());
@@ -1977,6 +2320,20 @@ static class Program
             }
             return rig;
         }
+
+        /// <summary>
+        /// The module a rig's `[Modules]` key names. The key and the instance have
+        /// to agree, or `Initialise` (76-91, 81-118) leaves the module off and
+        /// `AddRegion` registers no `IInventoryAccessModule`.
+        /// </summary>
+        public static object OpenInventoryModule(string name) => name switch
+        {
+            "BasicInventoryAccessModule" =>
+                new OpenSim.Region.CoreModules.Framework.InventoryAccess.BasicInventoryAccessModule(),
+            "HGInventoryAccessModule" =>
+                new OpenSim.Region.CoreModules.Framework.InventoryAccess.HGInventoryAccessModule(),
+            _ => throw new InvalidOperationException("no inventory module named " + name),
+        };
 
         /// <summary>
         /// Stores the item this case saves and returns the id the offer must

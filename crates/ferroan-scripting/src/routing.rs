@@ -222,9 +222,11 @@ pub fn with_save_target(flags: u32, target: SaveTarget) -> u32 {
 /// (`Scene.cs` 433) and `true` in the shipped ini (`RegionServerDefaults.ini`
 /// 336) — and answers no engine at all without the table when it does not
 /// (`SaveTargetHere` 314-315 turns an "engine:" target into no target on that
-/// same region). Ferroan reads no door for either key, so the table always
-/// answers and the rule runs as the pin runs it at its default. A region that
-/// later wants the key can pass its value here without the rule moving.
+/// same region). Ferroan reads the key (`config.rs`'s `script_engine_choice`)
+/// and hands this rule [`save_target_here`]'s answer, so an "engine:" target on
+/// a region that keeps no choices is suppressed before the rule sees it, which
+/// is the door the pin's own scene closes; the table then answers as it always
+/// has for every other target.
 ///
 /// The rule keeps a viewer that cannot name engines from wiping an engine
 /// choice:
@@ -657,6 +659,30 @@ fn is_engine_target(value: &str) -> bool {
     value
         .get(..ENGINE_TARGET_PREFIX.len())
         .is_some_and(|head| head.eq_ignore_ascii_case(ENGINE_TARGET_PREFIX))
+}
+
+/// A save's target as this region applies it (`Scene.SaveTargetHere`,
+/// `Scene.Inventory.cs` 314-315): on a region that keeps no engine choices —
+/// `[Startup] ScriptEngineChoice`, whose code default is true (`Scene.cs` 433)
+/// — an "engine:" target, named or bare, is no target at all, so the save
+/// changes no choice and [`apply_save_target`] is handed `None`, which leaves
+/// the item's flags alone. Every other target reaches the rule as it is, and a
+/// region that keeps choices is handed every target as it is.
+///
+/// The pin reaches the same answer a second way on this path: its
+/// `ScriptEngineCodeFor` (294-297) also answers `ScriptEngineChoices.None`
+/// without the table when the region keeps no choices, so an engine target that
+/// got past this door would still save nothing. Ferroan's private `engine_code`
+/// has no door of its own, because the one caller that could reach it with an
+/// engine target hands it this function's answer first; a second caller — the
+/// `SetScriptEngine` cap, the row's second part — would need the pin's own
+/// guard carried with it.
+pub fn save_target_here(target: &str, engine_choice: bool) -> Option<&str> {
+    if !engine_choice && is_engine_target(target) {
+        None
+    } else {
+        Some(target)
+    }
 }
 
 /// The engine name in an "engine:<Name>" target, trimmed and empty for a bare
@@ -1309,6 +1335,41 @@ mod tests {
                 carrying,
                 "{target}"
             );
+        }
+    }
+
+    /// A region that keeps no engine choices hands an "engine:" target — named or
+    /// bare, padded and in any case, because `IsEngineTarget` (256-257) trims and
+    /// compares without regard to case — to no rule at all (314-315), and hands
+    /// every other target through unchanged. A region that keeps choices, which
+    /// is the shipped ini's `true` (`RegionServerDefaults.ini` 336) and the code
+    /// default (`Scene.cs` 433), hands every target through.
+    #[test]
+    fn a_region_that_keeps_no_choices_hands_an_engine_target_to_no_rule() {
+        for target in [
+            "engine:YEngine",
+            "engine:",
+            "  ENGINE: Phlox  ",
+            "engine:Nonsense",
+            "ENGINE:",
+        ] {
+            assert_eq!(save_target_here(target, false), None, "{target:?}");
+            assert_eq!(save_target_here(target, true), Some(target), "{target:?}");
+        }
+        // The prefix is seven bytes, so a shorter word that looks like it is not
+        // an engine target and reaches the rule on either region.
+        for target in [
+            "luau",
+            "lsl-luau",
+            "mono",
+            "lsl2",
+            "",
+            "   ",
+            "engine",
+            "ENGINE",
+            "engines:YEngine",
+        ] {
+            assert_eq!(save_target_here(target, false), Some(target), "{target:?}");
         }
     }
 

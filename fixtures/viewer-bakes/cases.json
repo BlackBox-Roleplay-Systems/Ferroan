@@ -3244,6 +3244,9 @@
         "bypass": false,
         "script_editors": null,
         "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
         "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571001\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
           "id": "00000000-0000-0000-0000-000008571001",
@@ -3312,6 +3315,9 @@
         "bypass": false,
         "script_editors": null,
         "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
         "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571002\u003C/uuid\u003E\u003Ckey\u003Etarget\u003C/key\u003E\u003Cstring\u003Emono\u003C/string\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
           "id": "00000000-0000-0000-0000-000008571002",
@@ -3380,6 +3386,9 @@
         "bypass": false,
         "script_editors": null,
         "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
         "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571003\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
           "id": "00000000-0000-0000-0000-000008571003",
@@ -3448,6 +3457,9 @@
         "bypass": false,
         "script_editors": null,
         "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
         "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571004\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
           "id": "00000000-0000-0000-0000-000008571004",
@@ -3482,6 +3494,9 @@
         "bypass": false,
         "script_editors": null,
         "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
         "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571005\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
           "id": "00000000-0000-0000-0000-000008571005",
@@ -3516,6 +3531,9 @@
         "bypass": false,
         "script_editors": null,
         "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
         "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571006\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
           "id": "00000000-0000-0000-0000-000008571006",
@@ -3550,6 +3568,9 @@
         "bypass": false,
         "script_editors": null,
         "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
         "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571007\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
           "id": "00000000-0000-0000-0000-000008571007",
@@ -3616,6 +3637,9 @@
         "bypass": false,
         "script_editors": null,
         "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
         "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571008\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
           "id": "00000000-0000-0000-0000-000008571008",
@@ -3650,6 +3674,9 @@
         "bypass": false,
         "script_editors": null,
         "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
         "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000858\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": null,
         "offer_method": "POST",
@@ -3674,6 +3701,9 @@
         "bypass": false,
         "script_editors": null,
         "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
         "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": null,
         "offer_method": "POST",
@@ -3698,6 +3728,9 @@
         "bypass": false,
         "script_editors": null,
         "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
         "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571009\u003C/uuid\u003E\u003Ckey\u003Etask_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-0000000007e5\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
           "id": "00000000-0000-0000-0000-000008571009",
@@ -3732,6 +3765,9 @@
         "bypass": false,
         "script_editors": null,
         "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
         "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-00000857100a\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
           "id": "00000000-0000-0000-0000-00000857100a",
@@ -3792,6 +3828,9 @@
         "bypass": false,
         "script_editors": null,
         "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
         "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-00000857100b\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
           "id": "00000000-0000-0000-0000-00000857100b",
@@ -3852,6 +3891,9 @@
         "bypass": false,
         "script_editors": null,
         "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
         "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-00000857100c\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
           "id": "00000000-0000-0000-0000-00000857100c",
@@ -3912,6 +3954,9 @@
         "bypass": false,
         "script_editors": "Administrators",
         "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
         "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008574001\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
           "id": "00000000-0000-0000-0000-000008574001",
@@ -3972,6 +4017,9 @@
         "bypass": false,
         "script_editors": "Administrators",
         "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
         "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008574002\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
           "id": "00000000-0000-0000-0000-000008574002",
@@ -4040,6 +4088,9 @@
         "bypass": false,
         "script_editors": "Administrators",
         "account_level": 200,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
         "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008575001\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
           "id": "00000000-0000-0000-0000-000008575001",
@@ -4108,6 +4159,9 @@
         "bypass": false,
         "script_editors": "Administrators",
         "account_level": 200,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
         "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008575002\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
           "id": "00000000-0000-0000-0000-000008575002",
@@ -4168,6 +4222,9 @@
         "bypass": true,
         "script_editors": null,
         "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
         "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008573001\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
           "id": "00000000-0000-0000-0000-000008573001",
@@ -4230,12 +4287,555 @@
         }
       },
       {
+        "name": "a-script-the-numeric-editor-set-refuses",
+        "cap": "UpdateScriptAgent",
+        "seated": true,
+        "bypass": false,
+        "script_editors": "1",
+        "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008576001\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item": {
+          "id": "00000000-0000-0000-0000-000008576001",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 10,
+          "asset_type": 10,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "offer_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_method": "POST",
+        "upload_from": "127.0.0.1",
+        "body_len": 15,
+        "body_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "uploaders_added": 1,
+        "offer_alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        },
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "max_data_size": 10000000,
+        "upload_status": 200,
+        "upload_content_type": null,
+        "uploader_kept": false,
+        "upload_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Emessage\u003C/key\u003E\u003Cstring\u003EFailed to update inventory item asset\u003C/string\u003E\u003Ckey\u003Eidentifier\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008576001\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": {
+          "id": "00000000-0000-0000-0000-000008576001",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 10,
+          "asset_type": 10,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "stored": null,
+        "alerts": {
+          "alerts": [],
+          "agent_alerts": [
+            {
+              "message": "Insufficient permissions to edit script",
+              "modal": false
+            }
+          ]
+        }
+      },
+      {
+        "name": "a-notecard-the-numeric-editor-set-does-not-refuse",
+        "cap": "UpdateNotecardAgentInventory",
+        "seated": true,
+        "bypass": false,
+        "script_editors": "1",
+        "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008576002\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item": {
+          "id": "00000000-0000-0000-0000-000008576002",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 7,
+          "asset_type": 7,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "offer_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_method": "POST",
+        "upload_from": "127.0.0.1",
+        "body_len": 15,
+        "body_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "uploaders_added": 1,
+        "offer_alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        },
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "max_data_size": 10000000,
+        "upload_status": 200,
+        "upload_content_type": null,
+        "uploader_kept": false,
+        "upload_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Enew_asset\u003C/key\u003E\u003Cstring\u003ENEW-ASSET\u003C/string\u003E\u003Ckey\u003Enew_inventory_item\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008576002\u003C/uuid\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Ecomplete\u003C/string\u003E\u003Ckey\u003Enew_next_owner_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_group_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_everyone_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Einventory_item_flags\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": {
+          "id": "00000000-0000-0000-0000-000008576002",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 7,
+          "asset_type": 7,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "NEW-ASSET",
+          "flags": 0
+        },
+        "stored": {
+          "id": "NEW-ASSET",
+          "name": "the notecard",
+          "description": "what it says",
+          "type": 7,
+          "temporary": false,
+          "local": false,
+          "flags": 0,
+          "creator": "00000000-0000-0000-0000-000000000001",
+          "data_len": 15,
+          "data_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4"
+        },
+        "alerts": {
+          "alerts": [
+            "Notecard updated"
+          ],
+          "agent_alerts": []
+        }
+      },
+      {
+        "name": "an-engine-target-on-a-region-that-keeps-choices",
+        "cap": "UpdateScriptAgent",
+        "seated": true,
+        "bypass": false,
+        "script_editors": null,
+        "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-00000857100d\u003C/uuid\u003E\u003Ckey\u003Etarget\u003C/key\u003E\u003Cstring\u003Eengine:YEngine\u003C/string\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item": {
+          "id": "00000000-0000-0000-0000-00000857100d",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 10,
+          "asset_type": 10,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "offer_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_method": "POST",
+        "upload_from": "127.0.0.1",
+        "body_len": 15,
+        "body_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "uploaders_added": 1,
+        "offer_alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        },
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "max_data_size": 10000000,
+        "upload_status": 200,
+        "upload_content_type": null,
+        "uploader_kept": false,
+        "upload_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Enew_asset\u003C/key\u003E\u003Cstring\u003ENEW-ASSET\u003C/string\u003E\u003Ckey\u003Enew_inventory_item\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-00000857100d\u003C/uuid\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Ecomplete\u003C/string\u003E\u003Ckey\u003Enew_next_owner_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_group_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_everyone_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Einventory_item_flags\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": {
+          "id": "00000000-0000-0000-0000-00000857100d",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 10,
+          "asset_type": 10,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "NEW-ASSET",
+          "flags": 33554432
+        },
+        "stored": {
+          "id": "NEW-ASSET",
+          "name": "the notecard",
+          "description": "what it says",
+          "type": 10,
+          "temporary": false,
+          "local": false,
+          "flags": 0,
+          "creator": "00000000-0000-0000-0000-000000000001",
+          "data_len": 15,
+          "data_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4"
+        },
+        "alerts": {
+          "alerts": [
+            "Script updated"
+          ],
+          "agent_alerts": []
+        }
+      },
+      {
+        "name": "an-engine-target-on-a-region-that-keeps-no-choices",
+        "cap": "UpdateScriptAgent",
+        "seated": true,
+        "bypass": false,
+        "script_editors": null,
+        "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": false,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008577001\u003C/uuid\u003E\u003Ckey\u003Etarget\u003C/key\u003E\u003Cstring\u003Eengine:YEngine\u003C/string\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item": {
+          "id": "00000000-0000-0000-0000-000008577001",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 10,
+          "asset_type": 10,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "offer_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_method": "POST",
+        "upload_from": "127.0.0.1",
+        "body_len": 15,
+        "body_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "uploaders_added": 1,
+        "offer_alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        },
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "max_data_size": 10000000,
+        "upload_status": 200,
+        "upload_content_type": null,
+        "uploader_kept": false,
+        "upload_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Enew_asset\u003C/key\u003E\u003Cstring\u003ENEW-ASSET\u003C/string\u003E\u003Ckey\u003Enew_inventory_item\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008577001\u003C/uuid\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Ecomplete\u003C/string\u003E\u003Ckey\u003Enew_next_owner_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_group_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_everyone_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Einventory_item_flags\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": {
+          "id": "00000000-0000-0000-0000-000008577001",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 10,
+          "asset_type": 10,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "NEW-ASSET",
+          "flags": 0
+        },
+        "stored": {
+          "id": "NEW-ASSET",
+          "name": "the notecard",
+          "description": "what it says",
+          "type": 10,
+          "temporary": false,
+          "local": false,
+          "flags": 0,
+          "creator": "00000000-0000-0000-0000-000000000001",
+          "data_len": 15,
+          "data_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4"
+        },
+        "alerts": {
+          "alerts": [
+            "Script updated"
+          ],
+          "agent_alerts": []
+        }
+      },
+      {
+        "name": "a-luau-target-on-a-region-that-keeps-no-choices",
+        "cap": "UpdateScriptAgent",
+        "seated": true,
+        "bypass": false,
+        "script_editors": null,
+        "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": false,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008577002\u003C/uuid\u003E\u003Ckey\u003Etarget\u003C/key\u003E\u003Cstring\u003Eluau\u003C/string\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item": {
+          "id": "00000000-0000-0000-0000-000008577002",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 10,
+          "asset_type": 10,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "offer_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_method": "POST",
+        "upload_from": "127.0.0.1",
+        "body_len": 15,
+        "body_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "uploaders_added": 1,
+        "offer_alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        },
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "max_data_size": 10000000,
+        "upload_status": 200,
+        "upload_content_type": null,
+        "uploader_kept": false,
+        "upload_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Enew_asset\u003C/key\u003E\u003Cstring\u003ENEW-ASSET\u003C/string\u003E\u003Ckey\u003Enew_inventory_item\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008577002\u003C/uuid\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Ecomplete\u003C/string\u003E\u003Ckey\u003Enew_next_owner_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_group_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_everyone_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Einventory_item_flags\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": {
+          "id": "00000000-0000-0000-0000-000008577002",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 10,
+          "asset_type": 10,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "NEW-ASSET",
+          "flags": 1
+        },
+        "stored": {
+          "id": "NEW-ASSET",
+          "name": "the notecard",
+          "description": "what it says",
+          "type": 10,
+          "temporary": false,
+          "local": false,
+          "flags": 0,
+          "creator": "00000000-0000-0000-0000-000000000001",
+          "data_len": 15,
+          "data_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4"
+        },
+        "alerts": {
+          "alerts": [
+            "Script updated"
+          ],
+          "agent_alerts": []
+        }
+      },
+      {
+        "name": "a-local-resident-saves-on-the-hypergrid-configuration",
+        "cap": "UpdateNotecardAgentInventory",
+        "seated": true,
+        "bypass": false,
+        "script_editors": null,
+        "account_level": 0,
+        "inventory_access_module": "HGInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008578001\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item": {
+          "id": "00000000-0000-0000-0000-000008578001",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 7,
+          "asset_type": 7,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "offer_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_method": "POST",
+        "upload_from": "127.0.0.1",
+        "body_len": 15,
+        "body_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "uploaders_added": 1,
+        "offer_alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        },
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "max_data_size": 10000000,
+        "upload_status": 200,
+        "upload_content_type": null,
+        "uploader_kept": false,
+        "upload_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Enew_asset\u003C/key\u003E\u003Cstring\u003ENEW-ASSET\u003C/string\u003E\u003Ckey\u003Enew_inventory_item\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008578001\u003C/uuid\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Ecomplete\u003C/string\u003E\u003Ckey\u003Enew_next_owner_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_group_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_everyone_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Einventory_item_flags\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": {
+          "id": "00000000-0000-0000-0000-000008578001",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 7,
+          "asset_type": 7,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "NEW-ASSET",
+          "flags": 0
+        },
+        "stored": {
+          "id": "NEW-ASSET",
+          "name": "the notecard",
+          "description": "what it says",
+          "type": 7,
+          "temporary": false,
+          "local": false,
+          "flags": 0,
+          "creator": "00000000-0000-0000-0000-000000000001",
+          "data_len": 15,
+          "data_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4"
+        },
+        "alerts": {
+          "alerts": [
+            "Notecard updated"
+          ],
+          "agent_alerts": []
+        }
+      },
+      {
+        "name": "an-asset-store-that-refuses",
+        "cap": "UpdateNotecardAgentInventory",
+        "seated": true,
+        "bypass": false,
+        "script_editors": null,
+        "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": "refuses",
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-00000857100e\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item": {
+          "id": "00000000-0000-0000-0000-00000857100e",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 7,
+          "asset_type": 7,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "offer_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_method": "POST",
+        "upload_from": "127.0.0.1",
+        "body_len": 15,
+        "body_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "uploaders_added": 1,
+        "offer_alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        },
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "max_data_size": 10000000,
+        "asset_store_calls": 1,
+        "upload_status": 200,
+        "upload_content_type": null,
+        "uploader_kept": false,
+        "upload_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Enew_asset\u003C/key\u003E\u003Cstring\u003ENEW-ASSET\u003C/string\u003E\u003Ckey\u003Enew_inventory_item\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-00000857100e\u003C/uuid\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Ecomplete\u003C/string\u003E\u003Ckey\u003Enew_next_owner_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_group_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_everyone_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Einventory_item_flags\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item_after": {
+          "id": "00000000-0000-0000-0000-00000857100e",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 7,
+          "asset_type": 7,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "NEW-ASSET",
+          "flags": 0
+        },
+        "stored": null,
+        "alerts": {
+          "alerts": [
+            "Notecard updated"
+          ],
+          "agent_alerts": []
+        }
+      },
+      {
+        "name": "an-asset-store-that-throws",
+        "cap": "UpdateNotecardAgentInventory",
+        "seated": true,
+        "bypass": false,
+        "script_editors": null,
+        "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": "throws",
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-00000857100f\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "item": {
+          "id": "00000000-0000-0000-0000-00000857100f",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 7,
+          "asset_type": 7,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "offer_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_method": "POST",
+        "upload_from": "127.0.0.1",
+        "body_len": 15,
+        "body_sha256": "da733d558fa686eb13e1cd0b7dcc71c447aeaff06bb3d3ce2a3ea7cafd0733e4",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "uploaders_added": 1,
+        "offer_alerts": {
+          "alerts": [],
+          "agent_alerts": []
+        },
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "max_data_size": 10000000,
+        "asset_store_calls": 1,
+        "upload_status": 500,
+        "upload_content_type": null,
+        "uploader_kept": false,
+        "upload_body": null,
+        "item_after": {
+          "id": "00000000-0000-0000-0000-00000857100f",
+          "name": "the notecard",
+          "description": "what it says",
+          "inv_type": 7,
+          "asset_type": 7,
+          "owner": "00000000-0000-0000-0000-000000000001",
+          "permissions": 4294967295,
+          "asset_id": "OLD-ASSET",
+          "flags": 0
+        },
+        "stored": null,
+        "alerts": {
+          "alerts": [
+            "Notecard updated"
+          ],
+          "agent_alerts": []
+        }
+      },
+      {
         "name": "absent-presence",
         "cap": "UpdateNotecardAgentInventory",
         "seated": false,
         "bypass": false,
         "script_editors": null,
         "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
         "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008572001\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
           "id": "00000000-0000-0000-0000-000008572001",
@@ -4291,9 +4891,12 @@
         "bypass": false,
         "script_editors": null,
         "account_level": 0,
-        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-00000857100d\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571010\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
-          "id": "00000000-0000-0000-0000-00000857100d",
+          "id": "00000000-0000-0000-0000-000008571010",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -4323,7 +4926,7 @@
         "uploader_kept": false,
         "upload_body": null,
         "item_after": {
-          "id": "00000000-0000-0000-0000-00000857100d",
+          "id": "00000000-0000-0000-0000-000008571010",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -4346,9 +4949,12 @@
         "bypass": false,
         "script_editors": null,
         "account_level": 0,
-        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-00000857100e\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571011\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
-          "id": "00000000-0000-0000-0000-00000857100e",
+          "id": "00000000-0000-0000-0000-000008571011",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -4378,7 +4984,7 @@
         "uploader_kept": false,
         "upload_body": null,
         "item_after": {
-          "id": "00000000-0000-0000-0000-00000857100e",
+          "id": "00000000-0000-0000-0000-000008571011",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -4401,9 +5007,12 @@
         "bypass": false,
         "script_editors": null,
         "account_level": 0,
-        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-00000857100f\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571012\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
-          "id": "00000000-0000-0000-0000-00000857100f",
+          "id": "00000000-0000-0000-0000-000008571012",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -4435,9 +5044,12 @@
         "bypass": false,
         "script_editors": null,
         "account_level": 0,
-        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571010\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571013\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
-          "id": "00000000-0000-0000-0000-000008571010",
+          "id": "00000000-0000-0000-0000-000008571013",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -4467,7 +5079,7 @@
         "uploader_kept": true,
         "upload_body": null,
         "item_after": {
-          "id": "00000000-0000-0000-0000-000008571010",
+          "id": "00000000-0000-0000-0000-000008571013",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -4490,9 +5102,12 @@
         "bypass": false,
         "script_editors": null,
         "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
         "request": "not llsd at all",
         "item": {
-          "id": "00000000-0000-0000-0000-000008571011",
+          "id": "00000000-0000-0000-0000-000008571014",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -4524,9 +5139,12 @@
         "bypass": false,
         "script_editors": null,
         "account_level": 0,
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
         "request": "\u003Cllsd\u003E\u003Carray\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003C/array\u003E\u003C/llsd\u003E",
         "item": {
-          "id": "00000000-0000-0000-0000-000008571012",
+          "id": "00000000-0000-0000-0000-000008571015",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -4558,9 +5176,12 @@
         "bypass": false,
         "script_editors": null,
         "account_level": 0,
-        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571013\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571016\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
-          "id": "00000000-0000-0000-0000-000008571013",
+          "id": "00000000-0000-0000-0000-000008571016",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -4590,7 +5211,7 @@
         "uploader_kept": true,
         "upload_body": null,
         "item_after": {
-          "id": "00000000-0000-0000-0000-000008571013",
+          "id": "00000000-0000-0000-0000-000008571016",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -4613,9 +5234,12 @@
         "bypass": false,
         "script_editors": null,
         "account_level": 0,
-        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571014\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571017\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
-          "id": "00000000-0000-0000-0000-000008571014",
+          "id": "00000000-0000-0000-0000-000008571017",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -4645,7 +5269,7 @@
         "uploader_kept": true,
         "upload_body": null,
         "item_after": {
-          "id": "00000000-0000-0000-0000-000008571014",
+          "id": "00000000-0000-0000-0000-000008571017",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -4668,9 +5292,12 @@
         "bypass": false,
         "script_editors": null,
         "account_level": 0,
-        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571015\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "inventory_access_module": "BasicInventoryAccessModule",
+        "script_engine_choice": true,
+        "asset_store": null,
+        "request": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eitem_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571018\u003C/uuid\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item": {
-          "id": "00000000-0000-0000-0000-000008571015",
+          "id": "00000000-0000-0000-0000-000008571018",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -4698,9 +5325,9 @@
         "upload_status": 200,
         "upload_content_type": null,
         "uploader_kept": false,
-        "upload_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Enew_asset\u003C/key\u003E\u003Cstring\u003ENEW-ASSET\u003C/string\u003E\u003Ckey\u003Enew_inventory_item\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571015\u003C/uuid\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Ecomplete\u003C/string\u003E\u003Ckey\u003Enew_next_owner_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_group_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_everyone_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Einventory_item_flags\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "upload_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Enew_asset\u003C/key\u003E\u003Cstring\u003ENEW-ASSET\u003C/string\u003E\u003Ckey\u003Enew_inventory_item\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000008571018\u003C/uuid\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Ecomplete\u003C/string\u003E\u003Ckey\u003Enew_next_owner_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_group_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_everyone_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Einventory_item_flags\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
         "item_after": {
-          "id": "00000000-0000-0000-0000-000008571015",
+          "id": "00000000-0000-0000-0000-000008571018",
           "name": "the notecard",
           "description": "what it says",
           "inv_type": 7,
@@ -4728,6 +5355,494 @@
           ],
           "agent_alerts": []
         }
+      }
+    ]
+  },
+  "user_set_parse": {
+    "setting": "allowed_script_editors",
+    "enum": "UserSet",
+    "values": [
+      {
+        "startup": null,
+        "permissions": "",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": " ",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "null",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "true",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "false",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "All",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "Administrators",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": null,
+        "permissions": "all",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "administrators",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": null,
+        "permissions": "ADMINISTRATORS",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": null,
+        "permissions": "AdMiNiStRaToRs",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": null,
+        "permissions": " Administrators",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": null,
+        "permissions": "Administrators ",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": null,
+        "permissions": " Administrators ",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": null,
+        "permissions": "\tAdministrators",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": null,
+        "permissions": "gods",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": null,
+        "permissions": "Gods",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": null,
+        "permissions": "GODS",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": null,
+        "permissions": " gods ",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "GODS\n",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "0",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "1",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": null,
+        "permissions": "01",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": null,
+        "permissions": "\u002B1",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": null,
+        "permissions": "-1",
+        "parsed": "-1",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "-0",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "2",
+        "parsed": "2",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "2147483647",
+        "parsed": "2147483647",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "2147483648",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "4294967296",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "9999999999999999999999",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": " 1",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": null,
+        "permissions": "1 ",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": null,
+        "permissions": " 1 ",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": null,
+        "permissions": "1.0",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "0x1",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "1e0",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "1_0",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "All,All",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "Administrators,Administrators",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": null,
+        "permissions": "All,Administrators",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": null,
+        "permissions": "Administrators,All",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": null,
+        "permissions": "all,administrators",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": null,
+        "permissions": "ADMINISTRATORS,all",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": null,
+        "permissions": "All, Administrators",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": null,
+        "permissions": "All , Administrators",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": null,
+        "permissions": "1,1",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "Administrators,1",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "1,Administrators",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "0,1",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "1,0",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "YEngine,All",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "All,YEngine",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "one,All",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "All,one",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": ",",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "All,",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": ",All",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "All,,Administrators",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "All, ,Administrators",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "\uFF11",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "\uFF41\uFF4C\uFF4C",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "\u2160",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "YEngine",
+        "parsed": "All",
+        "administrators": false
+      }
+    ],
+    "sections": [
+      {
+        "startup": null,
+        "permissions": null,
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": "Administrators",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": "Administrators",
+        "permissions": null,
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": "Administrators",
+        "permissions": "Administrators",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": "All",
+        "permissions": "Administrators",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": "Administrators",
+        "permissions": "All",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": "1",
+        "permissions": "All",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": "All",
+        "permissions": "1",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": "gods",
+        "permissions": "All",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": "All",
+        "permissions": "gods",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": "Administrators",
+        "permissions": "not a value",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": "gods",
+        "permissions": "",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": "gods",
+        "permissions": "   ",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": "",
+        "permissions": "Administrators",
+        "parsed": "Administrators",
+        "administrators": true
+      },
+      {
+        "startup": null,
+        "permissions": "",
+        "parsed": "All",
+        "administrators": false
+      },
+      {
+        "startup": null,
+        "permissions": " ",
+        "parsed": "All",
+        "administrators": false
       }
     ]
   },
