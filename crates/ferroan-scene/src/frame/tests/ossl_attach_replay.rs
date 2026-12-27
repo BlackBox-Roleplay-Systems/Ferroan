@@ -1946,7 +1946,7 @@ fn ossl_attach_force_detach_takes_a_wear_with_no_item_out_of_the_scene() {
 /// — both count sections run one fixture whose three keys are all UUIDs — so
 /// this is the only drive of that refusal, and the pin's body is the witness on
 /// its own side: `!UUID.TryParse(avatar, out UUID id)` returns the empty list
-/// (`LSLSystemAPI.cs` 14011-14013), which is the answer below.
+/// (`LSLSystemAPI.cs` 14012-14013), which is the answer below.
 ///
 /// The refusal is not the rig's: the same run asks the wearer's own count over
 /// the chest wear this drive seats, and expects the pin's pair, so a handler
