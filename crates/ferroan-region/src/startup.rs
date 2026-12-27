@@ -1898,10 +1898,17 @@ async fn stage_workers(
         // connector that answered no setup gate — `SceneObjectGroup.cs` 6980's
         // `groups is not null`, the pin's `AddRegion` (100-108) test — and an
         // empty account URI, so a region with neither installs no reach and the
-        // guard below is a branch and not a formality.
+        // guard below is a branch and not a formality. The grid user leg
+        // (`UserManagementModule.cs` 1040-1077, reached only where 1024's account
+        // answered null) is installed behind that account leg and not beside it,
+        // because 1045 is never reached on a region whose 1024 read faults
+        // (TB426); `[GridUserService] GridUserServerURI` is required in a shipped
+        // config, so the leg is there for every region that has an account one.
         let owners = ferroan_region::owner_name_drive::OwnerNameReach::new(
             Some(&config.groups),
             Some(&config.user_account_server_uri),
+            &config.grid_user_server_uri,
+            &config.grid_home,
         );
         if owners.installed() {
             let names: Arc<dyn ferroan_scene::owner_names::OwnerNames> = Arc::new(owners);

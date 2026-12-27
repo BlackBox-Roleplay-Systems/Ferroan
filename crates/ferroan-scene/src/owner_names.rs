@@ -127,7 +127,11 @@ pub struct DeferredTextBox {
     pub object_name: String,
     /// The host part's uuid.
     pub object_id: Uuid,
-    /// The root's `OwnerID`, the key both legs resolve.
+    /// The **calling part's** `OwnerID`, which `LSLSystemAPI.cs:1786` passes as
+    /// `m_host.OwnerID`: a child prim in a link names itself and the packet
+    /// carries the child's owner, not its root's. It is not a lookup key — the
+    /// two keys are [`OwnerNameJob::owner`] and [`OwnerNameJob::group`], read
+    /// off the root (FIX 1).
     pub owner_id: Uuid,
 }
 

@@ -39,27 +39,39 @@
 //! - the individual leg is `UserManagementModule.GetUserName(OwnerID, out, out)`
 //!   (`Source/OpenSim.Region.CoreModules/Framework/UserManagement/
 //!   UserManagementModule.cs` 406-418), which is `GetUser`'s pair and
-//!   `!IsUnknownUser` (990-1001, 1081). `GetUser`'s account leg is
-//!   `m_userAccountService.GetUserAccount(scopeID, uuid)` (1024), and its
-//!   awaiting-resident escape (1036-1037, 1106-1109) needs a cached local
-//!   resident with `HasGridUserTried` false, which no first call can be — so the
-//!   leg answers the account's two names, and false when the service answers no
-//!   account.
+//!   `!IsUnknownUser` (990-1001, 1081). `GetUser` reads **two** services under
+//!   it, in one order: `m_userAccountService.GetUserAccount(scopeID, uuid)`
+//!   (1024), and on a null account the grid user's universal identifier
+//!   (1040-1077) — `GetGridUserInfo`'s `UserID` parsed at 1049 and checked at
+//!   1051, a resident of this grid answering its own first and last (1055-1062)
+//!   and one of another answering `first.last`, `@host:port` and the home url
+//!   (1063-1070). A successful account read sets `HasGridUserTried` (1032) and
+//!   1040's leg is skipped for it, so the grid user is read only on a miss; and
+//!   the awaiting-resident escape (1036-1037, 1106-1109) needs a cached local
+//!   resident with `HasGridUserTried` false, which no first call can be. This
+//!   leg needs no home url — `GetUserName` returns the pair and nothing else.
 //!
 //! Neither leg reads the presence, which is what the review's FIX turned on: an
 //! owner who is offline, and an owner who is a group, both send.
 //!
-//! Two divergences are recorded rather than hidden. The individual leg's
-//! hypergrid branch — `GetUser`'s `m_gridUserService.GetGridUserInfo`
-//! (1040-1077), whose non-local answer rewrites the first name to
-//! `first.last` and the last to `@host:port` — has no Ferroan client here, so a
-//! resident of another grid answers false and sends nothing. And the pin
-//! dereferences `m_scene.UserManagementModule` (6992) and `m_userAccountService`
-//! (1024) unguarded, which is a null-reference fault in a region without the
-//! module; [TB454](../../../docs/tranquillity-bugs/tb454-getownername-dereferences-a-null-usermanagementmodule.md)
-//! and [TB426](../../../docs/tranquillity-bugs/tb426-getuser-reads-the-account-service-unguarded.md)
-//! record both, and [D-Q368](../../../docs/decisions/D-Q368-the-text-box-owner-name-leaves-the-frame.md)
-//! the divergence the reach keeps.
+//! Ferroan holds both of the individual leg's services, and they are the same
+//! pair `names.rs`'s `GridNames` runs for the client's own name cache and
+//! `set_home_drive.rs`'s `grid_user_row` runs for the set-home chain:
+//! `grid::account_name` for the account, and `GridUserClient::user_id` over
+//! [`GridHome::name_from`](crate::names::GridHome::name_from) for the grid user.
+//!
+//! Two divergences are recorded rather than hidden. The grid user leg is
+//! installed **behind** the account leg and not beside it, so a region with no
+//! `[UserAccountService] UserAccountServerURI` reads neither and answers false:
+//! the pin's 1040 leg sits inside `if (!userdata.HasGridUserTried)`, which is
+//! only reached past 1024's unguarded read, and that read faults on such a
+//! region — [TB426](../../../docs/tranquillity-bugs/tb426-getuser-reads-the-account-service-unguarded.md)
+//! records it — so there is no grid-user outcome for that region to be faithful
+//! to. And the pin dereferences `m_scene.UserManagementModule` (6992) unguarded,
+//! which is a null-reference fault in a region without the module;
+//! [TB454](../../../docs/tranquillity-bugs/tb454-getownername-dereferences-a-null-usermanagementmodule.md)
+//! records it, and [D-Q368](../../../docs/decisions/D-Q368-the-text-box-owner-name-leaves-the-frame.md)
+//! carries the divergence the reach keeps.
 //!
 //! # The queue
 //!
@@ -76,8 +88,9 @@ use ferroan_scene::TerrainFrame;
 use ferroan_scene::owner_names::{OwnerNameFuture, OwnerNameInbox, OwnerNames};
 use uuid::Uuid;
 
-use crate::grid;
+use crate::grid::{self, GridUserClient};
 use crate::groups::GroupsClient;
+use crate::names::GridHome;
 
 /// Spawn the one owner-name worker. The inbox comes from
 /// [`TerrainFrame::owner_name_inbox`] and `names` is the region's owner-identity
@@ -145,6 +158,32 @@ async fn account_name(uri: &str, scope: Uuid, owner: Uuid) -> Option<(String, St
     }
 }
 
+/// The individual leg's grid user read (`UserManagementModule.cs` 1040-1077),
+/// reached only where 1024's account answered null: `GetGridUserInfo`'s
+/// universal identifier, parsed and checked against this grid by
+/// [`GridHome::name_from`], which answers a resident of this grid its own first
+/// and last (1055-1062) and one of another `first.last` and `@host:port`
+/// (1063-1070). `None` is the pin's `IsUnknownUser` left true — no row (1047),
+/// a call the connector caught, an identifier that does not parse (1049, whose
+/// `else` at 1073-1074 only logs) or a url that is not a valid host (1051-1053)
+/// — and 1081 answers false for it. The home url 1066 writes is not read here:
+/// `GetUserName` (406-418) returns the pair and nothing else.
+async fn grid_user_name(
+    client: &GridUserClient,
+    home: &GridHome,
+    owner: Uuid,
+) -> Option<(String, String)> {
+    let text = match client.user_id(owner).await {
+        Ok(Some(text)) => text,
+        Ok(None) => return None,
+        Err(error) => {
+            tracing::warn!(owner = %owner, "grid user lookup failed: {error}");
+            return None;
+        }
+    };
+    home.name_from(&text).map(|name| (name.first, name.last))
+}
+
 /// The groups connector behind [`OwnerNameReach`], so a test can seed the group
 /// leg without a store or a grid behind it. Crate-private: the region installs
 /// the concrete reach and nothing outside names this.
@@ -161,6 +200,13 @@ pub(crate) trait AccountRecords: Send + Sync {
         scope: Uuid,
         owner: Uuid,
     ) -> OwnerNameFuture<'_, Option<(String, String)>>;
+}
+
+/// The grid user service behind [`OwnerNameReach`], seamed the same way for the
+/// individual leg's miss to fall through to.
+pub(crate) trait GridUserRecords: Send + Sync {
+    /// The pair 1065-1069 resolves for one resident, or none.
+    fn grid_user_name(&self, owner: Uuid) -> OwnerNameFuture<'_, Option<(String, String)>>;
 }
 
 /// [`GroupsClient`] behind [`GroupRecords`].
@@ -190,8 +236,22 @@ impl AccountRecords for GridAccount {
     }
 }
 
+/// The region's grid user service behind [`GridUserRecords`].
+struct RegionGridUser {
+    client: GridUserClient,
+    home: GridHome,
+}
+
+impl GridUserRecords for RegionGridUser {
+    fn grid_user_name(&self, owner: Uuid) -> OwnerNameFuture<'_, Option<(String, String)>> {
+        let client = self.client.clone();
+        let home = self.home.clone();
+        Box::pin(async move { grid_user_name(&client, &home, owner).await })
+    }
+}
+
 /// The region's owner-identity reach (Q368): the pin's
-/// `SceneObjectGroup.GetOwnerName` over the two clients the region already has.
+/// `SceneObjectGroup.GetOwnerName` over the clients the region already has.
 ///
 /// A leg whose client is not installed answers false, which is the pin's own
 /// null-module and null-service shape: `SceneObjectGroup.cs` 6980's
@@ -203,42 +263,71 @@ impl AccountRecords for GridAccount {
 pub struct OwnerNameReach {
     groups: Option<Arc<dyn GroupRecords>>,
     account: Option<Arc<dyn AccountRecords>>,
+    grid_user: Option<Arc<dyn GridUserRecords>>,
 }
 
 impl OwnerNameReach {
     /// The reach a region start installs: the groups connector while its setup
-    /// gates answered, and the `[UserAccountService] UserAccountServerURI` when
-    /// it is set. Neither half is installed when the region has none — the empty
-    /// URI as [`LaneAccountNames::new`](crate::grid::LaneAccountNames::new) reads
-    /// it, the connector by [`GroupsClient::registered`], which is the pin's
+    /// gates answered, the `[UserAccountService] UserAccountServerURI` when it
+    /// is set, and the grid user service behind that URI when it is. Neither half
+    /// is installed when the region has none — the empty URI as
+    /// [`LaneAccountNames::new`](crate::grid::LaneAccountNames::new) reads it,
+    /// the connector by [`GroupsClient::registered`], which is the pin's
     /// `AddRegion` (100-108) test — and a region with neither has the pin's null
     /// groups module and null user-management module and spends no request.
-    pub fn new(groups: Option<&GroupsClient>, account_uri: Option<&str>) -> Self {
+    ///
+    /// `grid_user_uri` and `home` are the grid user leg's two halves and are
+    /// installed only behind the account leg: the pin reads them at 1045 inside
+    /// `if (!userdata.HasGridUserTried)` (1040), which a region with no account
+    /// service never reaches because 1024's unguarded read faults first —
+    /// [TB426](../../../docs/tranquillity-bugs/tb426-getuser-reads-the-account-service-unguarded.md)
+    /// — so holding the leg there would be a leg that can never answer, which is
+    /// what the two gates above exist to not build.
+    pub fn new(
+        groups: Option<&GroupsClient>,
+        account_uri: Option<&str>,
+        grid_user_uri: &str,
+        home: &GridHome,
+    ) -> Self {
+        // `registered` is 6980's `groups is not null` read from this side:
+        // the pin's `AddRegion` (100-108) registers the connector only while
+        // `m_Enabled`, and `Initialise` sets that after `Init` completes
+        // (84-85). An unregistered client answers `group_record` with `None`
+        // and spends no request, so a leg built on one could never answer —
+        // and keeping it would make `installed` true for a region the pin
+        // holds no groups module for, which is the reach installed for no
+        // reason and the frame's false branch never reached.
+        let groups = groups.filter(|groups| groups.registered()).map(|groups| {
+            Arc::new(RegionGroups {
+                groups: groups.clone(),
+            }) as Arc<dyn GroupRecords>
+        });
+        let account = account_uri.filter(|uri| !uri.is_empty()).map(|uri| {
+            Arc::new(GridAccount {
+                uri: uri.to_owned(),
+            }) as Arc<dyn AccountRecords>
+        });
+        let grid_user = account
+            .as_ref()
+            .filter(|_| !grid_user_uri.is_empty())
+            .map(|_| {
+                Arc::new(RegionGridUser {
+                    client: GridUserClient::new(grid_user_uri),
+                    home: home.clone(),
+                }) as Arc<dyn GridUserRecords>
+            });
         Self {
-            // `registered` is 6980's `groups is not null` read from this side:
-            // the pin's `AddRegion` (100-108) registers the connector only while
-            // `m_Enabled`, and `Initialise` sets that after `Init` completes
-            // (84-85). An unregistered client answers `group_record` with `None`
-            // and spends no request, so a leg built on one could never answer —
-            // and keeping it would make `installed` true for a region the pin
-            // holds no groups module for, which is the reach installed for no
-            // reason and the frame's false branch never reached.
-            groups: groups.filter(|groups| groups.registered()).map(|groups| {
-                Arc::new(RegionGroups {
-                    groups: groups.clone(),
-                }) as Arc<dyn GroupRecords>
-            }),
-            account: account_uri.filter(|uri| !uri.is_empty()).map(|uri| {
-                Arc::new(GridAccount {
-                    uri: uri.to_owned(),
-                }) as Arc<dyn AccountRecords>
-            }),
+            groups,
+            account,
+            grid_user,
         }
     }
 
     /// Whether either leg can answer. A reach with neither is the pin's
     /// no-module-and-no-service region, and a start that finds one installs no
-    /// reach at all rather than one that answers false on every job.
+    /// reach at all rather than one that answers false on every job. The grid
+    /// user leg does not count: it answers only behind the account leg's miss,
+    /// so a reach holding one and no account is the region TB426 records.
     pub fn installed(&self) -> bool {
         self.groups.is_some() || self.account.is_some()
     }
@@ -262,8 +351,18 @@ impl OwnerNames for OwnerNameReach {
                 };
                 return last.map(|last| (String::new(), last));
             }
-            match &self.account {
-                Some(account) => account.account_name(scope, owner).await,
+            // 1021-1038 over 1040-1077: the account, and on its null the grid
+            // user. A pair from either sets `IsUnknownUser` false, which 1081
+            // answers as true; both missing leaves it true and the send is not
+            // made. The group leg has no such fall-through (6983-6997).
+            let Some(account) = &self.account else {
+                return None;
+            };
+            if let Some(pair) = account.account_name(scope, owner).await {
+                return Some(pair);
+            }
+            match &self.grid_user {
+                Some(grid_user) => grid_user.grid_user_name(owner).await,
                 None => None,
             }
         })
@@ -277,11 +376,13 @@ mod tests {
     const SCOPE: Uuid = Uuid::from_u128(0x0000_0000_0000_0000_0000_0000_0368_0021);
     const OWNER: Uuid = Uuid::from_u128(0x0000_0000_0000_0000_0000_0000_0368_0022);
     const GROUP: Uuid = Uuid::from_u128(0x0000_0000_0000_0000_0000_0000_0368_0023);
+    const ACCOUNT_URI: &str = "http://127.0.0.1:9000/";
+    const GRID_USER_URI: &str = "http://127.0.0.1:9001/";
 
-    /// A reach that holds one group and one account and answers false for
-    /// anything else, and records which leg each call took.
+    /// A reach that holds one group, one account and one grid user and answers
+    /// false for anything else, and records which leg each call took.
     ///
-    /// Four gates, each standing for a way `owner_name` could get the pin wrong
+    /// Five gates, each standing for a way `owner_name` could get the pin wrong
     /// and still answer something:
     ///
     /// - the group leg is taken only when `owner == group`, so a dispatch that
@@ -296,12 +397,19 @@ mod tests {
     /// - the scope rides the account call, so a `owner_name` that lost it reads
     ///   as a miss: the seeded account answers only for `SCOPE`, and the pin's
     ///   `GetUserAccount` takes the scope as its first argument (1024).
+    /// - the grid user is read **only** where the account answered null, so a
+    ///   reach that read it first — or read it for a resident this grid holds —
+    ///   reads as the visitor's pair instead of the account's. The seeded grid
+    ///   user is present beside the seeded account in every case so that read
+    ///   would be visible.
     #[derive(Default)]
     struct Seeded {
         group: Option<String>,
         account: Option<(String, String)>,
+        grid_user: Option<(String, String)>,
         group_calls: std::sync::atomic::AtomicUsize,
         account_calls: std::sync::atomic::AtomicUsize,
+        grid_user_calls: std::sync::atomic::AtomicUsize,
         scoped: std::sync::atomic::AtomicBool,
     }
 
@@ -334,19 +442,30 @@ mod tests {
         }
     }
 
-    /// A reach over one `Seeded`, both legs of it the same object, so the
-    /// counters and the values an assertion reads are the same pair of cells.
-    /// Each flag is the leg the reach installs: a leg left out is the region
-    /// that has no groups connector or no account URI.
+    impl GridUserRecords for Seeded {
+        fn grid_user_name(&self, owner: Uuid) -> OwnerNameFuture<'_, Option<(String, String)>> {
+            use std::sync::atomic::Ordering;
+            self.grid_user_calls.fetch_add(1, Ordering::SeqCst);
+            let answer = (owner == OWNER).then(|| self.grid_user.clone()).flatten();
+            Box::pin(std::future::ready(answer))
+        }
+    }
+
+    /// A reach over one `Seeded`, every leg of it the same object, so the
+    /// counters and the values an assertion reads are the same cells. Each flag
+    /// is the leg the reach installs: a leg left out is the region that has no
+    /// groups connector, no account URI, or no grid user service behind one.
     fn seeded(
         seed: Seeded,
         with_group: bool,
         with_account: bool,
+        with_grid_user: bool,
     ) -> (Arc<OwnerNameReach>, Arc<Seeded>) {
         let seed = Arc::new(seed);
         let reach = Arc::new(OwnerNameReach {
             groups: with_group.then(|| Arc::clone(&seed) as Arc<dyn GroupRecords>),
             account: with_account.then(|| Arc::clone(&seed) as Arc<dyn AccountRecords>),
+            grid_user: with_grid_user.then(|| Arc::clone(&seed) as Arc<dyn GridUserRecords>),
         });
         (reach, seed)
     }
@@ -383,7 +502,7 @@ mod tests {
             account: Some(("Nora".to_owned(), "Present".to_owned())),
             ..Seeded::default()
         };
-        let (reach, seed) = seeded(seed, true, true);
+        let (reach, seed) = seeded(seed, true, true, true);
 
         let answer = reach.owner_name(SCOPE, GROUP, GROUP).await;
 
@@ -414,7 +533,7 @@ mod tests {
             account: Some(("Nora".to_owned(), "Present".to_owned())),
             ..Seeded::default()
         };
-        let (reach, seed) = seeded(seed, true, true);
+        let (reach, seed) = seeded(seed, true, true, true);
 
         let answer = reach.owner_name(SCOPE, GROUP, GROUP).await;
 
@@ -429,17 +548,21 @@ mod tests {
         );
     }
 
-    /// A resident-owned root answers the account's pair, and the group leg is
-    /// not read: the pin's `else` at 6991-6992. The scope is `SCOPE`, which the
-    /// seeded account answers only for.
+    /// A resident-owned root answers the account's pair, and neither the group
+    /// leg nor the grid user leg is read: the pin's `else` at 6991-6992, and
+    /// 1032's `HasGridUserTried = true` skipping 1040's leg for a successful
+    /// account read. The scope is `SCOPE`, which the seeded account answers only
+    /// for, and the seeded grid user is present beside it so that a reach which
+    /// read the grid user first would answer the visitor's pair here.
     #[tokio::test]
     async fn an_individual_root_answers_the_accounts_pair() {
         let seed = Seeded {
             group: Some("Test Group".to_owned()),
             account: Some(("Nora".to_owned(), "Present".to_owned())),
+            grid_user: Some(("Bob.Jones".to_owned(), "@other.example:443".to_owned())),
             ..Seeded::default()
         };
-        let (reach, seed) = seeded(seed, true, true);
+        let (reach, seed) = seeded(seed, true, true, true);
 
         let answer = reach.owner_name(SCOPE, OWNER, GROUP).await;
 
@@ -453,18 +576,26 @@ mod tests {
             0,
             "the individual leg read the group, which 6991-6992's else does not do"
         );
+        assert_eq!(
+            seed.grid_user_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "the individual leg read the grid user for a resident the account holds, \
+             which 1040's `!HasGridUserTried` does not do"
+        );
         assert!(
             seed.scoped.load(std::sync::atomic::Ordering::SeqCst),
             "the account call lost the scope, which 1024's first argument carries"
         );
     }
 
-    /// An account the service does not answer sends nothing: `GetUser`'s
-    /// `!IsUnknownUser` at 1081 over a null `GetUserAccount` (1024-1035), and
-    /// the awaiting-resident escape (1106-1109) unreachable on a first call.
+    /// An account the service does not answer sends nothing when the grid user
+    /// answers nothing either: `GetUser`'s `!IsUnknownUser` at 1081 over a null
+    /// `GetUserAccount` (1024-1035) and a null `GetGridUserInfo` (1047), and the
+    /// awaiting-resident escape (1106-1109) unreachable on a first call.
     #[tokio::test]
     async fn an_account_the_service_does_not_hold_answers_false() {
-        let (reach, _seed) = seeded(Seeded::default(), false, true);
+        let (reach, _seed) = seeded(Seeded::default(), false, true, true);
 
         let answer = reach.owner_name(SCOPE, OWNER, GROUP).await;
 
@@ -474,14 +605,86 @@ mod tests {
         );
     }
 
+    /// The grid user leg, and the two shapes 1055-1070 resolves it to. This is
+    /// the review's FIX: a resident of another grid is a valid identity, not a
+    /// miss, and the seated recipient receives the box under the visitor's name
+    /// and the home host's `@host:port` rather than nothing.
+    #[tokio::test]
+    async fn a_grid_user_the_account_does_not_hold_answers_its_pair() {
+        let seed = Seeded {
+            grid_user: Some(("Bob.Jones".to_owned(), "@other.example:443".to_owned())),
+            ..Seeded::default()
+        };
+        let (reach, seed) = seeded(seed, false, true, true);
+
+        let answer = reach.owner_name(SCOPE, OWNER, GROUP).await;
+
+        assert_eq!(
+            answer,
+            Some(("Bob.Jones".to_owned(), "@other.example:443".to_owned())),
+            "1065-1069's pair did not come back for a resident of another grid"
+        );
+        assert_eq!(
+            seed.account_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "1024's account read was not made before the grid user's"
+        );
+        assert_eq!(
+            seed.grid_user_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "1045's grid user read was not made after the account's null"
+        );
+    }
+
+    /// A grid user this grid holds answers its own first and last (1055-1062),
+    /// and the leg is read for the individual branch only: a group-owned root
+    /// answers the group record and reads neither service, which
+    /// `a_group_owned_root_answers_the_empty_first_name_and_the_group_name`
+    /// pins for the account. Both legs are seeded here so the count says which
+    /// was read.
+    #[tokio::test]
+    async fn the_grid_user_leg_is_behind_the_individual_branch_alone() {
+        let seed = Seeded {
+            group: Some("Test Group".to_owned()),
+            grid_user: Some(("Ann".to_owned(), "Smith".to_owned())),
+            ..Seeded::default()
+        };
+        let (reach, seed) = seeded(seed, true, true, true);
+
+        assert_eq!(
+            reach.owner_name(SCOPE, GROUP, GROUP).await,
+            Some((String::new(), "Test Group".to_owned()))
+        );
+        assert_eq!(
+            seed.grid_user_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "the group leg read the grid user, which 6977-6990 does not do"
+        );
+
+        let answer = reach.owner_name(SCOPE, OWNER, GROUP).await;
+        assert_eq!(
+            answer,
+            Some(("Ann".to_owned(), "Smith".to_owned())),
+            "1057-1058's pair did not come back for a resident of this grid"
+        );
+        assert_eq!(
+            seed.grid_user_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+    }
+
     /// A region with neither client installs no reach, and a reach built over
     /// one missing leg answers false for that leg alone: 6980's `groups is not
     /// null` and the null `World.UserAccountService` at 1024. The group leg's
     /// miss does not borrow the account's client, and the account's miss does
-    /// not borrow the group's.
+    /// not borrow the group's or the grid user's — the last because 1040's leg
+    /// is never reached on a region whose 1024 read faults (TB426).
     #[tokio::test]
     async fn a_missing_client_answers_its_own_leg_false_and_no_other() {
-        let (no_groups, _) = seeded(Seeded::default(), false, true);
+        let (no_groups, _) = seeded(Seeded::default(), false, true, true);
         assert_eq!(
             no_groups.owner_name(SCOPE, GROUP, GROUP).await,
             None,
@@ -492,15 +695,22 @@ mod tests {
             "a reach with an account leg read as uninstalled"
         );
 
-        let (no_account, _) = seeded(Seeded::default(), true, false);
+        let (no_account, no_account_seed) = seeded(Seeded::default(), true, false, false);
         assert_eq!(
             no_account.owner_name(SCOPE, OWNER, GROUP).await,
             None,
             "a region with no account URI answered the individual leg"
         );
+        assert_eq!(
+            no_account_seed
+                .grid_user_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "a region with no account service read the grid user behind 1024's fault"
+        );
         assert!(no_account.installed());
 
-        let (neither, _) = seeded(Seeded::default(), false, false);
+        let (neither, _) = seeded(Seeded::default(), false, false, false);
         assert!(
             !neither.installed(),
             "a reach with no client read as installed, which would install a reach that \
@@ -517,14 +727,55 @@ mod tests {
     /// installed beside it.
     #[test]
     fn an_empty_account_uri_installs_no_leg() {
-        let none = OwnerNameReach::new(None, Some(""));
+        let home = GridHome::default();
+        let none = OwnerNameReach::new(None, Some(""), GRID_USER_URI, &home);
         assert!(
             !none.installed(),
             "an empty account URI installed a leg, which would spend a request on no service"
         );
+        assert!(
+            none.grid_user.is_none(),
+            "an empty account URI installed the grid user leg behind 1024's fault"
+        );
 
-        let uri = OwnerNameReach::new(None, Some("http://127.0.0.1:9000/"));
+        let uri = OwnerNameReach::new(None, Some(ACCOUNT_URI), GRID_USER_URI, &home);
         assert!(uri.installed(), "a set account URI installed no leg");
+        assert!(
+            uri.grid_user.is_some(),
+            "a set account URI installed no grid user leg beside it"
+        );
+    }
+
+    /// The grid user leg's own gate, and the one place it is installed: behind
+    /// the account leg, so a reach with no account service holds none — the pin
+    /// never reaches 1045 on such a region, because 1024's unguarded read faults
+    /// first and [TB426](../../../docs/tranquillity-bugs/tb426-getuser-reads-the-account-service-unguarded.md)
+    /// records it. A set URI installs the leg beside a set account URI.
+    ///
+    /// Both URIs are required or optional in a shipped config already
+    /// (`config.rs` 934 requires the grid user's and leaves the account's), so
+    /// what this pins is the reach's own gating and not a region the start runs.
+    #[test]
+    fn an_empty_grid_user_uri_installs_no_leg() {
+        let home = GridHome::default();
+        let account_only = OwnerNameReach::new(None, Some(ACCOUNT_URI), "", &home);
+        assert!(account_only.installed());
+        assert!(
+            account_only.grid_user.is_none(),
+            "an empty grid user URI installed a leg that can never answer"
+        );
+
+        let both = OwnerNameReach::new(None, Some(ACCOUNT_URI), GRID_USER_URI, &home);
+        assert!(
+            both.grid_user.is_some(),
+            "a set grid user URI installed no leg behind the account's"
+        );
+
+        let no_account = OwnerNameReach::new(None, None, GRID_USER_URI, &home);
+        assert!(
+            no_account.grid_user.is_none(),
+            "a reach with no account service installed the grid user leg behind 1024's fault"
+        );
     }
 
     /// The groups leg's own gate, both sides of it: `SceneObjectGroup.cs` 6980's
@@ -544,13 +795,14 @@ mod tests {
     /// it.
     #[test]
     fn a_groups_connector_installs_its_leg_only_when_it_answered_its_gates() {
+        let home = GridHome::default();
         let shipped = GroupsClient::default();
         assert!(
             !shipped.registered(),
             "the shipped default read as a connector that answered its setup gates"
         );
         assert!(
-            !OwnerNameReach::new(Some(&shipped), None).installed(),
+            !OwnerNameReach::new(Some(&shipped), None, "", &home).installed(),
             "an unregistered groups connector installed a leg that can never answer"
         );
 
@@ -567,7 +819,7 @@ mod tests {
              below would pass for the wrong reason"
         );
         assert!(
-            OwnerNameReach::new(Some(&groups), None).installed(),
+            OwnerNameReach::new(Some(&groups), None, "", &home).installed(),
             "a registered groups connector installed no leg"
         );
     }
