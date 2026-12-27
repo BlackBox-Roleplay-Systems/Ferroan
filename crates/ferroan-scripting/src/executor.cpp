@@ -3494,9 +3494,11 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
         // `handler_killed` reports the kill code (3) and the region start
         // answers this text and not the engine's generic "runtime error",
         // then unwind with the same text. The engine's `luaL_error` is a void
-        // longjmp (lualib.h 7). The slot carries no block on this status and
-        // the free is a no-op there; the drain below is not, and Q505 added it
-        // to the arm this branch had not yet split.
+        // longjmp (lualib.h 7). The slot carries a block only when the frame
+        // answered this status after a shout it had already spoken inside the
+        // call, and the free below is a no-op on every other refusal; the
+        // drain is not, and Q505 added it to the arm this branch had not yet
+        // split.
         //
         // Q546 is the first scene binding the OSSL gate refuses and so the
         // first this branch runs: every scene answer in the tree before it was
@@ -3510,6 +3512,15 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
         // frame's full-check refusals — the stamps' `OsslCheck(TlLow, ...)` —
         // and every other `SceneAnswer::Failed`. `handler_killed` reads both
         // kill markers, so the two cases answer the region pair alike.
+        //
+        // A refusal the frame answered after the pin had already spoken inside
+        // the call carries that shout in the slot (Q502's review): it is spoken
+        // here, before the blocks are freed and before the raise, because on
+        // the pin the `ShoutError` ran at 7701 through 662 and the exception
+        // left `case PRIM_TYPE` at 8398. A refusal with nothing spoken leaves
+        // the slot empty, `scene_answer_pause` speaks nothing and sets no sleep,
+        // and the free below is still the no-op it was.
+        scene_answer_pause(L, top, &result);
         ferroan_scene_free_result(&result);
         // The drain covers a list argument's arena the raise would
         // otherwise cross. This arm is Q546's: the gate refuses the three

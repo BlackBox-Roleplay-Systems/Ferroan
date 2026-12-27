@@ -29918,9 +29918,10 @@ impl Scene {
         );
         let walk_shout = match &end {
             crate::prim_params::SetWalkEnd::Shouted(stop) => Some(script_error_shout(&stop.body())),
-            // A thrown rule rides the kill below, not a shout: on the pin the
-            // exception left the syscall and stopped the script before any shout
-            // could ride an answer the call never gave.
+            // A thrown rule carries no walk shout of its own: on the pin the
+            // exception left the syscall and stopped the script before the walk
+            // could speak. What a rule spoke before it threw rides the kill
+            // below and not this arm.
             crate::prim_params::SetWalkEnd::Done
             | crate::prim_params::SetWalkEnd::Threw(_)
             | crate::prim_params::SetWalkEnd::Capped { .. } => None,
@@ -29951,8 +29952,19 @@ impl Scene {
             // sit outside any `try`/`catch`, so the exception left
             // `SetPrimParams` and its caller stopped the script
             // (`PhloxExecutionScheduler.cs` 1441-1449), the same kill a divide by
-            // zero raises. The rules after it never run.
-            crate::prim_params::SetWalkEnd::Threw(message) => SceneAnswer::Failed(message.into()),
+            // zero raises. The rules after it never run. A rule that spoke before
+            // it threw — the projector's missing texture at 7701, which runs
+            // through 662 and then lets 8398 raise — carries that one shout with
+            // the kill, so the diagnostic the pin already issued is not lost to
+            // the termination that follows it. `record_shout` kept the first, and
+            // the recorded case speaks the one warning and then the kill.
+            crate::prim_params::SetWalkEnd::Threw(message) => match shout {
+                Some(shout) => SceneAnswer::FailedShouted {
+                    shout,
+                    message: message.into(),
+                },
+                None => SceneAnswer::Failed(message.into()),
+            },
         }
     }
 

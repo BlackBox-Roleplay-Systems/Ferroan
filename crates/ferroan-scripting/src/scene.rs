@@ -334,8 +334,9 @@ pub struct SceneCall {
 }
 
 /// What the bridge answered: a value, a value with the pause or the shout
-/// the pin's body runs inside the call, or a refusal whose text stops the
-/// script the way the pin's kill stops it.
+/// the pin's body runs inside the call, a refusal whose text stops the
+/// script the way the pin's kill stops it, or a refusal with the shout the
+/// pin spoke inside the call before it threw.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SceneAnswer {
     /// The frame's answer.
@@ -373,6 +374,23 @@ pub enum SceneAnswer {
     },
     /// The frame refused the call.
     Failed(Cow<'static, str>),
+    /// The frame refused the call after the pin had already spoken inside it:
+    /// `shout` the DEBUG_CHANNEL text the pin's `ShoutError` ran before the
+    /// exception left the syscall, cut and prefixed the way [`Self::ValueDelayed`]'s
+    /// is, and `message` the refusal's text. The shim speaks the shout and then
+    /// raises the kill, the order the pin's bodies run in — the projector's
+    /// missing texture speaks at `LSLSystemAPI.cs` 7701 through 662 and
+    /// `case PRIM_TYPE`'s conversion throws at 8398 — so a diagnostic the call
+    /// already issued is not lost to the termination that follows it. A refusal
+    /// with nothing spoken before it rides [`Self::Failed`].
+    FailedShouted {
+        /// The shout the call ran before the refusal, cut and prefixed as the
+        /// pin cuts and prefixes it.
+        shout: String,
+        /// The refusal's text, which stops the script the way [`Self::Failed`]'s
+        /// does.
+        message: Cow<'static, str>,
+    },
 }
 
 /// The scene-call answerer. The region frame installs one on the script
