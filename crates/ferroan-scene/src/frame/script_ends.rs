@@ -34,9 +34,13 @@ use ferroan_scripting::StatsError;
 /// iteration. The list stays inside `MAX_PENDING_SCRIPT_ENDS` across that
 /// retry — the put-back is merged under the bound, not added to it — so an end
 /// that does not fit is refused through `script.exit-pending` and the older
-/// end is the one that stays. None is waited for either way. A thread that has
-/// stopped takes [`StatsError::Closed`]: the region is closing, the sessions go
-/// with it and the frame's own release has already run.
+/// end is the one that stays. That bound is the backlog's and not the batch's:
+/// the store records a departure's ends whole, so a group holding more script
+/// rows than the bound posts all of them here on a thread that is taking
+/// commands, and only a refused post can leave an end behind. None is waited
+/// for either way. A thread that has stopped takes [`StatsError::Closed`]: the
+/// region is closing, the sessions go with it and the frame's own release has
+/// already run.
 pub(super) fn drain_script_ends(scene: &mut Scene) {
     let ends = scene.objects.take_script_ends();
     if ends.is_empty() {

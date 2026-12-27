@@ -1928,15 +1928,22 @@ pub(crate) struct GroupSpan {
 /// for itself.
 pub(crate) type ScriptEnd = (u32, Uuid);
 
-/// The most script ends the store will hold for the frame's drain (Q841). The
-/// frame drains the list in the iteration the end arrived in and retries an
-/// entry the script thread's command queue refused, so the list is empty in a
-/// region whose script thread is running; a hit means the thread has taken no
-/// command at all while the region kept removing objects, and `refuse` reports
-/// it through [`ferroan_diag::SCRIPT_EXIT_PENDING`]. The bound is a capacity
-/// and not a rule, and a hit degrades the same way the physics camera's
-/// backlog does: the object has already left, the end of its scripts does not,
-/// and the readout says so.
+/// The most script ends the store holds as a *backlog* for the frame's drain
+/// (Q841). The bound is not on what one departure records: [`Self::record_script_ends`]
+/// takes a batch whole, because the frame drains the list in the iteration the
+/// end arrived in, so a batch is work in flight and not a backlog, and because
+/// the pin posts the same rows whole — `RemoveScriptInstances`
+/// (`SceneObjectPartInventory.cs` 413-429 at Pin10 `7dbaf74dd6`) walks
+/// `m_scripts`, which `gatherScriptsAndQueryStates` (294-302) fills from every
+/// `InvType == LSL` item, so a linkset's batch is its own row count and no
+/// figure bounds it. The bound is on what *stays*: [`Self::push_script_ends`]
+/// merges a batch the script thread refused back under it, and that is the one
+/// path that can grow the list across frames. A hit there means the thread has
+/// taken no command while the region kept removing objects, and `refuse`
+/// reports it through [`ferroan_diag::SCRIPT_EXIT_PENDING`]. The bound is a
+/// capacity and not a rule, and a hit degrades the same way the physics
+/// camera's backlog does: the object has already left, the end of its scripts
+/// does not, and the readout says so.
 pub(crate) const MAX_PENDING_SCRIPT_ENDS: usize = 64;
 
 #[derive(Default)]
@@ -9383,29 +9390,23 @@ impl StoredScene {
         true
     }
 
-    /// Record script ends for the frame's drain (Q841). A list at
-    /// [`MAX_PENDING_SCRIPT_ENDS`] refuses what is left of the batch and
-    /// reports [`ferroan_diag::SCRIPT_EXIT_PENDING`]: the bound is a capacity
-    /// against a script thread that has stopped taking commands, and the
-    /// readout is what says the region has reached it.
+    /// Record script ends for the frame's drain (Q841). The batch goes in
+    /// whole and nothing in it is refused. The frame drains the list in the
+    /// iteration the end arrived in, so a departure's ends are work in flight
+    /// and not a backlog, and refusing the rows past
+    /// [`MAX_PENDING_SCRIPT_ENDS`] would leave those scripts running with their
+    /// timers, listens and taken controls — the fault this row exists to
+    /// remove — on a healthy thread and for any group bigger than the bound.
+    /// The pin raises `RemoveScript` for every LSL row of every part the same
+    /// way, so the batch is the group's own row count and there is no figure
+    /// to size a cap against. [`Self::push_script_ends`] is where the bound
+    /// bites, on the ends a refused post puts back.
     fn record_script_ends(&self, ends: impl Iterator<Item = ScriptEnd>) {
         let mut pending = self
             .script_pending
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        for end in ends {
-            if pending.len() >= MAX_PENDING_SCRIPT_ENDS {
-                refuse(
-                    ferroan_diag::SCRIPT_EXIT_PENDING,
-                    Kind::Hard,
-                    MAX_PENDING_SCRIPT_ENDS as u64,
-                    pending.len() as u64 + 1,
-                    "script exit",
-                );
-                continue;
-            }
-            pending.push_back(end);
-        }
+        pending.extend(ends);
     }
 
     /// Take every recorded script end, in the order they were recorded, for
@@ -9444,20 +9445,27 @@ impl StoredScene {
     /// order they came out, so the script thread sees them before any end
     /// recorded since (Q841).
     ///
-    /// The put-back is inside [`MAX_PENDING_SCRIPT_ENDS`] and not on top of
-    /// it. [`Self::take_script_ends`] empties the list before the frame posts,
+    /// This is the one place [`MAX_PENDING_SCRIPT_ENDS`] bites. A post that
+    /// comes back refused is the only way an end stays on the list across a
+    /// frame, so this is the only way the list can grow without limit, and the
+    /// bound is here and nowhere else: [`Self::record_script_ends`] takes a
+    /// batch whole, and a region whose script thread is taking commands loses
+    /// no end however large its departures are.
+    ///
+    /// The put-back is inside the bound and not on top of it.
+    /// [`Self::take_script_ends`] empties the list before the frame posts,
     /// and the store is shared: the buy worker and the other contents doors
     /// reach [`Self::remove_task_items`] while the frame holds the batch, so
-    /// ends recorded in the meantime have already filled the list to the bound.
-    /// Putting the batch back in front of them without counting it would carry
-    /// the list to twice the bound, and a wedged script thread would grow it by
-    /// the bound every frame with the readout never firing on the batch itself.
+    /// ends recorded in the meantime are already on the list. Putting the
+    /// batch back in front of them without counting it would carry the list to
+    /// twice what the two halves hold, and a wedged script thread would grow
+    /// it by the batch every frame with the readout never firing on the batch
+    /// itself.
     ///
     /// So the two are merged under one bound: the put-back batch leads, being
     /// the older ends, and what was recorded since fills what is left. An end
     /// that does not fit is refused through [`ferroan_diag::SCRIPT_EXIT_PENDING`]
-    /// with the same readout the record side gives, one per end, and the older
-    /// end is the one that stays to be retried.
+    /// one per end, and the older end is the one that stays to be retried.
     pub(crate) fn push_script_ends(&self, ends: Vec<ScriptEnd>) {
         if ends.is_empty() {
             return;
@@ -17587,31 +17595,90 @@ mod script_end_tests {
         );
     }
 
-    /// The bound: the list holds [`MAX_PENDING_SCRIPT_ENDS`] ends and refuses
-    /// what is left of a batch past it, reporting
-    /// [`ferroan_diag::SCRIPT_EXIT_PENDING`]. The bound is a capacity against a
-    /// script thread that has stopped taking commands, so what it guards is
-    /// that the list cannot grow without limit; the readout is the region's
-    /// answer to an operator who reaches it.
+    /// A recorded batch is not capped: [`MAX_PENDING_SCRIPT_ENDS`] is the
+    /// backlog's bound and bites on the put-back alone
+    /// (`the_put_back_is_merged_under_the_bound`), so a batch larger than it
+    /// goes in whole and the drain sees all of it. Truncating a batch at
+    /// record time is what left the scripts past the bound running with their
+    /// timers, listens and taken controls on a healthy thread.
     #[test]
-    fn the_pending_list_is_bounded() {
+    fn a_batch_larger_than_the_bound_is_recorded_whole() {
         let (scene, local, _script, _note) = scene_with_rows();
-        let ends: Vec<ScriptEnd> = (0..(MAX_PENDING_SCRIPT_ENDS as u128 + 6))
+        let ends: Vec<ScriptEnd> = (0..(MAX_PENDING_SCRIPT_ENDS as u128 + 20))
             .map(|index| (local, Uuid::from_u128(0x841_1000 + index)))
             .collect();
-        scene.record_script_ends(ends.clone().into_iter());
-        let drained = scene.take_script_ends();
+        scene.record_script_ends(ends.iter().copied());
         assert_eq!(
-            drained.len(),
-            MAX_PENDING_SCRIPT_ENDS,
-            "the list holds the bound and no more"
+            scene.take_script_ends(),
+            ends,
+            "the whole batch is recorded and drained, past the bound"
         );
+    }
+
+    /// The same, through the door a departure uses: `remove_group` records one
+    /// end per LSL row of every part, and a group holding more rows than
+    /// [`MAX_PENDING_SCRIPT_ENDS`] records every one of them — including the
+    /// rows past the bound, which is where a linkset's running scripts can sit.
+    /// The pin walks the same rows, `RemoveScriptInstances`
+    /// (`SceneObjectPartInventory.cs` 413-429 at Pin10 `7dbaf74dd6`) over
+    /// `m_scripts`, which `gatherScriptsAndQueryStates` (294-302) fills from
+    /// every `InvType == LSL` item, so the batch is the group's own row count
+    /// and the last row's end is the one a cap would have dropped.
+    #[test]
+    fn a_group_holding_more_script_rows_than_the_bound_ends_every_one() {
+        // The root carries the bound's worth and six more, and the child
+        // carries the last, so the walk crosses parts and the end past the
+        // bound is the child's.
+        let total = MAX_PENDING_SCRIPT_ENDS + 7;
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(1);
+        let mut child = crate::xml::blank_part();
+        child.uuid = Uuid::from_u128(2);
+        let ids: Vec<Uuid> = (0..total as u128)
+            .map(|index| Uuid::from_u128(0x841_2000 + index))
+            .collect();
+        for (index, item) in ids.iter().enumerate() {
+            let part = if index + 1 == total {
+                &mut child
+            } else {
+                &mut root
+            };
+            part.items.push(script_row(*item, "script"));
+        }
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
+        assert!(
+            scene.remove_group(root_id),
+            "the group holding every row leaves the scene"
+        );
+        let taken = scene.take_script_ends();
         assert_eq!(
-            drained,
-            ends.into_iter()
-                .take(MAX_PENDING_SCRIPT_ENDS)
-                .collect::<Vec<_>>(),
-            "the bound keeps the first ends and drops the rest of the batch"
+            taken.len(),
+            total,
+            "every LSL row of every part is recorded, bound or not"
+        );
+        assert_eq!(taken[0], (root_id, ids[0]), "the batch is in walk order");
+        assert_eq!(
+            taken[total - 1],
+            (child_id, ids[total - 1]),
+            "the last row is the child's, past the bound a cap would have cut at"
         );
     }
 

@@ -23,6 +23,10 @@
 //! without a copy, and `derez_take` with a copy — the same three the
 //! `DeRezDelete` and `DeRezTake` inbound messages raise.
 //!
+//! The fourth run drives the same delete over a linkset holding more script
+//! rows than the store's pending bound, with one speaker in the root's first
+//! row and one in the child's last, and asks whether both end.
+//!
 //! The verdicts, and what a wrong implementation does instead:
 //!
 //! - delete and take: the script thread's own record of the session — read
@@ -40,6 +44,10 @@
 //!   sessions never drop and the run fails on the bound; the window behind
 //!   that bound would carry the object's line still, which is the say witness
 //!   the bound stands in for.
+//! - the crowd run: both of its speakers end. A record side that truncated a
+//!   departure's batch at the pending bound ends the early one and leaves the
+//!   late one — the row past the bound — held by the thread and still saying
+//!   its line, which is the fault the bound's own size used to cause.
 //!
 //! Nothing here calls the inner function. The departure rides the frame's
 //! inbound queue and the end rides the store's queue into the frame's own
@@ -101,6 +109,36 @@ const SUBJECT_AT: [f32; 3] = [128.0, 130.0, 25.0];
 const NEIGHBOUR_AT: [f32; 3] = [132.0, 130.0, 25.0];
 const AGENT_AT: [f32; 3] = [128.0, 128.0, 25.0];
 
+/// The second run's ids, in the row's own 0x841 block and past the first
+/// run's, so no two runs in the tree share one. Its agent owns the linkset, as
+/// the first run's does, because `DeleteRights::default()` carries no god,
+/// group or friend power and the delete answers `own`.
+const CROWD_AGENT: u128 = 0x841_000B;
+const CROWD_ROOT_UUID: u128 = 0x841_0501;
+const CROWD_CHILD_UUID: u128 = 0x841_0502;
+const CROWD_EARLY_ITEM: u128 = 0x841_0503;
+const CROWD_EARLY_ASSET: u128 = 0x841_0504;
+const CROWD_LATE_ITEM: u128 = 0x841_0505;
+const CROWD_LATE_ASSET: u128 = 0x841_0506;
+/// The bases of the rows the region never starts, so the linkset's seventy-odd
+/// rows share no uuid with the two it starts or with the first run's.
+const CROWD_INERT_ITEM: u128 = 0x841_0600;
+const CROWD_INERT_ASSET: u128 = 0x841_0700;
+const CROWD_AT: [f32; 3] = [140.0, 130.0, 25.0];
+const CROWD_CHILD_AT: [f32; 3] = [141.5, 130.0, 25.0];
+
+/// The lines the second run's two speakers say, each its own so neither can
+/// stand in for the other.
+const CROWD_EARLY_LINE: &str = "kappa";
+const CROWD_LATE_LINE: &str = "lambda";
+
+/// The LSL rows the root holds that the region never starts. More than
+/// `MAX_PENDING_SCRIPT_ENDS` — 64, at `crates/ferroan-scene/src/stored_scene.rs`
+/// — so the group's walk, which answers the live parts root first and the rows
+/// of each part in order, puts the child's row past the bound a record side
+/// would have truncated at.
+const CROWD_INERT_ROWS: usize = 70;
+
 /// The subject's own line and the neighbour's: every assertion counts one of
 /// them, so the two objects cannot stand in for each other.
 const SUBJECT_LINE: &str = "alpha";
@@ -141,33 +179,12 @@ fn speaker(line: &str) -> String {
     )
 }
 
-/// The placed prim a speaker rezzes into, as the region's own tests build
-/// theirs: the owner, the default shape, no scale, the run's name and UUID,
-/// at the run's position with an identity rotation and no velocity, and one
-/// running LSL item.
-///
-/// The masks are the copyable object's, not `blank_part`'s zeros: the owner's
-/// and the base masks carry the effective bits and the item's own permissions
-/// carry them too, because `LinksetPermissions::from_parts` intersects every
-/// non-landmark inventory row's `current_permissions` into the owner's mask
-/// (`client_flags.rs` 118-155). With zeros the owner's effective mask has no
-/// `PERM_COPY`, `can_copy` refuses, and a take copy is denied by
-/// `ActionPermissions::allows` (`object_permissions.rs` 261) — which leaves the
-/// prim in the scene exactly as an admitted one does, so the leg would pass on
-/// a refusal. `Take` and `Delete` answer `own` before the mask is read, so
-/// only the copy leg needs them.
-fn scripted_part(uuid: u128, item: u128, asset: u128, at: [f32; 3], name: &str) -> ObjectPart {
-    let mut part = blank_part();
-    part.uuid = Uuid::from_u128(uuid);
-    part.owner_id = Uuid::from_u128(PRIM_OWNER);
-    part.name = name.to_owned();
-    part.group_position = at;
-    part.velocity = [0.0; 3];
-    part.rotation = [0.0, 0.0, 0.0, 1.0];
-    part.owner_mask = PERM_ALL_AND_EXPORT;
-    part.base_mask = PERM_ALL_AND_EXPORT;
-    part.next_owner_mask = PERM_ALL_EFFECTIVE;
-    part.items.push(InventoryItem {
+/// One LSL row of a placed prim. `running` carries the flag the start door
+/// re-reads off the stored item and answers `Stopped` on when it is false, so
+/// a row the region never started is built with it false and is not anyone's
+/// subject.
+fn lsl_row(item: u128, asset: u128, running: bool) -> InventoryItem {
+    InventoryItem {
         item_id: Uuid::from_u128(item),
         parent_part_id: Uuid::nil(),
         asset_id: Uuid::from_u128(asset),
@@ -189,11 +206,58 @@ fn scripted_part(uuid: u128, item: u128, asset: u128, at: [f32; 3], name: &str) 
         group_permissions: PERM_ALL_EFFECTIVE,
         flags: 0,
         experience_id: Uuid::nil(),
-        running: true,
+        running,
         perms_granter: Uuid::nil(),
         perms_mask: 0,
-    });
+    }
+}
+
+/// The placed prim the runs' scripts rezz into, as the region's own tests build
+/// theirs: the owner, the default shape, no scale, the run's name and UUID, at
+/// the run's position with an identity rotation and no velocity, and `items` as
+/// its contents.
+///
+/// The masks are the copyable object's, not `blank_part`'s zeros: the owner's
+/// and the base masks carry the effective bits and the item's own permissions
+/// carry them too, because `LinksetPermissions::from_parts` intersects every
+/// non-landmark inventory row's `current_permissions` into the owner's mask
+/// (`client_flags.rs` 118-155). With zeros the owner's effective mask has no
+/// `PERM_COPY`, `can_copy` refuses, and a take copy is denied by
+/// `ActionPermissions::allows` (`object_permissions.rs` 261) — which leaves the
+/// prim in the scene exactly as an admitted one does, so the leg would pass on
+/// a refusal. `Take` and `Delete` answer `own` before the mask is read, so
+/// only the copy leg needs them.
+fn placed_part(
+    uuid: u128,
+    owner: u128,
+    at: [f32; 3],
+    name: &str,
+    items: Vec<InventoryItem>,
+) -> ObjectPart {
+    let mut part = blank_part();
+    part.uuid = Uuid::from_u128(uuid);
+    part.owner_id = Uuid::from_u128(owner);
+    part.name = name.to_owned();
+    part.group_position = at;
+    part.velocity = [0.0; 3];
+    part.rotation = [0.0, 0.0, 0.0, 1.0];
+    part.owner_mask = PERM_ALL_AND_EXPORT;
+    part.base_mask = PERM_ALL_AND_EXPORT;
+    part.next_owner_mask = PERM_ALL_EFFECTIVE;
+    part.items = items;
     part
+}
+
+/// The placed prim a speaker rezzes into: one running LSL item, owned by the
+/// first run's agent.
+fn scripted_part(uuid: u128, item: u128, asset: u128, at: [f32; 3], name: &str) -> ObjectPart {
+    placed_part(
+        uuid,
+        PRIM_OWNER,
+        at,
+        name,
+        vec![lsl_row(item, asset, true)],
+    )
 }
 
 /// The frame: the two groups, side by side, and nothing else. The script
@@ -226,6 +290,50 @@ fn two_speaker_frame() -> Arc<TerrainFrame> {
                     )],
                 },
             ]),
+            None,
+        )
+        .unwrap(),
+    )
+}
+
+/// The second run's frame: one two-part linkset and nothing else. The root
+/// holds the early speaker in its first row and `CROWD_INERT_ROWS` rows the
+/// region never starts, and the child holds the late speaker. The group's walk
+/// answers the live parts root first (`StoredScene::group_parts`) and the rows
+/// of each part in order, so the late speaker's row is the last in it and sits
+/// past `MAX_PENDING_SCRIPT_ENDS`, while the early speaker's is the first.
+fn crowd_frame() -> Arc<TerrainFrame> {
+    let mut root_rows = vec![lsl_row(CROWD_EARLY_ITEM, CROWD_EARLY_ASSET, true)];
+    root_rows.extend((0..CROWD_INERT_ROWS).map(|index| {
+        lsl_row(
+            CROWD_INERT_ITEM + index as u128,
+            CROWD_INERT_ASSET + index as u128,
+            false,
+        )
+    }));
+    Arc::new(
+        TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![
+                    placed_part(
+                        CROWD_ROOT_UUID,
+                        CROWD_AGENT,
+                        CROWD_AT,
+                        "CrowdRoot",
+                        root_rows,
+                    ),
+                    placed_part(
+                        CROWD_CHILD_UUID,
+                        CROWD_AGENT,
+                        CROWD_CHILD_AT,
+                        "CrowdChild",
+                        vec![lsl_row(CROWD_LATE_ITEM, CROWD_LATE_ASSET, true)],
+                    ),
+                ],
+            }]),
             None,
         )
         .unwrap(),
@@ -372,24 +480,34 @@ impl Notes {
     }
 }
 
+/// The lines a run counts, spelled into a wait's failure message so a stalled
+/// flow says which object was silent and how far it got.
+fn said(witness: &[(&str, usize)], notes: &Notes) -> String {
+    witness
+        .iter()
+        .map(|(line, want)| format!("said {line} {} of the {want}", notes.count(line)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Collect until `want(notes)` or the bound, panicking with what arrived so a
-/// stalled flow says where it stalled.
+/// stalled flow says where it stalled. `witness` names the lines the run counts
+/// and how many of each it waited for.
 fn collect_until(
     rx: &mpsc::Receiver<RegionNote>,
     notes: &mut Notes,
     want: impl Fn(&Notes) -> bool,
     bound: Duration,
     what: &str,
+    witness: &[(&str, usize)],
 ) {
     let until = Instant::now() + bound;
     while !want(notes) {
         let left = until.saturating_duration_since(Instant::now());
         assert!(
             !left.is_zero(),
-            "{what}: said alpha {} and omega {} of the {} each, with {} ran entries",
-            notes.count(SUBJECT_LINE),
-            notes.count(NEIGHBOUR_LINE),
-            TICKS_BEFORE,
+            "{what}: {}, with {} ran entries",
+            said(witness, notes),
             notes.ran,
         );
         match rx.recv_timeout(left.min(Duration::from_millis(100))) {
@@ -492,6 +610,7 @@ fn wait_end(
     item: Uuid,
     bound: Duration,
     what: &str,
+    witness: &[(&str, usize)],
 ) {
     let until = Instant::now() + bound;
     loop {
@@ -508,13 +627,9 @@ fn wait_end(
         }
         panic!(
             "{what}: the bound passed and the script thread still holds the session ({:?}). \
-             While the run waited the object said {} {:?} and the neighbour {} {:?}: an end that \
-             never landed leaves the object speaking",
+             While the run waited it {} — an end that never landed leaves the object speaking",
             state,
-            notes.count(SUBJECT_LINE),
-            SUBJECT_LINE,
-            notes.count(NEIGHBOUR_LINE),
-            NEIGHBOUR_LINE,
+            said(witness, notes),
         );
     }
 }
@@ -621,6 +736,7 @@ fn run(leg: Leg) {
     );
 
     let mut notes = Notes::default();
+    let witness = [(SUBJECT_LINE, TICKS_BEFORE), (NEIGHBOUR_LINE, TICKS_BEFORE)];
     // Phase one: both objects are speaking on their own timers, and the thread
     // holds both sessions. This is the run's "where it was".
     collect_until(
@@ -631,6 +747,7 @@ fn run(leg: Leg) {
         },
         START_BOUND,
         "the two speakers never started",
+        &witness,
     );
     let subject_before = wait_held(&frame, subject, true, END_BOUND, "the subject's start");
     let neighbour_before = wait_held(&frame, neighbour, true, END_BOUND, "the neighbour's start");
@@ -690,6 +807,7 @@ fn run(leg: Leg) {
                 subject,
                 END_BOUND,
                 &format!("{}'s end", leg.name()),
+                &witness,
             );
             // The premise, read after the end landed: the group left the
             // scene, as `DeleteGroupFromScene` removes it, and a removed part
@@ -765,4 +883,149 @@ fn a_taken_object_stops_speaking() {
 #[test]
 fn a_taken_copy_keeps_speaking() {
     run(Leg::TakeCopy);
+}
+
+/// A linkset holding more script rows than the bound ends every one of its
+/// scripts, the row past the bound included.
+///
+/// The premise is the walk's order: the group's parts answer root first and
+/// the rows of each part in order, so the child's row is the last in the batch
+/// and sits past `MAX_PENDING_SCRIPT_ENDS` (64) while the early speaker's is
+/// the first. The two straddle the bound on purpose. A record side that
+/// truncated a departure's batch at the bound — which is what 64 used to do —
+/// ends the early one and leaves the late one held by the thread and still
+/// saying its line, on a script thread that is taking every command, because
+/// the truncation needs no wedged thread and only a big enough group.
+///
+/// The seventy-odd rows the region never starts are not decoration: the pin
+/// posts an end for every LSL row of every part, not only for the ones it has a
+/// session for (`RemoveScriptInstances` walks `m_scripts`, which
+/// `gatherScriptsAndQueryStates` fills from every `InvType == LSL` item), and
+/// the thread drops the uuids it does not hold. So the batch the bound has to
+/// carry is the group's row count, and a cap sized against the sessions would
+/// have been sized against the wrong number.
+#[test]
+fn a_linkset_holding_more_script_rows_than_the_bound_ends_every_session() {
+    let _runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("the runtime builds");
+    let frame = crowd_frame();
+    let agent = Uuid::from_u128(CROWD_AGENT);
+    seat(&frame, agent);
+
+    let (tx, rx) = mpsc::channel::<RegionNote>();
+    let early_sink: RegionSink = {
+        let tx = tx.clone();
+        Box::new(move |note| {
+            let _ = tx.send(note);
+        })
+    };
+    let late_sink: RegionSink = {
+        let tx = tx.clone();
+        Box::new(move |note| {
+            let _ = tx.send(note);
+        })
+    };
+    start_speaker(
+        &frame,
+        early_sink,
+        CROWD_ROOT_UUID,
+        CROWD_EARLY_ITEM,
+        CROWD_EARLY_ASSET,
+        speaker(CROWD_EARLY_LINE),
+        "the crowd's early speaker",
+    );
+    start_speaker(
+        &frame,
+        late_sink,
+        CROWD_CHILD_UUID,
+        CROWD_LATE_ITEM,
+        CROWD_LATE_ASSET,
+        speaker(CROWD_LATE_LINE),
+        "the crowd's late speaker",
+    );
+
+    let mut notes = Notes::default();
+    let witness = [
+        (CROWD_EARLY_LINE, TICKS_BEFORE),
+        (CROWD_LATE_LINE, TICKS_BEFORE),
+    ];
+    collect_until(
+        &rx,
+        &mut notes,
+        |notes| {
+            notes.count(CROWD_EARLY_LINE) >= TICKS_BEFORE
+                && notes.count(CROWD_LATE_LINE) >= TICKS_BEFORE
+        },
+        START_BOUND,
+        "the crowd's two speakers never started",
+        &witness,
+    );
+    let early = Uuid::from_u128(CROWD_EARLY_ITEM);
+    let late = Uuid::from_u128(CROWD_LATE_ITEM);
+    assert!(
+        wait_held(&frame, early, true, END_BOUND, "the early speaker's start").is_some(),
+        "the thread holds no session for the row past the bound's other end"
+    );
+    assert!(
+        wait_held(&frame, late, true, END_BOUND, "the late speaker's start").is_some(),
+        "the thread holds no session for the child's row, which is the one past the bound"
+    );
+    assert!(
+        notes.shouts().is_empty(),
+        "the run shouted before the departure: {:?}",
+        notes.shouts()
+    );
+
+    let local = local_of(&frame, Uuid::from_u128(CROWD_ROOT_UUID));
+    depart(&frame, agent, local, Leg::Delete);
+
+    // The late speaker first: it is the row a cap would have dropped, and
+    // waiting on it is what reddens when the record side truncates.
+    wait_end(
+        &frame,
+        &rx,
+        &mut notes,
+        late,
+        END_BOUND,
+        "the linkset's end, the late speaker",
+        &witness,
+    );
+    wait_end(
+        &frame,
+        &rx,
+        &mut notes,
+        early,
+        END_BOUND,
+        "the linkset's end, the early speaker",
+        &witness,
+    );
+    assert_eq!(
+        frame.local_id_of_uuid(Uuid::from_u128(CROWD_ROOT_UUID)),
+        None,
+        "the linkset left the scene"
+    );
+    settle(&rx, &mut notes, SETTLE);
+    let kappa = notes.count(CROWD_EARLY_LINE);
+    let lambda = notes.count(CROWD_LATE_LINE);
+    hold_window(&rx, &mut notes, SILENCE_WINDOW);
+    assert_eq!(
+        notes.count(CROWD_EARLY_LINE),
+        kappa,
+        "the early speaker kept speaking after its end: {kappa}, now {}",
+        notes.count(CROWD_EARLY_LINE)
+    );
+    assert_eq!(
+        notes.count(CROWD_LATE_LINE),
+        lambda,
+        "the late speaker kept speaking after its end: {lambda}, now {} — the end of a row \
+         past the bound never reached the script thread",
+        notes.count(CROWD_LATE_LINE)
+    );
+    assert!(
+        notes.shouts().is_empty(),
+        "the run shouted — {:?}",
+        notes.shouts()
+    );
 }
