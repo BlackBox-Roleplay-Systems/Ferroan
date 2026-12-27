@@ -611,8 +611,14 @@ impl Scene {
     /// refused. The inventory item stays, because 1303–1305's call passes
     /// `RemoveItem` false, so the wearer can be offered it again. (Q571e)
     pub(super) fn lift_failed_attachment(&mut self, agent: Uuid, root: u32) {
+        // The parts' UUIDs read before the group leaves: the contents cache is
+        // keyed by them and `part_uuids_of_group` resolves through the runtime
+        // maps `remove_group` retires. A seat that refused still had a live
+        // group with a live inventory, so its entries can be in that cache.
+        let leaving = self.part_uuids_of_group(root);
         self.remove_attachment(agent, root);
         self.objects.remove_group(root);
+        self.retire_task_inventory_files(&leaving);
     }
 
     /// The sending half of `CopyAttachments` (`AttachmentsModule.cs` 315–345

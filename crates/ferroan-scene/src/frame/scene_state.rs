@@ -250,13 +250,23 @@ pub(super) struct Scene {
     /// frame thread owns it, like `xfer` itself, so a second request for an
     /// unchanged prim answers from it the way 1572-1578 does. The serial the
     /// cache shadows is `ObjectPart::inventory_serial`, which the load and the
-    /// edits already keep. An entry leaves with its part, as the pin's five
-    /// fields do at the delete: both removal paths retain the map against the
-    /// group's own UUIDs (`Scene::part_uuids_of_group`), so the map is never
-    /// larger than the parts the region holds and the existing `region.objects`
-    /// bound at 100,000 prims is the bound on it. No new limit id is owed.
+    /// edits already keep.
+    ///
+    /// An entry leaves with its part. The pin's five fields live on the
+    /// `SceneObjectPart`, so they die at the delete and the map is never larger
+    /// than the parts the region holds; Ferroan's is keyed by UUID and outlives
+    /// the part on every path that removes a group without retiring it, so
+    /// `Scene::retire_task_inventory_files` runs at all eight — the derez and the
+    /// delete without the trash, the four attachment departures and the two
+    /// crossings.
     pub(super) task_inventory_files:
         HashMap<Uuid, crate::frame::scene_task_inventory_file::InventoryFileCache>,
+    /// The bytes [`Self::task_inventory_files`] holds across every part: the
+    /// running total `Scene::task_inventory_fits` charges a built file against
+    /// before the file is registered or the entry replaced. Kept beside the map
+    /// and not summed from it because the bound asks for the sum on every request
+    /// and the map runs to the region's part count. `task-inventory.files-bytes`.
+    pub(super) task_inventory_bytes: u64,
     /// The `ParcelInfoRequest` reply cache (`LandManagementModule.cs` 99,
     /// Q701b). The frame thread owns it: no lock and no timer thread, the
     /// purge riding the frame tick the way `appearance_due` stands in for

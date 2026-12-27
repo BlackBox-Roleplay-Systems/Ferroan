@@ -34176,12 +34176,17 @@ impl Scene {
             return;
         };
         if start.die_at_edge {
+            // The group's own UUIDs, read before it leaves: the contents cache
+            // is keyed by them and `part_uuids_of_group` resolves through the
+            // runtime maps `delete_at_edge` retires.
+            let leaving = self.part_uuids_of_group(root);
             if self.objects.delete_at_edge(root, start.root_id, &start.ids) {
                 // The edge delete is `DeleteSceneObject`, and the wind volumes
-                // of the group end with it.
+                // of the group end with it — and so does its contents cache.
                 self.wind.on_object_being_removed_from_scene(start.root_id);
                 self.kill_object_everywhere(root);
                 self.flush_storage_deletes();
+                self.retire_task_inventory_files(&leaving);
             }
             return;
         }
@@ -34232,10 +34237,14 @@ impl Scene {
         // kill. The group stays in transit until every queued update for it
         // is gone, as C#'s `inTransit` stays set on the deleted group. The
         // delete fired the removal event, so the wind volumes of the group
-        // that crossed end with it.
+        // that crossed end with it, and so does its contents cache — read
+        // before the delete, for the reason `retire_task_inventory_files`
+        // gives.
+        let leaving = self.part_uuids_of_group(root);
         if self.objects.end_crossing_left(root, root_id) {
             self.wind.on_object_being_removed_from_scene(root_id);
             self.flush_storage_deletes();
+            self.retire_task_inventory_files(&leaving);
         }
         for (viewer_agent, _) in self.viewer_order() {
             if let Some(viewer) = self.viewers.get(&viewer_agent) {
@@ -36876,6 +36885,31 @@ impl Scene {
         local_id: u32,
         body: impl FnOnce(&ActionTarget<'_>) -> T,
     ) -> Option<T> {
+        self.with_target_attachment(local_id, false, body)
+    }
+
+    /// [`Self::with_target`] with the group's attachment state read by the caller
+    /// rather than answered `false`.
+    ///
+    /// One gate needs the real state and it is the contents file's: the pin's
+    /// `GetObjectPermissions` refuses a worn object at 961, ahead of the owner's
+    /// friend grant (969) and a group's powers (973), and what it refuses is the
+    /// **mask** and not the action — an owner still reads its own worn object's
+    /// owner perms (958) and an administrator still reads `AllEffective` (944), so
+    /// a return in front of the gate would have taken both away.
+    /// [`ActionPermissions::object_mask`] holds that arm in the same position, so
+    /// the state belongs in the target. The other callers keep the `false` this
+    /// builder answers: [`Self::can_take`] and [`Self::can_delete`] read it through
+    /// their own guards, and the derez path never reaches its check at all (TB184,
+    /// `DeRezObjects` 2915-2921's tautology, recorded at
+    /// `scene_attachments.rs` 546-556). Current group powers and friend grants for
+    /// the remaining handlers are Q876's.
+    fn with_target_attachment<T>(
+        &self,
+        local_id: u32,
+        attachment: bool,
+        body: impl FnOnce(&ActionTarget<'_>) -> T,
+    ) -> Option<T> {
         let (part, root, children) = self.objects.link_children(local_id)?;
         let masks = LinksetPermissions::from_parts(&root, &children);
         let target = ActionTarget {
@@ -36883,7 +36917,7 @@ impl Scene {
             part: &part,
             masks,
             // Permissions read `IsAttachment`, not `IsAttachmentCheckFull`.
-            attachment: false,
+            attachment,
             deleted: false,
         };
         Some(body(&target))
@@ -37106,15 +37140,9 @@ impl Scene {
                     // The claims leave with the parts, as the pin's sit
                     // state dies with the part it sits in (D203).
                     self.sit_claims.retain(|part, _| !claims.contains(part));
-                    // The contents cache leaves with the parts too. The pin
-                    // keeps its five fields on the `SceneObjectPart`
-                    // (`SceneObjectPartInventory.cs` 44-49 and 62), so they
-                    // die at the delete and the map is never larger than the
-                    // parts the region holds; a removed part's local id
-                    // resolves to nothing, so no later request can read the
-                    // entry again and retiring it changes no answer.
-                    self.task_inventory_files
-                        .retain(|part, _| !part_uuids.contains(part));
+                    // The contents cache leaves with the parts too, for the
+                    // reason `retire_task_inventory_files` gives.
+                    self.retire_task_inventory_files(&part_uuids);
                     if let Some(root_uuid) = root_uuid {
                         self.wind.on_object_being_removed_from_scene(root_uuid);
                     }
@@ -37610,10 +37638,8 @@ impl Scene {
         // the part it sits in (D203).
         self.sit_claims.retain(|part, _| !claims.contains(part));
         // The contents cache leaves with the parts too, for the reason the
-        // derez path's own retain gives: the pin's five fields die at the
-        // delete, so the map is never larger than the parts the region holds.
-        self.task_inventory_files
-            .retain(|part, _| !part_uuids.contains(part));
+        // derez path's own retire gives.
+        self.retire_task_inventory_files(&part_uuids);
         // The wind volumes end with the group, as `DeleteSceneObject`'s
         // removal event ends them, keyed by the root's UUID.
         self.wind.on_object_being_removed_from_scene(uuid);
@@ -38273,6 +38299,7 @@ mod tests {
             handshake_builder: None,
             xfer: crate::xfer::XferModule::new(),
             task_inventory_files: HashMap::new(),
+            task_inventory_bytes: 0,
             parcel_info: crate::parcels::info::ParcelInfoCache::default(),
             sim_env: test_sim_env(),
             sim_geo: crate::simulator_data::SimulatorGeo::default(),
@@ -62908,6 +62935,7 @@ mod tests {
             handshake_builder: None,
             xfer: crate::xfer::XferModule::new(),
             task_inventory_files: HashMap::new(),
+            task_inventory_bytes: 0,
             parcel_info: crate::parcels::info::ParcelInfoCache::default(),
             sim_env: test_sim_env(),
             sim_geo: crate::simulator_data::SimulatorGeo::default(),

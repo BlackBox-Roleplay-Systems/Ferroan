@@ -183,6 +183,27 @@
 //! under the *old* serial; and the item order is the order the part's items are
 //! in, which at the pin is a `Dictionary<UUID, TaskInventoryItem>`'s enumeration
 //! order and here is the stored order the load and the edits keep.
+//!
+//! Two bounds the pin does not have are this crate's, and both report through
+//! `ferroan_diag` before a byte is retained. [`FILE_TEXT_BYTES`] caps one file's
+//! text while [`inventory_file_text`] is still appending to it, so a part whose
+//! stored names and descriptions run past 16 MiB is refused at the field rather
+//! than after the whole string was built — `task-inventory.file-bytes`.
+//! [`Scene::task_inventory_bytes`] totals the map across every part and is
+//! charged before the file is registered or the entry replaced, so the cache
+//! never holds more bytes than the download engine it feeds —
+//! `task-inventory.files-bytes`. A refusal on either answers the pin's empty
+//! shape at 1532 and 1539 and leaves the entry exactly as it was, which is also
+//! what makes the next request a retry rather than a second build.
+//!
+//! The cache leaves with its parts. The pin's five fields ride on the
+//! `SceneObjectPart` and die with it; a map keyed by UUID has to be retired by
+//! hand on every path that removes a group, and all eight of them call
+//! [`Scene::retire_task_inventory_files`] — the derez and the delete without the
+//! trash, the four attachment departures and the two crossings. Each reads the
+//! group's UUIDs *before* the group leaves, because
+//! [`Scene::part_uuids_of_group`] resolves through the runtime maps
+//! `StoredScene::remove_group` retires.
 
 use super::*;
 
@@ -214,13 +235,26 @@ const INV_TYPE_MATERIAL: i32 = 26;
 /// `(uint)(PermissionMask.Modify | PermissionMask.Copy)`, the pair the four
 /// asset-id cases at 1627-1635 ask of `CurrentPermissions`.
 const MODIFY_COPY: u32 = ferroan_types::PERM_MODIFY | ferroan_types::PERM_COPY;
-/// The diagnostics route the file name's byte cut is charged under. The bound
-/// is the Xfer engine's own `xfer.name-bytes`, whose entry already names this
-/// caller (`SceneObjectPartInventory.cs` 1671), so the row opens no second id.
+/// The diagnostics route every bound this module charges is reported under: the
+/// file name's byte cut, which is the Xfer engine's own `xfer.name-bytes` and
+/// whose entry already names this caller (`SceneObjectPartInventory.cs` 1671), and
+/// the two the contents file's size is bounded under, [`FILE_TEXT_BYTES`] and
+/// [`crate::xfer::MAX_FILES_BYTES`], which report as their own ids because the
+/// refusal happens here and before the engine is asked.
 const TASK_INVENTORY_ROUTE: &str = "task-inventory";
 /// The name's prefix and suffix, the pin's literal at 1671.
 const FILE_NAME_PREFIX: &str = "inventory_";
 const FILE_NAME_SUFFIX: &str = ".tmp";
+/// The bound on one contents file's text. The figure is the Xfer engine's own
+/// per-file bound, [`crate::xfer::MAX_FILE_BYTES`], so a file this builder
+/// assembles is always one the engine would accept; the id it reports under is
+/// [`ferroan_diag::TASK_INVENTORY_FILE_BYTES`], which holds its own entry. The pin
+/// bounds nothing here: 1582-1673 assembles the whole text and registers it, and
+/// the two fields that carry stored text — an item's name and its description,
+/// 1658-1659 — reach it from the region database with no cut at all
+/// (`createItemsTable` 1453-1454 declares both `typeof(String)` with no
+/// length).
+const FILE_TEXT_BYTES: usize = crate::xfer::MAX_FILE_BYTES;
 
 /// `Utils.UIntToHexString`: eight lower-case hexadecimal digits, zero padded and
 /// with no prefix. Read out of OpenMetaverse 1.2.9, which is where the pin's
@@ -340,9 +374,42 @@ fn name_value(out: &mut String, name: &str, value: &str) {
     out.push('\n');
 }
 
+/// Whether `more` more bytes of text still fit under [`FILE_TEXT_BYTES`], charged
+/// against what `out` already holds, and reporting
+/// [`ferroan_diag::TASK_INVENTORY_FILE_BYTES`] on the refusal.
+///
+/// The builder calls this on its only two variable-length fields — an item's name
+/// and its description — and before either `format!` copies a byte, which is the
+/// whole of the bound: every other value it appends is a UUID, a fixed-width hex
+/// mask, a name out of one of the two tables or a bounded decimal, and the fixed
+/// lines of one item block together run to a few hundred bytes against
+/// `object.task-items`' 10,000 items. The description's own charge carries
+/// [`ITEM_BLOCK_TAIL`] beside it, so a file the bound admits stays within that
+/// many bytes of it and a file past it is not built at all.
+fn text_room(out: &str, more: usize) -> bool {
+    let observed = out.len().saturating_add(more);
+    if observed > FILE_TEXT_BYTES {
+        ferroan_diag::refuse(
+            ferroan_diag::TASK_INVENTORY_FILE_BYTES,
+            ferroan_diag::Kind::Hard,
+            FILE_TEXT_BYTES as u64,
+            observed as u64,
+            TASK_INVENTORY_ROUTE,
+        );
+        return false;
+    }
+    true
+}
+
+/// The bytes one item block can still grow after its description: the description's
+/// own `|` terminator, the `creation_date` line's digits and the two closing
+/// braces. [`text_room`] charges it with the description so the bound holds across
+/// the whole block and not only across the two fields it measures.
+const ITEM_BLOCK_TAIL: usize = 64;
+
 /// `RequestInventoryFile`'s build pass (1582-1663) over an
 /// [`InventoryStringBuilder`] (1711-1771): the whole text of one prim's
-/// inventory file.
+/// inventory file, or `None` when [`FILE_TEXT_BYTES`] refused it part way.
 ///
 /// `include_assets` and `is_vgod` are the two readings the permission gate gave,
 /// passed in so this stays a pure function of the part and the gate. The order of
@@ -352,7 +419,7 @@ fn inventory_file_text(
     items: &[InventoryItem],
     include_assets: bool,
     is_vgod: bool,
-) -> String {
+) -> Option<String> {
     // 1582 and 1717-1722: the header. The builder takes the part's UUID as its
     // folder id and a nil parent, and its fourth line's value ends in the closing
     // brace of the object block, so the header is five lines and no more.
@@ -401,7 +468,20 @@ fn inventory_file_text(
             &uint_to_hex_string(item.next_permissions),
         );
 
-        name_value(&mut out, "creator_id", &item.creator_id);
+        // 1600: `item.CreatorID.ToString()`, the UUID and nothing else. The stored
+        // string is not that UUID: the region database's round trip writes and
+        // reads `CreatorIdentification`, which for a foreign item carries the id,
+        // the profile endpoint and the display name semicolon separated
+        // (`objects.rs`'s `creator_identification`, 1509), and writing it verbatim
+        // put all three in a field the viewer reads as one uuid.
+        // [`crate::object_properties::creator_uuid`] is the crate's own
+        // `UUID.TryParse` reading of that string, the conversion the property
+        // blocks and the two identity getters already use.
+        name_value(
+            &mut out,
+            "creator_id",
+            &crate::object_properties::creator_uuid(&item.creator_id).to_string(),
+        );
         name_value(&mut out, "last_owner_id", &item.last_owner_id.to_string());
         name_value(&mut out, "group_id", &item.group_id.to_string());
         // 1605-1614: a deeded object's owner is the group, and the file says so
@@ -482,15 +562,31 @@ fn inventory_file_text(
 
         // 1658-1662: the name and the description each end in a `|`, which is how
         // the viewer's own stream reader tells an empty value from a missing one.
+        //
+        // These are the file's only two fields that carry stored text, and both are
+        // charged before the `format!` copies them, which is the bound's whole
+        // purpose: the pin assembles all 10,000 items' worth of them and registers
+        // the lot with no cap, and Ferroan's loader takes both strings from the
+        // region database without a cut (`objects.rs` 1468-1469). The description's
+        // charge carries [`ITEM_BLOCK_TAIL`] beside it because the lines after it
+        // are the last the block grows. A file past the bound is refused whole —
+        // the items already appended are dropped with it — so a partial contents
+        // list never reaches a viewer.
+        if !text_room(&out, item.name.len() + 1) {
+            return None;
+        }
         let name = format!("{}|", item.name);
         name_value(&mut out, "name", &name);
+        if !text_room(&out, item.description.len() + ITEM_BLOCK_TAIL) {
+            return None;
+        }
         let description = format!("{}|", item.description);
         name_value(&mut out, "desc", &description);
         name_value(&mut out, "creation_date", &item.creation_date.to_string());
         // 1662: the item block closes.
         out.push_str("\t}\n");
     }
-    out
+    Some(out)
 }
 
 /// The five cache fields the pin keeps on the inventory object
@@ -580,8 +676,20 @@ pub(super) struct InventoryFileRequest {
 /// the two gate readings. The caller registers the file and sends the reply, so
 /// this stays a function and the recording can drive it directly.
 ///
-/// `serial` is `ObjectPart::inventory_serial`, the pin's `m_inventorySerial`
-/// (62); `None` reads as 0, which is the "no inventory" answer at 1529.
+/// `serial` is `ObjectPart::inventory_serial`, the pin's `m_inventorySerial` (62),
+/// and an absent one is not that counter's zero. The region schema holds no column
+/// for it — `createItemsTable` (`SQLiteSimulationData.cs` 1441-1473) declares
+/// twenty `createCol` calls and none is a serial, and `SceneObjectPartInventory.cs` 58-62 says why:
+/// "no need for this to be part of Database backup" — so a store load starts from
+/// the field's unset reading and `RestoreInventoryItems` (1117-1142) is what gives
+/// a loaded part its number: it returns early on an empty collection and
+/// otherwise ends with `m_inventorySerial++` at 1140 inside the `nchanges > 0`
+/// guard at 1137.
+/// [`stored_inventory_serial`](crate::object_properties::stored_inventory_serial)
+/// is that reading and the one the object XML writer takes as well, so a populated
+/// part answers 1 and an empty one answers 0, the 1529 refusal — while an explicit
+/// `Some(0)`, an object document's own zero or a counter wrapped past `u32::MAX`,
+/// stays the refusal it is and is not read as an absent one.
 pub(super) fn request_inventory_file(
     part_uuid: Uuid,
     serial: Option<u32>,
@@ -591,7 +699,11 @@ pub(super) fn request_inventory_file(
     include_assets: bool,
 ) -> InventoryFileRequest {
     let mut cache = cache.cloned().unwrap_or_default();
-    let serial = serial.unwrap_or(0);
+    // 1545's shadow, kept so the bound refusal at the build below can put it back:
+    // the pin writes it before it knows whether a file will come of this, because
+    // at the pin one always does.
+    let shadow = cache.file_name_serial;
+    let serial = crate::object_properties::stored_inventory_serial(serial, items);
 
     // 1529-1541: no serial and no items are the same answer, `SendTaskInventory`
     // with serial 0 and no name, and neither touches the cache.
@@ -651,8 +763,24 @@ pub(super) fn request_inventory_file(
     // case: the builder's last line is `\t}\n` and the registered file is one
     // byte longer, ending `0a 00`. Those bytes are what the viewer downloads, so
     // the terminator travels with them.
+    //
+    // [`FILE_TEXT_BYTES`] can refuse the assembly part way through, a state the pin
+    // has no arm for because at the pin one always comes of it. The refusal puts
+    // the shadow serial back to what 1545 found and answers the pin's empty shape
+    // at 1532 and 1539, so no entry claims a serial or a privileged mask its cached
+    // bytes were not built for: the next request finds the cache unchanged and
+    // rebuilds rather than serving a stale file under a new number.
+    let Some(text) = inventory_file_text(part_uuid, items, include_assets, is_vgod) else {
+        cache.file_name_serial = shadow;
+        return InventoryFileRequest {
+            serial: 0,
+            file_name: Vec::new(),
+            registered: None,
+            cache,
+        };
+    };
     cache.privileged = privileged;
-    let mut data = inventory_file_text(part_uuid, items, include_assets, is_vgod).into_bytes();
+    let mut data = text.into_bytes();
     data.push(0);
     cache.data = data;
 
@@ -709,7 +837,7 @@ impl Scene {
 
         // 1521-1680, with the part's own cache.
         let cached = self.task_inventory_files.get(&part.uuid).cloned();
-        let requested = request_inventory_file(
+        let mut requested = request_inventory_file(
             part.uuid,
             part.inventory_serial,
             &part.items,
@@ -717,31 +845,134 @@ impl Scene {
             is_vgod,
             include_assets,
         );
+
+        // `task-inventory.files-bytes`, charged before the file is registered or
+        // the entry replaced, so a refusal costs the build and nothing else: the
+        // file is not registered, the entry is not replaced and the answer is the
+        // pin's empty shape at 1532 and 1539. The part's own entry is charged out
+        // of the total first, because replacing it retires it — a prim asked twice
+        // does not pay twice — and a refusal restores the entry exactly, so the
+        // next request rebuilds instead of serving bytes a later gate would not
+        // have been told.
+        if requested
+            .registered
+            .as_ref()
+            .is_some_and(|(_, data)| !self.task_inventory_fits(part.uuid, data.len()))
+        {
+            requested = InventoryFileRequest {
+                serial: 0,
+                file_name: Vec::new(),
+                registered: None,
+                cache: cached.unwrap_or_default(),
+            };
+        }
+
         // The cache is kept whether or not a file was registered: the pin writes
         // its five fields before it decides what to send (1545, 1580, 1667,
         // 1671-1672), while the two "no inventory" answers at 1532 and 1539
         // return ahead of 1543 and leave all five as they were. Storing the
         // returned cache reproduces both, the second as a write of the value it
         // already held.
-        self.task_inventory_files.insert(part.uuid, requested.cache);
+        self.store_task_inventory_file(part.uuid, requested.cache);
 
         // 1574 and 1673: `xferManager.AddNewFile`. The pin ignores the boolean
-        // and so does this — a Ferroan bound refusal reports inside the module
-        // and the reply still goes out, as the pin's does. The registration is
-        // inline and before the send, for the reason Q737's terrain download
-        // records: deferring it would open a window where the viewer's
-        // `RequestXfer`, which this reply prompts, finds no file.
-        if let Some((file_name, data)) = requested.registered {
-            self.xfer.add_new_file(&file_name, data, scene_now_ms());
+        // because its own registration returns `true` at `XferModule.cs` 175
+        // whatever it was handed; Ferroan's refuses on four bounds and reports the
+        // hit inside the module, so dropping the answer here would send a name the
+        // engine does not hold and the viewer's `RequestXfer` — which this very
+        // reply prompts — would answer `NotFound` (`xfer.rs` 576-582). A refused
+        // registration therefore answers the pin's empty shape, serial 0 and no
+        // name, the shape 1532 and 1539 already use. The entry keeps the name and
+        // the bytes, so the next request takes the cached path at 1572-1578 and
+        // registers the same name again: that is the retry, and it succeeds once
+        // the engine's slots have freed. The registration stays inline and ahead
+        // of the send, for the reason Q737's terrain download records: deferring it
+        // would open a window where the viewer's `RequestXfer` finds no file.
+        let mut serial = requested.serial;
+        let mut file_name = requested.file_name;
+        if let Some((name, data)) = requested.registered
+            && !self.xfer.add_new_file(&name, data, scene_now_ms())
+        {
+            serial = 0;
+            file_name = Vec::new();
         }
 
         // 1532, 1539, 1575, 1674 and 1678: `client.SendTaskInventory` with the
         // part's UUID as the task id, the decided serial and the decided name.
         let mut packet = msgs::ReplyTaskInventory::default();
         packet.inventory_data.task_id = part.uuid;
-        packet.inventory_data.serial = requested.serial;
-        packet.inventory_data.filename = requested.file_name;
+        packet.inventory_data.serial = serial;
+        packet.inventory_data.filename = file_name;
         self.send(&agent, AvatarPacket::ReplyTaskInventory(Box::new(packet)));
+    }
+
+    /// Whether one more contents file of `bytes` for `part` fits under
+    /// [`crate::xfer::MAX_FILES_BYTES`], reporting
+    /// [`ferroan_diag::TASK_INVENTORY_FILES_BYTES`] on the refusal.
+    ///
+    /// The figure is the download engine's own total, so the cache never holds more
+    /// bytes than the engine it feeds. The entry `part` already holds is charged
+    /// out of [`Scene::task_inventory_bytes`] first, because writing a new one
+    /// retires it.
+    fn task_inventory_fits(&self, part: Uuid, bytes: usize) -> bool {
+        let own = self
+            .task_inventory_files
+            .get(&part)
+            .map_or(0, |entry| entry.data.len() as u64);
+        let total = self
+            .task_inventory_bytes
+            .saturating_sub(own)
+            .saturating_add(bytes as u64);
+        let max = crate::xfer::MAX_FILES_BYTES as u64;
+        if total > max {
+            ferroan_diag::refuse(
+                ferroan_diag::TASK_INVENTORY_FILES_BYTES,
+                ferroan_diag::Kind::Hard,
+                max,
+                total,
+                TASK_INVENTORY_ROUTE,
+            );
+            return false;
+        }
+        true
+    }
+
+    /// Replace one part's contents-cache entry and keep
+    /// [`Scene::task_inventory_bytes`] to the map's own total.
+    fn store_task_inventory_file(&mut self, part: Uuid, cache: InventoryFileCache) {
+        let before = self
+            .task_inventory_files
+            .get(&part)
+            .map_or(0, |entry| entry.data.len() as u64);
+        let after = cache.data.len() as u64;
+        self.task_inventory_files.insert(part, cache);
+        self.task_inventory_bytes = self.task_inventory_bytes.saturating_sub(before) + after;
+    }
+
+    /// Retire the contents-cache entries of the parts that are leaving.
+    ///
+    /// The pin keeps its five fields on the `SceneObjectPart`
+    /// (`SceneObjectPartInventory.cs` 44-49 and 62), so they die with the part and
+    /// the map is never larger than the parts the region holds. Ferroan's is keyed
+    /// by UUID and outlives the part on every path that removes a group, which is
+    /// why all eight of them call this: the derez and the delete without the trash,
+    /// the four attachment departures and the two crossings. A removed part's local
+    /// id resolves to nothing, so no later request can read the entry again and
+    /// retiring it changes no answer.
+    ///
+    /// `part_uuids` is the group's UUIDs and must be read **before** the group
+    /// leaves, because `Scene::part_uuids_of_group` resolves through the runtime
+    /// maps `StoredScene::remove_group` retires.
+    pub(super) fn retire_task_inventory_files(&mut self, part_uuids: &HashSet<Uuid>) {
+        let removed: u64 = self
+            .task_inventory_files
+            .iter()
+            .filter(|(part, _)| part_uuids.contains(*part))
+            .map(|(_, entry)| entry.data.len() as u64)
+            .sum();
+        self.task_inventory_files
+            .retain(|part, _| !part_uuids.contains(part));
+        self.task_inventory_bytes = self.task_inventory_bytes.saturating_sub(removed);
     }
 
     /// `PermissionsModule.CanEditObjectInventory` (1390-1403), which is
@@ -757,12 +988,29 @@ impl Scene {
     /// Ferroan keeps the pin's two bypass fields as one stored boolean, so the
     /// mode and the forced answer are that boolean: bypass on answers the stored
     /// value and runs nothing else, and bypass off enforces.
+    ///
+    /// The target carries the group's own attachment state, which the pin's
+    /// `GetObjectPermissions` refuses a worn object on at 961 — ahead of the owner's
+    /// friend grant (969) and a group's powers (973), and refusing the mask and not
+    /// the action, so that an owner still reads its own worn object's owner perms
+    /// (958) and an administrator still reads `AllEffective` (944). The two
+    /// remaining consults are the ones this handler shares with every other scene
+    /// gate and they are Q876's: `service_group_powers` carries the login-groups
+    /// map and `friend_grant` answers `false`, the pair the neighbouring handlers
+    /// on main pass, so a friend of the owner with `CanModifyObjects` is not yet
+    /// told here what 969 would tell them.
     fn can_edit_object_inventory(&self, agent: Uuid, local_id: u32) -> bool {
         let groups = self.login_groups(agent);
         let presence = self.presence_state(agent);
         let administrator = self.is_administrator(agent);
         let bypass = self.objects.bypass_permissions();
-        self.with_target(local_id, |target| {
+        // `part.ParentGroup.IsAttachment` over `GetSceneObjectPart(objectLocalID)`:
+        // the addressed part resolves to its linkset root and the root's place in
+        // the attachment registry is the state, so a request naming a linkset member
+        // is read for the group that holds it — the same resolution
+        // `scene_attachments.rs` 562 uses for its own worn-group refusal.
+        let attachment = self.objects.is_attachment(local_id);
+        self.with_target_attachment(local_id, attachment, |target| {
             let actor = ActionPermissions {
                 agent,
                 is_god: false,

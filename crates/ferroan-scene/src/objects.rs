@@ -831,6 +831,29 @@ fn enforce(
     Ok(groups)
 }
 
+/// The item rows a store load read for one part, landed on it the way
+/// `SceneObjectPartInventory.RestoreInventoryItems` (1117-1142) lands them.
+///
+/// The counter steps here and nowhere else on a load, because the pin steps it
+/// there: `SQLiteSimulationData.cs` 869 calls `RestoreInventoryItems` once per
+/// part after reading its rows, and that method returns early on an empty
+/// collection and otherwise increments `m_inventorySerial` once the items are in
+/// the dictionary. The schema holds no column for the counter
+/// (`createItemsTable` 1441-1473), so a loaded part's number is this one and not
+/// anything stored — which is also why the first edit after a load steps to 2 and
+/// not to 1. An empty part keeps the field's unset reading, which every reader
+/// spells 0 ([`crate::object_properties::stored_inventory_serial`]) and which is
+/// not the same fact as an explicit zero.
+///
+/// All three backends land here, one call each, for the reason the pin's own load
+/// runs the same method on all three.
+fn restore_inventory(part: &mut ObjectPart, items: Vec<InventoryItem>) {
+    part.items = items;
+    if !part.items.is_empty() {
+        part.inventory_serial = Some(1);
+    }
+}
+
 fn read_prim(row: &SqliteRow, items: &mut HashMap<Uuid, Vec<InventoryItem>>) -> Option<PrimRow> {
     // Root and link order compare the stored text, the same way the SQLite load does.
     let uuid_text = text_or_empty(row, "UUID");
@@ -879,7 +902,10 @@ fn read_prim(row: &SqliteRow, items: &mut HashMap<Uuid, Vec<InventoryItem>>) -> 
             });
         }
     };
-    part.items = items.remove(&part.uuid).unwrap_or_default();
+    // The part's own key, read before `part` is borrowed mutably: `restore_inventory`
+    // takes the part and the rows together, and the two borrows cannot overlap.
+    let part_uuid = part.uuid;
+    restore_inventory(&mut part, items.remove(&part_uuid).unwrap_or_default());
     Some(PrimRow {
         uuid_text,
         group_text,
@@ -1716,7 +1742,7 @@ async fn load_mysql(
             }
         }
         drop(rows);
-        groups[slot].parts[index].items = items;
+        restore_inventory(&mut groups[slot].parts[index], items);
     }
     enforce(groups, max_objects, max_linkset)
 }
@@ -2522,7 +2548,7 @@ async fn load_postgres(
             }
         }
         drop(rows);
-        groups[slot].parts[index].items = items;
+        restore_inventory(&mut groups[slot].parts[index], items);
     }
     enforce(groups, max_objects, max_linkset)
 }
@@ -4156,6 +4182,29 @@ mod tests {
         assert_eq!(groups[3].parts[0].pay_price, [0, 0, 0, 0, 0]);
         assert_eq!(groups[3].parts[0].pseudo_crc, None);
         assert_eq!(groups[3].parts[0].media_url, "");
+        // The inventory counter is not in the schema: `createItemsTable`
+        // (`SQLiteSimulationData.cs` 1441-1473) declares twenty `createCol` calls
+        // and none is a serial, and 58-62 says why — "no need for this to be part of Database
+        // backup". `RestoreInventoryItems` (`SceneObjectPartInventory.cs`
+        // 1117-1142, called at `SQLiteSimulationData.cs` 869) is therefore the only
+        // thing that ever sets it on a loaded part, and it steps the counter to 1
+        // only when the rows it restored are not empty. Both halves are here: the two populated parts
+        // come back `Some(1)` and the five parts with no rows keep the field unset,
+        // which every reader spells 0 and which 1529 refuses. An absent serial read
+        // as a zero would drop the two populated parts' contents on the floor.
+        assert_eq!(groups[0].parts[0].inventory_serial, Some(1));
+        assert_eq!(groups[3].parts[0].inventory_serial, Some(1));
+        for part in groups.iter().flat_map(|group| &group.parts) {
+            assert_eq!(
+                crate::object_properties::stored_inventory_serial(
+                    part.inventory_serial,
+                    &part.items
+                ),
+                if part.items.is_empty() { 0 } else { 1 },
+                "{}: the counter 1529 and 1543-1547 read",
+                part.name
+            );
+        }
         let showcase = &groups[0].parts[0];
         assert!(
             showcase

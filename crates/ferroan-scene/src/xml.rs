@@ -386,9 +386,8 @@ fn write_part(
     out.uuid("CreatorID", creator);
     write_creator_data(out, creator, creator_data.as_deref(), write);
     out.uuid("FolderID", part.uuid);
-    let serial = part
-        .inventory_serial
-        .unwrap_or(if part.items.is_empty() { 0 } else { 1 });
+    let serial =
+        crate::object_properties::stored_inventory_serial(part.inventory_serial, &part.items);
     out.display("InventorySerial", serial);
     write_inventory(out, part, write);
     out.uuid("UUID", part.uuid);

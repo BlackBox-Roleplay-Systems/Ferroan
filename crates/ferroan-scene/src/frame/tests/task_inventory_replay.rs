@@ -9,11 +9,16 @@
 //! (1390-1403) and `LLClientView.SendTaskInventory` (2971-2988), at the
 //! revision Pin10 names.
 //!
-//! Every expectation in this file is the fixture's and nothing here predicts an
-//! answer. The replay cases drive [`request_inventory_file`] — the builder with
-//! the part, the client and the download engine taken out of it — and compare
-//! the serial, the name, the registered bytes and the five cache fields against
-//! what the pin's own object left behind.
+//! The eight replay cases hold nothing the recording does not: they drive
+//! [`request_inventory_file`] — the builder with the part, the client and the
+//! download engine taken out of it — and compare the serial, the name, the
+//! registered bytes and the five cache fields against what the pin's own object
+//! left behind. The seven after the separator below are not fixture expectations
+//! and each says so at its own head, because the recording was made from one prim
+//! on the ground with a canonical creator, an explicit serial, one small item and
+//! a viewer the scene's bypass already granted, and cannot carry a worn group, an
+//! unset serial, a foreign creator string, an oversized stored name or a full
+//! registry.
 //!
 //! The two `*_partial_perms` cases are the two that carry the permission masks
 //! the helpers' default cannot: every other case leaves all five at
@@ -209,12 +214,15 @@ fn fixture() -> Fixture {
 }
 
 /// The recorded case `name` picks, panicking when the recording does not carry
-/// it. Seven of the eight tests read it: the cached-answer test, the post's reply
-/// test, the second-post test, the unknown-local-id test, the cache-retire test
-/// and the name-table test all take `task_inventory_notecard`, the prim the
-/// recording asks about twice, and the refusal test reads that case and
+/// it. Fourteen of the fifteen tests read it and one does not: the recorded-file
+/// test walks `fixture.inventory_cases` itself rather than one case of it. Every
+/// other test takes `task_inventory_notecard`, the prim the recording asks about
+/// twice, except the refusal test, which reads that case and
 /// `task_inventory_deny_assets` beside it to compare the two asset-id arms. The
-/// eighth walks `fixture.inventory_cases` itself rather than one case of it.
+/// seven after the file's separator read it for its prim rather than for a
+/// figure: each replaces the serial, the owner, the group, the masks, a stored
+/// name, a description or a creator string, and none asserts a number the
+/// recording does not carry.
 fn notecard_case<'a>(fixture: &'a Fixture, name: &str) -> &'a Case {
     fixture
         .inventory_cases
@@ -1188,5 +1196,762 @@ fn a_code_past_the_name_tables_answers_empty_and_not_a_low_byte_match() {
         inv_type_lines,
         vec!["\t\tinv_type\t"],
         "1644 does the same for the item's own type, and 263 is past that table's end"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The review's findings, each with the case that reddens when its fix is
+// reverted. None of them is a fixture expectation, and the split above the
+// separator is why: the recording was made from one prim on the ground with a
+// canonical creator, an explicit serial, one small item and a viewer the
+// scene's bypass already granted, so it cannot carry a worn group, an unset
+// serial, a foreign creator string, an oversized stored name or a full
+// registry. Each case below drives one of the two doors the replay cases drive
+// — `request_inventory_file` with the part, the client and the engine taken
+// out, or `Inbound::RequestTaskInventory` at the region's own door — and each
+// names the pin line it witnesses. All seven read `notecard_case` and share
+// its prim, so a change to the fixture's items moves them together and none of
+// them asserts a figure the recording does not carry.
+// ---------------------------------------------------------------------------
+
+/// The counter `ferroan_diag` keeps for one limit id, read from the same
+/// metrics text the region's status serves. Every case below that drives a
+/// refusal takes [`crate::parcels::limits_lock`] first, because the counter is
+/// process-global and another crate's test binary drives the same id; this one
+/// takes it with the other task-inventory refusals, which run in the same
+/// process and would otherwise read each other's delta.
+fn refuse_count(snapshot: &str, limit: &str) -> u64 {
+    let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
+    snapshot
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+        .unwrap_or(0)
+}
+
+/// The attachment point the wear cases seat at: Chest, which is what the
+/// attachments report scene's worn rows carry and what `detach.rs`'s
+/// `DETACH_WORN_POINT` is.
+const WORN_POINT: u8 = 1;
+
+/// An absent serial is not a zero serial, and the two answers differ. The
+/// schema holds no column for the counter — `createItemsTable`
+/// (`SQLiteSimulationData.cs` 1441-1473) declares twenty `createCol` calls
+/// and none is a serial, and 58-62 says why: "no need for this to be part of Database
+/// backup" — so every part the load admits arrives with the field's own unset
+/// reading, while a part an object document named carries whatever it named.
+/// Pin10 restores the rows and steps the counter: `RestoreInventoryItems`
+/// (`SceneObjectPartInventory.cs` 1117-1142, called at `SQLiteSimulationData.cs`
+/// 869) returns early when the items it put in are empty and otherwise ends
+/// with `m_inventorySerial++` at 1140 inside the `nchanges > 0` guard at 1137,
+/// which from the field's own 0 at 62 is 1, so 1529 does not refuse a loaded
+/// prim and the reply carries it.
+///
+/// `objects.rs`'s `regionstore_load_matches_the_committed_dump` holds the load
+/// half against the committed store — the populated parts come back `Some(1)`
+/// and the parts with no rows `None` — and this holds the four readings and the
+/// door's answer for a part that arrives in the representation the load leaves.
+/// An explicit zero stays the refusal, because it is a different fact: an object
+/// document's own zero or a counter that wrapped past `u32::MAX` (`link.rs`
+/// 2101-2112).
+#[test]
+fn an_absent_serial_on_a_populated_part_answers_the_loads_one() {
+    let one_item = [crate::xml::blank_item(0)];
+    assert_eq!(
+        crate::object_properties::stored_inventory_serial(None, &one_item),
+        1,
+        "a part whose rows came back answers the number `RestoreInventoryItems` stepped"
+    );
+    assert_eq!(
+        crate::object_properties::stored_inventory_serial(None, &[]),
+        0,
+        "and one with none keeps the field's unset reading, which every reader spells 0"
+    );
+    assert_eq!(
+        crate::object_properties::stored_inventory_serial(Some(0), &one_item),
+        0,
+        "an explicit zero is a different fact and is not overwritten by the reading"
+    );
+    assert_eq!(
+        crate::object_properties::stored_inventory_serial(Some(7), &one_item),
+        7,
+        "nor is an explicit number"
+    );
+
+    let fixture = fixture();
+    let case = notecard_case(&fixture, "task_inventory_notecard");
+    let part = uuid(&case.prim.uuid);
+    let mut group = task_inventory_group(case);
+    assert!(
+        !group.parts[0].items.is_empty(),
+        "the recorded prim is populated, so the load's reading of it is 1 and not 0"
+    );
+    group.parts[0].inventory_serial = None;
+    let mut scene = object_scene(vec![group], interest());
+    let local_id = scene
+        .objects
+        .root_of_uuid(part)
+        .expect("the recorded group is admitted");
+    let feed = open_stored_viewer(&mut scene, AGENT);
+
+    apply_inbound(
+        Inbound::RequestTaskInventory {
+            agent: AGENT,
+            local_id,
+        },
+        &mut scene,
+        None,
+    );
+
+    let seen = replies(&feed);
+    assert_eq!(seen.len(), 1, "the request is answered");
+    assert_eq!(
+        seen[0].inventory_data.serial, 1,
+        "1529 refuses a counter of zero and this part's counter is the load's 1, so the reply \
+         carries it and the file comes with it"
+    );
+    assert!(
+        !seen[0].inventory_data.filename.is_empty(),
+        "1575 names the file the registration took"
+    );
+    assert!(
+        scene.task_inventory_files.contains_key(&part),
+        "and the part's entry is kept"
+    );
+}
+
+/// The target the gate reads carries the group's attachment state, and the arm
+/// sits where Pin10's sits: `GetObjectPermissions` (933-985) answers the
+/// administrator's `AllEffective` at 944-950 and the owner's `grpEffectiveOwnerPerms`
+/// at 958-959 *before* it reads `group.IsAttachment` at 961-962, and the friend
+/// grant at 969 and the group powers at 973 after it. So a worn prim's contents
+/// are refused to a stranger and to a group member and kept for its owner, which
+/// an early return in front of the gate cannot do: it would take the owner's arm
+/// with it. `ObjectAction`'s port has the arm in the same position
+/// (`object_mask`, `else if obj.attachment { 0 }`), so the state belongs on the
+/// `ActionTarget` — `with_target_attachment` is `with_target` with that field
+/// answered by the caller, and `can_edit_object_inventory` reads
+/// `StoredScene::is_attachment`, the port of `SceneObjectGroup.IsAttachment`.
+///
+/// The three arms need three different scenes, because the cache answers a second
+/// request for an unchanged prim from the fields the first left and would carry
+/// one arm's `privileged` into the next. Each prim's owner is not the recorded
+/// nil, each part's group is a group nobody owns, and the member reaches Modify
+/// through a membership and not through `everyone`: `client_flags.rs` 140 clears
+/// `PERM_MODIFY` off `everyone` unconditionally, so only
+/// `member_powers` → `group_or_everyone` at `object_mask` 355 can carry it, and
+/// that reads `root.group_mask`. Both the member's and the owner's arms need
+/// `unlocked` — `owner_mask & PERM_MOVE` (`client_flags.rs` 150) — because the
+/// lock at 360-362 strips Modify from every actor but a privileged one who is
+/// not the owner, and `base_mask` bounds `effective_owner` at 137.
+///
+/// The administrator's arm at 944 is not reachable from here and is not claimed:
+/// [`object_scene_with`] installs no parcel map, so
+/// [`Scene::is_administrator`] answers false for every agent a hand-built scene
+/// seats, and a case that reached it would be reading the parcel store rather
+/// than the gate.
+#[test]
+fn a_worn_prims_contents_are_refused_to_a_group_member_and_kept_for_its_owner() {
+    let fixture = fixture();
+    let case = notecard_case(&fixture, "task_inventory_notecard");
+    let owner = Uuid::from_u128(0x856a_0000_0000_0000_0000_0000_0000_0011);
+    let group = Uuid::from_u128(0x856a_0000_0000_0000_0000_0000_0000_0012);
+    let member = Uuid::from_u128(0x856a_0000_0000_0000_0000_0000_0000_0013);
+
+    let ground = worn_gate(case, member, owner, group, false, Some((group, 0)));
+    assert_eq!(
+        ground, 1,
+        "on the ground the membership reaches `object_mask` 355's `group_or_everyone`, which \
+         carries Modify off `group_mask`, so 1565-1566 gives an editor the privileged mask 1"
+    );
+    let worn_member = worn_gate(case, member, owner, group, true, Some((group, 0)));
+    assert_eq!(
+        worn_member, 0,
+        "worn, 961-962 answers zero ahead of the friend grant at 969 and the group powers at \
+         973, so 1566 gives the mask 0 and 1641-1642 zeroes every asset id"
+    );
+    let worn_owner = worn_gate(case, owner, owner, group, true, None);
+    assert_eq!(
+        worn_owner, 1,
+        "958-959 sits ahead of 961, so the owner still reads its own worn object's owner \
+         permissions — the arm a refusal in front of the gate would have taken with it"
+    );
+}
+
+/// One arm of the gate above: the prim admitted with its owner, its group and the
+/// three masks, the requester seated as a viewer and as a presence, the
+/// membership posted through `Inbound::DeleteRights` — the door `Scene.Permissions`
+/// reads `login_groups` through — the part worn on the requester if asked, and
+/// [`Inbound::RequestTaskInventory`] posted. What comes back is the `privileged`
+/// mask the part's cache entry holds, which is 1565-1566's figure and the one
+/// number the three arms differ in.
+fn worn_gate(
+    case: &Case,
+    requester: Uuid,
+    owner: Uuid,
+    group: Uuid,
+    worn: bool,
+    membership: Option<(Uuid, u64)>,
+) -> i32 {
+    let mut admitted = task_inventory_group(case);
+    let root = &mut admitted.parts[0];
+    root.owner_id = owner;
+    root.group_id = group;
+    root.owner_mask = ferroan_types::PERM_MOVE | ferroan_types::PERM_MODIFY;
+    root.base_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+    root.group_mask = ferroan_types::PERM_MODIFY;
+    let part = uuid(&case.prim.uuid);
+
+    let mut scene = object_scene(vec![admitted], interest());
+    scene.objects.set_bypass_permissions(false);
+    let local_id = scene
+        .objects
+        .root_of_uuid(part)
+        .expect("the prim is admitted");
+    let feed = open_stored_viewer(&mut scene, requester);
+    seat_presence(&mut scene, requester);
+    if let Some((id, powers)) = membership {
+        let mut rights = crate::frame::DeleteRights::default();
+        rights.groups.insert(id, powers);
+        apply_inbound(
+            Inbound::DeleteRights {
+                agent: requester,
+                rights,
+            },
+            &mut scene,
+            None,
+        );
+    }
+    if worn {
+        scene
+            .add_attachment(requester, local_id, WORN_POINT)
+            .expect("the group seats on its own wearer");
+    }
+
+    apply_inbound(
+        Inbound::RequestTaskInventory {
+            agent: requester,
+            local_id,
+        },
+        &mut scene,
+        None,
+    );
+
+    assert_eq!(
+        replies(&feed).len(),
+        1,
+        "the request is answered, worn = {worn}"
+    );
+    scene
+        .task_inventory_files
+        .get(&part)
+        .expect("the part's entry is kept")
+        .privileged
+}
+
+/// A worn prim's contents file leaves with the prim when the wearer's attachments
+/// come off. The pin's five fields ride on the `SceneObjectPart`
+/// (`SceneObjectPartInventory.cs` 44-49), so `DeleteAttachmentsFromScene`'s
+/// `DeleteSceneObject` (585-589) takes them with it; Ferroan's map is keyed by
+/// UUID and `Scene::retire_task_inventory_files` is what keeps the two the same
+/// size. This drives that path — the four attachment departures and the two
+/// crossings are the same two lines, read the group's UUIDs before
+/// `StoredScene::remove_group` retires the runtime maps and retain after — and
+/// reddens without its retirement.
+#[test]
+fn a_detached_attachment_leaves_its_contents_file_behind_no_more() {
+    let fixture = fixture();
+    let case = notecard_case(&fixture, "task_inventory_notecard");
+    let part = uuid(&case.prim.uuid);
+
+    let (mut scene, _feed, local_id) = task_inventory_scene(case, AGENT);
+    seat_presence(&mut scene, AGENT);
+    assert!(
+        install_attachments_module(&mut scene),
+        "the module is active past its gate"
+    );
+    scene
+        .add_attachment(AGENT, local_id, WORN_POINT)
+        .expect("the group seats");
+    assert!(
+        scene.objects.is_attachment(local_id),
+        "the prim is worn, so the gate above reads its attachment state"
+    );
+
+    apply_inbound(
+        Inbound::RequestTaskInventory {
+            agent: AGENT,
+            local_id,
+        },
+        &mut scene,
+        None,
+    );
+    assert!(
+        scene.task_inventory_files.contains_key(&part),
+        "the worn prim's contents were opened and the file is cached"
+    );
+    assert!(
+        scene.task_inventory_bytes > 0,
+        "and the total counts it, so a departure that left the entry behind would also leave \
+         the bytes charged"
+    );
+
+    scene.delete_attachments_from_scene(AGENT);
+
+    assert!(
+        !scene.objects.is_attachment(local_id),
+        "585-589's delete retired the group's attachment mark"
+    );
+    assert!(
+        !scene.task_inventory_files.contains_key(&part),
+        "the entry left with the prim, as the pin's five fields do"
+    );
+    assert_eq!(
+        scene.task_inventory_bytes, 0,
+        "and the total came down with it"
+    );
+}
+
+/// Seat the presence the wear cases need. A seated viewer is not a presence:
+/// [`open_stored_viewer`] posts `Request::Attach`, which writes
+/// [`Scene::viewers`] and not [`Scene::presences`], and `Scene::add_attachment`
+/// reads the presence's own attachment list — the port of 710's write, which the
+/// pin takes before the registry entry at 1152 — so it answers `None` for an agent
+/// with no presence. `delete_attachments_from_scene` reads the same list at 585.
+/// `detach.rs`'s `seat_detach_viewer` seats the two halves together; these cases
+/// seat them apart because the viewer half is the door cases' own.
+fn seat_presence(scene: &mut Scene, agent: Uuid) {
+    scene.presences.insert(
+        agent,
+        Avatar::new(agent, pose_at([64.0, 64.0, 25.0]), false),
+    );
+}
+
+/// Install the attachments module through the frame's own door, as `detach.rs`
+/// and Q571b's report scene both do: `delete_attachments_from_scene` returns at
+/// its `if (!Enabled) return;` (578-579) without it, and a case that skipped the
+/// install would pass by driving no path at all.
+fn install_attachments_module(scene: &mut Scene) -> bool {
+    let (reply, done) = pending();
+    assert!(answer(
+        Request::AttachmentsConfig {
+            config: crate::attachments::AttachmentsModuleConfig {
+                enabled: true,
+                wear_replaces_all: true,
+            },
+            inventory_access: true,
+            reply,
+        },
+        scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    done.blocking_wait().unwrap()
+}
+
+/// The text bound, charged while the builder appends and not after the whole
+/// string was made. `createItemsTable` declares both variable-length fields a
+/// bare `typeof(String)` with no length, so `object.task-items`' 10,000 rows say
+/// nothing about the bytes they hold and `xfer.file-bytes` bounds only the
+/// registration — which this builder can be asked to run long after the engine
+/// would refuse the result. `task-inventory.file-bytes` is the engine's own 16
+/// MiB per-file figure, so a contents file this builder admits is one the engine
+/// would accept.
+///
+/// Both fields are driven, and the refusal is held to leave the entry exactly as
+/// it was — name, bytes, the shadow 1545 wrote and the privileged mask — because
+/// a build that produced nothing must not claim a mask its bytes were not built
+/// for. That is also what makes the next request a rebuild rather than a second
+/// build of the same refusal. The control at the end is the reason the bound is
+/// not simply "refuse everything": a stored name well inside it builds and
+/// registers and reports nothing.
+#[test]
+fn a_stored_name_past_the_file_bound_builds_no_file() {
+    let fixture = fixture();
+    let case = notecard_case(&fixture, "task_inventory_notecard");
+    let part = uuid(&case.prim.uuid);
+    let budget = crate::xfer::MAX_FILE_BYTES;
+
+    // An entry the prim already holds, so the refusal has something to keep.
+    let mut kept = InventoryFileCache::default();
+    kept.file_name = "inventory_00000000-0000-4000-8000-0000000000c5.tmp".to_owned();
+    kept.file_name_bytes = transport_of(&kept.file_name);
+    kept.file_name_serial = 3;
+    kept.privileged = 1;
+    kept.data = b"held".to_vec();
+
+    let _lock = crate::parcels::limits_lock();
+    let before = refuse_count(
+        &ferroan_diag::metrics(),
+        ferroan_diag::TASK_INVENTORY_FILE_BYTES,
+    );
+
+    let mut by_name = recorded_items(&case.prim.items);
+    by_name[0].name = "n".repeat(budget);
+    let refused_name = request_inventory_file(part, Some(4), &by_name, Some(&kept), false, true);
+
+    let mut by_description = recorded_items(&case.prim.items);
+    by_description[0].description = "d".repeat(budget);
+    let refused_description =
+        request_inventory_file(part, Some(4), &by_description, Some(&kept), false, true);
+
+    for (which, refused) in [
+        ("name", &refused_name),
+        ("description", &refused_description),
+    ] {
+        assert_eq!(
+            refused.serial, 0,
+            "the {which}: 1532 and 1539's empty shape"
+        );
+        assert!(
+            refused.file_name.is_empty(),
+            "the {which}: no name for a file that was never built"
+        );
+        assert!(
+            refused.registered.is_none(),
+            "the {which}: the engine was never asked"
+        );
+        assert_eq!(
+            refused.cache, kept,
+            "the {which}: the entry keeps the name, the bytes, the shadow and the mask it held"
+        );
+    }
+    assert_eq!(
+        refuse_count(
+            &ferroan_diag::metrics(),
+            ferroan_diag::TASK_INVENTORY_FILE_BYTES
+        ) - before,
+        2,
+        "both fields report on the id and the engine's own `xfer.file-bytes` reports nothing \
+         because the refusal happens before it is asked"
+    );
+
+    let mut under = recorded_items(&case.prim.items);
+    under[0].name = "n".repeat(1000);
+    let built = request_inventory_file(part, Some(4), &under, Some(&kept), false, true);
+    assert!(
+        built.registered.is_some(),
+        "a stored name of 1000 bytes is well inside the bound, so the file is built and \
+         registered"
+    );
+    assert_eq!(
+        refuse_count(
+            &ferroan_diag::metrics(),
+            ferroan_diag::TASK_INVENTORY_FILE_BYTES
+        ) - before,
+        2,
+        "and the control reported nothing on the id"
+    );
+}
+
+/// The map's total, charged across every part before the file is registered or
+/// the entry replaced. The pin's five fields ride on the part and die with it, so
+/// no total is ever counted there; a map keyed by UUID outlives the part on any
+/// path that does not retire it, and `task-inventory.files-bytes` is the engine's
+/// own 64 MiB total, so the cache never holds more bytes than the engine it feeds.
+///
+/// The neighbour's entry is put in the map and the total set to match, which is
+/// the state four parts each holding the maximum file would leave, and the second
+/// half frees it the way the region frees it — the entry retired with its part —
+/// and asks again. The bound is strict (`total > max` at
+/// [`Scene::task_inventory_fits`]), so the first request is refused at exactly
+/// the total and the second is admitted at exactly one file under it.
+#[test]
+fn a_contents_file_past_the_cache_total_is_refused_and_a_freed_slot_lets_the_next_through() {
+    let fixture = fixture();
+    let case = notecard_case(&fixture, "task_inventory_notecard");
+    let part = uuid(&case.prim.uuid);
+    let neighbour = Uuid::from_u128(0x856a_0000_0000_0000_0000_0000_0000_0021);
+    let total = crate::xfer::MAX_FILES_BYTES as u64;
+
+    let (mut scene, feed, local_id) = task_inventory_scene(case, AGENT);
+    let mut held = InventoryFileCache::default();
+    held.data = vec![0u8; crate::xfer::MAX_FILES_BYTES];
+    held.file_name = "inventory_00000000-0000-4000-8000-0000000000c6.tmp".to_owned();
+    held.file_name_bytes = transport_of(&held.file_name);
+    held.file_name_serial = 1;
+    held.privileged = 1;
+    scene.task_inventory_files.insert(neighbour, held);
+    scene.task_inventory_bytes = total;
+
+    let _lock = crate::parcels::limits_lock();
+    let before = refuse_count(
+        &ferroan_diag::metrics(),
+        ferroan_diag::TASK_INVENTORY_FILES_BYTES,
+    );
+
+    apply_inbound(
+        Inbound::RequestTaskInventory {
+            agent: AGENT,
+            local_id,
+        },
+        &mut scene,
+        None,
+    );
+
+    let seen = replies(&feed);
+    assert_eq!(seen.len(), 1, "the request is answered");
+    assert_eq!(
+        seen[0].inventory_data.serial, 0,
+        "1532 and 1539's empty shape"
+    );
+    assert!(
+        seen[0].inventory_data.filename.is_empty(),
+        "no name for a file the total would not carry"
+    );
+    assert_eq!(
+        refuse_count(
+            &ferroan_diag::metrics(),
+            ferroan_diag::TASK_INVENTORY_FILES_BYTES
+        ) - before,
+        1,
+        "the refusal is reported on this module's id and not on the engine's, because it \
+         happens before the engine is asked"
+    );
+    assert_eq!(
+        scene.task_inventory_bytes, total,
+        "the total is unchanged: nothing was stored and nothing was retired"
+    );
+    assert!(
+        scene.task_inventory_files[&part].data.is_empty(),
+        "the asking part's own entry holds no bytes"
+    );
+    assert!(
+        scene.task_inventory_files[&neighbour].data.len() == crate::xfer::MAX_FILES_BYTES,
+        "the neighbour's entry is untouched, which is what keeps the refusal a refusal and \
+         not a second build of the whole cache"
+    );
+    assert_eq!(scene.xfer.file_count(), 0, "and the engine was never asked");
+
+    // The slot frees the way the region frees it: the neighbour's part leaves and
+    // `Scene::retire_task_inventory_files` takes its bytes with it, keeping the
+    // total to the map's own.
+    scene.retire_task_inventory_files(&std::collections::HashSet::from([neighbour]));
+    assert_eq!(
+        scene.task_inventory_bytes, 0,
+        "retiring one entry took the whole total with it"
+    );
+
+    apply_inbound(
+        Inbound::RequestTaskInventory {
+            agent: AGENT,
+            local_id,
+        },
+        &mut scene,
+        None,
+    );
+
+    let seen = replies(&feed);
+    assert_eq!(
+        seen.len(),
+        1,
+        "the later request answered with one reply — `replies` drains the feed, so this is \
+         what the second post queued after the first read"
+    );
+    assert_eq!(
+        seen[0].inventory_data.serial, 1,
+        "the part's own serial, which the refused request did not change"
+    );
+    assert!(
+        !seen[0].inventory_data.filename.is_empty(),
+        "and the file comes with it"
+    );
+    assert!(
+        scene.task_inventory_bytes > 0,
+        "the total counts the file the second request built"
+    );
+    assert_eq!(
+        refuse_count(
+            &ferroan_diag::metrics(),
+            ferroan_diag::TASK_INVENTORY_FILES_BYTES
+        ) - before,
+        1,
+        "the admitted request reported nothing further on the id"
+    );
+}
+
+/// The reply names a file only once the engine holds it. The pin ignores
+/// `AddNewFile`'s boolean because its own registration returns `true` at
+/// `XferModule.cs` 175 whatever it was handed; Ferroan's refuses on four bounds
+/// and reports the hit inside the module, so dropping the answer would send a
+/// name the engine does not hold and the viewer's `RequestXfer` — which this very
+/// reply prompts — would answer `NotFound` (`xfer.rs` 576-582). A refused
+/// registration therefore answers the pin's empty shape at 1532 and 1539, and the
+/// entry keeps the name and the bytes so a later request can retry.
+///
+/// The registry is filled to its 256 slots and the request is the 257th, which is
+/// the count bound at `xfer.rs` 479 and the only one of the four a later request
+/// can recover from: `expireFiles` (179-197) needs a reference count of zero and
+/// `AddNewFile` always starts one at one, but `RequestXfer` at 281 spends the file
+/// it starts and `RemoveOrDecrementFile` (213-224) drops it at that one reference.
+/// The second request then takes the cached path at 1572-1578 and re-registers the
+/// *same* name, which is the retry, and `add_new_file`'s `replacing` arm is what
+/// lets a full-registry re-registration through.
+#[test]
+fn a_refused_registration_answers_no_name_and_the_next_request_retries() {
+    let fixture = fixture();
+    let case = notecard_case(&fixture, "task_inventory_notecard");
+    let part = uuid(&case.prim.uuid);
+    let (mut scene, feed, local_id) = task_inventory_scene(case, AGENT);
+
+    for index in 0..crate::xfer::MAX_FILES {
+        assert!(
+            scene
+                .xfer
+                .add_new_file(&format!("filler_{index}.tmp"), vec![0u8; 1], 0),
+            "the filler registration {index} is inside every bound"
+        );
+    }
+    assert_eq!(
+        scene.xfer.file_count(),
+        crate::xfer::MAX_FILES,
+        "the registry is full"
+    );
+
+    apply_inbound(
+        Inbound::RequestTaskInventory {
+            agent: AGENT,
+            local_id,
+        },
+        &mut scene,
+        None,
+    );
+
+    let seen = replies(&feed);
+    assert_eq!(seen.len(), 1, "the request is answered");
+    assert_eq!(
+        seen[0].inventory_data.serial, 0,
+        "1532 and 1539's empty shape"
+    );
+    assert!(
+        seen[0].inventory_data.filename.is_empty(),
+        "and no name for a file the engine refused"
+    );
+    assert_eq!(
+        scene.xfer.file_count(),
+        crate::xfer::MAX_FILES,
+        "nothing was added"
+    );
+    let kept = scene
+        .task_inventory_files
+        .get(&part)
+        .expect("the entry is kept");
+    let kept_name = kept.file_name.clone();
+    assert!(
+        !kept_name.is_empty() && !kept.data.is_empty(),
+        "and the entry keeps the name and the bytes, which is what makes the retry the same \
+         file rather than a second one"
+    );
+
+    let filler = scene.xfer.files_readout()[0].name.clone();
+    assert!(
+        matches!(
+            scene.xfer.request_xfer(AGENT, 1, &filler, 0, 0, 0),
+            crate::xfer::RequestOutcome::Started { .. }
+        ),
+        "the viewer's download starts and spends the file at 281"
+    );
+    assert_eq!(
+        scene.xfer.file_count(),
+        crate::xfer::MAX_FILES - 1,
+        "and the slot is free"
+    );
+
+    apply_inbound(
+        Inbound::RequestTaskInventory {
+            agent: AGENT,
+            local_id,
+        },
+        &mut scene,
+        None,
+    );
+
+    let seen = replies(&feed);
+    assert_eq!(
+        seen.len(),
+        1,
+        "the later request answered with one reply — `replies` drains the feed, so this is \
+         what the retry queued after the first read"
+    );
+    assert_eq!(
+        seen[0].inventory_data.serial, 1,
+        "the shadow 1545 left, which the first request wrote and the retry did not change"
+    );
+    let name =
+        String::from_utf8(seen[0].inventory_data.filename.clone()).expect("the name is UTF-8");
+    assert_eq!(
+        name.trim_end_matches('\0'),
+        kept_name,
+        "the retry re-registered the name the first request built"
+    );
+    assert!(
+        scene.xfer.refs_of(&kept_name).is_some(),
+        "and the engine holds it"
+    );
+}
+
+/// A foreign item's creator is written as the UUID alone. The stored string is not
+/// that UUID: the region database's round trip writes and reads
+/// `CreatorIdentification`, which for a foreign item carries the id, the profile
+/// endpoint and the display name semicolon separated (`objects.rs` 1509, and the
+/// load test in that file asserts the two shapes the committed store holds), and
+/// writing it verbatim put all three in a field the viewer reads as one uuid.
+/// Pin10 writes `item.CreatorID.ToString()` at
+/// `SceneObjectPartInventory.cs` 1600, and
+/// [`crate::object_properties::creator_uuid`] is this crate's own `UUID.TryParse`
+/// reading of the string — the conversion the property blocks and the two identity
+/// getters already use.
+///
+/// None of the seven recorded cases can carry this, and that is worth stating
+/// because it is why the recording is byte-identical across the change: every one
+/// holds a canonical lowercase nil UUID, so `creator_uuid` reproduces the stored
+/// string exactly on all seven and the fixture's text does not move. The case
+/// below is therefore not a fixture expectation, and the control at its end is the
+/// fixture's own claim: the two representations of one UUID build one file.
+#[test]
+fn a_foreign_creator_string_writes_the_uuid_alone() {
+    let fixture = fixture();
+    let case = notecard_case(&fixture, "task_inventory_notecard");
+    let part = uuid(&case.prim.uuid);
+    let serial = Some(case.prim.inventory_serial);
+
+    let mut foreign = recorded_items(&case.prim.items);
+    foreign[0].creator_id =
+        "00000000-0000-0000-0000-0000000000c1;https://identity.example/agent/;Some User".to_owned();
+    let built = request_inventory_file(part, serial, &foreign, None, true, true);
+    let (_, data) = built.registered.as_ref().expect("the file is registered");
+    let text = String::from_utf8(data.clone()).expect("the registered bytes are UTF-8");
+
+    let creators: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("\t\tcreator_id\t"))
+        // The line is `\t\tcreator_id\t<value>`, so the value is the fourth
+        // tab-separated field and the only one that can carry stored text.
+        .map(|line| line.split('\t').nth(3).unwrap_or(""))
+        .collect();
+    assert_eq!(
+        creators,
+        vec!["00000000-0000-0000-0000-0000000000c1"],
+        "1600 writes `item.CreatorID.ToString()` and nothing else, and one item is one line"
+    );
+    assert!(
+        !text.contains("identity.example"),
+        "the profile endpoint is not in a field the viewer reads as a uuid"
+    );
+    assert!(
+        !text.contains("Some User"),
+        "nor is the display name, which the semicolon-separated form would have carried"
+    );
+
+    let mut plain = recorded_items(&case.prim.items);
+    plain[0].creator_id = "00000000-0000-0000-0000-0000000000c1".to_owned();
+    let built_plain = request_inventory_file(part, serial, &plain, None, true, true);
+    assert_eq!(
+        built_plain.registered.map(|(_, data)| data),
+        built.registered.map(|(_, data)| data),
+        "the two representations of the same UUID build the same file, which is what makes \
+         the change byte-neutral against the recording's seven canonical creators"
     );
 }
