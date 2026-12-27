@@ -125,8 +125,11 @@ impl Piece {
 }
 
 /// The four pieces, in the order the bot rezzes them and the order it deletes
-/// them. All four stand on the walk line, so the fixed input script runs into the
-/// course rather than past it.
+/// them. All four stand on the walk line rather than beside it, so the fixed
+/// input script is routed along the line the pieces occupy. Contact is not part
+/// of what the run claims: the watcher passes at [`FORWARD`] metre of travel and
+/// the nearest piece's near face is 2.5 m down that line, so a passing run may
+/// never meet the geometry.
 const COURSE: [Piece; 4] = [
     Piece {
         name: "step",
@@ -341,10 +344,14 @@ async fn rez_course(
 
 /// The fixed input script: [`SCRIPT_STEPS`] forward updates at the arrival's
 /// own facing, then one with no control flags, and then the watcher has to see
-/// the walker move. What the region does with the script is the evidence; that it
-/// moved at all is the only claim this row makes. The course stands on this line,
-/// so the script runs into it, and how far the avatar gets before the wall stops
-/// it is recorded in the samples and judged by Q834.
+/// the walker move. What the region does with the script is the evidence; the
+/// claim this row makes is that the watcher saw [`FORWARD`] metre of travel, and
+/// nothing about contact. The course stands on this line rather than beside it,
+/// so the script is routed along the line the pieces occupy and the samples carry
+/// however far the avatar got, but the nearest piece's near face is 2.5 m down
+/// that line and the threshold is [`FORWARD`] metre, so a passing run may never
+/// meet the geometry. Whether it meets it, and what each engine does when it does,
+/// is recorded in the samples and judged by Q834.
 async fn walk_course(
     walker: &mut ObserverSession,
     watcher: &mut ObserverSession,
