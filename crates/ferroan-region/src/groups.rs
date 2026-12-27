@@ -68,6 +68,15 @@
 // `ContentLength` is absent or zero, which the create call reads, was read at
 // 7dbaf74dd6d4c520d31875b7e37a31fade29323a in
 // Source/OpenSim.Framework/WebUtil.cs; nothing there is copied.
+// `GetAgentGroupMemberships` and the three forms it reads and builds — the
+// interface declaration, the local module's pass-through, the remote module's
+// detour through `GetMemberships` and the row list the `ALL` handler answers —
+// were read again at 7dbaf74dd6d4c520d31875b7e37a31fade29323a in
+// {IGroupsServicesConnector,GroupsModule,GroupsExtendedData}.cs,
+// Remote/{GroupsServiceRemoteConnector,GroupsServiceRemoteConnectorModule,
+// GroupsServiceRobustConnector}.cs, RemoteConnectorCacheWrapper.cs,
+// Local/GroupsServiceLocalConnectorModule.cs, Service/GroupsService.cs and
+// Source/OpenSim.Framework/GroupData.cs.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
@@ -1389,6 +1398,72 @@ impl GroupsClient {
             }
         }
     }
+
+    /// `IGroupsServicesConnector.GetAgentGroupMemberships` (91): every group the
+    /// agent holds a membership row for, in the order the store answers them and
+    /// one row per membership whose group row still exists
+    /// (`GroupsService.GetAgentGroupMemberships`, `GroupsService.cs` 817-843 —
+    /// four statements whatever the number of groups, the avatar's memberships,
+    /// those groups, their roles and the roles the avatar holds in them). Each
+    /// row is `MembershipOf` (783-815) over those four reads, carrying the same
+    /// eighteen fields [`group_membership`](Self::group_membership) does, with
+    /// `Active` always true (795), `GroupTitle` only when the selected role is
+    /// among the group's roles (804-805) and `GroupPowers` the mask of every
+    /// role held, zero when the avatar holds none (807).
+    ///
+    /// The requester is carried and not judged: the service's own method takes
+    /// `RequestingAgentID` and never reads it (817-843), so no permission test
+    /// stands between the caller and another agent's rows. The filtering the
+    /// caller does is `GroupsModule.GetProfileListedGroupMemberships`
+    /// (`GroupsModule.cs` 1564-1605), which passes every row through for a god
+    /// (1572-1577) or for the agent itself (1589-1592) and only the rows whose
+    /// `ListInProfile` is set for anyone else (1580-1588); that predicate is the
+    /// module's and not this call's, so both arms answer the unfiltered list.
+    ///
+    /// The two arms answer the same rows. The local arm is the local connector's
+    /// pass-through (`GroupsServiceLocalConnectorModule.cs` 298-301) to
+    /// [`GroupsService::memberships`], the port of that service method. The
+    /// remote arm is the remote module's
+    /// (`GroupsServiceRemoteConnectorModule.cs` 247-253), which reaches
+    /// `GetMemberships` rather than `GetAgentGroupMemberships` and so posts the
+    /// `ALL=true` form and reads the row list Robust's handler answers out of
+    /// the same service method (`GroupsServiceRemoteConnector.cs` 245-271,
+    /// `GroupsServiceRobustConnector.cs` 423-435) — not the single membership
+    /// map [`active_membership`](Self::active_membership) reads, and not the
+    /// `GroupID`-bearing form [`group_membership`](Self::group_membership) posts.
+    /// The cache wrapper the remote module goes through keys on the agent alone
+    /// (`RemoteConnectorCacheWrapper.cs` 366-410, the key at 370), so the
+    /// requester reaches no cache key either.
+    ///
+    /// An agent with no membership row answers the empty list, which is the
+    /// interface's own contract (87-90) and what `NullResult`'s `RESULT=NULL`
+    /// reads as over the wire.
+    ///
+    /// Divergence: `agent` is a `Uuid` here where the pin's parameter is a
+    /// `string`. Both connectors post the text they are handed unchanged
+    /// (`GroupsServiceRemoteConnector.cs` 250,
+    /// `GroupsServiceLocalConnectorModule.cs` 300), which is how a hypergrid
+    /// invitee's universal identifier reaches the handler
+    /// (`GroupsServiceRobustConnector.cs` 397 reads it back as text), so a
+    /// caller holding one cannot post it through this signature.
+    /// [`group_membership`](Self::group_membership) takes the text for that
+    /// reason and is the entry a hypergrid caller uses.
+    pub async fn agent_group_memberships(
+        &self,
+        requesting: Uuid,
+        agent: Uuid,
+    ) -> Result<Vec<MembershipRecord>, GridError> {
+        match &self.source {
+            None => Ok(Vec::new()),
+            Some(Source::Remote(remote)) => {
+                remote_agent_group_memberships(remote, requesting, agent).await
+            }
+            Some(Source::PendingLocal) => Err(not_opened()),
+            Some(Source::Local(local)) => {
+                local_agent_group_memberships(&local.service, agent).await
+            }
+        }
+    }
 }
 
 /// One `MakeRequest` (`GroupsServiceRemoteConnector.cs` 709-727): the form
@@ -1438,6 +1513,40 @@ async fn remote_memberships(
     ]);
     let response = post(remote, &fields).await?;
     memberships(&response)
+}
+
+/// `GroupsServiceRemoteConnector.GetMemberships` (245-271), which the remote
+/// module's `GetAgentGroupMemberships` (247-253) reaches instead of the service
+/// method of the same name: `AgentID` (250), `ALL` = the text `true` (251),
+/// `RequestingAgentID` — the requester passed through, not the zero id
+/// [`remote_memberships`] posts, because the module hands the connector's own
+/// parameter straight to it — the delegate at 251 of
+/// `GroupsServiceRemoteConnectorModule.cs` — and `METHOD=GETMEMBERSHIP` last
+/// (`MakeRequest` 711). No `GroupID` key:
+/// 250-252 insert the three above and nothing else, so `HandleGetMembership`
+/// takes its `all` branch on the key's presence alone
+/// (`GroupsServiceRobustConnector.cs` 402) and answers the row list at
+/// 421-437. The connector reads the list back at 264-268: a null reply
+/// (255-256), an absent `RESULT` (258-259) and the text `NULL` (261-262) are
+/// each the empty list, the cast at 264 is the `RESULT` itself and the one at
+/// 266 each entry, and every entry is
+/// [`parse_membership`]'s eighteen guarded keys.
+async fn remote_agent_group_memberships(
+    remote: &Remote,
+    requesting: Uuid,
+    agent: Uuid,
+) -> Result<Vec<MembershipRecord>, GridError> {
+    let fields = FieldMap::from_iter([
+        ("AgentID".to_owned(), Field::Str(agent.to_string())),
+        ("ALL".to_owned(), Field::Str("true".to_owned())),
+        (
+            "RequestingAgentID".to_owned(),
+            Field::Str(requesting.to_string()),
+        ),
+        ("METHOD".to_owned(), Field::Str("GETMEMBERSHIP".to_owned())),
+    ]);
+    let response = post(remote, &fields).await?;
+    agent_group_memberships(&response)
 }
 
 /// `GroupsServiceRemoteConnectorModule` asks for the agent's membership with
@@ -3349,6 +3458,23 @@ async fn local_memberships(
     Ok(result)
 }
 
+/// `GroupsServiceLocalConnectorModule.GetAgentGroupMemberships` (298-301) over
+/// the local service: the module passes both texts through and answers the
+/// service's own list, so this is [`GroupsService::memberships`] with the store
+/// error mapped, and the rows keep the store's order and the service's own
+/// skipping of a membership whose group row is gone
+/// (`GroupsService.cs` 836-840). [`local_memberships`] folds the same list into
+/// the parcel overlay's map; this keeps every field.
+async fn local_agent_group_memberships(
+    service: &GroupsService,
+    agent: Uuid,
+) -> Result<Vec<MembershipRecord>, GridError> {
+    service
+        .memberships(&agent.to_string())
+        .await
+        .map_err(store_error)
+}
+
 /// `GroupsService.GetAgentActiveMembership` over the local service: the
 /// principal's active group, then that group's membership of the agent, as
 /// `MembershipOf` builds it. No principal row, no active group, no group row
@@ -3496,6 +3622,55 @@ fn active_membership(response: &FieldMap) -> Result<Option<ActiveMembership>, Gr
         group_title,
         group_powers,
     }))
+}
+
+/// The row list `GetMemberships` (264-268) reads out of the `ALL` reply.
+/// `HandleGetMembership`'s `all` branch answers `RESULT` as a dictionary of
+/// `m-0`, `m-1`, … maps written by
+/// `GroupsDataUtils.GroupMembershipData(ExtendedGroupMembershipData)`
+/// (`GroupsServiceRobustConnector.cs` 430-435), or `NullResult`'s
+/// `RESULT=NULL` beside a `REASON` this reader drops (424-427, 931-935) when
+/// the service found no row. [`result_rows`] merges the connector's three
+/// no-answer shapes into that one `None` — a null reply (255-256), an absent
+/// `RESULT` (258-259) and the text `NULL` (261-262) — and refuses any other
+/// shape as the cast at 264 throwing.
+///
+/// Every one of the eighteen fields [`MembershipRecord`] carries reaches this
+/// reader: the writer sets all eighteen keys (`GroupsExtendedData.cs` 201-218)
+/// and the parse it answers reads all eighteen back (230-290), so
+/// [`parse_membership`] — the file's own reader of those eighteen guarded keys,
+/// which `remote_group_membership` already uses on the single-row form — is the
+/// whole parse and no field is left at a Ferroan-chosen default. A key the
+/// reply omits or nulls still reads as the C# default, because
+/// `GroupMembershipData(Dictionary)` guards every one of them
+/// (230-290) and five of the flags start true from `GroupMembershipData`'s own
+/// field initializers (`Source/OpenSim.Framework/GroupData.cs` 53, 54, 59, 60
+/// and 63, the base of `ExtendedGroupMembershipData`, `GroupsExtendedData.cs`
+/// 48-51). A malformed `GroupID`, `GroupPowers`, `ActiveRole`, `FounderID` or
+/// `GroupPicture`, `Contribution`, `MembershipFee` or any of the seven flags is
+/// [`GridError::InvalidReply`]: C# reads those with `UUID.Parse`, `UInt64.Parse`,
+/// `Int32.Parse` and `bool.Parse`, each of which throws on a text it refuses
+/// (231, 239, 242, 245, 253, 256, 259, 267, 270, 278, 281, 284, 287 and 290),
+/// and a thrown parse leaves `GetMemberships` before it answers (266) — never as
+/// a default.
+///
+/// The reply size is bounded where every other call here is: the one-megabyte
+/// body and the thirty-second timeout of [`post_reply`], which
+/// [`post`] applies before the parse. The row count carries no second bound of
+/// its own, as [`parse_members`] and [`parse_notice_rows`] carry none either.
+fn agent_group_memberships(response: &FieldMap) -> Result<Vec<MembershipRecord>, GridError> {
+    let Some(rows) = result_rows(response)? else {
+        return Ok(Vec::new());
+    };
+    let mut records = Vec::with_capacity(rows.len());
+    for row in rows.values() {
+        // 266's cast of an entry that is not a dictionary.
+        let Field::Map(row) = row else {
+            return Err(GridError::InvalidReply);
+        };
+        records.push(parse_membership(row)?);
+    }
+    Ok(records)
 }
 
 /// The viewer's query text this module's search entry bounds, in bytes
@@ -4071,14 +4246,20 @@ mod tests {
 
     /// One recorded agent of the Pin10 membership recording: what the pinned
     /// C# answers locally for the seeded store, and what the pinned remote
-    /// connector posts and reads back over the wire.
+    /// connector posts and reads back over the wire — the single membership
+    /// Q745 records, and the row list Q758 adds beside it, each of the two arms
+    /// with its own request, reply and parsed answer.
     struct RecordedAgent {
         agent: Uuid,
         label: String,
         local: Option<ActiveMembership>,
+        local_rows: Vec<MembershipRecord>,
         request: String,
         response: String,
         parsed: Option<ActiveMembership>,
+        rows_request: String,
+        rows_response: String,
+        rows: Vec<MembershipRecord>,
     }
 
     impl RecordedAgent {
@@ -4095,20 +4276,141 @@ mod tests {
                     })
                 }
             };
+            let rows = |list: &serde_json::Value| {
+                list.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(recorded_row)
+                    .collect::<Vec<_>>()
+            };
             Self {
                 agent: value["agent"].as_str().unwrap().parse().unwrap(),
                 label: value["label"].as_str().unwrap().to_owned(),
                 local: membership(&value["local"]),
+                local_rows: rows(&value["local_rows"]),
                 request: value["remote"]["request"].as_str().unwrap().to_owned(),
                 response: value["remote"]["response"].as_str().unwrap().to_owned(),
                 parsed: membership(&value["remote"]["parsed"]),
+                rows_request: value["remote_rows"]["request"].as_str().unwrap().to_owned(),
+                rows_response: value["remote_rows"]["response"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+                rows: rows(&value["remote_rows"]["rows"]),
             }
+        }
+    }
+
+    /// One recorded row: all eighteen fields [`MembershipRecord`] carries in
+    /// `crates/ferroan-services/src/groups/service.rs`, the census
+    /// `GroupMembershipKey` states in `xtask/src/owner_lookups.rs`. The
+    /// three numbers are read from the decimal text the pin's own writer puts on
+    /// the wire (`GroupsDataUtils.GroupMembershipData` 207, 212, 216) and not
+    /// from JSON numbers, because `group_powers` reaches `u64::MAX` in the
+    /// owner's row and a JSON number is not exact for it; the four texts are
+    /// already through the pin's `Sanitize` (`GroupsExtendedData.cs` 103-106),
+    /// so a null and an empty text are one recorded value; the seven flags are
+    /// JSON booleans.
+    fn recorded_row(value: &serde_json::Value) -> MembershipRecord {
+        let text = |key: &str| value[key].as_str().unwrap().to_owned();
+        MembershipRecord {
+            accept_notices: value["accept_notices"].as_bool().unwrap(),
+            access_token: text("access_token"),
+            active: value["active"].as_bool().unwrap(),
+            active_role: text("active_role").parse().unwrap(),
+            allow_publish: value["allow_publish"].as_bool().unwrap(),
+            charter: text("charter"),
+            contribution: text("contribution").parse().unwrap(),
+            founder_id: text("founder_id").parse().unwrap(),
+            group_id: text("group_id").parse().unwrap(),
+            group_name: text("group_name"),
+            group_picture: text("group_picture").parse().unwrap(),
+            group_powers: text("group_powers").parse().unwrap(),
+            group_title: text("group_title"),
+            list_in_profile: value["list_in_profile"].as_bool().unwrap(),
+            mature_publish: value["mature_publish"].as_bool().unwrap(),
+            membership_fee: text("membership_fee").parse().unwrap(),
+            open_enrollment: value["open_enrollment"].as_bool().unwrap(),
+            show_in_list: value["show_in_list"].as_bool().unwrap(),
+        }
+    }
+
+    /// The canonical order the oracle sorts the recorded rows into (`Canonical`
+    /// and `CompareRows` in `tools/groups-oracle/MembershipCases.cs`): the
+    /// eighteen fields in `GroupMembershipKey`'s order, each with its own
+    /// type's natural order. That key derives `Ord` over a struct, and Rust
+    /// implements `Ord` for tuples only to twelve fields, so this module states
+    /// the same order as a comparator; the two agree because a lowercase
+    /// hyphenated id compares as text in the order it compares by bytes, and a
+    /// `str` compares by UTF-8 bytes, which is code point order.
+    fn compare_rows(left: &MembershipRecord, right: &MembershipRecord) -> std::cmp::Ordering {
+        left.group_id
+            .cmp(&right.group_id)
+            .then_with(|| left.group_name.cmp(&right.group_name))
+            .then_with(|| left.group_powers.cmp(&right.group_powers))
+            .then_with(|| left.group_title.cmp(&right.group_title))
+            .then_with(|| left.accept_notices.cmp(&right.accept_notices))
+            .then_with(|| left.access_token.cmp(&right.access_token))
+            .then_with(|| left.active.cmp(&right.active))
+            .then_with(|| left.active_role.cmp(&right.active_role))
+            .then_with(|| left.allow_publish.cmp(&right.allow_publish))
+            .then_with(|| left.charter.cmp(&right.charter))
+            .then_with(|| left.contribution.cmp(&right.contribution))
+            .then_with(|| left.founder_id.cmp(&right.founder_id))
+            .then_with(|| left.group_picture.cmp(&right.group_picture))
+            .then_with(|| left.list_in_profile.cmp(&right.list_in_profile))
+            .then_with(|| left.mature_publish.cmp(&right.mature_publish))
+            .then_with(|| left.membership_fee.cmp(&right.membership_fee))
+            .then_with(|| left.open_enrollment.cmp(&right.open_enrollment))
+            .then_with(|| left.show_in_list.cmp(&right.show_in_list))
+    }
+
+    /// A copy of `rows` in the canonical order, which is what a comparison
+    /// against the recording reads. Neither arm promises an order — the pin's
+    /// four statements carry no `ORDER BY` (`GroupsService.cs` 824-834), and
+    /// `fixtures/groups/README.md` records the same of `RetrieveRoles`, whose
+    /// order "flipped in about one run in ten", the `alike_lists` doc in
+    /// `xtask/src/owner_lookups.rs` comparing the two role lists after a sort
+    /// for that reason — so both sides are sorted before they are compared list
+    /// for list. `the_recorded_rows_are_already_in_the_canonical_order`
+    /// witnesses the recorded side.
+    fn canonical_rows(mut rows: Vec<MembershipRecord>) -> Vec<MembershipRecord> {
+        rows.sort_by(compare_rows);
+        rows
+    }
+
+    /// The recorded row lists are already in the canonical order the oracle
+    /// sorts them into, under the comparator this module sorts its own side
+    /// with. That is what lets the two arms compare list for list rather than as
+    /// a set: the oracle writes the rows in this order, so a Ferroan answer
+    /// sorted the same way reads the committed file exactly.
+    #[test]
+    fn the_recorded_rows_are_already_in_the_canonical_order() {
+        for recorded in membership_recording() {
+            assert_eq!(
+                canonical_rows(recorded.local_rows.clone()),
+                recorded.local_rows,
+                "agent {} ({}) local_rows",
+                recorded.agent,
+                recorded.label
+            );
+            assert_eq!(
+                canonical_rows(recorded.rows.clone()),
+                recorded.rows,
+                "agent {} ({}) remote_rows",
+                recorded.agent,
+                recorded.label
+            );
         }
     }
 
     /// The recording `cargo xtask groups membership-generate` takes at the
     /// pin: the three seed agents' active-membership answers, Local and
-    /// Remote, with the request and reply bytes of the wire read.
+    /// Remote, with the request and reply bytes of the wire read, and beside
+    /// each the row list one `ActivateGroup` (368) sends the viewer as 389 —
+    /// Q758's `GetAgentGroupMemberships` locally and `GetMemberships` over the
+    /// `ALL=true` wire — every one of the eighteen fields, in the canonical
+    /// order [`compare_rows`] states.
     fn membership_recording() -> Vec<RecordedAgent> {
         let recording: serde_json::Value = serde_json::from_str(include_str!(
             "../../../fixtures/group-memberships/active-membership.json"
@@ -4172,6 +4474,27 @@ mod tests {
             assert_eq!(
                 client.active_membership(recorded.agent).await.unwrap(),
                 recorded.local,
+                "agent {} ({})",
+                recorded.agent,
+                recorded.label
+            );
+        }
+        // Q758: the row list beside it. The local arm is the local connector's
+        // pass-through (`GroupsServiceLocalConnectorModule.cs` 298-301) to
+        // `GroupsService.GetAgentGroupMemberships` (817-843), which reads this
+        // same seeded store, so every recorded agent answers the rows the pin
+        // answered for it — the owner's included, whose single membership above
+        // is a null because no principal row names East as its active group
+        // while its membership row still grants the owners role's powers.
+        for recorded in &recording {
+            assert_eq!(
+                canonical_rows(
+                    client
+                        .agent_group_memberships(recorded.agent, recorded.agent)
+                        .await
+                        .unwrap()
+                ),
+                recorded.local_rows,
                 "agent {} ({})",
                 recorded.agent,
                 recorded.label
@@ -4251,14 +4574,24 @@ mod tests {
             &format!("http://{}/", socket.local_addr().unwrap()),
         );
         // The server answers each recorded request with its recorded reply,
-        // and captures what the reader actually posted.
+        // and captures what the reader actually posted. Q758's row list posts a
+        // form of its own — `AgentID`, `ALL=true`, `RequestingAgentID` and
+        // `METHOD` last (`GroupsServiceRemoteConnector.cs` 250-253) — and reads
+        // its own reply back, so the stub answers that pair beside the single
+        // membership's.
         let posts: std::sync::Arc<std::sync::Mutex<Vec<String>>> =
             std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let posts_to_handler = std::sync::Arc::clone(&posts);
-        let replies: Vec<(String, String)> = recording
+        let mut replies: Vec<(String, String)> = recording
             .iter()
             .map(|recorded| (recorded.request.clone(), recorded.response.clone()))
             .collect();
+        replies.extend(recording.iter().map(|recorded| {
+            (
+                recorded.rows_request.clone(),
+                recorded.rows_response.clone(),
+            )
+        }));
         let app = Router::new().route(
             "/groups",
             post(move |body: String| {
@@ -4290,13 +4623,39 @@ mod tests {
                 recorded.label
             );
         }
+        // Q758: the row list the remote module reaches through
+        // `GroupsServiceRemoteConnectorModule.cs` 247-253, every one of the
+        // eighteen fields, canonicalised the way the oracle sorts what it
+        // records. The owner's rows are the point: its single membership above
+        // is a null, and the list still carries East's owners row.
+        for recorded in &recording {
+            assert_eq!(
+                canonical_rows(
+                    client
+                        .agent_group_memberships(recorded.agent, recorded.agent)
+                        .await
+                        .unwrap()
+                ),
+                recorded.rows,
+                "agent {} ({})",
+                recorded.agent,
+                recorded.label
+            );
+        }
         // The bytes the reader posted are the bytes the pinned connector
         // posted: the same agent as both AgentID and RequestingAgentID,
-        // METHOD last, one request per agent in the recording's order.
-        let posted: Vec<String> = recording
+        // METHOD last, one request per agent in the recording's order — and
+        // then, for the row list, the same three agents' `ALL=true` form in the
+        // same order.
+        let mut posted: Vec<String> = recording
             .iter()
             .map(|recorded| recorded.request.clone())
             .collect();
+        posted.extend(
+            recording
+                .iter()
+                .map(|recorded| recorded.rows_request.clone()),
+        );
         assert_eq!(*posts.lock().unwrap(), posted);
         task.abort();
     }
@@ -4580,10 +4939,11 @@ mod tests {
     /// Before the open the local source is pending, and a call that reaches it
     /// answers loudly: `registered()` false as the pin's `AddRegion` registers
     /// only an initialised connector (`GroupsServiceLocalConnectorModule.cs`
-    /// 100-108, `m_Enabled` 84-85), the membership reads, the notice and ban
-    /// calls and Q751's thirteen refuse, and `group_exists` is false. A silent
-    /// empty answer would paint every group cell as non-member and pass a ban,
-    /// a notice, a membership or an invite off as stored.
+    /// 100-108, `m_Enabled` 84-85), the membership reads, the membership list,
+    /// the notice and ban calls and Q751's thirteen refuse, and `group_exists`
+    /// is false. A silent empty answer would paint every group cell as
+    /// non-member and pass a ban, a notice, a membership or an invite off as
+    /// stored.
     #[tokio::test]
     async fn a_read_before_the_open_answers_loudly() {
         let scratch = Scratch::new();
@@ -4712,6 +5072,12 @@ mod tests {
         assert_unopened(
             "group_membership",
             client.group_membership(agent, &other, east).await,
+        );
+        assert_unopened(
+            "agent_group_memberships",
+            client
+                .agent_group_memberships(agent, Uuid::from_u128(2))
+                .await,
         );
         client.close().await;
         scratch.dir.assert_removed();
@@ -9503,5 +9869,327 @@ mod tests {
         );
         assert!(client.update_membership(n, "", n, true, true).await.is_ok());
         assert!(client.group_membership(n, "", n).await.unwrap().is_none());
+    }
+
+    /// The two rows the member of `fixtures/group-memberships/seed.sql` holds,
+    /// as `fixtures/group-memberships/member.xml` — the pin's own
+    /// `GETMEMBERSHIP` `ALL` body over that seed — carries them. East comes
+    /// first because the seed inserts its membership row first, and neither the
+    /// pin's statement (`SQLiteGroupsData.cs` 95, one column and no `ORDER BY`)
+    /// nor the store behind it promises that order. The masks are the roles the
+    /// member holds in each group: East's Everyone (8) and Land (`1 << 25`),
+    /// and West's Everyone alone, whose `Powers` is 0
+    /// (`GroupsService.MembershipOf` 807). Every flag is a seed column or a
+    /// schema default — `AcceptNotices` and `ListInProfile` default to `1`, the
+    /// four group flags to `0`, `Charter` and `AccessToken` to the empty text,
+    /// `MembershipFee` and `Contribution` to zero — and `Active` is true on both
+    /// because `MembershipOf` assigns it (795) whatever the principal's active
+    /// group is.
+    fn seeded_member_rows() -> Vec<MembershipRecord> {
+        let row = |group_id: u128, name: &str, powers: u64| MembershipRecord {
+            accept_notices: true,
+            access_token: String::new(),
+            active: true,
+            active_role: Uuid::nil(),
+            allow_publish: false,
+            charter: String::new(),
+            contribution: 0,
+            founder_id: Uuid::from_u128(2),
+            group_id: Uuid::from_u128(group_id),
+            group_name: name.to_owned(),
+            group_picture: Uuid::nil(),
+            group_powers: powers,
+            group_title: "Member".to_owned(),
+            list_in_profile: true,
+            mature_publish: false,
+            membership_fee: 0,
+            open_enrollment: false,
+            show_in_list: false,
+        };
+        vec![row(10, "East", 33554440), row(11, "West", 0)]
+    }
+
+    /// The owner's one row: East, whose `OwnerRoleID` the seed names and whose
+    /// `Owners` role the principal holds, so `PowersOf` answers every bit (807)
+    /// and the title is the role's own. `owner.xml` carries the same
+    /// `18446744073709551615` and the same selected role.
+    fn seeded_owner_rows() -> Vec<MembershipRecord> {
+        vec![MembershipRecord {
+            accept_notices: true,
+            access_token: String::new(),
+            active: true,
+            active_role: Uuid::from_u128(0x20),
+            allow_publish: false,
+            charter: String::new(),
+            contribution: 0,
+            founder_id: Uuid::from_u128(2),
+            group_id: Uuid::from_u128(10),
+            group_name: "East".to_owned(),
+            group_picture: Uuid::nil(),
+            group_powers: u64::MAX,
+            group_title: "Owner".to_owned(),
+            list_in_profile: true,
+            mature_publish: false,
+            membership_fee: 0,
+            open_enrollment: false,
+            show_in_list: false,
+        }]
+    }
+
+    /// The remote arm over the pin's three `GETMEMBERSHIP` bodies for
+    /// `fixtures/group-memberships/seed.sql`, the expectations transcribed from
+    /// those bodies and not from a Ferroan round trip. The posted form is the
+    /// connector's own: `AgentID` (250), `ALL` = `true` (251), the real
+    /// `RequestingAgentID` (252) and `METHOD` last (`MakeRequest` 711) — the one
+    /// difference from [`remote_memberships`]'s form, which posts `UUID.Zero` as
+    /// the requester, is the remote module handing the connector its own
+    /// parameter (251 of `GroupsServiceRemoteConnectorModule.cs`). An outsider
+    /// is answered the member's rows unfiltered: the `ListInProfile` predicate
+    /// is `GroupsModule.GetProfileListedGroupMemberships`'s (1580-1588) and not
+    /// this call's.
+    #[tokio::test]
+    async fn the_membership_list_posts_the_four_keys_and_reads_the_pins_rows() {
+        let member = Uuid::from_u128(1);
+        let owner = Uuid::from_u128(2);
+        let outsider = Uuid::from_u128(7);
+        let (client, posts, task) = stub_robust(move |body| {
+            if body.starts_with(&format!("AgentID={member}&")) {
+                MEMBER.to_owned()
+            } else if body.starts_with(&format!("AgentID={owner}&")) {
+                OWNER.to_owned()
+            } else {
+                NONMEMBER.to_owned()
+            }
+        })
+        .await;
+        assert_eq!(
+            client
+                .agent_group_memberships(outsider, member)
+                .await
+                .unwrap(),
+            seeded_member_rows()
+        );
+        assert_eq!(
+            client
+                .agent_group_memberships(outsider, owner)
+                .await
+                .unwrap(),
+            seeded_owner_rows()
+        );
+        // `NullResult`'s `RESULT=NULL` beside the `REASON` this reader drops,
+        // which is the interface's own answer for an agent with no groups
+        // (`IGroupsServicesConnector.cs` 87-90).
+        assert!(
+            client
+                .agent_group_memberships(outsider, outsider)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        {
+            let posts = posts.lock().unwrap();
+            assert_eq!(posts.len(), 3);
+            for (post, agent) in posts.iter().zip([member, owner, outsider]) {
+                assert_eq!(
+                    post,
+                    &format!(
+                        "AgentID={agent}&ALL=true&RequestingAgentID={outsider}&METHOD=GETMEMBERSHIP"
+                    )
+                );
+            }
+        }
+        task.abort();
+    }
+
+    /// Both arms over one fixture. The remote half reads the pin's recorded body
+    /// for the member and the local half reads a store seeded from the same
+    /// `seed.sql`, so the comparison is between the pin's wire bytes and the
+    /// Rust store read of the rows those bytes were captured from — the shape
+    /// `local_memberships_match_the_pin8_store` makes with the two-power map and
+    /// `a_role_refusal_answers_false_on_both_connectors` makes across the two
+    /// connectors in a test. The two answers are equal row for row, and the
+    /// local list keeps the store's order, East before West.
+    #[tokio::test]
+    async fn the_two_arms_answer_the_same_rows_over_the_seeded_store() {
+        let member = Uuid::from_u128(1);
+        let owner = Uuid::from_u128(2);
+        let outsider = Uuid::from_u128(7);
+        let (client, _posts, task) = stub_robust(|_| MEMBER.to_owned()).await;
+        let remote = client
+            .agent_group_memberships(outsider, member)
+            .await
+            .unwrap();
+        task.abort();
+
+        let (_scratch, _db, local) = seeded_local().await;
+        let seeded = local
+            .agent_group_memberships(outsider, member)
+            .await
+            .unwrap();
+        assert_eq!(seeded, remote);
+        assert_eq!(
+            seeded.iter().map(|row| row.group_id).collect::<Vec<_>>(),
+            vec![Uuid::from_u128(10), Uuid::from_u128(11)]
+        );
+        assert_eq!(
+            local
+                .agent_group_memberships(outsider, owner)
+                .await
+                .unwrap(),
+            seeded_owner_rows()
+        );
+        assert!(
+            local
+                .agent_group_memberships(outsider, outsider)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        local.close().await;
+    }
+
+    /// The shapes `GetMemberships` answers an empty list for: the null reply
+    /// (255-256), an absent `RESULT` (258-259), the text `NULL` (261-262) —
+    /// `NullResult`'s, which `nonmember.xml` carries — and an empty list. A
+    /// zero-length body reaches the reader the same way, as an empty map:
+    /// `MakeRequest` returns null before parsing when the reply is empty
+    /// (720-721), and `parse_xml_response` answers an empty document with an
+    /// empty map. A `RESULT` that is none of those is the cast at 264 throwing.
+    #[test]
+    fn the_membership_list_answers_empty_on_the_pins_no_answer_shapes() {
+        let parsed = ferroan_http::parse_xml_response(NONMEMBER).unwrap();
+        assert!(agent_group_memberships(&parsed).unwrap().is_empty());
+        let empty = ferroan_http::parse_xml_response("").unwrap();
+        assert!(empty.is_empty());
+        assert!(agent_group_memberships(&empty).unwrap().is_empty());
+        let none = ferroan_http::parse_xml_response(
+            "<?xml version=\"1.0\"?><ServerResponse><RESULT type=\"List\"/></ServerResponse>",
+        )
+        .unwrap();
+        assert!(agent_group_memberships(&none).unwrap().is_empty());
+        let other = ferroan_http::parse_xml_response(
+            "<?xml version=\"1.0\"?><ServerResponse><RESULT>OK</RESULT></ServerResponse>",
+        )
+        .unwrap();
+        assert!(matches!(
+            agent_group_memberships(&other),
+            Err(GridError::InvalidReply)
+        ));
+    }
+
+    /// A reply the pin's own parses throw on is refused, not defaulted, on the
+    /// list: `UUID.Parse` (242, 256, 259, 267), `UInt64.Parse` (270),
+    /// `Int32.Parse` (253, 284) and `bool.Parse` (231, 239, 245, 278, 281, 287,
+    /// 290), each of which throws on a text it refuses, and 266's cast of an
+    /// entry that is not a dictionary. The parse lines are
+    /// `GroupsExtendedData.cs` 230-290 and the cast is
+    /// `GroupsServiceRemoteConnector.cs` 266; the initializers are
+    /// `GroupData.cs` 48-70. The opposite case is asserted with it: a key the
+    /// row omits keeps `GroupMembershipData`'s own initializer, so the five
+    /// flags that start true stay true and the two texts the parse assigns an
+    /// `else` for (247-250, 272-275) come back empty.
+    #[test]
+    fn a_spoiled_membership_list_is_refused_not_defaulted() {
+        let plain = MEMBER;
+        let parsed = ferroan_http::parse_xml_response(plain).unwrap();
+        assert_eq!(
+            agent_group_memberships(&parsed).unwrap(),
+            seeded_member_rows()
+        );
+        for (name, spoiled) in [
+            (
+                "a group id that is not an id",
+                plain.replace(
+                    &format!("<GroupID>{}</GroupID>", Uuid::from_u128(10)),
+                    "<GroupID>broken</GroupID>",
+                ),
+            ),
+            (
+                "a mask past u64",
+                plain.replace(
+                    "<GroupPowers>33554440</GroupPowers>",
+                    "<GroupPowers>18446744073709551616</GroupPowers>",
+                ),
+            ),
+            (
+                "an active role that is not a role",
+                plain.replace(
+                    "<ActiveRole>00000000-0000-0000-0000-000000000000</ActiveRole>",
+                    "<ActiveRole>broken</ActiveRole>",
+                ),
+            ),
+            (
+                "a contribution that is not a number",
+                plain.replace(
+                    "<Contribution>0</Contribution>",
+                    "<Contribution>abc</Contribution>",
+                ),
+            ),
+            (
+                "a flag that is not a flag",
+                plain.replace(
+                    "<ShowInList>False</ShowInList>",
+                    "<ShowInList>1</ShowInList>",
+                ),
+            ),
+        ] {
+            let spoiled = ferroan_http::parse_xml_response(&spoiled).unwrap();
+            assert!(
+                agent_group_memberships(&spoiled).is_err(),
+                "{name} was read as a default"
+            );
+        }
+        // 266's cast of an entry that is not a dictionary. No recorded step
+        // carries one, because `BuildXmlResponse` never writes one, so the
+        // reply is synthetic and the shape is the parser's own.
+        let cast = ferroan_http::parse_xml_response(
+            "<?xml version=\"1.0\"?><ServerResponse><RESULT type=\"List\"><m-0>text</m-0></RESULT></ServerResponse>",
+        )
+        .unwrap();
+        assert!(matches!(
+            agent_group_memberships(&cast),
+            Err(GridError::InvalidReply)
+        ));
+        // Four keys taken off the first row: the two texts the parse defaults
+        // (`Charter`, `GroupTitle`) and the two flags whose initializers differ,
+        // `AcceptNotices` true and `Active` false.
+        let mut rows = match parsed.get("RESULT") {
+            Some(Field::Map(rows)) => rows.clone(),
+            other => panic!("the captured reply carries no list: {other:?}"),
+        };
+        if let Some(Field::Map(row)) = rows.get_mut("m-0") {
+            for key in ["GroupTitle", "Charter", "AcceptNotices", "Active"] {
+                row.shift_remove(key);
+            }
+        }
+        let mut response = FieldMap::new();
+        response.insert("RESULT".to_owned(), Field::Map(rows));
+        let read = agent_group_memberships(&response).unwrap();
+        assert_eq!(read.len(), 2);
+        assert_eq!(read[0].group_title, String::new());
+        assert_eq!(read[0].charter, String::new());
+        assert!(read[0].accept_notices);
+        assert!(!read[0].active);
+        // The second row is untouched, so the first row's defaults are the
+        // row's own and not a read that stopped early.
+        assert_eq!(read[1], seeded_member_rows()[1]);
+    }
+
+    /// The `None` source answers the empty list, as the interface's contract
+    /// puts it (`IGroupsServicesConnector.cs` 87-90) and as
+    /// `the_thirteen_new_calls_answer_the_empty_shape_with_no_connector`
+    /// records for the calls that answer a value on success. An unopened local
+    /// service is the one case that must not pretend to have called, and
+    /// `a_read_before_the_open_answers_loudly` carries it.
+    #[tokio::test]
+    async fn the_membership_list_answers_empty_with_no_connector() {
+        let client = GroupsClient::default();
+        assert!(
+            client
+                .agent_group_memberships(Uuid::from_u128(7), Uuid::from_u128(1))
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 }
