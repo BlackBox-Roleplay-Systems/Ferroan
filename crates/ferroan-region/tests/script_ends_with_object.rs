@@ -251,13 +251,7 @@ fn placed_part(
 /// The placed prim a speaker rezzes into: one running LSL item, owned by the
 /// first run's agent.
 fn scripted_part(uuid: u128, item: u128, asset: u128, at: [f32; 3], name: &str) -> ObjectPart {
-    placed_part(
-        uuid,
-        PRIM_OWNER,
-        at,
-        name,
-        vec![lsl_row(item, asset, true)],
-    )
+    placed_part(uuid, PRIM_OWNER, at, name, vec![lsl_row(item, asset, true)])
 }
 
 /// The frame: the two groups, side by side, and nothing else. The script
