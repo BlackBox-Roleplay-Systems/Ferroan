@@ -1164,6 +1164,20 @@ pub const REGION_ATTACHMENT_WEAR_POSTS: &str = "region.attachment-wear-posts";
 /// runs on its own task (D6), so the hand-off is bounded and a job past the
 /// bound is refused and reported while the map keeps its save flag.
 pub const REGION_TERRAIN_SAVES: &str = "region.terrain-saves";
+/// Decodes the frame has handed off and the region's decode worker has not
+/// taken yet (`region.terrain-decode-jobs`, Q738). One job is one assembled
+/// terrain upload file — at most `xfer-upload.max-bytes` of it — on its way to
+/// the one loader row its name selects. The pin decodes inside the call that
+/// received the last packet (`EstateManagementModule.cs` 1750-1751,
+/// `TerrainModule.LoadFromStream` 450-478) on the thread that received it and
+/// cannot queue; Ferroan's frame thread does no such work (D6), so the decode
+/// runs on its own task and the hand-off is bounded at one job. The region
+/// takes one upload at a time (1838-1855) and frees its place when the file is
+/// complete (1737-1739), before the hand-off, so a second upload can be begun
+/// and finished inside one decode; that is the only way this queue fills, and
+/// the bound refuses and reports it rather than growing. A closed queue — no
+/// worker — abandons the file with its own log line instead.
+pub const REGION_TERRAIN_DECODE_JOBS: &str = "region.terrain-decode-jobs";
 /// Terrain patch `LayerData` packets a viewer's terrain check has produced
 /// and the viewer's circuit has not taken yet (`region.terrain-patches`,
 /// Q624). The pin writes each tainted patch straight out
@@ -1733,6 +1747,12 @@ pub const SCRIPT_INSTANT_MESSAGE_BYTES: &str = "script.instant-message-bytes";
 /// terminator inside the 255. Ferroan reports the truncate; the pin's conversion
 /// is silent.
 pub const SCRIPT_INSTANT_MESSAGE_BUCKET: &str = "script.instant-message-bucket";
+/// The messages the region's instant-message door (Q847) may hold for its one
+/// delivery thread. Ferroan's own bound — the pin's module bounds nothing and
+/// `llInstantMessage` sends inside the script's call — so the door's frame-thread
+/// sink refuses rather than make the frame wait, and a message that finds the
+/// queue full is dropped with this readout.
+pub const SCRIPT_INSTANT_MESSAGE_QUEUE: &str = "script.instant-message-queue";
 /// The characters `llTextBox`'s message may carry (Q367): the pin's own cut
 /// at `LSLSystemAPI.cs` 1785, which counts UTF-16 code units (.NET
 /// `string.Length`) and not bytes. Ferroan reports the truncate; the pin
