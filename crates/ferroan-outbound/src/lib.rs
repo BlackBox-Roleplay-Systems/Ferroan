@@ -60,7 +60,9 @@
 //! the host exceptions and their refresh, and `CheckAllowed`. The IPv4 parser is
 //! `IPv4AddressHelper.Common.cs`'s `ParseNonCanonical`, which .NET ships and
 //! which the filter's host test needs. Name lookup is injected as a [`Dns`], so
-//! nothing here opens a socket.
+//! nothing here opens a socket of its own: a region hands the [`Dns`] a resolver
+//! and the filter rides it (Q843), and a test or a recording's harness hands it
+//! a table.
 //!
 //! The refusals report under the `script-http` route, the limit ids P4.32
 //! recorded in [docs/LIMITS.md](../../../docs/LIMITS.md); this crate owns three
@@ -69,6 +71,7 @@
 //! move under them.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use ferroan_diag::{Kind, refuse};
 /// Ferroan cap for one header name, header value, or parameter string.
@@ -108,15 +111,74 @@ pub enum IpAnswer {
     V6,
 }
 
-/// Injected name lookup. An IPv4 literal does not use the map.
-#[derive(Clone, Debug, Default)]
+/// A name lookup a [`Dns`] carries: the host's resolver, in the shape the filter
+/// asks it. Q843.
+///
+/// The answers are the family [`IpAnswer`] takes, in the order the pin walks
+/// them. A lookup that answers nothing is the pin's lookup failure, which
+/// [`Dns::lookup`] reports as `Err(())` and not as an empty list.
+pub type Resolver = Arc<dyn Fn(&str) -> Vec<IpAnswer> + Send + Sync>;
+
+/// The name lookup the filter uses. An IPv4 or IPv6 literal never reaches it.
+///
+/// Two sources, in this order: the injected map, and — when the map does not
+/// carry the name and a resolver was set — that resolver. The resolver is
+/// Ferroan's own addition over the pin (Q843): `OutboundUrlFilter` calls
+/// `Dns.GetHostAddressesAsync` directly, so in a shipped region the lookup is
+/// the host's resolver and not a table an operator filled in. The map comes
+/// first because a test and a recording's harness fill it and expect it to be
+/// the answer, whatever the machine resolves; a `Dns` built without a resolver
+/// behaves exactly as it did before this field existed, which is every
+/// existing caller.
+///
+/// A resolver is a blocking call, so **which** lookup a `Dns` carries is a
+/// threading decision and not only a data one. The region's frame loop answers
+/// the script thread's scene calls, and the filter's pre-check runs there, so
+/// Q843 gives the doors the map alone and attaches the resolver to the lookup
+/// its HTTP wire runs on its own worker — see
+/// `crates/ferroan-region/entries/script-outbound-doors.md`.
+#[derive(Clone, Default)]
 pub struct Dns {
     hosts: BTreeMap<String, Vec<IpAnswer>>,
+    resolver: Option<Resolver>,
+}
+
+impl std::fmt::Debug for Dns {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The resolver is a closure and carries no state worth reading, so the
+        // readout says whether one is set and no more.
+        f.debug_struct("Dns")
+            .field("hosts", &self.hosts)
+            .field("resolver", &self.resolver.is_some())
+            .finish()
+    }
 }
 
 impl Dns {
     pub fn insert(&mut self, host: impl Into<String>, answers: Vec<IpAnswer>) {
         self.hosts.insert(host.into(), answers);
+    }
+
+    /// Attach the host's own resolver to this map and keep the map, for a region
+    /// that serves scripts from the internet rather than from a recording. The
+    /// map is kept for the reason [`Dns::lookup`] gives it: a harness fills it
+    /// and expects it to be the answer, and a resolver attached to it must not
+    /// throw that away.
+    ///
+    /// A lookup that can block belongs on a thread that may block. The caller
+    /// decides which `Dns` gets a resolver and which does not; this method only
+    /// attaches one.
+    #[must_use]
+    pub fn with_resolver(mut self, resolver: Resolver) -> Self {
+        self.resolver = Some(resolver);
+        self
+    }
+
+    /// Whether a name this map does not carry would reach a resolver. The
+    /// region's readout uses it to say which lookup a refusal came from.
+    #[must_use]
+    pub fn has_resolver(&self) -> bool {
+        self.resolver.is_some()
     }
 
     /// The answers for `host`, or `Err(())` when none can be had. The unit error
@@ -138,7 +200,26 @@ impl Dns {
             }
             return Ok(vec![IpAnswer::V6]);
         }
-        self.hosts.get(host).cloned().ok_or(())
+        if let Some(mapped) = self.hosts.get(host) {
+            return Ok(mapped.clone());
+        }
+        // A resolver that answers with nothing is the pin's lookup failure:
+        // .NET's `GetHostAddresses` throws rather than returning an empty list,
+        // and the two answers differ below — `CheckAllowed`'s catch allows a
+        // failure (432-463) while an empty answer list has no address to allow,
+        // so `ConnectToAllowedAddress` (573-604) would refuse it. Mapping the
+        // empty list onto `Err(())` keeps both readings the pin's.
+        match &self.resolver {
+            Some(resolver) => {
+                let answers = resolver(host);
+                if answers.is_empty() {
+                    Err(())
+                } else {
+                    Ok(answers)
+                }
+            }
+            None => Err(()),
+        }
     }
 }
 
