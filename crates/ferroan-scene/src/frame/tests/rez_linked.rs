@@ -918,9 +918,15 @@ fn a_linked_object_rezzed_into_a_hand_seats_as_one_worn_linkset() {
     // repeat into the waiting entry, so a second offer for a part already queued
     // cannot be counted here. What the pin asks for at 1101–1107 — scheduling a
     // full update in the rez makes some clients fail to display the attachment —
-    // is therefore taken on the pin's word and not measured; what is measured is
-    // that the seat's 1175 `ScheduleGroupForUpdate` at 1142 covers every member,
-    // root first, and that a client which is not the wearer sees the worn set.
+    // is therefore taken on the pin's word and not measured, and so is the order
+    // of the seat's 1175 `ScheduleGroupForUpdate`: both sides are sorted before
+    // they meet — `sorted_full_ids` against `both` — so what this reads is the
+    // set of parts each viewer saw and not a delivery order, and the feed could
+    // not settle an order on its own either, `EntityUpdateQueue`'s heap ordering
+    // by priority first and only then by `entry_order` (`entity_queue.rs` 466).
+    // What the root contributes is measured above — it takes the wearer as its
+    // parent and the child reads the group's mark through it — and that a client
+    // which is not the wearer sees the worn set.
     for (feed, who) in [
         (&owner_feed, "the wearer"),
         (&stranger_feed, "a second client"),
