@@ -241,11 +241,13 @@ impl PoseOwner {
     /// `log` record into that registry, so a `log::info!` here would be emitted
     /// to nobody and the harness would read an absence that meant nothing.
     ///
-    /// `region_ini` gates the line at the call site rather than here, so the
-    /// decision stays [`Self::resolve`]'s and this only reports it. Every rig
-    /// opens through a door that passes `false`, because a rig's config already
-    /// carries the production default for `[Startup] physics`; a line from a test
-    /// frame would say nothing about a region and would drown the one that does.
+    /// The caller hands this the region's own `region_ini` and the line is
+    /// written only when it is `true`, so the decision stays [`Self::resolve`]'s
+    /// and this only reports it. Every rig opens through a door that passes
+    /// `false`, which is how the gate silences them: a rig's config already
+    /// carries the production default for `[Startup] physics`, and a line from a
+    /// test frame would say nothing about a region and would drown the one that
+    /// does.
     pub(crate) fn log_resolved(self, region_ini: bool) {
         if !region_ini {
             return;
