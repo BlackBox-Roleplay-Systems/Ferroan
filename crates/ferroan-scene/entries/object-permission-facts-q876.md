@@ -120,9 +120,11 @@ regression the copy's own guard exists for: without the attach stamp every
 production check would read no service answer at all. One case lives beside the
 code rather than in the test file, `the_group_powers_age_is_the_pins_own_cache_life`
 in `scene_permission_facts.rs`, pinning the constant to sixty seconds so the two
-drift apart nowhere. Each of the seven was driven red in turn by reverting the
-fact it names, one mutation at a time and each restored before the next ran; the
-table of sites and verdicts is in [docs/found/Q876.md](../../../docs/found/Q876.md).
+drift apart nowhere. Each of six was driven red in turn by reverting the fact it
+names, one mutation at a time and each restored before the next ran, and the
+seventh — the matrix — reddened in four of those six and stayed green in the
+other two, for the two reasons the table records; the table of sites and verdicts
+is in [docs/found/Q876.md](../../../docs/found/Q876.md).
 
 No viewer has run against this branch and the two-server compare stays pending,
 as [AGENTS.md](../../../AGENTS.md) §7 requires. What is left open is named in

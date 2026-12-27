@@ -636,11 +636,14 @@ const RECORDED: &[&str] = &[
 /// builds the permissions struct by hand and so witnesses the engine; this
 /// witnesses the wiring into it, which is what Q876 changed.
 ///
-/// Two of the eight are not driven: `canDuplicate` and `canTakeCopy` need the
-/// parcel the caller resolved and the copy semantics beside it, and
-/// `canSelectObject` reads the part's viewer flags rather than the masks. The
-/// count below keeps a fixture that stopped carrying the probe from leaving the
-/// test comparing nothing.
+/// The fixture records twelve object decisions; this case compares eight of
+/// them at every case in [`RECORDED`]. The four left out are decisions the
+/// eight do not contain: `canRez`, which the other six cases drive through
+/// `can_rez_at` without comparing the fixture's answer, and `canTakeCopy`,
+/// `canDuplicate` and `canSelectObject`, which need the parcel the caller
+/// resolved and the copy semantics beside it, or the part's viewer flags
+/// rather than the masks. The count below keeps a fixture that stopped
+/// carrying the probe from leaving the test comparing nothing.
 #[test]
 fn the_recorded_matrix_reaches_the_handlers_through_the_door() {
     let fixture: Recorded = serde_json::from_str(include_str!(
