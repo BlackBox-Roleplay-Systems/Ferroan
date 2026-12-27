@@ -209,11 +209,12 @@ fn fixture() -> Fixture {
 }
 
 /// The recorded case `name` picks, panicking when the recording does not carry
-/// it. Five of the seven tests read it: the cached-answer test, the post's reply
-/// test, the second-post test and the unknown-local-id test all take
-/// `task_inventory_notecard`, the prim the recording asks about twice, and the
-/// refusal test reads that case and `task_inventory_deny_assets` beside it to
-/// compare the two asset-id arms.
+/// it. Seven of the eight tests read it: the cached-answer test, the post's reply
+/// test, the second-post test, the unknown-local-id test, the cache-retire test
+/// and the name-table test all take `task_inventory_notecard`, the prim the
+/// recording asks about twice, and the refusal test reads that case and
+/// `task_inventory_deny_assets` beside it to compare the two asset-id arms. The
+/// eighth walks `fixture.inventory_cases` itself rather than one case of it.
 fn notecard_case<'a>(fixture: &'a Fixture, name: &str) -> &'a Case {
     fixture
         .inventory_cases
@@ -272,7 +273,7 @@ fn recorded_items(items: &[Item]) -> Vec<crate::InventoryItem> {
 /// as hex: the task id's sixteen and the head's twenty-nine.
 fn hex_to_bytes(text: &str) -> Vec<u8> {
     assert!(
-        text.len() % 2 == 0,
+        text.len().is_multiple_of(2),
         "the recorded hex {text} is a whole number of bytes"
     );
     (0..text.len() / 2)
@@ -1110,5 +1111,82 @@ fn the_contents_cache_leaves_with_its_part() {
     assert!(
         scene.task_inventory_files.is_empty(),
         "the entry left with the part, as the pin's five fields do"
+    );
+}
+
+/// A stored code the two name tables do not reach answers the empty string, and
+/// not the name of a code its low byte happens to match. The pin casts
+/// `item.Type`, an `int` at `TaskInventoryItem.cs` 105, to the package's
+/// `AssetType` at 1643 and indexes the package's own array with it, so a code
+/// past the table's end throws there; Ferroan answers empty for both halves
+/// rather than throw, as the module note and the crate entry both say. That claim
+/// only holds if the match is on the whole `i32`: 263's low byte is the notecard's
+/// 7, so a match on the low byte answers `notecard` for a code the package never
+/// names, and the note is false while the test above it is green. Both tables are
+/// read here on the recording's own notecard item with 263 put in each of its two
+/// type fields, which is one item and so one `type` line and one `inv_type` line.
+#[test]
+fn a_code_past_the_name_tables_answers_empty_and_not_a_low_byte_match() {
+    let fixture = fixture();
+    let case = notecard_case(&fixture, "task_inventory_notecard");
+    let part = uuid(&case.prim.uuid);
+
+    let mut items = recorded_items(&case.prim.items);
+    assert_eq!(
+        items.len(),
+        1,
+        "the recording's notecard prim carries one item"
+    );
+    items[0].asset_type = 263;
+    items[0].inv_type = 263;
+
+    // A viewer-god with the assets on, so neither table's answer depends on the
+    // gate's two readings and the two lines below carry nothing else's effect.
+    let built = request_inventory_file(
+        part,
+        Some(case.prim.inventory_serial),
+        &items,
+        None,
+        true,
+        true,
+    );
+
+    let (name, data) = built.registered.unwrap_or_else(|| {
+        panic!("an unnamed code is still an item, and 1673 registers the file all the same")
+    });
+    assert!(
+        name.starts_with("inventory_"),
+        "1671's own prefix, whatever the item's codes are"
+    );
+
+    let text = String::from_utf8(data)
+        .unwrap_or_else(|err| panic!("the registered bytes are UTF-8: {err}"));
+    let lines: Vec<&str> = text.lines().collect();
+
+    // The object's own header writes its `type` line from the literal at
+    // 1717-1722 and not from either of the item's codes, so it still reads
+    // `category` beside the item's empty one: the empty value is the item's and
+    // not the whole text having lost its names. `inv_type` has no header line.
+    let type_lines: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|line| line.starts_with("\t\ttype\t"))
+        .collect();
+    assert_eq!(
+        type_lines,
+        vec!["\t\ttype\tcategory", "\t\ttype\t"],
+        "1643 writes one `type` line per item and a code the table does not name \
+         leaves its value empty rather than answering the name of its low byte"
+    );
+
+    let inv_type_lines: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|line| line.starts_with("\t\tinv_type\t"))
+        .collect();
+    assert_eq!(
+        inv_type_lines,
+        vec!["\t\tinv_type\t"],
+        "1644 does the same for the item's own type, and 263 is past that table's end"
     );
 }

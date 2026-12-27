@@ -221,13 +221,6 @@ const TASK_INVENTORY_ROUTE: &str = "task-inventory";
 /// The name's prefix and suffix, the pin's literal at 1671.
 const FILE_NAME_PREFIX: &str = "inventory_";
 const FILE_NAME_SUFFIX: &str = ".tmp";
-/// `Utils.StringToBytes(str, 255)`, which `Util.StringToBytes256` (`Util.cs`
-/// 2880-2883) is: the name's bytes stopped at the Xfer engine's own
-/// [`crate::xfer::MAX_NAME_BYTES`], which is the same figure and the same bound
-/// `xfer.name-bytes` reports. That entry already names this caller
-/// (`SceneObjectPartInventory.cs` 1671), so the row opens no second id; the
-/// diagnostic id is `ferroan_diag::XFER_NAME_BYTES` and the route is
-/// [`TASK_INVENTORY_ROUTE`].
 
 /// `Utils.UIntToHexString`: eight lower-case hexadecimal digits, zero padded and
 /// with no prefix. Read out of OpenMetaverse 1.2.9, which is where the pin's
@@ -248,10 +241,15 @@ fn uint_to_hex_string(value: u32) -> String {
 /// decimal that is no name the package would ever give; a task inventory holds
 /// no GLTF item in practice, so the divergence needs a stored object crafted to
 /// carry one, and [docs/found/Q856.md](../../../../docs/found/Q856.md) records
-/// it. `Utils.UIntToHexString` and `StringToBytes` beside it are the package's
-/// too, read at the same revision.
+/// it. The match below is on the whole `i32` the item carries and not on its low
+/// byte: the pin casts `item.Type`, declared `int` at `TaskInventoryItem.cs`
+/// 105, to the package's `AssetType` at 1643 and hands the enum to the array, so
+/// a stored 263 is 263 there and throws, while a match on the low byte would
+/// answer `notecard` — 7's name, and not a name the package gives for 263.
+/// `Utils.UIntToHexString` and `StringToBytes` beside it are the package's too,
+/// read at the same revision.
 fn asset_type_to_string(asset_type: i32) -> String {
-    match asset_type as i8 {
+    match asset_type {
         0 => "texture".to_owned(),
         1 => "sound".to_owned(),
         2 => "callcard".to_owned(),
@@ -284,9 +282,12 @@ fn asset_type_to_string(asset_type: i32) -> String {
 /// carries: the lower-case name a viewer reads on an item's `inv_type` line. The
 /// same shape as above — 4, 5, 11 to 14, 16, 21, 23 and 24 answer empty there
 /// because the table names nothing at them, and `GLTF` 27, `GLTF_bin` 28 and
-/// `Unknown` −1 throw past its end.
+/// `Unknown` −1 throw past its end. The match is on the whole `i32` for the
+/// reason above: `item.InvType` is an `int` at 106 and the pin casts it to the
+/// package's `InventoryType` at 1644, so a code past the table's end throws
+/// there and answers empty here and not the name of whatever its low byte is.
 fn inventory_type_to_string(inv_type: i32) -> String {
-    match inv_type as i8 {
+    match inv_type {
         0 => "texture".to_owned(),
         1 => "sound".to_owned(),
         2 => "callcard".to_owned(),
