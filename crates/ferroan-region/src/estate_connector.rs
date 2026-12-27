@@ -83,13 +83,17 @@
 //! ([`EstateConnector::on_region_info_change`]), the estate flag write's cap
 //! and UDP completions ([`EstateConnector::on_estate_info_change`]), and the
 //! estate message's blue-box raise after its local delivery
-//! ([`EstateConnector::on_estate_message`]). The two teleport-home sends have
-//! no production caller until Q726's raisers land. The receive side adds no
-//! second delivery: the `/estate` route (Q663) stays the one receiver, and its
-//! `SetLocalCovenant` arm records the known covenant through
-//! [`EstateConnector::record_local_covenant`] when the frame's bool is true —
-//! the `m_knownCovenants` write `EstateModule.cs` 200–201 makes, and what keeps
-//! the ping-pong down (A posts, B records, B's own later trigger dedups).
+//! ([`EstateConnector::on_estate_message`]). The two teleport-home sends are
+//! raised by Q726's viewer raises, [`crate::estate::EstateHandler::raise_home_one`]
+//! and [`crate::estate::EstateHandler::raise_home_all`], which the circuit
+//! dispatch arm calls instead of an event firing: one posts the prey no local
+//! scene took (278), the other posts every estate region after its own root walk
+//! (311). The receive side adds no second delivery: the `/estate` route (Q663)
+//! stays the one receiver, and its `SetLocalCovenant` arm records the known
+//! covenant through [`EstateConnector::record_local_covenant`] when the frame's
+//! bool is true — the `m_knownCovenants` write `EstateModule.cs` 200–201 makes,
+//! and what keeps the ping-pong down (A posts, B records, B's own later trigger
+//! dedups).
 //!
 //! # Bounds and divergences
 //!
@@ -149,11 +153,12 @@ pub(crate) enum SendJob {
         from_name: String,
         message: String,
     },
-    /// `SendTeleportHomeOneUser` (56–66): the prey's id. No production caller
-    /// until Q726's raiser lands.
+    /// `SendTeleportHomeOneUser` (56–66): the prey's id. Raised by
+    /// [`crate::estate::EstateHandler::raise_home_one`] for a prey no local
+    /// scene took.
     TeleportHomeOneUser { estate_id: u32, prey: Uuid },
-    /// `SendTeleportHomeAllUsers` (68–77). No production caller until Q726's
-    /// raiser lands.
+    /// `SendTeleportHomeAllUsers` (68–77). Raised by
+    /// [`crate::estate::EstateHandler::raise_home_all`] after its root walk.
     TeleportHomeAllUsers { estate_id: u32 },
 }
 
@@ -371,8 +376,8 @@ impl EstateConnector {
 
     /// `SendTeleportHomeOneUser` (56–66): the form for Q726's prey-local
     /// raiser (`OnEstateTeleportOneUserHomeRequest` 239–279, which posts only
-    /// when the prey was not on a local scene). No production caller exists
-    /// yet (docs/found/Q725.md, divergence 8).
+    /// when the prey was not on a local scene) —
+    /// [`crate::estate::EstateHandler::raise_home_one`], the only caller.
     pub fn send_teleport_home_one_user(
         &self,
         estate_id: u32,
@@ -383,7 +388,8 @@ impl EstateConnector {
 
     /// `SendTeleportHomeAllUsers` (68–77): the form for Q726's raiser
     /// (`OnEstateTeleportAllUsersHomeRequest` 281–312, which posts
-    /// unconditionally at 311). No production caller exists yet.
+    /// unconditionally at 311) — [`crate::estate::EstateHandler::raise_home_all`],
+    /// the only caller.
     pub fn send_teleport_home_all_users(&self, estate_id: u32) -> Result<(), EstateConnectorError> {
         self.enqueue(SendJob::TeleportHomeAllUsers { estate_id })
     }
@@ -431,7 +437,7 @@ impl EstateConnector {
     }
 
     /// The estate id off the live model (213, 222).
-    async fn live_estate_id(&self) -> Option<u32> {
+    pub(crate) async fn live_estate_id(&self) -> Option<u32> {
         self.live_model()
             .await
             .map(|(_covenant, estate_id)| estate_id)
