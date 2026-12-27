@@ -1095,6 +1095,12 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             // answers them on the event queue, not with a scene reply.
             | SceneCall::GroupChat(_)
             | SceneCall::EstateChangeInfo(_)
+            // Q726's estate commands answer `Applied` too: the restart is the
+            // pin's void delegate, and the home and kick raises answer Applied
+            // whether the gate refused or the raise ran.
+            | SceneCall::EstateRestart(_)
+            | SceneCall::EstateTeleportHomeOne { .. }
+            | SceneCall::EstateTeleportHomeAll
             // Q743's telehub is a post with no answer either: the (260) word's
             // reply is a `TelehubInfo` packet the region sends to the viewer, and
             // the circuit's answer is `Applied` whatever the command did
