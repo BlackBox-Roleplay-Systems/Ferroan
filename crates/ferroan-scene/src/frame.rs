@@ -11400,6 +11400,13 @@ fn answer(
             };
             link.feed.configure_culling(scene.interest);
             link.feed.set_viewer(agent);
+            // Q858 FIX 3 and FIX 4: publish the live god flags at attach so the
+            // region's god-mark pre-check and group profile override read the
+            // controller's current state, not the initial settings. They are read
+            // off `link` here and not off the map after the insert, because the
+            // insert moves `link` into the record: one lookup instead of three,
+            // and no indexing of an entry this same arm has just written.
+            let (is_god, viewer_ui_god) = (link.god.is_god(), link.god.viewer_ui_god());
             scene.viewers.insert(
                 agent,
                 Viewer {
@@ -11413,14 +11420,7 @@ fn answer(
                     cache_empty: true,
                 },
             );
-            // Q858 FIX 3 and FIX 4: publish the live god flags at attach so the
-            // region's god-mark pre-check and group profile override read the
-            // controller's current state, not the initial settings.
-            scene.live_god_flags.set(
-                agent,
-                scene.viewers[&agent].link.god.is_god(),
-                scene.viewers[&agent].link.god.viewer_ui_god(),
-            );
+            scene.live_god_flags.set(agent, is_god, viewer_ui_god);
             let _ = reply.send(local_id);
         }
         Request::AttachmentWalk { agent, reply } => {

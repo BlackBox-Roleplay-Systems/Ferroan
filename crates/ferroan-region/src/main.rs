@@ -20565,6 +20565,140 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         );
     }
 
+    /// The mirror's two halves disagree in no other region row, and this is the
+    /// row that says so (Q858's review, check 4).
+    ///
+    /// [`attach_viewer`] builds its controller with `implicit_gods` off —
+    /// `GodController::new(level, false, is_god)` — so every row seating a
+    /// viewer through it publishes a pair whose halves agree, `(true, true)` for
+    /// a god and `(false, false)` for a mortal, and `attach_viewer_with`'s other
+    /// caller seats the shipped section's controller, which is `(false, false)`
+    /// too. Both of this crate's readers then answer the same for a pair that
+    /// never disagrees: a `LiveGodFlags::set` with its two arguments the wrong
+    /// way round, or [`god_mark_post`]'s pre-check reading the viewer-ui half
+    /// while the group profile override reads the `is_god` one, would pass the
+    /// whole suite.
+    ///
+    /// The shape that disagrees is the one FIX 4 exists for. `implicit_gods`
+    /// fixes `m_godlevel` at the rights level and leaves `m_viewergodlevel` at
+    /// zero (`GodController.cs` 116-120, ported at `god_mode.rs` 128-133), so
+    /// the constructor stores `IsGod` true and `IsViewerUIGod` false: the agent
+    /// may be marked a god and has not turned god mode on. It is the pin's own
+    /// `grid-god-implicit` case, and ferroan-scene's
+    /// `the_toggle_moves_the_frame_s_own_reads_of_the_flag` already seats it for
+    /// the four reads taken off the viewer's link — but the mirror is read here
+    /// and not off the link, so nothing in this crate had.
+    ///
+    /// The gate carries `implicit_gods` and not `automatic_gods`, so the seat is
+    /// what [`StaffGate::god_controller`] builds for that section and not a
+    /// controller invented here, and the same gate answers the override's
+    /// `is_administrator`, which 11923's membership test needs beside it.
+    ///
+    /// The observable for the pre-check is the slot, for the reason
+    /// `a_refused_mark_starts_no_resolution` gives: a refused mark and an
+    /// admitted one on a region whose two configured ids are both nil post the
+    /// same call, so only the counter tells them apart. One id is configured
+    /// here, so an admitted mark spends one. The count is read before any await,
+    /// because [`god_mark_post`] spawns on the runtime and a current-thread test
+    /// cannot poll that task until this one does.
+    #[tokio::test]
+    async fn the_mirror_pair_disagrees_and_each_region_reader_takes_its_own_half() {
+        let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge");
+        let groups = seeded_groups(&scratch).await;
+        set_east_enrolment(&scratch).await;
+        let east = Uuid::from_u128(10);
+        let agent = Uuid::from_u128(0x858_0201);
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+
+        let staff = StaffGate::from_config(&staff_config(
+            "allow_grid_gods=true\nautomatic_gods=false\nimplicit_gods=true\n",
+        ));
+        staff.note_level(agent, ferroan_region::staff::GOD_USER_LEVEL);
+        let god = staff.god_controller(agent, Some(ferroan_region::staff::GOD_USER_LEVEL));
+        assert!(
+            god.is_god() && !god.viewer_ui_god(),
+            "the seat: `implicit_gods` fills the god level alone"
+        );
+        attach_viewer_with(&frame, agent, god).await;
+        assert_eq!(
+            frame.live_god_flags().get(agent),
+            Some((true, false)),
+            "the attach publishes a pair whose two halves disagree"
+        );
+
+        // The override reads the second half, which is false, so East's stored
+        // pair stands. A reader taking the first half would see the override.
+        let profile = group_profile(groups.clone(), staff.clone(), frame.clone(), agent, east)
+            .reply()
+            .await
+            .unwrap();
+        let SceneReply::GroupProfile(stored) = profile else {
+            panic!("the profile was not answered");
+        };
+        assert_eq!(
+            stored.membership_fee, 250,
+            "the stored fee, and not the override's zero"
+        );
+        assert!(
+            !stored.open_enrollment,
+            "the stored flag, and not the override's true"
+        );
+
+        // The pre-check reads the first half, which is true, so the mark is
+        // admitted and spends a slot. A reader taking the second half would
+        // refuse it and spend none.
+        let marks = Arc::new(AtomicUsize::new(0));
+        let services = GodMarkServices {
+            land: ferroan_scene::parcels::god::LandManagementConfig {
+                god_parcel_owner: Uuid::from_u128(0xc0),
+                ..Default::default()
+            },
+            account_uri: "http://127.0.0.1:9".to_owned(),
+            scope: Uuid::nil(),
+            groups: groups.clone(),
+            marks: Arc::clone(&marks),
+        };
+        god_mark_post(Arc::clone(&frame), &services, agent, 1);
+        assert_eq!(
+            marks.load(Ordering::Acquire),
+            1,
+            "the pre-check admitted the mark on its first half"
+        );
+        assert!(
+            resolution_finished(&marks).await,
+            "and the resolution ended and gave its slot back; the count read {}",
+            marks.load(Ordering::Acquire)
+        );
+
+        // The toggle moves the second half alone — `update_god_levels` fixes
+        // `god_level` at the rights level under `implicit_gods`
+        // (`god_mode.rs` 187-189) — so both halves read on and the override
+        // follows the one it reads.
+        god_toggle(&frame, agent, true).await;
+        assert_eq!(
+            frame.live_god_flags().get(agent),
+            Some((true, true)),
+            "and the toggle moves the viewer-ui half"
+        );
+        let profile = group_profile(groups.clone(), staff, frame.clone(), agent, east)
+            .reply()
+            .await
+            .unwrap();
+        let SceneReply::GroupProfile(overridden) = profile else {
+            panic!("the profile was not answered after the toggle");
+        };
+        assert_eq!(
+            overridden.membership_fee, 0,
+            "the override now zeroes the fee"
+        );
+        assert!(
+            overridden.open_enrollment,
+            "and opens enrolment, on the half that moved"
+        );
+        groups.close().await;
+        scratch.assert_removed();
+    }
+
     /// Wait for a spawned god-mark resolution to give its slot back, bounded.
     ///
     /// Ten seconds: 500 polls at 20 ms. The crate's own `scene_until` waits
