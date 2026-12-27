@@ -3866,17 +3866,35 @@ mod tests {
         );
     }
 
-    /// Q830: the evidence bound `docs/limits/live.evidence-log-bytes.md` advertises,
-    /// witnessed over files past and at it. `docs/LIMITS.md` asks every bound to
-    /// leave a readout under a stable id, and this is the only test in the harness
-    /// that reads one back for this reader.
+    /// Q830: the evidence bound `docs/limits/live.evidence-log-bytes.md`
+    /// advertises, over one file past it and over a join of files each inside it.
+    /// `docs/LIMITS.md` asks every bound to leave a readout under a stable id, and
+    /// this is the only test in the harness that reads one back for this reader.
     ///
-    /// Both files are sparse: the bound is 32 MiB and a test that wrote it twice
-    /// would spend the disk to prove a length comparison. What the test witnesses is
-    /// the refusal, the length it reports - the file's own, not the truncated read's
-    /// - and the readout.
+    /// Every file is sparse: the bound is 32 MiB and a test that wrote it would
+    /// spend the disk to prove a length comparison. What the test witnesses is the
+    /// two refusals, the lengths they report - the file's own and the join's, and
+    /// neither truncated read's - and that each leaves one readout behind.
+    ///
+    /// One test and not two, for the reason the bot's bound tests give: the counter
+    /// is process-global and libtest runs a crate's tests on several threads, so
+    /// the readout is a delta across both halves and no other test in this crate
+    /// touches the id.
     #[test]
     fn the_evidence_bound_refuses_past_itself_and_leaves_a_readout() {
+        fn refusals() -> u64 {
+            let row = concat!(
+                "ferroan_limit_hits_total{limit=\"live.evidence-log-bytes\",",
+                "action=\"refuse\"} "
+            );
+            ferroan_diag::metrics()
+                .lines()
+                .find_map(|line| line.strip_prefix(row))
+                .and_then(|count| count.trim().parse().ok())
+                .unwrap_or(0)
+        }
+
+        let before = refusals();
         let dir = ferroan_testkit::TempDir::new("ferroan-live-evidence-bytes");
         let sparse = |name: &str, len: u64| {
             let path = dir.path().join(name);
@@ -3905,10 +3923,59 @@ mod tests {
             )
         );
 
-        let metrics = ferroan_diag::metrics();
+        // The join half. `physics_log_text` bounds each file on its own and the
+        // text they join into on top of that, because a folder of rotated Serilog
+        // logs each inside the bound would otherwise add up past it. Two files of
+        // half the bound plus a byte each, so the per-file read accepts both and
+        // only the join refuses: delete the join's guard and this half answers Ok
+        // with 32 MiB plus two in hand rather than reddening.
+        let log = dir.path().join("region.log");
+        fs::write(&log, "").unwrap();
+        // Taken before the siblings exist, which is the order a real start runs in
+        // and what makes their whole content this start's.
+        let window = snapshot_region_logs(&log, dir.path()).unwrap();
+        let half = EVIDENCE_LOG_BYTES / 2 + 1;
         assert!(
-            metrics.contains("limit=\"live.evidence-log-bytes\",action=\"refuse\""),
-            "{metrics}"
+            half < EVIDENCE_LOG_BYTES,
+            "each file is inside the bound on its own, so it is the join that refuses"
+        );
+        let first = sparse("OpenSim.Server.RegionServer20261226.log", half);
+        let second = sparse("OpenSim.Server.RegionServer20261227.log", half);
+
+        // A wrong implementation answers `Ok` with the whole join in hand, so the
+        // failure names that length and not the text: printing the string would put
+        // 34 MiB of NUL bytes into one log line.
+        let joined_error = match physics_log_text(&log, dir.path(), &window) {
+            Ok(text) => panic!(
+                "two files inside the bound add up past it, but the join answered Ok with \
+                 {} bytes",
+                text.len()
+            ),
+            Err(error) => error,
+        };
+        // `read_dir`'s order is not the creation order, so either file can be the
+        // one that refuses; the length is the same for both and the sentence is
+        // exact for each. The join is the capture's empty text, the first file's
+        // bytes, the separator between them, this file's bytes and its separator.
+        let joined = EVIDENCE_LOG_BYTES + 4;
+        let expected = [first, second].map(|other| {
+            format!(
+                "the evidence text joined from {} and {} holds {} bytes, past the \
+                 live.evidence-log-bytes bound",
+                log.display(),
+                other.display(),
+                joined
+            )
+        });
+        assert!(
+            expected.contains(&joined_error),
+            "the join refused with {joined_error:?}, which is not {expected:?}"
+        );
+
+        assert_eq!(
+            refusals() - before,
+            2,
+            "one readout for the file past the bound and one for the join"
         );
     }
 
