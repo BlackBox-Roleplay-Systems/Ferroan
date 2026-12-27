@@ -29687,7 +29687,11 @@ impl Scene {
     /// `script.prim-params-set-applies`, which the pin has none of — refuses
     /// the call: the frame thread answers the scene call (D39), so the cap
     /// bounds one call's scene work, and the rules before it stay applied as
-    /// a pin stop leaves them (Q501's review round, docs/found/Q501.md).
+    /// a pin stop leaves them (Q501's review round, docs/found/Q501.md). A rule
+    /// the pin's own case threw out of the syscall ends the walk at this prim
+    /// too, and its answer carries the exception's own text, which stops the
+    /// script the way a divide by zero does rather than failing one call
+    /// (Q502's review round, docs/found/Q502.md).
     fn prim_params_set(&self, host: u32, parts: Vec<u32>, list: &[ListValue]) -> SceneAnswer {
         let mut parts = parts;
         // The one shout a rule of this row can raise itself: the projector's
@@ -29697,6 +29701,11 @@ impl Scene {
         // kept, and the walk's own stop shout — the one Q501's recording
         // witnesses — wins over both.
         let mut rule_shout: Option<String> = None;
+        // The one exception a rule of this row can throw and its own case cannot
+        // catch: `case PRIM_TYPE`'s conversions (`LSLSystemAPI.cs` 8395-8486). The
+        // rule answers the pin's text with it, the walk ends at this prim, and the
+        // answer below is the kill's rather than a walk's.
+        let mut thrown: Option<String> = None;
         // Q503's three name-resolving rules — PRIM_TEXTURE's write,
         // PRIM_RENDER_MATERIAL and the four `PRIM_GLTF_*` rules — read the
         // script's own prim's task inventory, as the pin's `m_host.TaskInventory`
@@ -29718,12 +29727,18 @@ impl Scene {
                     code,
                     values,
                     &mut rule_shout,
-                )
+                    &mut thrown,
+                );
+                thrown.take()
             },
         );
         let walk_shout = match &end {
             crate::prim_params::SetWalkEnd::Shouted(stop) => Some(script_error_shout(&stop.body())),
+            // A thrown rule rides the kill below, not a shout: on the pin the
+            // exception left the syscall and stopped the script before any shout
+            // could ride an answer the call never gave.
             crate::prim_params::SetWalkEnd::Done
+            | crate::prim_params::SetWalkEnd::Threw(_)
             | crate::prim_params::SetWalkEnd::Capped { .. } => None,
         };
         let shout = walk_shout.or_else(|| rule_shout.map(|body| script_error_shout(&body)));
@@ -29748,6 +29763,12 @@ impl Scene {
                 );
                 SceneAnswer::Failed("prim-params setter walk past its application cap".into())
             }
+            // The pin's `case PRIM_TYPE` is the one setter case whose conversions
+            // sit outside any `try`/`catch`, so the exception left
+            // `SetPrimParams` and its caller stopped the script
+            // (`PhloxExecutionScheduler.cs` 1441-1449), the same kill a divide by
+            // zero raises. The rules after it never run.
+            crate::prim_params::SetWalkEnd::Threw(message) => SceneAnswer::Failed(message.into()),
         }
     }
 
@@ -29915,7 +29936,10 @@ impl Scene {
     /// the one `ShoutError` a rule can raise itself — the projector's missing
     /// texture (7701), which the pin speaks inside the rule and the walk runs
     /// on past. Every other refusal in these arms is the pin's `break`: the
-    /// rule is skipped, nothing is said and nothing is written.
+    /// rule is skipped, nothing is said and nothing is written. `thrown`
+    /// collects the exception text of the one rule whose conversions the pin's
+    /// own case did not catch — PRIM_TYPE (Q502's review round) — and the walk
+    /// ends there, so the caller answers the kill instead of a walk.
     fn prim_param_write(
         &self,
         host: Option<&ObjectPart>,
@@ -29923,6 +29947,7 @@ impl Scene {
         code: i32,
         values: &[ListValue],
         shout: &mut Option<String>,
+        thrown: &mut Option<String>,
     ) {
         use crate::prim_params::{
             PRIM_DESC, PRIM_FLEXIBLE, PRIM_MATERIAL, PRIM_NAME, PRIM_POINT_LIGHT, PRIM_POS_LOCAL,
@@ -30201,27 +30226,26 @@ impl Scene {
                 // The stored write is the `0x10` entry and the fifteen beside
                 // it in one pass, as `part.Shape = shape` is in the pin, and
                 // the values the rule computed ride it rather than being read
-                // back out of the quantised payload. The pin's path-curve
-                // branch (8124-8128) — Flexible on, Straight off, for a
-                // straight unsculpted prim — is computed by
-                // [`crate::prim_shape::flexi_rule`] and not stored here: the
-                // pin moves the curve without going through `UpdateShape`, so
-                // it neither stamps the root's rez clock
-                // (`SceneObjectPart.cs` 5237) nor fires `Changed.SHAPE` (5240),
-                // and ferroan's only stored write for a shape field is that
-                // path, which does both. Every ferroan reader of
-                // `PATH_FLEXIBLE` — `get_script_prim_type`, `scene_prim_type`
-                // and [`crate::prim_appearance::prim_type`] — tests it as
-                // `path == PATH_STRAIGHT || path == PATH_FLEXIBLE` and so
-                // answers it exactly as it answers `PATH_STRAIGHT`, so no read
-                // of this row can tell the two curves apart. The entry file
-                // records the gap.
+                // back out of the quantised payload.
+                //
+                // The pin's path-curve branch (8124-8128) — Flexible on,
+                // Straight off, for a straight unsculpted prim — is computed by
+                // [`crate::prim_shape::flexi_rule`] as its third element and
+                // stored by a second pass, [`crate::AppearanceEdit::PathCurve`]:
+                // the pin moves the curve without going through `UpdateShape`,
+                // so the write neither stamps the root's rez clock
+                // (`SceneObjectPart.cs` 5237) nor fires `Changed.SHAPE` (5240)
+                // nor marks the group, and the offer below is the rule's own
+                // `ScheduleFullUpdate` (8133) and not this one's. A viewer's
+                // shape block carries the curve, which is what the flexi entry
+                // alone does not (the pin's own comment at 8121-8123), and
+                // `PRIM_TYPE` reads Straight and Flexible as one type
+                // (`getScriptPrimType` 8768 and 8775), so the recording's
+                // `*-pathcurve` line is the only read that tells the two apart.
                 //
                 // The pin's `sog.IsDeleted || sog.inTransit` gate (8110) is
                 // the in-transit half below; a deleted group is not a part this
-                // frame can reach, and `ScriptSetPhantomStatus(true)` (8131)
-                // has no counterpart, so a flexible prim does not become
-                // phantom here.
+                // frame can reach.
                 if self.objects.in_transit(local_id) {
                     return;
                 }
@@ -30232,7 +30256,7 @@ impl Scene {
                 else {
                     return;
                 };
-                let Some((on, next, _curve)) = crate::prim_shape::flexi_rule(
+                let Some((on, next, curve)) = crate::prim_shape::flexi_rule(
                     values,
                     &part.shape.shape_floats,
                     part.shape.path_curve,
@@ -30253,6 +30277,40 @@ impl Scene {
                         floats: Some(next),
                     },
                 );
+                // 8127, inside the branch: `curve` is `Some` exactly where the
+                // branch ran, so a sculpted prim or one whose curve is neither
+                // Straight nor Flexible moves nothing here either.
+                if let Some(curve) = curve {
+                    self.objects.apply_appearance(
+                        local_id,
+                        &crate::AppearanceEdit::PathCurve {
+                            local_id,
+                            path_curve: curve,
+                        },
+                    );
+                }
+                // 8128 and 8131: `phantom = flex && sog != null &&
+                // !sog.IsPhantom`, and the group's phantom status then set.
+                // `curve.is_some()` is the branch the `phantom` assignment
+                // lives in, `on` is `flex`, and `IsPhantom` reads the group
+                // root's bit (`SceneObjectGroup.cs` 498-501). Turning flexible
+                // off never clears the bit, so this only sets it.
+                if curve.is_some() && on && !self.objects.root_is_phantom(local_id).unwrap_or(false)
+                {
+                    let root = self
+                        .objects
+                        .describe(local_id)
+                        .map_or(local_id, |facts| facts.root_local_id);
+                    let physics = self.root_flag(root, crate::prim_flags::PHYSICS);
+                    let flag =
+                        self.objects
+                            .apply_flag_edit(&crate::PrimFlagEdit::ScriptStatusFlags {
+                                local_id,
+                                use_physics: physics,
+                                phantom: true,
+                            });
+                    self.offer_flag_effect(&flag);
+                }
                 if effect.stored {
                     self.offer_appearance(local_id, false);
                 }
@@ -30308,10 +30366,13 @@ impl Scene {
                 // and schedules nothing here either, and the set's
                 // `slice_tight` and `slice_after_sculpt` are those two
                 // refusals' neighbours. `UpdateSlice` fires no changed event
-                // and stamps no rez clock, and ferroan's only stored write for
-                // a shape field carries the `UpdateShape` path's stamp of the
-                // root's rez clock for a child (5237) with it; the entry file
-                // records the gap.
+                // and stamps no rez clock, so the write is
+                // [`crate::AppearanceEdit::Slice`] and not the `UpdateShape`
+                // one: the same eighteen fields and the same offer, and neither
+                // the root's rez clock a child write stamps at 5237 nor
+                // `Changed.SHAPE` at 5240. The set's `slice-stamp` section is
+                // that witness — a slice on a child from a script in the root,
+                // read back as the boolean `root-rezzed-stamp`.
                 let Some(slice) = values.first().and_then(crate::prim_shape::prim_vector) else {
                     return;
                 };
@@ -30327,7 +30388,7 @@ impl Scene {
                 };
                 let effect = self
                     .objects
-                    .apply_appearance(local_id, &crate::AppearanceEdit::Shape { local_id, fields });
+                    .apply_appearance(local_id, &crate::AppearanceEdit::Slice { local_id, fields });
                 if effect.stored {
                     self.offer_appearance(local_id, false);
                 }
@@ -30459,10 +30520,15 @@ impl Scene {
                 // tube and ring, two for sculpt — and the path curve the case
                 // sets before it calls in. [`crate::prim_shape::type_rule`]
                 // carries the fudge each case adds and the three
-                // `SetPrimitiveShapeParams*` helpers it reaches; a short
-                // remainder, a conversion the pin's `Convert` refuses and a
-                // type code the switch does not name all skip the rule, the
-                // set's `type_short_box` being the first of those.
+                // `SetPrimitiveShapeParams*` helpers it reaches, and it carries
+                // this case's three outcomes: a short remainder and a type code
+                // the switch does not name skip the rule — the set's
+                // `type_short_box` being the first of those — while a conversion
+                // the pin's `Convert` refuses or its `(Vector3)` cast cannot
+                // unbox throws out of the syscall and ends the walk, because
+                // this is the one setter case the pin wrote no `try`/`catch`
+                // over (Q502's review round). Material, flexible and point
+                // light do catch and skip; this case does not.
                 //
                 // The stored write is [`Scene::prim_type_write`], below, because
                 // case 7 resolves its map against the prim's inventory first.
@@ -30473,10 +30539,14 @@ impl Scene {
                 else {
                     return;
                 };
-                let Some(write) = crate::prim_shape::type_rule(&part.shape, values) else {
-                    return;
-                };
-                self.prim_type_write(local_id, write);
+                match crate::prim_shape::type_rule(&part.shape, values) {
+                    Ok(Some(write)) => self.prim_type_write(local_id, write),
+                    // The pin's `break`: the rule is skipped, nothing is said.
+                    Ok(None) => {}
+                    // The pin's exception, which its `Call` rethrew and the
+                    // scheduler turned into the kill.
+                    Err(message) => *thrown = Some(message),
+                }
             }
             // ── Q503's face, material and override rules ────────────────────
             //
@@ -30532,6 +30602,10 @@ impl Scene {
     /// two stored passes and one offer: the pin's one `UpdateShape`, which
     /// carries its one `Changed.SHAPE` and its one `ScheduleFullUpdate`.
     ///
+    /// A nil id is not that whole: 8481 assigned the curve before the call, so
+    /// the miss writes `PathCurve` on its own through
+    /// [`crate::AppearanceEdit::PathCurve`] and offers nothing.
+    ///
     /// The offer is a plain full update, never `FullUpdatewithAnim`, because
     /// none of the seven shape rules escalates: `ScheduleFullUpdate`
     /// (`SceneObjectPart.cs` 3399-3414) sets `FullUpdate` and nothing else,
@@ -30565,13 +30639,44 @@ impl Scene {
         let (fields, entry) = match write {
             crate::prim_shape::TypeWrite::Shape(fields) => (fields, None),
             crate::prim_shape::TypeWrite::Sculpt { map, type_bits } => {
+                // 8942's check is `sculptId == UUID.Zero` and not "the lookup
+                // found nothing", so a key that parses to the nil UUID takes the
+                // same road as a miss: `UUID.TryParse` succeeds on
+                // `00000000-0000-0000-0000-000000000000` (8937, the same
+                // grammar [`parse_openmetaverse_uuid`] ports) and the `return`
+                // follows it either way. The helper's own nil guard is that
+                // check a second time and is folded in here so one branch owns
+                // it.
                 let texture = match resolve_texture_arg(&part.items, &map) {
-                    // 8942's `return`: a nil id leaves the shape alone and the
-                    // rule says nothing.
-                    TextureArg::Miss | TextureArg::Empty => return,
-                    TextureArg::Id(id) => id,
+                    TextureArg::Miss | TextureArg::Empty => None,
+                    TextureArg::Id(id) if id.is_nil() => None,
+                    TextureArg::Id(id) => Some(id),
+                };
+                // 8942's `return`: the helper writes neither the eighteen fields
+                // nor the sculpt entry, and says nothing. The shape is not left
+                // untouched, though — 8481 assigned
+                // `part.Shape.PathCurve = (byte)Extrusion.Curve1` before the
+                // call and nothing puts it back, so the prim keeps a tube's
+                // curve over its old profile and `getScriptPrimType` (8770)
+                // answers 5 for a box that was 0. The write is the curve alone:
+                // no `UpdateShape`, so no rez stamp, no `Changed.SHAPE`, no
+                // `HasGroupChanged` and no offer. The set's
+                // `type_sculpt_nil_after_box` case is that witness, read back
+                // through `PRIM_TYPE`.
+                let Some(texture) = texture else {
+                    self.objects.apply_appearance(
+                        local_id,
+                        &crate::AppearanceEdit::PathCurve {
+                            local_id,
+                            path_curve: crate::prim_appearance::PATH_CURVE1,
+                        },
+                    );
+                    return;
                 };
                 let mut scratch = part.shape.clone();
+                // The helper's only `None` is the nil id the match above folded
+                // away, so this arm holds for a shape the rule did not write and
+                // says nothing, as the pin's `return` does.
                 let Some(sculpt_type) = crate::prim_shape::set_primitive_shape_params_sculpt(
                     &mut scratch,
                     texture,
@@ -34723,6 +34828,8 @@ impl Scene {
             let local_id = match edit {
                 crate::AppearanceEdit::Texture { local_id, .. }
                 | crate::AppearanceEdit::Shape { local_id, .. }
+                | crate::AppearanceEdit::Slice { local_id, .. }
+                | crate::AppearanceEdit::PathCurve { local_id, .. }
                 | crate::AppearanceEdit::Extra { local_id, .. }
                 | crate::AppearanceEdit::Click { local_id, .. }
                 | crate::AppearanceEdit::Material { local_id, .. } => *local_id,

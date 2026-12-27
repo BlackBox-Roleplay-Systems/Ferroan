@@ -166,6 +166,35 @@ pub enum AppearanceEdit {
         local_id: u32,
         fields: ShapeFields,
     },
+    /// `UpdateSlice` (`SceneObjectPart.cs` 5244-5289), the write `PRIM_SLICE`
+    /// reaches through `PrimSetSlice` (7665-7669): the same eighteen fields as
+    /// [`AppearanceEdit::Shape`], of which the two slice fields are the only
+    /// ones that moved, and the same `ScheduleFullUpdate` — but neither of the
+    /// two side effects `UpdateShape` carries. It sets no `Rezzed` on the root
+    /// (5236-5237) and fires no `Changed.SHAPE` (5240), so a child's slice does
+    /// not restart the root's autoreturn clock the way a `PRIM_TYPE` on that
+    /// child does.
+    Slice {
+        local_id: u32,
+        fields: ShapeFields,
+    },
+    /// `part.Shape.PathCurve = …` on its own: the one shape field the pin moves
+    /// without `UpdateShape`, in two places. The flexible branch
+    /// (`LSLSystemAPI.cs` 8127, which 8130's `part.Shape = shape` writes back)
+    /// and `PRIM_TYPE` case 7's curve at 8481, which survives the sculpt
+    /// helper's 8942 `return` on a nil map id and so leaves the prim a box
+    /// whose path curve says tube.
+    ///
+    /// `UpdateShape` is what stamps a child's root rez clock (5237), sets
+    /// `HasGroupChanged` (5239) and fires `Changed.SHAPE` (5240), and neither
+    /// of the two runs it, so this edit stores the byte and carries none of the
+    /// three. The flexible branch's own `ScheduleFullUpdate` (8133) belongs to
+    /// the caller's extra-parameters write and not to this one, and the
+    /// sculpt's miss schedules nothing at all.
+    PathCurve {
+        local_id: u32,
+        path_curve: u8,
+    },
     Extra {
         local_id: u32,
         kind: u16,
@@ -1032,6 +1061,36 @@ pub(crate) fn apply_edit(part: &mut ObjectPart, edit: &AppearanceEdit) -> Appear
                 // 5240), so a shape edit that stores the fields it already held
                 // still raises SHAPE.
                 changed: crate::changed::CHANGED_SHAPE,
+            }
+        }
+        // The same eighteen fields, the same `ScheduleFullUpdate`, and neither
+        // of the two side effects: `UpdateSlice` (`SceneObjectPart.cs`
+        // 5244-5289) sets no `Rezzed` and fires no changed event, and the two
+        // fields it moves are already the only ones the block differs in, so
+        // `apply_shape` writes them and nothing else moved.
+        AppearanceEdit::Slice { fields, .. } => {
+            apply_shape(&mut part.shape, fields);
+            AppearanceEffect {
+                stored: true,
+                full: true,
+                anim: false,
+                physics: false,
+                child_shape: false,
+                changed: 0,
+            }
+        }
+        // One byte, and no side effect at all: the pin's two `PathCurve`
+        // assignments outside `UpdateShape` (`LSLSystemAPI.cs` 8127 and 8481)
+        // mark the group nothing, schedule nothing and fire nothing.
+        AppearanceEdit::PathCurve { path_curve, .. } => {
+            part.shape.path_curve = *path_curve;
+            AppearanceEffect {
+                stored: true,
+                full: false,
+                anim: false,
+                physics: false,
+                child_shape: false,
+                changed: 0,
             }
         }
         AppearanceEdit::Extra {
@@ -2122,5 +2181,54 @@ mod tests {
             again.changed, 0,
             "a write that stores nothing fires nothing"
         );
+    }
+
+    /// The two writes the review round split off the `UpdateShape` path, and the
+    /// reason each is its own edit rather than a `Shape`: the caller stamps the
+    /// root's rez clock on `child_shape` alone (`stored_scene.rs` 6784-6786) and
+    /// posts `changed` to the part's scripts, so a `Shape` edit on a child
+    /// restarts the autoreturn clock and fires SHAPE, and neither is the pin's.
+    /// `UpdateSlice` (`SceneObjectPart.cs` 5244-5289) sets no `Rezzed` and fires
+    /// no changed event, and the pin's two `PathCurve` assignments outside
+    /// `UpdateShape` (`LSLSystemAPI.cs` 8127 and 8481) mark the group nothing,
+    /// schedule nothing and fire nothing — `PathCurve` is the one edit here
+    /// carrying `full` false, because the flexible rule's offer is its own
+    /// `ScheduleFullUpdate` at 8133, made by the `Extra` edit beside it.
+    #[test]
+    fn the_slice_and_path_curve_edits_stamp_nothing_and_fire_no_flag() {
+        let mut part = bare_part();
+        let fields = shape_fields(&part.shape);
+        let slice = apply_edit(
+            &mut part,
+            &AppearanceEdit::Slice {
+                local_id: 2,
+                fields,
+            },
+        );
+        assert!(slice.stored, "the slice fields stored");
+        assert!(
+            !slice.child_shape,
+            "UpdateSlice is not UpdateShape, so a child's slice must not restart \
+             the root's rez clock"
+        );
+        assert_eq!(slice.changed, 0, "UpdateSlice fires no changed event");
+
+        let mut part = bare_part();
+        part.shape.path_curve = PATH_STRAIGHT;
+        let curve = apply_edit(
+            &mut part,
+            &AppearanceEdit::PathCurve {
+                local_id: 2,
+                path_curve: PATH_FLEXIBLE,
+            },
+        );
+        assert!(curve.stored, "the curve stored");
+        assert_eq!(
+            part.shape.path_curve, PATH_FLEXIBLE,
+            "the pin writes the byte at 8127, not a scratch it drops"
+        );
+        assert!(!curve.child_shape, "8124-8128 marks the group nothing");
+        assert!(!curve.full, "8124-8128 schedules nothing of its own");
+        assert_eq!(curve.changed, 0, "8124-8128 fires no changed event");
     }
 }

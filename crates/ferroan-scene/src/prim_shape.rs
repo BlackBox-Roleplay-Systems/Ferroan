@@ -77,7 +77,8 @@
 //! `ScheduleFullUpdate`'s sides live in the frame's handlers over the stored
 //! scene's own paths, as Q501's eight rules and Q497's pose handlers do.
 
-use ferroan_scripting::ListValue;
+use ferroan_scripting::{ListValue, try_parse_double};
+use std::num::IntErrorKind;
 use uuid::Uuid;
 
 use crate::objects::ObjectShape;
@@ -721,7 +722,10 @@ pub(crate) fn set_primitive_shape_params_torus(
 
 /// `SetPrimitiveShapeParamsSculpt` 8930-8962. `sculpt_id` is what the rule
 /// resolved from the pin's `UUID.TryParse` / `FindInventoryItem` pair; `None`
-/// is the pin's 8942 `return`, which leaves the shape untouched.
+/// is the pin's 8942 `return`, which writes none of the eighteen fields and no
+/// sculpt entry. It does not leave the shape untouched: `PRIM_TYPE` case 7
+/// assigned `PathCurve = Curve1` at 8481 before the call and the helper does
+/// not put it back, so the curve stays moved and the caller has to write it.
 ///
 /// Returns the `(byte)typeBits` the pin stores as `SculptType`, so the rule can
 /// write the sculpt entry through the extra-parameters blob.
@@ -966,6 +970,189 @@ pub(crate) fn probe_rule(
     }
 }
 
+// ── The conversions `case PRIM_TYPE` runs, and what each throws ──────────────
+//
+// `LSLSystemAPI.cs` 8395-8486 is the one setter case of this row with no
+// `try`/`catch` around its conversions. `PRIM_MATERIAL`, `PRIM_FLEXIBLE` and
+// `PRIM_POINT_LIGHT` wrap theirs and the pin's `catch` skips the rule; here an
+// exception leaves the syscall — `SyscallShim.cs` 1218-1228 rethrows it and
+// takes the script back out of `Status.Syscall` — and the scheduler stops the
+// script (`PhloxExecutionScheduler.cs` 1441-1449), so the walk ends at the
+// throwing prim and the rules after it do not run.
+//
+// Every read below therefore answers the pin's own outcome *and* the
+// exception's text, and the two must not be confused: a short remainder is the
+// pin's `break` and `type_rule`'s `Ok(None)`, and a value the conversion refuses
+// is a throw and its `Err`. [`get_code`](crate::prim_params::get_code) and
+// [`alpha_to_f64`](crate::prim_params::alpha_to_f64) answer `None` for both,
+// because the paths they were ported for catch; this case does not.
+//
+// The texts are measured on the runtime and the assemblies the oracle builds
+// against — dotnet 10.0.15, OpenMetaverse 1.2.0.0 and the pin's own
+// `InWorldz.Phlox.dll` — and not read off a message's shape.
+
+/// `Unable to cast object of type '<name>' to type '<to>'.` — the one message
+/// .NET's cast and `Convert` share, and the only thing that differs between
+/// the two conversions is the type on each side of it.
+fn unable_to_cast(type_name: &str, to: &str) -> String {
+    format!("Unable to cast object of type '{type_name}' to type '{to}'.")
+}
+
+/// `The input string '<text>' was not in a correct format.` — which
+/// `Convert.ToInt32` and `Convert.ToDouble` throw for a string neither of them
+/// can parse. The text is the string as it was given, whitespace and all
+/// (measured: `" abc "` reads back as `' abc '`), and not a trimmed copy.
+fn not_in_a_correct_format(text: &str) -> String {
+    format!("The input string '{text}' was not in a correct format.")
+}
+
+/// `Value was either too large or too small for an Int32.` — which
+/// `Convert.ToInt32` throws for a float outside the 32-bit range and for one
+/// that is not finite, `NaN` included, and for a string of digits that does not
+/// fit.
+const OVERFLOW_INT32: &str = "Value was either too large or too small for an Int32.";
+
+/// `Object reference not set to an instance of an object.` — which a cast from
+/// a null element throws in place of the `InvalidCastException` a boxed element
+/// gets, because there is no object to cast. An LSL list holds no nulls, so
+/// this is a shape the wire can carry and the language cannot (`executor.cpp`,
+/// `push_scene_element`'s kind table answers `RawElement::Null` for it).
+const NOT_AN_OBJECT: &str = "Object reference not set to an instance of an object.";
+
+/// The boxed type name .NET gives an element of an LSL list, as the cast
+/// messages carry it. Measured per shape, and an LSL key is the engine's UUID
+/// object and not a string (`scene_link_inventory.rs` records the same arm of
+/// `push_scene_element` for the inventory keys).
+///
+/// The null is the one element with no boxed object, and no cast message names
+/// it: every reader below meets the null first and answers `Ok` or
+/// `NOT_AN_OBJECT` before it casts, so that arm spells nothing and is here for
+/// the match's exhaustiveness.
+fn element_type_name(value: &ListValue) -> &'static str {
+    match value {
+        ListValue::Null => "",
+        ListValue::Int(_) => "System.Int32",
+        ListValue::Float(_) => "System.Single",
+        ListValue::Text(_) => "System.String",
+        ListValue::Key(_) => "OpenMetaverse.UUID",
+        ListValue::Vector(_) => "OpenMetaverse.Vector3",
+        ListValue::Rotation(_) => "OpenMetaverse.Quaternion",
+        ListValue::List(_) => "InWorldz.Phlox.Types.LSLList",
+    }
+}
+
+/// `Convert.ToInt32(data[idx])`: the pin's 8398 (the type code), 8408, 8422,
+/// 8436, 8449 and 8461 (the hole shape) and 8480 (the sculpt type).
+///
+/// Measured. An integer carries. A float carries and rounds half to even —
+/// 0.5 → 0, 1.5 → 2, 2.5 → 2, 3.5 → 4, −0.5 → 0 and −2.5 → −2 — which is the
+/// rounding [`get_code`](crate::prim_params::get_code) already ports. A string
+/// carries when it is an integer literal under `NumberStyles.Integer`, and
+/// throws `FormatException` otherwise: `" 12 "`, `"+12"`, `"12\n"` and
+/// `"00012"` carry, while `"12.7"`, `"1e3"`, `"0x10"`, `"NaN"`, `"Infinity"`,
+/// `"1,000"`, the full-width digits and `""` all throw. A float outside the
+/// range or not finite, and a string of digits outside it, throw
+/// `OverflowException`. The null carries zero, which
+/// `Convert.ToInt32((object)null)` answers. A key, a vector, a rotation or a
+/// list throws `InvalidCastException`, none of them being `IConvertible`.
+///
+/// The string arm is *not* [`get_code`]'s: that one parses with
+/// [`try_parse_double`] and so answers 13 for `"12.7"`, which the pin's
+/// `Convert.ToInt32` refuses. The two disagree because the getter reader at
+/// 9044 catches and the setter's `case PRIM_TYPE` does not; docs/found/Q502.md
+/// records the divergence rather than folding one into the other.
+fn type_int(value: &ListValue) -> Result<i32, String> {
+    match value {
+        ListValue::Int(i) => Ok(*i),
+        ListValue::Float(f) => type_int32_of_f64(f64::from(*f)),
+        ListValue::Text(bytes) => {
+            let text = String::from_utf8_lossy(bytes);
+            match text.trim().parse::<i32>() {
+                Ok(parsed) => Ok(parsed),
+                // Digits that do not fit are the overflow's, not the parse's.
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        IntErrorKind::PosOverflow | IntErrorKind::NegOverflow
+                    ) =>
+                {
+                    Err(OVERFLOW_INT32.to_owned())
+                }
+                Err(_) => Err(not_in_a_correct_format(&text)),
+            }
+        }
+        ListValue::Key(_) | ListValue::Vector(_) | ListValue::Rotation(_) | ListValue::List(_) => {
+            Err(unable_to_cast(
+                element_type_name(value),
+                "System.IConvertible",
+            ))
+        }
+        ListValue::Null => Ok(0),
+    }
+}
+
+/// The rounding of a float `Convert.ToInt32` answers: half to even, and the
+/// `OverflowException` of a value outside the 32-bit range or not finite.
+fn type_int32_of_f64(value: f64) -> Result<i32, String> {
+    if !value.is_finite() {
+        return Err(OVERFLOW_INT32.to_owned());
+    }
+    let rounded = value.round_ties_even();
+    if rounded < f64::from(i32::MIN) || rounded > f64::from(i32::MAX) {
+        return Err(OVERFLOW_INT32.to_owned());
+    }
+    Ok(rounded as i32)
+}
+
+/// `(Vector3)data[idx]`: the pin's `cut2`, `twist2`, `taper_b2`, `topshear2`,
+/// `dimple2`, `holesize2`, `profilecut2` and `taper_a2`.
+///
+/// Measured: a vector carries and every other boxed element throws
+/// `InvalidCastException`. `Vector3` declares one conversion operator and it
+/// takes a `Vector3d` — reflection over the assembly finds no other — so an
+/// `object` source is an unboxing cast and not a call to it.
+fn type_vector(value: &ListValue) -> Result<[f32; 3], String> {
+    match value {
+        ListValue::Vector(vector) => Ok(*vector),
+        ListValue::Null => Err(NOT_AN_OBJECT.to_owned()),
+        other => Err(unable_to_cast(
+            element_type_name(other),
+            "OpenMetaverse.Vector3",
+        )),
+    }
+}
+
+/// `(float)Convert.ToDouble(data[idx])`: the pin's `hollow2` in all seven shape
+/// cases and cases 4-6's `revolutions2`, `radiusoffset2` and `skew2`. The
+/// `(float)` half never throws, so the narrowing is the pin's and not an
+/// outcome of its own.
+///
+/// Measured: an integer and a float carry; a string carries the `double.Parse`
+/// of it, which is [`try_parse_double`]'s measured grammar and refuses
+/// `"0x10"`; the null carries zero; a float outside the range and `NaN` carry,
+/// because `Convert.ToDouble` answers the double and only the `Int32`
+/// conversion overflows. A key, a vector, a rotation or a list throws
+/// `InvalidCastException`.
+fn type_double(value: &ListValue) -> Result<f32, String> {
+    match value {
+        ListValue::Int(i) => Ok(*i as f32),
+        ListValue::Float(f) => Ok(*f),
+        ListValue::Text(bytes) => {
+            let text = String::from_utf8_lossy(bytes);
+            try_parse_double(&text)
+                .map(|value| value as f32)
+                .ok_or_else(|| not_in_a_correct_format(&text))
+        }
+        ListValue::Key(_) | ListValue::Vector(_) | ListValue::Rotation(_) | ListValue::List(_) => {
+            Err(unable_to_cast(
+                element_type_name(value),
+                "System.IConvertible",
+            ))
+        }
+        ListValue::Null => Ok(0.0),
+    }
+}
+
 /// What the pin's `PRIM_TYPE` case (8395-8486) leaves behind.
 #[derive(Debug)]
 pub(crate) enum TypeWrite {
@@ -974,37 +1161,62 @@ pub(crate) enum TypeWrite {
     Shape(ShapeFields),
     /// Case 7: the map text and the type bits. The fields do not exist until
     /// the caller has resolved the map against the prim's inventory, because
-    /// 8942's `return` on a nil id leaves the shape alone and the caller then
-    /// writes nothing at all.
+    /// 8942's `return` on a nil id writes none of them. The path curve is the
+    /// one field that survives that return: 8481 assigned Curve1 before the
+    /// call and the helper does not put it back, so the caller writes the curve
+    /// on its own and nothing else.
     Sculpt { map: String, type_bits: i32 },
 }
 
 /// The pin's `PRIM_TYPE` case: the per-case remainder guard `remain2`, the
 /// path curve the case sets before it calls in, and the
-/// `SetPrimitiveShapeParams*` helper it reaches. `None` is any `break` — a
-/// short remainder, a conversion the pin's `Convert` calls refuse, or a type
-/// code the switch does not name.
+/// `SetPrimitiveShapeParams*` helper it reaches.
+///
+/// The three outcomes are the case's own three. `Ok(Some(write))` is the write.
+/// `Ok(None)` is any `break` — the list ending at the rule code (8397), a
+/// remainder shorter than the case's own guard, or a type code the switch does
+/// not name (8486) — which skips the rule, says nothing and writes nothing, and
+/// the walk runs on. `Err(text)` is a conversion the case throws on and catches
+/// nothing: the exception leaves the syscall and stops the script, so the walk
+/// ends here and the rules after it do not run. `text` is the .NET exception's
+/// own message, measured; [`type_int`], [`type_vector`] and [`type_double`] are
+/// where each one comes from.
 ///
 /// `DEFAULT_SLICE_VEC` (8757) is the slice the three straight cases pass, and
 /// the cylinder's `ProfileShape = Circle` (8426) is already what the block
 /// carries: `SetPrimitiveBlockShapeParams` writes the hollow nibble alone, so
 /// the low nibble is Circle for every case and the assignment moves nothing.
-pub(crate) fn type_rule(shape: &ObjectShape, values: &[ListValue]) -> Option<TypeWrite> {
-    let code = crate::prim_params::get_code(values.first()?)?;
+///
+/// Case 7's map read is the one exception to the throw-aware readers, and it is
+/// the pin's own `ToString()` rather than a `Convert`: it throws on nothing but
+/// the null, an LSL list holds no null, and the nested list it would render
+/// (`[1,2]`, measured) is what [`element_to_string`]
+/// (`crate::prim_params::element_to_string`) answers `None` for. That divergence
+/// is recorded in docs/found/Q502.md and not folded in here, because it is not
+/// one of the case's conversions and no recording witnesses it.
+pub(crate) fn type_rule(
+    shape: &ObjectShape,
+    values: &[ListValue],
+) -> Result<Option<TypeWrite>, String> {
+    let Some(code) = values.first() else {
+        // 8397: `if (idx >= data.Length) break;`
+        return Ok(None);
+    };
+    let code = type_int(code)?;
     // `remain2` is the pin's count of the elements after the type code.
     let remain = values.len().saturating_sub(1);
     let mut scratch = shape.clone();
     match code {
         0..=2 => {
             if remain < 6 {
-                return None;
+                return Ok(None);
             }
-            let holeshape = crate::prim_params::get_code(&values[1])?;
-            let cut = prim_vector(&values[2])?;
-            let hollow = prim_double(&values[3])?;
-            let twist = prim_vector(&values[4])?;
-            let taper_b = prim_vector(&values[5])?;
-            let topshear = prim_vector(&values[6])?;
+            let holeshape = type_int(&values[1])?;
+            let cut = type_vector(&values[2])?;
+            let hollow = type_double(&values[3])?;
+            let twist = type_vector(&values[4])?;
+            let taper_b = type_vector(&values[5])?;
+            let topshear = type_vector(&values[6])?;
             scratch.path_curve = PATH_STRAIGHT;
             let fudge = if code == 0 {
                 1
@@ -1024,17 +1236,17 @@ pub(crate) fn type_rule(shape: &ObjectShape, values: &[ListValue]) -> Option<Typ
                 [0.0, 1.0, 0.0],
                 fudge,
             );
-            Some(TypeWrite::Shape(shape_fields(&scratch)))
+            Ok(Some(TypeWrite::Shape(shape_fields(&scratch))))
         }
         3 => {
             if remain < 5 {
-                return None;
+                return Ok(None);
             }
-            let holeshape = crate::prim_params::get_code(&values[1])?;
-            let cut = prim_vector(&values[2])?;
-            let hollow = prim_double(&values[3])?;
-            let twist = prim_vector(&values[4])?;
-            let dimple = prim_vector(&values[5])?;
+            let holeshape = type_int(&values[1])?;
+            let cut = type_vector(&values[2])?;
+            let hollow = type_double(&values[3])?;
+            let twist = type_vector(&values[4])?;
+            let dimple = type_vector(&values[5])?;
             scratch.path_curve = PATH_CURVE1;
             set_primitive_shape_params_sphere(
                 &mut scratch,
@@ -1045,23 +1257,23 @@ pub(crate) fn type_rule(shape: &ObjectShape, values: &[ListValue]) -> Option<Typ
                 dimple,
                 5,
             );
-            Some(TypeWrite::Shape(shape_fields(&scratch)))
+            Ok(Some(TypeWrite::Shape(shape_fields(&scratch))))
         }
         4..=6 => {
             if remain < 11 {
-                return None;
+                return Ok(None);
             }
-            let holeshape = crate::prim_params::get_code(&values[1])?;
-            let cut = prim_vector(&values[2])?;
-            let hollow = prim_double(&values[3])?;
-            let twist = prim_vector(&values[4])?;
-            let holesize = prim_vector(&values[5])?;
-            let topshear = prim_vector(&values[6])?;
-            let profilecut = prim_vector(&values[7])?;
-            let taper_a = prim_vector(&values[8])?;
-            let revolutions = prim_double(&values[9])?;
-            let radiusoffset = prim_double(&values[10])?;
-            let skew = prim_double(&values[11])?;
+            let holeshape = type_int(&values[1])?;
+            let cut = type_vector(&values[2])?;
+            let hollow = type_double(&values[3])?;
+            let twist = type_vector(&values[4])?;
+            let holesize = type_vector(&values[5])?;
+            let topshear = type_vector(&values[6])?;
+            let profilecut = type_vector(&values[7])?;
+            let taper_a = type_vector(&values[8])?;
+            let revolutions = type_double(&values[9])?;
+            let radiusoffset = type_double(&values[10])?;
+            let skew = type_double(&values[11])?;
             scratch.path_curve = PATH_CURVE1;
             let fudge = if code == 4 {
                 0
@@ -1085,18 +1297,25 @@ pub(crate) fn type_rule(shape: &ObjectShape, values: &[ListValue]) -> Option<Typ
                 skew,
                 fudge,
             );
-            Some(TypeWrite::Shape(shape_fields(&scratch)))
+            Ok(Some(TypeWrite::Shape(shape_fields(&scratch))))
         }
         7 => {
             if remain < 2 {
-                return None;
+                return Ok(None);
             }
-            let map = crate::prim_params::element_to_string(&values[1])?;
-            let type_bits = crate::prim_params::get_code(&values[2])?;
+            let map = match crate::prim_params::element_to_string(&values[1]) {
+                Some(map) => map,
+                // 8479's `ToString()` and not a conversion: a nested list is
+                // the one shape the pin renders and this answers `None` for
+                // (the doc above records it), and no null reaches an LSL list.
+                None => return Ok(None),
+            };
+            let type_bits = type_int(&values[2])?;
             scratch.path_curve = PATH_CURVE1;
-            Some(TypeWrite::Sculpt { map, type_bits })
+            Ok(Some(TypeWrite::Sculpt { map, type_bits }))
         }
-        _ => None,
+        // The switch names 0-7 and falls through to the `break` at 8486.
+        _ => Ok(None),
     }
 }
 
@@ -2388,34 +2607,265 @@ mod tests {
         ]
     }
 
+    /// The write a rule answers, or a panic naming what it answered instead.
+    fn type_write(shape: &ObjectShape, values: &[ListValue]) -> TypeWrite {
+        match type_rule(shape, values) {
+            Ok(Some(write)) => write,
+            other => panic!("the rule answers its write, got {other:?}"),
+        }
+    }
+
+    /// `Ok(None)` — the pin's own `break` — and nothing else. A rule that
+    /// throws is not a break, so this fails on one.
+    fn type_breaks(shape: &ObjectShape, values: &[ListValue]) {
+        let end = type_rule(shape, values);
+        assert!(matches!(end, Ok(None)), "the rule breaks, got {end:?}");
+    }
+
+    /// `Err(text)` and nothing else, read as the text alone. [`TypeWrite`] carries
+    /// a [`ShapeFields`] and derives no equality, and a throw's whole answer is
+    /// the exception's own text — which is the text the pin's kill carries and the
+    /// text the two throw sections record.
+    fn type_throws(shape: &ObjectShape, values: &[ListValue]) -> String {
+        match type_rule(shape, values) {
+            Err(text) => text,
+            other => panic!("the rule throws, got {other:?}"),
+        }
+    }
+
+    /// The eighteen fields the six shape cases write, or a panic naming what
+    /// the rule answered instead.
+    fn type_shape_fields(shape: &ObjectShape, values: &[ListValue]) -> ShapeFields {
+        match type_write(shape, values) {
+            TypeWrite::Shape(fields) => fields,
+            other => panic!("the rule answers its shape, got {other:?}"),
+        }
+    }
+
     #[test]
     fn the_type_rule_needs_its_remainder_and_refuses_an_unknown_code() {
         let value = shape();
         // `remain2` is the count of the elements after the type code, so each
         // case names its own: a box's six, a sphere's five, a torus's eleven.
         let mut values = straight_case();
-        assert!(type_rule(&value, &values).is_some());
+        assert!(matches!(type_rule(&value, &values), Ok(Some(_))));
         values.pop();
-        assert!(type_rule(&value, &values).is_none());
+        type_breaks(&value, &values);
 
         let mut values = sphere_case();
-        assert!(type_rule(&value, &values).is_some());
+        assert!(matches!(type_rule(&value, &values), Ok(Some(_))));
         values.pop();
-        assert!(type_rule(&value, &values).is_none());
+        type_breaks(&value, &values);
 
         let mut values = torus_case();
-        assert!(type_rule(&value, &values).is_some());
+        assert!(matches!(type_rule(&value, &values), Ok(Some(_))));
         values.pop();
-        assert!(type_rule(&value, &values).is_none());
+        type_breaks(&value, &values);
 
-        // A code the switch does not name, and a type code `Convert.ToInt32`
-        // throws for.
+        // A code the switch does not name: the `break` at 8486.
         let mut values = straight_case();
         values[0] = num(8);
-        assert!(type_rule(&value, &values).is_none());
+        type_breaks(&value, &values);
+
+        // And a type code `Convert.ToInt32` throws for is *not* that `break`.
+        // The case has no `try`/`catch`, so the exception leaves the syscall and
+        // stops the script, and the answer carries the exception's own text
+        // (Q502's review round, FIX 2). The set's `type-throw-int` section is
+        // the pin's record of the same run.
         let mut values = straight_case();
         values[0] = vec3(0.0, 0.0, 0.0);
-        assert!(type_rule(&value, &values).is_none());
+        assert_eq!(
+            type_throws(&value, &values),
+            unable_to_cast("OpenMetaverse.Vector3", "System.IConvertible")
+        );
+    }
+
+    #[test]
+    fn the_type_rule_reports_the_throw_it_does_not_catch() {
+        let value = shape();
+        // The set's two throw runs, element for element. `type-throw-int` puts
+        // the string at the type code, where 8398's `Convert.ToInt32` reads it;
+        // `type-throw-vector` puts it at the cut, where 8409's `(Vector3)` cast
+        // reads it. Both lists are long enough for their case's `remain2`
+        // guard, so neither throw is the short remainder's `break`.
+        let mut values = straight_case();
+        values[0] = txt("abc");
+        assert_eq!(type_throws(&value, &values), not_in_a_correct_format("abc"));
+
+        let mut values = straight_case();
+        values[2] = txt("abc");
+        assert_eq!(
+            type_throws(&value, &values),
+            unable_to_cast("System.String", "OpenMetaverse.Vector3")
+        );
+
+        // A short remainder is still the pin's `break` and not a throw.
+        let mut values = straight_case();
+        values.pop();
+        type_breaks(&value, &values);
+    }
+
+    #[test]
+    fn the_type_conversions_carry_and_throw_what_the_pin_measured() {
+        // `Convert.ToInt32`: the integer, the null, and the floats that round
+        // in range — half to even, measured (0.5 → 0, 1.5 → 2, 2.5 → 2, 3.5 → 4).
+        assert_eq!(type_int(&num(7)), Ok(7));
+        assert_eq!(type_int(&ListValue::Null), Ok(0));
+        assert_eq!(type_int(&flt(0.5)), Ok(0));
+        assert_eq!(type_int(&flt(1.5)), Ok(2));
+        assert_eq!(type_int(&flt(2.5)), Ok(2));
+        assert_eq!(type_int(&flt(3.5)), Ok(4));
+        // The integer literal, with its whitespace and its sign.
+        assert_eq!(type_int(&txt("12")), Ok(12));
+        assert_eq!(type_int(&txt(" 12 ")), Ok(12));
+        assert_eq!(type_int(&txt("+12")), Ok(12));
+        assert_eq!(type_int(&txt("00012")), Ok(12));
+        // The strings the pin's `Convert.ToInt32` refuses, each carrying the
+        // string as it was given and whitespace and all.
+        assert_eq!(type_int(&txt("abc")), Err(not_in_a_correct_format("abc")));
+        assert_eq!(
+            type_int(&txt(" abc ")),
+            Err(not_in_a_correct_format(" abc "))
+        );
+        assert_eq!(type_int(&txt("")), Err(not_in_a_correct_format("")));
+        // `"12.7"` is the divergence from `get_code`, which parses with
+        // `double.Parse` and answers 13: the pin's `Convert.ToInt32` refuses a
+        // fraction, and this case catches nothing.
+        assert_eq!(type_int(&txt("12.7")), Err(not_in_a_correct_format("12.7")));
+        assert_eq!(type_int(&txt("1e3")), Err(not_in_a_correct_format("1e3")));
+        assert_eq!(type_int(&txt("0x10")), Err(not_in_a_correct_format("0x10")));
+        assert_eq!(
+            type_int(&txt("1,000")),
+            Err(not_in_a_correct_format("1,000"))
+        );
+        // The two overflows: a float outside the range or not finite, and a
+        // string of digits outside it.
+        assert_eq!(
+            type_int(&ListValue::Float(f32::INFINITY)),
+            Err(OVERFLOW_INT32.to_owned())
+        );
+        assert_eq!(
+            type_int(&ListValue::Float(f32::NAN)),
+            Err(OVERFLOW_INT32.to_owned())
+        );
+        assert_eq!(type_int(&txt("2147483648")), Err(OVERFLOW_INT32.to_owned()));
+        assert_eq!(
+            type_int(&txt("-2147483649")),
+            Err(OVERFLOW_INT32.to_owned())
+        );
+        assert_eq!(
+            type_int(&txt("99999999999999999999")),
+            Err(OVERFLOW_INT32.to_owned())
+        );
+        // The four shapes that are not `IConvertible`.
+        assert_eq!(
+            type_int(&vec3(1.0, 2.0, 3.0)),
+            Err(unable_to_cast(
+                "OpenMetaverse.Vector3",
+                "System.IConvertible"
+            ))
+        );
+        assert_eq!(
+            type_int(&ListValue::Rotation([0.0, 0.0, 0.0, 1.0])),
+            Err(unable_to_cast(
+                "OpenMetaverse.Quaternion",
+                "System.IConvertible"
+            ))
+        );
+        assert_eq!(
+            type_int(&ListValue::Key(
+                b"00000000-0000-0000-0000-000000000000".to_vec()
+            )),
+            Err(unable_to_cast("OpenMetaverse.UUID", "System.IConvertible"))
+        );
+        assert_eq!(
+            type_int(&ListValue::List(vec![])),
+            Err(unable_to_cast(
+                "InWorldz.Phlox.Types.LSLList",
+                "System.IConvertible"
+            ))
+        );
+
+        // `(Vector3)`: a vector carries, the null has no object to cast, and
+        // every other boxed element answers the cast's own text.
+        assert_eq!(type_vector(&vec3(1.0, 2.0, 3.0)), Ok([1.0, 2.0, 3.0]));
+        assert_eq!(type_vector(&ListValue::Null), Err(NOT_AN_OBJECT.to_owned()));
+        for (value, name) in [
+            (num(0), "System.Int32"),
+            (flt(0.0), "System.Single"),
+            (txt("abc"), "System.String"),
+            (
+                ListValue::Key(b"00000000-0000-0000-0000-000000000000".to_vec()),
+                "OpenMetaverse.UUID",
+            ),
+            (
+                ListValue::Rotation([0.0, 0.0, 0.0, 1.0]),
+                "OpenMetaverse.Quaternion",
+            ),
+            (ListValue::List(vec![]), "InWorldz.Phlox.Types.LSLList"),
+        ] {
+            assert_eq!(
+                type_vector(&value),
+                Err(unable_to_cast(name, "OpenMetaverse.Vector3")),
+                "the {name} element is not the cast's"
+            );
+        }
+
+        // `(float)Convert.ToDouble`: the number, the null, the parse and its
+        // refusal, and the four that are not `IConvertible`. A double outside
+        // the range and NaN carry, because only the `Int32` conversion
+        // overflows and this one answers the float.
+        assert_eq!(type_double(&num(3)), Ok(3.0));
+        assert_eq!(type_double(&flt(0.5)), Ok(0.5));
+        assert_eq!(type_double(&ListValue::Null), Ok(0.0));
+        assert_eq!(type_double(&txt("12.7")), Ok(12.7));
+        assert_eq!(type_double(&txt("1e3")), Ok(1000.0));
+        assert_eq!(
+            type_double(&txt("abc")),
+            Err(not_in_a_correct_format("abc"))
+        );
+        assert_eq!(
+            type_double(&txt("0x10")),
+            Err(not_in_a_correct_format("0x10"))
+        );
+        assert_eq!(
+            type_double(&ListValue::Float(f32::INFINITY)),
+            Ok(f32::INFINITY)
+        );
+        // A NaN answers itself and not a throw: `Convert.ToDouble` carries the
+        // float straight through, and only the `Int32` conversion above refuses
+        // one.
+        match type_double(&ListValue::Float(f32::NAN)) {
+            Ok(value) => assert!(value.is_nan(), "a NaN float answers {}", value),
+            Err(text) => panic!("a NaN float throws: {text}"),
+        }
+        assert_eq!(
+            type_double(&vec3(1.0, 2.0, 3.0)),
+            Err(unable_to_cast(
+                "OpenMetaverse.Vector3",
+                "System.IConvertible"
+            ))
+        );
+        assert_eq!(
+            type_double(&ListValue::Rotation([0.0, 0.0, 0.0, 1.0])),
+            Err(unable_to_cast(
+                "OpenMetaverse.Quaternion",
+                "System.IConvertible"
+            ))
+        );
+        assert_eq!(
+            type_double(&ListValue::Key(
+                b"00000000-0000-0000-0000-000000000000".to_vec()
+            )),
+            Err(unable_to_cast("OpenMetaverse.UUID", "System.IConvertible"))
+        );
+        assert_eq!(
+            type_double(&ListValue::List(vec![])),
+            Err(unable_to_cast(
+                "InWorldz.Phlox.Types.LSLList",
+                "System.IConvertible"
+            ))
+        );
     }
 
     #[test]
@@ -2427,10 +2877,7 @@ mod tests {
         for (code, fudge) in [(0i32, 1u8), (1, 0), (2, 3)] {
             let mut values = straight_case();
             values[0] = num(code);
-            let fields = match type_rule(&shape(), &values) {
-                Some(TypeWrite::Shape(fields)) => fields,
-                other => panic!("case {code} answers its shape, got {other:?}"),
-            };
+            let fields = type_shape_fields(&shape(), &values);
             assert_eq!(fields.profile_curve, fudge);
             // The case sets the part's curve to Straight before it calls in, and
             // `SetPrimitiveBlockShapeParams` copies it onto the block.
@@ -2441,10 +2888,7 @@ mod tests {
     #[test]
     fn the_round_cases_write_the_curve_one_path() {
         let values = sphere_case();
-        let fields = match type_rule(&shape(), &values) {
-            Some(TypeWrite::Shape(fields)) => fields,
-            other => panic!("the sphere answers its shape, got {other:?}"),
-        };
+        let fields = type_shape_fields(&shape(), &values);
         // The sphere's fudge is the literal 5 the case passes (8451).
         assert_eq!(fields.profile_curve, 5);
         assert_eq!(fields.path_curve, PATH_CURVE1);
@@ -2452,10 +2896,7 @@ mod tests {
         for (code, fudge) in [(4i32, 0u8), (5, 1), (6, 3)] {
             let mut values = torus_case();
             values[0] = num(code);
-            let fields = match type_rule(&shape(), &values) {
-                Some(TypeWrite::Shape(fields)) => fields,
-                other => panic!("case {code} answers its shape, got {other:?}"),
-            };
+            let fields = type_shape_fields(&shape(), &values);
             assert_eq!(fields.profile_curve, fudge);
             assert_eq!(fields.path_curve, PATH_CURVE1);
         }
@@ -2468,10 +2909,7 @@ mod tests {
         let mut value = shape();
         value.path_curve = PATH_CURVE2;
         let values = straight_case();
-        let fields = match type_rule(&value, &values) {
-            Some(TypeWrite::Shape(fields)) => fields,
-            other => panic!("a box answers its shape, got {other:?}"),
-        };
+        let fields = type_shape_fields(&value, &values);
         assert_eq!(value.path_curve, PATH_CURVE2);
         assert_eq!(fields.path_curve, PATH_STRAIGHT);
     }
@@ -2483,9 +2921,8 @@ mod tests {
         let mut value = shape();
         value.path_curve = PATH_CURVE2;
         let mut values = vec![num(7), txt("sculpt map"), num(1)];
-        let (map, type_bits) = match type_rule(&value, &values) {
-            Some(TypeWrite::Sculpt { map, type_bits }) => (map, type_bits),
-            other => panic!("case 7 answers its sculpt, got {other:?}"),
+        let TypeWrite::Sculpt { map, type_bits } = type_write(&value, &values) else {
+            panic!("case 7 answers its sculpt");
         };
         assert_eq!(map, "sculpt map");
         assert_eq!(type_bits, 1);
@@ -2496,7 +2933,7 @@ mod tests {
 
         // A short remainder is a skipped rule.
         values.pop();
-        assert!(type_rule(&value, &values).is_none());
+        type_breaks(&value, &values);
 
         // The map reads through `.ToString()`, not the `is not string` pattern
         // `PRIM_PROJECTOR` uses, so an integer carries its own text and a vector
@@ -2504,23 +2941,29 @@ mod tests {
         let values = vec![num(7), num(5), num(1)];
         assert!(matches!(
             type_rule(&value, &values),
-            Some(TypeWrite::Sculpt { map, .. }) if map == "5"
+            Ok(Some(TypeWrite::Sculpt { map, .. })) if map == "5"
         ));
         let values = vec![num(7), vec3(1.0, 2.0, 3.0), num(1)];
         assert!(matches!(
             type_rule(&value, &values),
-            Some(TypeWrite::Sculpt { map, .. }) if map == "<1, 2, 3>"
+            Ok(Some(TypeWrite::Sculpt { map, .. })) if map == "<1, 2, 3>"
         ));
         // The null is the shape `.ToString()` does not reach, and
-        // `element_to_string` refuses it.
+        // `element_to_string` refuses it. On the pin a null element throws
+        // `NullReferenceException` there instead, and an LSL list holds no nulls
+        // to throw on (docs/found/Q502.md records the divergence).
         let values = vec![num(7), ListValue::Null, num(1)];
-        assert!(type_rule(&value, &values).is_none());
+        type_breaks(&value, &values);
 
-        // The type bits read through `Convert.ToInt32`, which parses a text.
+        // The type bits read through `Convert.ToInt32`, which carries an integer
+        // literal — and refuses a fraction, a key or a vector, as
+        // `the_type_conversions_carry_and_throw_what_the_pin_measured` records.
         let values = vec![num(7), txt("map"), txt("4")];
         assert!(matches!(
             type_rule(&value, &values),
-            Some(TypeWrite::Sculpt { type_bits: 4, .. })
+            Ok(Some(TypeWrite::Sculpt { type_bits: 4, .. }))
         ));
+        let values = vec![num(7), txt("map"), txt("1.5")];
+        assert_eq!(type_throws(&value, &values), not_in_a_correct_format("1.5"));
     }
 }
