@@ -39,13 +39,19 @@
 //! ground. A test that drove those two would be red against Ferroan's gap, and
 //! `AGENTS.md` section 7 asks for the gap to be named rather than worked around.
 //!
-//! The third, `allow-detach-present`, is not driven because of D6 rather than
-//! any gap: it ends with the pin's module taking the group and its scripts out
-//! of the scene (`group gone`, `script gone`). Ferroan's rez and take jobs run on
-//! the region's workers and answer `Pending`, and a take job carries no reply
-//! channel, so at the end of the run the group is still in the scene and there is
-//! nothing for the removal to be compared against. Driving it would mean
-//! inventing a synchronous take door no other row has.
+//! The third, `allow-detach-present`, is not driven for a divergence in the
+//! scripts' fate rather than any gap. The section ends with the pin's module
+//! taking the group out of the scene inside the call (`group gone`, `script
+//! gone`): the temp branch at `AttachmentsModule.cs` 932 deletes the object
+//! (945), unloads its scripts (946-947) and saves nothing, and Ferroan's
+//! inventory door mirrors that half — the drive at the foot of this file asserts
+//! the group is out of the scene and nothing was posted. But the pin's script
+//! dies saying only `after 1`, where Ferroan's detach stops no script
+//! (`scene_detach.rs`'s own note on the pin's 900 `ResumeScripts`), so this side
+//! reaches its last say and settles a run the section carries no `state` or
+//! `status` line for, and the two runs' says cannot be compared. That drive runs
+//! the section's own wear and grant over a script this file writes, and checks
+//! the removal both sides share.
 //!
 //! The four count sections are driven, and they drove red at first for a defect
 //! in this row's own binding and not in the recording or the rig.
@@ -166,11 +172,11 @@ const OA_SKIPPED: [(&str, &str); 7] = [
     ),
     (
         "group gone",
-        "only the one section the pin's module emptied the scene of, which D6's asynchronous take job makes undrivable — see the header",
+        "only the one section the pin's module emptied the scene of inside the call, undriven for the scripts'-fate divergence — see the header",
     ),
     (
         "script gone",
-        "the same section: Ferroan's script is taken out by a worker job that has already answered `Pending` when the run ends",
+        "the same section: the pin unloads the script with the group at 946, where Ferroan's detach stops none, so the two runs' fates diverge",
     ),
     (
         "status",
@@ -200,7 +206,7 @@ const OA_UNDRIVEN: [(&str, &str); 3] = [
     ),
     (
         "allow-detach-present",
-        "the pin's module takes the group out of the scene and D6's take job answers Pending with no reply channel",
+        "the pin's script dies with the group saying only `after 1`, where Ferroan's detach stops none, so the two runs cannot be compared — see the header",
     ),
 ];
 
@@ -1521,10 +1527,11 @@ fn ossl_attach_allowed_sections_run() {
 // ground door's zero-`FromItemID` refusal at `AttachmentsModule.cs` 845, because
 // the wear both record is the script's own `osForceAttachToAvatar` and Ferroan's
 // attach path writes no from-item, the Q571c divergence; `allow-detach-present`
-// stops at D6's take job; and no section at all grants `osForceDropAttachmentAt`,
-// so its two shipped sections reach that handler only as far as its gate. A
-// swapped position and rotation, a wrong argument slot, or a door handed the
-// wrong subject would therefore have matched all of them.
+// stops at the scripts' divergent fate the header names; and no section at all
+// grants `osForceDropAttachmentAt`, so its two shipped sections reach that
+// handler only as far as its gate. A swapped position and rotation, a wrong
+// argument slot, or a door handed the wrong subject would therefore have matched
+// all of them.
 //
 // These five drives close that. Each wears the group through the rig with the
 // from-item the ground door accepts — the item the rig's own wear seats, which
@@ -1883,8 +1890,9 @@ fn ossl_attach_force_drop_lands_the_pin_s_two_and_a_half_metres_out() {
 /// is the state the pin's temp wear leaves and the one `allow-detach-present`
 /// records. The inventory door's 930-932 branch takes the group out of the scene
 /// synchronously and writes nothing to the wearer's inventory, which is the leg
-/// no driven section reaches: the recorded section stops at D6's take job, and
-/// the grant this drive carries is the one that section's rig set.
+/// no driven section reaches: the recorded section is undriven for the
+/// scripts'-fate divergence, and the grant this drive carries is the one that
+/// section's rig set.
 ///
 /// The run is not compared. The pin's script dies with the group and says only
 /// `after 1`, where Ferroan's detach stops no script (`scene_detach.rs`'s own
