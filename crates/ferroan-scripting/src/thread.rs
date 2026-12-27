@@ -9065,7 +9065,12 @@ fn script_main(
                                         // state, so the queue the session opens
                                         // with is empty and no head is pending.
                                         schedule_held(
-                                            &mut region_host, held_id, false, &state, now, false,
+                                            &mut region_host,
+                                            held_id,
+                                            false,
+                                            &state,
+                                            now,
+                                            false,
                                         );
                                     } else {
                                         region_host.forget(held_id);

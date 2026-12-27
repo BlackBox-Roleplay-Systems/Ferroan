@@ -570,9 +570,7 @@ fn a_restored_stopped_sleeper_waits_out_its_rebased_wake() {
     // The owner ticks Running. The rest of the sleep comes back at the rebased
     // deadline, the session is not queued, and nothing is said.
     assert!(
-        thread
-            .region_set_enabled(restored_item, true)
-            .unwrap(),
+        thread.region_set_enabled(restored_item, true).unwrap(),
         "the restored session was there to start"
     );
     thread.set_region_clock(Some(later)).unwrap();
