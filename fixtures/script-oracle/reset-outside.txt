@@ -1,0 +1,140 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+engine InWorldz.Phlox
+script busy 63603fc1381f3399a954005d1c8cfb35700f2c6a2e7b169680dacad7488f7dc6
+script ticking b811482577404a00ce2216bfbde1ff4f1bbc2da66fdedb08b95f18040ef056b6
+section idle
+route queued
+before runstate Waiting
+before queued 0
+before timers 0
+before timer-interval 0
+before listens 0
+before start-param 42
+before entries 2
+before wake 0
+after runstate Waiting
+after queued 0
+after timers 0
+after timer-interval 0
+after listens 1
+after start-param 0
+after entries 3
+after wake 0
+reset-sleeps 0
+event STATE_ENTRY ran
+event LISTEN ran x2
+event STATE_EXIT dropped
+event STATE_ENTRY ran x2
+said entry g 0
+said set 42
+said other g 42
+said entry g 0
+section full-queue
+route queued
+before runstate Sleeping
+before queued 64
+before timers 0
+before timer-interval 0
+before listens 1
+before start-param 42
+before entries 1
+before wake 30000
+cleared 64
+after runstate Waiting
+after queued 0
+after timers 0
+after timer-interval 0
+after listens 1
+after start-param 0
+after entries 2
+after wake 0
+reset-sleeps 0
+event STATE_ENTRY ran
+event LISTEN ran
+event TOUCH_START dropped x64
+event STATE_ENTRY ran
+said entry g 0
+said set 42
+said busy
+said entry g 0
+section mid-handler
+route queued
+before runstate Sleeping
+before queued 0
+before timers 0
+before timer-interval 0
+before listens 1
+before start-param 42
+before entries 1
+before wake 30000
+after runstate Waiting
+after queued 0
+after timers 0
+after timer-interval 0
+after listens 1
+after start-param 0
+after entries 2
+after wake 0
+reset-sleeps 0
+event STATE_ENTRY ran
+event LISTEN ran
+event STATE_ENTRY ran
+said entry g 0
+said set 42
+said busy
+said entry g 0
+section timer-listen
+route queued
+ticks before reset 1
+before runstate Waiting
+before queued 0
+before timers 1
+before timer-interval 200
+before listens 1
+before start-param 42
+before entries 2
+after runstate Waiting
+after queued 0
+after timers 0
+after timer-interval 0
+after listens 1
+after start-param 0
+after entries 3
+ticks after 1000 ms 1
+reset-sleeps 0
+event STATE_ENTRY ran
+event LISTEN ran x2
+event STATE_EXIT dropped
+event STATE_ENTRY ran
+event TIMER ran
+event STATE_ENTRY ran
+said entry g 0
+said set 42
+said ticking g 42
+said tick
+said entry g 0
+section stopped
+route queued
+before runstate Waiting
+before queued 0
+before timers 0
+before timer-interval 0
+before listens 0
+before start-param 42
+before entries 0
+before wake 0
+general-enable before False
+enabled before False
+after runstate Running
+after queued 1
+after timers 0
+after timer-interval 0
+after listens 0
+after start-param 0
+after entries 0
+after wake 0
+general-enable after False
+enabled after False
+queued-on-own-queue 1
+run-queue False
+reset-sleeps 0

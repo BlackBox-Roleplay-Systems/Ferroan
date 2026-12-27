@@ -790,6 +790,14 @@ mod script_save;
 // row leaves out.
 mod scene_grab;
 pub use scene_grab::GrabSurface;
+// Q758's group-title row (P5.24a, activate): the frame half of
+// `SendScenePresenceUpdate` (`GroupsModule.cs` 1507–1527) — the activated
+// group title's store on the presence's look and the full-update broadcast
+// a root presence gets when it changes. New methods of this row land there
+// and not in this file, which is busy; the declaration, the `Request`
+// variant, the public method and the dispatch arm are the whole of its edit
+// here, as Q483's and Q490's rows did.
+mod scene_group_title;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -3368,6 +3376,16 @@ pub(crate) enum Request {
         agent: Uuid,
         reply: oneshot::Sender<bool>,
     },
+    /// One agent's activated group title (Q758), posted by the region's
+    /// groups module behind `ActivateGroup` (`GroupsModule.cs` 788–799). The
+    /// frame stores the title on the presence's look and, when it changed and
+    /// the presence is root, sends the full avatar update to the open
+    /// viewers — `SendScenePresenceUpdate` (1507–1527). No answer: the
+    /// module does not wait on the delivery.
+    GroupTitle {
+        agent: Uuid,
+        title: String,
+    },
     Height {
         x: f32,
         y: f32,
@@ -4124,6 +4142,16 @@ pub(crate) enum Request {
     /// [`Self::GiveAlert`] does.
     ResponseForward {
         job: inventory_transfer::ResponseJob,
+    },
+    /// `RestartModule.DoOneNotice`'s countdown notice (Q726):
+    /// `m_Scene.ForEachRootClient(client => client.SendAlertMessage(msg_id,
+    /// msg_id, extra))` (`RestartModule.cs` 203–217) — the restart notice to
+    /// every root client, built from this region's name, which the walk reads
+    /// off the live model, and the seconds to the next rung. The reply counts
+    /// the roots offered, as [`Request::EstateAlert`] counts.
+    RestartNotice {
+        seconds: i32,
+        reply: oneshot::Sender<usize>,
     },
     /// One loaded prim's LSL item restored from the stop's save (Q802,
     /// P4.27c): the restart's walk hands the item, the source it fetched and
@@ -6732,6 +6760,17 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// `RestartModule.DoOneNotice`'s notice to every root client (Q726): the
+    /// region's restart countdown, one rung's seconds, as the
+    /// `ForEachRootClient` `SendAlertMessage` walk reaches it. The answer
+    /// counts the roots offered, as [`Self::estate_alert`] counts; it is not a
+    /// delivery count. A stopped frame refuses the fan-out.
+    pub fn restart_notice(&self, seconds: i32) -> Result<Pending<usize>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RestartNotice { seconds, reply })?;
+        Ok(answer)
+    }
+
     /// One viewer write to the live model (Q616). The C# writes mutate
     /// `Scene.RegionInfo.RegionSettings` in place
     /// (`EstateManagementModule.cs` 543-563 and 580-627) before `Save()`, the
@@ -7782,6 +7821,17 @@ impl TerrainFrame {
             name,
             look_at,
         })
+    }
+
+    /// One agent's activated group title (Q758), posted by the region's
+    /// groups module behind `ActivateGroup` (`GroupsModule.cs` 788–799): the
+    /// frame stores the title on the presence's look and, when it changed and
+    /// the presence is root, sends the full avatar update to the open
+    /// viewers — `SendScenePresenceUpdate` (1507–1527), the body in
+    /// `frame/scene_group_title.rs`. The module does not wait. A stopped
+    /// frame refuses the post.
+    pub fn group_title(&self, agent: Uuid, title: String) -> Result<(), TerrainError> {
+        self.request(Request::GroupTitle { agent, title })
     }
 
     /// Install the sink a given copy's bulk-update element is queued through.
@@ -11930,6 +11980,9 @@ fn answer(
         Request::GivePresent { agent, reply } => {
             let _ = reply.send(scene.presences.contains_key(&agent));
         }
+        Request::GroupTitle { agent, title } => {
+            scene.group_title(agent, title);
+        }
         Request::Height { x, y, reply } => {
             let height = map.map(|map| map.height_at(x, y)).unwrap_or(0.0);
             let _ = reply.send(height);
@@ -12725,6 +12778,9 @@ fn answer(
         }
         Request::ResponseForward { job } => {
             scene.deliver_response_forward(&job);
+        }
+        Request::RestartNotice { seconds, reply } => {
+            let _ = reply.send(scene.restart_notice(seconds));
         }
         Request::RestoreRegionScript {
             item,
@@ -18934,6 +18990,26 @@ impl Scene {
         let mut sent = 0_usize;
         for agent in self.root_recipients() {
             self.send(&agent, AvatarPacket::AgentAlert(message.to_owned()));
+            sent = sent.saturating_add(1);
+        }
+        sent
+    }
+
+    /// `RestartModule.DoOneNotice`'s `ForEachRootClient` walk (Q726): the same
+    /// roots [`Self::estate_alert`] reaches, and so the same notes carry, with
+    /// one `RestartNotice` per root built off this region's live name and the
+    /// rung's seconds. The answer counts the roots offered, not delivered.
+    fn restart_notice(&self, seconds: i32) -> usize {
+        let sim_name = self.region_info.sim_name.clone();
+        let mut sent = 0_usize;
+        for agent in self.root_recipients() {
+            self.send(
+                &agent,
+                AvatarPacket::RestartNotice {
+                    sim_name: sim_name.clone(),
+                    seconds,
+                },
+            );
             sent = sent.saturating_add(1);
         }
         sent
@@ -60949,6 +61025,11 @@ mod tests {
                 | AvatarPacket::XferConfirm(_)
                 | AvatarPacket::XferAbort(_)
                 | AvatarPacket::ViewerTime(_)
+                // The restart countdown notice (Q726) falls on the region's own
+                // restart ladder, never on an arrival, and names no agent id:
+                // the packet's `AlertInfo` carries the region name and the
+                // rung's seconds.
+                | AvatarPacket::RestartNotice { .. }
                 | AvatarPacket::TelehubInfo(_) => None,
             })
             .collect()
