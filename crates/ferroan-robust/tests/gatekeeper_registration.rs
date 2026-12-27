@@ -176,7 +176,7 @@ const LINES: &str = "stdout";
 const ERRORS: &str = "robust.stderr";
 
 /// Write the ini, spawn the process and wait for the process's own line saying
-/// it opened the port, retrying a start the child refused on a fresh draw.
+/// it opened the port, retrying only a start the host refused on the number.
 ///
 /// The wait is for the child's account of a port and not for an answer, which
 /// is what `service_ports.rs` does and why. [`free_port`] releases the number
@@ -188,6 +188,13 @@ const ERRORS: &str = "robust.stderr";
 /// written after the bind and is flushed as it is written, so the wait reads
 /// those lines instead. A child that could not bind writes a refusal and ends
 /// rather than naming a port, and the next attempt draws a fresh number.
+///
+/// Only that refusal is retried. [`Refusal::Failed`] is a child that failed for
+/// a reason of its own — an ini it would not read, a store it could not open,
+/// a plugin it could not load, an exit before it attempted any bind at all —
+/// and a fresh draw answers none of those: it spends the attempts and then
+/// reports the last failure, so the first one's cause is never read. Those are
+/// surfaced where they happened.
 fn serve(tag: &str, gatekeeper: bool) -> (ChildGuard, SocketAddr, TempDir) {
     let dir = TempDir::new(tag);
     let mut refusal = String::new();
@@ -217,29 +224,85 @@ fn serve(tag: &str, gatekeeper: bool) -> (ChildGuard, SocketAddr, TempDir) {
                 let addr = SocketAddr::from(([127, 0, 0, 1], port));
                 return (child, addr, dir);
             }
-            Err(text) => {
-                // The child refused the port and is on its way out. Kill it
-                // before the next attempt writes over the files it is read
-                // back from, then draw a fresh number and start again.
+            Err(Refusal::Taken(text)) => {
+                // The host refused the number and the child is on its way out.
+                // Kill it before the next attempt writes over the files it is
+                // read back from, then draw a fresh number and start again.
                 drop(child);
                 refusal = text;
+            }
+            Err(Refusal::Failed(text)) => {
+                // Not this test's number to retry. The child is killed by the
+                // guard as it goes, and its own words are the failure.
+                drop(child);
+                panic!("{text}");
             }
         }
     }
     panic!("{refusal}");
 }
 
+/// Why a start did not reach the wait's answer, and what may be done with it.
+enum Refusal {
+    /// Something outside this process holds the number the child was given, so
+    /// the child's bind was refused and a fresh draw can answer it.
+    Taken(String),
+    /// The child failed for a reason of its own. A fresh draw answers none of
+    /// those, so this is reported on its first occurrence.
+    Failed(String),
+}
+
+/// Sort a child's refusal into [`Refusal`] by what the child itself wrote.
+///
+/// The exit status cannot do it: a child that could not bind and a child that
+/// hit a fault both leave with status 1 and both write one line. The text can,
+/// because the line is the refusal `main` produced and a bind refusal names
+/// the address being taken.
+fn classify(text: String) -> Refusal {
+    if is_address_taken(&text) {
+        Refusal::Taken(text)
+    } else {
+        Refusal::Failed(text)
+    }
+}
+
+/// Whether `refusal` is this host saying an address is already taken.
+///
+/// The text is this host's own — the C library's message and this host's number
+/// for `EADDRINUSE`, 98 on Linux, 48 on macOS and 10048 on Windows — so it is
+/// derived here by taking one address twice rather than named as a table that
+/// would be wrong on a host it did not come from. The kind's own name is
+/// accepted beside it, for a text carrying the debug form of the same error.
+fn is_address_taken(refusal: &str) -> bool {
+    if refusal.contains("AddrInUse") {
+        return true;
+    }
+    let held = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let address = held.local_addr().expect("the address it bound");
+    let taken = std::net::TcpListener::bind(address)
+        .expect_err("the socket above holds this address");
+    refusal.contains(&taken.to_string())
+}
+
 /// Wait for the process to say it opened this port, and for it to still be
 /// running when that line arrives.
 ///
 /// The error is what a start gives up on: the child's exit and the output it
-/// wrote before it went, which is the refusal a child that could not bind a
-/// listener leaves behind.
-fn opened_in_time(dir: &TempDir, port: u16, child: &mut ChildGuard) -> Result<(), String> {
+/// wrote before it went, sorted by [`classify`] into the refusal a fresh draw
+/// can answer and the failure no draw can.
+fn opened_in_time(
+    dir: &TempDir,
+    port: u16,
+    child: &mut ChildGuard,
+) -> Result<(), Refusal> {
     let deadline = Instant::now() + LISTENER_WAIT;
     loop {
         if let Some(status) = child.0.try_wait().unwrap() {
-            return Err(exited(dir, status, &format!("opening the port {port}")));
+            return Err(classify(exited(
+                dir,
+                status,
+                &format!("opening the port {port}"),
+            )));
         }
         if opened(dir, port) {
             break;
@@ -255,7 +318,11 @@ fn opened_in_time(dir: &TempDir, port: u16, child: &mut ChildGuard) -> Result<()
     // still be running: it binds before it serves, so a child that could not
     // bind is on its way out and a port answering may be another's.
     match child.0.try_wait().unwrap() {
-        Some(status) => Err(exited(dir, status, "keeping the port it had opened")),
+        Some(status) => Err(classify(exited(
+            dir,
+            status,
+            "keeping the port it had opened",
+        ))),
         None => Ok(()),
     }
 }
