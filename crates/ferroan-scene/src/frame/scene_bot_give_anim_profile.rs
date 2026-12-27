@@ -92,7 +92,7 @@ impl Scene {
     /// [docs/found/Q637.md](../../../../docs/found/Q637.md) names that.
     ///
     /// The add is the animator's and not a second path beside it:
-    /// [`crate::motion::Motion::add_bot_animation`] is the pin's `AddAnimation` with the
+    /// [`crate::motion::Body::add_bot_animation`] is the pin's `AddAnimation` with the
     /// sequence number a bot's client answers (`NPCAvatar.cs` 654–658), and the
     /// pack the viewers are sent is the frame's own
     /// [`Self::send_animation_packs`]. The answer is whether the door ran and not
@@ -126,7 +126,7 @@ impl Scene {
     /// The gate and the scene read as [`Self::start_bot_animation`] reads them,
     /// and 1533–1534 is `sp.Animator.RemoveAnimation(animID, false)` — the
     /// pin's default flag, which is
-    /// [`crate::motion::Motion::remove_scripted_animation`]'s and so needs no
+    /// [`crate::motion::Body::remove_scripted_animation`]'s and so needs no
     /// second wrapper.
     /// The flag is the one that tells a wrong port from this one: `false`
     /// resets the default to `STAND` when the stop names it

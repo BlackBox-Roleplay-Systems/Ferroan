@@ -6606,7 +6606,7 @@ static class NpcOracle
         // The animator's own guard: a child presence adds nothing
         // (ScenePresenceAnimator.cs 82-83), and the door above it does not test
         // the child flag. The double carries the guard, so this block records the
-        // drop and Ferroan's `Motion::add_bot_animation` is measured against it.
+        // drop and Ferroan's `Body::add_bot_animation` is measured against it.
         ("anim-start-child-presence", run =>
         {
             var (world, bot, owner, _, _) = BotActionsScene();
