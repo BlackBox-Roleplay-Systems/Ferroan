@@ -1671,11 +1671,19 @@ static class Program
     }
 
     /// <summary>
-    /// Which of the names the pin registers, and whether it put a handler for
-    /// it on the listener. <c>RegisterSimpleHandler</c> with the flag gives the
-    /// cap a random local path and a listener handler; without it the name is a
-    /// cap only, as the task and legacy names are, and <c>RegisterHandler</c>
-    /// gives a path and no listener handler at all.
+    /// Which of the names the pin registers, the random local path it minted,
+    /// and whether that path is in the listener's simple-stream dictionary,
+    /// which is where <c>BaseHttpServer.AddSimpleStreamHandler</c> puts a cap
+    /// and where <c>Find</c> reads. <c>CapsHandlers.AddSimpleHandler</c> adds
+    /// the handler to the cap dictionary and, only when <c>addToListener</c> is
+    /// set, to the listener. A pair's two names share one handler and so one
+    /// path, one handler being built per asset type and registered under both
+    /// names, and the name registered with <c>true</c> has already put that
+    /// path there, so all sixteen answer on it, the second reaching the same
+    /// handler through it even though its own <c>addToListener</c> was false.
+    /// <c>NewFileAgentInventory</c> goes through <c>Caps.RegisterHandler</c>,
+    /// whose indexer adds an ordinary stream handler rather than a simple one,
+    /// so its path is not in the dictionary this reads.
     /// </summary>
     static JsonArray SavedCapRegistration(SaveRig rig)
     {

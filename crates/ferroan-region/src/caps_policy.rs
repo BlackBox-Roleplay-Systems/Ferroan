@@ -62,10 +62,11 @@ pub fn cap_grants(config: &Config) -> Result<CapGrantSet, RegionConfigError> {
     // and registers it under an agent-inventory name with `addToListener: true`
     // and under a second name with `false`. That flag suppresses the duplicate
     // listener entry, not access: the names of a pair share one handler and one
-    // path, and the recording's `registration` reads that path as on the
-    // listener for all sixteen `SimpleOSDMapHandler` names, and absent only for
-    // `NewFileAgentInventory`, which `Caps.RegisterHandler` (244-246) puts in
-    // the other dictionary. The two names a viewer is given for the types this
+    // path, and the recording's `registration` reads that path in the
+    // listener's simple-stream dictionary for all sixteen `SimpleOSDMapHandler`
+    // names, and not for `NewFileAgentInventory`, which `Caps.RegisterHandler`
+    // (244-246) adds as an ordinary stream handler. The two names a viewer is
+    // given for the types this
     // part serves are granted here, unconditionally, in the same group as the
     // inventory upload: the whole block sits behind `ItemUpdatedCall is not
     // null` (249), and the constructor sets that delegate from
@@ -620,10 +621,11 @@ Cap_GetAsset = localhost
         let mut granted = Vec::new();
         for row in rows {
             let name = row["name"].as_str().unwrap();
-            // The sixteen `SimpleOSDMapHandler` names all have their path on the
-            // listener, `addToListener: false` suppressing only the duplicate
-            // entry; `NewFileAgentInventory` goes through `Caps.RegisterHandler`
-            // (244-246) into the other dictionary and so is not.
+            // The sixteen `SimpleOSDMapHandler` names all have their path in the
+            // listener's simple-stream dictionary, `addToListener: false`
+            // suppressing only the duplicate entry; `NewFileAgentInventory` goes
+            // through `Caps.RegisterHandler` (244-246), whose indexer adds an
+            // ordinary stream handler, and so is not in that dictionary.
             assert_eq!(
                 row["listener_has_path"].as_bool().unwrap(),
                 name != "NewFileAgentInventory",
