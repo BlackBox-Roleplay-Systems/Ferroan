@@ -33,10 +33,10 @@
 //   Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs
 //     (the m_expires field 562 with no initialiser, the Expires property
 //       840-845, ResetExpire 2153-2156, AddFlag 2158-2170, RemFlag 3207-3210,
-//       the Flags setter 1605-1614 and FromXml's re-stamp 2588-2590)
+//       the Flags setter 1605-1614, FromXml's re-stamp 2588-2590 and the
+//       AddSittingAvatar/RemoveSittingAvatar mirrors 5863-5882 and 5892-5914)
 //   Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs
 //     (IsTemporary 523-527, GetSittingAvatarsCount 6777-6781, the
-//       AddSittingAvatar/RemoveSittingAvatar mirrors 5863-5882 and 5892-5914, the
 //       UpdatePartFlags fan-out 5443-5455)
 //   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs
 //     (the four AddSittingAvatar callers 1465, 3528, 3747, 3922 and the one

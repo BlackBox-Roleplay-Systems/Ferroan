@@ -30,9 +30,10 @@ nobody stamped is `DateTime.MinValue` (the field at 562 has no initialiser and
 nothing in the pin assigns it but the `Expires` setter). The sitters are real
 presences seated through the part's own `AddSittingAvatar` (5863-5882) with
 `ParentID` set — a user one and an `Npc`-kind one, because
-`GetSittingAvatarsCount` (6777-6781) reads `m_sittingAvatars`, which
-`ScenePresence` feeds for every presence kind. A watcher that sits on nothing is
-in every case: it is where the two kills are read.
+`GetSittingAvatarsCount` (`SceneObjectGroup.cs` 6777-6781) reads the group's
+`m_sittingAvatars`, which `ScenePresence` feeds for every presence kind. A
+watcher that sits on nothing is in every case: it is where the two kills are
+read.
 
 Each case carries its `input` — the `objects` with their `tag`, `temporary`,
 `expiresMinutes` and `sitter`, the `before` and `between` actions (`rem`,
@@ -60,7 +61,7 @@ its two kills. The NPC case is the figure the port had to choose between, the
 autoreturn block three methods away dropping an NPC sitter on purpose
 (`SceneObjectGroup.cs` 3268), and the two `RemFlag` cases are the ones
 Ferroan's deadline write reproduces: `stamp_temp_expiry`
-(`crates/ferroan-scene/src/stored_scene.rs` 9833) is an unconditional `insert`
+(`crates/ferroan-scene/src/stored_scene.rs`) is an unconditional `insert`
 because an `entry` keeping the first value would leave a re-flagged box expired
 the moment the bit went back on.
 

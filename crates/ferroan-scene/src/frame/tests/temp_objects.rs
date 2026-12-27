@@ -248,7 +248,7 @@ fn the_expired_temporary_box_leaves_on_its_sweep_frame() {
     let feed = arrive(&mut scene, agent);
     age_box(&scene, root, -1);
 
-    // `tick` counts the frame first (`Scene.Update` 1768, `run.rs` 905), so the
+    // `tick` counts the frame first (`Scene.Update` 1768), so the
     // second call runs at frame 3 and the gate `3 % 3 == 0` lets the sweep in.
     let _ = tick(&mut scene, None, 2);
 
@@ -278,10 +278,7 @@ fn a_fresh_temporary_box_stays_past_its_sweep_frames() {
     }
 
     assert_stayed(&scene, &feed, root);
-    let deadline = scene
-        .objects
-        .temp_expiry_ticks(root)
-        .expect("the deadline");
+    let deadline = scene.objects.temp_expiry_ticks(root).expect("the deadline");
     let now = crate::viewer_cache::utc_ticks();
     assert!(
         deadline > now,
@@ -402,13 +399,15 @@ fn the_flag_taken_off_keeps_the_box_and_retires_its_deadline() {
     let feed = arrive(&mut scene, agent);
     age_box(&scene, root, -1);
 
-    scene.objects.apply_flag_edit(&crate::prim_flags::PrimFlagEdit::Flags {
-        local_id: root,
-        use_physics: false,
-        temporary: false,
-        phantom: false,
-        extra: None,
-    });
+    scene
+        .objects
+        .apply_flag_edit(&crate::prim_flags::PrimFlagEdit::Flags {
+            local_id: root,
+            use_physics: false,
+            temporary: false,
+            phantom: false,
+            extra: None,
+        });
     assert_eq!(
         scene.objects.root_is_temporary(root),
         Some(false),
@@ -478,7 +477,10 @@ fn a_deleted_temporary_box_takes_its_deadline_with_it() {
         "the box is a candidate before it leaves"
     );
 
-    assert!(scene.delete_without_trash(root), "the box left through the door");
+    assert!(
+        scene.delete_without_trash(root),
+        "the box left through the door"
+    );
     assert!(
         scene.objects.temp_expiry_roots().is_empty(),
         "the candidate list is empty once the box is gone"
@@ -646,8 +648,7 @@ fn the_temporary_object_recording_replays_through_ferroans_sweep() {
     ))
     .unwrap();
     assert_eq!(
-        fixture.revision,
-        "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+        fixture.revision, "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
         "the recording is of the pinned revision"
     );
     assert_eq!(fixture.cases.len(), 10, "the recording's case count");
@@ -700,7 +701,12 @@ fn replay_case(case: &RecordedCase) {
         let root = scene
             .objects
             .root_of_uuid(recorded_box_uuid(&spec.tag))
-            .unwrap_or_else(|| panic!("the recording names a box Ferroan did not admit: {}", spec.tag));
+            .unwrap_or_else(|| {
+                panic!(
+                    "the recording names a box Ferroan did not admit: {}",
+                    spec.tag
+                )
+            });
         let now = crate::viewer_cache::utc_ticks();
         let ticks = match spec.expires_minutes {
             Some(minutes) => now + (minutes * crate::persist::TICKS_PER_MINUTE as f64) as i64,
@@ -714,7 +720,10 @@ fn replay_case(case: &RecordedCase) {
     // The watcher every case seats. `DeleteGroupFromScene` walks every presence,
     // root agent and child alike (`SceneObjectGroup.cs` 3029-3050), so this is
     // the feed that carries the kills whatever else the scene holds.
-    let mut feeds = vec![("watcher".to_owned(), arrive(&mut scene, recorded_agent("watcher")))];
+    let mut feeds = vec![(
+        "watcher".to_owned(),
+        arrive(&mut scene, recorded_agent("watcher")),
+    )];
     for spec in &case.input.objects {
         let Some(kind) = spec.sitter.as_deref() else {
             continue;
@@ -757,8 +766,7 @@ fn replay_case(case: &RecordedCase) {
             // Ferroan's store can carry, so the recording has to hold them
             // agreeing for it to stand in.
             assert_eq!(
-                recorded.in_scene,
-                !recorded.deleted,
+                recorded.in_scene, !recorded.deleted,
                 "case {name}: the pin's two answers for {} disagree",
                 recorded.tag
             );
@@ -930,13 +938,15 @@ fn replay_flag(
         "the action names one box and the case holds {}",
         objects.len()
     );
-    scene.objects.apply_flag_edit(&crate::prim_flags::PrimFlagEdit::Flags {
-        local_id: replay_root("the flag action", roots, &spec.tag),
-        use_physics: false,
-        temporary,
-        phantom: false,
-        extra: None,
-    });
+    scene
+        .objects
+        .apply_flag_edit(&crate::prim_flags::PrimFlagEdit::Flags {
+            local_id: replay_root("the flag action", roots, &spec.tag),
+            use_physics: false,
+            temporary,
+            phantom: false,
+            extra: None,
+        });
 }
 
 fn replay_root(name: &str, roots: &[(String, u32)], tag: &str) -> u32 {
@@ -944,5 +954,7 @@ fn replay_root(name: &str, roots: &[(String, u32)], tag: &str) -> u32 {
         .iter()
         .find(|(held, _)| held == tag)
         .map(|(_, root)| *root)
-        .unwrap_or_else(|| panic!("case {name}: the recording names a box the rig did not build: {tag}"))
+        .unwrap_or_else(|| {
+            panic!("case {name}: the recording names a box the rig did not build: {tag}")
+        })
 }
