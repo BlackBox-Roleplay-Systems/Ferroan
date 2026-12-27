@@ -1220,40 +1220,16 @@ mod tests {
     ///
     /// Holding the socket shuts both doors. A socket that bound and never
     /// listens answers a connect with a refusal, and no other bind is given the
-    /// number while it is held, so the port stays closed for the whole exchange
-    /// and for every test that runs after this one. [`ClosedPort::refused`]
-    /// asks this host what a held port answers and keeps the holder only where
-    /// the answer is a refusal; a host that answers otherwise falls back to the
-    /// dropped socket, which is the shape this helper had, so no host loses a
-    /// check it already had.
-    struct ClosedPort {
-        address: SocketAddr,
-        /// The bound socket, held until the test that drew it is over. `None`
-        /// only where this host does not refuse a connect to it.
-        hold: Option<tokio::net::TcpSocket>,
-    }
-
-    impl ClosedPort {
-        fn address(&self) -> SocketAddr {
-            self.address
-        }
-
-        /// Whether a connect to `address` is refused here, within `wait`.
-        ///
-        /// A refusal comes back at once from the loopback. The wait is short
-        /// and only ever spent on a host that does not refuse, where the draw
-        /// falls back to the dropped socket; it is not a bound on anything that
-        /// comes from outside.
-        fn refused(address: SocketAddr, wait: Duration) -> bool {
-            matches!(
-                std::net::TcpStream::connect_timeout(&address, wait),
-                Err(error) if error.kind() == io::ErrorKind::ConnectionRefused
-            )
-        }
-    }
-
-    /// A closed port that is none of `excluded`, the listeners already bound.
-    fn closed_port(excluded: &[SocketAddr]) -> ClosedPort {
+    /// number while it is held, so the port stays refused for the whole exchange
+    /// the test makes. [`refused`] asks this host what a held port answers and
+    /// keeps the holder only where the answer is a refusal; a host that answers
+    /// otherwise falls back to the dropped socket, which is the shape this
+    /// helper had, so no host loses a check it already had.
+    ///
+    /// The number comes back beside the holder, and the caller keeps the holder
+    /// to the end of its test, past every connect that draws on the number. The
+    /// port is none of `excluded`, the listeners already bound.
+    fn closed_port(excluded: &[SocketAddr]) -> (SocketAddr, Option<tokio::net::TcpSocket>) {
         for _ in 0..32 {
             let socket = tokio::net::TcpSocket::new_v4().unwrap();
             socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -1261,25 +1237,39 @@ mod tests {
             if excluded.contains(&address) {
                 continue;
             }
-            let hold = if ClosedPort::refused(address, Duration::from_secs(1)) {
+            // Held only where this host refuses a connect to it; [`refused`]
+            // says why the wait is short and what the fallback loses.
+            let hold = if refused(address, Duration::from_secs(1)) {
                 Some(socket)
             } else {
                 drop(socket);
                 None
             };
-            return ClosedPort { address, hold };
+            return (address, hold);
         }
         panic!("closed port collided with a proxy listener");
+    }
+
+    /// Whether a connect to `address` is refused here, within `wait`.
+    ///
+    /// A refusal comes back at once from the loopback. The wait is short and
+    /// only ever spent on a host that does not refuse, where the draw falls
+    /// back to the dropped socket; it is not a bound on anything that comes
+    /// from outside.
+    fn refused(address: SocketAddr, wait: Duration) -> bool {
+        matches!(
+            std::net::TcpStream::connect_timeout(&address, wait),
+            Err(error) if error.kind() == io::ErrorKind::ConnectionRefused
+        )
     }
 
     #[tokio::test]
     async fn a_refused_upstream_that_is_meant_to_be_up_fails_the_proxy() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let listen = listener.local_addr().unwrap();
-        // Held for the length of the test: the port stays refused while the
-        // proxy connects to it, and no later draw in this binary is given it.
-        let closed = closed_port(&[listen]);
-        let upstream = closed.address();
+        // Held to the end of the test, so the number stays refused while the
+        // proxy connects to it and no bind of this test is given it.
+        let (upstream, _hold) = closed_port(&[listen]);
         let (address, status, task, path) = track(listener, upstream, Duration::from_secs(1));
         assert_ne!(address, upstream);
         assert!(request(address).await.is_empty());

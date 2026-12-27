@@ -5253,10 +5253,19 @@ mod tests {
     /// Four proxies on closed upstreams, in `run_linux` order: Robust private,
     /// Robust public, home, neighbour. Literal indexes, so a swapped constant
     /// shows. Listeners are bound first. Each closed port is a bind of port 0
-    /// that is dropped, and it is none of those listen ports. Nothing after
-    /// that binds port 0.
+    /// held by a socket that never listens, and it is none of those listen
+    /// ports. Nothing after that binds port 0. The sockets come back with the
+    /// proxies: the run asks for those ports to be refused long after this
+    /// helper has returned, and a helper that let go of them would leave the
+    /// number to the next bind.
     #[cfg(target_os = "linux")]
-    fn grid_proxies(name: &str) -> (crate::live_proxy::Proxies, Vec<PathBuf>) {
+    fn grid_proxies(
+        name: &str,
+    ) -> (
+        crate::live_proxy::Proxies,
+        Vec<PathBuf>,
+        Vec<Option<tokio::net::TcpSocket>>,
+    ) {
         let names = ["private", "public", "home", "neighbour"];
         let paths: Vec<PathBuf> = names
             .iter()
@@ -5267,17 +5276,16 @@ mod tests {
                 ))
             })
             .collect();
-        let (listeners, closed) = crate::live_proxy::listeners_and_closed(names.len());
-        let upstreams: Vec<SocketAddr> = closed.iter().map(|upstream| upstream.address()).collect();
+        let (listeners, upstreams, holds) = crate::live_proxy::listeners_and_closed(names.len());
         let (addresses, proxies) =
             crate::live_proxy::Proxies::start_bound(listeners, &upstreams, &paths).unwrap();
         for address in &addresses {
             assert!(
-                closed.iter().all(|upstream| upstream.address() != *address),
+                !upstreams.contains(address),
                 "a proxy listened on a closed upstream port"
             );
         }
-        (proxies, paths)
+        (proxies, paths, holds)
     }
 
     #[cfg(target_os = "linux")]
@@ -5285,7 +5293,7 @@ mod tests {
     fn each_server_is_marked_just_before_it_stops() {
         // Each server's stop finds its own upstream gone: all three are marked.
         // Literal indexes, so a swapped constant shows.
-        let (proxies, paths) = grid_proxies("own");
+        let (proxies, paths, _holds) = grid_proxies("own");
         let mut home = Some(LateCaller(proxies.status(2).unwrap()));
         let mut neighbour = Some(LateCaller(proxies.status(3).unwrap()));
         let mut robust = Some(LateCaller(proxies.status(0).unwrap()));
@@ -5307,7 +5315,7 @@ mod tests {
             let _ = fs::remove_file(path);
         }
         // Home's stop finds the neighbour gone while that neighbour is meant to be up.
-        let (proxies, paths) = grid_proxies("early");
+        let (proxies, paths, _holds) = grid_proxies("early");
         let mut home = Some(LateCaller(proxies.status(3).unwrap()));
         let mut neighbour: Option<LateCaller> = None;
         let mut robust: Option<LateCaller> = None;
