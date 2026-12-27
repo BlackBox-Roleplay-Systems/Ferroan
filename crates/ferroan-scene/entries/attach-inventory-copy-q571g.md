@@ -16,7 +16,14 @@ reached, and the second login rezzed nothing where the pin rezzes one. The frame
 now draws the id itself and hands it to the job
 (`crate::take::TakeJob::copy_item`, one root and one item), the worker stores the
 bundle under it, and the group and the record take it once the job has ridden.
-Drawing it is the pin's own licence and not an invention: `CreateItemForObject`
+That is the frame's half and not the row's. A second login reads the record back
+from the avatar service, and this side's save worker writes that row with only the
+visual parameters and the height replaced
+(`crates/ferroan-region/src/appearance_save.rs`), so a worn attachment never
+reaches it and the live second arrival rezzes nothing yet.
+[D171](../../../docs/decisions/D171-q52-appearance-path-keeps.md) records that
+save-path flow as unported and reserves its amendment. Drawing it is the pin's own
+licence and not an invention: `CreateItemForObject`
 gives every copied item `UUID.Random()` (`InventoryAccessModule.cs` 881), and
 1205's is the one id a caller then overwrites. An ordinary Take keeps drawing its
 own, since the pin draws one for every copy and not only for an attachment's.
