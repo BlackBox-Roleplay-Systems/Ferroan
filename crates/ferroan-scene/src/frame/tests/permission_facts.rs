@@ -207,9 +207,11 @@ fn viewer(scene: &mut Scene, agent: Uuid, rights: DeleteRights) {
 /// [D-Q876](../../../../docs/decisions/D-Q876-group-powers-copy-age.md)
 /// records as Q862's to widen.
 fn member(scene: &mut Scene, agent: Uuid, groups: HashMap<Uuid, u64>, friends: &[Uuid]) {
-    let mut rights = DeleteRights::default();
-    rights.groups = groups;
-    rights.friend_roots = friends.iter().copied().collect();
+    let rights = DeleteRights {
+        groups,
+        friend_roots: friends.iter().copied().collect(),
+        ..Default::default()
+    };
     viewer(scene, agent, rights);
 }
 
@@ -344,11 +346,11 @@ fn the_group_powers_copy_dies_with_its_viewer() {
         1,
         STRANGER_GETS_NOTHING,
     );
-    viewer(&mut scene, AGENT, {
-        let mut rights = DeleteRights::default();
-        rights.groups = rezzing();
-        rights
-    });
+    let rights = DeleteRights {
+        groups: rezzing(),
+        ..Default::default()
+    };
+    viewer(&mut scene, AGENT, rights);
     assert!(scene.can_rez_at(AGENT, SEAT));
     assert!(
         scene.group_powers.contains_key(&AGENT),
@@ -397,11 +399,11 @@ fn a_copy_past_its_age_still_answers_and_reports_once() {
         1,
         STRANGER_GETS_NOTHING,
     );
-    viewer(&mut scene, AGENT, {
-        let mut rights = DeleteRights::default();
-        rights.groups = rezzing();
-        rights
-    });
+    let rights = DeleteRights {
+        groups: rezzing(),
+        ..Default::default()
+    };
+    viewer(&mut scene, AGENT, rights);
     assert!(scene.can_rez_at(AGENT, SEAT));
     assert!(
         !scene.group_powers_reported(AGENT),
