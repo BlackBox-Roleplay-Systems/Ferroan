@@ -41,6 +41,10 @@
 // and the startup checks in Source/OpenSim.Server.RegionServer/OpenSimBase.cs and
 // Source/OpenSim.ApplicationPlugins.RegionModulesController/RegionModulesControllerPlugin.cs
 // at c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
+// URL settings follow Source/OpenSim.Region.CoreModules/Scripting/LSLHttp/UrlModule.cs
+// (`Initialise`: the `[Network]` gate, its three refusals and the total's `GetInt`)
+// and Source/OpenSim.ApplicationPlugins.RegionModulesController/RegionModulesControllerPlugin.cs
+// (the loader's order against `AddRegion`) at 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -2543,6 +2547,17 @@ pub fn url_settings(server: &Config, http_port: u16) -> Result<UrlSettings, Regi
 /// `Any`/`IPv6Any` as null, and the name lookup favours an IPv4 answer as 1804-1814
 /// does. So `Some` is the pin's non-null address and the gate's verdict is the
 /// whole of `ia == null`.
+///
+/// The gate enforces no deadline of its own. [`DnsResolver`](ferroan_services::grid::DnsResolver)
+/// owns it: `SystemDns` bounds the lookup at
+/// [`DNS_TIMEOUT`](ferroan_services::grid::DNS_TIMEOUT) and reports that refusal
+/// under `hypergrid.dns-seconds`, and the `Err(())` this function reads is that
+/// report as well as the pin's `catch`. A second timeout here enforced the same
+/// deadline twice and published neither: the two raced from the same instant and
+/// the outer one was registered first, so it won, and its `Err(_)` arm folded the
+/// expiry into an ordinary `Ok(None)` — a name the operating system's resolver
+/// never answered disabled the module and left every limit counter unchanged,
+/// which is the readout's whole reason for existing.
 pub async fn settle_url_host(
     settings: &mut UrlSettings,
     resolver: &dyn ferroan_services::grid::DnsResolver,
@@ -2550,13 +2565,10 @@ pub async fn settle_url_host(
     let Some(host) = settings.pending.take() else {
         return Ok(());
     };
-    let resolved =
-        match tokio::time::timeout(ferroan_services::grid::DNS_TIMEOUT, resolver.lookup(&host))
-            .await
-        {
-            Ok(Ok(Some(_))) => true,
-            Ok(Ok(None)) | Ok(Err(())) | Err(_) => false,
-        };
+    let resolved = match resolver.lookup(&host).await {
+        Ok(Some(_)) => true,
+        Ok(None) | Err(()) => false,
+    };
     // 152-158: the third error text and the module off, which is also what it
     // was already left at, and the return before the total's read.
     if !resolved {
@@ -2574,9 +2586,16 @@ pub async fn settle_url_host(
     // here, and 0 — a gate that refused, which never reaches this — is under it.
     settings.config.total_urls = match settings.pending_read.take() {
         None => URL_DEFAULT_TOTAL,
-        Some(text) => match text.parse::<i32>() {
-            Ok(total) => total,
-            Err(_) => {
+        // 166's `GetInt`, whose rule is the pinned runtime's over the stored
+        // text and not Rust's: `ferroan-config`'s parser keeps the white space a
+        // quoted value carries (`parse.rs` 409-433 strips the quotes and skips
+        // only the leading `= ` run), so `max_external_urls_per_simulator=" 1000
+        // "` stores ` 1000 ` and the pin reads 1000 out of it. [`csharp_int`] is
+        // the same conversion `MaxPrims` and `MaxAgents` take, and the probe
+        // behind it is `docs/found/Q460.md`.
+        Some(text) => match csharp_int(&text) {
+            Some(total) => total,
+            None => {
                 return Err(value(
                     "LL-Functions",
                     "max_external_urls_per_simulator",
@@ -8268,18 +8287,20 @@ mod tests {
         }
     }
 
-    /// Q844a: a resolver that never answers inside
-    /// `ferroan_services::grid::DNS_TIMEOUT`, so what the gate reads is the
-    /// timeout's own expiry and not an answer of any kind.
-    struct SilentDns;
+    /// Q844a: a resolver that answers the host only after
+    /// `ferroan_services::grid::DNS_TIMEOUT` has come and gone, so a gate that
+    /// bound the lookup itself could not reach the answer. Paused time, because a
+    /// test that spent thirty real seconds proving the gate waits is the kind
+    /// that gets skipped rather than run, and the arm is the same code either way.
+    struct SlowDns;
 
-    impl ferroan_services::grid::DnsResolver for SilentDns {
+    impl ferroan_services::grid::DnsResolver for SlowDns {
         fn lookup<'a>(
             &'a self,
             _host: &'a str,
         ) -> ferroan_services::grid::DnsFuture<'a, Option<std::net::IpAddr>> {
             Box::pin(async move {
-                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+                tokio::time::sleep(ferroan_services::grid::DNS_TIMEOUT * 3).await;
                 Ok(Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)))
             })
         }
@@ -8515,59 +8536,208 @@ mod tests {
         );
     }
 
-    /// Q844a: the two arms of [`settle_url_host`]'s resolution match that
-    /// [`FixtureDns`] cannot reach — the resolver's `Err(())`, the pin's `catch`
-    /// around `Util.GetHostFromDNS` (`Util.cs` 1796-1799), and the deadline's own
-    /// expiry. Both leave `IsResolvedHost` clear exactly as a name that does not
-    /// resolve does, so both take 152-158's refusal and the third text; what this
-    /// witnesses is that each is read as a failure and not as a pass, which is the
-    /// half of the match a name that resolves and a name that does not leave
-    /// untested.
-    ///
-    /// Paused time, because the second case waits out
-    /// `ferroan_services::grid::DNS_TIMEOUT`, ten seconds of it. A test that spent
-    /// ten real seconds proving a deadline is a deadline is the kind that gets
-    /// skipped rather than run, and the arm is the same code either way.
-    #[tokio::test(start_paused = true)]
-    async fn settle_url_host_reads_a_resolver_failure_and_its_deadline_as_refusals() {
+    /// Q844a: the arm of [`settle_url_host`]'s resolution [`FixtureDns`] cannot
+    /// reach — the resolver's `Err(())`, which stands for the pin's `catch` around
+    /// `Util.GetHostFromDNS` (`Util.cs` 1796-1799) and for the deadline the
+    /// resolver owns reporting its own expiry. It leaves `IsResolvedHost` clear
+    /// exactly as a name that does not resolve does, so it takes 152-158's refusal
+    /// and the third text; what this witnesses is that it is read as a failure and
+    /// not as a pass, which is the half of the match a name that resolves and a
+    /// name that does not leave untested.
+    #[tokio::test]
+    async fn settle_url_host_reads_a_resolver_failure_as_a_refusal() {
         let parse = |text: &str| {
             Config::parse(text).unwrap_or_else(|error| panic!("the ini parses: {error}"))
         };
-        let ini = "[Network]\nExternalHostNameForLSL=127.0.0.1\n\
-                   [LL-Functions]\nmax_external_urls_per_simulator=1000\n";
+        let mut settings = url_settings(
+            &parse(
+                "[Network]\nExternalHostNameForLSL=127.0.0.1\n\
+                 [LL-Functions]\nmax_external_urls_per_simulator=1000\n",
+            ),
+            9000,
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        settle_url_host(&mut settings, &FailingDns)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(!settings.config.enabled, "152-158 leaves the module off");
+        assert_eq!(
+            settings.config.error,
+            "Could not resolve ExternalHostNameForLSL, HTTP listener for LSL disabled",
+            "the third text"
+        );
+        assert_eq!(
+            settings.config.total_urls, 0,
+            "163-168 never ran, so the total keeps 107's 0"
+        );
+        assert_eq!(
+            settings.config.host, "127.0.0.1",
+            "129 stored the text before the gate ran"
+        );
+    }
 
-        for (id, resolver) in [
-            (
-                "resolver error",
-                &FailingDns as &dyn ferroan_services::grid::DnsResolver,
-            ),
-            (
-                "deadline",
-                &SilentDns as &dyn ferroan_services::grid::DnsResolver,
-            ),
-        ] {
-            let mut settings =
-                url_settings(&parse(ini), 9000).unwrap_or_else(|error| panic!("{id}: {error}"));
-            settle_url_host(&mut settings, resolver)
-                .await
-                .unwrap_or_else(|error| panic!("{id}: {error}"));
+    /// Q844a: a resolver that answers later than
+    /// `ferroan_services::grid::DNS_TIMEOUT` still resolves the gate.
+    ///
+    /// The bound belongs to the resolver and not to the gate. `SystemDns`
+    /// enforces `DNS_TIMEOUT` and reports its expiry under
+    /// `hypergrid.dns-seconds`, and the gate reads that report as the `Err(())`
+    /// it already read as the pin's `catch`; a second timeout here enforced the
+    /// same deadline twice from the same instant, and the outer one — registered
+    /// first, so the one that won — folded the expiry into an ordinary `Ok(None)`.
+    /// A host that resolved then disabled the module and left every limit counter
+    /// unchanged. This is that case from the other side: thirty seconds of paused
+    /// time and an answer, where the gate's own ten seconds used to cut in first.
+    ///
+    /// The owner's half — that the expiry is reported once and not swallowed — is
+    /// `SystemDns`'s to witness and is witnessed in
+    /// `crates/ferroan-services/src/grid/region_uri.rs`.
+    #[tokio::test(start_paused = true)]
+    async fn the_url_gate_leaves_its_deadline_to_the_resolver() {
+        let mut settings = url_settings(
+            &Config::parse(
+                "[Network]\nExternalHostNameForLSL=127.0.0.1\n\
+                 [LL-Functions]\nmax_external_urls_per_simulator=1000\n",
+            )
+            .unwrap_or_else(|error| panic!("the ini parses: {error}")),
+            9000,
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        settle_url_host(&mut settings, &SlowDns)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(
+            settings.config.enabled,
+            "the resolver answered, three bounds' worth past the deadline it owns, \
+             so 160-161 turn the module on"
+        );
+        assert_eq!(settings.config.error, "", "161 clears the text");
+        assert_eq!(settings.config.total_urls, 1000, "163-168 ran");
+    }
+
+    /// Q844a: the total 163-168 reads, over the shape `url.txt` cannot print and
+    /// over every spelling `fixtures/friends/dotnet-parse.json` records the pinned
+    /// runtime answering for `Int32`.
+    ///
+    /// The oracle builds its ini with Nini's `Set` over an `int`
+    /// (`tools/script-oracle/Sets/Url.cs` 259), so all five sections it recorded
+    /// carry bare digits and none of them reaches the conversion this read makes.
+    /// A quoted value does: `ferroan-config`'s parser skips the run after the `=`
+    /// and then takes a leading quote and keeps everything up to its partner
+    /// verbatim, trimming nothing inside it (`parse.rs` 400-434), so
+    /// `max_external_urls_per_simulator=" 1000 "` stores ` 1000 `. Nini's `GetInt`
+    /// answers 1000 for that text and Rust's `parse` refuses it, which is how a
+    /// valid limit came to stop the region at [`RegionConfig::resolve_url`].
+    ///
+    /// The sweep's expectations are the fixture's own recorded answers, which
+    /// `cargo xtask friends parse-generate` wrote by asking the pin's assemblies
+    /// under both cultures, and not literals copied out of a document.
+    #[tokio::test]
+    async fn the_url_total_reads_the_quoted_and_the_recorded_spellings_as_the_pin_does() {
+        // The quoted value, end to end through the parser.
+        let mut settings = url_settings(
+            &Config::parse(
+                "[Network]\nExternalHostNameForLSL=127.0.0.1\n\
+                 [LL-Functions]\nmax_external_urls_per_simulator=\" 1000 \"\n",
+            )
+            .unwrap_or_else(|error| panic!("the ini parses: {error}")),
+            9000,
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(
+            settings.pending_read.as_deref(),
+            Some(" 1000 "),
+            "the parser keeps the white space a quoted value carries, which is \
+             the half of the case a bare `1000` cannot reach"
+        );
+        settle_url_host(&mut settings, &FixtureDns)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(settings.config.enabled, "the gate passed");
+        assert_eq!(
+            settings.config.total_urls, 1000,
+            "166 read 1000 out of the stored text"
+        );
+
+        let recorded: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/friends/dotnet-parse.json"))
+                .expect("the friends fixture parses");
+        assert_eq!(
+            recorded["revision"].as_str(),
+            Some("7dbaf74dd6d4c520d31875b7e37a31fade29323a"),
+            "the fixture was recorded at the row's pin"
+        );
+        let cases = recorded["integer_cases"]
+            .as_array()
+            .expect("the recorded integer cases are a list");
+        assert!(
+            !cases.is_empty(),
+            "the fixture records the spellings this read has to survive"
+        );
+        for label in ["space-padded", "trailing-nul"] {
             assert!(
-                !settings.config.enabled,
-                "{id}: 152-158 leaves the module off"
+                cases
+                    .iter()
+                    .any(|case| case["label"].as_str() == Some(label)),
+                "the sweep lost {label}, the spelling that tells the pinned rule \
+                 from Rust's `parse`"
             );
-            assert_eq!(
-                settings.config.error,
-                "Could not resolve ExternalHostNameForLSL, HTTP listener for LSL disabled",
-                "{id}: the third text"
-            );
-            assert_eq!(
-                settings.config.total_urls, 0,
-                "{id}: 163-168 never ran, so the total keeps 107's 0"
-            );
-            assert_eq!(
-                settings.config.host, "127.0.0.1",
-                "{id}: 129 stored the text before the gate ran"
-            );
+        }
+        for case in cases {
+            let id = case["label"]
+                .as_str()
+                .unwrap_or_else(|| panic!("every recorded case carries a label"));
+            let spelling = case["spelling"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{id}: the spelling is text"));
+            let answer = &case["answers"]["invariant"];
+            let ok = answer["ok"]
+                .as_bool()
+                .unwrap_or_else(|| panic!("{id}: the recorded answer carries `ok`"));
+            // `pending_read` is public, so a spelling the ini cannot carry — a
+            // newline, a NUL, a U+0085 — reaches the read as the gate would have
+            // stored it rather than as a parse would have mangled it.
+            let mut settings = UrlSettings {
+                config: UrlConfig {
+                    enabled: false,
+                    error: String::new(),
+                    host: String::new(),
+                    http_port: 9000,
+                    https_port: 0,
+                    total_urls: 0,
+                    shard: "OpenSim".to_owned(),
+                    user_agent: String::new(),
+                },
+                host: Some("127.0.0.1".to_owned()),
+                pending: Some("127.0.0.1".to_owned()),
+                pending_read: Some(spelling.to_owned()),
+            };
+            let settled = settle_url_host(&mut settings, &FixtureDns).await;
+            if ok {
+                settled.unwrap_or_else(|error| panic!("{id}: {error}"));
+                assert!(settings.config.enabled, "{id}: the gate passed");
+                let want = answer["value"]
+                    .as_i64()
+                    .unwrap_or_else(|| panic!("{id}: the recorded answer carries a value"));
+                assert_eq!(
+                    i64::from(settings.config.total_urls),
+                    want,
+                    "{id}: `GetInt` answered {want} for {spelling:?}"
+                );
+            } else {
+                assert!(
+                    matches!(
+                        settled,
+                        Err(RegionConfigError::Value {
+                            section: _,
+                            key: "max_external_urls_per_simulator",
+                            ..
+                        })
+                    ),
+                    "{id}: `GetInt` threw for {spelling:?} with no `catch` around \
+                     `Initialise`, so the region does not start; got {settled:?}"
+                );
+            }
         }
     }
 
