@@ -2276,6 +2276,37 @@ pub(crate) enum ScriptFieldEdit {
     Particles { blob: Vec<u8> },
     /// `PartSetSitFlags`: the two property bits and the stored mask.
     SitFlags { flags: i32 },
+    /// `PRIM_ALLOW_UNSIT` (Q504): `SceneObjectPart.AllowUnsit`'s setter
+    /// (`SceneObjectPart.cs` 1435-1445 at Pin10 7dbaf74dd6), which stores the
+    /// bit and marks the group changed and runs nothing else - no schedule and
+    /// no properties push - so the bit reaches a viewer with the next full
+    /// update the object gets for another reason. The same property
+    /// `llSetLinkSitFlags`'s [`ScriptFieldEdit::SitFlags`] writes and the
+    /// region's sit path reads; there is no second store.
+    AllowUnsit { on: bool },
+    /// `PRIM_SCRIPTED_SIT_ONLY` (Q504): `SceneObjectPart.ScriptedSitOnly`'s
+    /// setter (`SceneObjectPart.cs` 1457-1467), the allow-unsit property's
+    /// twin - stores, marks the group, schedules nothing.
+    ScriptedSitOnly { on: bool },
+    /// `PRIM_SIT_TARGET` (Q504): `SceneObjectPart.SetSitTarget`
+    /// (`SceneObjectPart.cs` 211-216), the one writer that assigns the state,
+    /// the offset and the rotation together. The setter marks nothing and
+    /// schedules nothing; `PrimSetSitTarget` (`LSLSystemAPI.cs` 4058-4068) then
+    /// marks the group and calls `ScheduleFullUpdate` once, which is the step
+    /// this arm carries. The offset arrives already clamped to +-300 per axis
+    /// and the rotation already normalised, as the pin's body does before it
+    /// calls the setter, and a `false` state arrives with the zero offset and
+    /// the identity rotation the same body substitutes.
+    ///
+    /// The state is one boolean where the pin keeps a `bool?`: `SetSitTarget`
+    /// always assigns it explicitly, so the read (`IsSitTargetSet`, 159-172)
+    /// never reaches its derive-from-offset branch on this path, and the derive
+    /// is what a part loaded without the column answers.
+    SitTarget {
+        active: bool,
+        offset: [f32; 3],
+        rotation: [f32; 4],
+    },
     /// `SoundModule.LoopSound` (`SoundModule.cs` 338–342, 360–364): the part's
     /// `Sound`, `SoundGain` and `SoundFlags`, and its `SoundRadius` when the
     /// pin wrote `MaxDistance` back over a zero. `radius` is `None` when the
@@ -2363,6 +2394,21 @@ pub(crate) enum ScriptFieldEdit {
         friction: f32,
         density: f32,
     },
+    /// `PRIM_PHYSICS_SHAPE_TYPE` (Q504): `PrimSetPhysicsShapeType`
+    /// (`LSLSystemAPI.cs` 7643-7654 at Pin10 7dbaf74dd6), which assigns
+    /// `part.PhysicsShapeType`, marks the group and runs
+    /// `SendPropertiesToAllClients` - no `ScheduleFullUpdate`, so no CRC step.
+    /// The type arrives already narrowed to the pin's three admitted values and
+    /// past its two refusals (the root's `PRIM_PHYSICS_SHAPE_NONE`, and a type
+    /// the part already carries, which marks and pushes nothing); the arm
+    /// carries the last of those, because the pin's early return at 7650 runs
+    /// before both and so leaves the write with nothing to report.
+    ///
+    /// The scene's setter rebuilds or drops the prim's physics actor, which is
+    /// the physics row's (D147) as it is for the flag writes above; what this
+    /// carries is the stored byte and the properties reply that takes it to a
+    /// viewer.
+    PhysicsShapeType { shape: u8 },
     /// `llSetCameraEyeOffset` (Q480d): `SceneObjectPart.SetCameraEyeOffset`
     /// (`SceneObjectPart.cs` 5509-5512 at Pin10 7dbaf74dd6), which assigns
     /// `m_cameraEyeOffset` and nothing else. The pin's body
@@ -3857,16 +3903,14 @@ impl StoredScene {
     /// unknown part is absent, as every live-state read is, and a part whose
     /// group is gone is absent with it.
     ///
-    /// No production caller yet. The pin reads the value back through
-    /// `PrimDamage` (`LSLSystemAPI.cs` 6716), which serves two rows that are not
-    /// merged: the `PRIM_DAMAGE` prim-params rule (set 8273-8275, get
-    /// 9162-9164), which is Q504's, and `llDetectedDamage`'s detect record,
-    /// which is Q493's. The scene's collision damage reads `ParentGroup.Damage`
-    /// too, and Ferroan's collision batch takes its contacts from a caller
-    /// callback, so the read has no seat there either. This row's replay reads
-    /// it to compare the clamp `llSetDamage` wrote — the same shape
-    /// `add_attachment`'s allow is.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// `PRIM_DAMAGE`'s amount is the production caller (Q504): the getter case
+    /// at `LSLSystemAPI.cs` 9162-9166 answers `PrimDamage(part)` and
+    /// `DAMAGE_TYPE_GENERIC`, and `PrimDamage` (6716) is
+    /// `Math.Max(0f, part.ParentGroup?.Damage ?? 0f)`. The pin reads the value
+    /// back through the same helper for `llDetectedDamage`'s detect record,
+    /// which is Q493's and not merged, and the scene's collision damage reads
+    /// `ParentGroup.Damage` too, where Ferroan's collision batch takes its
+    /// contacts from a caller callback and so has no seat for it.
     pub(crate) fn part_damage(&self, local_id: u32) -> Option<f32> {
         if self.hidden(local_id) {
             return None;
@@ -7554,6 +7598,33 @@ impl StoredScene {
                     flags & (Self::SIT_FLAG_NO_COLLIDE | Self::SIT_FLAG_NO_DAMAGE);
                 (0, false, true)
             }
+            // Q504's three sit rules. `AllowUnsit` and `ScriptedSitOnly` are the
+            // two property setters (`SceneObjectPart.cs` 1435-1445 and
+            // 1457-1467): each stores its bit and marks the group, and neither
+            // schedules nor pushes, so both carry one stamp and nothing else.
+            // `SitTarget` is `SetSitTarget`'s three assignments (211-216), which
+            // mark nothing themselves, under `PrimSetSitTarget`'s
+            // `HasGroupChanged = true; ScheduleFullUpdate()`
+            // (`LSLSystemAPI.cs` 4066-4067) - the one CRC step, the stamp, and
+            // no properties push, the pin running neither there.
+            ScriptFieldEdit::AllowUnsit { on } => {
+                part.allow_unsit = *on;
+                (0, false, true)
+            }
+            ScriptFieldEdit::ScriptedSitOnly { on } => {
+                part.scripted_sit_only = *on;
+                (0, false, true)
+            }
+            ScriptFieldEdit::SitTarget {
+                active,
+                offset,
+                rotation,
+            } => {
+                part.sit_target_active = *active;
+                part.sit_target_position = *offset;
+                part.sit_target_rotation = *rotation;
+                (1, false, true)
+            }
             ScriptFieldEdit::Sound {
                 sound,
                 gain,
@@ -7670,6 +7741,20 @@ impl StoredScene {
                     + u32::from(before.2 != part.friction)
                     + u32::from(before.3 != part.restitution);
                 (steps, false, steps > 0)
+            }
+            // Q504's shape type: `PrimSetPhysicsShapeType` 7643-7654. The
+            // pin's early return at 7650 — a type the part already carries —
+            // runs before the mark and the push, so an admitted write that
+            // changes nothing answers all three empties and one that changes
+            // the byte marks the group and pushes the part's properties without
+            // scheduling a full update.
+            ScriptFieldEdit::PhysicsShapeType { shape } => {
+                if part.physics_shape_type == *shape {
+                    (0, false, false)
+                } else {
+                    part.physics_shape_type = *shape;
+                    (0, true, true)
+                }
             }
             // Q480d's three part-camera writes. Each is the pin's setter and
             // nothing else (`SceneObjectPart.cs` 5504-5517 at Pin10

@@ -611,6 +611,30 @@ pub(crate) fn alpha_to_f64(value: &ListValue) -> Option<f64> {
     }
 }
 
+/// The pin's `PrimFloat` (7324-7333 at Pin10 7dbaf74dd6), the float a rule
+/// value must be for `PRIM_DAMAGE`, `PRIM_COLLISION_SOUND` and
+/// `PRIM_PHYSICS_MATERIAL` to read it.
+///
+/// This conversion is **strict**, and the difference from
+/// [`alpha_to_f64`]'s `Convert.ToDouble` is the whole of its behaviour: the
+/// switch names `float`, `double` and `int` and answers `false` for
+/// everything else, so a string that parses, a null and a key all refuse where
+/// `Convert.ToDouble` would have taken them, and the rule the value belongs to
+/// is skipped rather than stopped — the walk's `break` at 8024 and its
+/// neighbours run after the failed pattern, and the rules before it stand.
+///
+/// The integer narrows with C#'s `f = i`, a `float` carries and a `double`
+/// rounds to the nearest `float`; [`ListValue::Float`] already holds one of
+/// those two, so the three arms are one.
+pub(crate) fn prim_float(value: &ListValue) -> Option<f32> {
+    match value {
+        ListValue::Int(i) => Some(f64::from(*i) as f32),
+        ListValue::Float(f) => Some(*f),
+        ListValue::Text(_) | ListValue::Key(_) | ListValue::Null => None,
+        ListValue::Vector(_) | ListValue::Rotation(_) | ListValue::List(_) => None,
+    }
+}
+
 /// `Convert.ToInt32` over a rule code — the per-part getter reader's lenient
 /// conversion (9044), which the outer walk's exact `is int` pattern (8583) is
 /// not.
