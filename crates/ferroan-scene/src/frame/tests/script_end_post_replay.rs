@@ -22,17 +22,28 @@
 //! the store's real contents door. What the run witnesses, and what a wrong
 //! implementation does instead:
 //!
-//! - the first drain posts and is refused, reported through
-//!   `script.command-queue`;
-//! - a **second** drain is refused too, which is the direct witness that the
-//!   first put the end back: `drain_script_ends` answers before it posts when
-//!   the list is empty, so a drain that dropped the end instead of keeping it
-//!   would raise no second refusal and this assertion goes red;
+//! - the first drain takes the end off the list, cannot post it and puts it
+//!   back, so the list still holds it. That reading is a witness and not a
+//!   tautology, because `drain_script_ends` empties the list before it posts:
+//!   an end still here afterwards can only have come from the put-back arm, so
+//!   a drain that dropped the end, or one that never posted at all, leaves the
+//!   list empty and this assertion goes red;
+//! - a **second** drain over the still-full queue leaves it there too, so the
+//!   end waits rather than being posted or dropped while the thread takes
+//!   nothing at all;
 //! - once the worker is released and has worked through the queue, the session
 //!   is **still held** — a refusal ended nothing;
-//! - a third drain posts, the store's list is empty afterwards, and the
-//!   session is gone from the thread's own record, so the end that survived
-//!   the refusal was applied and not merely retained.
+//! - a third drain posts, the list is empty afterwards, and the session is gone
+//!   from the thread's own record, so the end that survived the refusal was
+//!   applied and not merely retained.
+//!
+//! Every reading is of the store's own list, through the `cfg(test)`
+//! `pending_script_ends` read-out, and not of a counter. `ferroan_diag`'s
+//! refusal counts are process-global and every other test in this binary shares
+//! them, so an exact delta read would be a race against them; the list belongs
+//! to this run alone. The premise the run stands on — that the queue is full at
+//! the moment the drain posts — is `park_and_fill`'s own probe, read off the
+//! thread and not off a counter either.
 //!
 //! The bound the put-back is merged under is witnessed separately, in the
 //! store's own `the_put_back_is_merged_under_the_bound`, which needs no thread.
@@ -130,20 +141,6 @@ fn hold_one(thread: &ScriptThread) {
     );
 }
 
-/// The `refuse` counter `ferroan_diag` keeps for one limit id, read out of the
-/// same metrics text the region's status serves. Other tests in this binary
-/// raise `script.command-queue` too — the scripting crate's own queue tests do
-/// — so the reading is a delta and never an absolute.
-fn command_queue_refusals(text: &str) -> u64 {
-    let prefix = format!(
-        "ferroan_limit_hits_total{{limit=\"{}\",action=\"refuse\"}} ",
-        ferroan_diag::SCRIPT_COMMAND_QUEUE
-    );
-    text.lines()
-        .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
-        .unwrap_or(0)
-}
-
 /// Whether the thread still holds `ITEM`, read once the command queue has room
 /// for the read. A refusal of the read itself is not an answer: the worker is
 /// still working through the fillers, and a refused read reserves no slot, so
@@ -206,25 +203,34 @@ fn a_refused_post_keeps_the_end_and_a_later_iteration_applies_it() {
         "the contents door removed the row and recorded its end"
     );
 
+    // The premise the whole run turns on: the drain empties this list before it
+    // posts, so the put-back is the only thing that can leave an end in it. The
+    // list holds this end and nothing else before any drain runs.
+    assert_eq!(
+        scene.objects.pending_script_ends(),
+        [(root, item)],
+        "the contents door recorded the end and no other"
+    );
+
     let release = park_and_fill(&thread);
 
     // The first drain: the two frame-side releases run, the post is refused and
     // the end goes back on the store's list.
-    let before = ferroan_diag::metrics();
-    drain_script_ends(&mut scene);
-    let refused =
-        command_queue_refusals(&ferroan_diag::metrics()) - command_queue_refusals(&before);
-    assert_eq!(refused, 1, "the drain posted once and was refused once");
-
-    // The second drain is refused too, which is the direct witness that the
-    // first kept the end: an empty list answers before the post, so a drain
-    // that dropped the end instead of putting it back raises no refusal here.
-    let before = ferroan_diag::metrics();
     drain_script_ends(&mut scene);
     assert_eq!(
-        command_queue_refusals(&ferroan_diag::metrics()) - command_queue_refusals(&before),
-        1,
-        "the end the first drain could not post is still on the list"
+        scene.objects.pending_script_ends(),
+        [(root, item)],
+        "the end the drain could not post is still recorded on the store"
+    );
+
+    // The second drain finds the queue still full and leaves the end standing:
+    // it waits rather than being posted or dropped while the thread takes
+    // nothing at all.
+    drain_script_ends(&mut scene);
+    assert_eq!(
+        scene.objects.pending_script_ends(),
+        [(root, item)],
+        "a second drain over a full queue leaves the end standing"
     );
 
     // Let the worker go and work through the queue. The session is still held:
@@ -239,8 +245,8 @@ fn a_refused_post_keeps_the_end_and_a_later_iteration_applies_it() {
     // end that survived the refusal is the one applied.
     drain_script_ends(&mut scene);
     assert!(
-        scene.objects.take_script_ends().is_empty(),
-        "the list is empty once the post was admitted"
+        scene.objects.pending_script_ends().is_empty(),
+        "the post was admitted, so nothing is waiting on the list"
     );
     assert!(
         !session_held(&thread, item),

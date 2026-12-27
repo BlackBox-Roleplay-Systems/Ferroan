@@ -9422,6 +9422,24 @@ impl StoredScene {
         pending.drain(..).collect()
     }
 
+    /// The ends the store is still holding, in the order the drain would post
+    /// them, without taking any (Q841).
+    ///
+    /// Test-only. [`Self::take_script_ends`] is destructive, and the frame's
+    /// refused post has to show an end is still recorded *after* a drain that
+    /// could not ship it — a read that empties the list to look at it is the
+    /// very thing the run is watching for. `frame/tests/script_end_post_replay`
+    /// is the caller; nothing in a production build reaches it.
+    #[cfg(test)]
+    pub(crate) fn pending_script_ends(&self) -> Vec<ScriptEnd> {
+        self.script_pending
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .iter()
+            .copied()
+            .collect()
+    }
+
     /// Put ends the frame could not post back at the front of the list, in the
     /// order they came out, so the script thread sees them before any end
     /// recorded since (Q841).
