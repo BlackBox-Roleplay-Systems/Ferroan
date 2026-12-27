@@ -3021,7 +3021,19 @@ fn reset_held(
     // running, and the reset restarts it as every reset has.
     let was_crashed = held.terminated.is_some();
     let was_stopped = !was_crashed && !held.general_enable;
-    let (state, _drive) = executor::region_reset(&held.session).map_err(from_exec)?;
+    // The hold's pause goes the same way and for the same reason. `paused` is
+    // host state the engine has no reading of — every [`RegionStart`] the shim
+    // builds reads it false, `region_open`'s `run` flag being spent by the time
+    // the session is held — while the pin keeps a script the region holds
+    // not-run not-run through a reset: `RuntimeState.Reset` (410-447) touches
+    // neither `LocalDisable` nor the parcel's flag, and `ResetNow` puts the
+    // owner's `GeneralEnable` back off for a stopped script (861-862) before
+    // its re-queue asks for `Enabled` (892) — the arm below. So the report the
+    // reset writes carries the pause over, and [`ScriptThread::region_state`]
+    // keeps reading the session the region holds.
+    let paused = held.state.paused;
+    let (mut state, _drive) = executor::region_reset(&held.session).map_err(from_exec)?;
+    state.paused = paused;
     // `RuntimeState.Reset` ends the engine half with `GeneralEnable = true`
     // (`RuntimeState.cs` 414), which the two arms above it then correct:
     // the stopped arm puts the flag back off (860) and the crashed arm
