@@ -342,10 +342,13 @@ pub struct RezScriptItem {
 /// The worker walks it through [`crate::TerrainFrame::start_rez_script`], the
 /// door Q450b built for the estate owner's rez. The hand-off exists because the
 /// frame thread must not do I/O (D39) and must not start a script either: the
-/// worker fetches each item's asset, and the frame's answer has to reach the
-/// calling script first so that `object_rez` is posted before the rezzed
-/// object's own events are. Empty `scripts` is the common case — an object item
-/// whose stored group carries no LSL item — and the worker does nothing then.
+/// worker fetches each item's asset, and answering before handing over is what
+/// stops that worker beginning a load before the caller has been answered. It
+/// does not fix the two deliveries' order: the pin's post hops to a pool work
+/// item while its load goes straight to the scheduler, and the `scripted`
+/// recording delivers the rezzed object's own events first. Empty `scripts` is
+/// the common case — an object item whose stored group carries no LSL item —
+/// and the worker does nothing then.
 #[derive(Clone, Debug)]
 pub struct RezScriptStart {
     /// Every script item of every placed group, group order then inventory
