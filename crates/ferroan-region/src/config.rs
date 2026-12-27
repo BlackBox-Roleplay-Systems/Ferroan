@@ -8253,6 +8253,38 @@ mod tests {
         }
     }
 
+    /// Q844a: the pin's `catch` around `Util.GetHostFromDNS` (`Util.cs`
+    /// 1796-1799), which the resolver trait's `Err(())` stands for. [`FixtureDns`]
+    /// answers every name it does not know with `Ok(None)`, the pin's `return
+    /// null`, and so cannot reach this arm at all.
+    struct FailingDns;
+
+    impl ferroan_services::grid::DnsResolver for FailingDns {
+        fn lookup<'a>(
+            &'a self,
+            _host: &'a str,
+        ) -> ferroan_services::grid::DnsFuture<'a, Option<std::net::IpAddr>> {
+            Box::pin(async move { Err(()) })
+        }
+    }
+
+    /// Q844a: a resolver that never answers inside
+    /// `ferroan_services::grid::DNS_TIMEOUT`, so what the gate reads is the
+    /// timeout's own expiry and not an answer of any kind.
+    struct SilentDns;
+
+    impl ferroan_services::grid::DnsResolver for SilentDns {
+        fn lookup<'a>(
+            &'a self,
+            _host: &'a str,
+        ) -> ferroan_services::grid::DnsFuture<'a, Option<std::net::IpAddr>> {
+            Box::pin(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+                Ok(Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)))
+            })
+        }
+    }
+
     /// One recorded number, as the `f64` the pin's field held.
     fn recorded_number(state: &serde_json::Value, field: &str, id: &str) -> f64 {
         state[field]
@@ -8450,6 +8482,93 @@ mod tests {
             matches!(error, RegionConfigError::Value { key, .. } if key == "max_external_urls_per_simulator"),
             "{error:?}"
         );
+
+        // 166 keeps any signed 32-bit integer and the pin clamps nothing: a total
+        // above `DefaultTotalUrls` is stored and every grant is then denied against
+        // it. Ferroan refuses such a total where the module is built instead, and
+        // this is the case that witnesses the claim rather than asserting it — that
+        // the configured figure reaches `UrlModule::new` unclamped, and that the
+        // module's own refusal is what fires on it. Without it the doc's sentence
+        // would be prose about a check no test reaches.
+        let mut settings = url_settings(
+            &parse(
+                "[Network]\nExternalHostNameForLSL=127.0.0.1\n\
+                 [LL-Functions]\nmax_external_urls_per_simulator=2147483647\n",
+            ),
+            9000,
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        settle_url_host(&mut settings, &FixtureDns)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(
+            settings.config.total_urls,
+            i32::MAX,
+            "the read keeps the configured figure and clamps nothing"
+        );
+        assert!(
+            matches!(
+                crate::lsl_http::UrlModule::new(settings.config),
+                Err(crate::lsl_http::Bound::Urls)
+            ),
+            "the module's own refusal is what catches a total above its cap"
+        );
+    }
+
+    /// Q844a: the two arms of [`settle_url_host`]'s resolution match that
+    /// [`FixtureDns`] cannot reach — the resolver's `Err(())`, the pin's `catch`
+    /// around `Util.GetHostFromDNS` (`Util.cs` 1796-1799), and the deadline's own
+    /// expiry. Both leave `IsResolvedHost` clear exactly as a name that does not
+    /// resolve does, so both take 152-158's refusal and the third text; what this
+    /// witnesses is that each is read as a failure and not as a pass, which is the
+    /// half of the match a name that resolves and a name that does not leave
+    /// untested.
+    ///
+    /// Paused time, because the second case waits out
+    /// `ferroan_services::grid::DNS_TIMEOUT`, ten seconds of it. A test that spent
+    /// ten real seconds proving a deadline is a deadline is the kind that gets
+    /// skipped rather than run, and the arm is the same code either way.
+    #[tokio::test(start_paused = true)]
+    async fn settle_url_host_reads_a_resolver_failure_and_its_deadline_as_refusals() {
+        let parse = |text: &str| {
+            Config::parse(text).unwrap_or_else(|error| panic!("the ini parses: {error}"))
+        };
+        let ini = "[Network]\nExternalHostNameForLSL=127.0.0.1\n\
+                   [LL-Functions]\nmax_external_urls_per_simulator=1000\n";
+
+        for (id, resolver) in [
+            (
+                "resolver error",
+                &FailingDns as &dyn ferroan_services::grid::DnsResolver,
+            ),
+            (
+                "deadline",
+                &SilentDns as &dyn ferroan_services::grid::DnsResolver,
+            ),
+        ] {
+            let mut settings =
+                url_settings(&parse(ini), 9000).unwrap_or_else(|error| panic!("{id}: {error}"));
+            settle_url_host(&mut settings, resolver)
+                .await
+                .unwrap_or_else(|error| panic!("{id}: {error}"));
+            assert!(
+                !settings.config.enabled,
+                "{id}: 152-158 leaves the module off"
+            );
+            assert_eq!(
+                settings.config.error,
+                "Could not resolve ExternalHostNameForLSL, HTTP listener for LSL disabled",
+                "{id}: the third text"
+            );
+            assert_eq!(
+                settings.config.total_urls, 0,
+                "{id}: 163-168 never ran, so the total keeps 107's 0"
+            );
+            assert_eq!(
+                settings.config.host, "127.0.0.1",
+                "{id}: 129 stored the text before the gate ran"
+            );
+        }
     }
 
     /// Q370b: every `[SMTP]` case `tools/email-config-oracle` ran the pin's own

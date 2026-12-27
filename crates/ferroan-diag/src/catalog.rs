@@ -1701,7 +1701,6 @@ pub const LSL_HTTP_BODY_BYTES: &str = "lsl-http.body-bytes";
 pub const LSL_HTTP_HOST_BYTES: &str = "lsl-http.host-bytes";
 pub const LSL_HTTP_URL_BYTES: &str = "lsl-http.url-bytes";
 pub const LSL_HTTP_QUERY_BYTES: &str = "lsl-http.query-bytes";
-pub const LSL_HTTP_INBOUND_WAIT: &str = "lsl-http.inbound-wait";
 pub const XMLRPC_BODY_BYTES: &str = "xmlrpc.body-bytes";
 pub const XMLRPC_VALUE_BYTES: &str = "xmlrpc.value-bytes";
 pub const XMLRPC_CHANNELS: &str = "xmlrpc.channels";
