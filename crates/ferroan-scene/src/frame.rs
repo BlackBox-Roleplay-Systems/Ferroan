@@ -791,7 +791,7 @@ pub use scene_grab::GrabSurface;
 mod script_ends;
 // Q451 (P4.G6.5)'s own module, not a Q795 move: both forms of the derez pair
 // and the transfer pair — `llDerezObject`'s two and `llTransferOwnership`'s
-// two, ids 45100-45103 — live in their own `impl Scene`, with the
+// two, ids 45100-45101 and 45103 — live in their own `impl Scene`, with the
 // three-argument transfer's lane body and factory, and this file carries the
 // declaration, the `Request::TransferOwnership` variant and its answer arm,
 // the three dispatch arms and the `mod tests` line. The lane factory's slot
