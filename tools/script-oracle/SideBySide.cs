@@ -357,9 +357,15 @@ internal sealed class ChildProcess
         }
     }
 
-    /// <summary>The memory this child holds now, or zero where the platform reports none.</summary>
+    /// <summary>
+    /// The most memory this child has held, in bytes, or zero where nothing on
+    /// this host reports it. The parent samples it every poll and keeps the most,
+    /// so a platform whose only answer is a current size still ends at a peak.
+    /// </summary>
     public long WorkingSet()
     {
+        long fromKernel = PeakFromKernel();
+        if (fromKernel != 0) return fromKernel;
         try
         {
             return Process.WorkingSet64;
@@ -368,6 +374,55 @@ internal sealed class ChildProcess
         {
             return 0;
         }
+    }
+
+    /// <summary>
+    /// The child's own peak from the kernel's account of it, or zero where there
+    /// is no procfs to read.
+    ///
+    /// .NET's <see cref="Process.WorkingSet64"/> is not that number on this host,
+    /// which Q853 measured twice against the two outside readings: two children
+    /// recording `region-say-owner-say` and `agent-data` stood at 155 MiB and
+    /// 165 MiB by `ps` while the parent's samples of the property never rose past
+    /// 8 MiB, and a complete run whose `simulator` child held 383 MiB for
+    /// 368.7 s reported the same 8 MiB. So `VmHWM`, the peak the kernel recorded
+    /// for the process, is read where it exists and `VmRSS` behind it for a
+    /// kernel with no peak; the property is what is left where neither is — a
+    /// host without a procfs, where the read fails and the fallback answers.
+    /// </summary>
+    private long PeakFromKernel()
+    {
+        long resident = 0;
+        try
+        {
+            string status = "/proc/" + Pid.ToString(CultureInfo.InvariantCulture) + "/status";
+            foreach (string line in File.ReadLines(status))
+            {
+                if (line.StartsWith("VmHWM:", StringComparison.Ordinal))
+                {
+                    long peak = Kibibytes(line);
+                    if (peak != 0) return peak;
+                }
+                else if (line.StartsWith("VmRSS:", StringComparison.Ordinal))
+                {
+                    resident = Kibibytes(line);
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
+        return resident;
+    }
+
+    /// <summary>The kibibyte figure a `<c>Vm…:</c>` line of a process's status carries, in bytes.</summary>
+    private static long Kibibytes(string line)
+    {
+        string[] words = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return words.Length >= 2
+            && long.TryParse(words[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out long kibibytes)
+                ? kibibytes * 1024L
+                : 0L;
     }
 }
 
@@ -812,7 +867,12 @@ internal static class ParentRun
                 string[] lines = File.ReadAllLines(Path.Combine(WorkQueue.Folder(runRoot, WorkQueue.Timing), entry));
                 if (lines.Length == 0) continue;
                 string[] fields = lines[0].Split('\t');
-                if (fields.Length == 2
+                // The child writes the stem, its seconds and the child that measured
+                // them (`ChildRun.Run`), so the count is a floor and not an equal:
+                // asking for exactly two read no timing at all and the line below
+                // never printed, which is how Q853's first complete run came to
+                // report neither the slowest sets nor the seconds between them.
+                if (fields.Length >= 2
                     && double.TryParse(fields[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double seconds))
                     timings.Add((WorkQueue.StemOf(entry), seconds));
             }
