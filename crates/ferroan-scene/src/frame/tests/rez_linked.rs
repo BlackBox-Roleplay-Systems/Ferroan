@@ -1270,10 +1270,18 @@ fn a_linked_group_is_offered_in_link_order_not_storage_order() {
 /// The recorded `linked-single` case rezzes with `rezSelected` false, so this
 /// flips that one bit on the recorded request and keeps its asset, item and
 /// ray — constructed input over a recording, as the module header says of the
-/// seat and the seeds. The three blocks are read through
+/// seat and the seeds. The blocks are read through
 /// `StoredPrimUpdate::block_for`, the block the drain hands the wire, whose
 /// `swap` is 7586; the drain is read first, so the test also says both parts
 /// were offered to both viewers and that what follows is not vacuous.
+///
+/// The observer's block is read **before** the owner's, and that order is the
+/// point of the first assertion. The `swap` is the pin's `part.CreateSelected =
+/// false` and it lives on the one stored update the root carries, shared by
+/// every recipient, so the owner's own first read consumes it; an observer read
+/// afterwards answers zero whatever 7580 does and cannot fail for the reason
+/// its message gives. Read first, it is the read that witnesses the gate: drop
+/// the `owns` test from `block_for` and this is the assertion that reddens.
 #[test]
 fn the_owner_of_a_linked_rez_sees_create_selected_once() {
     let _limits = crate::parcels::limits_lock();
@@ -1327,6 +1335,16 @@ fn the_owner_of_a_linked_rez_sees_create_selected_once() {
         panic!("the child's block built");
     };
 
+    // The observer first, while the one-shot is still live: the owner's own
+    // first read consumes it, and an observer read afterwards answers zero
+    // whatever 7580 does.
+    let root_observer = root_stored.block_for(stranger).update_flags;
+    assert_eq!(
+        root_observer & crate::rez::CREATE_SELECTED,
+        0,
+        "7580 gates the bit on the part's owner, so an observer never sees it \
+         even while the one-shot is live"
+    );
     let owner_first = root_stored.block_for(owner).update_flags;
     assert_ne!(
         owner_first & crate::rez::CREATE_SELECTED,
@@ -1345,12 +1363,6 @@ fn the_owner_of_a_linked_rez_sees_create_selected_once() {
         child_owner & crate::rez::CREATE_SELECTED,
         0,
         "1087 sets the root's flag alone, so the child never carries it"
-    );
-    let root_observer = root_stored.block_for(stranger).update_flags;
-    assert_eq!(
-        root_observer & crate::rez::CREATE_SELECTED,
-        0,
-        "7580 gates the bit on the part's owner, so an observer never sees it"
     );
 }
 
