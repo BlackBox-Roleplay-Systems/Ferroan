@@ -11008,6 +11008,15 @@ impl StoredScene {
     /// Ordinary flag path only. A valid extra-physics block does not queue or
     /// cancel a delete. Returning to permanent drops a delete that has not
     /// been written, so a later save is not erased.
+    ///
+    /// Every edit that reaches the pin's `SceneObjectGroup.UpdateFlags` runs the
+    /// dance, whichever part it addressed: the viewer's flag packet, Q531's
+    /// root volume-detect write, and Q504's three status writes
+    /// (`PRIM_PHYSICS`, `PRIM_PHANTOM`, `PRIM_TEMP_ON_REZ` and `llSetStatus`'s
+    /// three bits), all of which resolve `part.ParentGroup` first
+    /// (`LSLSystemAPI.cs` 8026-8029, `SceneObjectGroup.cs` 3601-3614). Only a
+    /// child's volume-detect write runs the part's own `UpdatePrimFlags` and so
+    /// notes nothing.
     fn note_temporary_storage(&self, parts: &[ObjectPart], edit: &crate::prim_flags::PrimFlagEdit) {
         // The temporary state the storage dance reads: the flag packet's own
         // bit, or — Q531's root path — the root part's current bit, the value
@@ -11039,6 +11048,17 @@ impl StoredScene {
             {
                 parts[0].flags & crate::prim_flags::TEMPORARY_ON_REZ != 0
             }
+            // Q504's third script write: `ScriptSetTemporaryStatus` passes the
+            // new bit itself (`SceneObjectGroup.cs` 3611-3614), so the dance
+            // reads the value the rule stored.
+            crate::prim_flags::PrimFlagEdit::ScriptTemporaryStatus { temporary, .. } => temporary,
+            // The other two status writes pass the group's own current
+            // `IsTemporary` through untouched (3601-3609), and none of the
+            // three touches the bit, so the post-edit root reads as the
+            // pre-edit one did.
+            crate::prim_flags::PrimFlagEdit::ScriptStatusFlags { .. } => parts
+                .first()
+                .is_some_and(|root| root.flags & crate::prim_flags::TEMPORARY_ON_REZ != 0),
             _ => return,
         };
         let Some(uuid) = parts.first().map(|part| part.uuid) else {
@@ -13556,6 +13576,129 @@ mod backup_tests {
         assert_eq!(prepared.batch.save.len(), 1);
         assert_eq!(prepared.batch.save[0].parts[0].name, "permanent");
         assert_eq!(prepared.batch.save[0].parts[0].flags & 0x2000_0000, 0);
+    }
+
+    /// Q504's FIX 1: `PRIM_TEMP_ON_REZ` and `llSetStatus`'s
+    /// `STATUS_PHYSICS`/`STATUS_PHANTOM` bits reach the pin's group dance
+    /// through `ScriptSetTemporaryStatus` and the two sibling status writes,
+    /// and the dance is the same `DeleteFromStorage` / `AttachToBackup` pair the
+    /// flag packet runs (`SceneObjectGroup.cs` 5394-5405). Before this, a
+    /// script's temporary write set the bit and stopped: the saved copy stayed
+    /// on disk and the object came back on a restart.
+    #[test]
+    fn a_script_temporary_status_write_removes_a_saved_group() {
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(31);
+        let scene = admit(vec![root]);
+        let id = scene.groups[0].parts[0].local_id;
+        assert!(scene.set_text(id, Some("saved".to_owned()), None));
+        let saved = scene.collect_backup(i64::MAX, &policy(), true, true, &mut || 0);
+        assert_eq!(saved.batch.save.len(), 1);
+        assert!(saved.batch.delete.is_empty());
+
+        let effect = scene.apply_flag_edit(&PrimFlagEdit::ScriptTemporaryStatus {
+            local_id: id,
+            temporary: true,
+        });
+        assert!(effect.stored);
+        let prepared = scene.collect_backup(i64::MAX, &policy(), true, true, &mut || 0);
+        assert!(prepared.batch.save.is_empty());
+        assert_eq!(prepared.batch.delete, vec![uuid::Uuid::from_u128(31)]);
+    }
+
+    #[test]
+    fn a_script_return_to_permanent_saves_a_temporary_group_again() {
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(32);
+        let scene = admit(vec![root]);
+        let id = scene.groups[0].parts[0].local_id;
+        assert!(scene.set_text(id, Some("temporary".to_owned()), None));
+        scene.apply_flag_edit(&PrimFlagEdit::ScriptTemporaryStatus {
+            local_id: id,
+            temporary: true,
+        });
+        let queued = scene.take_pending_deletes();
+        scene.restore_deletes(&queued);
+
+        scene.apply_flag_edit(&PrimFlagEdit::ScriptTemporaryStatus {
+            local_id: id,
+            temporary: false,
+        });
+        assert!(scene.take_pending_deletes().is_empty());
+        assert!(scene.set_text(id, Some("permanent".to_owned()), None));
+        let prepared = scene.collect_backup(i64::MAX, &policy(), true, true, &mut || 0);
+        assert!(prepared.batch.delete.is_empty());
+        assert_eq!(prepared.batch.save.len(), 1);
+        assert_eq!(prepared.batch.save[0].parts[0].name, "permanent");
+        assert_eq!(prepared.batch.save[0].parts[0].flags & 0x2000_0000, 0);
+    }
+
+    /// The other two status writes pass the group's own `IsTemporary` through
+    /// (`SceneObjectGroup.cs` 3601-3609), so a group that stands temporary
+    /// re-asserts its delete on either of them even though neither names the
+    /// bit — the `!Backup` branch of the dance being what makes the write
+    /// observable the second time.
+    #[test]
+    fn a_phantom_status_write_re_asserts_a_temporary_groups_delete() {
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(33);
+        let scene = admit(vec![root]);
+        let id = scene.groups[0].parts[0].local_id;
+        scene.apply_flag_edit(&PrimFlagEdit::Flags {
+            local_id: id,
+            use_physics: false,
+            temporary: true,
+            phantom: false,
+            extra: None,
+        });
+        assert_eq!(
+            scene.take_pending_deletes(),
+            vec![uuid::Uuid::from_u128(33)]
+        );
+
+        scene.apply_flag_edit(&PrimFlagEdit::ScriptStatusFlags {
+            local_id: id,
+            use_physics: false,
+            phantom: true,
+        });
+        assert_eq!(
+            scene.take_pending_deletes(),
+            vec![uuid::Uuid::from_u128(33)]
+        );
+
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(34);
+        let scene = admit(vec![root]);
+        let id = scene.groups[0].parts[0].local_id;
+        scene.apply_flag_edit(&PrimFlagEdit::ScriptStatusFlags {
+            local_id: id,
+            use_physics: true,
+            phantom: false,
+        });
+        assert!(scene.take_pending_deletes().is_empty());
+    }
+
+    /// The three status writes resolve `part.ParentGroup` (`LSLSystemAPI.cs`
+    /// 8026-8029), so a rule landing on a child runs the group's dance over the
+    /// group's own uuid — unlike Q531's volume-detect write, whose child path
+    /// runs the part's own `UpdatePrimFlags` and notes nothing.
+    #[test]
+    fn a_child_addressed_status_write_runs_the_groups_dance() {
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(35);
+        let mut child = root.clone();
+        child.uuid = uuid::Uuid::from_u128(36);
+        let scene = admit(vec![root, child]);
+        let child_id = scene.groups[0].parts[1].local_id;
+
+        scene.apply_flag_edit(&PrimFlagEdit::ScriptTemporaryStatus {
+            local_id: child_id,
+            temporary: true,
+        });
+        assert_eq!(
+            scene.take_pending_deletes(),
+            vec![uuid::Uuid::from_u128(35)]
+        );
     }
 
     #[test]
