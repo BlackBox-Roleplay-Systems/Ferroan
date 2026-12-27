@@ -246,7 +246,8 @@ fn opened_in_time(dir: &TempDir, port: u16, child: &mut ChildGuard) -> Result<()
         }
         assert!(
             Instant::now() < deadline,
-            "the process never opened the port {port}"
+            "the process never opened the port {port}: {}",
+            output(dir)
         );
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -274,14 +275,21 @@ fn opened(dir: &TempDir, port: u16) -> bool {
         .any(|line| line.contains("listener on") && line.contains(&named))
 }
 
+/// What the child wrote to the two files its streams were pointed at, read
+/// back. A wait that gives up has to say what the process said: without it the
+/// failure is the wait's and not the process's, and a line the process never
+/// wrote cannot be told from one it wrote somewhere else.
+fn output(dir: &TempDir) -> String {
+    let read = |name: &str| fs::read_to_string(dir.path(name)).unwrap_or_default();
+    format!("stdout {} stderr {}", read(LINES), read(ERRORS))
+}
+
 /// A child that is no longer running: its exit and the output it wrote before
 /// it went, read back from the files its streams were pointed at.
 fn exited(dir: &TempDir, status: std::process::ExitStatus, what: &str) -> String {
-    let output = |name: &str| fs::read_to_string(dir.path(name)).unwrap_or_default();
     format!(
-        "the process exited before {what} ({status}): stdout {} stderr {}",
-        output(LINES),
-        output(ERRORS)
+        "the process exited before {what} ({status}): {}",
+        output(dir)
     )
 }
 
