@@ -19831,8 +19831,9 @@ fn a_request_task_inventory_is_the_pinned_datagram() {
 /// the feed leaves as the datagram `SendTaskInventory` (`LLClientView.cs`
 /// 2964-2988) writes by hand — a reliable, *not* zero-coded header whose last
 /// four bytes are 290, the task id at 10, the serial at 26 little-endian, the
-/// name's length at 28 and the name at 29 — and the recording's own twenty-nine
-/// byte head plus its name field, compared byte for byte.
+/// name's length at 28 and the name at 29 — and the flag byte, the recording's
+/// head from byte 5 on and its name field, compared byte for byte, the four
+/// sequence bytes being the circuit's own counter and not the recording's.
 ///
 /// The template marks 290 `Zerocoded` (6449) and the pin's own header comment
 /// records why it does not: "//| Helpers.MSG_ZEROCODED, not doing spec zeroencode
