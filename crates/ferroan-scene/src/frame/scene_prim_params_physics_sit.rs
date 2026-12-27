@@ -547,12 +547,79 @@ impl Scene {
     ///
     /// The amount is `PrimDamage` 6716, `Math.Max(0f, part.ParentGroup?.Damage
     /// ?? 0f)`: the scene keeps `-1.0` for "none", so a part that was never
-    /// damaged reads `0.0` and not `-1.0`. `f32::max` answers the pin here for
-    /// every input the store can hold — a NaN takes the other operand and a
-    /// `-0.0` survives both — and the missing part takes the `?? 0f`.
+    /// damaged reads `0.0` and not `-1.0`. The maximum is [`net_max`], the
+    /// pin's `Math.Max` and not Rust's `f32::max`, because a NaN amount reaches
+    /// this line — `llSetPrimitiveParams([PRIM_DAMAGE, llSqrt(-1.0), 0])` stores
+    /// the NaN `PrimSetDamage`'s own clamp lets through (`Math.Clamp(NaN, 0f,
+    /// 100f)` is NaN, measured) and `f32::max` would answer the other operand,
+    /// turning an invalid calculation into valid zero damage. The missing part
+    /// takes the `?? 0f`.
     pub(super) fn prim_damage_get(&self, local_id: u32, out: &mut Vec<ListValue>) {
-        let damage = self.objects.part_damage(local_id).unwrap_or(0.0).max(0.0);
+        let damage = net_max(0.0, self.objects.part_damage(local_id).unwrap_or(0.0));
         out.push(ListValue::Float(damage));
         out.push(ListValue::Int(DAMAGE_TYPE_GENERIC));
+    }
+}
+
+/// .NET's `Math.Max` for floats, which the pin's `PrimDamage` 6716 reads
+/// (`LSLSystemAPI.cs` 6716 at Pin10 7dbaf74dd6) and Rust's `f32::max` is not.
+///
+/// Measured under .NET 10.0.15 on 27 December 2026, the runtime the script
+/// oracle builds against: a NaN operand passes through with its payload and its
+/// sign and the **first** NaN argument answering when both are NaN
+/// (`Max(0f, NaN)` is NaN, `Max(payloadNaN, 0f)` and `Max(0f, payloadNaN)` both
+/// answer the payload); a max of two zeros answers `-0` only when both carry the
+/// negative sign, `Max(0f, -0f)` and `Max(-0f, 0f)` both answering `+0`; and
+/// otherwise the larger, `Max(-inf, 0f)` answering `0f`. It is the same shape as
+/// the stored scene's Q498 `net_min`, probed on 14 December 2026: the two agree
+/// on the NaN rule, and the zero tie reads from the other side, `min` answering
+/// `-0` when either argument carries the sign where `max` answers it only when
+/// both do. The corner this row's readout turned on is the first — Rust's `max`
+/// answers the *other* operand when one is NaN, so a NaN amount read back as
+/// valid zero damage instead of as the invalid calculation it was.
+fn net_max(a: f32, b: f32) -> f32 {
+    if a.is_nan() {
+        return a;
+    }
+    if b.is_nan() {
+        return b;
+    }
+    if a == 0.0 && b == 0.0 {
+        return if a.is_sign_negative() && b.is_sign_negative() {
+            -0.0
+        } else {
+            0.0
+        };
+    }
+    if a > b { a } else { b }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::net_max;
+
+    /// The corners the .NET 10.0.15 probe printed, each as the bit pattern the
+    /// pin's `Math.Max` answers. A `f32::max` port answers the first, third and
+    /// fourth rows differently, which is the defect this helper exists for.
+    #[test]
+    fn net_max_is_the_pins_math_max_not_ieee_max_num() {
+        let nan = f32::from_bits(0x7FC01234);
+        let other = f32::from_bits(0xFFC05678);
+        assert_eq!(net_max(0.0, f32::NAN).to_bits(), f32::NAN.to_bits());
+        assert_eq!(net_max(f32::NAN, 0.0).to_bits(), f32::NAN.to_bits());
+        assert_eq!(net_max(nan, other).to_bits(), nan.to_bits());
+        assert_eq!(net_max(other, nan).to_bits(), other.to_bits());
+        assert_eq!(net_max(0.0, -0.0).to_bits(), 0x0000_0000);
+        assert_eq!(net_max(-0.0, 0.0).to_bits(), 0x0000_0000);
+        assert_eq!(net_max(-0.0, -0.0).to_bits(), 0x8000_0000);
+        assert_eq!(net_max(3.0, -5.0).to_bits(), 3.0f32.to_bits());
+        assert_eq!(net_max(-5.0, 3.0).to_bits(), 3.0f32.to_bits());
+        assert_eq!(net_max(f32::NEG_INFINITY, 0.0).to_bits(), 0.0f32.to_bits());
+        assert_eq!(
+            net_max(f32::INFINITY, 0.0).to_bits(),
+            f32::INFINITY.to_bits()
+        );
+        // Rust's own pair, for the record: the difference the probe found.
+        assert_eq!(f32::max(0.0, f32::NAN), 0.0);
     }
 }
