@@ -409,7 +409,7 @@ mod tests {
     fn unhex(name: &str, hex: &str) -> Vec<u8> {
         let bytes = hex.as_bytes();
         assert!(
-            bytes.len() % 2 == 0,
+            bytes.len().is_multiple_of(2),
             "case {name}'s output hex is odd in length"
         );
         bytes
@@ -438,7 +438,14 @@ mod tests {
     /// because the window refuses an event that is not the poster's.
     #[test]
     fn the_rows_are_read_from_the_recorded_event() {
-        let expected: &[(&str, u128, usize, &[(u128, Option<&str>)])] = &[
+        // One group id and the name a reader must answer for it, `None` where
+        // the recording carries no row under that id.
+        type Lookup<'a> = (u128, Option<&'a str>);
+        // One recorded case: its name in the recording, the agent its
+        // `AgentData` row names, the count its `GroupData` block carries, and
+        // the lookups a reader must answer for it.
+        type Case<'a> = (&'a str, u128, usize, &'a [Lookup<'a>]);
+        let expected: &[Case<'_>] = &[
             ("no-rows", 3, 0, &[]),
             (
                 "seeded-rows",
@@ -477,8 +484,7 @@ mod tests {
             );
             let body = element.get("body");
             let read = |group: Uuid| {
-                membership_event(&body, group)
-                    .unwrap_or_else(|error| panic!("case {case}: {error}"))
+                membership_event(body, group).unwrap_or_else(|error| panic!("case {case}: {error}"))
             };
             let (owner, rows, seeded) = read(GROUP_ID);
             assert_eq!(owner, Uuid::from_u128(*agent), "{case}'s agent");
