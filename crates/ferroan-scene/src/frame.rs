@@ -15780,40 +15780,21 @@ impl Scene {
             return;
         }
 
-        // 7253-7364 at Pin10: the non-empty path. Compute which colliders started,
-        // ended, or continued, and send the appropriate events to the attachments.
+        // 7253-7364 at Pin10: the non-empty path. The pin computes which colliders
+        // started, ended, or continued, then raises collision events for each group.
+        // This method tracks the state for now; the script event wiring is a later
+        // part of this row.
 
         let mut this_hit_land = false;
         let mut this_hit_colliders: Vec<u32> = Vec::new();
-        let mut started_colliders: Vec<u32> = Vec::new();
 
         for (id, _contact) in &delivery.colliders {
             if *id == 0 {
                 this_hit_land = true;
             } else {
                 this_hit_colliders.push(*id);
-                if !avatar.last_colliders.contains(id) {
-                    started_colliders.push(*id);
-                }
             }
         }
-
-        // Compute which colliders ended (were in last_colliders but not in
-        // this_hit_colliders).
-        let mut ended_colliders: Vec<u32> = Vec::new();
-        for local_id in &avatar.last_colliders {
-            if !this_hit_colliders.contains(local_id) {
-                ended_colliders.push(*local_id);
-            }
-        }
-
-        // Q842b2: the pin sends collision_start, collision, collision_end, and
-        // the land events to the attachments here. The script event wiring is a
-        // later part of this row; for now, just update the state.
-        //
-        // TODO(Q842b2): wire RaiseCollisionScriptEvents to send the six collision
-        // events (collision_start, collision, collision_end, land_collision_start,
-        // land_collision, land_collision_end) to the avatar's attachments.
 
         avatar.last_colliders = this_hit_colliders;
         avatar.last_land_collide = this_hit_land;
