@@ -51,7 +51,7 @@
 //! `DeleteRights::default()` beside the membership map it does carry
 //! (`ferroan-region`'s `circuit_dispatch.rs` 839–842) and no friends module is
 //! wired — and Q862's packets carry the owner with the grantee; the door stays
-//! [`Scene::set_delete_rights`].
+//! [`super::TerrainFrame::set_delete_rights`].
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -87,13 +87,13 @@ pub(super) const GROUP_POWERS_MAX_AGE: Duration = Duration::from_secs(60);
 /// (`PermissionsModule.GroupMemberPowers` 546–560 at Pin10 `7dbaf74dd6`), so
 /// its answer is never old. Ferroan's frame cannot ask. The region fetches
 /// `config.groups.memberships(agent)` once per arrival and carries the map in
-/// the `ViewerLink` it posts with [`Scene::attach`]
+/// the `ViewerLink` it posts with [`super::TerrainFrame::attach`]
 /// (`ferroan-region`'s `circuit_dispatch.rs` 712–724, 839–842), and
 /// [`Scene::note_group_powers`] stamps that fetch; a later role change reaches
-/// the same stamp through [`Scene::set_delete_rights`]. The entry dies with its
-/// viewer: the departure path removes it beside the presence, as
-/// [D203](../../../../docs/decisions/D203-the-sit-claims-map.md) does for the
-/// sit claims.
+/// the same stamp through [`super::TerrainFrame::set_delete_rights`]. The
+/// entry dies with its viewer: the departure path removes it beside the
+/// presence, as [D203](../../../../docs/decisions/D203-the-sit-claims-map.md)
+/// does for the sit claims.
 pub(super) struct GroupPowersCopy {
     /// Group id to the powers the service answered.
     memberships: HashMap<Uuid, u64>,
@@ -111,12 +111,13 @@ impl Scene {
     ///
     /// Two callers, and together they are the whole of Ferroan's refresh: the
     /// attach that carries the arrival's fetch of
-    /// `config.groups.memberships(agent)`, and [`Scene::set_delete_rights`]'s
-    /// `Inbound::DeleteRights`, the door a role change reaches
-    /// (`frame/inbound.rs` 1286). An agent with no open viewer is not stored,
-    /// which matches the rights push's own guard — that arm drops the rights
-    /// when the viewer is gone — so a copy never outlives the viewer it was
-    /// pushed for. The attach calls this after the insert for the same reason.
+    /// `config.groups.memberships(agent)`, and the `Inbound::DeleteRights`
+    /// [`super::TerrainFrame::set_delete_rights`] posts, the door a role change
+    /// reaches (`frame/inbound.rs` 1286). An agent with no open viewer is not
+    /// stored, which matches the rights push's own guard — that arm drops the
+    /// rights when the viewer is gone — so a copy never outlives the viewer it
+    /// was pushed for. The attach calls this after the insert for the same
+    /// reason.
     ///
     /// A role change between an arrival and a push has no path here and no
     /// path anywhere: the pin forgets an entry per agent through `ForgetAgent`
@@ -193,7 +194,7 @@ pub(super) struct PermissionFacts<'a> {
 
 impl PermissionFacts<'_> {
     /// The mode the region installed with
-    /// [`Scene::set_edit_permissions`](super::TerrainFrame::set_edit_permissions).
+    /// [`super::TerrainFrame::set_edit_permissions`].
     ///
     /// Ten of the twelve handlers hardcoded `PermissionMode::Enforce` beside it
     /// and so ignored the region's settings entirely, `lsl_can_edit` read this

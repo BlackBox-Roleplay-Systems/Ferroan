@@ -92,19 +92,20 @@ alone, so a grant recorded for one owner would answer for another's object. It
 is empty in production — the region's attach builds `DeleteRights::default()`
 beside the membership map it does carry, and no friends module is wired — and
 Q862's packets carry the owner with the grantee; the door stays
-`Scene::set_delete_rights` and widening it is Q862's. The hand-rolled closures
-this replaced compared the grantee against the root's own UUID and the owner
-against the root's own owner, which are always the two arguments TB96's presence
-arm passes (1275, 1986), so neither comparison ever decided anything.
+`TerrainFrame::set_delete_rights` and widening it is Q862's. The hand-rolled
+closures this replaced compared the grantee against the root's own UUID and the
+owner against the root's own owner, which are always the two arguments TB96's
+presence arm passes (1275, 1986), so neither comparison ever decided anything.
 
 The evidence is `src/frame/tests/permission_facts.rs`, seven cases over hand
-built scenes — `ParcelMap::test_cover`, `StoredScene::admit` and `Scene::attach`,
-with no frame thread running, so one post is one gate call — each of which turns
-red when the fact it names reverts to the one the handlers had: the region's mode
-switching the object gates off, the service copy answering the rez gate and not
-the login map, the copy dying with its viewer, a copy past its age still
-answering and reporting once, the friends' grant on the addressed part answering
-the by-id delete, and a worn object refusing a stranger before the group rights.
+built scenes — `ParcelMap::test_cover`, `StoredScene::admit` and the
+`Request::Attach` post, with no frame thread running, so one post is one gate
+call — each of which turns red when the fact it names reverts to the one the
+handlers had: the region's mode switching the object gates off, the service
+copy answering the rez gate and not the login map, the copy dying with its
+viewer, a copy past its age still answering and reporting once, the friends'
+grant on the addressed part answering the by-id delete, and a worn object
+refusing a stranger before the group rights.
 The seventh replays eleven cases of
 [fixtures/permissions/objects.json](../../../fixtures/permissions/objects.json)
 — the table [P2.7a](../../../TASKS.md) opened and the

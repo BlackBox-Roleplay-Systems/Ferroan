@@ -49,8 +49,9 @@
 //! Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, and the recorded cases
 //! below are replayed from `fixtures/permissions/objects.json`, whose
 //! `revision` is that pin. The scenes are the hand-built ones
-//! [`crate::parcels::ParcelMap::test_cover`], [`StoredScene::admit`] and
-//! [`Scene::attach`] make: no frame thread runs, so one post is one gate call.
+//! [`crate::parcels::ParcelMap::test_cover`], [`StoredScene::admit`] and the
+//! `Request::Attach` post [`viewer`] make: no frame thread runs, so one post
+//! is one gate call.
 
 use super::*;
 
