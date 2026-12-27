@@ -758,6 +758,14 @@ mod script_save;
 // row leaves out.
 mod scene_grab;
 pub use scene_grab::GrabSurface;
+// Q851's (P2.8h) own module, not a Q795 move: the row adds no banner group to
+// this file, so the one insert a planned rez group of several parts needs —
+// the clamp, the local ids in link order, the arrival schedule, the commit, the
+// `Rezzed` and selection writes, the seeds of every part and the seat an
+// attachment takes — lives in its own `impl Scene` from the start. This file
+// carries the declaration and the two call sites in `rez_inventory`, whose
+// linked-group refusal the row takes away.
+mod scene_rez_group;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -22102,15 +22110,15 @@ impl Scene {
     /// [`RezInventoryAnswer`]: whether `DoPostRezWhenFromItem` deletes the
     /// item, and the seeds the rezzed object carries.
     ///
-    /// The scene holds a post-startup object as one part, so a planned group
-    /// of more than one part — a linked object — is not added: nothing is
-    /// rezzed, the item stays, and the log says so. The answer carries the
-    /// `on_rez` seeds of the rezzed object's task inventory (Q450b) — every
-    /// LSL item, each with the part `uuid` just inserted — and the refused
-    /// no-copy item's `SendBulkUpdateInventory` is still logged: Q625's give
-    /// path built the element and the queue sink for a *copy* it just stored
-    /// (`inventory_transfer::bulk_update_element`), and wiring a rez refusal
-    /// to that same element is a later row.
+    /// A planned group of more than one part — a linked object — installs as a
+    /// runtime linkset through [`Scene::rez_linked_group`], the route a crossing
+    /// object and an archive already take (Q851). The answer carries the `on_rez`
+    /// seeds of the rezzed objects' task inventories (Q450b) — every LSL item of
+    /// every part, each with the part `uuid` just inserted — and the refused
+    /// no-copy item's `SendBulkUpdateInventory` is still logged: Q625's give path
+    /// built the element and the queue sink for a *copy* it just stored
+    /// (`inventory_transfer::bulk_update_element`), and wiring a rez refusal to
+    /// that same element is a later row.
     fn rez_inventory(
         &mut self,
         agent: Uuid,
@@ -22140,26 +22148,25 @@ impl Scene {
                 rez.item.id
             );
         }
-        if let Some(linked) = plan
-            .groups
-            .iter()
-            .find(|rezzed| rezzed.group.parts.len() != 1)
-        {
-            log::warn!(
-                "ferroan-scene: item {} holds a linked object of {} parts; the scene cannot add a linkset after startup yet, so nothing was rezzed",
-                rez.item.id,
-                linked.group.parts.len()
-            );
-            return RezInventoryAnswer {
-                consumed: false,
-                seeds: Vec::new(),
-            };
-        }
         let mut seeds = Vec::new();
         for rezzed in plan.groups {
             let inventory_rez::RezzedGroup {
                 group, selected, ..
             } = rezzed;
+            // Q851: a group of several parts is one linkset, and the runtime
+            // layer holds one. The pin adds the whole group in a single
+            // `AddNewSceneObject` (`InventoryAccessModule.cs` 1111) however many
+            // parts it carries, so the parts go in together through the route a
+            // crossing object and an archive already take.
+            if group.parts.len() > 1 {
+                if !self.rez_linked_group(agent, group, selected, rez.attachment, &mut seeds) {
+                    return RezInventoryAnswer {
+                        consumed: false,
+                        seeds: Vec::new(),
+                    };
+                }
+                continue;
+            }
             let from_item = group.from_item_id;
             let Some(mut part) = group.parts.into_iter().next() else {
                 continue;
@@ -37875,6 +37882,7 @@ mod tests {
     mod region_identity_replay;
     mod remote_load_replay;
     mod return_objects_replay;
+    mod rez_linked;
     mod save_appearance_replay;
     mod scale_replay;
     mod scene_admin;
@@ -81750,8 +81758,10 @@ mod tests {
     /// as `assetID.IsZero()` (950) answers before the fetch; the object cap
     /// refuses through `region.objects` with no alert, the module-level
     /// refusal being the silent one whose no-copy bulk update has no Ferroan
-    /// path yet and is logged; and a linked group the runtime scene cannot
-    /// hold yet is refused before anything lands.
+    /// path yet and is logged. The fourth case this test used to hold — a
+    /// linked group the runtime scene could not hold — landed under Q851 and
+    /// is witnessed in `src/frame/tests/rez_linked.rs` against the recording,
+    /// with the bound a multi-part group spends.
     #[test]
     fn an_inventory_rez_refusal_rezzes_nothing_and_answers_false() {
         use crate::inventory_rez::{RezAsset, RezFromInventory, RezItem};
@@ -81788,27 +81798,6 @@ mod tests {
             parts: vec![simple],
         })
         .into_bytes();
-        let mut root = blank_part();
-        root.uuid = Uuid::from_u128(0x61);
-        root.name = "Root".into();
-        root.owner_id = owner;
-        root.shape.pcode = 9;
-        root.shape.scale = [0.5; 3];
-        root.link_num = 1;
-        let mut child = blank_part();
-        child.uuid = Uuid::from_u128(0x63);
-        child.name = "Child".into();
-        child.owner_id = owner;
-        child.shape.pcode = 9;
-        child.shape.scale = [0.25; 3];
-        child.link_num = 2;
-        child.offset = [0.0, 0.0, 1.0];
-        let linked = ObjectGroup {
-            from_item_id: Uuid::nil(),
-            rez_parameter: None,
-            parts: vec![root, child],
-        };
-        let linked_asset = to_original_xml(&linked).into_bytes();
         let rez = |item: RezItem, asset: RezAsset| RezFromInventory {
             attachment: None,
             item,
@@ -81903,25 +81892,6 @@ mod tests {
         assert!(!consumed);
         assert!(after > before, "the cap refusal is reported");
         frame.objects.set_object_cap(MAX_REGION_OBJECTS);
-
-        // A linked group: the runtime scene holds no linkset after startup
-        // yet, so nothing is rezzed and the item stays.
-        let consumed = frame
-            .rez_from_inventory(
-                owner,
-                rez(
-                    item(asset_id, PERM_ALL_AND_EXPORT),
-                    RezAsset::Data(linked_asset),
-                ),
-            )
-            .unwrap()
-            .blocking_wait()
-            .unwrap()
-            .consumed;
-        assert!(!consumed, "the scene cannot add a linkset yet");
-        wait_frames(&frame, 2);
-        assert!(frame.objects.runtime_ids().is_empty());
-        assert!(agent_alerts().is_empty(), "a refusal sends no alert");
     }
 
     /// Q73: the rez queue is the Ferroan bound (`region.inventory-rez-jobs`):

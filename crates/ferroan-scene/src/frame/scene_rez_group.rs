@@ -1,0 +1,187 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q851: one planned rez group of several parts, installed while the region
+//! runs.
+//!
+//! The pin's door is `InventoryAccessModule.RezObject`'s placement loop
+//! (944–1135 at Pin10 `7dbaf74dd6`): for every group `Scene.GetObjectsToRez`
+//! returned (`Scene.Inventory.cs` 3138–3225), `ResetIDs` (1082), `SetGroup`
+//! (1099), the position write (1110), then `Scene.AddNewSceneObject(group,
+//! true, false)` (1111) — one call for the whole group, however many parts it
+//! holds — and, off the attachment branch, `CreateScriptInstances` (1114),
+//! `ResumeScripts` (1115) and `ScheduleGroupForUpdate(PrimUpdateFlags
+//! .FullUpdatewithAnimMatOvr)` (1117). The plan half of that lives in
+//! [`crate::inventory_rez`], which walks every part; what was missing was the
+//! insert half, and [`Scene::rez_inventory`] refused a group of more than one
+//! part until Q851.
+//!
+//! The insert is the way the other two post-startup multi-part routes already
+//! take — `Scene::take_incoming` for a crossing object (Q78) and
+//! [`oar_objects_place`](super::oar_objects::Scene::oar_objects_place) for an
+//! archive — because the pin reaches all three through the same
+//! `SceneGraph.AddSceneObject` (444–534) and the same
+//! `SceneObjectGroup.AttachToScene` (2378–2412):
+//!
+//! * `SceneGraph.AddSceneObject` clamps every part's scale (473–487) and
+//!   `AttachToScene` allocates the local ids — the root first, then the
+//!   children in `PartsInLinkOrder` — with each child's `ParentID` the new
+//!   root's (2378–2412), which is the id block below;
+//! * the physics bodies come from one mark on the root:
+//!   `SceneObjectGroup.ApplyPhysicsToParts` (3150–3189) gives a multi-part
+//!   group's children no independent body, and
+//!   [`StoredScene::commit_link`](crate::stored_scene::StoredScene::commit_link)
+//!   stamps the root dirty, so [`sync_prim_bodies`](super::run::Scene::sync_prim_bodies)
+//!   builds the one compound from `physics_prims(root)`, which walks every
+//!   member;
+//! * the client updates are one schedule per part, flushed in link order:
+//!   `ScheduleGroupForUpdate` (4096–4115) marks the root and every child and
+//!   `SceneObjectGroup.Update` sends `RootPart` first and then
+//!   `PartsInLinkOrder`. [`link::plan_arrival`] is that schedule with the
+//!   `FullUpdatewithAnimMatOvr` word, and
+//!   [`Scene::offer_scheduled`](super::scene_linkset_data_write_read::Scene::offer_scheduled)
+//!   sends it, one full update per part, to every open viewer at once;
+//! * persistence needs no call of its own: the committed group is a runtime
+//!   linkset root, which [`StoredScene::live_roots`] yields and
+//!   [`crate::persist::save_groups`] writes part by part keyed by the part
+//!   `uuid` with the root's group id, so the group is there after a restart.
+//!
+//! Two divergences from the single-part rez, both in favour of the pin's own
+//! 1117 schedule and both recorded in [docs/found/Q851.md](../../../../docs/found/Q851.md):
+//! the group takes its offer word from [`link::plan_arrival`] rather than
+//! from [`rezzed_update_flags`](crate::stored_scene::rezzed_update_flags), and
+//! no delayed second offer is queued on `rez_follow`, which the single-part
+//! path uses for a viewer that already took the first block. The pin sends one
+//! schedule per group here too, and the stored queue word differs from the
+//! schedule's only in the material-override bit, which
+//! [`StoredScene::request_update`](crate::stored_scene::StoredScene::request_update)
+//! recomputes from the part's render materials whenever a viewer asks.
+//!
+//! An attachment of several parts comes through the same door:
+//! `GetObjectsToRez`'s `isAttachment` arm (3141–3166) reads the part list
+//! exactly as the plain arm does, so a linked asset rezzed into a hand is one
+//! group of several parts, and the seat takes the root. The pin refuses a
+//! *coalesced* asset for an attachment (`InventoryAccessModule.cs`
+//! 917–922, "You can't attach multiple objects to one spot"), which
+//! [`crate::inventory_rez::plan_rez`] already answers; a single linked asset
+//! is not that case and is seated here.
+
+use super::*;
+
+impl Scene {
+    /// One planned rez group of several parts, installed as a runtime linkset
+    /// and offered to every open viewer at once (Q851).
+    ///
+    /// `seeds` takes the `on_rez` seeds of **every** part's task inventory, in
+    /// the group's part order and each part's own inventory order: the pin's
+    /// `CreateScriptInstances` (`SceneObjectGroup.Inventory.cs` 63–82) loops
+    /// all parts and each part's `CreateScriptInstances`
+    /// (`SceneObjectPartInventory.cs` 369–388) loops that prim's script items.
+    /// The worker starts them through [`TerrainFrame::start_rez_script`] after
+    /// this answer, naming the part `uuid` the seed carries.
+    ///
+    /// The answer is the pin's own: `false` is `AttachObjectInternal`
+    /// (1359–1374) refusing, which leaves the answer null, the item unclaimed
+    /// and the group lifted again.
+    pub(super) fn rez_linked_group(
+        &mut self,
+        agent: Uuid,
+        group: ObjectGroup,
+        selected: bool,
+        attachment: Option<inventory_rez::AttachmentRez>,
+        seeds: &mut Vec<RegionScriptItem>,
+    ) -> bool {
+        let ObjectGroup {
+            from_item_id,
+            rez_parameter,
+            mut parts,
+        } = group;
+        // `plan_rez` skips a group with no root, so this never fires; the shape
+        // keeps the answer total.
+        if parts.is_empty() {
+            return true;
+        }
+
+        // `AddSceneObject`'s `m_clampPrimSize` loop (SceneGraph.cs 473–487)
+        // clamps every part's scale, and `AttachToScene`'s `ApplyPhysics` →
+        // `AddToPhysics` → `ClampScale` (SceneObjectPart.cs 5039–5042) clamps
+        // the parts that receive an actor; `clamp_new_part` is that pair. The
+        // region's object bound is not spent here: the plan already asked
+        // `CanRezObject` for the whole rez's part count, and a second spend
+        // would report `region.objects` twice for one refusal.
+        for part in parts.iter_mut() {
+            self.objects.clamp_new_part(part);
+        }
+
+        // `AttachToScene` (SceneObjectGroup.cs 2378–2412) allocates the local
+        // ids: the root first, whose `ParentID` takes 0, then the children in
+        // `PartsInLinkOrder`'s stable order, each child's `ParentID` the new
+        // root's.
+        let mut order: Vec<usize> = (1..parts.len()).collect();
+        order.sort_by_key(|&index| parts[index].link_num);
+        let root_id = self.local_ids.allocate();
+        parts[0].local_id = root_id;
+        parts[0].parent_id = 0;
+        for &index in &order {
+            parts[index].local_id = self.local_ids.allocate();
+            parts[index].parent_id = root_id;
+        }
+
+        // `ScheduleGroupForUpdate(PrimUpdateFlags.FullUpdatewithAnimMatOvr)`
+        // (1117), which `ScheduleGroupForUpdate` (4096–4115) skips whole while
+        // no client is connected.
+        let watching = self.viewers.keys().any(|viewer| self.is_open(viewer));
+        let schedules = link::plan_arrival(&parts, watching);
+
+        // `AddNewSceneObject` (1111) with `sendClientUpdates` false, so the
+        // commit installs the group and offers nothing; the root takes the
+        // `Rezzed` stamp `commit_duplicate` writes for a group the region made
+        // this session, and the selection the packet asked for lands on the
+        // root after the commit, as the duplicate path's does.
+        let meta = (from_item_id, rez_parameter);
+        self.commit_new_group(&parts, &schedules, meta);
+        self.objects.stamp_rezzed(root_id);
+        if selected {
+            self.objects.set_selected(root_id, true);
+        }
+
+        for part in &parts {
+            for item in &part.items {
+                if item.inv_type == INV_TYPE_LSL {
+                    seeds.push(RegionScriptItem {
+                        item_id: item.item_id,
+                        part_id: part.uuid,
+                        asset_id: item.asset_id,
+                    });
+                }
+            }
+        }
+
+        // `InventoryAccessModule.cs` 1092–1095's `else` arm and 1119–1120's
+        // add with `sendClientUpdates` false: the comment at 1101–1107 is that
+        // scheduling a full update here makes some clients fail to display the
+        // attachment, because the seat sends the group's own update later. So
+        // the attachment arm takes no offer, as the single-part arm above it
+        // does, and the pin's 1114 `CreateScriptInstances` sits inside
+        // `if (!attachment)`: the seeds ride the attach's own `resumeScripts`
+        // instead (Q571e).
+        let Some(attachment) = attachment else {
+            self.offer_scheduled(&parts, &schedules);
+            return true;
+        };
+        self.objects.set_from_item(root_id, from_item_id);
+        if !self.attach_object_internal(
+            agent,
+            root_id,
+            attachment.point,
+            false,
+            true,
+            true,
+            attachment.append,
+        ) {
+            self.lift_failed_attachment(agent, root_id);
+            return false;
+        }
+        true
+    }
+}
