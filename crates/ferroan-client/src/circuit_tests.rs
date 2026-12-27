@@ -4221,6 +4221,132 @@ async fn a_server_within_region_spec_lands_like_the_viewer_s() {
     assert_eq!(*shared.lock().unwrap(), [40.0, 200.0, 30.0]);
 }
 
+/// Q511c's script door on the circuit side, and the one server-teleport spec
+/// that is a packet and not a run. `ScenePresence.LocalTeleport`
+/// (`ScenePresence.cs` 1988 at Pin10 `7dbaf74dd6`) calls
+/// `ControllingClient.SendLocalTeleport(newpos, lookat, tpflags)` and nothing
+/// else, and `LLClientView.SendLocalTeleport` (2242-2256) puts one
+/// `TeleportLocal` on `ThrottleOutPacketType.Task` - the queued category, which
+/// is what [`State::enqueue_task`] is and why the pin's own comment there says
+/// so. The `TeleportStart` in front of the pair
+/// `a_server_within_region_spec_lands_like_the_viewer_s` asserts belongs to
+/// `EntityTransferModule.TeleportAgentWithinRegion` (752), the viewer's door,
+/// and `LocalTeleport` never reaches the entity-transfer module, so this spec
+/// sends the local packet **alone**: the `vec![TeleportLocal::ID]` below is the
+/// one assertion here that separates the two doors on the wire, and a start in
+/// that list would mean the script door had been given the module's packet. The
+/// seat's own pose and the region's shared pose both follow the position the
+/// frame already wrote, and the flags are the pin's flying word, `ViaLocation`
+/// and `IsFlying` together (1962-1964) - the word 8208 the `door-moved` row of
+/// `fixtures/land-restriction/land-restriction.txt` records.
+#[tokio::test]
+async fn a_server_local_teleport_spec_sends_the_local_packet_alone() {
+    use ferroan_protocol::msgs::TeleportLocal;
+    let region = crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0]);
+    let shared = region.position.clone();
+    let (mut state, expect, io) = seated_teleport(region);
+    let places = Arc::new(Mutex::new(HashMap::new()));
+    state.login_scene = Some(recording_scene(Arc::clone(&places)));
+    let flags = crate::teleport::VIA_LOCATION | crate::teleport::IS_FLYING;
+    let command =
+        ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::RequestLocalTeleport {
+            position: [40.0, 200.0, 30.0],
+            look_at: [1.0, 0.0, 0.0],
+            flags,
+        });
+    state
+        .server_teleport_command(&io, peer(), &expect, command)
+        .await
+        .unwrap();
+    release_throttled(&mut state, &io).await;
+    assert_eq!(message_ids(&io), vec![TeleportLocal::ID]);
+    let bytes = io.sent.lock().unwrap().last().unwrap().clone();
+    let packet = parse_packet(&bytes).unwrap();
+    let local = packet.decode::<TeleportLocal>().unwrap();
+    assert_eq!(local.info.agent_id, expect.agent_id);
+    assert_eq!(local.info.location_id, crate::teleport::LOCATION_ID);
+    assert_eq!(local.info.position.to_array(), [40.0, 200.0, 30.0]);
+    assert_eq!(local.info.look_at.to_array(), [1.0, 0.0, 0.0]);
+    assert_eq!(local.info.teleport_flags, flags);
+    assert_eq!(state.arrival.position, [40.0, 200.0, 30.0]);
+    assert_eq!(state.arrival.look_at, [1.0, 0.0, 0.0]);
+    assert_eq!(*shared.lock().unwrap(), [40.0, 200.0, 30.0]);
+}
+
+/// The pending-teleport bound on this door, and the silence of its refusal.
+/// `osLocalTeleportAgent` is a script call, so a script can make it in a loop
+/// and the queued task list would otherwise grow without limit; the pin sets no
+/// bound and Ferroan does, at the same count the viewer's door uses, reporting
+/// through `udp.pending-teleports`. Two things separate this refusal from
+/// `teleport_to`'s and both are asserted here.
+///
+/// First, the count is taken by [`State::enqueue_task`], which increments for
+/// any `TeleportLocal` it is handed and not by `teleport_to`, so the bound does
+/// fire on this door: the first spec takes it to one and the two hundred and
+/// fifty-sixth to the cap, and a door whose enqueue were dropped would answer
+/// zero on the first assertion rather than passing silently.
+///
+/// Second, the refusal sends **nothing**, where the viewer's door answers a
+/// `TeleportFailed` packet synchronously and would show up in `io.sent` at
+/// once. The frame has already written the pose when the spec arrives, so the
+/// viewer's next terse update puts it right and a refusal here has nothing to
+/// correct; a packet would be a claim the avatar did not move that the viewer
+/// would then have to be told was false.
+#[tokio::test]
+async fn a_local_teleport_past_the_bound_is_refused_without_a_packet() {
+    let region = crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0]);
+    let (mut state, expect, io) = seated_teleport(region);
+    let places = Arc::new(Mutex::new(HashMap::new()));
+    state.login_scene = Some(recording_scene(Arc::clone(&places)));
+    let sent_before = io.sent.lock().unwrap().len();
+    let queued_before = state.pending_task.len();
+    let command = || {
+        ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::RequestLocalTeleport {
+            position: [40.0, 200.0, 30.0],
+            look_at: [1.0, 0.0, 0.0],
+            flags: crate::teleport::VIA_LOCATION,
+        })
+    };
+    state
+        .server_teleport_command(&io, peer(), &expect, command())
+        .await
+        .unwrap();
+    assert_eq!(
+        state.pending_teleports, 1,
+        "the first spec did not take the bound on this door"
+    );
+    for _ in 1..MAX_PENDING_TELEPORTS {
+        state
+            .server_teleport_command(&io, peer(), &expect, command())
+            .await
+            .unwrap();
+    }
+    assert_eq!(state.pending_teleports, MAX_PENDING_TELEPORTS);
+    assert_eq!(
+        state.pending_task.len(),
+        queued_before + MAX_PENDING_TELEPORTS
+    );
+    state
+        .server_teleport_command(&io, peer(), &expect, command())
+        .await
+        .unwrap();
+    assert_eq!(
+        state.pending_teleports, MAX_PENDING_TELEPORTS,
+        "the bound did not hold on the door a script can loop"
+    );
+    assert_eq!(
+        state.pending_task.len(),
+        queued_before + MAX_PENDING_TELEPORTS,
+        "the refused spec was queued anyway"
+    );
+    assert_eq!(
+        io.sent.lock().unwrap().len(),
+        sent_before,
+        "the refusal sent a packet; the viewer's door answers a TeleportFailed \
+         here and this one answers nothing"
+    );
+}
+
 /// Q482c: the pair a server `WithinRegion` spec lands is the pair of
 /// datagrams C# wrote for the same leg. `fixtures/script-teleport/
 /// neighbour.cap` is the neighbour region of a pinned C# run at Pin10
