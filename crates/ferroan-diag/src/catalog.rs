@@ -505,6 +505,15 @@ pub const REGION_SAVE_LLSD: &str = "region.save-llsd";
 /// and has none yet, so the request is refused and reported rather than saved
 /// somewhere else. Configured 0 — nothing is served.
 pub const REGION_SAVE_TASK_REQUESTS: &str = "region.save-task-requests";
+/// The transport's own read bound on a saved item's uploader path
+/// (`SAVE_BODY_LIMIT`, `crates/ferroan-client/src/caps.rs`), 16 MiB and charged
+/// under the route `uploader` (Q857). The pin carries the limit on the handler
+/// instead, so the transport has to hand the handler a body past `MaxDataSize`
+/// for the handler to be the one that refuses it; that refusal is
+/// `region.save-upload-bytes`. `region.cap-body-bytes` is every other
+/// capability POST, including an ordinary inventory completion on the same
+/// route.
+pub const REGION_SAVE_BODY_BYTES: &str = "region.save-body-bytes";
 pub const REGION_CAP_BODY_BYTES: &str = "region.cap-body-bytes";
 /// The seed and event-queue poll request body (`SEED_BODY_LIMIT`,
 /// `crates/ferroan-client/src/caps.rs`), charged under the routes `seed` and
