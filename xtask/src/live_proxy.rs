@@ -164,17 +164,28 @@ impl Proxies {
     }
 }
 
-/// A localhost port with nothing bound.
+/// A localhost port with nothing listening, and the socket that keeps it so.
 ///
-/// Chosen after the proxy listeners. Binding port 0 and dropping the socket
-/// leaves a port a connect refuses on Linux, macOS and Windows. `taken` are
-/// the listen ports and any closed ports already chosen; the result is none
-/// of them. Nothing after this may bind port 0: that bind can be given the
-/// port, which is the #297 race. A socket that is held and never listens is
-/// not a closed port, because macOS does not refuse that connect.
+/// Chosen after the proxy listeners. `taken` are the listen ports and any
+/// closed ports already chosen; the result is none of them.
+///
+/// The number used to be a bind of port 0 whose socket was dropped, and an
+/// operating system offers a dropped number to the next bind: another test of
+/// this binary, or another process on a busy host (#297's race). Whoever takes
+/// it is listening, so the proxy's connect succeeds and the refusal the harness
+/// is about to ask for never arrives — a connection left in that listener's
+/// backlog ends at the reply deadline and reads as something else. Holding the
+/// socket shuts both doors: a socket that bound and never listens answers a
+/// connect with a refusal, and no other bind is given the number while it is
+/// held. [`ClosedUpstream::refused`] asks this host what a held port answers
+/// and keeps the holder only where the answer is a refusal, so a host that
+/// answers otherwise falls back to the dropped socket and loses nothing it had.
 #[cfg(test)]
 pub(crate) struct ClosedUpstream {
     address: SocketAddr,
+    /// The bound socket, held until the run that drew it is over. `None` only
+    /// where this host does not refuse a connect to it.
+    hold: Option<tokio::net::TcpSocket>,
 }
 
 #[cfg(test)]
@@ -184,16 +195,33 @@ impl ClosedUpstream {
             let socket = tokio::net::TcpSocket::new_v4().unwrap();
             socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
             let address = socket.local_addr().unwrap();
-            drop(socket);
-            if !taken.contains(&address) {
-                return Self { address };
+            if taken.contains(&address) {
+                continue;
             }
+            // A refusal comes back at once from the loopback. The wait is short
+            // and is only ever spent on a host that does not refuse, where the
+            // draw falls back to the dropped socket.
+            let hold = if Self::refused(address, Duration::from_secs(1)) {
+                Some(socket)
+            } else {
+                drop(socket);
+                None
+            };
+            return Self { address, hold };
         }
         panic!("closed upstream collided with a proxy listen port");
     }
 
     pub(crate) fn address(&self) -> SocketAddr {
         self.address
+    }
+
+    /// Whether a connect to `address` is refused here, within `wait`.
+    fn refused(address: SocketAddr, wait: Duration) -> bool {
+        matches!(
+            std::net::TcpStream::connect_timeout(&address, wait),
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused
+        )
     }
 }
 
@@ -238,7 +266,8 @@ mod tests {
             .collect();
         // Two upstreams with nothing listening: one the harness is stopping,
         // one that is meant to be up. Listeners are bound first. Each closed
-        // port is a bind of port 0 that is dropped, and it is not a listen port.
+        // port is a bind of port 0 held by a socket that never listens, so it
+        // is not a listen port and no other draw is given it.
         let (listeners, closed) = listeners_and_closed(2);
         let stopped = closed[0].address();
         let up = closed[1].address();

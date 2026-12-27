@@ -3960,11 +3960,29 @@ mod tests {
              would have run, not the seed's"
         );
 
-        // Nobody was pushed: the write's tail has no fan-out, and the feed of
-        // an open viewer holds nothing after the job is done.
-        assert!(
-            feed.take_avatar_packets(usize::MAX).is_empty(),
-            "viewers already in the region are not pushed"
+        // Nobody was pushed: the write's tail has no fan-out. The feed is not
+        // otherwise empty and cannot be made so. `ferroan-scene`'s reporter
+        // sends every open viewer a sim-stats packet on a timer of its own
+        // (`SimStatsReporter.cs` 185-189, three seconds), and the poll above
+        // waits on the worker's row rather than on a beat, so on a host busy
+        // enough for that poll to outlast one beat the feed carries the beat's
+        // packets beside whatever the write left. Asking for an empty feed
+        // therefore reddened on the host's clock and not on the write.
+        //
+        // What the write's tail owes is narrower and is still asked exactly: no
+        // packet of any kind other than that beat arrived. The beat is the one
+        // packet kind `frame.rs` lists as falling on a timer and never on an
+        // arrival or a request, so a packet that is neither is a fan-out this
+        // test must see, whatever the clock did.
+        let pushed: Vec<AvatarPacket> = feed.take_avatar_packets(usize::MAX);
+        let fan_out = pushed
+            .iter()
+            .filter(|packet| !matches!(packet, AvatarPacket::SimStats(_)))
+            .count();
+        assert_eq!(
+            fan_out, 0,
+            "viewers already in the region are not pushed: {fan_out} packet(s) \
+             of a kind the beat does not send"
         );
 
         // The (203) reply reads the same model the write moved: the stored

@@ -1206,21 +1206,68 @@ mod tests {
         }
     }
 
-    /// A port with nothing bound. `excluded` are listeners already bound.
-    /// Bind port 0 and drop it; the result is none of them. A connect is
-    /// refused on Linux, macOS and Windows. Do not bind port 0 after this:
-    /// that bind can be given the port (the #297 race). A socket held and
-    /// never listened on is not a closed port, because macOS does not refuse
-    /// that connect.
-    fn closed_port(excluded: &[SocketAddr]) -> SocketAddr {
+    /// A port with nothing listening, and the socket that keeps it so.
+    ///
+    /// The number this family asks for used to be a bind of port 0 whose
+    /// socket was dropped, and an operating system offers a dropped number to
+    /// the next bind: another test of this binary, or another process on a host
+    /// busy enough to interleave the two (#297's race). Whoever takes it is
+    /// listening, so the proxy's connect succeeds and the refusal the test
+    /// names never arrives. A connection left waiting in that listener's
+    /// backlog ends at the reply deadline and reads as `UnexpectedEof`, and one
+    /// that is accepted and closed reads the same, so the proxy fails for a
+    /// reason that is not the one under test.
+    ///
+    /// Holding the socket shuts both doors. A socket that bound and never
+    /// listens answers a connect with a refusal, and no other bind is given the
+    /// number while it is held, so the port stays closed for the whole exchange
+    /// and for every test that runs after this one. [`ClosedPort::refused`]
+    /// asks this host what a held port answers and keeps the holder only where
+    /// the answer is a refusal; a host that answers otherwise falls back to the
+    /// dropped socket, which is the shape this helper had, so no host loses a
+    /// check it already had.
+    struct ClosedPort {
+        address: SocketAddr,
+        /// The bound socket, held until the test that drew it is over. `None`
+        /// only where this host does not refuse a connect to it.
+        hold: Option<tokio::net::TcpSocket>,
+    }
+
+    impl ClosedPort {
+        fn address(&self) -> SocketAddr {
+            self.address
+        }
+
+        /// Whether a connect to `address` is refused here, within `wait`.
+        ///
+        /// A refusal comes back at once from the loopback. The wait is short
+        /// and only ever spent on a host that does not refuse, where the draw
+        /// falls back to the dropped socket; it is not a bound on anything that
+        /// comes from outside.
+        fn refused(address: SocketAddr, wait: Duration) -> bool {
+            matches!(
+                std::net::TcpStream::connect_timeout(&address, wait),
+                Err(error) if error.kind() == io::ErrorKind::ConnectionRefused
+            )
+        }
+    }
+
+    /// A closed port that is none of `excluded`, the listeners already bound.
+    fn closed_port(excluded: &[SocketAddr]) -> ClosedPort {
         for _ in 0..32 {
             let socket = tokio::net::TcpSocket::new_v4().unwrap();
             socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
             let address = socket.local_addr().unwrap();
-            drop(socket);
-            if !excluded.contains(&address) {
-                return address;
+            if excluded.contains(&address) {
+                continue;
             }
+            let hold = if ClosedPort::refused(address, Duration::from_secs(1)) {
+                Some(socket)
+            } else {
+                drop(socket);
+                None
+            };
+            return ClosedPort { address, hold };
         }
         panic!("closed port collided with a proxy listener");
     }
@@ -1229,7 +1276,10 @@ mod tests {
     async fn a_refused_upstream_that_is_meant_to_be_up_fails_the_proxy() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let listen = listener.local_addr().unwrap();
-        let upstream = closed_port(&[listen]);
+        // Held for the length of the test: the port stays refused while the
+        // proxy connects to it, and no later draw in this binary is given it.
+        let closed = closed_port(&[listen]);
+        let upstream = closed.address();
         let (address, status, task, path) = track(listener, upstream, Duration::from_secs(1));
         assert_ne!(address, upstream);
         assert!(request(address).await.is_empty());

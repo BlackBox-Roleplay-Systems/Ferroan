@@ -157,47 +157,132 @@ fn ini(port: u16, gatekeeper: bool) -> String {
     )
 }
 
-/// Write the ini, spawn the process and wait for the listener, refusing the
-/// child's own stderr into the panic when it died first.
+/// How many times a start is attempted before the child's own output is the
+/// failure. The count `service_ports.rs` carries and for the same reason: a
+/// number this process has not handed to another of its tests can refuse only
+/// because a process outside this one took it between the handout and the
+/// child's bind, and a fresh draw answers that.
+const START_ATTEMPTS: usize = 5;
+
+/// How long one attempt waits for the process to name the port.
+const LISTENER_WAIT: Duration = Duration::from_secs(60);
+
+/// The file the process's stdout goes to: its INFO lines, and so the one line
+/// that says the process bound a port.
+const LINES: &str = "stdout";
+
+/// The file the process's stderr goes to: the refusal a child that would not
+/// start writes, because the listener binds once every store has opened.
+const ERRORS: &str = "robust.stderr";
+
+/// Write the ini, spawn the process and wait for the process's own line saying
+/// it opened the port, retrying a start the child refused on a fresh draw.
+///
+/// The wait is for the child's account of a port and not for an answer, which
+/// is what `service_ports.rs` does and why. [`free_port`] releases the number
+/// it draws, so a process outside this one can hold it between the handout and
+/// the child's bind, and a loop that polls the port alone is satisfied by that
+/// stranger: the test then posts its request to the stranger and reads whatever
+/// the stranger does with it, which on a busy host is a reset while reading.
+/// The line each listener writes names the address and the port it bound, is
+/// written after the bind and is flushed as it is written, so the wait reads
+/// those lines instead. A child that could not bind writes a refusal and ends
+/// rather than naming a port, and the next attempt draws a fresh number.
 fn serve(tag: &str, gatekeeper: bool) -> (ChildGuard, SocketAddr, TempDir) {
     let dir = TempDir::new(tag);
-    let port = free_port();
-    fs::write(
-        dir.path("OpenSim.Server.GridServer.ini"),
-        ini(port, gatekeeper),
-    )
-    .unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_ferroan-robust"))
-        .current_dir(&dir.0)
-        .env_remove("LOGDIR")
-        .stdout(Stdio::null())
-        .stderr(Stdio::from(
-            fs::File::create(dir.path("robust.stderr")).unwrap(),
-        ))
-        .spawn()
+    let mut refusal = String::new();
+    for _ in 1..=START_ATTEMPTS {
+        let port = free_port();
+        fs::write(
+            dir.path("OpenSim.Server.GridServer.ini"),
+            ini(port, gatekeeper),
+        )
         .unwrap();
-    let mut child = ChildGuard(child);
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        if TcpStream::connect(addr).is_ok() {
-            break;
+        // Both streams are captured whichever one the failure message reads:
+        // the wait needs the process's own listener line, which goes to stdout,
+        // and the refusal a child that would not start writes goes to stderr.
+        let lines = fs::File::create(dir.path(LINES)).unwrap();
+        let errors = fs::File::create(dir.path(ERRORS)).unwrap();
+        let child = Command::new(env!("CARGO_BIN_EXE_ferroan-robust"))
+            .current_dir(&dir.0)
+            .env_remove("LOGDIR")
+            .stdout(Stdio::from(lines))
+            .stderr(Stdio::from(errors))
+            .spawn()
+            .unwrap();
+        let mut child = ChildGuard(child);
+        let outcome = opened_in_time(&dir, port, &mut child);
+        match outcome {
+            Ok(()) => {
+                let addr = SocketAddr::from(([127, 0, 0, 1], port));
+                return (child, addr, dir);
+            }
+            Err(text) => {
+                // The child refused the port and is on its way out. Kill it
+                // before the next attempt writes over the files it is read
+                // back from, then draw a fresh number and start again.
+                drop(child);
+                refusal = text;
+            }
         }
+    }
+    panic!("{refusal}");
+}
+
+/// Wait for the process to say it opened this port, and for it to still be
+/// running when that line arrives.
+///
+/// The error is what a start gives up on: the child's exit and the output it
+/// wrote before it went, which is the refusal a child that could not bind a
+/// listener leaves behind.
+fn opened_in_time(dir: &TempDir, port: u16, child: &mut ChildGuard) -> Result<(), String> {
+    let deadline = Instant::now() + LISTENER_WAIT;
+    loop {
         if let Some(status) = child.0.try_wait().unwrap() {
-            let mut stderr = String::new();
-            fs::File::open(dir.path("robust.stderr"))
-                .unwrap()
-                .read_to_string(&mut stderr)
-                .unwrap();
-            panic!("the process exited before serving ({status}): {stderr}");
+            return Err(exited(dir, status, &format!("opening the port {port}")));
+        }
+        if opened(dir, port) {
+            break;
         }
         assert!(
             Instant::now() < deadline,
-            "the process never opened the root's port {port}"
+            "the process never opened the port {port}"
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    (child, addr, dir)
+    // The port is named by the process's own line for it, and the child has to
+    // still be running: it binds before it serves, so a child that could not
+    // bind is on its way out and a port answering may be another's.
+    match child.0.try_wait().unwrap() {
+        Some(status) => Err(exited(dir, status, "keeping the port it had opened")),
+        None => Ok(()),
+    }
+}
+
+/// Whether the process has written the line saying it bound this port.
+///
+/// The line names the address and the port, is written after the bind, and is
+/// flushed as it is written, so it is the process's own account of a port it
+/// holds. A port that answers is not: any process outside this one can hold it.
+fn opened(dir: &TempDir, port: u16) -> bool {
+    let Ok(lines) = fs::read_to_string(dir.path(LINES)) else {
+        return false;
+    };
+    let named = format!("{},", SocketAddr::from(([127, 0, 0, 1], port)));
+    lines
+        .lines()
+        .any(|line| line.contains("listener on") && line.contains(&named))
+}
+
+/// A child that is no longer running: its exit and the output it wrote before
+/// it went, read back from the files its streams were pointed at.
+fn exited(dir: &TempDir, status: std::process::ExitStatus, what: &str) -> String {
+    let output = |name: &str| fs::read_to_string(dir.path(name)).unwrap_or_default();
+    format!(
+        "the process exited before {what} ({status}): stdout {} stderr {}",
+        output(LINES),
+        output(ERRORS)
+    )
 }
 
 /// One POST of `body` to the root as XML-RPC, and the reply's head and body.
