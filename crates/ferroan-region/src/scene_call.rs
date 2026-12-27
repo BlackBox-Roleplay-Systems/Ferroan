@@ -255,6 +255,17 @@ pub(super) fn scene_call_with_address(
             // there is no gate to ask and no staff state to ask it with.
             SceneAnswer::Ready(Err(SceneRefused))
         }
+        SceneCall::EstateRestart(_)
+        | SceneCall::EstateTeleportHomeOne { .. }
+        | SceneCall::EstateTeleportHomeAll => {
+            // Q726's three estate commands keep the match exhaustive the same
+            // way: the login-scene closure routes `restart` to the restart
+            // worker's schedule and the two home raises to
+            // `ferroan_region::estate`'s home methods, each behind the pin's
+            // `CanIssueEstateCommand` gate; an arm reached directly has no gate
+            // to ask and no staff state to ask it with, so it refuses.
+            SceneAnswer::Ready(Err(SceneRefused))
+        }
         SceneCall::Read => answered(frame.presence(agent), |stored| {
             Ok(stored.map_or(SceneReply::Missing, pose_reply))
         }),
@@ -282,6 +293,12 @@ pub(super) fn scene_call_with_address(
             Ok(SceneReply::Departure(departure))
         }),
         SceneCall::Places(ids) => answered(frame.chat_positions(&ids), |places| {
+            Ok(SceneReply::Places(places))
+        }),
+        // Q836's viewer chat: the listen match and the pose lookup in one
+        // round trip, the match first, so the script hears the line before the
+        // circuit serves the avatars with the poses it answers.
+        SceneCall::ViewerChat(chat, ids) => answered(frame.viewer_chat(chat, &ids), |places| {
             Ok(SceneReply::Places(places))
         }),
         SceneCall::AgentUpdate(update) => queued(frame.agent_update(agent, motion_of(update))),
