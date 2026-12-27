@@ -586,6 +586,15 @@ mod physics_sit;
 // where Q198a's seat maths already is.
 mod scene_stand_pose;
 
+// Q479 (P4.G9.5)'s own module, not a Q795 move: the sit-target row's six handler
+// bodies — the `PrimSetSitTarget` value rules, the `SitTargetAvatar` reads off
+// `Scene::sit_claims`, the `llUnSit` parcel-power test and the `llSitOnLink`
+// experience gate — live in this file's own `impl Scene`, and this file carries
+// the declaration and the six dispatch arms in `Scene::scene_call`, in name
+// order. The sit, the stand and the occupancy are Q198/Q199a/Q199b's; this row
+// binds to them and opens no second one.
+mod scene_sit_target;
+
 // Q795c: the scene's banner groups that moved out of this file's `impl
 // Scene`, one child module per banner. Each holds its own `impl Scene`
 // block for the methods its banner groups, and every method a move took
@@ -22831,6 +22840,22 @@ impl Scene {
             SCENE_LINK_PARTICLE_SYSTEM => self.scene_link_particle_system(call),
             SCENE_GET_LINK_SIT_FLAGS => self.scene_get_link_sit_flags(call),
             SCENE_SET_LINK_SIT_FLAGS => self.scene_set_link_sit_flags(call),
+            // Q479's sit-target row (P4.G9.5): the six sit functions and their
+            // answers. `llSitTarget` and `llLinkSitTarget` write the target
+            // through `ScriptFieldEdit::SitTarget`; the two `llAvatarOn…` calls
+            // read the `SitTargetAvatar` claim `Scene::sit_claims` holds;
+            // `llUnSit` stands the named agent through the region's own stand
+            // path; and `llSitOnLink` answers the pin's experience gate, which
+            // refuses a script no experience was ever bound to. The bodies and
+            // the value rules are the row's own module
+            // `frame/scene_sit_target.rs`, and no body of one lives here. The
+            // arms are in name order.
+            SCENE_AVATAR_ON_LINK_SIT_TARGET => self.scene_avatar_on_link_sit_target(call),
+            SCENE_AVATAR_ON_SIT_TARGET => self.scene_avatar_on_sit_target(call),
+            SCENE_LINK_SIT_TARGET => self.scene_link_sit_target(call),
+            SCENE_SIT_ON_LINK => self.scene_sit_on_link(call),
+            SCENE_SIT_TARGET => self.scene_sit_target(call),
+            SCENE_UN_SIT => self.scene_un_sit(call),
             SCENE_IW_GET_LINK_INVENTORY_KEY => self.scene_get_link_inventory_key(call),
             SCENE_IW_GET_LINK_INVENTORY_CREATOR => self.scene_get_link_inventory_creator(call),
             // Q557's other seven of the row's nine getters, the same
@@ -37891,6 +37916,7 @@ mod tests {
     // carries, as Q532's `ossl_health` and `ossl_health_replay` set.
     mod sit_ranges;
     mod sit_ranges_replay;
+    mod sit_target_replay;
     mod speed_replay;
     mod stand_pose_replay;
     mod status_replay;
