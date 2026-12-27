@@ -17017,10 +17017,14 @@ extern "C" int ferroan_executor_region_inject_unmarked_sleep(FerroanRegion *hand
 // `ResetScript` (785-790), which only enqueues and wakes; the apply runs on
 // the scheduler thread in `ProcessResets` (3019-3031), called from `DoWork`
 // (1365) before `DoTimeslices` — between one slice and the next, never
-// inside a script's own execution. The in-call route is `llResetOtherScript`
-// over `ApiResetScript` (PhloxEngine.cs 2401-2405), and Ferroan already has
-// that one: `ll_reset_script` records the request and force-yields, and the
-// drive's post-dispatch branch runs the same `run_session_reset`.
+// inside a script's own execution. The in-call route is `llResetScript`
+// over `ApiResetScript` (PhloxEngine.cs 2401-2405, LSLSystemAPI.cs 2836),
+// and Ferroan already has that one: `ll_reset_script` records the request
+// and force-yields, and the drive's post-dispatch branch runs the same
+// `run_session_reset`. The pin's `llResetOtherScript` uses the same
+// `ApiResetScript` when this engine holds the other item
+// (`ResetScriptOfAnyEngine`, LSLSystemAPI.cs 2863-2869); one another engine
+// holds it resets from outside (2870-2874), as this row's route does.
 //
 // A session inside a drive is refused, and the refusal names why: the engine
 // asserts no execution in flight (`Script.cpp` 199, `LUAU_ASSERT(!mInExecution)`

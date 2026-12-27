@@ -314,8 +314,9 @@ internal static partial class Program
 
     /// <summary>
     /// A full event queue: 64 <c>touch_start</c> posts, the scheduler's own
-    /// <c>MAX_EVENT_QUEUE_DEPTH</c> (75, checked at 1828), waiting behind a handler
-    /// that sleeps. The reset empties the queue with all 64 and runs none of them
+    /// <c>MAX_EVENT_QUEUE_DEPTH</c> of 64 (PhloxExecutionScheduler.cs 75 defines it,
+    /// 1828 compares against it), waiting behind a handler that sleeps. The reset
+    /// empties the queue with all 64 and runs none of them
     /// (<c>DropPendingEventsLocked</c>, 876-878), and the fresh
     /// <c>state_entry</c> is the default one, so the global is back at its default.
     /// </summary>
