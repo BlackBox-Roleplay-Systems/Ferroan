@@ -3397,7 +3397,10 @@ fn apply_enable_disable(
     // figure either. It runs last, after `UnregisterFromNotifications` (2067) and
     // the kept figures (2066-2068), in the pin's order; nothing here reads the
     // registration, so the order is the pin's rather than Ferroan's need.
-    if was_on && !held.paused && let Some(bridge) = bridge {
+    if was_on
+        && !held.paused
+        && let Some(bridge) = bridge
+    {
         bridge.release_controls(Some(item));
     }
 }
