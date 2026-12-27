@@ -1353,7 +1353,11 @@ pub const PHYSICS_CAMERA_RAY_BACKLOG: &str = "physics.camera-ray-backlog";
 /// some 2,000 of them, and `region.linkset-prims` (10,000) does not fit: every
 /// prim at that cap resting on terrain asks for 10,000, and a region that fills
 /// the post drops the newest delivery it cannot hold and is counted here, which
-/// is the rule [`PHYSICS_CONTACTS`] states for the ring behind it.
+/// is the rule [`PHYSICS_CONTACTS`] states for the ring behind it. A post that
+/// is closed rather than full — the region's handle was dropped while the worker
+/// ran a heartbeat the region had already posted — drops its deliveries in
+/// silence and is not counted here: nobody is left to read them and no overflow
+/// happened.
 pub const PHYSICS_COLLISION_DELIVERIES: &str = "physics.collision-deliveries";
 pub const PHYSICS_MAX_BODIES: &str = "physics.max-bodies";
 /// Entries one material-setter batch may carry: the scene's box slots.

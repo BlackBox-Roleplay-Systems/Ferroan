@@ -116,9 +116,13 @@ pub const REQUEST_QUEUE: usize = 256;
 /// rests on terrain. So this depth covers a region of some 2 000 resting prims and
 /// the whole 10 000-prim cap does not fit: a region that fills the post drops the
 /// newest delivery and is counted under `physics.collision-deliveries`, the same
-/// rule the contact ring behind this one states. The pin has no leg to fill — its
-/// `DispatchContacts` reaches the part door synchronously — so the drop is
-/// Ferroan's own and the price of the frame and the worker being two threads.
+/// rule the contact ring behind this one states. A post that is closed rather
+/// than full — the region's handle was dropped while this worker ran a heartbeat
+/// the region had already posted — drops its deliveries in silence, because
+/// nobody is left to read them and no overflow happened. The pin has no leg to
+/// fill — its `DispatchContacts` reaches the part door synchronously — so the
+/// drop is Ferroan's own and the price of the frame and the worker being two
+/// threads.
 pub const COLLISION_DELIVERIES: usize = 2048;
 
 std::thread_local! {
@@ -3666,11 +3670,20 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
             // region whose worker has stopped reads nothing. A full post drops the
             // newest delivery — the one the frame would have read last — and the
             // count is reported once for the heartbeat, the shape
-            // `PHYSICS_CONTACTS` gives the contact ring behind this one.
+            // `PHYSICS_CONTACTS` gives the contact ring behind this one. A closed
+            // post is not an overflow and is not counted: [`Physics::drop`] sets
+            // the stop flag, detaches this thread and takes the receiving half
+            // with it, and a heartbeat the region had already posted still runs
+            // to this send loop against a receiver that is gone. Nobody will read
+            // those deliveries — the region went away with its frame — so they
+            // are dropped in silence, the same distinction `Share::camera_ray`
+            // and `Share::try_post` draw between a full post and a closed one.
             let mut dropped = 0u64;
             for send in dispatched.sends {
-                if engine.collision_sink.try_send(send).is_err() {
-                    dropped += 1;
+                match engine.collision_sink.try_send(send) {
+                    Ok(()) => {}
+                    Err(TrySendError::Full(_)) => dropped += 1,
+                    Err(TrySendError::Disconnected(_)) => {},
                 }
             }
             if dropped > 0 {
@@ -4314,6 +4327,91 @@ mod tests {
             refused_at.saturating_duration_since(started) < Duration::from_secs(2),
             "{:?}",
             started.elapsed()
+        );
+    }
+
+    /// Q842b1, first-pass fix: a region dropped while a heartbeat it had
+    /// posted is still running must not report the delivery bound. `Drop` sets
+    /// the stop flag, detaches this thread and takes the post's receiving half
+    /// with it, and the heartbeat already posted runs to its send loop against
+    /// a closed channel: the resting wood box below wants contact events, so
+    /// that heartbeat's dispatch builds its delivery exactly as the scene
+    /// test's twelve heartbeats do, and the delivery meets `Disconnected`. The
+    /// region is gone, nobody will read the post, and no overflow happened —
+    /// only a full post drops and counts. The warm-up beats prove the setup
+    /// delivers before the drop, so this test reddens on an implementation
+    /// that counts the closed post too: the false `physics.collision-deliveries`
+    /// report is the only thing the two implementations differ in.
+    #[test]
+    fn a_region_dropped_mid_heartbeat_reports_no_delivery_overflow() {
+        let config = Config::parse("[Jolt]\nPhysicsStepRate = 0").expect("the ini parses");
+        let dt = 1.0 / 11.0f32;
+        let physics = Physics::start(&config, dt).expect("physics");
+        physics
+            .set_scene_terrain(&vec![25.0; 256 * 256])
+            .expect("the terrain");
+        // The box rests 5 cm above the level map and settles inside the window:
+        // a box resting on terrain is the ground-only set the tracker never
+        // throttles, one delivery per heartbeat, the rate the bound is sized on.
+        physics
+            .sync_scene_prims(
+                Vec::new(),
+                vec![crate::ScenePrim {
+                    local: 1,
+                    shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                        half: [0.5, 0.5, 0.5],
+                    }),
+                    position: [128.5, 64.5, 25.55],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    sensor: false,
+                    phantom: false,
+                    physical: true,
+                    convex: false,
+                    shape_none: false,
+                    dynamics: Some(crate::PrimDynamics {
+                        density: 1000.0,
+                        gravity_modifier: 1.0,
+                        buoyancy: 0.0,
+                    }),
+                    link_root: 1,
+                    friction: 0.5,
+                    restitution: 0.0,
+                    rotation_axis_locks: 0,
+                    wants_contact_events: true,
+                }],
+            )
+            .expect("the resting box is placed");
+        let mut deliveries = Vec::new();
+        let mut total = 0;
+        let mut last = 0;
+        for _ in 0..12 {
+            physics.heartbeat(f64::from(dt)).expect("the beat");
+            last = physics.collision_deliveries(&mut deliveries);
+            total += last;
+            deliveries.clear();
+        }
+        assert!(total > 0, "the resting box delivered nothing");
+        assert!(last > 0, "the resting box stopped delivering");
+        // The next heartbeat is held before its step; the region is dropped
+        // while it waits, and released once the worker has seen the stop, so
+        // its send loop runs against the closed post deterministically.
+        let share = physics.share.clone();
+        let (hold, gates) = hold_pair();
+        let worker = thread::spawn(move || share.heartbeat(f64::from(dt), Some(hold)));
+        gates
+            .entered
+            .recv_timeout(Duration::from_secs(2))
+            .expect("entered");
+        drop(physics);
+        gates
+            .saw_stop
+            .recv_timeout(Duration::from_secs(2))
+            .expect("saw stop");
+        gates.proceed.send(()).expect("proceed");
+        worker.join().expect("worker").expect("step");
+        assert!(
+            !ferroan_diag::metrics().contains("physics.collision-deliveries"),
+            "the closed post was counted as an overflow"
         );
     }
 
