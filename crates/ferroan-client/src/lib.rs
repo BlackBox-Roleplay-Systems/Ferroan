@@ -55,7 +55,8 @@ pub use circuit::{
     CircuitStop, CircuitTiming, ExtraPhysicsUpdate, FlagUpdate, InventoryRez, LoginPose,
     LoginReservation, LoginScene, MAX_NAME_REPLIES, MovementComplete, ObjectEdit, ObjectSurface,
     PENDING_LOGINS, ParcelQuery, PermissionUpdate, RootArrival, SceneAgentData, SceneAnswer,
-    SceneCall, SceneDeparture, SceneMove, SceneRefused, SceneReply, SceneResult, ShapeUpdate,
+    SceneCall, SceneDeparture, SceneGroupMembership, SceneGroupProfile, SceneGroupTitle,
+    SceneGroupUpdate, SceneMove, SceneRefused, SceneReply, SceneResult, ShapeUpdate,
     TeleportRequest, UdpCounters, ViewerAddresses,
 };
 pub use cross_attachment::CrossAttachment;
