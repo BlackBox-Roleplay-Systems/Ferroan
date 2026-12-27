@@ -100,6 +100,22 @@ pub async fn post_form_with(
     post_form_with_client(&client()?, url, fields, options).await
 }
 
+/// [`post_form_with`] without the parse: the reply text.
+///
+/// `SynchronousRestFormsRequester.MakeRequest` answers the text
+/// (`WebUtil.cs` 1227-1313), and a connector that reads the body before
+/// parsing it needs that split — `PresenceServicesConnector.GetAgents`
+/// (`PresenceServicesConnector.cs` 322-326) and
+/// `GroupsServiceRemoteConnector` (720-721) both check the length first, where
+/// an empty body is their `null` and never reaches `ParseXmlResponse`.
+pub async fn post_form_text(
+    url: &str,
+    fields: &FieldMap,
+    options: FormOptions,
+) -> Result<String, HttpError> {
+    post_form_with_client_text(&client()?, url, fields, options).await
+}
+
 /// A form call on a caller-supplied client. The client's redirect policy is
 /// kept. A checked call fails on the final non-2xx status before the body is
 /// read. Errors omit request URLs and response bodies.
