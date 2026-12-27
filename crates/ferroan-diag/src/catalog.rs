@@ -1341,16 +1341,19 @@ pub const PHYSICS_CAMERA_RAY_BACKLOG: &str = "physics.camera-ray-backlog";
 /// ask a question on, so the deliveries cross a bounded post the frame drains
 /// once per tick and never waits on.
 ///
-/// The bound is one heartbeat's worth with room for the region's own prim cap.
-/// The tracker's repeat window (`CollisionFrameTracker.MinRepeatSeconds`, 0.13 s,
-/// opened only for the prim path) is what limits the rate: a resting prim is
-/// delivered at most every 0.13 s, so `region.linkset-prims` (10,000) prims all
-/// in contact ask for about 7,000 deliveries per heartbeat at the 11 Hz frame
-/// time, and a region at that cap with every prim resting on another drops and
-/// is counted here. A region below it — the measured 300 resting boxes ask for
-/// about 210 — never reaches the bound. What is dropped first is the newest
-/// delivery the post cannot hold, which is the rule [`PHYSICS_CONTACTS`] states
-/// for the ring behind it.
+/// The bound is one heartbeat's worth and the rate that sets it is measured and
+/// not assumed. `ShouldDeliverToPart` opens the tracker's repeat window
+/// (`CollisionFrameTracker.MinRepeatSeconds`, 0.13 s, `CollisionFrameTracker.cs`
+/// 45) for an object contact only and returns a ground-only set every heartbeat,
+/// so a prim that rests on terrain is delivered on every one of them: the
+/// P4.20d1 row of `TASKS.md` records 300 resting wood boxes asking for 72,000
+/// deliveries over 240 beats, which is one per box per beat and not the 210 the
+/// 0.13 s window would give at the 11 Hz frame time. One heartbeat's worth is
+/// therefore one delivery per resting contacting prim, 2,048 covers a region of
+/// some 2,000 of them, and `region.linkset-prims` (10,000) does not fit: every
+/// prim at that cap resting on terrain asks for 10,000, and a region that fills
+/// the post drops the newest delivery it cannot hold and is counted here, which
+/// is the rule [`PHYSICS_CONTACTS`] states for the ring behind it.
 pub const PHYSICS_COLLISION_DELIVERIES: &str = "physics.collision-deliveries";
 pub const PHYSICS_MAX_BODIES: &str = "physics.max-bodies";
 /// Entries one material-setter batch may carry: the scene's box slots.
