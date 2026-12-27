@@ -4,9 +4,10 @@
 //! The attach scenario's two recordings, compared by packet type.
 //!
 //! A C# run writes `attach/attach.json` under the run directory. A Ferroan run
-//! builds the same document from its own capture and requires it to equal
-//! `fixtures/attach/attach.json`, naming the first line that differs and
-//! leaving its own document beside the error.
+//! builds the same document from its own capture and requires
+//! [`compared`] of it to equal [`compared`] of `fixtures/attach/attach.json`,
+//! naming the first line that differs and leaving its own document — the window
+//! as it held it, repeats and all — beside the error.
 //!
 //! What is in it:
 //!
@@ -83,6 +84,27 @@
 //! circuit's own. A body of at most [`LITERAL`] masked bytes is published as its
 //! hex and a larger one as its SHA-256, which keeps the fixture a digest plus
 //! representative literal cases rather than a dump.
+//!
+//! **The comparison leaves exact repeats out, and only of two types.** The
+//! published document carries every datagram the window held, and the fixture is
+//! what one C# run at the pin wrote from it. Eight runs of this scenario at that
+//! pin were measured against it (`docs/found/Q571g.md`): four wrote these bytes
+//! and four did not, and all four differed in nothing but the `12`
+//! (`ObjectUpdate`) or the `16` (`KillObject`) group. Those are the two types
+//! the pin does not hold still about. `SceneObjectGroup.cs` 3043–3046 sends a
+//! kill at once *and* enqueues a delayed one, so the fixture's own `16` group
+//! carries two kills of each object and one run carried three of one; and three
+//! runs brought a `12` back byte-identical 91 ms later under a different sequence
+//! number, which is not a circuit retransmission but the batcher's drain running
+//! a second time over blocks it had already sent. [`compared`] therefore drops an
+//! entry of those two types that is identical to an earlier entry of the same
+//! group of the same run, on both sides, and compares what is left. The other
+//! five received types are one per action, never differed across the eight runs,
+//! and are read with their multiplicity: a repeat of a `267` or a `270` is a
+//! difference and is reported as one. Two of the eight still differ after this
+//! rule and are not made to agree: `20480-2827589` drops a block the fixture
+//! carries, and `20480-2839829` carries two whose masked content no other run
+//! carried. Neither is a repeat.
 //!
 //! `ObjectUpdateCompressed` (13) and `ObjectUpdateCached` (14) are refused
 //! rather than skipped, because neither carries a block layout this comparator
@@ -182,28 +204,104 @@ const FORBIDDEN: [MsgId; 2] = [ObjectUpdateCompressed::ID, ObjectUpdateCached::I
 pub(super) fn extract(root: &Path, ferroan: bool) -> Result<String, String> {
     let udp = records(&root.join("capture-udp.cap"))?;
     let (document, line) = select(&udp)?;
-    let text = serde_json::to_string_pretty(&document).map_err(|error| error.to_string())? + "\n";
+    let text = print(&document)?;
     if ferroan {
         let path = fixture_dir().join(FILE);
         let stored = fs::read_to_string(&path)
             .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-        if stored != text {
+        let fixture: Value = serde_json::from_str(&stored)
+            .map_err(|error| format!("could not read {} as a document: {error}", path.display()))?;
+        let want = print(&compared(&fixture)?)?;
+        let got = print(&compared(&document)?)?;
+        if want != got {
             let mine = root.join("attach-ferroan.json");
             fs::write(&mine, &text).map_err(|error| error.to_string())?;
             return Err(format!(
-                "attach: the Ferroan capture differs from the C# fixture, {}; this run's document is {}",
-                first_difference(&stored, &text),
+                "attach: the Ferroan capture differs from the C# fixture, with the pin's own repeats of the {} left out of both, {}; this run's document as the window held it is {}",
+                repeatable_names(),
+                first_difference(&want, &got),
                 mine.display()
             ));
         }
         return Ok(format!(
-            "attach: {line}, matching the C# fixture with ids, times, the sequence and the ack bits, the region handle, the time dilation, the creation date, the two CRCs and the avatar's own blocks masked"
+            "attach: {line}, matching the C# fixture with ids, times, the sequence and the ack bits, the region handle, the time dilation, the creation date, the two CRCs and the avatar's own blocks masked, and with the exact repeats of the {} left out of both sides",
+            repeatable_names()
         ));
     }
     let dir = root.join("attach");
     fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     fs::write(dir.join(FILE), &text).map_err(|error| error.to_string())?;
     Ok(format!("attach: fixture in {}, {line}", dir.display()))
+}
+
+/// A document as text, the fixture's own form: pretty, one trailing newline.
+fn print(value: &Value) -> Result<String, String> {
+    let mut text = serde_json::to_string_pretty(value).map_err(|error| error.to_string())?;
+    text.push('\n');
+    Ok(text)
+}
+
+/// The two received types the comparison reads without exact repeats, named the
+/// way the document names them.
+fn repeatable_names() -> String {
+    let mut names: Vec<String> = [ObjectUpdate::ID, KillObject::ID]
+        .iter()
+        .map(|id| number(*id).to_string())
+        .collect();
+    names.sort();
+    names.join(" and ")
+}
+
+/// Is this received type one the pin does not hold still about repeating itself?
+/// A key that is not a number is not one, so an unreadable document is compared
+/// in full rather than partly exempted.
+fn repeatable(name: &str) -> bool {
+    let Ok(parsed) = name.parse::<u32>() else {
+        return false;
+    };
+    parsed == number(ObjectUpdate::ID) || parsed == number(KillObject::ID)
+}
+
+/// The document as the comparison reads it: `sent` untouched, and `received`
+/// with an entry of a [`repeatable`] type dropped when an earlier entry of the
+/// same group of the same run is identical to it.
+///
+/// `counts` is not part of what comes back. It is a readout of the traffic the
+/// run carried, this side's own document carries it unlowered beside the error,
+/// and a count the comparison had taken down would read as one the region sent.
+fn compared(document: &Value) -> Result<Value, String> {
+    let sent = document
+        .get("sent")
+        .ok_or("a document carries no sent list")?
+        .clone();
+    let received = document
+        .get("received")
+        .and_then(Value::as_object)
+        .ok_or("a document carries no received map")?;
+    let mut lists = serde_json::Map::new();
+    for (name, entries) in received {
+        let entries = entries
+            .as_array()
+            .ok_or_else(|| format!("the received group {name} is not a list"))?;
+        let mut kept: Vec<Value> = Vec::with_capacity(entries.len());
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        for entry in entries {
+            if !repeatable(name) {
+                kept.push(entry.clone());
+                continue;
+            }
+            // Two entries of one type carry the same four keys and nothing else,
+            // so the canonical text of the whole entry is the whole published
+            // form: same flags, same length, same body or same digest.
+            let fingerprint = serde_json::to_string(entry)
+                .map_err(|error| format!("a received entry does not print: {error}"))?;
+            if seen.insert(fingerprint) {
+                kept.push(entry.clone());
+            }
+        }
+        lists.insert(name.clone(), Value::Array(kept));
+    }
+    Ok(json!({ "sent": sent, "received": lists }))
 }
 
 fn fixture_dir() -> PathBuf {
@@ -220,7 +318,9 @@ fn number(id: MsgId) -> u32 {
 
 /// The first line two documents differ on, for the error a mismatch reports.
 /// Both texts come from [`extract`], which ends every document with a newline,
-/// so two that agree line for line yet are unequal differ at the end only.
+/// so two that agree line for line yet are unequal differ at the end only. They
+/// are the [`compared`] views rather than the two documents, so the line it names
+/// is a line of what the comparison read and not of the fixture on disk.
 fn first_difference(stored: &str, mine: &str) -> String {
     let (want, got): (Vec<&str>, Vec<&str>) = (stored.lines().collect(), mine.lines().collect());
     for (index, (want, got)) in want.iter().zip(got.iter()).enumerate() {
@@ -1222,6 +1322,18 @@ mod tests {
         serde_json::to_string_pretty(&document(knobs, seed)).expect("a document prints")
     }
 
+    /// The document a tape wrote, as the window held it — repeats and all.
+    fn held(records: &[Record]) -> Value {
+        select(records)
+            .expect("a synthetic run is one this comparator reads")
+            .0
+    }
+
+    /// The same document as [`compared`] reads it.
+    fn read(value: &Value) -> Value {
+        compared(value).expect("a document this comparator wrote reads back")
+    }
+
     /// The brief's green: a C# run against a second C# run. Every id, the region
     /// handle, the time dilation, the two CRCs, the creation date, the sequence
     /// numbers, the times and — on the even seed — the appended acks differ
@@ -1527,6 +1639,95 @@ mod tests {
         assert!(error.contains("attach-ferroan.json"), "{error}");
     }
 
+    /// Three of the eight C# runs measured at the pin brought a `12` back
+    /// byte-identical to one the same run had already sent, under a different
+    /// sequence number 91 ms later, which is not a circuit retransmission. This
+    /// is that datagram arriving twice: the document carries both and the
+    /// comparison reads one.
+    #[test]
+    fn an_object_update_a_run_already_sent_is_in_the_document_and_out_of_the_comparison() {
+        let plain = document(Knobs::default(), 7);
+        let twice = held(&with_extra(7, |tape, ids| {
+            tape.recv(&update(ids, vec![prim(ids, ids.local, ids.object, 0x50)]));
+        }));
+        let group = number(ObjectUpdate::ID).to_string();
+        assert_eq!(
+            twice["received"][group.as_str()]
+                .as_array()
+                .expect("a list")
+                .len(),
+            plain["received"][group.as_str()]
+                .as_array()
+                .expect("a list")
+                .len()
+                + 1,
+            "the window carried one more object update"
+        );
+        assert_eq!(read(&twice), read(&plain), "and the comparison did not");
+    }
+
+    /// `SceneObjectGroup.cs` 3043–3046 sends a kill at once *and* enqueues a
+    /// delayed one, so the fixture's own `16` group carries two kills of each
+    /// object, and one of the eight runs carried three of one. A repeat of a kill
+    /// is out of the comparison for the same reason.
+    #[test]
+    fn a_kill_a_run_already_sent_is_in_the_document_and_out_of_the_comparison() {
+        let plain = document(Knobs::default(), 7);
+        let twice = held(&with_extra(7, |tape, ids| {
+            tape.recv(&kill(ids.local));
+        }));
+        let group = number(KillObject::ID).to_string();
+        assert_eq!(
+            twice["received"][group.as_str()]
+                .as_array()
+                .expect("a list")
+                .len(),
+            plain["received"][group.as_str()]
+                .as_array()
+                .expect("a list")
+                .len()
+                + 1,
+            "the window carried one more kill"
+        );
+        assert_eq!(read(&twice), read(&plain), "and the comparison did not");
+    }
+
+    /// The exemption is for an entry identical to one already read and not for a
+    /// group of a shape. One state byte off is a different block, and the `12`
+    /// group reads it however many of its own repeats it holds.
+    #[test]
+    fn an_object_update_one_byte_off_is_not_a_repeat() {
+        let plain = read(&document(Knobs::default(), 7));
+        let other = held(&with_extra(7, |tape, ids| {
+            tape.recv(&update(ids, vec![prim(ids, ids.local, ids.object, 0x51)]));
+        }));
+        assert_ne!(plain, read(&other), "the comparison saw the extra block");
+    }
+
+    /// `270` is one per action, never differed across the eight runs measured and
+    /// is not exempt: a repeat of one is a difference the comparison reports.
+    #[test]
+    fn a_repeat_in_a_group_the_pin_holds_still_about_is_a_difference() {
+        let plain = read(&document(Knobs::default(), 7));
+        let twice = held(&with_extra(7, |tape, ids| {
+            tape.recv(&removed(ids, ids.second_item));
+        }));
+        let group = number(RemoveInventoryItem::ID).to_string();
+        assert_eq!(
+            twice["received"][group.as_str()]
+                .as_array()
+                .expect("a list")
+                .len(),
+            plain["received"][group.as_str()]
+                .as_array()
+                .expect("a list")
+                .len()
+                + 1,
+            "the window carried one more remove"
+        );
+        assert_ne!(plain, read(&twice), "and the comparison saw it");
+    }
+
     /// The committed fixture is the C# recording at the pin and every Ferroan run
     /// compares against it. This holds the shape the comparator writes into it,
     /// so a hand edit that breaks one is caught without a live run.
@@ -1600,6 +1801,45 @@ mod tests {
                 number(*id)
             );
         }
+    }
+
+    /// The rule bites on the recording and not only on a synthetic tape. The pin
+    /// designs two kills of each object (`SceneObjectGroup.cs` 3043–3046), so the
+    /// committed fixture's own `16` group carries identical entries and the
+    /// comparison reads one of each; its `12` group holds no repeat and reads
+    /// unchanged.
+    #[test]
+    fn the_committed_fixture_reads_through_the_repeat_rule() {
+        let stored: Value = serde_json::from_str(include_str!("../../fixtures/attach/attach.json"))
+            .expect("the fixture is JSON");
+        let view = read(&stored);
+        let kills = number(KillObject::ID).to_string();
+        let updates = number(ObjectUpdate::ID).to_string();
+
+        let held = stored["received"][kills.as_str()]
+            .as_array()
+            .expect("a list");
+        assert!(
+            (0..held.len()).any(|i| (0..i).any(|j| held[i] == held[j])),
+            "the fixture's kill group holds no repeat, so the recording does not witness the rule"
+        );
+        let kept = view["received"][kills.as_str()].as_array().expect("a list");
+        assert!(
+            (0..kept.len()).all(|i| (0..i).all(|j| kept[i] != kept[j])),
+            "the comparison still holds a repeat of a kill"
+        );
+        assert!(kept.len() < held.len(), "the rule left nothing out");
+
+        assert_eq!(
+            view["received"][updates.as_str()],
+            stored["received"][updates.as_str()],
+            "the fixture's object updates hold no repeat, so the group reads unchanged"
+        );
+        assert_eq!(view["sent"], stored["sent"], "the sent list is untouched");
+        assert!(
+            view.get("counts").is_none(),
+            "the compared view carries no counts readout"
+        );
     }
 
     /// The maps are keyed by the ids a datagram carries and not by its bytes,
