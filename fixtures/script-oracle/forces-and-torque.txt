@@ -1,0 +1,110 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+platform linux-x86_64
+section physical
+engine InWorldz.Phlox
+actor BasicPhysicsPrim
+script e64fa8bb76d0bd5525cc7a70a740c3ae09f1ef44a22b3bffa255f791157e3b75
+said 0 72312031
+said 0 72322031
+said 0 6631
+said 0 72332031
+said 0 6632
+said 0 72342031
+said 0 6633
+said 0 7431
+said 0 72352031
+said 0 7432
+said 0 7031
+said 0 72362031
+said 0 72372031
+said 0 6931
+said 0 6932
+said 0 6933
+said 0 6934
+said 0 6131
+said 0 6132
+write SetScriptForce 41200000 00000000 00000000 false
+write SetScriptForce 00000000 c0200000 00000000 true
+write SetScriptForce 00000000 00000000 00000000 false
+write SetScriptTorque 00000000 00000000 40500000 false
+write SetScriptTorque 00000000 00000000 00000000 true
+write SetScriptForce 3f800000 40000000 40400000 false
+write SetScriptTorque 3f000000 bf000000 3e800000 false
+write AddForce 40a00000 00000000 00000000 false
+write AddForce 00000000 00000000 40f00000 false
+write AddForce 469c4000 00000000 00000000 false
+write AddAngularForce 00000000 00000000 3f800000 false
+write AddAngularForce ffc00000 00000000 00000000 false
+state force 3f800000 40000000 40400000
+state torque 3f000000 bf000000 3e800000
+state force-stored 3f800000 40000000 40400000
+state torque-stored 3f000000 bf000000 3e800000
+queue 0
+section nonphys
+engine InWorldz.Phlox
+actor none
+script e64fa8bb76d0bd5525cc7a70a740c3ae09f1ef44a22b3bffa255f791157e3b75
+said 0 72312031
+said 0 72322031
+said 0 6631
+said 0 72332030
+said 0 6632
+said 0 72342030
+said 0 6633
+said 0 7431
+said 0 72352030
+said 0 7432
+said 0 7031
+said 0 72362030
+said 0 72372030
+said 0 6931
+said 0 6932
+said 0 6933
+said 0 6934
+said 0 6131
+said 0 6132
+state force 00000000 00000000 00000000
+state torque 00000000 00000000 00000000
+state force-stored 00000000 00000000 00000000
+state torque-stored 00000000 00000000 00000000
+queue 0
+section linkset
+engine InWorldz.Phlox
+actor BasicPhysicsPrim
+script e64fa8bb76d0bd5525cc7a70a740c3ae09f1ef44a22b3bffa255f791157e3b75
+said 0 72312031
+said 0 72322031
+said 0 6631
+said 0 72332031
+said 0 6632
+said 0 72342031
+said 0 6633
+said 0 7431
+said 0 72352031
+said 0 7432
+said 0 7031
+said 0 72362031
+said 0 72372031
+said 0 6931
+said 0 6932
+said 0 6933
+said 0 6934
+said 0 6131
+said 0 6132
+write SetScriptForce 41200000 00000000 00000000 false
+write SetScriptForce 00000000 c0200000 00000000 true
+write SetScriptForce 00000000 00000000 00000000 false
+write SetScriptTorque 00000000 00000000 40500000 false
+write SetScriptTorque 00000000 00000000 00000000 true
+write SetScriptForce 3f800000 40000000 40400000 false
+write SetScriptTorque 3f000000 bf000000 3e800000 false
+write AddForce 40a00000 00000000 00000000 false
+write AddForce 00000000 00000000 40f00000 false
+write AddForce 469c4000 00000000 00000000 false
+write AddAngularForce 00000000 00000000 3f800000 false
+write AddAngularForce ffc00000 00000000 00000000 false
+state force 3f800000 40000000 40400000
+state torque 3f000000 bf000000 3e800000
+state force-stored 00000000 00000000 00000000
+state torque-stored 00000000 00000000 00000000
+queue 0

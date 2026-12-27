@@ -356,6 +356,14 @@ impl TerrainFrame {
         // frame thread below and D39 keeps it there, so the handle's copy is the
         // only way a test can read what this door decided.
         let pose_owner = character::PoseOwner::resolve(region_ini, &frame_physics.config);
+        // Q842c: the line is the decision's own name, so a region that logs it
+        // is a region on Jolt characters and one on the stand-in logs nothing.
+        // The live harness reads it back as the Ferroan side of a
+        // `--physics jolt` run; `require_jolt_physics` beside it covers the C#
+        // region, whose module logs a line of its own.
+        if let Some(line) = pose_owner.startup_line() {
+            tracing::info!("{line}");
+        }
         // Q830: the line the harness reads back. Here and not inside `resolve`,
         // because `resolve` is also what every rig calls and a rig's frame must
         // not write a region's readout.

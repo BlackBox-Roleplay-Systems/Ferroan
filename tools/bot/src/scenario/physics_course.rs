@@ -108,6 +108,15 @@ const XY_TOL: f32 = 0.5;
 /// error was 0.25 m and anything at or above it would have passed.
 const Z_TOL: f32 = 0.05;
 
+/// That the tolerance stays under the rise is a fact about two constants and not
+/// about any one run, so the compiler holds it here rather than a test holding it
+/// on one arrival: raising [`Z_TOL`] to or past [`REZ_RAISE`] fails the build
+/// instead of quietly handing the wait back the tolerance that would have let the
+/// review's 0.25 m error through.
+const _: () = {
+    assert!(Z_TOL < REZ_RAISE);
+};
+
 /// One piece of the course: what it is called, how far down the walk line it
 /// stands, how high its centre sits above the terrain, the box that makes it,
 /// and its tilt in degrees.
@@ -634,8 +643,10 @@ mod tests {
     /// `scale.Z / 2` of a hard-coded 0.5 m scale to that endpoint; the intended
     /// top is 25.40 m and the step stands on the terrain. A packet that stops
     /// subtracting, subtracts twice, or is compared against the endpoint instead
-    /// of the landing reddens here, and the vertical tolerance the wait uses is
-    /// smaller than the error it would have to absorb.
+    /// of the landing reddens here. The vertical tolerance the wait uses is
+    /// smaller than the error it would have to absorb; that much is held by the
+    /// compiler at the two constants and not here, so this test measures the
+    /// geometry and does not restate the constant.
     #[test]
     fn the_packet_aims_below_the_landing_and_the_step_stands_on_the_terrain() {
         let facing = Quat::from_rotation_arc(Vec3::X, Vec3::Y);
@@ -660,11 +671,6 @@ mod tests {
                 "{} lands {} m from the centre the course names: {centre:?}",
                 piece.name,
                 centre.z - place.z
-            );
-            assert!(
-                Z_TOL < REZ_RAISE,
-                "the wait's vertical tolerance of {Z_TOL} m has to be smaller than the \
-                 {REZ_RAISE} m rise it would have to absorb"
             );
             // Nothing stands under the terrain, whatever the rise did.
             let bottom = lowest(piece, centre, facing);

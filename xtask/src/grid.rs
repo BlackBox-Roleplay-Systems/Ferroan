@@ -4617,11 +4617,21 @@ fn start_region_with(
     }
     // Q153a: the C# region must have logged the module's load, the physics
     // value and - past the meshing test, which has no success line of its own -
-    // the library the harness overlaid. A Ferroan region runs neither module and
-    // logs none of it, so it is not checked; what it does log, and what is
-    // checked below, is which owner of the pose it resolved.
-    if spec.physics.is_jolt() && !spec.ferroan {
-        live::require_jolt_physics(&log, cwd, region.name, &window)?;
+    // the library the harness overlaid. None of the three is a Ferroan line, so
+    // Q842c gives the Ferroan region a witness of its own: the pose owner's
+    // decision, which its own ini threw and which the scene logs once when it
+    // opens. The two arms are exhaustive over `spec.ferroan`, so a selection
+    // that is Jolt is witnessed on whichever side ran it. The Ferroan arm reads
+    // the process capture alone - the region's own stdout, truncated at this
+    // spawn - so no other region's or an earlier start's file can answer for it
+    // (Q842c's fix); the C# arm keeps the windowed sweep of the module's own
+    // Serilog lines.
+    if spec.physics.is_jolt() {
+        if spec.ferroan {
+            live::require_ferroan_jolt_physics(&log, region.name)?;
+        } else {
+            live::require_jolt_physics(&log, cwd, region.name, &window)?;
+        }
     }
     // Q830: the pose owner is Ferroan's own decision, made once when the scene
     // opens from the region's ini, and the only run that can witness it is a
