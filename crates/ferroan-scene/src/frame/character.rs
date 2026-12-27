@@ -254,9 +254,14 @@ impl PoseOwner {
 
 /// The one line a region logs when its own ini put the frame on Jolt, and the
 /// bytes the live harness holds as the Ferroan side of a `--physics jolt` run
-/// (Q842c). Reword it and
-/// `the_jolt_line_is_what_the_harness_reads` in `frame/tests/character.rs`
-/// goes red, which is the tie the harness's own copy cannot make for itself.
+/// (Q842c). Two tests hold it from either side and catch different changes.
+/// `ferroan_jolt_selection_matches_the_region` in `xtask/src/live.rs` reads this
+/// constant out of this file at compile time, so a reword of either copy
+/// reddens it. `the_jolt_line_is_what_the_harness_reads` in
+/// `frame/tests/character.rs` opens a frame through each door under a capturing
+/// subscriber and requires the emitted bytes to be this constant, so it catches
+/// a line that stops being emitted or is emitted on the wrong door rather than
+/// a change of wording: it imports the constant, so a reword keeps it green.
 pub(crate) const JOLT_SELECTION_LINE: &str =
     "[Startup] physics = Jolt; the Jolt characters write an avatar's position";
 
