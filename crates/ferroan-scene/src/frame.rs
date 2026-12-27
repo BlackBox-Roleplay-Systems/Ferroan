@@ -655,6 +655,15 @@ mod scene_prim_params_faces;
 mod scene_region_identity;
 mod scene_remote_load;
 mod scene_render_material;
+// Q542's (P4.G21.3) own module, not a Q795 move: the row's ten sit-range and
+// stand-target bodies and the one link resolver they share live in their own
+// `impl Scene` from the start, and this file carries the declaration, the ten
+// dispatch arms below and nothing else — the shape Q480d's, Q532's and Q474's
+// rows set. The two fields the row writes are reached through
+// `crate::stored_scene`'s `ScriptFieldEdit`, whose two arms the row adds there,
+// and no new import follows: the `scene_ids` names the arms match on arrive by
+// the glob above, as every row's do.
+mod scene_sit_ranges;
 // Q480a's own module, not a Q795 move: the row adds no banner group to this
 // file, so the two constant-getter relays (ids 48002-48003) live in their own
 // `impl Scene` from the start and this file carries only the declaration and
@@ -23505,6 +23514,33 @@ impl Scene {
             SCENE_SET_CAMERA_AT_OFFSET => self.scene_set_camera_at_offset(call),
             SCENE_SET_LINK_CAMERA => self.scene_set_link_camera(call),
             SCENE_FORCE_MOUSELOOK => self.scene_force_mouselook(call),
+            // Q542's ten sit-range and stand-target calls (P4.G21.3): the two
+            // sit-target reads over Q479's fields, the two stand-offset writes
+            // and their two link forms, and the two sit active range reads and
+            // their two link forms. The bodies are `LSLSystemAPI.cs` 11930,
+            // 11933, 12843-12848, 12851-12859, 12862-12868, 12871-12879, 14162,
+            // 14165-14170, 14173 and 14176-14180 at Pin10, over `GetLinkParts`
+            // 7050-7080 and `OsslSingleLinkPart` 12599-12604; the handlers are
+            // this row's own module, `frame/scene_sit_ranges.rs`, and no body of
+            // one lives here. The row's edit to this file is this comment, the
+            // ten arms, the `mod` line above and the `mod tests` line beside it.
+            // Every marker carries `gate=none`: each of the ten bodies reaches
+            // neither the gate nor a helper that does, and the pin's
+            // `osslDefaultEnable.ini` carries no `Allow_` line for any of them,
+            // so the generated arms run no master-switch test. The two writes
+            // land on the part through `ScriptFieldEdit::SitActiveRange` and
+            // `ScriptFieldEdit::StandOffset`, the two arms this row adds beside
+            // Q480d's three, which carry the pin's comparison and its group mark.
+            SCENE_GET_SIT_TARGET_POS => self.scene_os_get_sit_target_pos(call),
+            SCENE_GET_SIT_TARGET_ROT => self.scene_os_get_sit_target_rot(call),
+            SCENE_SET_SIT_ACTIVE_RANGE => self.scene_os_set_sit_active_range(call),
+            SCENE_SET_LINK_SIT_ACTIVE_RANGE => self.scene_os_set_link_sit_active_range(call),
+            SCENE_SET_STAND_TARGET => self.scene_os_set_stand_target(call),
+            SCENE_SET_LINK_STAND_TARGET => self.scene_os_set_link_stand_target(call),
+            SCENE_GET_SIT_ACTIVE_RANGE => self.scene_os_get_sit_active_range(call),
+            SCENE_GET_LINK_SIT_ACTIVE_RANGE => self.scene_os_get_link_sit_active_range(call),
+            SCENE_GET_STAND_TARGET => self.scene_os_get_stand_target(call),
+            SCENE_GET_LINK_STAND_TARGET => self.scene_os_get_link_stand_target(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -24975,6 +25011,19 @@ impl Scene {
     /// in the crate. `D-Q499-colour-write-offers-on-change` records what the
     /// pin sends on a write that stores nothing and why this row does not
     /// reproduce it.
+    ///
+    /// The `changed` half (Q848) rides the same effect. Every rule above reaches
+    /// the pin's `UpdateTextureEntry`, which accumulates the flags the write
+    /// changed and fires them as one event (`SceneObjectPart.cs` 5295–5384):
+    /// `llSetColor` and `llSetLinkColor` through `SetFaceColorAlpha`'s two
+    /// branches (`SceneObjectPart.cs` 3993 and 4022), `llSetAlpha` and
+    /// `llSetLinkAlpha` through their own `UpdateTextureEntry` calls
+    /// (`LSLSystemAPI.cs` 7279 and 7297), and the texture-id, repeat, offset and
+    /// rotation rules through the pin's `SetTexture` (`LSLSystemAPI.cs` 7249),
+    /// which fires only when its own compare said something changed. So a colour
+    /// write raises COLOR, a texture write raises TEXTURE, and a write that
+    /// changes both raises one event carrying both. A rule that stored nothing
+    /// raises nothing, as `UpdateTextureEntry`'s clean-entry return does.
     fn scene_write_texture(&self, local_id: u32, rule: &TextureRule) {
         let Some((sides, mut entry)) = self.objects.part_texture(local_id) else {
             // The part is gone or hidden: as the pin's null part, nothing runs.
@@ -25007,6 +25056,11 @@ impl Scene {
                 bytes: entry.to_bytes(),
             },
         );
+        if effect.changed != 0 {
+            // The pin fires inside `UpdateTextureEntry`, ahead of the update it
+            // schedules and of `SetColor`'s own send.
+            self.post_part_changed(local_id, effect.changed);
+        }
         if effect.full {
             self.offer_appearance(local_id, effect.anim);
         }
@@ -33998,6 +34052,14 @@ impl Scene {
     /// Click action does not schedule a full update. Material sends physics
     /// properties to the editing client. An extra-params edit uses
     /// `ScheduleFullAnimUpdate`. A child shape edit restarts the root rez clock.
+    ///
+    /// A viewer's own edit raises `changed` as a script's does (Q848), because
+    /// the pin raises it from the part's setter and not from the caller: a
+    /// texture entry through `UpdateTextureEntry`, a shape block through
+    /// `UpdateShape`'s unconditional `Changed.SHAPE`. The mask arrives on the
+    /// effect and the guard below reads it, so the three kinds whose setter
+    /// triggers nothing — extra params, click action, the legacy material
+    /// property — post nothing without a match of their own.
     fn apply_appearances(&self, agent: Uuid, edits: &[crate::AppearanceEdit]) {
         for edit in edits {
             let local_id = match edit {
@@ -34011,6 +34073,9 @@ impl Scene {
                 continue;
             }
             let effect = self.objects.apply_appearance(local_id, edit);
+            if effect.changed != 0 {
+                self.post_part_changed(local_id, effect.changed);
+            }
             if effect.full {
                 self.offer_appearance(local_id, effect.anim);
             }
@@ -34025,10 +34090,18 @@ impl Scene {
     /// `CanInteractWithPrimMedia` read, [`StoredScene::apply_media`]'s write,
     /// and — on success only, as the pin's schedules run — the viewer offer:
     /// a plain full update for the update and the navigate
-    /// (`ScheduleFullUpdate`, 443 and 535), and the
+    /// (`ScheduleFullUpdate`, 444 and 529), and the
     /// `ScheduleFullAnimUpdate` decision (3416–3435) for the script set. A
     /// write that threw after its first change keeps what it wrote and gets
     /// no offer, exactly as the pin's exception skips its schedule.
+    ///
+    /// The same success gate carries Q848's `changed` post. The pin fires
+    /// `Changed.MEDIA` right after each of those schedules — 446 for the entry
+    /// update and 531 for the navigate, and 200 inside `SetMediaEntry` itself —
+    /// so all three arms of this write raise it and a write the gates refused
+    /// raises nothing. Parcel media has no part, so
+    /// `scene_parcel_media_command_list` has nothing to post and the flag stays
+    /// on the prim path.
     fn object_media_write(
         &self,
         agent: Uuid,
@@ -34110,6 +34183,7 @@ impl Scene {
             return Err(crate::media_write::MediaError::NoPart);
         };
         if run.outcome.is_ok() && run.wrote {
+            self.post_part_changed(local_id, crate::changed::CHANGED_MEDIA);
             self.offer_appearance(local_id, if is_set_entry { anim } else { false });
         }
         run.outcome
@@ -37687,6 +37761,7 @@ mod tests {
     mod camera_replay;
     mod capability_light_share;
     mod cast_ray_replay;
+    mod changed_flags;
     mod changed_replay;
     mod character;
     mod collision_sound_behaviors;
@@ -37807,6 +37882,13 @@ mod tests {
     mod set_home;
     mod simulator_data_replay;
     mod simulator_replay;
+    // Q542's sit-range and stand-target row's own tests: the ten calls' bounds,
+    // refusals and defaults, the sit the range admits and the one it refuses, the
+    // stand with and without a target and the saved object read back. The name is
+    // the row's and not the fixture's, which `sit_ranges_replay` beside it
+    // carries, as Q532's `ossl_health` and `ossl_health_replay` set.
+    mod sit_ranges;
+    mod sit_ranges_replay;
     mod speed_replay;
     mod stand_pose_replay;
     mod status_replay;
@@ -88364,7 +88446,7 @@ mod tests {
     }
 
     /// Q609's viewer half: a successful update offers every open viewer the
-    /// full update — the pin's `ScheduleFullUpdate` (443) — and the texture
+    /// full update — the pin's `ScheduleFullUpdate` (444) — and the texture
     /// in that offer is the stored one, byte for byte. This is the row's
     /// "the face flag and the texture update match a capture": the capture is
     /// the offered block, and the flag is read from it rather than from the
