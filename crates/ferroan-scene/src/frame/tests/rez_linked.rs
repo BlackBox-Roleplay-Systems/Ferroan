@@ -822,6 +822,89 @@ fn the_region_bound_counts_every_part_of_the_linked_group() {
     assert_ne!(root_id, child_id, "the group landed as two parts");
 }
 
+/// The same bound from the seat: a group being worn spends it for its whole
+/// part count too, and one part of room refuses the recorded two-part linkset.
+///
+/// The pin's parcel permission is not asked for a group being worn —
+/// `InventoryAccessModule.cs` 1020's guard ends `&& !attachment` — so
+/// `FrameRez::can_rez`, which is where a ground rez spends the bound, never runs
+/// for one and the review's probe wore the recorded linkset into a region capped
+/// at one prim and left two live prims. The bound is Ferroan's own resource limit
+/// and not one of the pin's parcel answers ([D42](../../../docs/DECISIONS.md),
+/// [the row](../../../docs/limits/region.objects.md)), so that exemption does not
+/// reach it and `plan_rez` spends it through `RezScene::room_for_parts` instead.
+///
+/// No recorded case is an attachment, so — as in the seat test below — this
+/// drives the recorded request with the packet's own attachment bit set and says
+/// so rather than claiming a recording.
+#[test]
+fn the_region_bound_counts_every_part_of_a_linkset_being_worn() {
+    let _limits = crate::parcels::limits_lock();
+    let case = linked_case();
+    let owner = uuid_of(&case["expected"]["item"]["owner"]);
+    let frame = link_test_frame(estate(owner), vec![]);
+    let (_wearer_view, _owner_feed, _owner_seeds) = attach(&frame, owner);
+    login(
+        &frame,
+        owner,
+        pose_at(vector_of(
+            &case["expected"]["groups"][0]["absolutePosition"],
+        )),
+    );
+    let hits = || crate::parcels::limit_hits("region.objects", "refuse");
+    frame.objects.set_object_cap(1);
+
+    let worn = || {
+        let mut rez = rez_of(&case);
+        // `AttachmentPt` 1 (Chest) with the append bit clear, as the seat test
+        // below sets it.
+        rez.attachment = Some(crate::inventory_rez::AttachmentRez {
+            point: 1,
+            append: false,
+        });
+        rez
+    };
+
+    let before = hits();
+    let answer = frame
+        .rez_from_inventory(owner, worn())
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    assert!(
+        !answer.consumed,
+        "a refused rez consumes nothing, whatever the item's copyability"
+    );
+    assert!(answer.seeds.is_empty(), "a refused rez starts nothing");
+    wait_frames(&frame, 2);
+    assert!(
+        frame.objects.runtime_ids().is_empty(),
+        "the worn group commits nothing into a region with one part of room, \
+         which is the whole of the review's probe"
+    );
+    assert!(
+        hits() > before,
+        "the refusal reports the bound through `region.objects`, as the row \
+         names, and not only through a log line: `inventory_rez.rs` holds none"
+    );
+
+    // With room for both parts the same worn group seats whole, so the refusal
+    // above is the bound and not the seat.
+    frame.objects.set_object_cap(2);
+    frame
+        .rez_from_inventory(owner, worn())
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+    let (root_id, _root, child_id, _child) = shape(&frame, &frame.objects.runtime_ids());
+    assert_ne!(root_id, child_id, "the worn group landed as two parts");
+    assert!(
+        frame.objects.is_attachment(child_id),
+        "and it is worn, not rezzed on the ground"
+    );
+}
+
 /// The row's attachment clause: a linked asset rezzed into a hand comes
 /// through as **one worn linkset**, both parts under the seat.
 ///
@@ -938,4 +1021,571 @@ fn a_linked_object_rezzed_into_a_hand_seats_as_one_worn_linkset() {
             "{who} saw both parts of the worn linkset and nothing else"
         );
     }
+}
+
+/// A two-part asset whose root and child carry the flags a clamp test names,
+/// each 1 m across and the child 20 m deep.
+fn flagged_two_part_asset(root_flags: u32, child_flags: u32) -> Vec<u8> {
+    let mut root = crate::xml::blank_part();
+    root.uuid = Uuid::from_u128(0x5161);
+    root.name = "Clamp Root".into();
+    root.link_num = 1;
+    root.flags = root_flags;
+    root.shape.scale = [1.0, 1.0, 1.0];
+    let mut child = crate::xml::blank_part();
+    child.uuid = Uuid::from_u128(0x5162);
+    child.name = "Clamp Child".into();
+    child.link_num = 2;
+    child.flags = child_flags;
+    child.offset = [0.0, 0.0, 1.5];
+    child.shape.scale = [1.0, 1.0, 20.0];
+    crate::xml::to_original_xml(&ObjectGroup {
+        from_item_id: Uuid::nil(),
+        rez_parameter: None,
+        parts: vec![root, child],
+    })
+    .into_bytes()
+}
+
+/// One rez of `asset` into a region whose owner is already logged in, with the
+/// packet's `RezSelected` bit as `selected`. The item is copyable, so
+/// `DoPostRezWhenFromItem` keeps it and the answer consumes nothing, and every
+/// part these tests build comes from `blank_part`, whose task inventory is
+/// empty, so the answer carries no `on_rez` seed either.
+fn rez_asset(frame: &TerrainFrame, owner: Uuid, asset: Vec<u8>, selected: bool) {
+    let answer = frame
+        .rez_from_inventory(
+            owner,
+            RezFromInventory {
+                attachment: None,
+                item: RezItem {
+                    id: Uuid::from_u128(0x5170),
+                    asset_id: Uuid::from_u128(0x5171),
+                    folder: Uuid::nil(),
+                    owner,
+                    name: "Linked Group".into(),
+                    description: String::new(),
+                    current_permissions: ferroan_types::PERM_ALL_AND_EXPORT,
+                    base_permissions: ferroan_types::PERM_ALL_AND_EXPORT,
+                    next_permissions: 0,
+                    everyone_permissions: 0,
+                    group_permissions: 0,
+                    flags: 0,
+                    sale_type: 0,
+                    sale_price: 0,
+                },
+                asset: RezAsset::Data(asset),
+                ray_start: [128.0, 130.0, 40.0],
+                ray_end: [128.0, 130.0, 22.0],
+                ray_target: Uuid::nil(),
+                ray_end_is_intersection: false,
+                rez_selected: selected,
+                group: Uuid::nil(),
+                propagate: true,
+                bypass: false,
+                region_name: "Fixture".to_owned(),
+            },
+        )
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    assert!(
+        answer.seeds.is_empty(),
+        "a `blank_part` carries no task inventory, so the rez starts no script"
+    );
+}
+
+/// The two scales one linked rez of that asset leaves: the root's and the
+/// child's, in the group's part order.
+fn clamped_scales(root_flags: u32, child_flags: u32) -> ([f32; 3], [f32; 3]) {
+    let _limits = crate::parcels::limits_lock();
+    let owner = Uuid::from_u128(0x512);
+    let frame = link_test_frame(estate(owner), vec![]);
+    let (_id, _feed, _seeds) = attach(&frame, owner);
+    login(&frame, owner, pose_at([128.0, 130.0, 23.0]));
+    rez_asset(
+        &frame,
+        owner,
+        flagged_two_part_asset(root_flags, child_flags),
+        false,
+    );
+
+    wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+    let (_root_id, root, _child_id, child) = landed(&frame);
+    (root.shape.scale, child.shape.scale)
+}
+
+/// Every part of a linked rez clamps from the **root's** flags, and a child's
+/// own physics flag plays no part in which bound it takes.
+///
+/// `ApplyPhysicsToParts` (`SceneObjectGroup.cs` 3163–3188 at Pin10
+/// `7dbaf74dd6`) hands a group of more than one part
+/// `m_rootPart.GetEffectiveObjectFlags()` to the root and then to every member,
+/// and `ClampScale` (3252, reached from `AddToPhysics` at 5042) picks the
+/// physical or the non-physical bound from that same flag. So a physical root
+/// clamps a collidable 20 m child to the 10 m physical maximum even when the
+/// child's own flag is clear. `ClampPrimSize`'s loop (`SceneGraph.cs`
+/// 474–487) runs first and takes the non-physical bounds for every part; this
+/// frame holds it off, as the fixture's `Scene` does, so what the two scales
+/// below carry is the actor clamp alone.
+///
+/// [fixtures/prim-scale/pin8-scales.txt](../../../../../fixtures/prim-scale/pin8-scales.txt)
+/// records the pin's own answer for exactly this pair — the `physical-link`
+/// rows, a physical root over a child whose flag is clear, clamped to the
+/// physical bounds — on the admitted path, which `StoredScene::admit` already
+/// read from the root. This drives the runtime insert, the door Q851 opened,
+/// and reaches the same rule. The recording cannot witness it: `linked-single`'s
+/// parts are 0.5–2 m and carry no physics flag, so both bounds leave them
+/// alone. This builds the two parts with `to_original_xml` — the writer
+/// `ferroan_writes_the_assets_the_csharp_rez_read` proves reproduces the
+/// recording byte for byte — and reads the landed scales back. It is wiring
+/// evidence, not a recording.
+#[test]
+fn a_linked_group_clamps_every_part_from_the_root_s_flags() {
+    // `PhysicsScaleLimits::default()` is the pin's own fields: physical 0.01 to
+    // 10, non-physical 0.001 to 256.
+    let (root, child) = clamped_scales(crate::prim_flags::PHYSICS, 0);
+    assert_eq!(
+        root,
+        [1.0, 1.0, 1.0],
+        "the physical root sits inside both bounds and keeps its scale"
+    );
+    assert_eq!(
+        child,
+        [1.0, 1.0, 10.0],
+        "a collidable child of a physical root takes the physical maximum even \
+         though its own physics flag is clear"
+    );
+
+    // The mirror arm: the same 20 m child under a root whose physics flag is
+    // clear takes the non-physical bound and stays, so what decides is the
+    // root's flag and not the part's size or its own.
+    let (_root, child) = clamped_scales(0, crate::prim_flags::PHYSICS);
+    assert_eq!(
+        child,
+        [1.0, 1.0, 20.0],
+        "a physical child of a non-physical root takes the non-physical maximum, \
+         which 20 m is inside"
+    );
+}
+
+/// A three-part asset written in storage order 1, 3, 2: the order
+/// `SceneObjectSerializer.cs` 237 produces, since it walks
+/// `sceneObject.Parts` and not `PartsInLinkOrder`. Every part is 1 m across,
+/// so neither clamp touches it and what a test reads below is the offer alone.
+fn three_part_asset_out_of_order() -> Vec<u8> {
+    let rows = [
+        (Uuid::from_u128(0x5180), 1, 0.0),
+        (Uuid::from_u128(0x5181), 3, 1.0),
+        (Uuid::from_u128(0x5182), 2, 2.0),
+    ];
+    let mut parts = Vec::new();
+    for (uuid, link_num, height) in rows {
+        let mut part = crate::xml::blank_part();
+        part.uuid = uuid;
+        part.name = format!("Out Of Order {link_num}");
+        part.link_num = link_num;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.offset = [0.0, 0.0, height];
+        parts.push(part);
+    }
+    crate::xml::to_original_xml(&ObjectGroup {
+        from_item_id: Uuid::nil(),
+        rez_parameter: None,
+        parts,
+    })
+    .into_bytes()
+}
+
+/// A viewer is told a group in `PartsInLinkOrder`, not in the order the asset
+/// listed its parts.
+///
+/// The object-update packets carry no link number, so a viewer numbers a
+/// linkset's parts in the order they arrive, and every path that sends a group
+/// uses that order to match: `AttachToScene` allocates the children's local ids
+/// through it (`SceneObjectGroup.cs` 2390) and `Update` walks it (4030–4036).
+/// The asset below is written 1, 3, 2 and read back through the door the rez
+/// reads, so the premise is the document's own order and not an assumption
+/// about the writer; the offer is then asserted **unsorted**, which is the
+/// observation. `the_recorded_linked_object_lands_as_one_linkset` sorts the ids
+/// it receives (369) and so cannot see this either way.
+///
+/// This is wiring evidence, not a recording: no case in
+/// [fixtures/rez/cases.json](../../../../../fixtures/rez/cases.json) holds a
+/// three-part asset, and `linked-single`'s two parts are already in link order.
+#[test]
+fn a_linked_group_is_offered_in_link_order_not_storage_order() {
+    let asset = three_part_asset_out_of_order();
+    let text = std::str::from_utf8(&asset).expect("the writer emits utf-8");
+    let written = crate::from_original_xml(text).expect("the asset reads");
+    let listed: Vec<i32> = written.parts.iter().map(|part| part.link_num).collect();
+    assert_eq!(
+        listed,
+        vec![1, 3, 2],
+        "the asset lists its parts out of link order, which is the premise"
+    );
+
+    let _limits = crate::parcels::limits_lock();
+    let owner = Uuid::from_u128(0x512);
+    let frame = link_test_frame(estate(owner), vec![]);
+    let (_id, feed, _seeds) = attach(&frame, owner);
+    login(&frame, owner, pose_at([128.0, 130.0, 23.0]));
+    let _ = wire_fulls_and_kills(&feed);
+    rez_asset(&frame, owner, asset, false);
+
+    wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 3);
+    let fulls = wait_fulls(&feed, 3);
+    let offered: Vec<i32> = fulls
+        .iter()
+        .map(|(local_id, _)| frame.objects.view(*local_id).expect("a part").part.link_num)
+        .collect();
+    assert_eq!(
+        offered,
+        vec![1, 2, 3],
+        "the root arrives first and then the children by link number, while the \
+         asset listed 1, 3, 2: the drain is a min-heap on the enqueue order and \
+         every member of one group shares a priority, so this order is the offer"
+    );
+    for (_, flags) in &fulls {
+        assert_eq!(
+            *flags,
+            crate::entity_queue::FULL_UPDATE,
+            "each part was offered the group's full update"
+        );
+    }
+}
+
+/// `RezSelected` on a linked rez puts `CreateSelected` on the **root's** block,
+/// on the **owner's** block, and **once**.
+///
+/// `InventoryAccessModule.cs` 1084–1088 sets two things, inside `if
+/// (!attachment)`: `group.IsSelected = true` at 1086, the runtime selection,
+/// and `group.RootPart.CreateSelected = true` at 1087. The second is a
+/// one-shot: `CreatePrimUpdateBlock` (`LLClientView.cs` 7571–7588) clears the
+/// bit every viewer's word carries at 7579, sets it again only where
+/// `sp.UUID == part.OwnerID` (7580), and clears the part's own flag as it
+/// sends (7586). So the owner's first block of the root carries it, the owner's
+/// next does not, the child never does, and an observer never does.
+///
+/// The recorded `linked-single` case rezzes with `rezSelected` false, so this
+/// flips that one bit on the recorded request and keeps its asset, item and
+/// ray — constructed input over a recording, as the module header says of the
+/// seat and the seeds. The three blocks are read through
+/// `StoredPrimUpdate::block_for`, the block the drain hands the wire, whose
+/// `swap` is 7586; the drain is read first, so the test also says both parts
+/// were offered to both viewers and that what follows is not vacuous.
+#[test]
+fn the_owner_of_a_linked_rez_sees_create_selected_once() {
+    let _limits = crate::parcels::limits_lock();
+    let case = linked_case();
+    let owner = uuid_of(&case["expected"]["item"]["owner"]);
+    let frame = link_test_frame(estate(owner), vec![]);
+    let (_owner_id, owner_feed, _owner_seeds) = attach(&frame, owner);
+    let stranger = Uuid::from_u128(0x513);
+    let (_stranger_id, stranger_feed, _stranger_seeds) = attach(&frame, stranger);
+    login(&frame, owner, pose_at([128.0, 130.0, 23.0]));
+    let _ = wire_fulls_and_kills(&owner_feed);
+    let _ = wire_fulls_and_kills(&stranger_feed);
+
+    let mut rez = rez_of(&case);
+    rez.rez_selected = true;
+    frame
+        .rez_from_inventory(owner, rez)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+
+    wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+    let (root_id, _root, child_id, _child) = landed(&frame);
+    assert_eq!(
+        wait_fulls(&owner_feed, 2).len(),
+        2,
+        "the owner was offered both parts"
+    );
+    assert_eq!(
+        wait_fulls(&stranger_feed, 2).len(),
+        2,
+        "a second client was offered both parts"
+    );
+    assert!(
+        frame.objects.group_selected_for_test(root_id),
+        "1086's `group.IsSelected` lands on the root"
+    );
+
+    let root_update = frame
+        .objects
+        .runtime_update(root_id)
+        .expect("the root is a runtime part");
+    let child_update = frame
+        .objects
+        .runtime_update(child_id)
+        .expect("the child is a runtime part");
+    let Ok(root_stored) = root_update.as_ref() else {
+        panic!("the root's block built");
+    };
+    let Ok(child_stored) = child_update.as_ref() else {
+        panic!("the child's block built");
+    };
+
+    let owner_first = root_stored.block_for(owner).update_flags;
+    assert_ne!(
+        owner_first & crate::rez::CREATE_SELECTED,
+        0,
+        "the owner's first block of the root carries `CreateSelected` (1087)"
+    );
+    let owner_second = root_stored.block_for(owner).update_flags;
+    assert_eq!(
+        owner_second & crate::rez::CREATE_SELECTED,
+        0,
+        "the bit rode once and 7586 cleared the part's flag, so the owner's next \
+         block of the root does not carry it"
+    );
+    let child_owner = child_stored.block_for(owner).update_flags;
+    assert_eq!(
+        child_owner & crate::rez::CREATE_SELECTED,
+        0,
+        "1087 sets the root's flag alone, so the child never carries it"
+    );
+    let root_observer = root_stored.block_for(stranger).update_flags;
+    assert_eq!(
+        root_observer & crate::rez::CREATE_SELECTED,
+        0,
+        "7580 gates the bit on the part's owner, so an observer never sees it"
+    );
+}
+
+/// One populated face, as the asset's `<Media>` element carries it: the pin's
+/// `MediaEntry.FromOSD` builds one face per array item, and a face with a url is
+/// what a `llSetMediaURL` write or a viewer leaves behind.
+fn media_face(url: &str) -> crate::MediaFace {
+    crate::MediaFace {
+        alt_image_enable: false,
+        auto_loop: false,
+        auto_play: false,
+        auto_scale: false,
+        auto_zoom: false,
+        controls: 0,
+        current_url: Some(url.to_owned()),
+        first_click_interact: false,
+        height_pixels: 0,
+        home_url: None,
+        perms_control: 0,
+        perms_interact: 0,
+        whitelist: None,
+        whitelist_enable: false,
+        width_pixels: 0,
+    }
+}
+
+/// The root's store: one unprotected key, which is the figure a probe read back
+/// empty. `GetCost` (`LinksetData.cs` 440–461) charges the key and the value,
+/// 4 + 4 onto the [`LINKSETDATA_MAX`](crate::LINKSETDATA_MAX) a fresh store
+/// opens with, so the account below is the one a script's own write would leave.
+fn keyed_payload() -> crate::LinksetData {
+    crate::LinksetData {
+        entries: Some(vec![crate::LinksetEntry {
+            key: "mode".to_owned(),
+            value: Some("blue".to_owned()),
+            password: None,
+        }]),
+        bytes_used: 8,
+        bytes_free: crate::LINKSETDATA_MAX - 8,
+    }
+}
+
+/// A two-part asset whose root carries that key and whose **both** parts carry a
+/// populated face: the two fields the asset's `<LinksetData>` and `<Media>`
+/// elements hold.
+///
+/// The pin turns both into live part state when it reads the asset and not when
+/// it reads the region store's cell — `SceneObjectSerializer.ProcessLinksetData`
+/// 923–936 at Pin10 `7dbaf74dd6` assigns the part's `LinksetData` through
+/// `SceneObjectPart.DeserializeLinksetData` 6209–6215, and
+/// `ProcessShpMedia` 1577–1589 assigns `shp.Media` — and the region store's
+/// writer serialises the live field for every prim it writes
+/// (`SQLiteSimulationData.cs` 2391–2394 for the cell and 2666–2667 for the
+/// shape text). Both parts carry a face and not only the root, because the shape
+/// row is built per part; the root alone would leave a stamp that wrote one part
+/// green.
+fn keyed_and_faced_two_part_asset() -> Vec<u8> {
+    let mut root = crate::xml::blank_part();
+    root.uuid = Uuid::from_u128(0x5190);
+    root.name = "Keyed Root".into();
+    root.link_num = 1;
+    root.shape.scale = [1.0, 1.0, 1.0];
+    root.linkset = Some(keyed_payload());
+    root.shape.media_entries = Some(vec![Some(media_face(ROOT_FACE))]);
+    let mut child = crate::xml::blank_part();
+    child.uuid = Uuid::from_u128(0x5191);
+    child.name = "Faced Child".into();
+    child.link_num = 2;
+    child.offset = [0.0, 0.0, 1.5];
+    child.shape.scale = [1.0, 1.0, 1.0];
+    child.shape.media_entries = Some(vec![Some(media_face(CHILD_FACE))]);
+    crate::xml::to_original_xml(&ObjectGroup {
+        from_item_id: Uuid::nil(),
+        rez_parameter: None,
+        parts: vec![root, child],
+    })
+    .into_bytes()
+}
+
+/// The two face urls, named once so the batch, the row and the reopened shape
+/// are checked against one figure.
+const ROOT_FACE: &str = "https://q851-rez.example/root";
+const CHILD_FACE: &str = "https://q851-rez.example/child";
+
+/// The key and the faces survive the whole trip: the script read finds the key
+/// on the live store, the backup binds both fields, the row carries them, and a
+/// region stood up from that row reads the key again.
+///
+/// The restart test above hands the in-memory batch straight to a second frame.
+/// That proves the commit and the enumeration and neither of the two writers'
+/// bindings: the cell is `ObjectRaw.linkset_data` and the shape text is
+/// `ObjectRaw.media`, and both are "stored text and bytes … not parsed here"
+/// (`crates/ferroan-scene/src/objects.rs` 413–424), filled only by a load. A
+/// group that arrives by asset and is written without ever being re-loaded binds
+/// NULL for both, so this drives the row: the real writer over the collected
+/// batch, the pool closed, and [`open_objects`](crate::open_objects) — the
+/// region's own loader — over the file.
+#[test]
+fn a_rezzed_linkset_keeps_its_key_and_its_faces_through_a_database() {
+    let _limits = crate::parcels::limits_lock();
+    let case = linked_case();
+    let owner = uuid_of(&case["expected"]["item"]["owner"]);
+    let frame = link_test_frame(estate(owner), vec![]);
+    frame
+        .install_backup(crate::persist::BackupPolicy::default())
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    login(&frame, owner, pose_at([128.0, 130.0, 23.0]));
+    rez_asset(&frame, owner, keyed_and_faced_two_part_asset(), false);
+
+    wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+    let (root_id, root, child_id, child) = landed(&frame);
+
+    // The read a script makes, before any row is written. `llLinksetDataRead`
+    // (`LSL_Api.cs` 21394–21408) takes the store off `m_host.ParentGroup.RootPart`
+    // whatever `m_host` is, so a child's call answers the root's store too.
+    assert_eq!(
+        frame.objects.linkset_read(Some(root_id), "mode"),
+        "blue",
+        "the asset's unprotected key did not reach the live store"
+    );
+    assert_eq!(
+        frame.objects.linkset_read(Some(child_id), "mode"),
+        "blue",
+        "a child's read resolves to the root's store, as 21401 reads it"
+    );
+    assert_eq!(
+        frame.objects.linkset_account_for_test(root_id),
+        Some((1, 8, crate::LINKSETDATA_MAX - 8)),
+        "the account the asset carried is not the account the store answers"
+    );
+
+    // The batch as the frame collected and stamped it.
+    let batch = frame.force_backup().unwrap().blocking_wait().unwrap().batch;
+    assert_eq!(batch.save.len(), 1, "one group, however many parts");
+    let saved = &batch.save[0];
+    assert_eq!(saved.parts.len(), 2);
+    let cell = saved
+        .parts[0]
+        .raw
+        .linkset_data
+        .as_deref()
+        .expect("the backup carries the root's cell");
+    assert!(
+        cell.contains("\"mode\":{\"Password\":\"\",\"Value\":\"blue\"}"),
+        "the root's key is not in the cell: {cell}"
+    );
+    for (part, url) in [(&saved.parts[0], ROOT_FACE), (&saved.parts[1], CHILD_FACE)] {
+        let text = part
+            .raw
+            .media
+            .as_deref()
+            .expect("the backup carries this part's shape text");
+        assert!(text.contains(url), "{url} is not in the cell: {text}");
+    }
+
+    // The row, and the region the row builds. A runtime of the test's own, as
+    // the region's own reader takes one: the frame above runs on its thread and
+    // its answers are blocked for, which a tokio worker refuses
+    // (`Pending::blocking_wait`).
+    let dir = ferroan_testkit::TempDir::new("ferroan-scene-q851-rez-keyed");
+    let path = dir.path().join("store.db");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/persist/seeded.db"),
+        &path,
+    )
+    .expect("the persist fixture store copies");
+    let connection = format!("Data Source={};Version=3", path.display());
+    let region = Uuid::parse_str("00000000-0000-0000-0000-000000000074").expect("the region");
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime for the region's reader");
+    let stored = runtime
+        .block_on(async {
+            let pool = ferroan_db::Pool::open(
+                ferroan_db::Backend::Sqlite,
+                &connection,
+                &["RegionStore"],
+            )
+            .await
+            .expect("the store opens");
+            crate::save_groups(&pool, region, &batch.save)
+                .await
+                .expect("the batch writes");
+            pool.close().await;
+            crate::open_objects(&connection, region, crate::ObjectStoreKind::Sqlite)
+                .await
+                .expect("the reopened store loads")
+        });
+    let group = stored
+        .iter()
+        .find(|group| {
+            group
+                .parts
+                .first()
+                .is_some_and(|part| part.uuid == root.uuid)
+        })
+        .expect("the rezzed group is in the reopened store");
+    let reloaded = group
+        .parts[0]
+        .raw
+        .linkset_data
+        .as_deref()
+        .expect("the row carried the root's cell");
+    assert!(
+        reloaded.contains("\"mode\""),
+        "the key did not reach the row: {reloaded}"
+    );
+    for (part, url) in [(&group.parts[0], ROOT_FACE), (&group.parts[1], CHILD_FACE)] {
+        assert!(
+            part.raw.media.as_deref().is_some_and(|text| text.contains(url)),
+            "{url} did not reach the row"
+        );
+        let loaded = part
+            .shape
+            .media_entries
+            .as_deref()
+            .and_then(|faces| faces.first())
+            .and_then(|face| face.as_ref())
+            .and_then(|face| face.current_url.as_deref());
+        assert_eq!(loaded, Some(url), "{url} did not load back as a face");
+    }
+
+    // A region restarted on that row admits the group with the store the cell
+    // holds, so the key is still readable after the restart and not only in the
+    // cell.
+    let after = link_test_frame(estate(owner), vec![group.clone()]);
+    let (after_root, _root, after_child, _child) = restored(&after, &[root.uuid, child.uuid]);
+    assert_eq!(
+        after.objects.linkset_read(Some(after_root), "mode"),
+        "blue",
+        "the key did not survive the restart"
+    );
+    assert_eq!(
+        after.objects.linkset_read(Some(after_child), "mode"),
+        "blue",
+        "the restarted child's read resolves to the root's store too"
+    );
 }
