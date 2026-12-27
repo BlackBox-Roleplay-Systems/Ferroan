@@ -1711,11 +1711,15 @@ mod tests {
     /// `m_host.Name` to `Scene.SimChat` uncapped (`LSLSystemAPI.cs` 670-683)
     /// and its listen path bounds no name (`PhloxListenManager.cs` 751-778),
     /// so a listener hears the part's raw name and the message as the API cut
-    /// — `CapChatBytes`, 1024, `LSLSystemAPI.cs` 1570 — and that asymmetry has
-    /// no run of its own yet: the frame's replay takes its name and its message
-    /// from `listens.txt`'s own recorded rows, both short, and nothing in
-    /// `ferroan-scene` speaks a past-cap name or a cut one to a listen. The say
-    /// path this row replaced fed the listener the packet's cut forms on both.
+    /// — `CapChatBytes`, 1024, `LSLSystemAPI.cs` 1570. The name half of that
+    /// asymmetry has a run of its own since:
+    /// `a_speaker_name_past_the_viewer_field_reaches_the_listen_whole` in
+    /// `crates/ferroan-scene/src/frame/tests/listen_delivery_replay.rs` speaks a
+    /// 300-byte part name to a real listen and reads it back whole. The message
+    /// half still has none: the frame's replay speaks its object-chat messages
+    /// from `listens.txt`'s own recorded rows, all of them short, and its wide
+    /// lines are region says, which the API cut does not reach. The say path
+    /// this row replaced fed the listener the packet's cut forms on both.
     #[tokio::test]
     async fn a_part_name_past_the_wire_field_reaches_the_viewer_cut() {
         let source = Uuid::from_u128(0x1111);
