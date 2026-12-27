@@ -647,9 +647,8 @@ impl Scene {
     /// of the other two can release an entry that carries a waiting agent. An
     /// entry with no agent waiting is simply removed.
     pub(super) fn release_attachment_copy(&mut self, item: Uuid) {
-        match self.attachment_copy_deletes.remove(&item) {
-            Some(Some(agent)) => self.post_item_delete(agent, item),
-            _ => {}
+        if let Some(Some(agent)) = self.attachment_copy_deletes.remove(&item) {
+            self.post_item_delete(agent, item);
         }
     }
 
