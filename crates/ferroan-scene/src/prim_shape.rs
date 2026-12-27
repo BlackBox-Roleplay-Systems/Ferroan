@@ -77,7 +77,7 @@
 //! `ScheduleFullUpdate`'s sides live in the frame's handlers over the stored
 //! scene's own paths, as Q501's eight rules and Q497's pose handlers do.
 
-use ferroan_scripting::{ListValue, try_parse_double};
+use ferroan_scripting::{ListValue, convert_to_number_body, try_parse_double_convert};
 use std::num::IntErrorKind;
 use uuid::Uuid;
 
@@ -1058,43 +1058,38 @@ fn element_type_name(value: &ListValue) -> &'static str {
 /// list throws `InvalidCastException`, none of them being `IConvertible`.
 ///
 /// The string arm is *not* [`get_code`]'s: that one parses with
-/// [`try_parse_double`] and so answers 13 for `"12.7"`, which the pin's
+/// `try_parse_double` and so answers 13 for `"12.7"`, which the pin's
 /// `Convert.ToInt32` refuses. The two disagree because the getter reader at
 /// 9044 catches and the setter's `case PRIM_TYPE` does not; docs/found/Q502.md
 /// records the divergence rather than folding one into the other.
 ///
-/// One more divergence is recorded and not fixed, the way Q362 recorded NBSP for
-/// the shared grammar: the string arm's trim is Rust's `str::trim` and not
-/// .NET's. Measured at runtime 10.0.15 under en-US, what `Convert.ToInt32`
-/// carries is `[white]* [sign]? digits [white]* [NUL]*` with white only at
-/// U+0009 through U+000D and U+0020: `"  12"`, `"\t\r\n 12 \t\r\n"`, `"+12\0"`
-/// and `"12 \0"` answer 12, while `"12\0 "`, `"12\0\t"`, `"12\0\0 "`,
-/// `" 12 \0 "` and `"12\t3"` throw, a NUL before the digits throws, and the nine
-/// code points U+0085, U+00A0, U+1680, U+2000, U+2005, U+2028, U+202F, U+205F and
-/// U+3000 throw at either end — so `"\u{a0}12"` carries here and throws at the
-/// pin while `"12\0"` throws here and carries there. `Convert.ToDouble` answers
-/// every row the same, and the pin reads both out of this one case: 8398 and
-/// 8408 take `Convert.ToInt32` and 8410 takes `(float)Convert.ToDouble`, which is
-/// [`type_double`]'s. That is why the arm stays. The grammar is
-/// [`try_parse_double`]'s as much as this one's and its `parse_number` begins
-/// `let t = text.trim();`, so fixing this arm alone would leave the two
-/// conversions of one pin case trimming unlike where the pin trims alike, and the
-/// change that settles both is that grammar's — `llListSort`'s comparator's, and
-/// Q362's recorded decision. The crate ports this rule three times and only one
-/// is exact: `strict_int_parse` in `ferroan-scripting`'s `json.rs`, private,
-/// whose `is_parse_whitespace` is the six characters, beside `parse_number`'s
-/// `trim` and `convert_to_int32`'s `is_dotnet_white`, which is
-/// `char::is_whitespace`. Calling the exact one from here means making a private
-/// function of another crate public and teaching it the two exceptions this arm
-/// tells apart. And no recording line carries a Unicode space or a NUL in a list
-/// element, nor does any LSL path this row delivers put one there.
+/// The string arm's boundary is .NET's and not a trim. Measured at runtime
+/// 10.0.15 under SDK 10.0.114 and en-US, what `Convert.ToInt32` carries is
+/// `[white]* [sign]? digits [white]* [NUL]*` with white only at U+0009 through
+/// U+000D and U+0020: `"  12"`, `"\t\r\n 12 \t\r\n"`, `"+12\0"` and `"12 \0"`
+/// answer 12, while `"12\0 "`, `"12\0\t"`, `"12\0\0 "`, `" 12 \0 "` and
+/// `"12\t3"` throw, a NUL before the digits throws, and the nineteen code points
+/// `str::trim` takes beyond the six throw at either end — so `"\u{a0}0"` throws
+/// at the pin where a trim carried zero, and `"0\0"` carries there where a trim
+/// threw. [`convert_to_number_body`] is that boundary, and the message a throw
+/// carries is the text as it was given and not the body. The two conversions
+/// share that boundary and part above it, on the grammar: `Convert.ToDouble`
+/// carries every row this arm carries and the decimals, the exponent, the
+/// grouping and the word arms besides, so the pin reads both out of this one
+/// case — 8398 and 8408 take `Convert.ToInt32` and 8410 takes
+/// `(float)Convert.ToDouble`, which is [`type_double`]'s.
 fn type_int(value: &ListValue) -> Result<i32, String> {
     match value {
         ListValue::Int(i) => Ok(*i),
         ListValue::Float(f) => type_int32_of_f64(f64::from(*f)),
         ListValue::Text(bytes) => {
             let text = String::from_utf8_lossy(bytes);
-            match text.trim().parse::<i32>() {
+            // Nothing to parse is the boundary's `FormatException`, and the
+            // message names the text as it was given.
+            let Some(body) = convert_to_number_body(&text) else {
+                return Err(not_in_a_correct_format(&text));
+            };
+            match body.parse::<i32>() {
                 Ok(parsed) => Ok(parsed),
                 // Digits that do not fit are the overflow's, not the parse's.
                 Err(error)
@@ -1154,19 +1149,19 @@ fn type_vector(value: &ListValue) -> Result<[f32; 3], String> {
 /// `(float)` half never throws, so the narrowing is the pin's and not an
 /// outcome of its own.
 ///
-/// Measured: an integer and a float carry; a string carries the `double.Parse`
-/// of it, which is [`try_parse_double`]'s measured grammar and refuses
-/// `"0x10"`; the null carries zero; a float outside the range and `NaN` carry,
-/// because `Convert.ToDouble` answers the double and only the `Int32`
-/// conversion overflows. A key, a vector, a rotation or a list throws
-/// `InvalidCastException`.
+/// Measured: an integer and a float carry; a string carries the
+/// `Convert.ToDouble` of it, which is [`try_parse_double_convert`]'s measured
+/// boundary and grammar, and refuses `"0x10"` and `"Infinity"`; the null carries
+/// zero; a float outside the range and `NaN` carry, because `Convert.ToDouble`
+/// answers the double and only the `Int32` conversion overflows. A key, a
+/// vector, a rotation or a list throws `InvalidCastException`.
 fn type_double(value: &ListValue) -> Result<f32, String> {
     match value {
         ListValue::Int(i) => Ok(*i as f32),
         ListValue::Float(f) => Ok(*f),
         ListValue::Text(bytes) => {
             let text = String::from_utf8_lossy(bytes);
-            try_parse_double(&text)
+            try_parse_double_convert(&text)
                 .map(|value| value as f32)
                 .ok_or_else(|| not_in_a_correct_format(&text))
         }
@@ -2765,6 +2760,30 @@ mod tests {
             type_int(&txt("1,000")),
             Err(not_in_a_correct_format("1,000"))
         );
+        // The boundary the pin's `Convert.ToInt32` takes and a trim does not:
+        // the six whites, then one NUL run, then the end. `"\u{a0}0"` is what
+        // `llUnescapeURL("%C2%A00")` hands 8408, and the throw there is what
+        // kills the script; `"0\0"` is the row that reverses it and belongs to
+        // `type_double` below.
+        assert_eq!(type_int(&txt("12\0")), Ok(12));
+        assert_eq!(type_int(&txt("12 \0")), Ok(12));
+        assert_eq!(type_int(&txt("12\n\0")), Ok(12));
+        assert_eq!(
+            type_int(&txt("\u{a0}0")),
+            Err(not_in_a_correct_format("\u{a0}0"))
+        );
+        assert_eq!(
+            type_int(&txt("0\u{a0}")),
+            Err(not_in_a_correct_format("0\u{a0}"))
+        );
+        assert_eq!(
+            type_int(&txt("12\0 ")),
+            Err(not_in_a_correct_format("12\0 "))
+        );
+        assert_eq!(
+            type_int(&txt("12\0\t")),
+            Err(not_in_a_correct_format("12\0\t"))
+        );
         // The two overflows: a float outside the range or not finite, and a
         // string of digits outside it.
         assert_eq!(
@@ -2854,6 +2873,32 @@ mod tests {
         assert_eq!(
             type_double(&txt("0x10")),
             Err(not_in_a_correct_format("0x10"))
+        );
+        // The same boundary over the hollow's `(float)Convert.ToDouble`, and the
+        // reversal of the row above: `"0\0"` is what `llUnescapeURL("0%00")`
+        // hands 8410 and it carries, where a trim threw, and `"\u{a0}0"` throws
+        // here too where a trim carried zero.
+        assert_eq!(type_double(&txt("0\0")), Ok(0.0));
+        assert_eq!(type_double(&txt("12.7\0")), Ok(12.7));
+        assert_eq!(type_double(&txt("1,000\0")), Ok(1000.0));
+        assert_eq!(
+            type_double(&txt("\u{a0}0")),
+            Err(not_in_a_correct_format("\u{a0}0"))
+        );
+        assert_eq!(
+            type_double(&txt("12\0 ")),
+            Err(not_in_a_correct_format("12\0 "))
+        );
+        // The word arm answers the white and refuses the NUL, which is the one
+        // row where `Convert.ToDouble` and `Convert.ToInt32` part on a NUL: the
+        // integer refuses `"NaN"` outright, the double carries it.
+        match type_double(&txt("NaN")) {
+            Ok(value) => assert!(value.is_nan(), "the word carries {}", value),
+            Err(text) => panic!("the word throws: {text}"),
+        }
+        assert_eq!(
+            type_double(&txt("NaN\0")),
+            Err(not_in_a_correct_format("NaN\0"))
         );
         assert_eq!(
             type_double(&ListValue::Float(f32::INFINITY)),

@@ -267,6 +267,13 @@ pub use omv::uuid_try_parse;
 // the pin's assemblies on this host before the walk took them.
 pub use net::{float_text, try_parse_double};
 
+// The boundary `Convert.ToInt32` and `Convert.ToDouble` take over a text under
+// en-US, which is not the boundary `try_parse_double` above answers on: the two
+// .NET methods carry a trailing NUL and refuse the code points `str::trim`
+// takes. The prim-params setter's integer code and hollow arguments reach these,
+// because that is what the pin's own `Convert` calls carry (Q502).
+pub use net::{convert_to_number_body, try_parse_double_convert};
+
 // The pin's osUTF8 byte cut (Q537): the notecard body's walk over the
 // engine's bytes, the scene side's `OsslSaveNotecard` port reaching it the
 // way Q506's rules reach the two parsers above.

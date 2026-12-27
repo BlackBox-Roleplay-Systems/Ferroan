@@ -550,8 +550,128 @@ pub fn try_parse_float(text: &str) -> Option<f32> {
 /// numeric branch there. The probe that found it also found `" 5\0 "` false and
 /// `"\05"` false, so the rule is not a plain trailing trim; the recorded cases
 /// carry no NUL, and no LSL path the row delivers puts one in a list element.
+///
+/// This is `double.TryParse`'s boundary as Q362 recorded it and Q502's review
+/// left it alone. The measured .NET boundary is wider than the trim above: the
+/// parser carries the six whites and a trailing NUL run, and refuses the
+/// nineteen code points `str::trim` takes with it. [`try_parse_double_convert`]
+/// and [`convert_to_number_body`] are ports of that wider boundary for the
+/// callers the review named; this function keeps answering the rows the
+/// recording carries.
 pub fn try_parse_double(text: &str) -> Option<f64> {
     match parse_number(text, true, true)? {
+        NumberText::Nan => Some(f64::NAN),
+        NumberText::Infinity { negative } => Some(if negative {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        }),
+        NumberText::Digits { text } => text.parse::<f64>().ok(),
+    }
+}
+
+/// The six characters .NET's number parsers carry as surrounding white under
+/// en-US: U+0009 through U+000D and U+0020, and nothing else. The other nineteen
+/// code points `char::is_whitespace` takes — U+0085, U+00A0, U+1680,
+/// U+2000 through U+200A, U+2028, U+2029, U+202F, U+205F and U+3000, which is
+/// what `str::trim` takes with them — are not white to .NET, so a leading or
+/// trailing one of them throws where a trim would carry it. The six are ASCII,
+/// so no UTF-8 continuation byte can match one and the byte scans in
+/// [`convert_to_number_body`] are exact.
+fn is_convert_white(byte: u8) -> bool {
+    matches!(byte, b'\t' | b'\n' | b'\x0B' | b'\x0C' | b'\r' | b' ')
+}
+
+/// The body of a `Convert.ToInt32(text, Culture.NumberFormatInfo)` or
+/// `Convert.ToDouble(text, ...)` string under en-US: what is left of the text
+/// once the boundary .NET carries is removed. `None` is the `FormatException`
+/// either method throws on a text with nothing to parse in it.
+///
+/// Measured at runtime 10.0.15 under SDK 10.0.114 and en-US over
+/// `double.TryParse` and `Convert.ToDouble`, which answer every row alike on
+/// whether a text carries: `[white]* <number> [white]* [NUL]*` and then the
+/// end, where `white` is `is_convert_white`'s six. `Convert.ToInt32` refuses
+/// every row the two refuse and then more, on the grammar of the paragraph
+/// below. The runs go once each and in that order, which is what fixes the two
+/// ends
+/// apart — `"12\n\0"`, `"12 \0"` and `"12\u000B\0"` carry where `"12\0\n"`,
+/// `"12\0 "`, `"12 \0\t"`, `" 12 \0 "`, `" 5\0 "`, `"12 \t \0 \t "` and
+/// `"12\0 \0"` throw, because nothing may follow the NULs. A NUL before the
+/// digits throws with the rest (`"\012"`, `"\0 12"`, `"  \0  12"`), as does a
+/// text with no body at all (`""`, `"   "`, `"\t"`, `"\0"`, `"\0\0"`,
+/// `"   \0"`), and so does an inner separator (`"1 2"`, `"12 a"`, `"12.7 a"`)
+/// or a NUL among the digits (`"12\05"`, `"12\0a"`).
+///
+/// What the body holds is still the caller's own grammar to refuse, and the two
+/// methods' grammars are not each other's: `Convert.ToInt32` carries `" 12 "`,
+/// `"+12"`, `"00012"`, `"-0"` and `"12\u000B"` and throws on `"12.7"`, `"1e3"`,
+/// `"1,000"`, `"0x10"`, `"NaN"`, `"Infinity"`, `"+"` and `"-"`, while
+/// `Convert.ToDouble` carries the decimals, the exponent, the grouping and
+/// `"NaN"` and throws only on `"0x10"` and `"Infinity"`.
+///
+/// The word arms of the second are not boundary rows, and
+/// [`try_parse_double_convert`] answers them there: `"nan"` and the "∞" symbol
+/// take the surrounding white and refuse a trailing NUL, so `"NaN\0"` throws
+/// where this boundary hands back `"NaN"`.
+pub fn convert_to_number_body(text: &str) -> Option<&str> {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    while start < bytes.len() && is_convert_white(bytes[start]) {
+        start += 1;
+    }
+    let mut end = bytes.len();
+    // The NUL run first and the white run after it, right to left: the accepted
+    // suffix is white then NUL then the end, and a text whose NULs come after
+    // white keeps them in the body, where the caller's grammar refuses them.
+    while end > start && bytes[end - 1] == 0 {
+        end -= 1;
+    }
+    while end > start && is_convert_white(bytes[end - 1]) {
+        end -= 1;
+    }
+    if start == end {
+        return None;
+    }
+    Some(&text[start..end])
+}
+
+/// Whether a text ends in the NUL run the digit arms carry: the white .NET takes
+/// off the end first, then a NUL. The word arms stop at the white, so this is
+/// what tells `"NaN\0"` from `"NaN"` and `"∞\0"` from `"∞"`.
+fn ends_with_convert_nul(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut end = bytes.len();
+    while end > 0 && is_convert_white(bytes[end - 1]) {
+        end -= 1;
+    }
+    end > 0 && bytes[end - 1] == 0
+}
+
+/// `Convert.ToDouble(text, Culture.NumberFormatInfo)`'s text arm: the boundary
+/// [`convert_to_number_body`] removes and then the en-US grammar
+/// `parse_number_trimmed` reads, with no trim of its own between the two.
+///
+/// The trim has to be bypassed rather than reused. [`try_parse_double`] begins
+/// `let t = text.trim();`, and Rust's `str::trim` takes the nineteen code points
+/// .NET refuses — so a text of `"\u{a0}12\u{a0}"` would carry 12 here where the
+/// pin throws, the boundary having left those two characters in the body for the
+/// grammar to refuse.
+///
+/// The word arms are the one row where the boundary and the grammar part, and
+/// they answer the white and not the NULs: `"NaN\0"` is a `FormatException`
+/// where `"NaN"` is NaN, and the same for `"nan\0"`, `"NAN\0"`, `"∞\0"`,
+/// `"+∞\0"` and `"-∞\0"`, while `"12\0"`, `"12.7\0"`, `"1e3\0"` and `"1,000\0"`
+/// all carry. The guard is on the whole text and not on the body because the
+/// body has already lost the NUL run.
+pub fn try_parse_double_convert(text: &str) -> Option<f64> {
+    let body = convert_to_number_body(text)?;
+    let number = parse_number_trimmed(body, true, true)?;
+    if matches!(number, NumberText::Nan | NumberText::Infinity { .. })
+        && ends_with_convert_nul(text)
+    {
+        return None;
+    }
+    match number {
         NumberText::Nan => Some(f64::NAN),
         NumberText::Infinity { negative } => Some(if negative {
             f64::NEG_INFINITY
@@ -585,8 +705,20 @@ enum NumberText {
     Digits { text: String },
 }
 
+/// The en-US grammar over the text, with Rust's `str::trim` taking the
+/// surrounding white first: the boundary every `TryParse` caller in this crate
+/// recorded .NET to use, and the one [`try_parse_double`] answers on.
 fn parse_number(text: &str, allow_thousands: bool, words: bool) -> Option<NumberText> {
-    let t = text.trim();
+    parse_number_trimmed(text.trim(), allow_thousands, words)
+}
+
+/// The same grammar on a text whose boundary the caller removed itself, which is
+/// not the same as `str::trim`: the six characters .NET carries as white are a
+/// subset of the twenty-five `str::trim` takes, so the two disagree on the other
+/// nineteen. A text that reaches this with one of them still at either end is
+/// refused by the grammar below rather than carried, because
+/// [`convert_to_number_body`] is the boundary .NET 10 measured for `Convert`.
+fn parse_number_trimmed(t: &str, allow_thousands: bool, words: bool) -> Option<NumberText> {
     let bytes = t.as_bytes();
     let mut i = 0;
     let mut neg = false;
@@ -1583,6 +1715,161 @@ mod tests {
         assert_eq!(try_parse_float_component("1,234.5"), None);
         assert_eq!(try_parse_float_component("NaN"), None);
         assert_eq!(try_parse_float_component("Infinity"), None);
+    }
+
+    /// The `Convert` boundary and its double, row for row over the probe's
+    /// texts at runtime 10.0.15 under SDK 10.0.114 and en-US, where
+    /// `double.TryParse` and `Convert.ToDouble` answer every row alike on
+    /// whether a text carries, and `Convert.ToInt32` refuses every row they
+    /// refuse and then more. The second column is what
+    /// [`convert_to_number_body`] hands back — `None` being the
+    /// `FormatException` — and the third is `Convert.ToDouble`'s own answer,
+    /// which is also [`try_parse_double_convert`]'s.
+    #[test]
+    fn the_convert_boundary_probes_answer_the_same() {
+        let cases: &[(&str, Option<&str>, Option<f64>)] = &[
+            ("12", Some("12"), Some(12.0)),
+            (" 12 ", Some("12"), Some(12.0)),
+            ("\t12\n", Some("12"), Some(12.0)),
+            ("+12", Some("+12"), Some(12.0)),
+            ("-12", Some("-12"), Some(-12.0)),
+            ("12 ", Some("12"), Some(12.0)),
+            (" 12", Some("12"), Some(12.0)),
+            (" +12", Some("+12"), Some(12.0)),
+            ("12\0", Some("12"), Some(12.0)),
+            ("12\0\0", Some("12"), Some(12.0)),
+            ("12\0\0\0", Some("12"), Some(12.0)),
+            ("12 \0", Some("12"), Some(12.0)),
+            ("5 \0", Some("5"), Some(5.0)),
+            ("12\n\0", Some("12"), Some(12.0)),
+            ("12\u{000b}\0", Some("12"), Some(12.0)),
+            ("12\u{000b}", Some("12"), Some(12.0)),
+            ("12\u{000c}", Some("12"), Some(12.0)),
+            (" 12\0\0", Some("12"), Some(12.0)),
+            ("12.7", Some("12.7"), Some(12.7)),
+            ("12.7 ", Some("12.7"), Some(12.7)),
+            ("12.7\0", Some("12.7"), Some(12.7)),
+            ("1e3", Some("1e3"), Some(1000.0)),
+            ("1e3\0", Some("1e3"), Some(1000.0)),
+            ("1e3\0\0", Some("1e3"), Some(1000.0)),
+            ("1,000", Some("1,000"), Some(1000.0)),
+            ("1,000 ", Some("1,000"), Some(1000.0)),
+            ("1,000\0", Some("1,000"), Some(1000.0)),
+            ("0.0", Some("0.0"), Some(0.0)),
+            ("0\0", Some("0"), Some(0.0)),
+            ("0\0\0", Some("0"), Some(0.0)),
+            ("-0", Some("-0"), Some(-0.0)),
+            ("2147483648", Some("2147483648"), Some(2147483648.0)),
+            ("-2147483649", Some("-2147483649"), Some(-2147483649.0)),
+            (
+                "99999999999999999999",
+                Some("99999999999999999999"),
+                Some(1e20),
+            ),
+            ("NaN", Some("NaN"), Some(f64::NAN)),
+            ("nan", Some("nan"), Some(f64::NAN)),
+            ("NAN", Some("NAN"), Some(f64::NAN)),
+            ("NaN ", Some("NaN"), Some(f64::NAN)),
+            ("NaN\t", Some("NaN"), Some(f64::NAN)),
+            ("NaN\n", Some("NaN"), Some(f64::NAN)),
+            ("NaN  ", Some("NaN"), Some(f64::NAN)),
+            ("  NaN", Some("NaN"), Some(f64::NAN)),
+            ("\tNaN", Some("NaN"), Some(f64::NAN)),
+            ("nan ", Some("nan"), Some(f64::NAN)),
+            ("\u{221e}", Some("\u{221e}"), Some(f64::INFINITY)),
+            ("\u{221e} ", Some("\u{221e}"), Some(f64::INFINITY)),
+            ("\u{221e}\t", Some("\u{221e}"), Some(f64::INFINITY)),
+            ("+\u{221e}", Some("+\u{221e}"), Some(f64::INFINITY)),
+            ("+\u{221e} ", Some("+\u{221e}"), Some(f64::INFINITY)),
+            ("-\u{221e}", Some("-\u{221e}"), Some(f64::NEG_INFINITY)),
+            ("-\u{221e} ", Some("-\u{221e}"), Some(f64::NEG_INFINITY)),
+            // The NULs after the white: the digit arms carry them, the word arms
+            // do not, and nothing may follow a NUL run.
+            ("12\0\t", Some("12\0"), None),
+            ("12\0 ", Some("12\0"), None),
+            ("12\0\n", Some("12\0"), None),
+            ("12\0\u{000b}", Some("12\0"), None),
+            ("12 \0\t", Some("12 \0"), None),
+            ("12\0 \0", Some("12\0"), None),
+            ("12\0\0 ", Some("12\0\0"), None),
+            ("0\0 ", Some("0\0"), None),
+            ("1,000\0 ", Some("1,000\0"), None),
+            (" 12 \0 ", Some("12 \0"), None),
+            (" 5\0 ", Some("5\0"), None),
+            ("\t12\0\n", Some("12\0"), None),
+            ("5\0\n", Some("5\0"), None),
+            ("12 \t \0 \t ", Some("12 \t \0"), None),
+            ("NaN\0", Some("NaN"), None),
+            ("NaN\0\0", Some("NaN"), None),
+            ("nan\0", Some("nan"), None),
+            ("NAN\0", Some("NAN"), None),
+            ("\u{221e}\0", Some("\u{221e}"), None),
+            ("+\u{221e}\0", Some("+\u{221e}"), None),
+            ("-\u{221e}\0", Some("-\u{221e}"), None),
+            // A NUL before the digits, a NUL among them, and an inner separator.
+            // The character after a NUL is written as its hex escape — `\x31` is
+            // `1`, `\x32` is `2` and `\x35` is `5` — because `\012`, `\05` and the
+            // rest look like octal escapes, and clippy's `octal_escapes` refuses
+            // them under `-D warnings`. The strings are the probed ones, byte for
+            // byte.
+            ("\0\x31\x32", Some("\0\x31\x32"), None),
+            ("\0 12", Some("\0 12"), None),
+            ("  \0  12", Some("\0  12"), None),
+            ("12\0\x35", Some("12\0\x35"), None),
+            ("12\0a", Some("12\0a"), None),
+            ("1 2", Some("1 2"), None),
+            ("12 a", Some("12 a"), None),
+            ("12.7 a", Some("12.7 a"), None),
+            ("- 12", Some("- 12"), None),
+            ("12 -", Some("12 -"), None),
+            ("\u{221e}5", Some("\u{221e}5"), None),
+            ("\u{221e}\0\x35", Some("\u{221e}\0\x35"), None),
+            // The code points `str::trim` takes and .NET refuses.
+            ("\u{a0}0", Some("\u{a0}0"), None),
+            ("0\u{a0}", Some("0\u{a0}"), None),
+            // Nothing to parse.
+            ("", None, None),
+            ("   ", None, None),
+            ("\t", None, None),
+            ("\0", None, None),
+            ("\0\0", None, None),
+            ("   \0", None, None),
+            ("+", Some("+"), None),
+            ("-", Some("-"), None),
+            ("0x10", Some("0x10"), None),
+            ("Infinity", Some("Infinity"), None),
+            ("Infinity ", Some("Infinity"), None),
+        ];
+        for (text, body, value) in cases {
+            assert_eq!(convert_to_number_body(text), *body, "text {text:?}");
+            let got = try_parse_double_convert(text).map(|v| v.to_bits());
+            assert_eq!(got, value.map(|v| v.to_bits()), "text {text:?}");
+        }
+    }
+
+    /// The two boundaries part on exactly the rows the review names, and on
+    /// nothing the recording carries: `str::trim` takes the nonbreaking space
+    /// where .NET refuses it, and .NET's parser takes the NUL where
+    /// [`try_parse_double`]'s grammar refuses it.
+    #[test]
+    fn the_convert_and_try_parse_boundaries_part_where_the_probe_says() {
+        // `llUnescapeURL("%C2%A00")`: the pin decodes a nonbreaking space and a
+        // zero and then throws at LSLSystemAPI.cs 8408, while a trim carries the
+        // space and this grammar answers 0 — the divergence Q362 recorded.
+        assert_eq!(try_parse_double("\u{a0}0"), Some(0.0));
+        assert_eq!(try_parse_double_convert("\u{a0}0"), None);
+        // `llUnescapeURL("0%00")` reverses it: the NUL is a character .NET's
+        // parser carries at the end of a number and this grammar refuses.
+        assert_eq!(try_parse_double_convert("0\0"), Some(0.0));
+        assert_eq!(try_parse_double("0\0"), None);
+        // The word arm is the one row where the boundary and the grammar part
+        // inside `Convert` itself, so neither of the two above witnesses it.
+        assert_eq!(convert_to_number_body("NaN\0"), Some("NaN"));
+        assert_eq!(try_parse_double_convert("NaN\0"), None);
+        assert!(
+            try_parse_double_convert("NaN").is_some_and(|value| value.is_nan()),
+            "the word without the NUL carries"
+        );
     }
 
     /// probe1: the CastToInt answers, including the throw. The high-half rows
