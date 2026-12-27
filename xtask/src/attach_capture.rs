@@ -106,6 +106,15 @@
 //! carries, and `20480-2839829` carries two whose masked content no other run
 //! carried. Neither is a repeat.
 //!
+//! **The rule's own limit is the kill count.** Lowering the fixture's two
+//! identical kills of one object to one means the comparison does not witness how
+//! many kills a region sends, and a run sending a single kill per object would
+//! compare green. The published entry carries no time, so the 91 ms re-sends
+//! cannot be keyed apart from the designed pair, and the pin's own eight runs
+//! falsify a fixed count in either group, which is why the rule exempts them at
+//! all. This side's delete sends the pin's pair, so what the rule hides is a
+//! regression on this side and not a difference between the servers.
+//!
 //! `ObjectUpdateCompressed` (13) and `ObjectUpdateCached` (14) are refused
 //! rather than skipped, because neither carries a block layout this comparator
 //! decodes and a run that produced one is not a run this comparison read. That
