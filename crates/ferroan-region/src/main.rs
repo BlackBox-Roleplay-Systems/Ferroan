@@ -106,6 +106,14 @@ mod group_bridge;
 mod scene_call;
 mod startup;
 
+// Q860 (row P5.107): the profiles bridge. It did not move out of this file —
+// there was nothing here for it to move from — and is declared beside the four
+// above because it follows their rule: the (261) generic messages' dispatch is
+// its own file, `profile_bridge::HANDLERS` holding one entry per method in name
+// order, so a later method of the row lands there and a merge that changes one
+// of them lands there too rather than in this file.
+mod profile_bridge;
+
 #[cfg(test)]
 use circuit_dispatch::dispatch;
 #[cfg(test)]
