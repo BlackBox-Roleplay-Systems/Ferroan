@@ -687,6 +687,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q448a | P4.G6.2a: the pin-captured recording for the four inventory-edit and landmark-data functions, and the ceiling measurement | READY after Q232, Q256, Q432, Q273a, Q54 and Q74 |
 | Q449 | P4.G6.3: Give inventory | BLOCKED (waits on P5.32 (Q625), P5.33 (Q626) and P5.35 (Q666)); then READY after Q232, Q256, Q432, Q273, Q270 and Q331 |
 | Q450 | P4.G6.4: Rez | READY after Q232, Q256, Q432, Q273, Q270, Q73 and Q235 |
+| Q450e | P4.G6.4e: the scripts of an object rezzed by a script start (P4.G6.4 part a, on the manager's accepted split; the parent's parts Q450b, Q450c and Q450d are on main and hold no row here) | AWAITING VALIDATION (feat/q450-script-rez) |
 | Q451 | P4.G6.5: Derez and transfer ownership | BLOCKED (waits on P5.32 (Q625)); then READY after Q232, Q256, Q432, Q213, Q273 and Q270 |
 | Q452 | P4.G6.6: Remote script load | READY after Q232, Q256, Q432, Q54, Q74 and Q235 |
 | Q453 | P4.G7.1: Parcel getters | BLOCKED (waits on P5.12c (Q655) and P5.12f (Q656)); then READY after Q232, Q256, Q432, Q60 and Q61 |
