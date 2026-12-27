@@ -380,9 +380,10 @@ fn the_recorded_linked_object_lands_as_one_linkset() {
     }
 
     // One mark on the root, and every member of the linkset answers it:
-    // `ApplyPhysicsToParts` (3150–3189) gives a multi-part group's children no
-    // independent body, and `physics_prims` is the list the frame's sync takes
-    // to build the group's one compound.
+    // `ApplyPhysicsToParts` (3163–3188) re-applies a group of more than one
+    // part from the root, to the root and then to every member, and
+    // `physics_prims` is the list the frame's sync takes to build the group's
+    // one compound.
     let prims = frame.objects.physics_prims(root_id);
     let mut locals: Vec<u32> = prims.iter().map(|prim| prim.local).collect();
     locals.sort_unstable();

@@ -28,12 +28,12 @@
 //!   children in `PartsInLinkOrder` — with each child's `ParentID` the new
 //!   root's (2378–2412), which is the id block below;
 //! * the physics bodies come from one mark on the root:
-//!   `SceneObjectGroup.ApplyPhysicsToParts` (3150–3189) gives a multi-part
-//!   group's children no independent body, and
-//!   [`StoredScene::commit_link`](crate::stored_scene::StoredScene::commit_link)
+//!   `SceneObjectGroup.ApplyPhysicsToParts` (3163–3188) re-applies a group of
+//!   more than one part from the root, to the root and then to every member,
+//!   and [`StoredScene::commit_link`](crate::stored_scene::StoredScene::commit_link)
 //!   stamps the root dirty, so [`sync_prim_bodies`](super::run::Scene::sync_prim_bodies)
-//!   builds the one compound from `physics_prims(root)`, which walks every
-//!   member;
+//!   rebuilds the group's one compound from `physics_prims(root)`, which walks
+//!   every member;
 //! * the client updates are one schedule per part, flushed in link order:
 //!   `ScheduleGroupForUpdate` (4096–4115) marks the root and every child and
 //!   `SceneObjectGroup.Update` sends `RootPart` first and then
@@ -76,13 +76,14 @@ impl Scene {
     /// the group's part order and each part's own inventory order: the pin's
     /// `CreateScriptInstances` (`SceneObjectGroup.Inventory.cs` 63–82) loops
     /// all parts and each part's `CreateScriptInstances`
-    /// (`SceneObjectPartInventory.cs` 369–388) loops that prim's script items.
+    /// (`SceneObjectPartInventory.cs` 369–387) loops that prim's script items.
     /// The worker starts them through [`TerrainFrame::start_rez_script`] after
     /// this answer, naming the part `uuid` the seed carries.
     ///
-    /// The answer is the pin's own: `false` is `AttachObjectInternal`
-    /// (1359–1374) refusing, which leaves the answer null, the item unclaimed
-    /// and the group lifted again.
+    /// The answer is the pin's own: `false` is the seat refusing
+    /// (`AttachObjectInternal` 613–746, which `RezSingleAttachmentFromInventoryInternal`
+    /// calls at 1359), and the pin then leaves the answer null, the item
+    /// unclaimed and the group lifted again (1368–1374).
     pub(super) fn rez_linked_group(
         &mut self,
         agent: Uuid,
