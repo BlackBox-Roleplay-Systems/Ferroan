@@ -109,32 +109,32 @@ use ferroan_protocol::msgs::{
     AgentSetAppearance, AgentSit, AgentThrottle, AgentUpdate, AgentWearablesRequest,
     ChatFromViewer, CompleteAgentMovement, CompletePingCheck, ConfirmXferPacket, DeRezObject,
     DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest, EjectUser,
-    EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser, GroupProfileReply,
-    GroupProfileRequest, GroupTitlesReply, GroupTitlesRequest, ImprovedInstantMessage, KickUser,
-    LayerData, LogoutReply, LogoutRequest, MapBlockRequest, MapNameRequest, ModifyLand,
-    MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy,
-    ObjectClickAction, ObjectDeGrab, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach,
-    ObjectDrop, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate,
-    ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions,
-    ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck, ParcelAccessListRequest,
-    ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDeedToGroup, ParcelDivide,
-    ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin,
-    ParcelObjectOwnersRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
-    ParcelReclaim, ParcelRelease, ParcelReturnObjects, ParcelSelectObjects,
-    ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
-    RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RequestXfer,
-    RezMultipleAttachmentsFromInv, RezObject, RezSingleAttachmentFromInv, ScriptAnswerYes,
-    SendXferPacket, SetAlwaysRun, SetStartLocationRequest, SoundTrigger, StartPingCheck,
-    TeleportLocal, TeleportLocationRequest, UUIDGroupNameReply, UUIDGroupNameRequest,
-    UUIDNameRequest, UseCircuitCode, agent_group_data_update, force_object_select,
-    group_profile_reply, group_titles_reply, logout_reply, packet_ack, start_ping_check,
-    uuid_group_name_reply,
+    EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser, GenericMessage,
+    GroupProfileReply, GroupProfileRequest, GroupTitlesReply, GroupTitlesRequest,
+    ImprovedInstantMessage, KickUser, LayerData, LogoutReply, LogoutRequest, MapBlockRequest,
+    MapNameRequest, ModifyLand, MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectAttach,
+    ObjectBuy, ObjectClickAction, ObjectDeGrab, ObjectDelink, ObjectDescription, ObjectDeselect,
+    ObjectDetach, ObjectDrop, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectGrab,
+    ObjectGrabUpdate, ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner,
+    ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, OfflineNotification,
+    OnlineNotification, PacketAck, ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy,
+    ParcelBuyPass, ParcelDeedToGroup, ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner,
+    ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest,
+    ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
+    ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
+    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
+    RequestXfer, RezMultipleAttachmentsFromInv, RezObject, RezSingleAttachmentFromInv,
+    ScriptAnswerYes, SendXferPacket, SetAlwaysRun, SetStartLocationRequest, SoundTrigger,
+    StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDGroupNameReply,
+    UUIDGroupNameRequest, UUIDNameRequest, UseCircuitCode, agent_group_data_update,
+    force_object_select, group_profile_reply, group_titles_reply, logout_reply,
+    offline_notification, online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
     MAX_UNACKED, RecentSequences, ReliableWindow, SequenceCounter,
 };
-use ferroan_protocol::{IncomingPacket, Msg, Writer, field_str};
+use ferroan_protocol::{IncomingPacket, Msg, Writer, field_str, field_to_string};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::io;
@@ -155,6 +155,14 @@ use uuid::Uuid;
 // frame.
 #[path = "circuit_groups.rs"]
 mod circuit_groups;
+
+// Q862's presence door (row P5.109): the `GenericMessage` (261) methods a
+// viewer posts, the method table the pin keeps per client, and the (322) and
+// (323) notifications their answers become. The same rule as Q758's: the
+// declarations, the packet arm in the decode chain and the serve loop's select
+// arm are the whole of this file's edit.
+#[path = "circuit_presence.rs"]
+mod circuit_presence;
 
 const RESEND_AFTER: Duration = Duration::from_millis(1000);
 const RESEND_INTERVAL: Duration = Duration::from_millis(100);
@@ -248,6 +256,15 @@ const MAX_GROUP_REQUESTS: usize = 8;
 /// section 6; the pin has no counterpart, and the entry is
 /// `docs/limits/client.group-names.md`.
 const MAX_GROUP_NAMES: usize = 64;
+/// The `GenericMessage` (261) bridges one circuit may have in flight (Q862).
+/// C# registers 261 async (`LLClientView.cs` 8536) and runs every method on the
+/// client's `m_asyncPacketProcess` job queue, bounded at 5000 jobs per client and
+/// dropped past that (`JobEngine.cs` 66, 182-216). The one bridge this row spawns
+/// holds a presence-service `getagents` call with a 30 s timeout and a 1 MiB
+/// reply bound, so the per-circuit cap is much tighter, and it counts its own
+/// queue: `client.group-requests` and `client.group-updates` are Q758's and
+/// Q745's and the three are never added together.
+const MAX_GENERIC_REQUESTS: usize = 8;
 /// The 351's quiet window, `LLClientView.cs` 11889: a request for the group the
 /// last one asked for, inside this long of its stamp, answers nothing.
 const GROUP_PROFILE_QUIET: Duration = Duration::from_millis(10_000);
@@ -943,6 +960,16 @@ pub enum SceneCall {
     /// circuit between the two packets an activate answers with, where the pin
     /// runs it. One post, no answer worth sending.
     GroupTitle(String),
+    /// `GenericMessage` (261) with the method `requestonlinenotification`
+    /// (Q862): the parameters the packet's `ParamList` carries, as the text
+    /// `Util.FieldToString` reads them, in packet order and unparsed.
+    /// `PresenceModule.OnRequestOnlineNotification` (116-146) hands that text
+    /// straight to the presence service (124) and parses a uuid only from what
+    /// comes back (131) and from the parameters after it (137), so the service
+    /// is asked about a parameter that is not a uuid and the whole message then
+    /// goes unanswered. One post answers the whole list and the circuit queues
+    /// one (322) and one (323).
+    RequestOnlineNotification(Vec<String>),
     /// `EstateOwnerMessage` with the method `setregioninfo`, the nine
     /// arguments converted at the circuit (LLClientView.cs 11030–11038). One
     /// post, no answer. The region gates it, writes the settings, stores the
@@ -1488,6 +1515,22 @@ pub struct SceneGroupUpdate {
     pub memberships: Vec<SceneGroupMembership>,
 }
 
+/// `PresenceModule.OnRequestOnlineNotification` (116-146 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) answered: the two lists the
+/// handler builds and hands to `SendAgentOnline` (3446-3462) and
+/// `SendAgentOffline` (3464-3478).
+///
+/// `online` is the presence service's own echo — one entry per distinct
+/// `PresenceInfo.UserID` it returned, in the order it returned them — and
+/// `offline` is every requested id the service did not report, in request order
+/// and de-duplicated, which is the pin's second `foreach` (135-140). Both lists
+/// empty posts nothing, as the pin's two `if (…Count > 0)` guards do.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ScenePresenceNotifications {
+    pub online: Vec<Uuid>,
+    pub offline: Vec<Uuid>,
+}
+
 /// The frame's answer. A landing or a hop completion comes back as [`SceneReply::Pose`].
 #[derive(Clone, Debug)]
 pub enum SceneReply {
@@ -1516,6 +1559,12 @@ pub enum SceneReply {
     /// send broken data" case (11903-11904) reached from the region, and sends
     /// nothing.
     GroupProfile(SceneGroupProfile),
+    /// `PresenceModule.OnRequestOnlineNotification` (116-146) answered (Q862):
+    /// the (322) and (323) rows. A region with no presence service answers
+    /// [`SceneReply::Missing`] instead, which is the pin's null
+    /// `IPresenceService` reaching `HandleGenericMessage`'s catch and sending
+    /// nothing.
+    PresenceNotifications(ScenePresenceNotifications),
 }
 
 /// The frame did not take a post: a full inbound queue or a stopped frame.
@@ -1612,6 +1661,25 @@ enum GroupRequest {
         group: Uuid,
         profile: SceneGroupProfile,
     },
+}
+
+/// One circuit's `GenericMessage` bridges (Q862): the methods a viewer posts
+/// through packet 261, on the same slot-and-task shape as [`GroupRequests`] and
+/// counting against [`MAX_GENERIC_REQUESTS`] rather than
+/// [`MAX_GROUP_REQUESTS`]. Created with the login scene in the serve loop.
+#[derive(Clone)]
+struct GenericRequests {
+    tx: mpsc::Sender<GenericAnswer>,
+    inflight: Arc<AtomicUsize>,
+}
+
+/// One finished `GenericMessage` method's answer, on the channel the serve loop
+/// reads. A method with nothing to send never reaches it: the bridge drops the
+/// answer instead, as the pin's handlers do when both of their lists are empty.
+#[derive(Clone, Debug)]
+enum GenericAnswer {
+    /// `PresenceModule.OnRequestOnlineNotification` (116-146).
+    PresenceNotifications(ScenePresenceNotifications),
 }
 
 /// Why the region stopped a live circuit. Ordinary logout is not one of these:
@@ -1979,6 +2047,11 @@ struct State {
     /// login scene in the serve loop, beside [`Self::group`], and absent in the
     /// unit tests that do not drive them.
     group_requests: Option<GroupRequests>,
+    /// The circuit's `GenericMessage` (261) bridges (Q862): the methods a viewer
+    /// posts and the packets their answers become. Created with the login scene
+    /// in the serve loop, beside [`Self::group_requests`], and absent in the unit
+    /// tests that do not drive them.
+    generic_requests: Option<GenericRequests>,
     /// `LLClientView.lastGroupProfileRequestID` and `lastGroupProfileRequestTS`
     /// (11878-11879), the pair behind the 351's ten-second rule. The pin
     /// initialises both when the client view is built — the id to `UUID.Zero`
@@ -2144,6 +2217,7 @@ impl State {
             caps: None,
             group: None,
             group_requests: None,
+            generic_requests: None,
             last_group_profile_request: (Uuid::nil(), now),
             always_run: None,
             pending_update: None,
@@ -5084,6 +5158,19 @@ impl State {
             // either. The block list is bounded before the bridge is spawned.
             if let Ok(request) = packet.decode::<UUIDGroupNameRequest>() {
                 self.request_group_names(expect, &request)?;
+            }
+        } else if packet.id == GenericMessage::ID {
+            // `HandleGenericMessage` (LLClientView.cs 8983-9014): registered
+            // async at 8536, so the method runs on the client's
+            // `m_asyncPacketProcess` job queue and the bridge does the same. The
+            // handler table is the client's own and a module fills it at
+            // `OnNewClient`, so a method the table does not hold is the pin's
+            // dictionary miss and an empty table is its `Count == 0` early
+            // return; [`State::request_generic`] posts nothing for either.
+            // `AgentData` carries both ids, so the check above ran as it does
+            // for every message C# `Packet.ValidIDs` covers.
+            if let Ok(message) = packet.decode::<GenericMessage>() {
+                self.request_generic(expect, &message)?;
             }
         } else if packet.id == EstateOwnerMessage::ID {
             // `HandleEstateOwnerMessage` (LLClientView.cs 11017–11341) reads
@@ -8631,6 +8718,18 @@ async fn serve_socket_reporting(
         });
         group_request_rx = Some(rx);
     }
+    // Q862's `GenericMessage` methods bridge the same way, on a third channel
+    // and a third in-flight count: 261 is registered async at `LLClientView.cs`
+    // 8536, and its bound is its own id rather than Q758's.
+    let mut generic_rx = None;
+    if state.login_scene.is_some() {
+        let (tx, rx) = mpsc::channel(MAX_GENERIC_REQUESTS);
+        state.generic_requests = Some(GenericRequests {
+            tx,
+            inflight: Arc::new(AtomicUsize::new(0)),
+        });
+        generic_rx = Some(rx);
+    }
     let mut name_rx = match extra.names {
         Some((names, rx)) => {
             state.names = Some(names);
@@ -8835,6 +8934,20 @@ async fn serve_socket_reporting(
                         }
                     }
                     None => group_request_rx = None,
+                }
+                continue;
+            }
+            generic_answer = async {
+                match generic_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            }, if generic_rx.is_some() => {
+                match generic_answer {
+                    Some(GenericAnswer::PresenceNotifications(notices)) => {
+                        state.apply_generic_answer(notices)?;
+                    }
+                    None => generic_rx = None,
                 }
                 continue;
             }
@@ -9711,6 +9824,11 @@ mod tests {
                 // A post like the five above, and one the circuit makes on the
                 // frame between the two packets an activate answers with.
                 SceneCall::GroupTitle(_) => Ok(SceneReply::Applied),
+                // Q862's `GenericMessage` door is not this stub's to answer: it
+                // holds poses and builds no presence connector, so it answers the
+                // way a region whose presence module is off answers — no record,
+                // no reply, and nothing to the viewer.
+                SceneCall::RequestOnlineNotification(_) => Ok(SceneReply::Missing),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                     flying: false,
                     pose: crate::source_hop::HopPose::default(),

@@ -139,6 +139,16 @@ pub const CLIENT_GROUP_REQUESTS: &str = "client.group-requests";
 /// counterpart, and a request past it is refused whole rather than answered
 /// partway.
 pub const CLIENT_GROUP_NAMES: &str = "client.group-names";
+/// The `GenericMessage` (261) bridges one circuit may have in flight (Q862).
+/// C# registers 261 async (`LLClientView.cs` 8536) and runs every method on the
+/// client's `m_asyncPacketProcess` job queue, bounded at 5000 jobs per client and
+/// dropped past that (`JobEngine.cs` 66, 182-216). Every Ferroan bridge holds one
+/// presence-service call with a 30 s timeout, so the per-circuit cap is much
+/// tighter, and it counts a different queue from `client.group-requests` and from
+/// `client.group-updates`: the two are never added together. A request past the
+/// cap is dropped with a readout and that message gets no reply, which is what
+/// the pin's 5000-job drop looks like from the viewer.
+pub const CLIENT_GENERIC_REQUESTS: &str = "client.generic-requests";
 /// A server-initiated teleport command dropped for an agent whose circuit
 /// seat queue is full (Q482c). The pin's `EntityTransferModule.Teleport` and
 /// `TeleportHome` run synchronously and have no queue; Ferroan's frame-to-
