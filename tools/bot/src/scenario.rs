@@ -2500,6 +2500,54 @@ impl ObjectWait {
     }
 }
 
+/// The distinct prims a two-circuit object wait matched, in constant space.
+///
+/// The wait reads packets the region chose for fifteen seconds, so keeping every
+/// matched id would be keeping an unbounded number of them - the same objection
+/// `collect_known` answers with `bot.known-prims`, over an eight-second drain
+/// built from full updates too. The decision the ids feed needs no more than
+/// "exactly one" or "more than one", and that is one id and one flag, so the
+/// accumulator stops the growth instead of capping it: there is no bound to
+/// register and no limit id to leave a readout under, because nothing here can
+/// grow past any size.
+#[derive(Debug, Default)]
+struct WaitMatches {
+    /// The first distinct id, or `None` if neither circuit matched.
+    one: Option<Uuid>,
+    /// Set once a second distinct id arrives. Never set while `one` is `None`.
+    many: bool,
+}
+
+impl WaitMatches {
+    fn note(&mut self, id: Uuid) {
+        match self.one {
+            None => self.one = Some(id),
+            Some(seen) if seen != id => self.many = true,
+            Some(_) => {}
+        }
+    }
+
+    /// The piece to delete when a two-circuit object wait timed out.
+    ///
+    /// `None` unless exactly one distinct prim matched, because then no single id
+    /// is the one the caller meant and deleting either would be a guess. A prim
+    /// one circuit saw and the other did not is still a prim the region made, and
+    /// its local id is the only handle on it, so dropping it - which is what this
+    /// wait used to do - leaves a timed-out piece standing in the region after a
+    /// run that failed and was required to delete it.
+    fn partial(
+        &self,
+        from_owner: Option<SeenObject>,
+        from_other: Option<SeenObject>,
+    ) -> Option<SeenObject> {
+        if self.one.is_some() && !self.many {
+            from_owner.or(from_other)
+        } else {
+            None
+        }
+    }
+}
+
 async fn wait_object<F>(
     owner: &mut Session,
     other: &mut Session,
@@ -2513,8 +2561,11 @@ where
     let mut from_other = None;
     // Every distinct prim either circuit matched, so a timeout can tell "the
     // region made one prim and one circuit missed it" from "the predicate
-    // matches several prims and none of them is the one to delete".
-    let mut distinct = std::collections::BTreeSet::new();
+    // matches several prims and none of them is the one to delete". Held in a
+    // constant-size accumulator and not in a set of ids: the ids are whatever
+    // the region sends, and fifteen seconds of full updates is no bounded
+    // number of them.
+    let mut distinct = WaitMatches::default();
     while std::time::Instant::now() < deadline {
         owner
             .drive(STEP)
@@ -2527,7 +2578,7 @@ where
         while let Some(packet) = owner.poll_inbox() {
             for object in world::objects_in(&packet) {
                 if pred(object) {
-                    distinct.insert(object.full_id);
+                    distinct.note(object.full_id);
                     from_owner = Some(object);
                 }
             }
@@ -2535,7 +2586,7 @@ where
         while let Some(packet) = other.poll_inbox() {
             for object in world::objects_in(&packet) {
                 if pred(object) {
-                    distinct.insert(object.full_id);
+                    distinct.note(object.full_id);
                     from_other = Some(object);
                 }
             }
@@ -2548,7 +2599,7 @@ where
             return Ok(left);
         }
     }
-    let partial = partial_match(&distinct, from_owner, from_other);
+    let partial = distinct.partial(from_owner, from_other);
     let seen = match (from_owner, from_other) {
         (Some(left), Some(right)) => format!(
             "the two bots did not see the same object update: {} at {:?} against {} at {:?}",
@@ -2562,26 +2613,6 @@ where
         message: seen,
         partial,
     })
-}
-
-/// The piece to delete when a two-circuit object wait timed out.
-///
-/// `None` unless exactly one distinct prim matched, because then no single id is
-/// the one the caller meant and deleting either would be a guess. A prim one
-/// circuit saw and the other did not is still a prim the region made, and its
-/// local id is the only handle on it, so dropping it - which is what this wait
-/// used to do - leaves a timed-out piece standing in the region after a run that
-/// failed and was required to delete it.
-fn partial_match(
-    distinct: &std::collections::BTreeSet<Uuid>,
-    from_owner: Option<SeenObject>,
-    from_other: Option<SeenObject>,
-) -> Option<SeenObject> {
-    if distinct.len() == 1 {
-        from_owner.or(from_other)
-    } else {
-        None
-    }
 }
 
 async fn wait_name(
@@ -3320,6 +3351,11 @@ mod tests {
     /// cleanup deletes what it is handed, so a partial that was dropped left the
     /// piece standing after a run that had to delete it, and a partial that was
     /// guessed would have deleted a prim nobody confirmed.
+    ///
+    /// The accumulator keeps one id and a flag and not the set of ids, so the case
+    /// a set got right for free - a region that resends the same prim every poll
+    /// for fifteen seconds - has to be driven here rather than assumed: five notes
+    /// of one id are one distinct prim, and the wait still hands it back.
     #[test]
     fn a_timed_out_wait_keeps_one_known_prim_and_drops_a_guess() {
         let prim = |local_id: u32| SeenObject {
@@ -3330,32 +3366,53 @@ mod tests {
             pcode: world::PCODE_PRIM,
             rotation: [0.0, 0.0, 0.0, 1.0],
         };
-        let one = std::collections::BTreeSet::from([Uuid::from_u128(7)]);
-        // The owner saw it and the watcher did not. The confirmation still fails,
-        // and the id is the piece to delete.
-        for seen in [Some(prim(727)), None] {
-            let other = if seen.is_some() {
-                None
-            } else {
-                Some(prim(727))
-            };
+        let matched = |ids: &[u32]| {
+            let mut matches = WaitMatches::default();
+            for id in ids {
+                matches.note(Uuid::from_u128(u128::from(*id)));
+            }
+            matches
+        };
+
+        // The owner saw it and the watcher did not, and then the other way round.
+        // Either way the confirmation still fails and the id is the piece to
+        // delete.
+        for (seen, other) in [(Some(prim(727)), None), (None, Some(prim(727)))] {
             assert_eq!(
-                partial_match(&one, seen, other).map(|found| found.local_id),
+                matched(&[7])
+                    .partial(seen, other)
+                    .map(|found| found.local_id),
                 Some(727),
                 "one circuit saw the prim and the other did not"
             );
         }
-        // Neither circuit matched: there is nothing to delete.
+        // Five full updates of one prim are one distinct prim.
         assert_eq!(
-            partial_match(&std::collections::BTreeSet::new(), None, None),
-            None
+            matched(&[7, 7, 7, 7, 7])
+                .partial(Some(prim(727)), None)
+                .map(|found| found.local_id),
+            Some(727),
+            "a repeated id is not a second prim"
         );
+        // Neither circuit matched: there is nothing to delete.
+        assert_eq!(matched(&[]).partial(None, None), None);
         // Two distinct prims matched, so no single id is the one the caller meant.
-        let two = std::collections::BTreeSet::from([Uuid::from_u128(7), Uuid::from_u128(8)]);
         assert_eq!(
-            partial_match(&two, Some(prim(727)), Some(prim(728))),
+            matched(&[7, 8]).partial(Some(prim(727)), Some(prim(728))),
             None,
             "a guess is not a partial match"
+        );
+        // And neither did three, nor the second distinct id arriving after a
+        // repeat of the first: the flag is what stops the guess, not the count.
+        assert_eq!(
+            matched(&[7, 8, 9]).partial(Some(prim(727)), Some(prim(728))),
+            None,
+            "a third prim is still no single id"
+        );
+        assert_eq!(
+            matched(&[7, 7, 8]).partial(Some(prim(727)), Some(prim(728))),
+            None,
+            "a repeat before the second prim does not make one distinct"
         );
     }
 }
