@@ -5509,19 +5509,21 @@ mod tests {
     /// Pin10, and writes what they answered. Nothing below is produced by
     /// Ferroan's own encoder, so nothing here proves Ferroan to itself.
     ///
-    /// Four places part company with the recording and are asserted as the
-    /// divergences `docs/found/Q857.md` records rather than skipped:
-    /// `a-task-item`, whose object arm has no door on the frame thread;
-    /// `an-inconsistent-item`, whose inventory type the pin's defaultless
-    /// switch stores; `absent-presence`, whose scene presence Ferroan's caps
-    /// handlers cannot reach (D6); and `at-the-bound` and
+    /// Four of the five divergences `docs/found/Q857.md` records are asserted
+    /// here rather than skipped: `an-inconsistent-item`, whose inventory type
+    /// the pin's defaultless switch stores; `absent-presence`, whose scene
+    /// presence Ferroan's caps handlers cannot reach (D6); `at-the-bound` and
     /// `one-byte-over-the-bound`, whose bodies are past the caps listener's own
-    /// eight-mebibyte bound and so never reach this cap's ten-million-byte one.
-    /// `another-address` and `mapped-address` cannot be replayed at all, because
-    /// a connection's source address is the one the listener records;
+    /// eight-mebibyte bound and so never reach this cap's ten-million-byte one;
+    /// and the viewer alerts, asserted as the set Ferroan does not send. The
+    /// fifth, the compile target `Scene.StoreScriptCompileTarget`
+    /// (`Scene.Inventory.cs` 720-731) writes into the item's flags, has no
+    /// recorded case, the field being read and dropped. `a-task-item` is the
+    /// row's second part rather than a divergence. `another-address` and
+    /// `mapped-address` cannot be replayed at all, because a connection's
+    /// source address is the one the listener records;
     /// `a_save_from_another_address_is_unauthorized` covers both through
-    /// `Caps::handle` with the peer the recording names. The pin's viewer alerts
-    /// are asserted as the set Ferroan does not send.
+    /// `Caps::handle` with the peer the recording names.
     #[tokio::test]
     async fn every_pinned_saved_item_case_replays_over_the_listener() {
         use sha2::{Digest, Sha256};
