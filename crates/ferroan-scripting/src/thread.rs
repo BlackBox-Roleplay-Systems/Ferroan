@@ -2686,6 +2686,17 @@ fn clear_session_queues(held: &mut RegionHeld) -> Vec<(RanEvent, bool)> {
                 TargetEvent::AtRotTarget => RanEvent::AtRotTarget,
                 TargetEvent::NotAtRotTarget => RanEvent::NotAtRotTarget,
             },
+            // The inbound-request kind is Q844a's, and arrived after this
+            // match was written. The pin's URL module appends an inbound
+            // `http_request` to the one `EventQueue` the script's events
+            // share (`UrlModule.cs` 807 into `RuntimeState.cs` 482 at Pin10
+            // `7dbaf74dd6`), and `Reset` signals each queued `PostedEvent`
+            // and clears it whatever its kind (`RuntimeState.cs` 410-423),
+            // so a request still queued at a reset or a state change leaves
+            // with the clear and reports `FERROAN_RAN_HTTP_REQUEST` (32) —
+            // the code the delivered request reports, which the same item
+            // gave this event for the first time.
+            SessionPost::HttpRequest(_) => RanEvent::HttpRequest,
         };
         dropped.push((event, false));
     }
@@ -5919,11 +5930,15 @@ impl ScriptThread {
     /// method and its body to the script that asked for the URL, as the pin's
     /// `HttpRequestHandler` posts them through
     /// `url.engine.PostScriptEvent(url.itemID, "http_request", …)`
-    /// (`UrlModule.cs` 807 at Pin10 `7dbaf74dd6`). The post does not ride the
-    /// session's posted queue: it queues on the engine's own URL events, the
-    /// queue the grant and the denial already ride, so the two producers of the
-    /// one event share its depth and its drop count (`script.url-events`) and
-    /// the next drive delivers whichever is there first.
+    /// (`UrlModule.cs` 807 at Pin10 `7dbaf74dd6`). The post rides the session's
+    /// posted queue, as the pin's does: `PostScriptEvent` hands the event to
+    /// the scheduler's `PostEvent`, which appends it to the one `EventQueue`
+    /// every event of that script shares (`PhloxEngine.cs` 1773-1797 into
+    /// `RuntimeState.cs` 482 at Pin10) and delivers oldest-first
+    /// (`PhloxExecutionScheduler.cs` 1527). The engine's URL events carry only
+    /// the grant and the denial a call answers (Q844a), so an inbound request
+    /// runs in arrival order against the script's other events and its depth
+    /// and its drop count are the posted queue's, `script.event-queue`.
     ///
     /// Like [`ScriptThread::post_http_response`] this never waits: the listener
     /// runs on a tokio task while the script thread may sit inside a call, and
@@ -8582,30 +8597,60 @@ fn script_main(
                 // (`UrlModule.cs` 807 at Pin10 `7dbaf74dd6`), which posts
                 // nothing when the item is gone: a script removed between the
                 // listener's hit and the post loses the event with no readout,
-                // and this does the same. The event queues on the engine's URL
-                // events and not on the session's posted queue, so its depth
-                // and its drop count are the engine's own — `script.url-events`
-                // already reports both, for the grant and the denial as well —
-                // and what this command owes is the wake, so the next drive
-                // delivers it. An engine refusal is the caller's or the
-                // boundary's, not the script's, and it is logged: the client's
-                // connection then waits for the listener's own bound and
-                // answers the timeout, as the pin's hang does, with a readout
-                // naming why.
+                // and this does the same.
+                //
+                // The event queues on the session's posted queue and not on
+                // the engine's URL events (Q844a). The pin appends it to the
+                // one `RuntimeState.QueueEvent` its script's events share
+                // (`RuntimeState.cs` 482) and delivers the oldest
+                // (`PhloxExecutionScheduler.cs` 1527), so a request that
+                // arrives between two posted events runs between them; a
+                // queue the engine keeps beside that one delivers it after
+                // both, which is the overtake the review found. It also
+                // carries the admission the pin's `ProcessEventQueue` runs
+                // before it marks the script runnable (1846-1868): a session
+                // the lane holds parks until the answer resumes it, and an
+                // idle session inside its floor's window queues and arms the
+                // wake once instead of waking. Both are the listen post's
+                // rules, and the inbound request takes them for the same
+                // reason — it is an event of the script's queue like any
+                // other. The depth and the drop count are therefore the
+                // posted queue's, `script.event-queue`.
                 if let Some(held) = started.get_mut(&item) {
-                    match executor::url_post(
-                        &held.session,
-                        &post.request_id,
-                        &post.method,
-                        &post.body,
-                    ) {
-                        Ok(()) => {
+                    let queued = held.posted.push(SessionPost::HttpRequest(post));
+                    if queued && !held.state.lane_parked {
+                        let now = runtime.now_ms();
+                        if held.state.finished && held.delay.holds(now) {
+                            // The pin's floor branch (1846-1857): an idle
+                            // script inside its own minimum delay queues the
+                            // event and arms the heap wake once, and the
+                            // expiry releases it. Arming is what the floor
+                            // needs here: `sync_delay` folds a handler start's
+                            // floor into the deadline and arms nothing, so
+                            // without this the second request runs at the
+                            // first one's timestamp. The delivery's own start
+                            // then re-arms the deadline, where the pin's wake
+                            // leaves it — TB258 exempts the window's
+                            // `DeliverNextQueuedEvent` and not this drive's
+                            // head — so a third request arriving at the same
+                            // instant waits one window longer here than the
+                            // pin holds it. That is the posted queue's own
+                            // split from the pin's one queue (P4.6), not this
+                            // row's.
+                            if !region_host.min_delay_armed(held.held_id)
+                                && region_host
+                                    .sleep(held.held_id, held.delay.next_allowed_on, Wake::MinDelay)
+                                    .is_err()
+                            {
+                                let _ = region_host.enqueue(held.held_id);
+                            }
+                        } else {
+                            // A session the lane holds is parked until the
+                            // answer resumes it (P4.21), and one that is
+                            // neither parked nor inside its window is made
+                            // runnable for its next drive, as the listen
+                            // post's is.
                             let _ = region_host.enqueue(held.held_id);
-                        }
-                        Err(error) => {
-                            log::warn!(
-                                "ferroan-scripting: an inbound http_request did not reach the session: {error}"
-                            );
                         }
                     }
                 }
@@ -9958,6 +10003,136 @@ print(ll.UnescapeURL(\"%FF%41\"))
         // The session is held but off both lists while the lane owns it.
         assert!(thread.region_state(item(100)).unwrap().is_some());
         released.store(true, Ordering::SeqCst);
+        thread.stop().unwrap();
+    }
+
+    /// An inbound request that arrives while a service call owns the session
+    /// queues behind it instead of waking it (Q844a, P4.21): the pin's
+    /// `ProcessEventQueue` appends the event to the script's one queue and
+    /// starts one only for a script in `RuntimeState.Status.Waiting`, queueing
+    /// every other state's including one inside a syscall
+    /// (`PhloxExecutionScheduler.cs` 1846-1868 at Pin10 `7dbaf74dd6`). The
+    /// listen post's park branch states the rule and this follows it. The
+    /// review's repro posted a request during `llRequestSimulatorData` and
+    /// read the fault "the session is not parked in a lane call" with both the
+    /// reply and the event lost: the post put a lane-held session back on the
+    /// run queue, and the next drive took a lane call the lane had already
+    /// taken. The park here is held by a body the test releases, so the
+    /// queue readout is the observation and the answer's resume is what
+    /// delivers the event.
+    #[test]
+    fn an_inbound_request_queues_behind_a_lane_call() {
+        use crate::lane::{LaneAnswer, LaneKind, LaneOutcome};
+        use std::sync::atomic::Ordering;
+        let mut thread = ScriptThread::start().unwrap();
+        let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // The same guard `a_lane_call_parks_the_script` declares: a failed
+        // assert unwinds while the body still spins, and `ScriptThread`'s drop
+        // joins the lane workers, so the release runs first and the regression
+        // fails red instead of hanging the join.
+        struct ReleaseOnDrop(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for ReleaseOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let _release_guard = ReleaseOnDrop(Arc::clone(&released));
+        let body_entered = Arc::clone(&entered);
+        let body_released = Arc::clone(&released);
+        thread
+            .lane_register(
+                "llRequestSimulatorData",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::String(Vec::new()),
+                    body: Arc::new(move |_args| {
+                        body_entered.store(true, Ordering::SeqCst);
+                        while !body_released.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        Ok(LaneOutcome {
+                            value: LaneAnswer::String(b"First User".to_vec()),
+                            delay_ms: 0,
+                            event: None,
+                            email: None,
+                        })
+                    }),
+                },
+            )
+            .unwrap();
+        let source = b"default {\
+            state_entry() {\
+                llRequestSimulatorData(\"5a5a5a5a-0000-4000-8000-00000000a270\", 1);\
+            }\
+            http_request(key id, string method, string body) {\
+                llSay(0, \"http \" + body);\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        let start = thread
+            .region_start(
+                item(101),
+                asset(101),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(start.lane_parked, "the lane call did not park the script");
+        let until = Instant::now() + NOTE_WAIT;
+        while !entered.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < until,
+                "the service worker did not take the call"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        thread
+            .post_http_request(
+                item(101),
+                HttpRequestPost {
+                    request_id: b"37333733-0000-4000-8000-00000000000C".to_vec(),
+                    method: b"POST".to_vec(),
+                    body: b"while parked".to_vec(),
+                },
+            )
+            .unwrap();
+
+        // The session is still held — a post that woke it takes the drive to a
+        // lane holding no call, and the session closes on that fault — and the
+        // request waits on the session's own queue under the name the
+        // recording spells it.
+        let state = thread
+            .session_state(item(101))
+            .expect("the readout")
+            .expect("the lane-held session survived the post");
+        assert_eq!(
+            state.queue,
+            ["HTTP_REQUEST"],
+            "the request is not queued on the session's own queue"
+        );
+        // Nothing but the drive's own trace reached the sink while the lane
+        // held the session: a post that woke it faults the session, and the
+        // fault is the first note the sink would carry.
+        while let Ok(note) = notes.try_recv() {
+            assert!(
+                matches!(note, RegionNote::Ran(_)),
+                "the post woke a session the lane holds: {note:?}"
+            );
+        }
+
+        released.store(true, Ordering::SeqCst);
+        let says = collect_says(&notes, 1);
+        assert_eq!(
+            says[0].message, b"http while parked",
+            "the resumed session did not deliver the request that waited behind the call"
+        );
+        assert_quiet(&notes);
         thread.stop().unwrap();
     }
 

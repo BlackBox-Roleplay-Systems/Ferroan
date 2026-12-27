@@ -459,6 +459,17 @@ pub enum RanEvent {
     /// A posted `not_at_rot_target` event ran to completion (Q466): a script
     /// that missed at least one rotation target, posted once per script.
     NotAtRotTarget,
+    /// An `http_request` event ran to completion (Q844a): either the grant or
+    /// the denial a script's own `llRequestURL` was answered with
+    /// (`UrlModule.cs` 227-230 at Pin10 `7dbaf74dd6`), or an inbound request
+    /// a client reached a granted URL with, which the module's handler posts
+    /// to the script (807). This code was 0 — outside the vocabulary — until
+    /// the row, so neither producer left a ran entry and the minimum-delay
+    /// trace never named the event a URL call answered; the pin arms its floor
+    /// at every handler start whatever the event
+    /// (`PhloxExecutionScheduler.cs` 3142) and records it by its own name
+    /// (`SupportedEventList.cs` 35, whose value is 12).
+    HttpRequest,
 }
 
 /// The ran-event codes of the two stimuli the region posts (P4.10), equal to
@@ -506,7 +517,8 @@ impl RanEvent {
             | Self::AtTarget
             | Self::NotAtTarget
             | Self::AtRotTarget
-            | Self::NotAtRotTarget => return None,
+            | Self::NotAtRotTarget
+            | Self::HttpRequest => return None,
         })
     }
 
@@ -562,6 +574,7 @@ impl RanEvent {
             29 => Some(Self::AtRotTarget),
             30 => Some(Self::NotAtRotTarget),
             31 => Some(Self::Attach),
+            32 => Some(Self::HttpRequest),
             _ => None,
         }
     }
@@ -614,6 +627,7 @@ impl fmt::Display for RanEvent {
             Self::NotAtTarget => "NOT_AT_TARGET",
             Self::AtRotTarget => "AT_ROT_TARGET",
             Self::NotAtRotTarget => "NOT_AT_ROT_TARGET",
+            Self::HttpRequest => "HTTP_REQUEST",
         })
     }
 }
@@ -3084,6 +3098,55 @@ fn region_continue_inner(
             head_hr_body_len = http.body.len();
             head_rtp_mask = 0;
         }
+        // An inbound `http_request` head (Q844a) carries none of the
+        // listen, remote_data, object, dataserver, http_response or
+        // key-kind payload: its three texts are borrowed below, the way the
+        // linkset_data head's two are, and the boundary refuses this kind
+        // without them (FERROAN_HEAD_HTTP_REQUEST in
+        // `ferroan_executor.h`, kind 17 — Q372's http_response holds 10,
+        // Q450c's object_rez 11, Q440's linkset_data 12 and Q478's attach
+        // 16).
+        Some(crate::events::PostRef::HttpRequest(_)) => {
+            head_kind = 17;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+            head_change = 0;
+            head_ctrl_agent = core::ptr::null();
+            head_ctrl_held = 0;
+            head_ctrl_change = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
+            head_rtp_mask = 0;
+        }
         // An email head (Q273a) carries none of the listen, remote_data,
         // object or dataserver payload: its five values ride the packed
         // buffer below, which the boundary checks for its own kind
@@ -3589,6 +3652,41 @@ fn region_continue_inner(
         head_ld_value = core::ptr::null();
         head_ld_value_len = 0;
     }
+    // The inbound `http_request` head's three texts (Q844a): the request's own
+    // id, its method and its body, borrowed out of the queue's payload for the
+    // call as every head's payload is, and for the same reason — the payload
+    // stays in the session's queue until the drive reports the outcome, which
+    // is after the call returns. The two texts are each bounded at
+    // `POST_KEY_BYTES` and the body at `POST_HTTP_REQUEST_BODY_BYTES` when the
+    // post was admitted (`ScriptThread::post_http_request` refuses a longer
+    // one on `script.http-request-post-bytes` before the command queues), and
+    // the boundary checks the same three caps for the kind
+    // (FERROAN_URL_POST_KEY_BYTES and FERROAN_URL_POST_BODY_BYTES in
+    // `ferroan_executor.h`). A non-request head passes three null pointers and
+    // three zero lengths, as the boundary refuses them for its kind alone.
+    let (
+        head_hreq_id,
+        head_hreq_id_len,
+        head_hreq_method,
+        head_hreq_method_len,
+        head_hreq_body,
+        head_hreq_body_len,
+    );
+    if let Some(crate::events::PostRef::HttpRequest(post)) = head {
+        head_hreq_id = post.request_id.as_ptr();
+        head_hreq_id_len = post.request_id.len();
+        head_hreq_method = post.method.as_ptr();
+        head_hreq_method_len = post.method.len();
+        head_hreq_body = post.body.as_ptr();
+        head_hreq_body_len = post.body.len();
+    } else {
+        head_hreq_id = core::ptr::null();
+        head_hreq_id_len = 0;
+        head_hreq_method = core::ptr::null();
+        head_hreq_method_len = 0;
+        head_hreq_body = core::ptr::null();
+        head_hreq_body_len = 0;
+    }
     // SAFETY:
     // Ownership: `raw` is the handle `region_open` returned and this value
     // still owns; the call does not free it. `says` and `err` are ours, and
@@ -3610,7 +3708,9 @@ fn region_continue_inner(
     // `POST_DATASERVER_BYTES` for a dataserver, Q375, `POST_LINK_TEXT_BYTES`
     // for a link message's text, Q243, `POST_KEY_BYTES` for its key text,
     // Q371's fix, and `POST_HTTP_BODY_BYTES` for an http_response, Q372, and
-    // `POST_LINKSET_BYTES` for a linkset-data event's name and value, Q440),
+    // `POST_LINKSET_BYTES` for a linkset-data event's name and value, Q440,
+    // and `POST_KEY_BYTES` for an inbound http_request's id and method and
+    // `POST_HTTP_REQUEST_BODY_BYTES` for its body, Q844a),
     // checked when the event was posted, and at `EMAIL_POST_BYTES` plus its
     // twenty bytes of headers for an email, Q273a, checked when the event was
     // posted and again at the boundary. An object head's `head_count` is the detect
@@ -3638,7 +3738,16 @@ fn region_continue_inner(
     // from the `PostRef` the session's queue handed this drive, non-null
     // exactly for that kind and null for every other, which the boundary
     // refuses for its own, and crossing as neither a length nor an owned
-    // buffer for the reasons the object_rez key's does. A target head's
+    // buffer for the reasons the object_rez key's does. An inbound
+    // `http_request` head's `head_hreq_id`, `head_hreq_method` and
+    // `head_hreq_body` (Q844a) are the queue's three texts, borrowed by
+    // `as_ptr()` from the `PostRef` the session's queue handed this drive,
+    // non-null exactly for that kind and null for every other, which the
+    // boundary refuses for its own; they cross as lengths the shim bounds at
+    // `FERROAN_URL_POST_KEY_BYTES` and `FERROAN_URL_POST_BODY_BYTES`, the
+    // caps the post was admitted under, and the payload is owned by the
+    // session and outlives the call, as the linkset_data head's two texts
+    // are. A target head's
     // `head_target` (Q466) points at the `target_head` above, owned by this
     // frame and valid for the call; its `event` is one of the four indices the
     // shim checks against (`at_target` 20 through `not_at_rot_target` 23) and
@@ -3704,6 +3813,12 @@ fn region_continue_inner(
             head_hr_status,
             head_hr_body,
             head_hr_body_len,
+            head_hreq_id,
+            head_hreq_id_len,
+            head_hreq_method,
+            head_hreq_method_len,
+            head_hreq_body,
+            head_hreq_body_len,
             head_oz_key,
             head_attach_key,
             head_rtp_mask,
@@ -3986,65 +4101,6 @@ pub(crate) fn region_handles(session: &RegionSession, kind: i32) -> Result<bool,
             "the shim refused the posted-event handler query".to_owned(),
         )),
     }
-}
-
-/// One inbound `http_request` the region's URL listener took off the wire
-/// (Q844a): the post the pin's `HttpRequestHandler` makes when a client
-/// reaches an open URL (`UrlModule.cs` 807 at Pin10 `7dbaf74dd6`), queued on
-/// the session's URL events exactly as the grant and the denial a call posts
-/// are, so the next drive delivers it.
-///
-/// The script thread is the caller and owns the session, as it is of every
-/// region entry; the shim refuses a call made off the owning thread rather
-/// than queueing onto a record a drive is reading. An over-full queue is not
-/// an error here: the shim drops the post and counts it, and the drive's
-/// `url_dropped` readout reports the count under `script.url-events`.
-pub(crate) fn url_post(
-    session: &RegionSession,
-    id: &[u8],
-    method: &[u8],
-    body: &[u8],
-) -> Result<(), ExecError> {
-    let mut err = [0 as c_char; 256];
-    // SAFETY:
-    // Ownership: `raw` is the handle `region_open` returned and this value
-    // still owns; the call neither frees it nor keeps it. The three byte
-    // slices are the caller's for the length of the call and the shim copies
-    // the two texts into bounded strings before it queues them.
-    // Lifetime: the error slot is this function's own 256-byte buffer and
-    // the text is read before it returns; nothing the shim writes outlives
-    // the call.
-    // Threading: the script thread is the caller and owns the session, which
-    // is what the shim's owner-thread check reads; the queued event is read
-    // only by a later drive on this same thread.
-    // Bounds: the lengths are the caller's slice lengths and the shim refuses
-    // one past `FERROAN_URL_POST_KEY_BYTES` or `FERROAN_URL_POST_BODY_BYTES`
-    // before it reads a byte, and `err_cap` is the buffer's own length.
-    let answer = unsafe {
-        ferroan_executor_url_post(
-            session.raw,
-            id.as_ptr(),
-            id.len(),
-            method.as_ptr(),
-            method.len(),
-            body.as_ptr(),
-            body.len(),
-            err.as_mut_ptr(),
-            err.len(),
-        )
-    };
-    if answer == 0 {
-        return Ok(());
-    }
-    // SAFETY: the shim returned 1, which its contract states only with the
-    // refusal's NUL-terminated text written inside `err_cap` above, so the
-    // pointer names valid bytes of this function's own buffer for the read.
-    let text = unsafe {
-        std::ffi::CStr::from_ptr(err.as_ptr())
-            .to_str()
-            .unwrap_or("the shim refused the inbound http_request post")
-    };
-    Err(ExecError::Engine(text.to_owned()))
 }
 
 /// Test-only injection seam (Q630a): write `seconds` as the session's
@@ -6398,6 +6454,12 @@ unsafe extern "C" {
         head_hr_status: i32,
         head_hr_body: *const u8,
         head_hr_body_len: usize,
+        head_hreq_id: *const u8,
+        head_hreq_id_len: usize,
+        head_hreq_method: *const u8,
+        head_hreq_method_len: usize,
+        head_hreq_body: *const u8,
+        head_hreq_body_len: usize,
         head_oz_key: *const u8,
         head_attach_key: *const u8,
         head_rtp_mask: i32,
@@ -6474,17 +6536,6 @@ unsafe extern "C" {
         url_dropped: *mut u64,
     ) -> c_int;
     fn ferroan_executor_region_handles(region: *mut FerroanRegion, kind: i32) -> c_int;
-    fn ferroan_executor_url_post(
-        region: *mut FerroanRegion,
-        id: *const u8,
-        id_len: usize,
-        method: *const u8,
-        method_len: usize,
-        body: *const u8,
-        body_len: usize,
-        err: *mut c_char,
-        err_cap: usize,
-    ) -> c_int;
     fn ferroan_executor_region_close(region: *mut FerroanRegion);
 
     fn ferroan_executor_region_event_handlers(region: *const FerroanRegion) -> u64;
