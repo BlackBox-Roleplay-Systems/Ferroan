@@ -259,7 +259,11 @@ fn refused(address: SocketAddr) {
 #[cfg(test)]
 pub(crate) fn listeners_and_closed(
     count: usize,
-) -> (Vec<std::net::TcpListener>, Vec<SocketAddr>, Vec<tokio::net::TcpSocket>) {
+) -> (
+    Vec<std::net::TcpListener>,
+    Vec<SocketAddr>,
+    Vec<tokio::net::TcpSocket>,
+) {
     let listeners: Vec<_> = (0..count)
         .map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap())
         .collect();

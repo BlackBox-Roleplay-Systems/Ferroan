@@ -279,8 +279,8 @@ fn is_address_taken(refusal: &str) -> bool {
     }
     let held = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
     let address = held.local_addr().expect("the address it bound");
-    let taken = std::net::TcpListener::bind(address)
-        .expect_err("the socket above holds this address");
+    let taken =
+        std::net::TcpListener::bind(address).expect_err("the socket above holds this address");
     refusal.contains(&taken.to_string())
 }
 
@@ -290,11 +290,7 @@ fn is_address_taken(refusal: &str) -> bool {
 /// The error is what a start gives up on: the child's exit and the output it
 /// wrote before it went, sorted by [`classify`] into the refusal a fresh draw
 /// can answer and the failure no draw can.
-fn opened_in_time(
-    dir: &TempDir,
-    port: u16,
-    child: &mut ChildGuard,
-) -> Result<(), Refusal> {
+fn opened_in_time(dir: &TempDir, port: u16, child: &mut ChildGuard) -> Result<(), Refusal> {
     let deadline = Instant::now() + LISTENER_WAIT;
     loop {
         if let Some(status) = child.0.try_wait().unwrap() {
