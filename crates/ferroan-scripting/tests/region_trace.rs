@@ -35,7 +35,7 @@ use ferroan_scripting::{
     CHANGED_REGION_START, EngineLayout, HostSay, RegionNote, RegionSink, RegionStart, ScriptThread,
     StartRouting,
 };
-use trace_fixture::{DIGEST, TRACE, scenario};
+use trace_fixture::{TRACE, scenario};
 use uuid::Uuid;
 
 /// The routing these starts carry: no stored choice, on a region with the
@@ -110,6 +110,12 @@ fn wait_finished(thread: &ScriptThread, item: Uuid) -> RegionStart {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+/// The capture's own digest, the file's hash as the tool wrote it. Only this
+/// binary reads it — `script_lifecycle.rs` compares scenarios and not the file's
+/// hash — so it lives here and not in the shared module, where an item one of
+/// the two binaries never reads would be dead code in the other.
+const DIGEST: &str = include_str!("../../../fixtures/region-trace/trace.sha256");
 
 /// The capture is the pin's: the digest covers the whole file.
 #[test]

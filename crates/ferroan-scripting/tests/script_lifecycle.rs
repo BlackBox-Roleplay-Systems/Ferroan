@@ -70,6 +70,25 @@ use ferroan_scripting::{
 use trace_fixture::{Scenario, scenario};
 use uuid::Uuid;
 
+/// The two readers only this binary needs, as inherent methods on the shared
+/// scenario type. `trace_fixture` hands both binaries the same capture and the
+/// same parser, and a method one of the two never calls is dead code in the
+/// other, so these ride here: `region_trace.rs` reads facts and says, and this
+/// binary reads the source the pin ran and the facts that have to be there.
+impl Scenario {
+    /// A recorded fact that has to be there: a scenario whose key went missing
+    /// fails the test that reads it, and not silently compares against nothing.
+    fn requires(&self, key: &str) -> &str {
+        self.fact(key)
+            .unwrap_or_else(|| panic!("the {} scenario records no {key}", self.name))
+    }
+
+    /// The source the pin ran, as the text the script thread compiles.
+    fn source_text(&self) -> &str {
+        std::str::from_utf8(&self.source).expect("the capture's source is UTF-8")
+    }
+}
+
 /// The frozen clock's reading every run starts at, as `reset_outside_run.rs`
 /// picks it: nonzero, so an offset proves itself.
 const T0: u64 = 5_000;

@@ -11,18 +11,16 @@
 //! lifecycle acts Q799 added. The parser and the pin line live here so the two
 //! cannot drift, as `tests/rot_harness/mod.rs` gives the two rotation tests.
 //!
-//! Each test binary compiles this module on its own and uses a different half of
-//! it, so the unused half warns in the binary that does not need it. The allow is
-//! for that, and not for code nobody reads.
-
-#![allow(dead_code)]
+//! Each test binary compiles this module on its own, so it holds only what both
+//! read: a reader one binary never calls is dead code in the other, and the two
+//! that only `script_lifecycle.rs` calls ride in that file and the digest only
+//! `region_trace.rs` hashes rides in its.
 
 /// The pin the capture is of. A capture taken anywhere else fails here rather
 /// than comparing quietly.
 pub const PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
 
 pub const TRACE: &str = include_str!("../../../../fixtures/region-trace/trace.txt");
-pub const DIGEST: &str = include_str!("../../../../fixtures/region-trace/trace.sha256");
 
 /// One captured scenario: its name, the source the pin ran, the says in order
 /// (`channel`, `message bytes`) and the fact lines beside them.
@@ -42,13 +40,6 @@ impl Scenario {
             .map(|(_, v)| v.as_str())
     }
 
-    /// A recorded fact that has to be there: a scenario whose key went missing
-    /// fails the test that reads it, and not silently compares against nothing.
-    pub fn requires(&self, key: &str) -> &str {
-        self.fact(key)
-            .unwrap_or_else(|| panic!("the {} scenario records no {key}", self.name))
-    }
-
     /// The recorded says as the host's own say type, in the order they ran.
     pub fn says(&self) -> Vec<ferroan_scripting::HostSay> {
         self.said
@@ -58,11 +49,6 @@ impl Scenario {
                 message: message.clone(),
             })
             .collect()
-    }
-
-    /// The source the pin ran, as the text the script thread compiles.
-    pub fn source_text(&self) -> &str {
-        std::str::from_utf8(&self.source).expect("the capture's source is UTF-8")
     }
 }
 
