@@ -131,14 +131,13 @@ impl Scene {
         // `m_host.ParentGroup.OwnerID`: the group's owner is its root's, and a
         // solo prim is its own root (`PartFacts::owner_id` is the root's).
         let owner = facts.map(|facts| facts.owner_id);
-        let group = facts.filter(|facts| !facts.is_root).map_or_else(
-            || Uuid::nil(),
-            |facts| {
+        let group = facts
+            .filter(|facts| !facts.is_root)
+            .map_or_else(Uuid::nil, |facts| {
                 self.objects
                     .script_part(facts.root_local_id)
                     .map_or(Uuid::nil(), |root| root.uuid)
-            },
-        );
+            });
         let Some(host) = self.url_bridge(item, part.uuid, group) else {
             // The pin's null module (15340-15341, 15348-15349, 15357-15358
             // and 12685): `World.RequestModuleInterface<IUrlModule>()` answers
