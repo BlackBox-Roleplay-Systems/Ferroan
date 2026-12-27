@@ -29,7 +29,8 @@
 //     292–312)
 //   Source/OpenSim.Region.CoreModules/World/Estate/EstateModule.cs
 //     (`Initialise` 67–96, `SetLocalCovenant` 190–204, `OnEstateMessage`
-//     216–237)
+//     216–237, `OnEstateTeleportOneUserHomeRequest` 239–279 and
+//     `OnEstateTeleportAllUsersHomeRequest` 281–312)
 //   Source/OpenSim.Region.CoreModules/World/Estate/EstateConnector.cs
 //     (the five forms 59–134, the post target 203–205)
 //   Source/OpenSim.Region.CoreModules/Avatar/Dialog/DialogModule.cs
