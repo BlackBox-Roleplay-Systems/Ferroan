@@ -55,6 +55,15 @@
 //! itself is read off the runtime the scene holds, which is the script thread's
 //! own cell and not a copy.
 //!
+//! The third run, `a_retired_item_refuses_a_late_regex_listen`, is the review's
+//! second point on the same mark and the same harness. `osListenRegex` is the
+//! other door that registers, and the pin reaches its `AddSavedListen` at
+//! 14063 only after the gate, the null host, the key and both patterns
+//! (14056-14062 at Pin10 `7dbaf74dd6`), so the run reads the order as well as
+//! the refusal: a retired item's pattern that does not compile still answers
+//! the pin's -1 beside its shout, and a valid one answers 0 and registers
+//! nothing.
+//!
 //! What the put-back retains is witnessed separately, in the store's own
 //! `the_put_back_retains_every_end_and_reports_the_backlog`, which needs no
 //! thread. What neither run does is a viewer's message: that is
@@ -71,10 +80,12 @@ use crate::culling;
 use crate::frame::script_ends::drain_script_ends;
 use crate::stored_scene::ASSET_TYPE_LSL_TEXT;
 use crate::xml;
-use ferroan_scripting::scene_ids::SCENE_LISTEN;
+use ferroan_config::Config;
+use ferroan_scripting::scene_ids::{SCENE_LISTEN, SCENE_OS_LISTEN_REGEX};
 use ferroan_scripting::{
-    COMMAND_QUEUE, EngineLayout, RegionSink, SceneAnswer, SceneArgs, SceneCall, SceneOwner,
-    SceneValue, ScheduleError, ScriptThread, SessionId, StartRouting, StatsError,
+    COMMAND_QUEUE, EngineLayout, OS_LISTEN_REGEX_MESSAGE, OS_LISTEN_REGEX_NAME, OsslGate,
+    RegionSink, SceneAnswer, SceneArgs, SceneCall, SceneOwner, SceneValue, ScheduleError,
+    ScriptThread, SessionId, StartRouting, StatsError,
 };
 use uuid::Uuid;
 
@@ -99,12 +110,15 @@ const FILLER: u128 = 0x841_0209;
 /// already inside its command, and the fillers are 64 drops.
 const BOUND: Duration = Duration::from_secs(30);
 
-/// One admitted part holding one LSL row, and the row's local id.
-fn one_script_scene() -> (Scene, u32) {
+/// One admitted part holding one LSL row, and the row's local id. The two ids
+/// are parameters so the runs below carry their own block (Q841's review asks
+/// for the second door's own reproduction), and no two runs in the tree share
+/// one.
+fn one_script_scene(part_id: u128, item_id: u128) -> (Scene, u32) {
     let mut part = xml::blank_part();
-    part.uuid = Uuid::from_u128(PART);
+    part.uuid = Uuid::from_u128(part_id);
     let mut script = xml::blank_item(1);
-    script.item_id = Uuid::from_u128(ITEM);
+    script.item_id = Uuid::from_u128(item_id);
     script.inv_type = crate::INV_TYPE_LSL;
     script.asset_type = ASSET_TYPE_LSL_TEXT;
     part.items.push(script);
@@ -118,24 +132,24 @@ fn one_script_scene() -> (Scene, u32) {
     );
     let root = scene
         .objects
-        .root_of_uuid(Uuid::from_u128(PART))
+        .root_of_uuid(Uuid::from_u128(part_id))
         .expect("the part is in the scene");
     (scene, root)
 }
 
-/// Hold one region-start session for `ITEM` on `thread`, and answer whether
+/// Hold one region-start session for the row on `thread`, and answer whether
 /// the thread holds it. The start is admitted and the item is held before the
 /// run parks anything, so the hold is the state a departure ends.
-fn hold_one(thread: &ScriptThread) {
+fn hold_one(thread: &ScriptThread, part_id: u128, item_id: u128, asset_id: u128) {
     let sink: RegionSink = Box::new(|_note| {});
     let routing = StartRouting {
-        object: Uuid::from_u128(PART),
+        object: Uuid::from_u128(part_id),
         flags: 0,
         layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
     };
     let started = thread.region_start(
-        Uuid::from_u128(ITEM),
-        Uuid::from_u128(ASSET),
+        Uuid::from_u128(item_id),
+        Uuid::from_u128(asset_id),
         SOURCE,
         0,
         true,
@@ -143,10 +157,13 @@ fn hold_one(thread: &ScriptThread) {
         routing,
         None,
     );
-    assert!(started.is_ok(), "the region start is admitted: {started:?}");
+    assert!(
+        started.is_ok(),
+        "the region start is admitted: {started:?}"
+    );
     assert!(
         thread
-            .session_state(Uuid::from_u128(ITEM))
+            .session_state(Uuid::from_u128(item_id))
             .expect("the thread answers")
             .is_some(),
         "the item is held before the end"
@@ -204,9 +221,9 @@ fn park_and_fill(thread: &ScriptThread) -> mpsc::Sender<()> {
 #[test]
 fn a_refused_post_keeps_the_end_and_a_later_iteration_applies_it() {
     let thread = Arc::new(ScriptThread::start().expect("the script thread starts"));
-    hold_one(&thread);
+    hold_one(&thread, PART, ITEM, ASSET);
 
-    let (mut scene, root) = one_script_scene();
+    let (mut scene, root) = one_script_scene(PART, ITEM);
     scene.script_clock.thread = Some(Arc::clone(&thread));
     let item = Uuid::from_u128(ITEM);
     assert_eq!(
@@ -300,9 +317,9 @@ fn handle(answer: SceneAnswer) -> i32 {
 #[test]
 fn a_retired_item_refuses_a_late_listen() {
     let thread = Arc::new(ScriptThread::start().expect("the script thread starts"));
-    hold_one(&thread);
+    hold_one(&thread, PART, ITEM, ASSET);
 
-    let (mut scene, root) = one_script_scene();
+    let (mut scene, root) = one_script_scene(PART, ITEM);
     scene.script_clock.thread = Some(Arc::clone(&thread));
     // The runtime the drain marks through and the door reads back is the
     // thread's own cell, installed here as `frame/run.rs` installs it when the
@@ -385,6 +402,225 @@ fn a_retired_item_refuses_a_late_listen() {
     // has run — and that command takes the mark off in the same iteration, after
     // `end_session`, as the pin's `PerformUnload` clears it in the `finally` of
     // the unload it ran (425-441 at Pin10 `7dbaf74dd6`).
+    assert!(
+        !session_held(&thread, item),
+        "the retried post ended the session on the thread's own record"
+    );
+    assert!(
+        !thread.shared_runtime().has_let_go(item),
+        "the unload took the mark off the item"
+    );
+}
+
+/// The regex run's own block of ids, past every id above: the review asks for
+/// the second listen door's own reproduction and no two runs share an id.
+const REGEX_PART: u128 = 0x841_0012;
+const REGEX_ITEM: u128 = 0x841_0210;
+const REGEX_ASSET: u128 = 0x841_0309;
+/// The key filter the run registers under. It is a filter and not the item: the
+/// pin parses it as its own key and answers -1 when it does not parse
+/// (`LSLSystemAPI.cs` 14060 at Pin10 `7dbaf74dd6`).
+const REGEX_FILTER: u128 = 0x841_0211;
+/// The run's channel, past the two `script_end_releases.rs` carries.
+const REGEX_CHANNEL: i32 = 74;
+/// A pattern the pin's `ScriptRegex.Create` compiles, which `IsMatch("")`
+/// accepts (14061).
+const REGEX_PATTERN: &str = "[0-9]+";
+/// The gate the run carries. A hand-built scene's is the bare one, whose threat
+/// maximum is the pin's default `VeryLow` and so refuses the `TlLow` call
+/// (14058) — the gate's own answer and not the retirement's, which would make
+/// the run read the wrong refusal. The one key the Q366 replay's ini carries
+/// for this name opens it, exactly as a region whose `[OSSL]` section names it
+/// does.
+const REGEX_INI: &str = "[OSSL]\nAllow_osListenRegex = true\n";
+
+/// One `osListenRegex` on the run's item, in the shape the generated arm
+/// builds: the name, the key and the message as the three texts and the channel
+/// and the bitfield as the two integers (`LSLSystemAPI.cs` 14056-14064 at
+/// Pin10 `7dbaf74dd6`).
+fn regex_listen_call(name: &str, bits: i32) -> SceneCall {
+    SceneCall {
+        func: SCENE_OS_LISTEN_REGEX,
+        owner: SceneOwner::Part(Uuid::from_u128(REGEX_PART)),
+        session: SessionId::Item(Uuid::from_u128(REGEX_ITEM)),
+        item: Some(Uuid::from_u128(REGEX_ITEM)),
+        args: SceneArgs {
+            texts: vec![
+                name.as_bytes().to_vec(),
+                Uuid::from_u128(REGEX_FILTER).to_string().into_bytes(),
+                Vec::new(),
+            ],
+            ints: vec![REGEX_CHANNEL, bits],
+            ..SceneArgs::default()
+        },
+    }
+}
+
+/// The handle the door answered, which is the pin's own `int` from `Add` — and
+/// 0 from `AddSavedListen`'s `IsOurs()` refusal (5344), which `osListenRegex`
+/// reaches at 14063.
+fn regex_handle(answer: SceneAnswer) -> i32 {
+    match answer {
+        SceneAnswer::Value(SceneValue::Int(value)) => value,
+        other => panic!("osListenRegex answered {other:?}, not a handle"),
+    }
+}
+
+/// The pin's refusal for a pattern that does not compile: -1 beside the shout
+/// (14061-14062 over `ShoutError` 658-663), which `ValueDelayed` carries.
+fn regex_shouted(answer: SceneAnswer) -> (i32, String) {
+    match answer {
+        SceneAnswer::ValueDelayed { value, shout, .. } => {
+            let SceneValue::Int(value) = value else {
+                panic!("osListenRegex answered {value:?}, not a handle");
+            };
+            (value, shout.expect("the shout the pin raises beside the -1"))
+        }
+        other => panic!("osListenRegex answered {other:?}, not the pin's shout"),
+    }
+}
+
+/// Q841's review FIX on the second listen door: a script whose item has left
+/// its prim calls `osListenRegex` on the surviving part before its unload runs,
+/// and the call answers the pin's 0 instead of registering a regex listen the
+/// ending session never revisits.
+///
+/// The pin's order is the run's order (`LSLSystemAPI.cs` 14056-14064 at Pin10
+/// `7dbaf74dd6`): the gate, then the null host's -1, then the key's -1, then
+/// each pattern the bitfield names, and only then `AddSavedListen` (14063),
+/// whose `IsOurs()` guard (5344) answers 0 for a released item. So the run
+/// reads both halves of that order — a retired item whose pattern does not
+/// compile still gets the pin's -1 beside its shout, because the validation
+/// runs before the guard, and a retired item with a valid pattern gets the 0
+/// and no registration. A door that took the retirement check first would
+/// answer 0 to the invalid pattern too, and a door that took no check at all
+/// would answer a handle and leave the registration behind the session.
+#[test]
+fn a_retired_item_refuses_a_late_regex_listen() {
+    let thread = Arc::new(ScriptThread::start().expect("the script thread starts"));
+    hold_one(&thread, REGEX_PART, REGEX_ITEM, REGEX_ASSET);
+
+    let (mut scene, root) = one_script_scene(REGEX_PART, REGEX_ITEM);
+    scene.ossl = Arc::new(
+        OsslGate::new(&Config::parse(REGEX_INI).expect("the gate's ini parses"))
+            .expect("the gate reads"),
+    );
+    scene.script_clock.thread = Some(Arc::clone(&thread));
+    // The runtime the drain marks through and the door reads back is the
+    // thread's own cell, installed here as `frame/run.rs` installs it when the
+    // frame starts its thread.
+    scene.script_runtime = Some(thread.shared_runtime());
+    let item = Uuid::from_u128(REGEX_ITEM);
+
+    // The registration a live script raises, through the production door, with
+    // the bitfield naming the pattern the pin compiles (14061).
+    assert!(
+        regex_handle(scene.scene_os_listen_regex(&regex_listen_call(
+            REGEX_PATTERN,
+            OS_LISTEN_REGEX_NAME
+        ))) >= 1,
+        "a live item registers its regex listen"
+    );
+    assert_eq!(scene.listens.listen_count(), 1);
+
+    assert_eq!(
+        scene.objects.remove_task_items(root, &[item]),
+        1,
+        "the contents door removed the row and recorded its end"
+    );
+    let release = park_and_fill(&thread);
+
+    // The drain: the item is let go, the two releases run, and the post is
+    // refused, so the batch and the mark both stand.
+    drain_script_ends(&mut scene);
+    assert_eq!(
+        scene.listens.listen_count(),
+        0,
+        "the drain forgot the listen the live script raised"
+    );
+    assert!(
+        thread.shared_runtime().has_let_go(item),
+        "the item is let go while its post is refused"
+    );
+
+    // The late call the review names: the same item, the same part, after the
+    // release. The pin reaches `AddSavedListen` at 14063 and answers 0 under
+    // its `IsOurs()` guard (5344), and so does this door, and the manager holds
+    // nothing — a registration that landed here would outlive the session,
+    // because `end_session` forgets the run queue, the lane, the HTTP door and
+    // the run-time mark and never revisits the listens.
+    assert_eq!(
+        regex_handle(scene.scene_os_listen_regex(&regex_listen_call(
+            REGEX_PATTERN,
+            OS_LISTEN_REGEX_NAME
+        ))),
+        0,
+        "a let-go item registers no regex listen"
+    );
+    assert_eq!(
+        scene.listens.listen_count(),
+        0,
+        "the refusal registered nothing"
+    );
+    // Both bits at once, so the message filter's own validation is not what
+    // refused the call above.
+    assert_eq!(
+        regex_handle(scene.scene_os_listen_regex(&regex_listen_call(
+            REGEX_PATTERN,
+            OS_LISTEN_REGEX_NAME | OS_LISTEN_REGEX_MESSAGE
+        ))),
+        0,
+        "a let-go item registers no regex listen under either bit"
+    );
+    assert_eq!(scene.listens.listen_count(), 0, "the second refusal registered");
+
+    // The order the pin keeps: the patterns are validated before the guard, so
+    // a retired item's pattern that does not compile still answers the pin's -1
+    // beside its shout (14061-14062) and not the 0.
+    let (value, shout) = regex_shouted(scene.scene_os_listen_regex(&regex_listen_call(
+        "(unclosed",
+        OS_LISTEN_REGEX_NAME,
+    )));
+    assert_eq!(
+        value,
+        -1,
+        "an invalid pattern answered {value} beside no shout, not the pin's -1"
+    );
+    assert!(
+        shout.contains("Name regex is invalid."),
+        "the shout the pin raises beside the -1 is missing: {shout}"
+    );
+    assert_eq!(
+        scene.listens.listen_count(),
+        0,
+        "the pin's own refusal registered nothing either"
+    );
+
+    // The mark survives the retry, so a second drain over the still-full queue
+    // refuses the call again rather than opening the door while the batch waits.
+    drain_script_ends(&mut scene);
+    assert_eq!(
+        regex_handle(scene.scene_os_listen_regex(&regex_listen_call(
+            REGEX_PATTERN,
+            OS_LISTEN_REGEX_NAME
+        ))),
+        0,
+        "the mark stands across a refused retry"
+    );
+
+    // Let the worker go and work through the queue, then post the batch that
+    // survived: the unload runs and the mark comes off, as the pin's
+    // `PerformUnload` clears it (`PhloxScriptLoader.cs` 437-441).
+    release.send(()).expect("the worker is released");
+    assert!(
+        session_held(&thread, item),
+        "the refused end did not end the session"
+    );
+    drain_script_ends(&mut scene);
+    assert!(
+        scene.objects.pending_script_ends().is_empty(),
+        "the post was admitted, so nothing is waiting on the list"
+    );
     assert!(
         !session_held(&thread, item),
         "the retried post ended the session on the thread's own record"

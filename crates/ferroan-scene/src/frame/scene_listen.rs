@@ -137,19 +137,9 @@ impl Scene {
         };
         // The region has let this item go and its unload has not run yet
         // (Q841), so the pin's `AddSavedListen` answers 0 under its `IsOurs()`
-        // guard (`LSLSystemAPI.cs` 5344 at Pin10 `7dbaf74dd6`) — the same guard
-        // every set-up the core keeps under the item's id takes
-        // (`WhileOurs`, 586-599). Without it a script that removed its own item
-        // and then called `llListen` on the surviving prim registered a listen
-        // after the drain had already forgotten the item's, and `end_session`
-        // never revisited the registration, so it outlived its session. The
-        // mark is set before the release runs (`frame/script_ends.rs`), so the
-        // call this refuses is the one the pin refuses.
-        if self
-            .script_runtime
-            .as_ref()
-            .is_some_and(|runtime| runtime.has_let_go(item))
-        {
+        // guard (`LSLSystemAPI.cs` 5344 at Pin10 `7dbaf74dd6`) and so does this
+        // door.
+        if self.item_is_retired(item) {
             return SceneAnswer::Value(SceneValue::Int(0));
         }
         let key = Self::scene_listen_key(id).unwrap_or_default();
@@ -161,6 +151,26 @@ impl Scene {
             key,
             &String::from_utf8_lossy(msg),
         )))
+    }
+
+    /// Whether the region has let `item` go and its unload has not run yet
+    /// (Q841): the mark `frame/script_ends.rs`'s drain sets before it releases
+    /// anything, read here from the script thread's own shared cell.
+    ///
+    /// This is the pin's `IsOurs()` (`LSLSystemAPI.cs` 605 at Pin10
+    /// `7dbaf74dd6`), the guard `AddSavedListen` takes before it registers
+    /// (5344) and every set-up the core keeps under the item's id takes through
+    /// `WhileOurs` (586-599). Without it a script that removed its own item and
+    /// then called a listen door on the surviving prim registered a listen after
+    /// the drain had already forgotten the item's, and `end_session` never
+    /// revisits a registration, so it outlived its session. Both doors that
+    /// register go through here, and each takes the guard where the pin takes
+    /// it — after the arguments the pin validates first, because a refused
+    /// argument answers before `AddSavedListen` is reached (14059-14063).
+    fn item_is_retired(&self, item: Uuid) -> bool {
+        self.script_runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.has_let_go(item))
     }
 
     /// `llListenControl` (Q366): the pin's whole body is one line
@@ -245,7 +255,9 @@ impl Scene {
     /// (14059), a key that does not parse answers -1 with no shout (14060),
     /// and each pattern its bitfield names answers -1 beside the fixed sentence
     /// when it throws (14061-14062). The registration is `Add` with the
-    /// bitfield (14063).
+    /// bitfield (14063), and the pin reaches it only while the item is still
+    /// the region's own: `AddSavedListen`'s `IsOurs()` guard (5344) answers 0
+    /// for a released one, which is [`Self::item_is_retired`] and Q841's mark.
     pub(super) fn scene_os_listen_regex(&mut self, call: &SceneCall) -> SceneAnswer {
         match self.scene_gate(ThreatLevel::Low, "osListenRegex") {
             Ok(()) => self.scene_os_listen_regex_body(call),
@@ -323,6 +335,20 @@ impl Scene {
                     };
                 }
             }
+        }
+        // The region has let this item go and its unload has not run yet
+        // (Q841), and the pin reaches that answer only here: `osListenRegex`
+        // validates the host, the key and both patterns first (14059-14062 at
+        // Pin10 `7dbaf74dd6`) and only then calls the shared registration path
+        // at 14063, whose `IsOurs()` guard (5344) answers 0 for a released
+        // item. So the check sits after the validations above and not before
+        // them — a retired item whose pattern does not compile still gets the
+        // pin's shout and -1 — and before the registration, which is the one
+        // thing a retired item must not add: the frame released the item's
+        // listens at `frame/script_ends.rs` before the post, so a registration
+        // landing here would outlive the session `end_session` never revisits.
+        if self.item_is_retired(item) {
+            return SceneAnswer::Value(SceneValue::Int(0));
         }
         SceneAnswer::Value(SceneValue::Int(self.listens.add_regex(
             item, host, *channel, &name, key, &msg, *bits, name_regex, msg_regex,
