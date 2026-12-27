@@ -730,6 +730,18 @@ pub(super) fn scene_call_with_address(
             packet,
             data,
         } => queued(frame.xfer_upload_packet(agent, xfer_id, packet, data)),
+        // Q856's task-inventory file: the viewer asked for one prim's contents.
+        // The pin's handler (`LLClientView.cs` 10592-10596) runs no gate and the
+        // region's own check — `CanEditObjectInventory`
+        // (`PermissionsModule.cs` 1390-1403), which decides what the file
+        // discloses rather than whether the viewer is answered — runs on the
+        // frame, so this arm carries the agent the packet arrived on and the
+        // local id and posts both. The answer is the `ReplyTaskInventory` and the
+        // registered file, which come back on the viewer's feed; this arm
+        // carries no reply, as Q735's three do.
+        SceneCall::RequestTaskInventory { local_id } => {
+            queued(frame.request_task_inventory(agent, local_id))
+        }
     }
 }
 

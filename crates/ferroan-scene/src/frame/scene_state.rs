@@ -242,6 +242,17 @@ pub(super) struct Scene {
     /// `OnRegionHeartbeatEnd` (79). It starts uninitialised, as the pin's two
     /// clock fields start at 0, until [`TerrainFrame::xfer_initialise`] runs.
     pub(super) xfer: crate::xfer::XferModule,
+    /// The task-inventory file cache (Q856, P5.103): the five fields
+    /// `SceneObjectPartInventory` keeps per prim — `m_inventoryFileData`,
+    /// `m_inventoryFileName`, `m_inventoryFileNameBytes`,
+    /// `m_inventoryFileNameSerial` and `m_inventoryPrivileged` (44-48 and 62) — as
+    /// one entry per part that has built a file, keyed by the part's UUID. The
+    /// frame thread owns it, like `xfer` itself, so a second request for an
+    /// unchanged prim answers from it the way 1572-1578 does. The serial the
+    /// cache shadows is `ObjectPart::inventory_serial`, which the load and the
+    /// edits already keep.
+    pub(super) task_inventory_files:
+        HashMap<Uuid, crate::frame::scene_task_inventory_file::InventoryFileCache>,
     /// The `ParcelInfoRequest` reply cache (`LandManagementModule.cs` 99,
     /// Q701b). The frame thread owns it: no lock and no timer thread, the
     /// purge riding the frame tick the way `appearance_due` stands in for

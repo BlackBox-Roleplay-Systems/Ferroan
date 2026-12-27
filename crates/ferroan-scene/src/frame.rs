@@ -315,6 +315,12 @@ mod scene_terrain_download;
 // wrappers below, and the three `Inbound` posts and their apply arms in
 // `inbound.rs`. The place, the alerts, the hand-off and the merge live there.
 mod scene_terrain_upload;
+// Q856's (P5.103) task-inventory file: `RequestInventoryFile`'s text builder,
+// its two name tables, the part's file cache and the inventory-edit gate, in
+// their own file while this file is being split, as the split's busy-file rule
+// carries. The push wrapper is below and the `Inbound` post and its apply arm
+// are in `inbound.rs`.
+mod scene_task_inventory_file;
 // Q606's (P5.60b) new scene methods, beside the split's own child modules:
 // the blend arms' decision half and the expiry arm, in their own file while
 // this file is being split, as the split's busy-file rule carries.
@@ -7158,6 +7164,19 @@ impl TerrainFrame {
     /// transfer, and `agent` is the client it arrived on for the upload's half.
     pub fn xfer_abort(&self, agent: Uuid, xfer_id: u64) -> Result<(), TerrainError> {
         self.push(Inbound::XferAbort { agent, xfer_id })
+    }
+
+    /// [`Inbound::RequestTaskInventory`] (Q856, P5.103): the viewer asked for one
+    /// prim's task-inventory file. `Scene.RequestTaskInventory`
+    /// (`Scene.Inventory.cs` 1882-1890) resolves the local id and hands the part
+    /// and the download engine to `RequestInventoryFile`
+    /// (`SceneObjectPartInventory.cs` 1521-1680), which registers the file with
+    /// [`crate::xfer::XferModule::add_new_file`] and answers with one
+    /// `ReplyTaskInventory`. The chunks the viewer's own `RequestXfer` then earns
+    /// ride the feed as [`AvatarPacket::Xfer`], exactly as the terrain download's
+    /// do.
+    pub fn request_task_inventory(&self, agent: Uuid, local_id: u32) -> Result<(), TerrainError> {
+        self.push(Inbound::RequestTaskInventory { agent, local_id })
     }
 
     /// Tests only (Q735): shift the clock the frame loop's `xfer_tick` hands
@@ -37782,6 +37801,7 @@ mod tests {
     mod stored_arrival;
     mod sun_moon_day_replay;
     mod targets_replay;
+    mod task_inventory_replay;
     mod telehub_replay;
     mod teleports;
     mod teleports_replay;
@@ -37918,6 +37938,7 @@ mod tests {
             terrain: crate::terrain_handshake::TerrainSettings::default(),
             handshake_builder: None,
             xfer: crate::xfer::XferModule::new(),
+            task_inventory_files: HashMap::new(),
             parcel_info: crate::parcels::info::ParcelInfoCache::default(),
             sim_env: test_sim_env(),
             sim_geo: crate::simulator_data::SimulatorGeo::default(),
@@ -60609,7 +60630,12 @@ mod tests {
                 | AvatarPacket::XferConfirm(_)
                 | AvatarPacket::XferAbort(_)
                 | AvatarPacket::ViewerTime(_)
-                | AvatarPacket::TelehubInfo(_) => None,
+                | AvatarPacket::TelehubInfo(_)
+                // 290's names the prim whose task inventory was asked for and the
+                // serial and file name the reply settled on (Q856). The task
+                // inventory tests read all three straight off the feed, which
+                // `take_avatar_packets` hands them whole.
+                | AvatarPacket::ReplyTaskInventory(_) => None,
             })
             .collect()
     }
@@ -62547,6 +62573,7 @@ mod tests {
             terrain: crate::terrain_handshake::TerrainSettings::default(),
             handshake_builder: None,
             xfer: crate::xfer::XferModule::new(),
+            task_inventory_files: HashMap::new(),
             parcel_info: crate::parcels::info::ParcelInfoCache::default(),
             sim_env: test_sim_env(),
             sim_geo: crate::simulator_data::SimulatorGeo::default(),

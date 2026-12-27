@@ -56,6 +56,50 @@ public static class Program
     static readonly UUID VFile = UUID.Parse("00000000-0000-4000-8000-000000000738");
     static readonly IPEndPoint Remote = new IPEndPoint(IPAddress.Loopback, 999);
 
+    // Q856 (P5.103): the task-inventory cases' fixed ids. The pin's own test
+    // helpers take the item and asset UUIDs, and `World.AddPrim` fixes the part's
+    // and its local id, so the only figure left in a recorded file that a run
+    // draws is the file's own random name, which `NormaliseTaskInventoryName`
+    // replaces and `name_random` says it did.
+    static readonly UUID TiCardItem = UUID.Parse("00000000-0000-4000-8000-0000000000c1");
+    static readonly UUID TiCardAsset = UUID.Parse("00000000-0000-4000-8000-0000000000c2");
+    static readonly UUID TiScriptItem = UUID.Parse("00000000-0000-4000-8000-0000000000c3");
+    static readonly UUID TiScriptAsset = UUID.Parse("00000000-0000-4000-8000-0000000000c4");
+
+    /// The creation date the cases write on every item. `TaskInventoryItem`
+    /// leaves it at zero and the file prints whatever it holds, so a fixed
+    /// non-zero figure is what says the field is carried and not defaulted.
+    const uint TiCreationDate = 1_700_000_000;
+
+    /// `ScriptCompileTargets.LslOnLuauFlag` (`ScriptCompileTarget.cs` 50).
+    const uint TiLslOnLuau = 0x0100_0000;
+
+    /// `ScriptCompileTarget.Luau` (24), the subtype a Lua script keeps in the
+    /// low byte (`SubtypeMask`, 42).
+    const uint TiLuauSubtype = 1;
+
+    /// `PermissionMask.Modify` (`Util.cs`), the one bit the two
+    /// partial-permission cases carry on `CurrentPermissions` and neither
+    /// carries `PermissionMask.Copy` (0x08000) with it. The two arms of the
+    /// switch at `SceneObjectPartInventory.cs` 1624-1637 read that pair
+    /// differently and this is the figure that parts them.
+    const uint TiModify = 0x0000_4000;
+
+    /// The part's UUID. `SceneHelpers.AddSceneObject` (`SceneHelpers.cs`
+    /// 617-628) draws one from `UUID.Random()`, and it lands in the recording
+    /// three times over — the file's `obj_id` and `parent_id` lines and the
+    /// reply's task id — so [`World.AddPrim`] runs the same three calls with
+    /// this fixed id instead.
+    static readonly UUID TiPrim = UUID.Parse("00000000-0000-4000-8000-0000000000c5");
+
+    /// Where the region's local-id counter is put back before a case stores its
+    /// prim. `Scene` seeds `m_lastAllocatedLocalId` from `Random.Shared`
+    /// (`Scene.cs` 870) and `AllocateLocalId` (`SceneBase.cs` 290-292) counts up
+    /// from it, so the local id a viewer asks for is random unless the seed is
+    /// fixed; this is the field's own default (`SceneBase.cs` 104), which is the
+    /// figure a region that had not been reseeded would carry.
+    const int TiLocalIdBase = 720_000;
+
     const uint LastPacketBit = 0x8000_0000;
 
     public static int Main(string[] args)
@@ -112,18 +156,34 @@ public static class Program
             ["tool"] = "tools/xfer-oracle",
             ["sources"] = new JsonArray(
                 "Source/OpenSim.Region.CoreModules/Agent/Xfer/XferModule.cs",
+                "Source/OpenSim.Region.CoreModules/World/Permissions/PermissionsModule.cs",
                 "Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs",
                 "Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPClient.cs",
                 "Source/OpenSim.Region.ClientStack.LindenUDP/ThrottleRates.cs",
                 "Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPServer.cs",
+                "Source/OpenSim.Region.Framework/Scenes/Scene.cs",
+                "Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs",
+                "Source/OpenSim.Region.Framework/Scenes/Scene.Permissions.cs",
+                "Source/OpenSim.Region.Framework/Scenes/SceneObjectPartInventory.cs",
                 "Source/OpenSim.Framework/LocklessQueue.cs",
-                "Source/OpenSim.Framework/Util.cs"),
+                "Source/OpenSim.Framework/ScriptCompileTarget.cs",
+                "Source/OpenSim.Framework/TaskInventoryItem.cs",
+                "Source/OpenSim.Framework/Util.cs",
+                "Tests/OpenSim.Tests.Common/Helpers/ClientStackHelpers.cs",
+                "Tests/OpenSim.Tests.Common/Helpers/SceneHelpers.cs",
+                "Tests/OpenSim.Tests.Common/Helpers/TaskInventoryHelpers.cs"),
             ["agent"] = Agent.ToString(),
             ["session"] = Session.ToString(),
             // The file pattern every case fills with: byte i is i % modulus,
             // the same pattern the Rust unit tests and the replay use.
             ["pattern"] = "byte i of the file is (i % modulus) as a byte; the modulus names the pattern",
             ["cases"] = new JsonArray(),
+            // Q856 (P5.103) records beside the download machine, on the same
+            // world and the same outbox drain: what `RequestInventoryFile`
+            // (`SceneObjectPartInventory.cs` 1521-1680) answers a viewer's
+            // `RequestTaskInventory` (289) with. Kept in its own array so the
+            // seventeen download cases and their replay are untouched.
+            ["inventory_cases"] = new JsonArray(),
         };
         var cases = (JsonArray)document["cases"];
         foreach (Func<JsonObject> build in new Func<JsonObject>[]
@@ -149,6 +209,20 @@ public static class Program
         {
             cases.Add(build());
         }
+        var inventoryCases = (JsonArray)document["inventory_cases"];
+        foreach (Func<JsonObject> build in new Func<JsonObject>[]
+        {
+            TaskInventoryNoItems,
+            TaskInventoryNotecard,
+            TaskInventoryScriptPlain,
+            TaskInventoryScriptLuau,
+            TaskInventoryDenyAssets,
+            TaskInventoryNotecardPartialPerms,
+            TaskInventoryScriptPartialPerms,
+        })
+        {
+            inventoryCases.Add(build());
+        }
         return document;
     }
 
@@ -166,6 +240,14 @@ public static class Program
         public readonly LLClientView View;
         public readonly XferModule Module;
 
+        /// The region the world was built on (Q856). The download cases never
+        /// read it; the task-inventory cases reach `Scene.XferManager` and
+        /// `Scene.SubscribeToClientInventoryEvents` through it.
+        public readonly Scene Scene;
+
+        /// The stored prim the Q856 cases ask about, set by [`AddPrim`].
+        public SceneObjectPart Prim;
+
         readonly FieldInfo buckets = Field("m_throttleCategories");
         readonly FieldInfo outboxes = Field("m_packetOutboxes");
         readonly FieldInfo newFiles = typeof(XferModule).GetField("NewFiles", BindingFlags.NonPublic | BindingFlags.Instance);
@@ -173,7 +255,25 @@ public static class Program
         readonly PropertyInfo dripRate = typeof(ThrottleBucket).GetProperty("RequestedDripRate");
         static readonly MethodInfo HandleRequest = Handler("HandleRequestXfer");
         static readonly MethodInfo HandleAbort = Handler("HandleAbortXfer");
+        static readonly MethodInfo HandleTaskInventory = Handler("HandleRequestTaskInventory");
         static readonly Dictionary<string, FieldInfo> WalkFields = new();
+
+        /// The region's local-id counter, the one field here that is written, and
+        /// written only before a case stores its prim: `Scene` seeds it from
+        /// `Random.Shared` (`Scene.cs` 870) and the local id a viewer asks for
+        /// lands in the recording. See [`TiLocalIdBase`].
+        readonly FieldInfo localIdSeed = SceneField("m_lastAllocatedLocalId");
+
+        /// The five file-cache fields `RequestInventoryFile` keeps on the
+        /// inventory object (`SceneObjectPartInventory.cs` 44-49 and the serial
+        /// at 62). All are private or protected, so the recording reads them
+        /// through reflection; nothing here writes one.
+        readonly FieldInfo invSerial = InvField("m_inventorySerial");
+        readonly FieldInfo invFileData = InvField("m_inventoryFileData");
+        readonly FieldInfo invFileName = InvField("m_inventoryFileName");
+        readonly FieldInfo invFileNameBytes = InvField("m_inventoryFileNameBytes");
+        readonly FieldInfo invFileNameSerial = InvField("m_inventoryFileNameSerial");
+        readonly FieldInfo invPrivileged = InvField("m_inventoryPrivileged");
 
         static FieldInfo Field(string name) =>
             typeof(LLUDPClient).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)
@@ -183,9 +283,20 @@ public static class Program
             typeof(LLClientView).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Static)
             ?? throw new InvalidOperationException($"LLClientView has no handler {name}");
 
+        static FieldInfo InvField(string name) =>
+            typeof(SceneObjectPartInventory).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException($"SceneObjectPartInventory has no field {name}");
+
+        /// `m_lastAllocatedLocalId` is declared on `SceneBase`, not on `Scene`, and
+        /// `GetField` does not walk base classes for an instance field, so the
+        /// declaring type is named here rather than reached through `Scene`.
+        static FieldInfo SceneField(string name) =>
+            typeof(SceneBase).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException($"SceneBase has no field {name}");
+
         public static World Open()
         {
-            Scene scene = new SceneHelpers().SetupScene("XferOracle", Region, 1000, 1000);
+            var scene = new SceneHelpers().SetupScene("XferOracle", Region, 1000, 1000);
             TestLLUDPServer udp = ClientStackHelpers.AddUdpServer(scene);
             var client = new LLUDPClient(udp, udp.ThrottleRates, udp.Throttle, 1, Agent, Remote, 0, 0);
             var session = new AuthenticateResponse { Authorised = true, LoginInfo = new Login() };
@@ -196,15 +307,16 @@ public static class Program
             // client's three xfer events, so the handlers below reach it
             // through the events and nothing in between.
             module.NewClient(view);
-            return new World(udp, client, view, module);
+            return new World(udp, client, view, module, scene);
         }
 
-        World(TestLLUDPServer udp, LLUDPClient client, LLClientView view, XferModule module)
+        World(TestLLUDPServer udp, LLUDPClient client, LLClientView view, XferModule module, Scene region)
         {
             Udp = udp;
             Client = client;
             View = view;
             Module = module;
+            Scene = region;
             if (newFiles == null || transfers == null || dripRate == null)
                 throw new InvalidOperationException("a reflection handle was missing");
         }
@@ -281,6 +393,246 @@ public static class Program
         }
 
         public bool Add(string fileName, byte[] data) => Module.AddNewFile(fileName, data);
+
+        #region Q856: the task inventory on the same world
+
+        /// <summary>
+        /// The name the rebuild chose, so a second request can be seen to
+        /// re-register under it rather than under a fresh one.
+        /// </summary>
+        string lastReplyName;
+
+        /// Wire the region so `Scene.RequestTaskInventory`
+        /// (`Scene.Inventory.cs` 1882-1890) reaches the module: `Scene.XferManager`
+        /// (`Scene.cs` 316, which `SetModuleInterfaces` 1698 fills from
+        /// `RequestModuleInterface<IXfer>()` — null here, because the module was
+        /// built directly and never registered) and the client's
+        /// `OnRequestTaskInventory` (`Scene.cs` 3670-3691). The download cases
+        /// never call this, so their worlds are exactly as they were.
+        ///
+        /// `denyEdit` subscribes the one handler the pin's permissions façade
+        /// enumerates and answers false. The test scene carries no permissions
+        /// module — `SceneHelpers.SetupScene` adds only the `GodsModule`
+        /// (`SceneHelpers.cs` 160-162) — so `Scene.Permissions.CanEditObjectInventory`
+        /// (`Scene.Permissions.cs` 512-524) answers true for everyone and the
+        /// gate at 1564 never says no. What the handler stands in for is
+        /// `PermissionsModule.CanEditObjectInventory` (1390-1403) for an agent
+        /// who may not edit the object; everything from 1564 on is the pin's.
+        public void PrepareTaskInventory(bool denyEdit)
+        {
+            Scene.XferManager = Module;
+            Scene.SubscribeToClientInventoryEvents(View);
+            if (denyEdit)
+                Scene.Permissions.OnEditObjectInventory += (objectID, editorID) => false;
+        }
+
+        /// Store one prim in the region. These are the three calls
+        /// `SceneHelpers.AddSceneObject(Scene, name, ownerId)` (`SceneHelpers.cs`
+        /// 617-628) makes, with the two random figures it draws replaced by the
+        /// case's own: `UUID.Random()` for the part's id becomes [`TiPrim`], and
+        /// the local-id counter `Scene` seeded from `Random.Shared` (`Scene.cs`
+        /// 870) is put back at [`TiLocalIdBase`] so `AllocateLocalId`
+        /// (`SceneBase.cs` 290-292) hands out a fixed local id. Both land in the
+        /// recording — the UUID on the file's `obj_id` and `parent_id` lines and
+        /// on the reply's task id, the local id in the request the case sends —
+        /// so a run that drew a new one would not reproduce.
+        ///
+        /// The owner is the case's, which is what `GetObjectPermissions`
+        /// (`PermissionsModule.cs` 933-985) compares the asker against.
+        public SceneObjectPart AddPrim(UUID ownerId, string name)
+        {
+            localIdSeed.SetValue(Scene, TiLocalIdBase);
+            SceneObjectGroup group = new(SceneHelpers.CreateSceneObjectPart(name, TiPrim, ownerId));
+            Scene.AddNewSceneObject(group, true);
+            group.InvalidateDeepEffectivePerms();
+            Prim = group.RootPart;
+            return Prim;
+        }
+
+        /// The viewer's request through `HandleRequestTaskInventory`
+        /// (10592-10596), which the pin queues on the client's async packet
+        /// processor (8610 and 777-789) — the same queueing layer the two xfer
+        /// handlers above are invoked past. The packet carries one field,
+        /// `InventoryData.LocalID`, and the handler reads nothing else.
+        ///
+        /// What OpenMetaverse serialises for the packet comes back with it, so
+        /// the replay's decode test reads bytes the C# package wrote rather than
+        /// bytes Ferroan's own encoder wrote. `ToBytes()` is the same call the
+        /// pin's send path makes (`LLUDPServer.cs` 705) and it runs before the
+        /// handler queues the packet, so nothing the handler holds is read after
+        /// the queueing.
+        public byte[] RequestTaskInventory(uint localId)
+        {
+            var packet = new RequestTaskInventoryPacket();
+            packet.InventoryData.LocalID = localId;
+            byte[] wire = packet.ToBytes();
+            HandleTaskInventory.Invoke(null, new object[] { View, packet });
+            return wire;
+        }
+
+        /// The gate's two readings, taken the way 1556 and 1564 take them:
+        /// `client.SceneAgent is ScenePresence sp && sp.IsViewerUIGod`, and
+        /// `Scene.Permissions.CanEditObjectInventory(m_part.UUID, client.AgentId)`.
+        public JsonObject TaskInventoryGate()
+        {
+            bool isVGod = View.SceneAgent is ScenePresence sp && sp.IsViewerUIGod;
+            return new JsonObject
+            {
+                ["is_vgod"] = isVGod,
+                ["include_assets"] = Scene.Permissions.CanEditObjectInventory(Prim.UUID, View.AgentId),
+            };
+        }
+
+        /// `m_inventorySerial` (62), read through reflection because the property
+        /// that exposes it is `protected internal`.
+        public uint InventorySerial() => (uint)invSerial.GetValue(Prim.Inventory);
+
+        /// The item as the pin stored it, read back off `TaskInventoryItem`
+        /// after `AddInventoryItem` has set `ParentID`, `ParentPartID`, `Name`
+        /// and `GroupID` (1072-1090). `Description` is null on every item the
+        /// test helpers add, and the file prints it as empty.
+        public static JsonObject ItemRecord(TaskInventoryItem item) => new()
+        {
+            ["item_id"] = item.ItemID.ToString(),
+            ["asset_id"] = item.AssetID.ToString(),
+            ["name"] = item.Name,
+            ["description"] = item.Description ?? string.Empty,
+            ["type"] = item.Type,
+            ["inv_type"] = item.InvType,
+            ["flags"] = item.Flags,
+            ["base_permissions"] = item.BasePermissions,
+            ["current_permissions"] = item.CurrentPermissions,
+            ["group_permissions"] = item.GroupPermissions,
+            ["everyone_permissions"] = item.EveryonePermissions,
+            ["next_permissions"] = item.NextPermissions,
+            ["creator_id"] = item.CreatorID.ToString(),
+            ["last_owner_id"] = item.LastOwnerID.ToString(),
+            ["group_id"] = item.GroupID.ToString(),
+            ["owner_id"] = item.OwnerID.ToString(),
+            ["creation_date"] = item.CreationDate,
+        };
+
+        /// The five cache fields (44-48 and 62) and the download engine's own
+        /// content, which is what the reply's name has to match.
+        public JsonObject TaskInventoryState()
+        {
+            object inventory = Prim.Inventory;
+            byte[] data = (byte[])invFileData.GetValue(inventory);
+            byte[] nameBytes = (byte[])invFileNameBytes.GetValue(inventory);
+            string name = (string)invFileName.GetValue(inventory);
+
+            var files = new JsonArray();
+            var table = (IDictionary)newFiles.GetValue(Module);
+            var names = new List<string>();
+            foreach (DictionaryEntry entry in table)
+                names.Add((string)entry.Key);
+            names.Sort(StringComparer.Ordinal);
+            foreach (string file in names)
+            {
+                object fileData = table[file];
+                Type type = fileData.GetType();
+                byte[] bytes = (byte[])type.GetField("Data").GetValue(fileData);
+                files.Add(new JsonObject
+                {
+                    ["name"] = NormaliseTaskInventoryName(file, out bool random),
+                    ["name_random"] = random,
+                    ["refs"] = (int)type.GetField("refsCount").GetValue(fileData),
+                    ["data_len"] = bytes.Length,
+                    // The text the engine holds, as the viewer would download
+                    // it. `data_len` is the pin's own byte count and the two
+                    // are compared in the replay, so a `Utils.StringToBytes`
+                    // that truncated or re-encoded would show.
+                    ["text"] = Encoding.UTF8.GetString(bytes),
+                });
+            }
+
+            string fileName = NormaliseTaskInventoryName(name, out bool nameRandom);
+            return new JsonObject
+            {
+                ["serial"] = InventorySerial(),
+                ["file_name"] = fileName,
+                ["name_random"] = nameRandom,
+                // The field's own byte count, which is what `SendTaskInventory`
+                // (2981) puts in the packet and what the reply's `name_len`
+                // repeats: 51 for a 50-byte name, because `Utils.StringToBytes`
+                // terminates it.
+                ["file_name_bytes_len"] = nameBytes.Length,
+                // The field's bytes with the random UUID in the name replaced as
+                // `file_name` is. The two are the same figure by construction
+                // here — the normalisation only substitutes 36 characters for 36
+                // — and the replay compares its own `file_name_bytes` against
+                // this one and against `file_name` plus a zero byte.
+                ["file_name_bytes"] =
+                    Convert.ToHexString(Encoding.UTF8.GetBytes(fileName)).ToLowerInvariant(),
+                ["file_name_serial"] = (uint)invFileNameSerial.GetValue(inventory),
+                ["privileged"] = (int)invPrivileged.GetValue(inventory),
+                ["data_len"] = data.Length,
+                ["files"] = files,
+            };
+        }
+
+        /// The `ReplyTaskInventory` datagrams the outboxes hold, each read as
+        /// the layout `SendTaskInventory` (2971-2988) writes over the
+        /// hand-built header (2964-2969). Same drain as [`Drain`]: the three-
+        /// argument `SendUDPPacket` (LLUDPServer.cs 912-923) is not virtual, so
+        /// `TestLLUDPServer` does not intercept it and the bytes land in
+        /// `LLUDPClient`'s per-category outbox exactly as the xfer packets do.
+        public JsonArray DrainReplies()
+        {
+            var sent = new JsonArray();
+            Array boxes = (Array)outboxes.GetValue(Client);
+            for (int slot = 0; slot < boxes.Length; slot++)
+            {
+                var queue = (DoubleLocklessQueue<OutgoingPacket>)boxes.GetValue(slot);
+                while (queue.Dequeue(out OutgoingPacket packet))
+                {
+                    byte[] data = new byte[packet.Buffer.DataLength];
+                    Array.Copy(packet.Buffer.Data, data, data.Length);
+                    sent.Add(ReplyRecord(slot, packet.Category, data, Prim.UUID));
+                }
+            }
+            return sent;
+        }
+
+        JsonObject ReplyRecord(int slot, ThrottleOutPacketType category, byte[] data, UUID partUuid)
+        {
+            // The header is ten bytes (2964-2969), the task id sixteen (2979),
+            // the serial two (2980), the name's length one (2981) and the name
+            // itself from 29 to DataLength (2982-2986).
+            if (data.Length < 29)
+                throw new InvalidOperationException($"the reply is {data.Length} bytes, short of its 29-byte header");
+            int nameLen = data[28];
+            if (data.Length != 29 + nameLen)
+                throw new InvalidOperationException(
+                    $"the reply is {data.Length} bytes but declares a {nameLen}-byte name");
+            string name = Encoding.UTF8.GetString(data, 29, nameLen);
+            bool repeats = lastReplyName is not null && lastReplyName == name;
+            lastReplyName = name;
+            return new JsonObject
+            {
+                ["slot"] = slot,
+                ["category"] = (int)category,
+                ["flags"] = (int)data[0],
+                ["sequence"] = (long)ReadBe32(data, 1),
+                ["extra"] = (int)data[5],
+                ["id"] = Convert.ToHexString(data, 6, 4).ToLowerInvariant(),
+                // The task id as the pin wrote it, in `UUID.ToBytes` order, and
+                // a check that those sixteen bytes are the prim's own.
+                ["task_id"] = Convert.ToHexString(data, 10, 16).ToLowerInvariant(),
+                ["task_id_is_part_uuid"] = UuidBytesMatch(partUuid, data, 10),
+                ["serial"] = (short)(data[26] | data[27] << 8),
+                ["name_len"] = nameLen,
+                ["name"] = NormaliseTaskInventoryName(name, out bool random),
+                ["name_random"] = random,
+                ["name_repeats"] = repeats,
+                // Everything but the name, which is the one range the recording
+                // cannot fix: the rebuild names the file `UUID.Random()` (1671).
+                ["head"] = Convert.ToHexString(data, 0, 29).ToLowerInvariant(),
+                ["datagram_len"] = data.Length,
+            };
+        }
+
+        #endregion
 
         /// One resend sweep with the reading a heartbeat more than a timeout
         /// later would give (the Rust replay makes the arithmetic explicit).
@@ -412,6 +764,66 @@ public static class Program
         for (int i = 1; i < 8; i++)
             value |= (ulong)data[offset + i] << (8 * i);
         return value;
+    }
+
+    /// The nil UUID, which stands in for the random one a rebuild's file name
+    /// carries (`SceneObjectPartInventory.cs` 1671). The name is the one range
+    /// of a recording that cannot be fixed — `UUID.Random()` there,
+    /// `Uuid::new_v4()` here — so the fixture carries the shape and says the
+    /// UUID was random, and the replay compares the name's length, its prefix
+    /// and suffix, and — through `name_repeats` — that the cached path
+    /// re-registers under the name the first request chose.
+    const string NilUuid = "00000000-0000-0000-0000-000000000000";
+    const string FileNamePrefix = "inventory_";
+    const string FileNameSuffix = ".tmp";
+
+    /// `inventory_<uuid>.tmp` normalised, and whether it had to be. A name that
+    /// is not that shape — the empty name of the two "no inventory" answers, or
+    /// a name cut at 255 bytes — is recorded as it is.
+    ///
+    /// The terminator `Utils.StringToBytes` appends is kept on both sides of the
+    /// normalisation, because the two callers carry different forms of the same
+    /// name: [`World.TaskInventoryState`] reads the `m_inventoryFileName` *string*
+    /// field (1671), which has none, while [`World.ReplyRecord`] reads the packet's
+    /// name, which is `m_inventoryFileNameBytes` (1672) and does. Stripping it to
+    /// test the shape and putting it back keeps `name_len` and `name` agreeing.
+    static string NormaliseTaskInventoryName(string name, out bool random)
+    {
+        random = false;
+        if (name is null)
+            return string.Empty;
+        int end = name.Length;
+        while (end > 0 && name[end - 1] == '\0')
+            end--;
+        string bare = name[..end];
+        string terminator = name[end..];
+        if (!bare.StartsWith(FileNamePrefix)
+            || !bare.EndsWith(FileNameSuffix)
+            || bare.Length != FileNamePrefix.Length + 36 + FileNameSuffix.Length)
+        {
+            return name;
+        }
+        string middle = bare.Substring(
+            FileNamePrefix.Length, bare.Length - FileNamePrefix.Length - FileNameSuffix.Length);
+        if (!UUID.TryParse(middle, out _))
+            return name;
+        random = true;
+        return FileNamePrefix + NilUuid + FileNameSuffix + terminator;
+    }
+
+    /// Whether `uuid.ToBytes` — the call 2979 makes — wrote these sixteen bytes
+    /// at `offset`. The wire order is the package's own and this is what ties
+    /// the recorded bytes to the prim they name.
+    static bool UuidBytesMatch(UUID uuid, byte[] data, int offset)
+    {
+        byte[] probe = new byte[16];
+        uuid.ToBytes(probe, 0);
+        for (int i = 0; i < 16; i++)
+        {
+            if (probe[i] != data[offset + i])
+                return false;
+        }
+        return true;
     }
 
     #endregion
@@ -812,6 +1224,206 @@ public static class Program
             "expireFiles (179-197) removes only files whose refsCount is 0 and whose age passes 120 s. A live file with refs 2 survives a four-hundred-second sweep, and the request that follows leaves refs 1 — refs never reach 0 through the module's own API, because RemoveOrDecrementFile removes at 1 (213-224), so the refs-0 branch is unreachable from the caller's side; the unit tests carry the gate arithmetic.",
             world,
             steps);
+    }
+
+    #endregion
+
+    #region The task inventory (Q856)
+
+    /// One step: the viewer's request through `HandleRequestTaskInventory`
+    /// (10592-10596), then the reply datagram it produced and the part's five
+    /// file-cache fields with the download engine's content beside them.
+    static JsonObject TaskInventoryStep(World world)
+    {
+        uint localId = world.Prim.LocalId;
+        byte[] wire = world.RequestTaskInventory(localId);
+        var step = new JsonObject
+        {
+            ["op"] = "task_inventory",
+            ["local_id"] = (long)localId,
+            // The bytes OpenMetaverse serialises for the viewer's request. The
+            // replay's decode test reads them into `parse_packet` whole, so the
+            // inbound direction is checked against what the C# package wrote and
+            // not against what Ferroan's own encoder wrote.
+            ["request"] = Convert.ToHexString(wire).ToLowerInvariant(),
+        };
+        step["reply"] = world.DrainReplies();
+        step["state"] = world.TaskInventoryState();
+        return step;
+    }
+
+    /// The stored notecard, with the creation date the case fixes. The helper
+    /// leaves it at zero and `AddInventoryItem` has already stored the item by
+    /// the time it returns, so the field is written on the same object the
+    /// dictionary holds.
+    static TaskInventoryItem AddCard(World world, string name)
+    {
+        TaskInventoryItem card = TaskInventoryHelpers.AddNotecard(
+            world.Scene.AssetService, world.Prim, name, TiCardItem, TiCardAsset, "the text of the card");
+        card.CreationDate = TiCreationDate;
+        return card;
+    }
+
+    /// The stored script, with the flags and the creation date the case fixes.
+    static TaskInventoryItem AddScriptItem(World world, string name, uint flags)
+    {
+        TaskInventoryItem script = TaskInventoryHelpers.AddScript(
+            world.Scene.AssetService,
+            world.Prim,
+            TiScriptItem,
+            TiScriptAsset,
+            name,
+            "default { state_entry() { llSay(0, \"Hello World\"); } }");
+        script.Flags = flags;
+        script.CreationDate = TiCreationDate;
+        return script;
+    }
+
+    /// The case's own document: the stored prim and its items in the order the
+    /// case added them, the gate's two readings as the pin takes them, and the
+    /// steps with what each one sent and left behind.
+    static JsonObject TaskInventoryCase(
+        World world, string name, string why, JsonArray items, JsonArray steps) =>
+        new()
+        {
+            ["name"] = name,
+            ["why"] = why,
+            ["prim"] = new JsonObject
+            {
+                ["uuid"] = world.Prim.UUID.ToString(),
+                ["local_id"] = (long)world.Prim.LocalId,
+                // `m_inventorySerial` (62), the one input of the part 1529 and
+                // 1543-1547 read. It is recorded because the reply's serial is
+                // the shadow it writes and not the prim's own: a case whose
+                // items were added through the helpers carries 1 and a case
+                // with none carries 0, and the replay needs the input rather
+                // than a guess at it.
+                ["inventory_serial"] = (long)world.InventorySerial(),
+                ["items"] = items,
+            },
+            ["gate"] = world.TaskInventoryGate(),
+            ["steps"] = steps,
+        };
+
+    static JsonObject TaskInventoryNoItems()
+    {
+        using World world = World.Open();
+        world.PrepareTaskInventory(false);
+        world.AddPrim(Agent, "empty box");
+        return TaskInventoryCase(
+            world,
+            "task_inventory_no_items",
+            "A prim with nothing stored in it. `m_inventorySerial` is still 0, so `RequestInventoryFile` answers at 1529-1534 with `SendTaskInventory(part, 0, empty)` and returns before it reads the gate at 1556-1567 or the cache at 1543-1570: the reply is the 29-byte datagram with a zero name length, nothing is registered with the download engine, and the part's five cache fields stay at their defaults. The gate readings are recorded because the case reads them the way 1556 and 1564 read them, but this path never reaches them.",
+            new JsonArray(),
+            new JsonArray { TaskInventoryStep(world) });
+    }
+
+    static JsonObject TaskInventoryNotecard()
+    {
+        using World world = World.Open();
+        world.PrepareTaskInventory(false);
+        world.AddPrim(Agent, "notecard box");
+        TaskInventoryItem card = AddCard(world, "notes");
+        var items = new JsonArray { World.ItemRecord(card) };
+        return TaskInventoryCase(
+            world,
+            "task_inventory_notecard",
+            "One notecard, asked for twice. The first request has nothing to answer from — `m_inventoryFileData` is empty, so 1551-1552 makes `changed` true — builds the text at 1582-1663 and registers it under a fresh `inventory_<uuid>.tmp` name (1671-1673), sending the serial 1543-1547 last set. The gate at 1564 answers true, because the test scene carries no permissions module and the pin's own façade (`Scene.Permissions.cs` 512-524) therefore answers true for everyone, so `privilegedmask` is 1 (1565-1566) and the notecard's `CurrentPermissions & (Modify | Copy)` at 1627 is non-zero, which exposes its asset id. The second request finds the shadow serial, the cached bytes and the privileged mask all unchanged (1543-1570), takes the cached path at 1572-1578 and re-registers the *same* name — which raises its `refsCount` to 2 — under the serial it already sent.",
+            items,
+            new JsonArray { TaskInventoryStep(world), TaskInventoryStep(world) });
+    }
+
+    static JsonObject TaskInventoryScriptPlain()
+    {
+        using World world = World.Open();
+        world.PrepareTaskInventory(false);
+        world.AddPrim(Agent, "script box");
+        TaskInventoryItem script = AddScriptItem(world, "plain", 0);
+        var items = new JsonArray { World.ItemRecord(script) };
+        return TaskInventoryCase(
+            world,
+            "task_inventory_script_plain",
+            "An LSL script with no flags. `ScriptCompileTargets.ForViewer` (58) leaves zero on the `flags` line, `ViewerRuntime` (69) answers null through `FromFlags` (148-152), and 1648-1651 writes no metadata line at all — the one item type that can carry one is the one this item is, and it carries nothing to say. The asset-id switch takes the LSL arm (1628-1629), which asks that `CurrentPermissions` carry Modify *and* Copy; the helpers' `FULL_MASK_PERMISSIONS_GENERAL` default (TaskInventoryItem.cs 40, 119) does, so the asset id is exposed and `privilegedmask` is 1.",
+            items,
+            new JsonArray { TaskInventoryStep(world) });
+    }
+
+    static JsonObject TaskInventoryScriptLuau()
+    {
+        using World world = World.Open();
+        world.PrepareTaskInventory(false);
+        world.AddPrim(Agent, "luau box");
+        TaskInventoryItem script = AddScriptItem(world, "luau", TiLslOnLuau | TiLuauSubtype);
+        var items = new JsonArray { World.ItemRecord(script) };
+        return TaskInventoryCase(
+            world,
+            "task_inventory_script_luau",
+            "The same script carrying both the Lua subtype in the low byte and `ScriptCompileTargets.LslOnLuauFlag` (50). `ForViewer` (58) takes `RegionOnlyFlags` (75) — the LSL-on-Lua bit and `ScriptEngineChoices.Mask` (190) — out of what the `flags` line carries, so the line reads the subtype alone; `ViewerRuntime` (69) answers `luau` and 1648-1651 writes it as the one-line LLSD XML a viewer reads out of an item's metadata. Both region-only bits are gone from the line and neither is gone from the runtime the line names.",
+            items,
+            new JsonArray { TaskInventoryStep(world) });
+    }
+
+    static JsonObject TaskInventoryDenyAssets()
+    {
+        using World world = World.Open();
+        world.PrepareTaskInventory(true);
+        world.AddPrim(Agent, "notecard box");
+        TaskInventoryItem card = AddCard(world, "notes");
+        var items = new JsonArray { World.ItemRecord(card) };
+        return TaskInventoryCase(
+            world,
+            "task_inventory_deny_assets",
+            "The same notecard in the same prim, with the permissions façade answering false. The gate is read at 1564 before any text is built and its answer changes what the text says rather than refusing the request: `privilegedmask` stays 0 (1565-1566), and 1641-1642 writes `UUID.ZeroString` for the asset id because `includeAssets` is false. The reply still goes out to the asker — no path in 1521-1680 refuses one — and because the cached privileged mask is now 0 rather than 1, a later request from a viewer who may edit would rebuild rather than answer from this file.",
+            items,
+            new JsonArray { TaskInventoryStep(world) });
+    }
+
+    /// A notecard whose five permission masks are five distinct figures and whose
+    /// `CurrentPermissions` carries [`TiModify`] without `Copy`. The masks are
+    /// written on the object the dictionary holds, the way [`AddCard`] writes the
+    /// creation date: `AddInventoryItem` (`SceneObjectPartInventory.cs`
+    /// 1072-1108) stores the item by reference at 1085 and `TaskInventoryItem`'s
+    /// five properties are settable (`TaskInventoryItem.cs` 118-122).
+    static JsonObject TaskInventoryNotecardPartialPerms()
+    {
+        using World world = World.Open();
+        world.PrepareTaskInventory(false);
+        world.AddPrim(Agent, "notecard box");
+        TaskInventoryItem card = AddCard(world, "notes");
+        card.BasePermissions = 0x0001_0001;
+        card.CurrentPermissions = TiModify;
+        card.EveryonePermissions = 0x0000_0004;
+        card.GroupPermissions = 0x0000_0008;
+        card.NextPermissions = 0x0000_0010;
+        var items = new JsonArray { World.ItemRecord(card) };
+        return TaskInventoryCase(
+            world,
+            "task_inventory_notecard_partial_perms",
+            "A notecard whose five permission masks are five distinct figures and whose `CurrentPermissions` carries `PermissionMask.Modify` (0x04000, `Util.cs`) without `PermissionMask.Copy` (0x08000). The helpers leave all five masks at `FULL_MASK_PERMISSIONS_GENERAL` (`TaskInventoryItem.cs` 40, 118-122), so every case above carries one figure on the five lines 1594-1598 write and no line can be told from another: a builder that wrote `BasePermissions` on the `owner_mask` line would match all of them. These five are distinct and permuted against the script case's, so each of the five carries a figure of its own on both sides. The gate at 1564 answers true as in every open case, so the switch at 1624-1637 is reached, and its notecard arm at 1627 asks that `CurrentPermissions` carry *either* bit — Modify alone answers yes — so 1638 exposes the asset id. The script case below carries the same one bit and the LSL arm's both-bits test refuses it, so the two recordings agree on every line but `asset_id` and part company on the one line the switch writes.",
+            items,
+            new JsonArray { TaskInventoryStep(world) });
+    }
+
+    /// The same one bit on an LSL script, and the arm of the switch that asks for
+    /// both bits rather than either.
+    static JsonObject TaskInventoryScriptPartialPerms()
+    {
+        using World world = World.Open();
+        world.PrepareTaskInventory(false);
+        world.AddPrim(Agent, "script box");
+        TaskInventoryItem script = AddScriptItem(world, "plain", 0);
+        script.BasePermissions = 0x0000_0020;
+        script.CurrentPermissions = TiModify;
+        script.EveryonePermissions = 0x0000_0040;
+        script.GroupPermissions = 0x0000_0080;
+        script.NextPermissions = 0x0000_0100;
+        var items = new JsonArray { World.ItemRecord(script) };
+        return TaskInventoryCase(
+            world,
+            "task_inventory_script_partial_perms",
+            "The same one bit on an LSL script, and the arm of the switch at 1624-1637 that asks for both bits rather than either: `(CurrentPermissions & (Modify | Copy)) == (Modify | Copy)` at 1628-1629, false here, so 1638 writes `UUID.ZeroString` while the gate at 1564 is still open and `privilegedmask` is 1. That is the reading `task_inventory_deny_assets` cannot carry. There the zero comes from 1641-1642 because `includeAssets` is false and the switch is never reached; here it comes from 1638 with the switch reached and answered, so a builder that dropped the switch, or that read the gate's answer where the switch belongs, exposes this asset id where the recording zeroes it. The five masks are five distinct figures permuted against the notecard case's, for the reason its `why` gives, and the item is the same plain script the `task_inventory_script_plain` case holds so the two differ in the masks and in nothing else the text carries.",
+            items,
+            new JsonArray { TaskInventoryStep(world) });
     }
 
     #endregion
