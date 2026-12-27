@@ -951,7 +951,7 @@ impl Filter {
     ///
     /// The deadline is written only when this caller could have done the pin's
     /// work. The pin resolves through `m_resolver` and then writes it (394-401,
-    /// 415-416), so a refresh that resolved nothing still spends the interval —
+    /// 411-413), so a refresh that resolved nothing still spends the interval —
     /// but every one of the pin's callers can resolve. A Ferroan caller that
     /// cannot is the region's frame loop, which answers the script thread's scene
     /// calls and so gets the operator's map alone ([`Dns::has_resolver`] false):
@@ -961,7 +961,7 @@ impl Filter {
     /// The pin has the same answer for a caller that must not repeat a refresh —
     /// "when a refresh is already running the caller does not wait for it or
     /// repeat it: it is judged on the addresses held until now" (376-378,
-    /// 385-386) — and so does this: it judges on the held addresses and leaves the
+    /// 384-385) — and so does this: it judges on the held addresses and leaves the
     /// deadline for a caller that can resolve. A [`Dns`] carrying a resolver
     /// always spends the interval, answered or not, as the pin does.
     pub fn refresh(&mut self, now_ticks: i64, dns: &Dns) {

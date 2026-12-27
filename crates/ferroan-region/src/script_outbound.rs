@@ -758,7 +758,7 @@ impl WireTransport {
                 };
             }
             // `Connect::Proxy`: the endpoint is the route's and not the target's,
-            // so `ConnectToAllowedAddress` 573-577 hands it to the proxy connector
+            // so `ConnectToAllowedAddress` 578-580 hands it to the proxy connector
             // and the target's answers are never walked. There is no address to
             // pin here and no empty-list guard to answer: the route looks the
             // target up itself, which is what `ApplyTo`'s contract says it does.
@@ -852,7 +852,7 @@ impl WireTransport {
             .timeout(Duration::from_millis(
                 u64::try_from(settings.timeout_ms.max(0)).unwrap_or(0),
             ));
-        // `UseCookies = false` (144, 186) is reqwest's state with the `cookies`
+        // `UseCookies = false` (146, 186) is reqwest's state with the `cookies`
         // feature off, which this workspace does not enable, so there is no cookie
         // store to disable and no call to make.
         //
@@ -1608,7 +1608,7 @@ mod tests {
             }
         }
         // A route the pin builds is carried whole: the address, the authority and
-        // the port `ConnectToAllowedAddress` 574-576 passes to the proxy connector.
+        // the port `ConnectToAllowedAddress` 578-580 hands the proxy connector.
         let config =
             Config::parse("[Startup]\nHttpProxy = http://proxy.invalid:3128\n").expect("parses");
         let outbound = read(&config, 0).expect("reads");

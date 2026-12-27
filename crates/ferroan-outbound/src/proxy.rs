@@ -23,7 +23,7 @@
 //! What the route then does to the address filter is the part this module has to
 //! carry. `OutboundUrlFilter.ApplyTo`'s own contract (526-531) is that "a
 //! connection to a proxy is left alone", and `ConnectToAllowedAddress` keeps that
-//! promise at 573-577 by handing an endpoint that is not the target straight to
+//! promise at 579-580 by handing an endpoint that is not the target straight to
 //! the proxy connector without judging it (`GoesToTarget`, 499-509). So a request
 //! the proxy carries is judged by the early `CheckAllowed` and nothing else: the
 //! connect-time walk over the target's answers never runs, because the socket
@@ -277,8 +277,10 @@ impl ProxyRoute {
     }
 
     /// The port the route connects to, which a request's own port does not
-    /// replace: `ConnectToAllowedAddress` 574-576 passes `endPoint.Port`, the
-    /// proxy's own.
+    /// replace: `ConnectToAllowedAddress` 578-580 hands the proxy connector the
+    /// whole `endPoint` — the route's — and `ConnectProxy` connects to its host
+    /// and port both (478-491). The request's own port is what `GoesToTarget`
+    /// judges at 506 and what the address connector is given at 596.
     #[must_use]
     pub fn port(&self) -> u16 {
         self.port
