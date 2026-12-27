@@ -2403,6 +2403,9 @@ mod tests {
             "bakes",
             "parcel-hide",
             "set-appearance",
+            // Q758 registered `group-activate` on the same two forms as
+            // `set-appearance`, and the tie-out below is what caught it.
+            "group-activate",
             "not-a-scenario",
         ];
         for scenario in KNOWN {
@@ -2530,6 +2533,7 @@ mod tests {
                 | "bakes"
                 | "parcel-hide"
                 | "set-appearance"
+                | "group-activate"
         ) && region
             && !grid
         {
@@ -2620,6 +2624,7 @@ mod tests {
                 | "bakes"
                 | "parcel-hide"
                 | "set-appearance"
+                | "group-activate"
         ) && !region))
             && (!grid || region || !physics.is_basic())
         {

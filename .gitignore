@@ -117,5 +117,7 @@ tools/single-oracle/bin/
 tools/single-oracle/obj/
 tools/region-health-oracle/bin/
 tools/region-health-oracle/obj/
+tools/group-event-oracle/bin/
+tools/group-event-oracle/obj/
 tools/environment-caps-oracle/bin/
 tools/environment-caps-oracle/obj/
