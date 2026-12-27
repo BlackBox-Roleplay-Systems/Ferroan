@@ -464,6 +464,13 @@ mod scene_estate_access;
 // 960–1013, 1015–1064 and 1067–1200, and one delta can carry any of the six
 // bits, the group pair running between the allow pair and the ban pair.
 mod scene_estate_groups;
+// Q720: the estate Experience lists' frame half, beside the three for the same
+// rule and a different worker's: the pin runs these six branches
+// (1407–1567) on `execExpDeltaRequests` (1312–1571), not the access worker, so
+// they share the three lists' cap constant and `sentAllowedFull` flag but
+// nothing else. One delta can carry any of the six bits, and the three arms run
+// in the pin's worker's order.
+mod scene_estate_experiences;
 // Q650: the parcel join's doors — the region's post into the inbound queue
 // and the frame's apply behind it — live in their own file while this file is
 // being split (Q795c), the way the dispatcher's busy-file rule for the row
@@ -3316,6 +3323,24 @@ pub(crate) enum Request {
     /// compares against, and the estate settings' three printed fields.
     EstateConsole {
         reply: oneshot::Sender<crate::estate_console::ConsoleRegion>,
+    },
+    /// One estate Experience delta's frame half (Q720): the six branches the
+    /// pin's **second** estate delta worker runs — `execExpDeltaRequests`
+    /// (`EstateManagementModule.cs` 1312–1571, the three lists' add and remove
+    /// pairs at 1407, 1440, 1460, 1493, 1516, 1549) — against the live estate
+    /// model, the recheck's alert and the `setexperience` reply
+    /// (`LLClientView.cs` 6567–6619) queued on the requesting viewer's feed in
+    /// the flush's order. The region decides — the outer gate (11157) and the
+    /// recheck (1376–1382) are `StaffGate`'s — and this carries the decision to
+    /// the viewer. The reply carries the verdict: the fan-out facts and the six
+    /// branches' flags, with this estate's id and owner, for the region's
+    /// fan-out worker to apply to the owner's other estates (1384–1405). There
+    /// is no owner drop, unlike [`Request::EstateAccessDelta`]: the pin's
+    /// handler (1281–1299) has no counterpart of 816–817.
+    EstateExperienceDelta {
+        agent: Uuid,
+        send: crate::estate::EstateExperienceDeltaSend,
+        reply: oneshot::Sender<crate::estate::EstateExperienceVerdict>,
     },
     /// One estate flag write (Q716): `HandleEstateChangeInfo`
     /// (`EstateManagementModule.cs` 2216-2277) on the UDP path and
@@ -6728,6 +6753,30 @@ impl TerrainFrame {
     ) -> Result<Pending<crate::estate::EstateDeltaVerdict>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::EstateAccessDelta { agent, send, reply })?;
+        Ok(answer)
+    }
+
+    /// One estate Experience delta's frame half (Q720): the three Experience
+    /// list branches the pin's second estate delta worker runs against the live
+    /// model, the recheck's alert and the flush's `setexperience` reply queued
+    /// on the requesting viewer's feed, in the pin's order. The region has
+    /// already decided — the outer gate (`LLClientView.cs` 11157), the loop
+    /// recheck (`EstateManagementModule.cs` 1376–1382) and the fan-out facts
+    /// (1369, 1384–1405) — and the reply answers once the frame thread has
+    /// queued both, carrying the verdict the region's fan-out worker applies to
+    /// the owner's other estates. Unlike
+    /// [`TerrainFrame::estate_access_delta`], there is no owner drop and no
+    /// parcel mirror: no parcel edit reads an Experience list, and the pin's
+    /// handler (1281–1299) has no counterpart of 816–817. The pin's
+    /// `remote_client.IsActive` skip (1359–1360) has no Ferroan arm either, for
+    /// the reason the access delta's does not.
+    pub fn estate_experience_delta(
+        &self,
+        agent: Uuid,
+        send: crate::estate::EstateExperienceDeltaSend,
+    ) -> Result<Pending<crate::estate::EstateExperienceVerdict>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::EstateExperienceDelta { agent, send, reply })?;
         Ok(answer)
     }
 
@@ -11941,6 +11990,19 @@ fn answer(
                 location: scene.script_clock.location,
                 estate: scene.region_info.estate.clone(),
             });
+        }
+        Request::EstateExperienceDelta { agent, send, reply } => {
+            // The arm's body is [`Scene::estate_experience_delta`] in
+            // `scene_estate_experiences.rs` and not inline here: the row binds
+            // this file to declarations and call sites, and the recorded-row
+            // replay in `frame/tests/estate_experiences.rs` runs that method and
+            // not a copy of it, so the replay cannot drift from the dispatch.
+            // The order inside it is the pin's worker's — the three list
+            // branches at 1407, 1440, 1460, 1493, 1516 and 1549, the recheck's
+            // alert at 1380, the flush's one `setexperience` at 1344–1345 and
+            // the store of the changed settings at 1339.
+            let verdict = scene.estate_experience_delta(agent, &send);
+            let _ = reply.send(verdict);
         }
         Request::EstateFlagWrite { input, reply } => {
             let _ = reply.send(scene.estate_flag_write(input));
@@ -38904,6 +38966,7 @@ mod tests {
     mod environment_replay;
     mod estate_access;
     mod estate_bans;
+    mod estate_experiences;
     mod estate_flag_write;
     mod estate_groups;
     mod forced_link_refusals;
@@ -62226,6 +62289,10 @@ mod tests {
                 // delta request, never on an arrival, like the Q616a region
                 // info packet.
                 | AvatarPacket::EstateAccessList(_)
+                // The estate experience lists reply (Q720) falls on the
+                // manager's own `estateexperiencedelta` request, never on an
+                // arrival, like the estate access list above.
+                | AvatarPacket::EstateExperienceList(_)
                 | AvatarPacket::Descendents(_)
                 | AvatarPacket::ParcelDwellReply(_)
                 // The resent region handshake (Q621) falls on a viewer's own

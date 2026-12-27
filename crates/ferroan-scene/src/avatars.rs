@@ -243,6 +243,17 @@ pub enum AvatarPacket {
     /// frame builds the packet and leaves `AgentData.SessionID` nil; this
     /// side stamps the circuit's own session, which is what `SessionId` is.
     EstateAccessList(Box<ferroan_protocol::msgs::EstateOwnerMessage>),
+    /// `SendEstateExperiences` (Q720): the whole `setexperience` reply — the
+    /// estate's allowed, trusted (key) and blocked Experience lists in one
+    /// packet — built by [`crate::estate::estate_experience_packets`]. C# writes
+    /// it with `OutPacket` on the `Task` category (`LLClientView.cs`
+    /// 6617–6618) and sets `Header.Reliable`, so the circuit carries it
+    /// reliable and, as the template marks 260, zero-coded. Unlike
+    /// `EstateAccessList` above it is never chunked: the pin allocates the
+    /// `5 + numberIDs` blocks and sends them in one packet (6580–6587). The
+    /// frame builds the packet and leaves `AgentData.SessionID` nil; this side
+    /// stamps the circuit's own session.
+    EstateExperienceList(Box<ferroan_protocol::msgs::EstateOwnerMessage>),
     /// `SendRegionHandshake` (Q621): the region handshake the estate terrain
     /// write resends, built by the region's installed
     /// [`crate::terrain_handshake::HandshakeBuilder`] for this viewer and
