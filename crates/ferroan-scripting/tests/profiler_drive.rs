@@ -503,7 +503,10 @@ fn a_state_change_folds_at_the_first_handler_of_the_new_state() {
 fn a_state_change_out_of_the_load_folds_the_global_it_was_made_from() {
     let mut control = Session::start(STATE_CHANGE_OUT_OF_LOAD_CONTROL, 0x0000_509b_0003);
     let plain = control.peak();
-    assert!(plain > 0, "the start's profiler call folded nothing: {plain}");
+    assert!(
+        plain > 0,
+        "the start's profiler call folded nothing: {plain}"
+    );
     control.thread.stop().unwrap();
 
     let mut session = Session::start(STATE_CHANGE_OUT_OF_LOAD, 0x0000_509b_0004);
@@ -570,6 +573,13 @@ fn a_state_change_with_a_state_exit_folds_only_the_departing_states_handler() {
 /// to the drive from the head it was entered with folds at that start and reads
 /// the hoard the parked handler holds; the pin's run state is `Running` there,
 /// so the reading stays at the figure the delivered touch's own start took.
+///
+/// The margin that reading is judged against is not taken on trust. The script's
+/// own timer and its sleep move the engine's count too, so an inequality against
+/// a fixed margin could be read as a ceiling the session had reached rather
+/// than as a fold that did not happen; one more posted drive follows it, which
+/// is the pin's pop and does fold, and the figure it answers stands above the
+/// delivered one by the hoard's own size whatever those readings added.
 #[test]
 fn a_head_delivered_behind_a_resumed_handler_folds_nothing() {
     let mut session = Session::start(TIMER_BEHIND_A_SLEEP, 0x0000_509b_0007);
@@ -586,6 +596,20 @@ fn a_head_delivered_behind_a_resumed_handler_folds_nothing() {
         delivered < open + FOLD_MARGIN,
         "the head delivered behind the resumed handler folded the parked \
          handler's hoard: open {open}, delivered {delivered}"
+    );
+
+    // The fold was available at that moment and did not happen: this drive is
+    // entered with no handler in flight, so the pin's pop starts its handler
+    // and the engine's count does not fall, and the figure it answers is the
+    // hoard's. A reading that only said nothing moved could be the session's
+    // own bookkeeping; this one says the margin was reachable.
+    session.touch();
+    session.settle();
+    let folded = session.peak();
+    assert!(
+        folded > delivered + FOLD_MARGIN,
+        "the hoard was no longer foldable after the delivery, so the reading \
+         above witnessed no fold refused: delivered {delivered}, folded {folded}"
     );
     session.thread.stop().unwrap();
 }
