@@ -343,11 +343,12 @@ mod tests {
     /// else changed.
     ///
     /// No recorded case stores a script inside a rezzed object — the rez
-    /// oracle's cases rezzed the objects the pin's own tests built — which is
-    /// why `fixtures/script-oracle/script-rez.txt` holds `rez scripts 0` and a
-    /// region that dropped the list would still match it. Q450e's recording is
-    /// the one that has to hold one; until it does, this document is the only
-    /// way to reach the walk with a script in it.
+    /// oracle's cases rezzed the objects the pin's own tests built — so this
+    /// document is still the only way to reach the walk with a script in it.
+    /// When the walk was written every section of
+    /// `fixtures/script-oracle/script-rez.txt` held `rez scripts 0` and a
+    /// region that dropped the list matched it; Q450e's own `scripted` section
+    /// now holds `rez scripts 1` beside the rezzed item's name.
     fn lsl_carrying_object() -> Vec<u8> {
         let fixture: serde_json::Value =
             serde_json::from_str(include_str!("../../../fixtures/rez/cases.json"))

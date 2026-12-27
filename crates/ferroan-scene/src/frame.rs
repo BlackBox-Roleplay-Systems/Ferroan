@@ -12929,18 +12929,17 @@ fn answer(
             scripts,
         } => {
             let answer = scene.script_rez_place(*job, asset);
-            // The answer goes out **before** the hand-off (Q450e). The calling
-            // script is waiting on it, and `object_rez` was posted inside
-            // `script_rez_place` already, so answering first is what puts that
-            // post ahead of the rezzed object's own events: the worker cannot
-            // have started a load before the caller woke. The pin delivers the
-            // reverse — it creates the instances before it posts
-            // (`Scene.Inventory.cs` 3472, the post at `LSLSystemAPI.cs` 6443), but
-            // the post hops to a pool work item while the load goes straight to
-            // the scheduler — and D39 is why Ferroan cannot take its shape here:
-            // starting a script is I/O. The clone is bounded by the asset's own
-            // ceiling and by `REGION_REZ_SCRIPT_SEEDS`, the bound the walk
-            // reports.
+            // The answer goes out **before** the hand-off (Q450e). `object_rez`
+            // was posted inside `script_rez_place` already, so the post is ahead
+            // of anything the hand-off can start; answering first is what stops
+            // this worker from beginning a load before the caller has been
+            // answered. It is not what fixes the two deliveries' order: the pin
+            // delivers the rezzed object's own events first, its post hopping to
+            // a pool work item while its load goes straight to the scheduler, and
+            // nothing here pins Ferroan's against it. D39 is why Ferroan cannot
+            // take the pin's shape either — starting a script is I/O. The clone is
+            // bounded by the asset's own ceiling and by `REGION_REZ_SCRIPT_SEEDS`,
+            // the bound the walk reports.
             let hand_off = script_rez::RezScriptStart {
                 scripts: answer.scripts.clone(),
                 start_parameter: answer.start_parameter,

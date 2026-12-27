@@ -104,9 +104,12 @@
 //! straight to the scheduler (`PhloxEngine.OnRezScript` → `PostLoadRequest`,
 //! 789–831). So `fixtures/script-oracle/script-rez.txt`'s `scripted` section
 //! delivers the rezzed object's `state_entry` and `on_rez` first and the caller's
-//! `object_rez` last. This row keeps the reverse, because the frame thread does
-//! no I/O (D39) and cannot start a script while it places; the divergence is
-//! named in docs/found/Q450e.md.
+//! `object_rez` last. This row does not reproduce it: the post is made inside
+//! the placement and the scripts are started by the region worker once the
+//! caller is answered, which fixes that no load begins before the caller woke
+//! and not the two deliveries' order. The frame thread does no I/O (D39) and
+//! cannot take the pin's shape either; the divergence is named in
+//! docs/found/Q450e.md.
 //!
 //! One seam is left open and is named in docs/found/Q450e.md: **the velocity of
 //! the call is not applied.** See [`plan`]'s own note on it.

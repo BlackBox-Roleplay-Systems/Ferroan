@@ -624,16 +624,16 @@ fn the_groups_name_the_failure_text_quotes_is_the_roots() {
 ///
 /// No recorded case stores a script inside a rezzed object: the rez oracle's
 /// cases rezzed the objects the pin's own tests built, and none of them carried
-/// an LSL item. That is why `fixtures/script-oracle/script-rez.txt` holds
-/// `rez scripts 0` and a Ferroan that dropped the list would still match it,
-/// and why Q450e's recording is the one that has to hold a script. Until it
-/// does, the carrying is proved against a recorded document with one field
-/// changed, and the change is the whole of the difference: the row's
+/// an LSL item, so the carrying is proved against a recorded document with one
+/// field changed, and the change is the whole of the difference: the row's
 /// `<InvType>` becomes the type `region_start.rs` records from the pin and
 /// asserts, so [`crate::script_rez::plan`]'s `script_items` files the row among
 /// the scripts it starts. The second assert is what keeps that true — a
 /// document with another inventory row would make the rewrite no longer the
-/// whole change.
+/// whole change. When this walk was written every section of
+/// `fixtures/script-oracle/script-rez.txt` held `rez scripts 0` and a Ferroan
+/// that dropped the list matched it; Q450e's own `scripted` section now holds
+/// `rez scripts 1` beside the rezzed item's name.
 fn lsl_carrying_asset() -> RezAsset {
     let bytes = recorded_asset_bytes("given-legacy");
     let text = String::from_utf8(bytes).expect("the recorded document is UTF-8");
