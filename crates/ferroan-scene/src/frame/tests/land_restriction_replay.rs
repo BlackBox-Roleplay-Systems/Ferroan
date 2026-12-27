@@ -9,11 +9,14 @@
 //! it through is `ScenePresence.LocalTeleport` (`ScenePresence.cs`
 //! 1909-2000), called by `osLocalTeleportAgent` (`LSLSystemAPI.cs`
 //! 13123-13130). Ferroan's one copy of the rule is
-//! `Scene::test_land_restrictions` in `scene_ban_enforcement.rs`, which Q653
-//! ported for the eject; this row gave it its second caller,
-//! `scene_local_teleport.rs`, and this file holds both against the recording.
-//! A second copy of the ban rule would be a finding, so the compare below
-//! reaches the rule the eject reaches rather than a rule of its own.
+//! `Scene::test_land_restrictions` in `scene_ban_enforcement.rs`, and **this
+//! row** ports it: that module held the judgements the rule composes and
+//! `enforce_bans`, the eject, read them directly, so at the row's base the name
+//! appears in no `.rs` file and `scene_local_teleport.rs` is the rule's only
+//! production caller. This file holds the rule and the door against the
+//! recording. A second copy of the ban rule would be a finding, so the compare
+//! below reaches the rule through the judgements the eject already reads rather
+//! than through a rule of its own.
 //!
 //! The figures are `fixtures/land-restriction/land-restriction.txt`, written by
 //! `tools/land-restriction-oracle` from a real TestScene at Pin10

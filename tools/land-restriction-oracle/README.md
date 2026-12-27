@@ -146,7 +146,7 @@ round trip is a fixture. The consumer that reads the recording is
 `Scene::test_land_restrictions`
 (`crates/ferroan-scene/src/frame/scene_ban_enforcement.rs` 980) against the `rule`
 rows and `Scene::scene_call` on `Scene::scene_local_teleport_agent`
-(`crates/ferroan-scene/src/frame/scene_local_teleport.rs` 265) against the `door`
+(`crates/ferroan-scene/src/frame/scene_local_teleport.rs` 268) against the `door`
 rows. It mirrors the case table above — the bands, their seeds, the estate's two
 exemptions and the two vectors a door case passes — because the fixture carries
 the figures and not the configuration that produced them, and

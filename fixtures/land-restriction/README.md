@@ -150,7 +150,7 @@ read it. `every_recorded_rule_matches_the_pin` holds
 `rule` row's `allowed`, its two `ref` parameters after the call and its reason,
 the reason decoded from the hex of its own UTF-8 bytes.
 `every_recorded_door_matches_the_pin` holds `Scene::scene_call` on the binding's
-arm (`crates/ferroan-scene/src/frame/scene_local_teleport.rs` 265) against every
+arm (`crates/ferroan-scene/src/frame/scene_local_teleport.rs` 268) against every
 `door` row's answer, the pose before it and after it, and — where the row carries
 a `tpflags` — the one `ServerTeleport::RequestLocalTeleport` the door asked the
 circuit for, with its word, its look and its position.

@@ -1488,12 +1488,16 @@ pub type GiveSender = Arc<dyn Fn(Uuid, &[u8]) + Send + Sync>;
 /// at 1993-1997 belong to `ScenePresence.LocalTeleport`, whose one caller in the
 /// pin is `Scene.RequestLocalTeleport` (`Scene.cs` 5365-5369), reached only from
 /// the two engines' `osLocalTeleportAgent` (`OSSL_Api.cs` 949,
-/// `LSLSystemAPI.cs` 13129) and not yet bound here. So every caller that exists
-/// today passes zero - which the clamp leaves zero and the gate writes as zero -
-/// and lands as before. A non-zero velocity arrives with the `osLocalTeleportAgent`
-/// binding, which is the parent row P4.G14.1's own line and follows all three of
-/// its parts; whether that binding shares this arm or takes one of its own is its
-/// decision. `docs/found/Q511b.md` records the pair.
+/// `LSLSystemAPI.cs` 13129). Q511c (P4.G14.1c) bound that name and took an arm
+/// of its own rather than this one, `src/frame/scene_local_teleport.rs`, because
+/// the two doors are not one door and the eight differences between them are
+/// recorded in that module's doc; the viewer's is the door that zeroes the
+/// velocity, so every caller of *this* arm still passes zero - which the clamp
+/// leaves zero and the gate writes as zero - and lands as before, while the
+/// non-zero velocity the pin's gate exists for arrives on the script's arm. The
+/// two doors share `finite_teleport_velocity`, so both report a non-finite
+/// component under one limit id and the route tells the two refusals apart.
+/// `docs/found/Q511b.md` records the pair and `docs/found/Q511c.md` the eight.
 #[derive(Clone, Copy, Debug)]
 pub struct LocalTeleport {
     pub position: [f32; 3],
@@ -33741,10 +33745,13 @@ impl Scene {
     /// The seventh name of the row, `osLocalTeleportAgent`, is not here. It
     /// ends at `World.RequestLocalTeleport` — `Scene.cs` 5365-5369, one line,
     /// `sp.LocalTeleport(position, vel, lookat, flags)` — which is a presence
-    /// move with no entity-transfer module behind it, and the three gaps in
-    /// front of it are the scene block's two vector slots against the
-    /// signature's three, the local request's missing velocity field and the
-    /// land-restriction refusal Ferroan has no counterpart of.
+    /// move with no entity-transfer module behind it. The three gaps Q511
+    /// recorded in front of it have all since closed and none of them here: the
+    /// scene block's two vector slots against the signature's three (#1069,
+    /// Q511a), the local request's missing velocity field (#1079, Q511b) and
+    /// the land-restriction refusal, which Q511c ports as
+    /// `Scene::test_land_restrictions` in `scene_ban_enforcement.rs` and
+    /// reaches from its own arm in `src/frame/scene_local_teleport.rs`.
     /// docs/found/Q511.md records the split.
     fn scene_os_teleport(&self, call: &SceneCall, form: OsTeleportForm) -> SceneAnswer {
         // The pin's answer for a null host, a null target and a refused gate:

@@ -25,16 +25,22 @@
 //     if (!m_scene.TestLandRestrictions(UUID, out string _, ref newpos.X, ref newpos.Y))
 //         return ;
 //
-// [`Scene::test_land_restrictions`] is that rule, ported in
-// `scene_ban_enforcement.rs` over the judgements the rest of the module reads,
-// and it is the one copy of the ban rule in the crate: the eject, the freeze,
-// the land-management force and this door all reach it rather than each
-// carrying their own.
+// [`Scene::test_land_restrictions`] is that rule, and **this row** ports it:
+// `scene_ban_enforcement.rs` held the judgements the rule composes — the access
+// list, `IsEitherBannedOrRestricted`'s two halves and their estate legs,
+// `GetNearestAllowedParcel`'s ranking — and `enforce_bans`, the eject, read
+// those judgements directly, so at the row's base the name
+// `test_land_restrictions` appears in no `.rs` file and no port of
+// `TestLandRestrictions` existed at all. This door is the rule's only
+// production caller. The rule is the one copy of the ban rule in the crate and
+// this one reaches it rather than carrying its own, which is what the brief
+// named as a finding; the eject, the freeze and the land-management force
+// still read the judgements and were not given a reason to change.
 //
 // The two doors are not one door, and the eight differences are the reason
 // this row takes its own path instead of stretching `Request::Teleport`.
 // `EntityTransferModule.TeleportAgentWithinRegion` (`EntityTransferModule.cs`
-// 703-776) is the viewer's, and `Request::Teleport` (frame.rs 13422) is its
+// 703-776) is the viewer's, and `Request::Teleport` (frame.rs 13490) is its
 // Ferroan counterpart; `ScenePresence.LocalTeleport` is the script's:
 //
 // * an out-of-region position. The viewer's door substitutes `(128, 128, 128)`
@@ -194,7 +200,7 @@ fn clamp_local_position(position: [f32; 3], size_x: f32, size_y: f32) -> [f32; 3
 /// through the call's own velocity vector, and the two arms that share this
 /// helper are told apart by the route it names — the viewer's door, whose one
 /// production caller still hardcodes `[0.0; 3]`
-/// (`crates/ferroan-region/src/scene_call.rs` 134) and so cannot reach the bound
+/// (`crates/ferroan-region/src/scene_call.rs` 172) and so cannot reach the bound
 /// today, and this script door, which can.
 pub(super) fn finite_teleport_velocity(clamped: [f32; 3], route: &'static str) -> [f32; 3] {
     if clamped.iter().all(|component| component.is_finite()) {
@@ -252,12 +258,12 @@ impl Scene {
     /// refuses an in-transit move with `FAIL_INCOMPLETE` (`circuit.rs`
     /// 6196-6199); this one sends a packet and not a refusal, because the pin
     /// sends nothing at all on this path. `scene_os_teleport` records the same
-    /// pair for the six (frame.rs 33711-33720) and docs/found/Q511c.md carries
+    /// pair for the six (frame.rs 33807-33816) and docs/found/Q511c.md carries
     /// the case that would show it.
     ///
     /// The pin does **not** test `IsChildAgent` here, unlike `OsslTeleportTarget`
     /// (4510-4513), which the six Q511 bodies run and which this handler
-    /// therefore does test (frame.rs 33722-33724). A child agent is moved by
+    /// therefore does test (frame.rs 33817-33822). A child agent is moved by
     /// this call, as it is at the pin.
     pub(super) fn scene_local_teleport_agent(
         &mut self,
@@ -292,7 +298,7 @@ impl Scene {
         // (4501) and `OsslLandOwnerAllows` reads its group off (12617). The pin
         // never tests `m_host` for null in this body, because a running script
         // always has one; a part the region no longer holds answers `None` and
-        // the six Q511 bodies run nothing for it (frame.rs 33678-33686), so this
+        // the six Q511 bodies run nothing for it (frame.rs 33772-33786), so this
         // one does too.
         let Some(local_id) = self.scene_owner_local(&call.owner) else {
             return gone();
@@ -373,7 +379,7 @@ impl Scene {
         //    Q653's forced move already records; the seat claim, the zeroed
         //    velocity and the corrected block go through `clear_seat`, the
         //    helper the re-sit path and the viewer's teleport arm use
-        //    (frame.rs 13483-13489), for the reason that arm's own comment
+        //    (frame.rs 13550-13556), for the reason that arm's own comment
         //    gives. The zeroed velocity is overwritten again at 1996 when the
         //    momentum bit admits, and the pin's order is the same one.
         if self
@@ -414,11 +420,11 @@ impl Scene {
         // stand-in integrates the pose and a position reaches the wire, so the
         // same two constants `place_teleport` ends with are applied here too,
         // and the divergence is recorded in docs/found/Q511c.md. A `NaN` stays
-        // `NaN`, as it does at frame.rs 13995-13996, and a limit that is not
+        // `NaN`, as it does at frame.rs 14062-14063, and a limit that is not
         // finite leaves the raise unfired for the same reason 1952's `<` does.
         position[2] = position[2].clamp(MIN_HEIGHT, MAX_HEIGHT);
         // The Jolt character's carry, read before the pose below takes the
-        // presence mutably, as the viewer's arm does (frame.rs 13467-13474).
+        // presence mutably, as the viewer's arm does (frame.rs 13534-13541).
         let carry = self
             .characters
             .get(&agent)
@@ -494,7 +500,7 @@ impl Scene {
             //    `m_velocity = newvel` (1996). The pose's velocity is the
             //    wire-facing `m_velocity`, the step velocity is what the
             //    stand-in's next step walks from and the carry is what the Jolt
-            //    character takes, as frame.rs 13498-13521 records for the same
+            //    character takes, as frame.rs 13565-13588 records for the same
             //    three writes. The carry takes the **raw** clamped value, a
             //    non-finite one included, so the worker's own guard refuses and
             //    counts it and the carry it already holds stays; the pose and
