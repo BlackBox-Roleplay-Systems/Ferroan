@@ -1,5 +1,67 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) InWorldz Halcyon Developers
+// Copyright (c) Contributors, http://opensimulator.org/
+//
+// Ported from LSL_Api.cs
+// Massively adapted by InWorldz, LLC in March 2011
+//
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Cite LSLSystemAPI.cs 1–7 and 9–37. The full Halcyon terms are also in
+// licenses/Halcyon.txt.
+//
+// From HalcyonGrid/phlox (Source/Halcyon.Phlox/Glue/ISystemAPI.cs, commit e805a56).
+// Licence: Apache License 2.0, see ThirdPartyLicenses/Phlox.txt and licenses/Phlox.txt.
+// Modified 2026 by Legion Builds.
+//
+// Ported to Rust for Ferroan from
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//     (osForceAttachToAvatar 12954-12963, osForceDetachFromAvatar
+//      13016-13024, osForceDropAttachment 13027-13034,
+//      osForceDropAttachmentAt 13037-13044, osDropAttachment 13369-13377,
+//      osDropAttachmentAt 13380-13388 and osGetNumberOfAttachments
+//      14009-14023, and the `OsslCheck` every one of the nine opens with)
+//   Source/InWorldz.Phlox/Glue/ISystemAPI.cs 601-608, 636-637 and 713 (the
+//     declarations)
+//   OpenSim-NGC/OpenSim-Tranquillity @
+//     7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: the seven handlers keep the pin's order and its own line
+// numbers at every step, and answer a refusal as the thrown text the pin's
+// `VMException` carries. What they reach is this repository's other ports and
+// keeps its own origin in its own file, so no second origin enters this header:
+// Q571c's `AttachmentsModule.AttachObject` door, Q571h's
+// `DetachSingleAttachmentToInv`, Q571d's two
+// `DetachSingleAttachmentToGround` doors, Q571a's presence-side attachment
+// registry and the pre-existing `scene_ossl_check`. No C# body is quoted into
+// this file; the quotes live in the seven binding fragments that call it.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
+//
 
 //! Q512's (P4.G14.2) `os` attachment bindings: the seven calls this row
 //! delivers over the attachment doors Q571 landed, and the two it does not.
