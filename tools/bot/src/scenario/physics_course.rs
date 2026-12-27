@@ -62,6 +62,13 @@ const WAIT: Duration = Duration::from_secs(15);
 /// two (`Scene.cs` 2671), so every piece gets the same 0.25 whatever its box is.
 /// Ferroan follows the same two numbers (`crates/ferroan-scene/src/rez.rs` 107,
 /// 248, `OBJECT_ADD_SCALE`).
+///
+/// The packet therefore names the centre *minus* this rise: sending the centre
+/// itself stands every piece a quarter of a metre above the terrain the course
+/// put it on, which is what the review measured on the first step - a bottom of
+/// 25.25 m and a top of 25.65 m over a 25.00 m terrain, against an intended top
+/// of 25.40 m. [`ray_endpoint`] does the subtraction, and the tests undo the rule
+/// to read a landing back without a region.
 const REZ_RAISE: f32 = 0.25;
 /// Metres from the terrain surface up to the arrival centre a region reports.
 ///
@@ -86,6 +93,19 @@ const RAMP_PITCH: f32 = -15.0;
 /// course keeps between two pieces' boxes, so one piece's predicate cannot be
 /// satisfied by another; the tests hold that in place.
 const SCALE_TOL: f32 = 0.05;
+/// The horizontal tolerance a wait allows on the centre it reads back, in metres.
+///
+/// Both regions echo the ray end's X and Y verbatim - the raise is on Z alone -
+/// and the pieces stand at least two metres apart down the walk line, so this is
+/// room for the packet's own rounding and no more.
+const XY_TOL: f32 = 0.5;
+/// The vertical tolerance a wait allows on the centre it reads back, in metres.
+///
+/// Smaller than [`REZ_RAISE`], the rise the region adds to the endpoint, so a
+/// packet that forgot to subtract it comes back a quarter of a metre high and
+/// reddens the wait instead of being absorbed by the tolerance. The review's
+/// error was 0.25 m and anything at or above it would have passed.
+const Z_TOL: f32 = 0.05;
 
 /// One piece of the course: what it is called, how far down the walk line it
 /// stands, how high its centre sits above the terrain, the box that makes it,
@@ -277,6 +297,20 @@ fn place_at(origin: Vec3, facing: Quat, piece: &Piece) -> Vec3 {
     )
 }
 
+/// The ray endpoint the packet carries for a piece whose centre has to come back
+/// at `place`: the centre minus the rise the region adds to whatever the packet
+/// named.
+///
+/// The X and Y are the centre's own, because the raise is on Z alone. The rise is
+/// the whole of the placement and not one branch of it: the packet names one point
+/// for the ray start and the ray end, so `dir` is zero and neither the filtered
+/// physics ray nor the target trace runs (`Scene.cs` 2535-2538), and the water
+/// test cannot fire on a ray that never crosses the surface. Ferroan takes the
+/// same two numbers (`crates/ferroan-scene/src/rez.rs` 214, 247-249).
+fn ray_endpoint(place: Vec3) -> Vec3 {
+    Vec3::new(place.x, place.y, place.z - REZ_RAISE)
+}
+
 /// Rez the four pieces and wait for each one on both circuits.
 ///
 /// Returns the pieces confirmed, in course order, and the first failure. A
@@ -299,21 +333,29 @@ async fn rez_course(
     let agent = walker.agent();
     let mut rezzed = Vec::with_capacity(COURSE.len());
     for piece in &COURSE {
+        // The centre this piece claims, and the endpoint the packet carries to
+        // get it: the region adds `REZ_RAISE` to whatever the packet named, so
+        // the endpoint is the centre minus the rise and the wait reads the
+        // centre back. Both circuits are held to it, because `wait_object` puts
+        // this predicate on every object each of them saw.
         let place = place_at(origin, facing, piece);
-        let expected = [place.x, place.y, place.z + REZ_RAISE];
+        let endpoint = ray_endpoint(place);
+        let expected = [place.x, place.y, place.z];
         // The orientation this piece has to come back with. Only the three
         // floats are on the wire: the object-data block carries X, Y and Z and
         // the decoder rebuilds W, so W is not compared and cannot drift.
         let turned = piece.rotation(facing);
         let [turn_x, turn_y, turn_z, _] = turned.to_array();
-        let prim = world::prim_at(agent, place, piece.size, turned);
+        let prim = world::prim_at(agent, endpoint, piece.size, turned);
         if let Err(error) = walker.send(&prim, true).await {
             return (rezzed, Err(format!("rezzing {}: {error}", piece.name)));
         }
         let seen = match super::wait_object(walker, watcher, |object| {
             object.pcode == world::PCODE_PRIM
                 && !known.contains(&object.full_id)
-                && near_vec(object.position, expected, 0.5)
+                && (object.position[0] - expected[0]).abs() <= XY_TOL
+                && (object.position[1] - expected[1]).abs() <= XY_TOL
+                && (object.position[2] - expected[2]).abs() <= Z_TOL
                 && near_vec(object.scale, piece.size.to_array(), SCALE_TOL)
                 && near_vec(
                     [object.rotation[0], object.rotation[1], object.rotation[2]],
@@ -501,6 +543,29 @@ mod tests {
     /// pieces are confusable only when all of their axes are close.
     const MIN_SCALE_GAP: f32 = 0.5;
 
+    /// The terrain the committed arrival fixture stands on, in metres.
+    const TERRAIN: f32 = 25.0;
+
+    /// Where a region puts the centre of a prim whose packet named `endpoint`:
+    /// `RayEnd` with the placement scale's Z over two added to it.
+    ///
+    /// Pin10 `Scene.AddNewPrim` (2691-2706) hands `GetNewRezLocation` a hard-coded
+    /// `0.5f, 0.5f, 0.5f` scale and that function ends at `pos = RayEnd; pos.Z +=
+    /// scale.Z / 2f` (2667-2675). This is the rule `ray_endpoint` undoes, written
+    /// out so a test can read a landing back without a region.
+    fn placed_centre(endpoint: Vec3) -> Vec3 {
+        Vec3::new(endpoint.x, endpoint.y, endpoint.z + REZ_RAISE)
+    }
+
+    /// Where a piece's centre comes back: the endpoint its packet carries, run
+    /// through the region's own placement rule. Every geometry claim in these
+    /// tests is read from this and not from the endpoint, so a packet that stops
+    /// subtracting the rise reddens them instead of being witnessed as the
+    /// geometry it aims at.
+    fn landed(piece: &Piece, origin: Vec3, facing: Quat) -> Vec3 {
+        placed_centre(ray_endpoint(place_at(origin, facing, piece)))
+    }
+
     /// Walking north, the pieces stand on the line and rise away from the
     /// arrival. The lateral offset is the whole claim here: a row two metres to
     /// the walker's right is a row the fixed input script never touches, and one
@@ -514,28 +579,28 @@ mod tests {
         let left = Vec3::Z.cross(forward);
         let ground = origin.z - ARRIVAL_ABOVE_GROUND;
         assert!(
-            (ground - 25.0).abs() <= 1.0e-4,
+            (ground - TERRAIN).abs() <= 1.0e-4,
             "this test's arrival is the fixture's 26.06 over a 25.0 terrain, and its \
              ground is {ground}"
         );
         for piece in &COURSE {
-            let place = place_at(origin, facing, piece);
-            let down = place - origin;
+            let centre = landed(piece, origin, facing);
+            let down = centre - origin;
             assert!(
                 (down.dot(forward) - piece.along).abs() <= 1.0e-4,
-                "{} is not {along} m down the walk line: {place:?}",
+                "{} is not {along} m down the walk line: {centre:?}",
                 piece.name,
                 along = piece.along
             );
             assert!(
                 down.dot(left).abs() <= 1.0e-4,
-                "{} stands {offset} m off the walk line: {place:?}",
+                "{} stands {offset} m off the walk line: {centre:?}",
                 piece.name,
                 offset = down.dot(left)
             );
             assert!(
-                (place.z - ground - piece.above).abs() <= 1.0e-4,
-                "{} is not {above} m over the terrain: {place:?}",
+                (centre.z - ground - piece.above).abs() <= 1.0e-4,
+                "{} is not {above} m over the terrain where it lands: {centre:?}",
                 piece.name,
                 above = piece.above
             );
@@ -543,7 +608,7 @@ mod tests {
         // Four pieces, four distinct places, so no two waits match each other.
         let places: Vec<[f32; 3]> = COURSE
             .iter()
-            .map(|piece| place_at(origin, facing, piece).to_array())
+            .map(|piece| landed(piece, origin, facing).to_array())
             .collect();
         for (index, place) in places.iter().enumerate() {
             for other in places.iter().skip(index + 1) {
@@ -556,6 +621,71 @@ mod tests {
         assert_eq!(COURSE.len(), 4, "a step, a ramp, a wall and a landing");
         let names: Vec<&str> = COURSE.iter().map(|piece| piece.name).collect();
         assert_eq!(names, ["step", "ramp", "wall", "landing"]);
+    }
+
+    /// The packet subtracts the rise and the piece lands where the course aims
+    /// it, on both circuits' reading of the same rule.
+    ///
+    /// This is the review's own measurement. On the recorded 25.00 m terrain the
+    /// first step came back with a bottom of 25.25 m and a top of 25.65 m, because
+    /// the course sent its intended centre as the ray endpoint and Pin10 adds
+    /// `scale.Z / 2` of a hard-coded 0.5 m scale to that endpoint; the intended
+    /// top is 25.40 m and the step stands on the terrain. A packet that stops
+    /// subtracting, subtracts twice, or is compared against the endpoint instead
+    /// of the landing reddens here, and the vertical tolerance the wait uses is
+    /// smaller than the error it would have to absorb.
+    #[test]
+    fn the_packet_aims_below_the_landing_and_the_step_stands_on_the_terrain() {
+        let facing = Quat::from_rotation_arc(Vec3::X, Vec3::Y);
+        let origin = Vec3::new(128.0, 128.0, 26.06);
+        let ground = origin.z - ARRIVAL_ABOVE_GROUND;
+        assert!(
+            (ground - TERRAIN).abs() <= 1.0e-4,
+            "this test's arrival is over a {TERRAIN} m terrain and its ground is {ground}"
+        );
+        for piece in &COURSE {
+            let place = place_at(origin, facing, piece);
+            let endpoint = ray_endpoint(place);
+            let centre = placed_centre(endpoint);
+            assert!(
+                (place.z - endpoint.z - REZ_RAISE).abs() <= 1.0e-6,
+                "{}'s endpoint is not its centre minus the {REZ_RAISE} m rise: \
+                 {place:?} against {endpoint:?}",
+                piece.name
+            );
+            assert!(
+                (centre.z - place.z).abs() <= Z_TOL,
+                "{} lands {} m from the centre the course names: {centre:?}",
+                piece.name,
+                centre.z - place.z
+            );
+            assert!(
+                Z_TOL < REZ_RAISE,
+                "the wait's vertical tolerance of {Z_TOL} m has to be smaller than the \
+                 {REZ_RAISE} m rise it would have to absorb"
+            );
+            // Nothing stands under the terrain, whatever the rise did.
+            let bottom = lowest(piece, centre, facing);
+            assert!(
+                bottom >= ground - Z_TOL,
+                "{} lands with a bottom of {bottom} m, under the terrain at {ground}",
+                piece.name
+            );
+        }
+        // The review's numbers for the first piece, on the step's own axis.
+        let step = &COURSE[0];
+        let centre = landed(step, origin, facing);
+        let bottom = lowest(step, centre, facing);
+        let top = highest(step, centre, facing);
+        assert!(
+            (bottom - TERRAIN).abs() <= Z_TOL,
+            "the step's bottom is {bottom} m, not the {TERRAIN} m terrain it stands on"
+        );
+        assert!(
+            (top - (TERRAIN + 0.4)).abs() <= Z_TOL,
+            "the step's top is {top} m, not the intended {} m",
+            TERRAIN + 0.4
+        );
     }
 
     /// No two pieces can stand in for each other on the wire. `ObjectAdd` carries
@@ -662,14 +792,15 @@ mod tests {
     /// The ramp is a ramp and the wall is a wall. Four flat slabs at four heights
     /// would satisfy every wait above and still not be the course `TASKS.md:403`
     /// asks for, so the geometry is checked from the same numbers the packet is
-    /// built from rather than from the constants.
+    /// built from rather than from the constants - and from the centre the piece
+    /// lands at, not from the endpoint it was sent as.
     #[test]
     fn the_ramp_climbs_and_the_wall_stands_across_the_walk() {
         let facing = Quat::from_rotation_arc(Vec3::X, Vec3::Y);
         let origin = Vec3::new(128.0, 128.0, 26.06);
         let forward = Vec3::Y;
         let left = Vec3::Z.cross(forward);
-        let place = |piece: &Piece| place_at(origin, facing, piece);
+        let place = |piece: &Piece| landed(piece, origin, facing);
         let step_top = highest(&COURSE[0], place(&COURSE[0]), facing);
         let ramp_low = lowest(&COURSE[1], place(&COURSE[1]), facing);
         let ramp_high = highest(&COURSE[1], place(&COURSE[1]), facing);
