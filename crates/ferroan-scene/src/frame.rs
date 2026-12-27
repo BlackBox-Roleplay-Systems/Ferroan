@@ -42504,16 +42504,19 @@ mod tests {
     }
 
     /// Q464: a replaced body receives the stored pair. The pin's `AddToPhysics`
-    /// (`SceneObjectPart.cs` 5136–5146) re-pushes `pa.Force` and `pa.Torque`
-    /// onto a new root actor that applies dynamics and is not a vehicle — the
-    /// vectors live on the part, so they survive a body recreate. The pair here
-    /// goes on the overlay directly, the shape the handlers' store leaves it,
-    /// and a phantom flag edit stamps the root: the sync removes the old body
-    /// and places a new one, and the re-push hands the new body the pair.
-    /// Twelve heartbeats later the body spins and moves in X; a sync that
-    /// replaced the body without the re-push leaves both at zero, and a sync
-    /// that never replaced it would leave the old body — which the store above
-    /// never reached, the overlay write being no seam call — in place.
+    /// (`SceneObjectPart.cs` 5136–5148) re-pushes `pa.Force` and `pa.Torque`
+    /// onto a new root actor under its two guards, the route's `applyDynamics`
+    /// and the part not being a vehicle, and the vectors live on the part, so
+    /// they survive a body recreate. This is the case the guards leave in: the
+    /// root held a body before the sync and the sync gave it a new one, where
+    /// the pin's actor survives and keeps its pair. The pair here goes on the
+    /// overlay directly, the shape the handlers' store leaves it, and a phantom
+    /// flag edit stamps the root: the sync removes the old body and places a new
+    /// one, and the re-push hands the new body the pair. Twelve heartbeats later
+    /// the body spins and moves in X; a sync that replaced the body without the
+    /// re-push leaves both at zero, and a sync that never replaced it would leave
+    /// the old body — which the store above never reached, the overlay write
+    /// being no seam call — in place.
     #[test]
     fn a_replaced_body_receives_the_stored_pair() {
         let config = ferroan_config::Config::parse(
@@ -42572,6 +42575,211 @@ mod tests {
             "the stored force never reached the replaced body"
         );
         // The re-push reads the overlay and does not consume it.
+        assert_eq!(scene.objects.root_script_force(root), [500.0, 0.0, 0.0]);
+        assert_eq!(scene.objects.root_script_torque(root), [0.0, 0.0, 500.0]);
+    }
+
+    /// The tolerance the two guards below answer in: a body no force reached has
+    /// a zero X velocity and no angular velocity to the solver's own noise, and
+    /// 500 N over twelve heartbeats is orders of magnitude past it.
+    const REPUSH_TOLERANCE: f32 = 1.0e-3;
+
+    /// Q464: a vehicle's replaced body is not given the stored pair. The pin
+    /// makes that assignment inside a second guard, `m_vehicleParams == null ||
+    /// m_vehicleParams.Type == Vehicle.TYPE_NONE` (`SceneObjectPart.cs` 5143),
+    /// so a vehicle root's new actor starts at the worker's zero pair, and the
+    /// pin's step returns while the vehicle is active anyway
+    /// (`JoltPrim.cs` 1916–1919). Ferroan's worker holds no vehicle controller
+    /// for that body, so the guard is the only thing between the stored pair and
+    /// a body that moves under it. The root becomes a vehicle through Q472's
+    /// store, which marks no root dirty (`SetVehicleType` 3874–3897), and the
+    /// phantom edit is the edit that replaces the body; a move would do as well,
+    /// position being on the prim the sync compares. Twelve heartbeats later the
+    /// body has fallen and has neither moved in X nor turned, while `llGetForce`
+    /// still answers the stored pair, the read taking the part's vector and not
+    /// the actor's (`LSLSystemAPI.cs` 2289–2293). A sync that pushed the pair
+    /// onto every physical root a placement answered for moves it in X and spins
+    /// it here.
+    #[test]
+    fn a_replaced_vehicle_body_is_not_given_the_stored_pair() {
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .unwrap();
+        // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
+        let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+        let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+        physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+        let mut group = box_group(0x51B0, Uuid::from_u128(0x51B1), [128.5, 64.5, 40.0]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        sync_prim_bodies(&physics, &mut scene, true);
+        let root = scene.objects.physics_roots()[0];
+        scene.objects.set_root_script_force(root, [500.0, 0.0, 0.0]);
+        scene
+            .objects
+            .set_root_script_torque(root, [0.0, 0.0, 500.0]);
+        // The vehicle store, which stamps nothing, so the re-push this case is
+        // about is reached by the edit below and not by the vehicle's own write.
+        assert!(
+            scene
+                .objects
+                .set_vehicle(root, Some(crate::vehicle::fresh(crate::vehicle::TYPE_CAR)))
+        );
+        assert!(
+            scene.objects.root_is_vehicle(root),
+            "the root is not the vehicle the store wrote"
+        );
+        let effect = scene.objects.apply_flag_edit(&crate::PrimFlagEdit::Flags {
+            local_id: root,
+            use_physics: true,
+            temporary: false,
+            phantom: true,
+            extra: None,
+        });
+        assert!(effect.stored, "the flag edit is stored: {effect:?}");
+        sync_prim_bodies(&physics, &mut scene, false);
+        for _ in 0..12 {
+            physics.heartbeat(1.0 / 11.0).unwrap();
+        }
+        let state = physics
+            .scene_prim_state(root)
+            .expect("the state read answers")
+            .expect("the worker holds the replaced body");
+        assert!(
+            state.velocity[2] < -1.0,
+            "the replaced body never fell, so nothing here witnesses a force: {:?}",
+            state.velocity
+        );
+        assert!(
+            state.velocity[0].abs() < REPUSH_TOLERANCE,
+            "the vehicle's replaced body was given the stored force: {:?}",
+            state.velocity
+        );
+        assert!(
+            state
+                .angular
+                .iter()
+                .all(|axis| axis.abs() < REPUSH_TOLERANCE),
+            "the vehicle's replaced body was given the stored torque: {:?}",
+            state.angular
+        );
+        // The store is the part's, and the read answers it either way.
+        assert_eq!(scene.objects.root_script_force(root), [500.0, 0.0, 0.0]);
+        assert_eq!(scene.objects.root_script_torque(root), [0.0, 0.0, 500.0]);
+    }
+
+    /// Q464: a root placed after the worker took its body away is not given the
+    /// stored pair. The pin's hand-off reaches the pair on one route only:
+    /// `UpdatePrimFlags`' missing-actor arm calls
+    /// `AddToPhysics(UsePhysics, SetPhantom, building, false)`
+    /// (`SceneObjectPart.cs` 4990–4992), so `applyDynamics` is false and the new
+    /// actor is given neither vector, while the part keeps them and `llGetForce`
+    /// goes on answering. The arm is reached when the actor is already gone,
+    /// which here it is: a phantom root whose physics is turned off takes the
+    /// removal arm (4974–4982, `actor_clamps_scale`'s own
+    /// `!phantom || physical || volume`), and turning physics on again places a
+    /// phantom physical root — the combination `actor_clamps_scale` still admits
+    /// — through that arm. So the body is placed, falls, and is given nothing,
+    /// while the pair stays in the store. Ferroan's answer to the pin's `pa` is
+    /// its own placement record, so a root the record held no body for before
+    /// this sync is not re-pushed; a root whose body the sync *replaced* is,
+    /// which is the case the test above witnesses and the pin's
+    /// `DoPhysicsPropertyUpdate` keeps on a surviving actor.
+    #[test]
+    fn a_root_replaced_after_its_body_was_removed_is_not_given_the_stored_pair() {
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .unwrap();
+        // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
+        let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+        let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+        physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+        let mut group = box_group(0x51C0, Uuid::from_u128(0x51C1), [128.5, 64.5, 40.0]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        sync_prim_bodies(&physics, &mut scene, true);
+        let root = scene.objects.physics_roots()[0];
+        scene.objects.set_root_script_force(root, [500.0, 0.0, 0.0]);
+        scene
+            .objects
+            .set_root_script_torque(root, [0.0, 0.0, 500.0]);
+        // Physics off on a phantom root: the removal arm, and the record goes
+        // with the bodies, which is the frame's `pa == null`.
+        let off = scene.objects.apply_flag_edit(&crate::PrimFlagEdit::Flags {
+            local_id: root,
+            use_physics: false,
+            temporary: false,
+            phantom: true,
+            extra: None,
+        });
+        assert!(off.stored, "the flag edit is stored: {off:?}");
+        sync_prim_bodies(&physics, &mut scene, false);
+        assert!(
+            physics
+                .scene_prim_state(root)
+                .expect("the state read answers")
+                .is_none(),
+            "the worker still holds a body for a root the sync should have taken away"
+        );
+        // Physics on again: a phantom physical root, placed through the arm that
+        // passes `applyDynamics` false.
+        let on = scene.objects.apply_flag_edit(&crate::PrimFlagEdit::Flags {
+            local_id: root,
+            use_physics: true,
+            temporary: false,
+            phantom: true,
+            extra: None,
+        });
+        assert!(on.stored, "the flag edit is stored: {on:?}");
+        sync_prim_bodies(&physics, &mut scene, false);
+        for _ in 0..12 {
+            physics.heartbeat(1.0 / 11.0).unwrap();
+        }
+        let state = physics
+            .scene_prim_state(root)
+            .expect("the state read answers")
+            .expect("the worker holds the placed body");
+        assert!(
+            state.velocity[2] < -1.0,
+            "the placed body never fell, so nothing here witnesses a force: {:?}",
+            state.velocity
+        );
+        assert!(
+            state.velocity[0].abs() < REPUSH_TOLERANCE,
+            "the re-placed body was given the stored force: {:?}",
+            state.velocity
+        );
+        assert!(
+            state
+                .angular
+                .iter()
+                .all(|axis| axis.abs() < REPUSH_TOLERANCE),
+            "the re-placed body was given the stored torque: {:?}",
+            state.angular
+        );
+        // The pair is the part's and outlives both bodies.
         assert_eq!(scene.objects.root_script_force(root), [500.0, 0.0, 0.0]);
         assert_eq!(scene.objects.root_script_torque(root), [0.0, 0.0, 500.0]);
     }

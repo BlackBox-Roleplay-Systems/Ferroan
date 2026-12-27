@@ -4726,6 +4726,22 @@ impl StoredScene {
         Some(entry.snapshot.vehicle.clone())
     }
 
+    /// Whether the addressed part is a vehicle, as the pin's hand-off reads it:
+    /// `m_vehicleParams` exists with a `Type` other than `TYPE_NONE`
+    /// (`SceneObjectPart.cs` 5143 at Pin10), the test that keeps a stored force
+    /// and torque off a new vehicle actor. [`Self::part_vehicle`] answers the
+    /// store, and a script's `TYPE_NONE` leaves it `None` (3874-3897), so the
+    /// kind this reads is a store a region load restored rather than one it
+    /// wrote. A hidden or unknown part answers false; the sync that asks this
+    /// places no body for one either, [`Self::physics_prims`] answering no
+    /// prims for a hidden root.
+    pub(crate) fn root_is_vehicle(&self, local_id: u32) -> bool {
+        match self.part_vehicle(local_id) {
+            Some(Some(vehicle)) => vehicle.kind != crate::vehicle::TYPE_NONE,
+            _ => false,
+        }
+    }
+
     /// One part's vehicle parameter store, as a script's vehicle call leaves it
     /// (Q472). The pin assigns `SceneObjectPart.m_vehicleParams` and marks no
     /// group changed — `SetVehicleType`, `SetVehicleFlags` and the three
