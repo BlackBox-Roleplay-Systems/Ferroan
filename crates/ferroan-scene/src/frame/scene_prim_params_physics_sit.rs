@@ -180,7 +180,11 @@
 //! whatever the slot holds, so a name that resolves after a miss still stores —
 //! and a walk that stops takes the answer whole, where the pin speaks every miss
 //! as it meets it. The pin's own divergence from that is untested by the
-//! fixture, whose collision-sound cases all resolve.
+//! fixture: of its six collision-sound cases four pass a parseable key, one
+//! passes the empty name 9879-9880 answers with `invalidCollisionSoundUUID` and
+//! not a shout — which `PrimCollisionSound`'s read (9909-9914) prints as
+//! NULL_KEY — and one passes a number the rule's `is not string` (8291) refuses
+//! before the body runs.
 //!
 //! A new method of this group is `pub(super)`, the visibility a private method
 //! of `crate::frame` has once Q795c's split has moved it out; `crate::frame`
