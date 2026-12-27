@@ -9,13 +9,18 @@
 // 2241-2263), which returns for a deleted or in-transit group, for an
 // attachment and for a vehicle root, and for a root whose actor is null or
 // not physical — so a non-physical object's call is inert, as the pin's is.
-// A local flag turns the velocity into the calling part's world frame
-// (`pVel *= GetWorldRotation()`, the part the script is in, not necessarily
-// the root), and the answer is the group's Velocity, which is the root's
-// (SceneObjectGroup.cs 2019-2024), set through the part's setter
-// (SceneObjectPart.cs 1062-1072) that replaces a value carrying a NaN or
-// infinite component with `Vector3.Zero` (1064-1067) and then writes the actor
-// only while it is physical. The call does not make the prim physical.
+// A local flag turns the velocity into a world frame (`pVel *=
+// GetWorldRotation()`, 2259-2260), and that frame is the root's and not the
+// calling part's: the body above redirects to `ParentGroup.RootPart`
+// (LSLSystemAPI.cs 2678), so the setter runs on the root, and a root's
+// `GetWorldRotation` is its own `RotationOffset` (2760-2765), which its getter
+// answers from the live actor while one exists (997-1010). A child script's
+// ask therefore turns by the root's rotation and not its own. The answer is
+// the group's Velocity, which is the root's (SceneObjectGroup.cs
+// 2019-2024), set through the part's setter (SceneObjectPart.cs 1062-1072)
+// that replaces a value carrying a NaN or infinite component with
+// `Vector3.Zero` (1064-1067) and then writes the actor only while it is
+// physical. The call does not make the prim physical.
 //
 // The handler is this row's own module,
 // crates/ferroan-scene/src/frame/scene_velocity_mass.rs, on the frame thread
