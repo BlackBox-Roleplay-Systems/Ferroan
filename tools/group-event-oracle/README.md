@@ -13,6 +13,7 @@ What the oracle transcribes is the handler's call sequence, read off the source 
 What consumes the fixture:
 
 - `crates/ferroan-client/src/circuit_groups.rs` — `the_membership_event_is_the_recorded_event` compares `agent_group_data_update_event`'s bytes against all five cases, and `the_membership_rows_leave_as_the_event_when_the_viewers_queue_is_open` compares the element the circuit actually queues for a viewer whose caps event queue is open against `seeded-rows`. Each comparison first checks the case's recorded `in=` is the exact rows the test feeds, so no case can answer for a different one.
+- `tools/bot/src/scenario/group_activate.rs` — `the_rows_are_read_from_the_recorded_event` reads every case's `body` back through the live scenario's own reader, so the two-bot check's witness is the element the pin writes and not one Ferroan happens to produce: it compares each case's `message` against the name the window waits for, and each case's agent, row count and per-group name against what the recording says.
 
 ## Regenerating the fixture
 

@@ -35,33 +35,41 @@
 //! before it was read. The watcher's `seen` resumes inside
 //! `finish_observed_walk`, whose departure kills arrive after the window.
 //!
-//! **The membership rows the window waits for no longer leave on the (389).**
+//! **The membership rows leave on the poster's event queue, not on the (389).**
 //! `LLClientView.SendAgentGroupDataUpdate` (4216-4247) asks the scene for
 //! `IEventQueue` (4221) and hands the rows to
 //! `EventQueueGetHandlers.GroupMembershipData` (307-349) while that is not
 //! null, building the packet only in its `else` (4228-4246), which the message
 //! template marks `UDPDeprecated`. A region whose caps event queue is open
 //! delivers them as the queued `AgentGroupDataUpdate` event instead, and that
-//! is every region this row's circuit serves, the queue being created at login;
-//! where the agent has no queue the pin's own `Enqueue` warns and sends nothing
-//! at all (`EventQueueGetModule.cs` 244-255, the `bool` discarded at
-//! `EventQueueGetHandlers.cs` 348). The witness the window therefore owes is
-//! the event read off the poster's queue through `caps::poll_event_queue`, and
-//! that poll is held for `EventQueueGetModule`'s 58 seconds where this window
-//! allows `STEP_WAIT`. Replacing it is its own round — the scenario has never
-//! run against a grid — and `docs/found/Q758.md` records the change and the
-//! debt.
+//! is every region this row's circuit serves, the region registering the
+//! agent's queue when it creates the agent; where the agent has no queue
+//! the pin's own `Enqueue` warns and sends nothing at all
+//! (`EventQueueGetModule.cs` 244-255, the `bool` discarded at
+//! `EventQueueGetHandlers.cs` 348).
+//!
+//! So the poster's witness is the event read off its own queue, and the window
+//! runs that poll as a task beside the UDP driving instead of after it.
+//! `EventQueueGetModule` holds an empty poll for 58 seconds and wakes it when
+//! an event lands, so a poll already in flight across the post answers as soon
+//! as the rows are queued; a poll started once the 387 had arrived would still
+//! be held when this window's own 15 seconds ran out. The element's shape is
+//! recorded and not guessed: `fixtures/group-events/events.txt` carries the
+//! `AgentGroupDataUpdate` element the handler enqueues for five row shapes,
+//! written by the `LLSDxmlEncode2` overloads of the assembly the pin references,
+//! and `the_rows_are_read_from_the_recorded_event` reads every one of them back
+//! through the window's own reader.
 
 use std::time::{Duration, Instant};
 
+use ferroan_llsd::Llsd;
 use ferroan_protocol::Msg;
-use ferroan_protocol::msgs::{
-    ActivateGroup, AgentDataUpdate, AgentGroupDataUpdate, ObjectUpdate, activate_group,
-};
+use ferroan_protocol::msgs::{ActivateGroup, AgentDataUpdate, ObjectUpdate, activate_group};
 use uuid::Uuid;
 
 use super::observer::ObserverSession;
-use super::{Harness, STEP, enter_observed_pair, finish_observed_walk, world};
+use super::{AbortPoll, Harness, STEP, enter_observed_pair, finish_observed_walk, world};
+use crate::caps::EqPollError;
 
 /// The seeded group: `fixtures/parcel-overlay/membership.sql` installs it in
 /// every run's groups store — the C# region's own `groups.db` and the store
@@ -75,6 +83,11 @@ const TITLE: &str = "Member";
 /// writes before the title (`LLClientView.cs` 7488-7494).
 const TITLE_LINE_PREFIX: &str = "Title STRING RW SV ";
 
+/// The `message` name the poster's membership event carries: the element
+/// `EventQueueGetHandlers.GroupMembershipData` (`EventQueueGetHandlers.cs`
+/// 307-349) enqueues, whose bytes `fixtures/group-events/events.txt` records.
+const MEMBERSHIP_EVENT: &str = "AgentGroupDataUpdate";
+
 /// How long each wait gets: the arrival exchange and the activate's three
 /// packets, login settle included.
 const STEP_WAIT: Duration = Duration::from_secs(15);
@@ -82,7 +95,7 @@ const STEP_WAIT: Duration = Duration::from_secs(15);
 pub(super) async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, String> {
     let (mut actor, mut observer) =
         enter_observed_pair(http, harness, &harness.chat, &harness.owner).await?;
-    let driven = drive(&mut actor, &mut observer).await;
+    let driven = drive(http, &mut actor, &mut observer).await;
     let rows = match &driven {
         Ok(rows) => *rows,
         Err(_) => 0,
@@ -101,18 +114,19 @@ pub(super) async fn run(http: &reqwest::Client, harness: &Harness) -> Result<Str
     )
     .await?;
     Ok(format!(
-        "group-activate: pass (the 387 carried the title {TITLE:?} and the group {GROUP_NAME:?} for {GROUP_ID}, the 389 carried {rows} membership row(s), and the watcher saw the title line \"{TITLE_LINE_PREFIX}{TITLE}\")"
+        "group-activate: pass (the 387 carried the title {TITLE:?} and the group {GROUP_NAME:?} for {GROUP_ID}, the poster's queued {MEMBERSHIP_EVENT} event carried {rows} membership row(s), and the watcher saw the title line \"{TITLE_LINE_PREFIX}{TITLE}\")"
     ))
 }
 
 /// Wait for the watcher to know the poster, post the activate, then wait for
-/// the three packets the clause names: the poster's own (387), the (389) that
-/// carries its membership rows — the packet's path being the one the module
-/// header records as no longer the one an open event queue takes — and the
-/// watcher's full avatar update carrying the new title line. Both circuits are
-/// driven throughout, and the poster's (387) and (389) are refused the moment
-/// they disagree with the seed.
+/// the three things the clause names: the poster's own (387), the membership
+/// rows on its event queue — the path the module header records an open queue
+/// taking in place of the (389) — and the watcher's full avatar update carrying
+/// the new title line. Both circuits are driven throughout and the poster's
+/// queue is polled beside them, and the poster's (387) and its event are
+/// refused the moment they disagree with the seed.
 async fn drive(
+    http: &reqwest::Client,
     actor: &mut ObserverSession,
     observer: &mut ObserverSession,
 ) -> Result<usize, String> {
@@ -141,6 +155,19 @@ async fn drive(
         .await
         .map_err(|error| error.to_string())?;
     let actor_id = agent.agent_id;
+    // The rows leave on the poster's own queue, and the post is answered while
+    // a poll is already in flight: the queue holds an empty poll and wakes it
+    // when an event lands, so this one answers as soon as the rows are queued
+    // rather than starting a second 58-second hold after them.
+    let queue = actor
+        .session
+        .caps()
+        .get("EventQueueGet")
+        .cloned()
+        .ok_or("the login supplied no EventQueueGet")?;
+    let mut poll = AbortPoll::default();
+    let mut ack: Option<i32> = None;
+    poll.spawn(http, &queue, ack);
     let mut activated = false;
     let mut rows = 0;
     let mut title_seen = false;
@@ -179,36 +206,6 @@ async fn drive(
                     activated = true;
                 }
             }
-            if packet.id == AgentGroupDataUpdate::ID && rows == 0 {
-                let memberships = packet
-                    .decode::<AgentGroupDataUpdate>()
-                    .map_err(|error| error.to_string())?;
-                if memberships.agent_data.agent_id == actor_id {
-                    // The first 389 is the activate's membership list; the
-                    // seeded group's row must be in it, under the seed's name.
-                    let row = memberships
-                        .group_data
-                        .iter()
-                        .find(|row| row.group_id == GROUP_ID)
-                        .ok_or_else(|| {
-                            let listed: Vec<String> = memberships
-                                .group_data
-                                .iter()
-                                .map(|row| row.group_id.to_string())
-                                .collect();
-                            format!(
-                                "the 389 for the poster carried no row for {GROUP_ID}, only {listed:?}"
-                            )
-                        })?;
-                    let name = ferroan_protocol::field_str(&row.group_name);
-                    if name != GROUP_NAME {
-                        return Err(format!(
-                            "the 389's row for {GROUP_ID} carried the name {name:?}, not {GROUP_NAME:?}"
-                        ));
-                    }
-                    rows = memberships.group_data.len();
-                }
-            }
         }
         while let Some(packet) = observer.session.poll_inbox() {
             if packet.id == ObjectUpdate::ID && !title_seen {
@@ -233,6 +230,56 @@ async fn drive(
                 }
             }
         }
+        // The poster's queue is where the rows leave, so a finished poll is
+        // read here and a fresh one started while the window still has time
+        // for it. The poll task is aborted on every way out of the window,
+        // including a refusal, by `AbortPoll`'s own drop.
+        if poll.is_finished() {
+            let batch = match poll.take() {
+                Some(task) => task
+                    .await
+                    .map_err(|_| "the event poll task failed".to_string())?,
+                None => return Err("the event poll task vanished".to_string()),
+            };
+            match batch {
+                Ok(batch) => {
+                    ack = Some(batch.id);
+                    for event in &batch.events {
+                        if event.message != MEMBERSHIP_EVENT || rows != 0 {
+                            continue;
+                        }
+                        let (owner, count, name) = membership_event(&event.body, GROUP_ID)?;
+                        if owner != actor_id {
+                            return Err(format!(
+                                "the membership event carried the rows of {owner}, not the poster's {actor_id}"
+                            ));
+                        }
+                        let name = name.ok_or_else(|| {
+                            format!(
+                                "the membership event carried {count} row(s) and none for {GROUP_ID}"
+                            )
+                        })?;
+                        if name != GROUP_NAME {
+                            return Err(format!(
+                                "the membership event's row for {GROUP_ID} carried the name {name:?}, not {GROUP_NAME:?}"
+                            ));
+                        }
+                        rows = count;
+                    }
+                }
+                // The queue had nothing yet, or the poll was held and dropped.
+                // The ack has not moved, so the next poll asks from where this
+                // one left off.
+                Err(EqPollError::Retry) => {}
+                Err(EqPollError::Stop) => {
+                    return Err("the poster's event queue closed before the membership rows".into());
+                }
+                Err(EqPollError::Fatal(detail)) => return Err(detail),
+            }
+            if rows == 0 && Instant::now() < deadline {
+                poll.spawn(http, &queue, ack);
+            }
+        }
         // The minimap is not this scenario's witness, and the departure check
         // resets it; the queues are drained so neither fills while the window
         // runs.
@@ -240,7 +287,7 @@ async fn drive(
         let _ = observer.session.take_coarse();
         if Instant::now() >= deadline {
             return Err(format!(
-                "the activate window closed: 387 {}, 389 {}, the watcher's title line {}",
+                "the activate window closed: 387 {}, the membership event {}, the watcher's title line {}",
                 seen_word(activated),
                 seen_word(rows != 0),
                 seen_word(title_seen),
@@ -248,6 +295,44 @@ async fn drive(
         }
     }
     Ok(rows)
+}
+
+/// What one queued [`MEMBERSHIP_EVENT`] event carries, read the way
+/// `fixtures/group-events/events.txt` records the pin's handler writing it: the
+/// agent whose rows they are, the count of its `GroupData` block, and the name
+/// of the row for `group`, which is `None` when the block holds no row for it.
+///
+/// `GroupData` is an array of maps, each carrying `GroupID`, read as a UUID,
+/// and `GroupName`, read as text. `GroupPowers` is eight big-endian bytes under
+/// `<binary>` here where the (389) writes an integer, so nothing compares it,
+/// and `NewGroupData`'s per-row `ListInProfile` flag has no counterpart in the
+/// packet at all. A body that is not that shape is a refusal and not an empty
+/// answer, because empty reads as "the rows never came" and would hide a body
+/// the pin's handler does not write.
+fn membership_event(body: &Llsd, group: Uuid) -> Result<(Uuid, usize, Option<String>), String> {
+    let Llsd::Array(agents) = body.get("AgentData") else {
+        return Err("the membership event carried no AgentData array".to_string());
+    };
+    let Some(agent) = agents.first() else {
+        return Err("the membership event's AgentData array was empty".to_string());
+    };
+    if !agent.is_map() {
+        return Err("the membership event's AgentData row is not a map".to_string());
+    }
+    let agent = agent.get("AgentID").as_uuid();
+    let Llsd::Array(rows) = body.get("GroupData") else {
+        return Err("the membership event carried no GroupData array".to_string());
+    };
+    let mut name = None;
+    for row in rows {
+        if !row.is_map() {
+            return Err("a membership event GroupData row is not a map".to_string());
+        }
+        if row.get("GroupID").as_uuid() == group {
+            name = Some(row.get("GroupName").to_string_value());
+        }
+    }
+    Ok((agent, rows.len(), name))
 }
 
 /// One word of the window's refusal: what arrived and what did not.
@@ -294,6 +379,123 @@ mod tests {
             "SELECT GroupID,FounderID,InsigniaID FROM os_groups_groups WHERE Name='Test parcel group'"
         ));
         assert!(SEED.contains("8c4e1a70-2b59-4d6f-9e13-5a7c0d8b2f44"));
+    }
+
+    /// The recording `fixtures/group-events/events.txt` carries: each case's
+    /// name and the bytes `tools/group-event-oracle` recorded from the assembly
+    /// the pin references. The file's own header is checked, so a fixture from
+    /// another assembly fails here rather than inside a lookup.
+    fn recording() -> Vec<(String, Vec<u8>)> {
+        let text = include_str!("../../../../fixtures/group-events/events.txt");
+        assert!(
+            text.starts_with("env structured-data=1.2.0.0\n"),
+            "the recording is not the assembly the pin references"
+        );
+        text.lines()
+            .filter_map(|line| line.strip_prefix("case "))
+            .map(|rest| {
+                let (name, fields) = rest
+                    .split_once(" in=")
+                    .expect("a case line without an input field");
+                let (_, out) = fields
+                    .split_once(" out=")
+                    .unwrap_or_else(|| panic!("case {name} without an output field"));
+                assert_ne!(out, "-", "case {name} recorded no event to read");
+                (name.to_owned(), unhex(name, out))
+            })
+            .collect()
+    }
+
+    fn unhex(name: &str, hex: &str) -> Vec<u8> {
+        let bytes = hex.as_bytes();
+        assert!(
+            bytes.len() % 2 == 0,
+            "case {name}'s output hex is odd in length"
+        );
+        bytes
+            .chunks(2)
+            .map(|pair| {
+                let text = std::str::from_utf8(pair).expect("a case's output hex is not ascii");
+                u8::from_str_radix(text, 16).expect("a case's output hex is not hexadecimal")
+            })
+            .collect()
+    }
+
+    /// What each recorded case answers, read off the file's own `in=` and `out=`
+    /// fields and not off [`membership_event`]: the agent it was recorded for,
+    /// the count its `GroupData` block carries, and the lookups a reader must
+    /// make of it.
+    ///
+    /// The lookups are what tell a wrong reader from a right one. `seeded-rows`
+    /// carries two rows under two ids, so a reader answering the first row's
+    /// name for any group answers "East" for 0xb and fails; `markup-name`
+    /// carries the five escapes the serializer writes, so a reader taking the
+    /// raw bytes fails; `empty-name` carries the `<string />` the pin writes for
+    /// an empty name; and `no-rows` carries neither block filled, so a reader
+    /// inventing a row fails. The seed's own group is looked up in all five and
+    /// none of them carries it, so a reader answering a row for a group the
+    /// event does not hold fails too, and the agent is compared beside the count
+    /// because the window refuses an event that is not the poster's.
+    #[test]
+    fn the_rows_are_read_from_the_recorded_event() {
+        let expected: &[(&str, u128, usize, &[(u128, Option<&str>)])] = &[
+            ("no-rows", 3, 0, &[]),
+            (
+                "seeded-rows",
+                1,
+                2,
+                &[(0x0A, Some("East")), (0x0B, Some("West")), (3, None)],
+            ),
+            ("wide-powers", 1, 1, &[(0x0A, Some("Test Group"))]),
+            ("markup-name", 1, 1, &[(0x0B, Some("A & B <c> \"d\" 'e'"))]),
+            ("empty-name", 1, 1, &[(0x0B, Some(""))]),
+        ];
+        let recorded = recording();
+        assert_eq!(
+            recorded
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            expected.iter().map(|(name, ..)| *name).collect::<Vec<_>>(),
+            "the recording and this test's cases are not the same list"
+        );
+        for (case, agent, count, lookups) in expected {
+            let entry = recorded
+                .iter()
+                .find(|(name, _)| *name == *case)
+                .unwrap_or_else(|| panic!("the recording carries no case {case}"));
+            let element = ferroan_llsd::from_xml(&entry.1)
+                .unwrap_or_else(|error| panic!("case {case} does not parse: {error}"));
+            // The recording carries the whole element the queue stores, its
+            // `message` beside its `body`. The window compares the message and
+            // reads the body, which is what `parse_event_queue` hands it, so
+            // both are checked here rather than assumed.
+            assert_eq!(
+                element.get("message").to_string_value(),
+                MEMBERSHIP_EVENT,
+                "case {case} is not the event the window waits for"
+            );
+            let body = element.get("body");
+            let read = |group: Uuid| {
+                membership_event(&body, group)
+                    .unwrap_or_else(|error| panic!("case {case}: {error}"))
+            };
+            let (owner, rows, seeded) = read(GROUP_ID);
+            assert_eq!(owner, Uuid::from_u128(*agent), "{case}'s agent");
+            assert_eq!(rows, *count, "{case}'s row count");
+            assert!(
+                seeded.is_none(),
+                "case {case} answered a row for the seed's group {GROUP_ID}"
+            );
+            for &(group, wanted) in *lookups {
+                let answered = read(Uuid::from_u128(group)).2;
+                assert_eq!(
+                    answered.as_deref(),
+                    wanted,
+                    "case {case}'s row for group {group:x}"
+                );
+            }
+        }
     }
 
     /// The title line is read from the block the pin writes: three lines,

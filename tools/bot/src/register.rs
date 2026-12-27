@@ -181,10 +181,10 @@ pub enum Compare {
     /// rebroadcast `AvatarAppearance` with the `set_appearance` section of
     /// `fixtures/viewer-bakes/cases.json`. A C# run finishes the capture.
     SetAppearance,
-    /// Both runs check the poster's (387) and (389) and the watcher's title
-    /// line in the bot itself, against the seeded group. A Ferroan run also
-    /// compares the login capture; a C# run finishes the capture, as
-    /// [`Compare::Region`] does.
+    /// Both runs check the poster's (387), the membership rows on the poster's
+    /// own event queue and the watcher's title line in the bot itself, against
+    /// the seeded group. A Ferroan run also compares the login capture; a C# run
+    /// finishes the capture, as [`Compare::Region`] does.
     GroupActivate,
     Chat,
     Teleport,
