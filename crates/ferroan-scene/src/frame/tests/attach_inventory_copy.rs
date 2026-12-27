@@ -242,10 +242,10 @@ fn the_save_job_carries_the_presence_s_worn_row() {
     assert_eq!(job.agent, wearer());
     assert_eq!(
         job.attachments,
-        vec![WornAttachment {
+        Some(vec![WornAttachment {
             point: record.point,
             item: record.item
-        }],
+        }]),
         "1414's record travels on the job, in the model's own order"
     );
 }

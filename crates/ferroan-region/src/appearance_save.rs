@@ -64,11 +64,14 @@
 //! adding to them: `AvatarService.SetAvatar` deletes every appearance row the
 //! new appearance does not have
 //! (`Source/OpenSim.Services.AvatarService/AvatarService.cs` 92 at Pin10
-//! `7dbaf74dd6`), so the rows the wearer has on travel on the job and the ones a
-//! stored row holds but the presence does not are deleted, as they are on the
-//! pin. A failed read or write is logged and the worker keeps draining, as C#
-//! ignores the `SetAppearance` result. Shutdown abandons a write in flight, as
-//! it abandons a take copy.
+//! `7dbaf74dd6`, the delete at 112), so the rows the wearer has on travel on the
+//! job and the ones a stored row holds but the presence does not are deleted, as
+//! they are on the pin. A job carrying `None` instead is the one exception: the
+//! frame never read that presence's rows — the login `getavatar` failed — so the
+//! rows this worker read above are the only ones that know what the resident
+//! wears, and they stand (Q571g). A failed read or write is logged and the worker
+//! keeps draining, as C# ignores the `SetAppearance` result. Shutdown abandons a
+//! write in flight, as it abandons a take copy.
 
 use std::collections::BTreeMap;
 
@@ -117,9 +120,15 @@ async fn save(uri: &str, job: &AppearanceSave) -> Result<(), SaveError> {
     // `m_scene.AvatarService.SetAppearance(id, sp.Appearance)` (923): the
     // presence's own worn rows, which replace what the stored row holds. The
     // service deletes every row the written appearance does not carry
-    // (`AvatarService.SetAvatar` 92), so an agent who took an attachment off
-    // loses it here and one who put it on keeps it, as on the pin.
-    appearance.attachments = attachment_rows(&job.attachments);
+    // (`AvatarService.SetAvatar` 92, the delete at 112), so an agent who took an
+    // attachment off loses it here and one who put it on keeps it, as on the
+    // pin. `None` is a presence whose rows were never read (Q571g) — the login
+    // `getavatar` failed and the frame had nothing to wear — and the read above
+    // is then the only thing that knows what the resident wears, so the stored
+    // rows stand and this write replaces the look alone.
+    if let Some(rows) = &job.attachments {
+        appearance.attachments = attachment_rows(rows);
+    }
     let data = AvatarData::from_appearance(&appearance).map_err(|_| SaveError::Record)?;
     let mut fields = service_fields("setavatar");
     fields.insert("UserID".into(), Field::Str(job.agent.to_string()));
@@ -351,6 +360,9 @@ mod tests {
     /// The agent whose stored row carries an attachment the wearer has taken
     /// off and whose job carries one they have put on (Q571g's first FIX).
     const WORN: u128 = 106;
+    /// The agent whose stored row carries an attachment and whose job carries no
+    /// list at all, because the login read failed (Q571g's third FIX).
+    const UNREAD: u128 = 107;
 
     /// One inventory item id of an attachment row, in the `00000000-0000-4000-
     /// 8000-…` shape `fixtures/avatar/appearance.json`'s write cases use.
@@ -593,8 +605,8 @@ mod tests {
                     .expect("the job's height") as f32,
                 // Neither recorded scenario wears an attachment, so neither
                 // its stored reply nor its write form carries an `_ap_` row
-                // and the job has none to hand on.
-                attachments: Vec::new(),
+                // and the job has read them and none to hand on.
+                attachments: Some(Vec::new()),
             };
             let stub = Stub {
                 stored_reply: Some(
@@ -744,13 +756,14 @@ mod tests {
             // Two rows at one point, in the presence's own order, as
             // `GetAttachments` (568–580) hands them and `ToKeyValuePairs`
             // writes them.
-            attachments: worn
-                .iter()
-                .map(|item| WornAttachment {
-                    point: 7,
-                    item: *item,
-                })
-                .collect(),
+            attachments: Some(
+                worn.iter()
+                    .map(|item| WornAttachment {
+                        point: 7,
+                        item: *item,
+                    })
+                    .collect(),
+            ),
         };
         let stub = Stub {
             stored_reply: Some(stored),
@@ -790,6 +803,64 @@ mod tests {
         );
     }
 
+    /// A job carrying `None` keeps the stored rows instead of replacing them
+    /// (Q571g's third FIX). `None` is a presence whose rows were never read —
+    /// the login `getavatar` failed — so the read this worker makes above is the
+    /// only thing that knows what the resident wears, and writing an empty set
+    /// over it would take the saved attachments off: the service deletes every
+    /// appearance row the written one does not carry (`AvatarService.cs` 112 at
+    /// Pin10 `7dbaf74dd6`). The pin has no such write to make, its connector
+    /// answering a failed call with `null` (`AvatarServicesConnector.cs` 99–137)
+    /// and the appearance never built from it, and it states the same rule for
+    /// the wearable half of this same save: an item this region cannot resolve
+    /// "is a statement about the inventory lookup, not about what the avatar is
+    /// wearing", and the slot keeps the wearable already in it
+    /// (`AvatarFactoryModule.cs` 968–985, the rule at 979).
+    #[tokio::test]
+    async fn a_save_with_rows_never_read_keeps_the_stored_ones() {
+        let held = worn_id(0xb5);
+        let stored = STORED_XML.replace(
+            "</result></ServerResponse>",
+            &format!("<_ap_5>{held}</_ap_5></result></ServerResponse>"),
+        );
+        let job = AppearanceSave {
+            agent: uuid::Uuid::from_u128(UNREAD),
+            visual_params: vec![9, 8, 7],
+            height: 1.95,
+            attachments: None,
+        };
+        let stub = Stub {
+            stored_reply: Some(stored),
+            ..Default::default()
+        };
+        let (uri, stub, task) = spawn_stub(stub).await;
+        save(&uri, &job).await.expect("the write is accepted");
+        task.abort();
+
+        let posts = stub
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .posts
+            .clone();
+        assert_eq!(posts.len(), 1, "one write arrives");
+        let field = |name: &str| {
+            posts[0]
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+        };
+        assert_eq!(
+            field("_ap_5").as_deref(),
+            Some(held.to_string().as_str()),
+            "the stored row stands, because no list was read over it"
+        );
+        assert_eq!(
+            field("VisualParams").as_deref(),
+            Some("9,8,7"),
+            "and the look the job carries is still written"
+        );
+    }
+
     /// A refused write (the `Failure` form) and a write reply with no `result`
     /// field are both `Refused`: the connector returns false in either case
     /// (AvatarServicesConnector.cs 168..177) and the worker logs it. The
@@ -808,7 +879,7 @@ mod tests {
             agent: uuid::Uuid::from_u128(agent),
             visual_params: vec![9, 8, 7],
             height: 1.95,
-            attachments: Vec::new(),
+            attachments: Some(Vec::new()),
         };
         assert!(matches!(
             save(&uri, &job(REFUSED)).await,
@@ -839,7 +910,7 @@ mod tests {
                 agent: uuid::Uuid::from_u128(BAD_TYPE),
                 visual_params: vec![9, 8, 7],
                 height: 1.95,
-                attachments: Vec::new(),
+                attachments: Some(Vec::new()),
             };
             let stub = Stub {
                 stored_reply: Some(reply),
@@ -877,7 +948,7 @@ mod tests {
             agent: uuid::Uuid::from_u128(agent),
             visual_params: vec![9, 8, 7],
             height: 1.95,
-            attachments: Vec::new(),
+            attachments: Some(Vec::new()),
         };
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         tx.send(job(UNREADABLE)).await.unwrap();

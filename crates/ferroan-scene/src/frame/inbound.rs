@@ -1060,6 +1060,15 @@ pub(super) struct Avatar {
     /// detach's `DetachAttachment` (`AttachmentsModule.cs` 859).
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) appearance_attachments: super::scene_detach::AppearanceAttachments,
+    /// Whether this presence's stored `_ap_` rows were never read (Q571g). The
+    /// region posts them between the attach and the arrival
+    /// (`TerrainFrame::stored_attachments`), and a login `getavatar` that failed
+    /// posts nothing at all rather than an empty list: the rows are unknown, and
+    /// [`TerrainFrame::queue_save`] then sends the save with `None` so the
+    /// worker keeps the stored rows instead of replacing them with a list this
+    /// presence never saw. A successful post clears it, so a re-arrival that
+    /// reads the rows wears them and saves them.
+    pub(super) attachments_unread: bool,
     #[cfg_attr(not(test), allow(dead_code))]
     /// `ScenePresence.GotAttachmentsData` (88). P2.13f's receiver sets it and
     /// nothing reads it at Pin10 — its one read, `if(!GotAttachmentsData)` at
@@ -1672,6 +1681,7 @@ impl Avatar {
             seat: None,
             attachments: AttachmentList::default(),
             appearance_attachments: super::scene_detach::AppearanceAttachments::default(),
+            attachments_unread: false,
             got_attachments_data: false,
             viewer_address: None,
         }

@@ -4659,9 +4659,14 @@ pub(crate) enum Request {
     /// departure. No answer: the region posts and moves on, as the pin's
     /// service connector does, and the row count is the reply's own bound
     /// (`ferroan_region::avatar::parse_attachments`).
+    ///
+    /// `None` is a login `getavatar` that failed (Q571g): the region posts the
+    /// failure in place of a list it could not read, and the drain marks the
+    /// presence rather than wearing an empty half over the resident's stored
+    /// rows, so the next appearance save leaves them alone.
     StoredAttachments {
         agent: Uuid,
-        rows: Vec<crate::attachments::StoredAttachment>,
+        rows: Option<Vec<crate::attachments::StoredAttachment>>,
     },
     /// `Scene.ReloadEstateData`'s one assignment (Q663):
     /// `RegionInfo.EstateSettings = es` (`Scene.cs` 6327 at Pin10
@@ -7219,10 +7224,18 @@ impl TerrainFrame {
     /// (Q571e). The arrival drains them into the presence it builds. A second
     /// post for the agent replaces the first, as the pin holds one appearance
     /// per presence, and a frame that has stopped refuses it.
+    ///
+    /// `None` says the rows could not be read — a login `getavatar` that failed
+    /// (Q571g) — and the presence then wears nothing and remembers that it does
+    /// not know: [`TerrainFrame::queue_save`] sends the next save with no rows
+    /// so the worker keeps the resident's stored ones rather than replacing them
+    /// with a list this presence never saw. An empty vector is the different
+    /// answer — read, and nothing worn — and the save writes that one as an
+    /// empty row set.
     pub fn stored_attachments(
         &self,
         agent: Uuid,
-        rows: Vec<crate::attachments::StoredAttachment>,
+        rows: Option<Vec<crate::attachments::StoredAttachment>>,
     ) -> Result<(), TerrainError> {
         self.request(Request::StoredAttachments { agent, rows })
     }
@@ -11263,7 +11276,24 @@ fn answer(
             // and a point the reply does not name keeps its records
             // (`AppearanceAttachments::load`).
             if let Some(rows) = scene.pending_attachments.remove(&agent) {
-                avatar.appearance_attachments.load(&rows);
+                match rows {
+                    Some(rows) => {
+                        avatar.appearance_attachments.load(&rows);
+                        avatar.attachments_unread = false;
+                    }
+                    // Q571g: the region's login `getavatar` failed, so this
+                    // presence wears nothing because it knows nothing, not
+                    // because the resident wears nothing. The flag is what the
+                    // next appearance save reads, and without it the save would
+                    // write an empty row set over the resident's stored ones —
+                    // `AvatarService.SetAvatar` deletes every row the written
+                    // appearance does not carry (`AvatarService.cs` 112 at
+                    // Pin10 `7dbaf74dd6`), so one transient service failure at
+                    // the login would take the saved attachments off at the next
+                    // save. The flag is written both ways: a re-arrival that
+                    // reads the rows wears them and saves them again.
+                    None => avatar.attachments_unread = true,
+                }
             }
             arrive_at_rest(avatar);
             // `CompleteMovement` turns a non-crossing arrival to the look it
@@ -19070,21 +19100,39 @@ impl Scene {
         // only writer of `presences`, so nothing takes the presence between the
         // two, and an empty list here would delete every stored row rather than
         // save nothing.
-        let attachments = self
+        //
+        // The one exception is a presence whose rows were never read (Q571g):
+        // the login `getavatar` failed, the arrival posted nothing to wear, and
+        // an empty list here would be a claim about what the resident wears that
+        // this frame never made. The job then carries `None` and the worker
+        // keeps the stored rows it read, which is the pin's own rule for the
+        // wearable half of this same save — a lookup that failed is "a statement
+        // about the inventory lookup, not about what the avatar is wearing"
+        // (`AvatarFactoryModule.cs` 979 at Pin10 `7dbaf74dd6`).
+        let attachments = if self
             .presences
             .get(&agent)
-            .map(|avatar| {
-                avatar
-                    .appearance_attachments
-                    .get_attachments()
-                    .into_iter()
-                    .map(|record| WornAttachment {
-                        point: record.point,
-                        item: record.item,
+            .is_some_and(|avatar| avatar.attachments_unread)
+        {
+            None
+        } else {
+            Some(
+                self.presences
+                    .get(&agent)
+                    .map(|avatar| {
+                        avatar
+                            .appearance_attachments
+                            .get_attachments()
+                            .into_iter()
+                            .map(|record| WornAttachment {
+                                point: record.point,
+                                item: record.item,
+                            })
+                            .collect()
                     })
-                    .collect()
-            })
-            .unwrap_or_default();
+                    .unwrap_or_default(),
+            )
+        };
         let job = AppearanceSave {
             agent,
             visual_params: look.visual_params.clone(),

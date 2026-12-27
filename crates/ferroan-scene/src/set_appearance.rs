@@ -266,11 +266,28 @@ pub struct WornAttachment {
 /// than adding to them. `SaveAppearance` hands the service the presence's whole
 /// appearance (`AvatarFactoryModule.cs` 923 at Pin10), and
 /// `AvatarService.SetAvatar` deletes every appearance row the new one does not
-/// carry (`Source/OpenSim.Services.AvatarService/AvatarService.cs` 92), because
-/// `ToAvatarAppearance` reads them additively. So a job that left the attachment
-/// rows out would delete the rows it did not know about, and a job that carried
-/// the stored ones back would keep an item the wearer has taken off worn at the
-/// next login.
+/// carry (`Source/OpenSim.Services.AvatarService/AvatarService.cs` 92, the
+/// delete at 112), because `ToAvatarAppearance` reads them additively. So a job
+/// that left the attachment rows out would delete the rows it did not know
+/// about, and a job that carried the stored ones back would keep an item the
+/// wearer has taken off worn at the next login.
+///
+/// `None` is the third answer, and it is not an empty list: the presence's rows
+/// were **never read**, because the region's login `getavatar` failed, so the
+/// frame knows nothing about what this avatar wears and the worker keeps the
+/// stored rows instead of replacing them. An empty list is the other thing —
+/// read, and nothing worn — and the two must not meet at the same write, or one
+/// transient service failure would take a resident's saved attachments off at
+/// the next save. The pin has no such write to make: its connector answers a
+/// failed call with `null` (`AvatarServicesConnector.cs` 99–137) and the
+/// appearance it would hand `SetAppearance` is never built, so the row is never
+/// rewritten from a lookup that failed. Ferroan seats the avatar anyway (D6 —
+/// the login must not be refused on a service hiccup), and this is the half of
+/// that divergence the save has to carry. The pin states the same rule for the
+/// wearable half of the very same save: an item this region cannot resolve "is a
+/// statement about the inventory lookup, not about what the avatar is wearing",
+/// and the slot keeps the wearable already in it (`AvatarFactoryModule.cs`
+/// 968–985, the rule at 979).
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppearanceSave {
     pub agent: Uuid,
@@ -278,8 +295,9 @@ pub struct AppearanceSave {
     pub height: f32,
     /// The attachments the presence wears, point by point in key order and
     /// insertion order inside a point — `AvatarAppearance.GetAttachments`
-    /// (568–580) — which is the order the pin's grouped write emits them in.
-    pub attachments: Vec<WornAttachment>,
+    /// (568–580) — which is the order the pin's grouped write emits them in, or
+    /// `None` when the presence never read them and the stored rows stand.
+    pub attachments: Option<Vec<WornAttachment>>,
 }
 
 #[cfg(test)]
