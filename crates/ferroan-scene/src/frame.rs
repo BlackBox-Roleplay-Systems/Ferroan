@@ -15795,6 +15795,12 @@ impl Scene {
     /// damage. The pin's empty `catch` at 7365 is not copied — when the script
     /// events are wired, a fault that can happen will go to the diagnostics helper,
     /// and the empty catch is recorded as a bug under `docs/tranquillity-bugs/`.
+    ///
+    /// The pin gates this door twice and Ferroan defers both gates: the
+    /// `IsChildAgent || IsInTransit` return at 5707-5711 and the
+    /// `!ParcelAllowThisAvatarSounds && m_attachments.Count == 0` return at
+    /// 7222-7224. [D-Q842b2](../../../docs/decisions/D-Q842b2-the-avatar-door-s-two-deferred-gates.md)
+    /// is the register of the deferral.
     fn avatar_collision_update(&mut self, delivery: &ferroan_physics::Delivery) {
         // Find the avatar by local id. The characters map is keyed by agent UUID
         // and carries the local id the worker knows the avatar by.
