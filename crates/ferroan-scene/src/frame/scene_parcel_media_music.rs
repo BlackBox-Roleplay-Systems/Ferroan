@@ -202,7 +202,10 @@ impl Scene {
     /// 11065-11066): the lookup truncates to the integer metre and answers nothing
     /// outside the region or outside every band, which
     /// [`crate::parcels::ParcelMap::at_metres`] does the same way.
-    pub(super) fn parcel_media_land(&self, host: &ParcelMediaHost) -> Option<&crate::parcels::Parcel> {
+    pub(super) fn parcel_media_land(
+        &self,
+        host: &ParcelMediaHost,
+    ) -> Option<&crate::parcels::Parcel> {
         self.parcels
             .as_ref()?
             .at_metres(host.position[0], host.position[1])

@@ -1296,8 +1296,14 @@ mod tests {
         assert!(uri_accepts(&format!("{}:x", "a".repeat(1024))));
         assert!(!uri_accepts(&format!("{}:x", "a".repeat(1025))));
         assert!(uri_accepts(&format!("http://x/{}", "b".repeat(70_000))));
-        assert!(super::absolute_uri_accepts(&format!("{}:x", "a".repeat(1024))));
-        assert!(!super::absolute_uri_accepts(&format!("{}:x", "a".repeat(1025))));
+        assert!(super::absolute_uri_accepts(&format!(
+            "{}:x",
+            "a".repeat(1024)
+        )));
+        assert!(!super::absolute_uri_accepts(&format!(
+            "{}:x",
+            "a".repeat(1025)
+        )));
         assert!(super::absolute_uri_accepts(&format!(
             "http://x/{}",
             "b".repeat(70_000)
@@ -1353,10 +1359,16 @@ mod tests {
             "http://exa mple.test/x",
         ];
         for text in accepted {
-            assert!(absolute_uri_accepts(text), "{text:?} is accepted by the pin");
+            assert!(
+                absolute_uri_accepts(text),
+                "{text:?} is accepted by the pin"
+            );
         }
         for text in refused {
-            assert!(!absolute_uri_accepts(text), "{text:?} is refused by the pin");
+            assert!(
+                !absolute_uri_accepts(text),
+                "{text:?} is refused by the pin"
+            );
         }
         assert_eq!(accepted.len() + refused.len(), 22);
     }
