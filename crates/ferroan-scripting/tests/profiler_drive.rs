@@ -6,70 +6,105 @@
 //!
 //! The pin folds the profiler peak at three points and nowhere else: at the
 //! event boundary — `PhloxExecutionScheduler.StartEvent`'s `// Event boundary`
-//! call at Pin10 `7dbaf74dd6`, reached from the event queue's pop for a script
-//! whose run state is `Waiting` — and inside `llScriptProfiler` and
-//! `llGetSPMaxMemory`. Ferroan carries the boundary fold as one call site in
-//! `drive_region_start`, at a handler start of a drive whose work is a posted
-//! event (`posted_drive`), because the pin's one sampling start is the pop and
-//! not a drain: a load's own burst and an open drive fold nothing between their
-//! handlers, which the recording's `sp_drop` line witnesses as a fold that does
-//! not happen.
+//! call at Pin10 `7dbaf74dd6` — and inside `llScriptProfiler` and
+//! `llGetSPMaxMemory`. `StartEvent`'s one call site is the event queue's pop
+//! for a script whose run state is `Waiting` (1847-1858). Anything else the
+//! queue reaches is `QueueEvent`'d (1866-1868) and delivered later by
+//! `TransitionToWait`'s drain (1542-1545) or `DeliverNextQueuedEvent`
+//! (2203-2204), both of which call `DoEvent` and sample nothing, and `DoEvent`
+//! sets `Running` (RuntimeState.cs 467) so the next pop of the same pass
+//! queues too.
+//!
+//! Ferroan carries the boundary fold as one call site in `drive_region_start`,
+//! taken at a handler start the pin reaches with the script `Waiting`: the
+//! drive's first start while no handler is in flight, and the first handler of
+//! a state change, whose `StateChangePrep` sets `Waiting` again
+//! (RuntimeState.cs 529). It is not taken at a resume, and not at a start the
+//! pin reaches from a drain. The recording witnesses the drain half — its
+//! `sp_drop` line is an open drive's `changed` after the `state_entry` that
+//! turned profiling on and stored a large global, and the pin answers the peak
+//! with nothing stored (`fixtures/script-oracle/script-profiler.lsl` 127) —
+//! and the tests here witness the rest through the engine.
 //!
 //! Nothing else in the item witnesses that call site. The runtime and entry
 //! tests reach `SharedRuntime::sample_memory_peak` and
 //! `ferroan_sample_memory_peak` directly from Rust, so the drive's own
-//! `if (posted_drive) { ... }` block is not on their path at all; the recording
-//! only ever shows a boundary that does not fold. These two tests drive the call site
-//! through the engine instead — a real session on the script thread's bound
-//! engine, posted through [`ScriptThread::region_post`], the entry the region's
-//! delivery runs — and read the peak back off the session's runtime mark with
-//! `SharedRuntime::memory_peak` at a zero reading, which folds nothing and so
-//! answers the standing figure.
+//! `if (start_event_pending) { ... }` block is not on their path at all; the
+//! recording only ever shows a boundary that does not fold. These tests drive
+//! the call site through the engine instead — a real session on the script
+//! thread's bound engine, posted through [`ScriptThread::region_post`], the
+//! entry the region's delivery runs — and read the peak back off the session's
+//! runtime mark with `SharedRuntime::memory_peak` at a zero reading, which
+//! folds nothing and so answers the standing figure. A script cannot witness a
+//! boundary fold from inside, because `llGetSPMaxMemory` folds on its own
+//! reading, so the witness is always that external read.
 //!
 //! The peak is a high-water mark of the engine's live VM bytes
 //! (`Script::getUsedMemory`, the reachable-allocation count beside the charged
-//! bytecode) and this engine's figure does not fall within a run, so the
-//! witness is a figure that moves rather than one that falls: `state_entry`
-//! turns profiling on, which resets the peak to the usage at that instant, and
-//! then holds a hoard that leaves the usage well above it. The open drive that
-//! ran `state_entry` folds nothing, so the peak standing after the start is the
-//! small figure and the posted drive's handler start folds the hoard's.
+//! bytecode) and this engine's figure does not fall within a run, so every
+//! witness here is a figure that moves rather than one that falls:
+//! `state_entry` turns profiling on, which resets the peak to the usage at
+//! that instant, and then holds a hoard that leaves the usage well above it.
+//! What each test reads is which handler start folded that hoard, and which
+//! did not.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, EngineLayout, RegionEvent, RegionNote, RegionSink, SceneAnswer,
-    SceneBridge, SceneCall, ScriptThread, SessionId, StartRouting,
+    CHANGED_REGION_START, EngineLayout, RegionEvent, RegionNote, RegionSink, RegionStart,
+    SceneAnswer, SceneBridge, SceneCall, ScriptThread, SessionId, StartRouting,
 };
 use uuid::Uuid;
 
-/// The hoard's shape: 400 strings of 64 characters, some 30 kB of live Lua
-/// bytes held in one list — far above any figure the engine's own bookkeeping
-/// moves between the two readings below, and far under the 131072-byte limit
-/// the engine charges against, so the script is never killed for it.
+/// The hoard's shape: strings of 64 characters held in one list — some 75 live
+/// Lua bytes a chunk, so the counts below stand tens of kilobytes above any
+/// figure the engine's own bookkeeping moves between two readings, and far
+/// under the 131072-byte limit the engine charges against, so a script is never
+/// killed for it.
 const HOARD_CHUNK: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
 const HOARD_COUNT: i32 = 400;
 
-/// The margin the two readings are separated by. The hoard stands some 30 kB
-/// above the figure the open drive leaves, and that figure is the one
-/// `llScriptProfiler(1)` reset the peak to, so a posted drive's fold clears this
-/// by a wide margin and one that folds nothing, or folds at the wrong handler,
-/// does not.
+/// The two hoards of the state-exit test, named for the handlers that hold
+/// them. The first is what the touching handler holds when it asks for the
+/// change; the second is what the departing state's `state_exit` adds before
+/// the new state's first handler would start. Together they stand well over
+/// 40 kB, which is the difference the test reads.
+const HOARD_TOUCH_COUNT: i32 = 250;
+const HOARD_EXIT_COUNT: i32 = 450;
+
+/// The margin the readings that must move are separated by. A hoard stands
+/// some 30 kB above the figure the `llScriptProfiler(1)` call reset the peak
+/// to, and that figure is the one a start that folds nothing leaves, so a fold
+/// clears this by a wide margin and one that does not happen — or happens at
+/// the wrong handler — does not.
 const FOLD_MARGIN: i32 = 10_000;
 
-/// The hoard's own LSL, spliced into both scripts at the `HOARD` marker so the
-/// chunk and the count are stated once and the margin is a figure about one
-/// shape.
-fn hoard() -> String {
+/// The tolerance the state-exit test's two sessions are compared within. The
+/// two scripts differ by one handler's declaration and nothing else that the
+/// engine charges, so their peaks agree to well under a kilobyte; the
+/// difference the test refuses is the second hoard, some 34 kB.
+const DRAIN_TOLERANCE: i32 = 8_192;
+
+/// How long the state-exit-behind-a-sleep test waits for its session to
+/// settle. The sleep is 400 ms and the timer that posts the head behind it
+/// fires at 50 ms, so the wait is eight times the sleep and a session that
+/// never settles is a hang the test reports rather than one it waits for.
+const SETTLE_WAIT: Duration = Duration::from_secs(10);
+
+/// One hoard of `count` chunks, spliced into a script at a `HOARD*` marker.
+/// `suffix` names the loop's two locals, so a script can hold two hoards in
+/// two handlers of one state without declaring either twice.
+fn hoard_n(count: i32, suffix: &str) -> String {
     format!(
-        "integer i;\n\
-         string chunk;\n\
-         for (i = 0; i < {HOARD_COUNT}; ++i) {{\n\
-         chunk = \"{HOARD_CHUNK}\";\n\
-         keep += [chunk + (string)i];\n\
+        "integer i{suffix};\n\
+         string chunk{suffix};\n\
+         for (i{suffix} = 0; i{suffix} < {count}; ++i{suffix}) {{\n\
+         chunk{suffix} = \"{HOARD_CHUNK}\";\n\
+         keep += [chunk{suffix} + (string)i{suffix}];\n\
          }}"
     )
 }
@@ -102,10 +137,9 @@ default {
 
 /// The second script: the hoard is built inside the posted handler instead, and
 /// the handler changes state, so the same posted drive starts a second handler
-/// — `hoarded`'s `state_entry` — after the usage has moved. A drive whose
-/// sample ran once and not at every handler start it makes leaves the peak at
-/// the first handler's figure; the pin's flag is the drive's and not the
-/// slice's, so the second start folds the hoarded figure too.
+/// — `hoarded`'s `state_entry` — after the usage has moved. The departing state
+/// has no `state_exit`, so that second handler is the first of the two the
+/// change posted and the pin's next pop starts it through `StartEvent`.
 const STATE_CHANGE_SCRIPT: &str = r#"
 list keep;
 
@@ -126,9 +160,146 @@ state hoarded {
 }
 "#;
 
+/// The same change made from the load's own drive rather than from a posted
+/// handler. `state_entry` turns profiling on, holds the hoard and asks for the
+/// change; `StateChangePrep` leaves the script `Waiting`, so the pin's next pop
+/// starts the new state's first handler through `StartEvent` and folds the
+/// global the change was made from. The globals survive the change — the
+/// nulling is `Reset`'s, not `StateChangePrep`'s (RuntimeState.cs 440-444, 529)
+/// — so what the fold reads is the hoard.
+const STATE_CHANGE_OUT_OF_LOAD: &str = r#"
+list keep;
+
+default {
+    state_entry() {
+        llScriptProfiler(1);
+        HOARD
+        state hoarded;
+    }
+
+    changed(integer change) {
+    }
+}
+
+state hoarded {
+    state_entry() {
+    }
+}
+"#;
+
+/// The control for the script above: the same script without the state change,
+/// so its open drive runs the handlers the pin's drains reach and folds none of
+/// them. Its peak is the figure `llScriptProfiler(1)` reset the peak to, and
+/// the test's peak is that figure plus the hoard.
+const STATE_CHANGE_OUT_OF_LOAD_CONTROL: &str = r#"
+list keep;
+
+default {
+    state_entry() {
+        llScriptProfiler(1);
+        HOARD
+    }
+
+    changed(integer change) {
+    }
+}
+"#;
+
+/// The state-exit test's script. The touching handler holds the first hoard and
+/// asks for the change, and the departing state's `state_exit` holds the second:
+/// the pin's next pop starts `state_exit` through `StartEvent` and folds the
+/// first, `DoEvent` leaves the script `Running`, and the new state's
+/// `state_entry` is then queued behind it and delivered by the drain with no
+/// sample. Both handler starts fall inside the one posted drive here, which is
+/// what tells a flag that is the drive's apart from one that is the run state's.
+const STATE_EXIT_SCRIPT: &str = r#"
+list keep;
+
+default {
+    state_entry() {
+        llScriptProfiler(1);
+    }
+
+    state_exit() {
+        HOARD_EXIT
+    }
+
+    touch_start(integer count) {
+        HOARD_TOUCH
+        state hoarded;
+    }
+
+    changed(integer change) {
+    }
+}
+
+state hoarded {
+    state_entry() {
+    }
+}
+"#;
+
+/// The control: the same change out of the same handler, but the departing
+/// state carries no `state_exit`, so the engine pends nothing for it and the
+/// pin's next pop starts the new state's `state_entry` through `StartEvent`.
+/// That start folds the first hoard, which is the figure both sessions must
+/// answer.
+const STATE_EXIT_SCRIPT_CONTROL: &str = r#"
+list keep;
+
+default {
+    state_entry() {
+        llScriptProfiler(1);
+    }
+
+    touch_start(integer count) {
+        HOARD_TOUCH
+        state hoarded;
+    }
+
+    changed(integer change) {
+    }
+}
+
+state hoarded {
+    state_entry() {
+    }
+}
+"#;
+
+/// The last test's script: a handler the drive parks, and a timer whose event
+/// is posted while it is parked. The timer is armed by the load's own drive,
+/// which completes, so the wake is on the heap before the touch parks the
+/// session; it fires at 50 ms and the handler's sleep ends at 400 ms, so the
+/// head is in the queue when the drive that resumes the handler is entered.
+/// `timer()` disarms at once, so the re-arm a delivered timer event carries
+/// does not post a second head behind the reading.
+const TIMER_BEHIND_A_SLEEP: &str = r#"
+list keep;
+
+default {
+    state_entry() {
+        llScriptProfiler(1);
+        llSetTimerEvent(0.05);
+    }
+
+    touch_start(integer count) {
+        HOARD
+        llSleep(0.4);
+    }
+
+    timer() {
+        llSetTimerEvent(0.0);
+    }
+
+    changed(integer change) {
+    }
+}
+"#;
+
 /// The routing these starts carry: no stored choice, on a region with the
-/// shipped ini's layout. Neither script carries a `//YEngine:` header, so the
-/// routing never decides anything here.
+/// shipped ini's layout. None of these scripts carries a `//YEngine:` header,
+/// so the routing never decides anything here.
 fn routing() -> StartRouting {
     StartRouting {
         object: Uuid::nil(),
@@ -141,10 +312,10 @@ fn routing() -> StartRouting {
 ///
 /// The start installs the drive context only when it carries a bridge and an
 /// owner, and the drive context is what the profiler entries and the boundary
-/// sample read, so a run started without a bridge folds nothing at all and both
-/// readings here answer zero. These two scripts make no scene call: one that did
-/// arrives here and is refused, the honest answer for a run with no frame behind
-/// it.
+/// sample read, so a run started without a bridge folds nothing at all and
+/// every reading here answers zero. None of these scripts makes a scene call:
+/// one that did arrives here and is refused, the honest answer for a run with
+/// no frame behind it.
 struct NoFrame;
 
 impl SceneBridge for NoFrame {
@@ -154,7 +325,7 @@ impl SceneBridge for NoFrame {
 }
 
 /// One session on one thread: the thread, the notes it handed over, and the
-/// item both readings are taken for.
+/// item every reading is taken for.
 struct Session {
     thread: ScriptThread,
     notes: Receiver<RegionNote>,
@@ -173,7 +344,12 @@ impl Session {
         });
         let item = Uuid::from_u128(tag);
         let asset = Uuid::from_u128(tag.wrapping_add(0x509b_0000));
-        let source = template.replace("HOARD", &hoard());
+        // The longest markers first: a bare `HOARD` would otherwise eat the
+        // prefix of `HOARD_TOUCH` and `HOARD_EXIT`.
+        let source = template
+            .replace("HOARD_TOUCH", &hoard_n(HOARD_TOUCH_COUNT, "t"))
+            .replace("HOARD_EXIT", &hoard_n(HOARD_EXIT_COUNT, "e"))
+            .replace("HOARD", &hoard_n(HOARD_COUNT, ""));
         thread.set_scene_bridge(Arc::new(NoFrame)).unwrap();
         thread
             .region_start(
@@ -206,11 +382,37 @@ impl Session {
 
     /// One touch, posted the way the region's delivery posts it: the entry the
     /// pin's `PostTouchEvent` feeds and the scheduler delivers from its queue's
-    /// pop, which is the drive `posted_drive` is about.
+    /// pop, which is the drive the boundary sample is about.
     fn touch(&self) {
         self.thread
             .region_post(self.item, RegionEvent::TouchStart)
             .unwrap();
+    }
+
+    /// Wait for the session's last drive to settle, as the region's pump does,
+    /// and answer its report. A session the engine parked — on a sleep, or on
+    /// the drive's slice cap — reports `finished` false until the drive that
+    /// takes it to its end, which is the wait the timer-behind-a-sleep test
+    /// needs; a session that never settles is a hang, not a slow answer.
+    fn settle(&self) -> RegionStart {
+        let deadline = Instant::now() + SETTLE_WAIT;
+        loop {
+            let state = self
+                .thread
+                .region_state(self.item)
+                .expect("the region start published the session")
+                .expect("the session is still held");
+            if state.finished {
+                self.take_notes();
+                return state;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the session never settled: {:?}",
+                state.ran
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// Drain the notes, failing on anything but the two benign shapes: a say
@@ -229,14 +431,15 @@ impl Session {
 /// The boundary sample folds at a posted drive's handler start, and the open
 /// drive that ran the same script folds nothing.
 ///
-/// Delete the drive's `if (posted_drive) { ... }` block and both readings are
-/// the figure `llScriptProfiler(1)` reset the peak to, so the inequality below
-/// goes red. Fold at every handler start instead and the open drive's own second
-/// handler — `changed`, after the hoard — raises the first reading to the hoarded
-/// figure and the inequality still fails, which is the pin's `sp_drop` line read
-/// at the engine rather than at the recording. A sample latched to once per drive
-/// leaves this one green, because the posted drive starts a single handler; the
-/// test below is the one that refuses it.
+/// Delete the drive's `if (start_event_pending) { ... }` block and both
+/// readings are the figure `llScriptProfiler(1)` reset the peak to, so the
+/// inequality below goes red. Fold at every handler start instead and the open
+/// drive's own second handler — `changed`, after the hoard — raises the first
+/// reading to the hoarded figure and the inequality still fails, which is the
+/// pin's `sp_drop` line read at the engine rather than at the recording. The
+/// posted drive here starts one handler and no state change follows it, so
+/// this is the shape every reading of the flag agrees on; the three below are
+/// the ones that tell the pin's run state apart from the drive.
 #[test]
 fn the_posted_drives_boundary_fold_is_what_the_open_drive_leaves() {
     let mut session = Session::start(HOARD_SCRIPT, 0x0000_509b_0001);
@@ -258,17 +461,19 @@ fn the_posted_drives_boundary_fold_is_what_the_open_drive_leaves() {
     session.thread.stop().unwrap();
 }
 
-/// The flag is the drive's and not the slice's: a posted drive folds at every
-/// handler start it makes, not only at the first.
+/// A state change folds at the first handler of the state it changed into,
+/// which is the pin's next pop and not a drain.
 ///
 /// The hoard here is built inside the posted handler, which then changes state,
 /// so the same drive starts `hoarded`'s `state_entry` after the usage has moved.
-/// A sample taken once per drive leaves the peak at the first handler's figure,
-/// which stands no margin above the one the open drive left; the pin's flag is
-/// read once before the slice loop and not cleared by a delivery, so the second
-/// start folds the hoarded figure.
+/// A sample taken once per drive and never re-armed leaves the peak at the
+/// first handler's figure, which stands no margin above the one the open drive
+/// left; the pin's `StateChangePrep` sets `Waiting` and its next pop starts the
+/// change's first posted event through `StartEvent`. This script's departing
+/// state has no `state_exit`, so that first event is the new `state_entry` —
+/// the test below is the one that puts a `state_exit` between the two.
 #[test]
-fn a_posted_drive_folds_at_every_handler_start_it_makes() {
+fn a_state_change_folds_at_the_first_handler_of_the_new_state() {
     let mut session = Session::start(STATE_CHANGE_SCRIPT, 0x0000_509b_0002);
     let open = session.peak();
     assert!(open > 0, "the start's profiler call folded nothing: {open}");
@@ -278,8 +483,109 @@ fn a_posted_drive_folds_at_every_handler_start_it_makes() {
 
     assert!(
         posted > open + FOLD_MARGIN,
-        "the posted drive's second handler start did not fold the hoarded usage: \
+        "the state change's first handler did not fold the hoarded usage: \
          open {open}, posted {posted}"
+    );
+    session.thread.stop().unwrap();
+}
+
+/// A state change out of the load folds too: the change is a `StartEvent` the
+/// same drive reaches, and a flag latched to the drive it was entered with
+/// misses it.
+///
+/// The pin's rule is the run state at the pop and not which drive the handler
+/// shares, so this is the shape the latched flag drops. The control runs the
+/// same script without the change, and its peak is the figure the profiler call
+/// reset the peak to; the test's is that figure plus the hoard, folded at the
+/// new state's `state_entry` — the first of the two events the change posted,
+/// the departing state having no `state_exit` to take the pop first.
+#[test]
+fn a_state_change_out_of_the_load_folds_the_global_it_was_made_from() {
+    let mut control = Session::start(STATE_CHANGE_OUT_OF_LOAD_CONTROL, 0x0000_509b_0003);
+    let plain = control.peak();
+    assert!(plain > 0, "the start's profiler call folded nothing: {plain}");
+    control.thread.stop().unwrap();
+
+    let mut session = Session::start(STATE_CHANGE_OUT_OF_LOAD, 0x0000_509b_0004);
+    let changed = session.peak();
+
+    assert!(
+        changed > plain + FOLD_MARGIN,
+        "the state change out of the load did not fold the global it was made \
+         from: control {plain}, changed {changed}"
+    );
+    session.thread.stop().unwrap();
+}
+
+/// A drain inside a posted drive folds nothing: the second start of a state
+/// change is the pin's `DoEvent`, not its `StartEvent`.
+///
+/// The departing state's `state_exit` holds the second hoard, so the peak after
+/// the drive is the first hoard's figure — folded at `state_exit`'s start, the
+/// change's first posted event — and not the pair's, which is what a flag
+/// latched to the drive answers when it folds at the new state's `state_entry`
+/// too. The first half of the witness is that the departing handler's start did
+/// fold, against the figure the open drive left; the second is the control, the
+/// same change out of the same handler with no `state_exit` to take the pop, so
+/// its new `state_entry` is that first event and both sessions must answer the
+/// same figure.
+#[test]
+fn a_state_change_with_a_state_exit_folds_only_the_departing_states_handler() {
+    let mut control = Session::start(STATE_EXIT_SCRIPT_CONTROL, 0x0000_509b_0005);
+    let without_open = control.peak();
+    assert!(
+        without_open > 0,
+        "the start's profiler call folded nothing: {without_open}"
+    );
+    control.touch();
+    let without = control.peak();
+    control.thread.stop().unwrap();
+
+    let mut session = Session::start(STATE_EXIT_SCRIPT, 0x0000_509b_0006);
+    let open = session.peak();
+    assert!(open > 0, "the start's profiler call folded nothing: {open}");
+    session.touch();
+    let with = session.peak();
+
+    assert!(
+        with > open + FOLD_MARGIN,
+        "the state change's first handler did not fold the hoarded usage: \
+         open {open}, with a state exit {with}"
+    );
+    assert!(
+        (with - without).abs() <= DRAIN_TOLERANCE,
+        "the state change's second handler start folded what the pin's drain \
+         leaves: without a state exit {without}, with one {with}"
+    );
+    session.thread.stop().unwrap();
+}
+
+/// A head the drive is handed behind a handler in flight is a drain's, and its
+/// start folds nothing.
+///
+/// The touch parks the session on a sleep and the timer's event is posted while
+/// it is parked, so the drive that resumes the handler is entered with a head
+/// and a handler in flight — the pin queued that event because the script was
+/// `Sleeping` and delivers it from `TransitionToWait`'s drain. A flag latched
+/// to the drive from the head it was entered with folds at that start and reads
+/// the hoard the parked handler holds; the pin's run state is `Running` there,
+/// so the reading stays at the figure the delivered touch's own start took.
+#[test]
+fn a_head_delivered_behind_a_resumed_handler_folds_nothing() {
+    let mut session = Session::start(TIMER_BEHIND_A_SLEEP, 0x0000_509b_0007);
+    let open = session.peak();
+    assert!(open > 0, "the start's profiler call folded nothing: {open}");
+
+    session.touch();
+    // The touch parks on the sleep with the hoard held. The settle waits for
+    // the drive that resumes it and delivers the timer behind it.
+    session.settle();
+    let delivered = session.peak();
+
+    assert!(
+        delivered < open + FOLD_MARGIN,
+        "the head delivered behind the resumed handler folded the parked \
+         handler's hoard: open {open}, delivered {delivered}"
     );
     session.thread.stop().unwrap();
 }

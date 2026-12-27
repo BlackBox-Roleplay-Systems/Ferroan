@@ -372,10 +372,14 @@ int32_t ferroan_get_sp_max_memory(int32_t used);
 /// `PhloxExecutionScheduler.cs` 3143 at Pin10 — and `StartEvent`'s one call
 /// site is the event queue's pop for a script whose run state is Waiting
 /// (1847-1858), so the pin folds for a delivered event and folds nowhere on
-/// the wake of a sleeping handler and nowhere for the start burst the load
-/// posts before the script first runs, which two drains deliver (1545, 2204).
-/// `drive_region_start` calls this at a handler start of a drive whose work is
-/// a posted event, and not at a resume and not in an open drive. `used` is
+/// the wake of a sleeping handler and nowhere for a start the two drains
+/// deliver (1545, 2204) — which is every handler of the load's start burst
+/// but its first, and every handler but the first of a state change.
+/// `drive_region_start` calls this at a handler start the pin reaches with the
+/// script Waiting: the drive's first start while no handler is in flight, and
+/// the first handler of a state change, which `StateChangePrep` leaves Waiting
+/// (RuntimeState.cs 529). Not at a resume, and not at a start a drain
+/// delivers. `used` is
 /// `Script::getUsedMemory` read at that instant, the same counter
 /// `ll.GetUsedMemory` answers; the fold is Rust's, on the session's runtime
 /// mark, and the entry keeps nothing.
@@ -12686,6 +12690,15 @@ struct RegionSession {
     bool finished = false;
     // The slice cap stopped a drive with work left.
     bool more = false;
+    // A reset reloaded the default state inside its drive and left the fresh
+    // `state_entry` pending for the next one (Q509b). The pin's `Reset` sets
+    // the run state `Running` (`RuntimeState.cs` 413 at Pin10) and `ResetNow`
+    // posts the fresh event into the pending queue
+    // (`PhloxExecutionScheduler.cs` 859-885), so the pin's next pop queues it
+    // and `DeliverNextQueuedEvent` delivers it with no sample: the drive's
+    // boundary flag starts false for that one drive, where a handler in flight
+    // is not what makes it false. Cleared by the drive it belongs to.
+    bool reset_pending = false;
     // The event the handler in flight was called for, so a resume's
     // completion is attributed to it.
     // A resume (no new event) keeps it: the handler in flight is still the
@@ -13350,22 +13363,47 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
     // point takes it keeps a later slice from delivering it twice; the host
     // pops or removes it from its queue on the reported outcome.
     HeadEvent head = head_in;
-    // Whether this drive's work is a posted event, which is the pin's
-    // distinction between the two places a handler starts (Q509b). The pin
-    // reaches its one sampling handler start, `StartEvent`, only from the
-    // event queue's pop for a script whose run state is `Waiting` (1847-1858);
-    // an event popped otherwise is queued (1866) and delivered later by
-    // `TransitionToWait`'s drain (1545) or `DeliverNextQueuedEvent` (2204),
-    // both of which call `DoEvent` and sample nothing. The pin's load posts
-    // its start events before the script first runs (536-583), so that whole
-    // burst is drain-delivered, and so are the open drives here:
-    // `region_open` and `region_open_document` hand the drive no head and set
-    // no posted event, a fresh start's queue being the engine's own pending
-    // bits. A head or a posted event is the pop's work. Read once before the
-    // loop, because a slice that delivers either clears it: the flag is about
-    // the drive, not the slice.
-    const bool posted_drive =
-        head_in.kind != FERROAN_HEAD_NONE || session.posted_owed;
+    // Whether the pin's event queue reaches this script's next handler start
+    // through `StartEvent`, the one place it folds the profiler peak (Q509b).
+    // The pin's test is the script's run state at the pop
+    // (`ProcessEventQueue`, PhloxExecutionScheduler.cs 1847-1858 at Pin10):
+    // `Waiting` starts the handler and samples (3138-3147, the call commented
+    // `// Event boundary`), anything else is `QueueEvent`'d (1866-1868) and
+    // delivered later by `TransitionToWait`'s drain (1542-1545) or
+    // `DeliverNextQueuedEvent` (2203-2204), both of which call `DoEvent` and
+    // sample nothing. `DoEvent` sets `Running` (RuntimeState.cs 467), so one
+    // pop of a pass starts the handler and every later pop of that pass
+    // queues: the load's own burst, posted before the script first runs
+    // (536-583), starts with one sampling handler and drains the rest.
+    //
+    // The flag is this drive's own and moves the way the pin's run state does.
+    // It is not latched for the drive from the head or the posted event it was
+    // entered with, because the pin's rule is the run state at the pop and not
+    // which drive the handler happens to share:
+    //
+    //   * true at entry while the pin would find `Waiting` and this drive's
+    //     first pick is the queue's pop. Two things make it false instead. A
+    //     handler in flight: a drive handed a head while one is, the pin having
+    //     queued that event against `Running` or `Sleeping` (1866-1868) and
+    //     delivering it from a drain. And a reset the previous drive ran: the
+    //     shim's arm reloaded the default state and left the fresh
+    //     `state_entry` pending, and the pin's `Reset` set `Running`
+    //     (RuntimeState.cs 413) with that event posted into the pending queue
+    //     (`PhloxExecutionScheduler.cs` 859-885), so its pop queues and
+    //     `DeliverNextQueuedEvent` delivers it unsampled.
+    //   * consumed by the start that samples, because `DoEvent` sets
+    //     `Running`, so the next start of this drive is a drain's.
+    //   * re-armed when a handler completes with a state change, below: the
+    //     pin's `StateChangePrep` sets `Waiting` (RuntimeState.cs 529) and
+    //     `OnStateChange` posts STATE_EXIT and STATE_ENTRY
+    //     (PhloxExecutionScheduler.cs 3082-3112), so the next pop starts the
+    //     first of them and samples — with no `state_exit` handler that first
+    //     one is the new state's `state_entry`.
+    //   * not re-armed on an ordinary completion: the pin's completion goes
+    //     through `TransitionToWait`, whose drain samples nothing.
+    const bool reset_pending = session.reset_pending;
+    session.reset_pending = false;
+    bool start_event_pending = !script->isHandlerActive() && !reset_pending;
     // Whether a head delivered a CHANGED this drive (Q507): the Changed arm
     // then pushes the head's mask, where a start-posted changed pushes
     // `session.change`. Set once at the delivery and read once by the arm —
@@ -13735,25 +13773,29 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             // commented `// Event boundary` at 3143). This is the one place a
             // new handler starts — the dispatch below runs `callEventHandler`
             // exactly when `event` is not None and `resumeEventHandler` when it
-            // is — so a drive that starts several handlers folds between them,
-            // and a resume folds nothing, as the pin's does not. The reading is
-            // the engine's own counter at this instant, before the handler
-            // runs; a sample taken where Rust enters a drive would be one
-            // reading per drive however many handlers it starts, and would
-            // read a sleep's wake high the pin never folds.
+            // is — and a resume is not in this branch at all, so it folds
+            // nothing, as the pin's does not. The reading is the engine's own
+            // counter at this instant, before the handler runs; a sample taken
+            // where Rust enters a drive would be one reading per drive however
+            // many handlers it starts, and would read a sleep's wake high the
+            // pin never folds.
             //
-            // And only where the drive's work is a posted event, `posted_drive`
-            // above: the pin's one sampling start is reached from the queue's
-            // pop and not from a drain, so an open drive — a load's own burst,
-            // which the pin posts before the script first runs and delivers
-            // from the queue — folds nothing between its handlers. That is what
-            // the recording witnesses. Its `state_entry` turns profiling on and
-            // stores a large global, its `changed`, the second handler of the
-            // same drive, drops it and reads, and the pin answers the peak with
-            // nothing stored; a sample here whatever the drive answers `vrose`
-            // for that line and the replay of the fixture goes red on it.
-            if (posted_drive) {
+            // And only where `start_event_pending` above says the pin reaches
+            // this start from the queue's pop and not from a drain, so a drive
+            // that starts several handlers folds at the one the pop starts and
+            // drains the rest. The recording witnesses the drain half of that:
+            // its `sp_drop` line is an open drive's second handler, the load's
+            // `changed` after the `state_entry` that turned profiling on and
+            // stored a large global, and the pin answers the peak with nothing
+            // stored. A sample here at every handler start answers `vrose` for
+            // that line and the replay of the fixture goes red on it. The other
+            // half is a state change out of that same open drive: the pin's
+            // `StateChangePrep` leaves the script `Waiting` and the next pop
+            // starts the new state's first handler through `StartEvent`, so
+            // that start folds the global the change was made from.
+            if (start_event_pending) {
                 ferroan_sample_memory_peak(script->getUsedMemory());
+                start_event_pending = false;
             }
         }
         // The slice runs under the work clock (Q630a): this slice's own
@@ -13963,6 +14005,13 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             // (703). Q809's review FIX.
             ferroan_scene_end_permissions();
             session.record.reset = true;
+            // The fresh `state_entry` this reload left pending is the next
+            // drive's first pick, and the pin reaches it from a drain and not
+            // from its pop: `Reset` set `Running` (RuntimeState.cs 413) and
+            // `ResetNow` posted the event into the pending queue
+            // (PhloxExecutionScheduler.cs 859-885 at Pin10). The next drive
+            // reads and clears this (Q509b).
+            session.reset_pending = true;
             // The reset reloaded the default state, which zeroes the sleep
             // (Script.cpp loadDefaultState): no host sleep stands, and the
             // marker that stood for it does not either (Q630a).
@@ -14034,6 +14083,19 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 session.record.state_exit_dropped = 1;
             }
             session.record.state_changed = 1;
+            // The pin's `StateChangePrep` ran inside the handler that asked for
+            // the change and set the run state `Waiting` (RuntimeState.cs 520-
+            // 538, the assignment at 529), and `OnStateChange` posted STATE_EXIT
+            // and STATE_ENTRY above it (PhloxExecutionScheduler.cs 3082-3112).
+            // So the next pop of the queue finds `Waiting` and starts the first
+            // of those two through `StartEvent`, which samples (1847-1858,
+            // 3138-3147); the second is queued behind it, because that start's
+            // `DoEvent` set `Running` (RuntimeState.cs 467). Re-arm the drive's
+            // flag here: the change begins in an open drive as much as in a
+            // posted one, and the pin's rule is the run state at the pop. The
+            // flag goes again at the first of the two starts and not at the
+            // second, so only the one the pin starts is folded.
+            start_event_pending = true;
         }
         if (result.status == HandlerRunStatus::Ok || result.status == HandlerRunStatus::StateChange) {
             // The document's globals are placed here, after the staged

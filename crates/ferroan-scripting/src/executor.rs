@@ -6862,10 +6862,14 @@ pub unsafe extern "C" fn ferroan_get_sp_max_memory(used: c_int) -> c_int {
 /// `PhloxExecutionScheduler.cs` 3143 at Pin10 `7dbaf74dd6` — and `StartEvent`'s
 /// one call site is the event queue's pop for a script whose run state is
 /// `Waiting` (1847-1858), so the pin folds for a delivered event, and folds
-/// nowhere on the wake of a sleeping handler and nowhere for the start burst a
-/// load posts before the script first runs, which two drains deliver (1545,
-/// 2204). The drive calls this at a handler start of a drive whose work is a
-/// posted event, and not at a resume and not in an open drive.
+/// nowhere on the wake of a sleeping handler and nowhere for a start the two
+/// drains deliver (1545, 2204) — which is every handler of the start burst a
+/// load posts before the script first runs but its first, and every handler of
+/// a state change but the one `StateChangePrep` leaves `Waiting` for
+/// (`RuntimeState.cs` 529). The drive calls this at a handler start the pin
+/// reaches with the script `Waiting`: its first start while no handler is in
+/// flight, and the first handler of a state change. Not at a resume, and not
+/// at a start a drain delivers.
 ///
 /// The drive is the only place that can take the reading: a sample taken when
 /// Rust enters a drive is one reading per drive, and one drive starts several
