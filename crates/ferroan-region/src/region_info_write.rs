@@ -3066,6 +3066,50 @@ mod tests {
         .expect("the worker reached its fan-out")
     }
 
+    /// How long a test waits for the frame's coarse gate to send its one packet.
+    ///
+    /// The gate runs every `COARSE_EVERY_FRAMES` frames, which at `FRAME_TIME`
+    /// is a little over four seconds, and a viewer attached after a beat waits
+    /// for the next one. The bound is on this repository's own frame loop and
+    /// not on anything from outside, so it is generous rather than tight.
+    const GATE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+    /// Everything on `feed` up to and including the frame's coarse gate's one
+    /// packet, taken off the feed.
+    ///
+    /// `SendCoarseLocations` runs on the frame thread every
+    /// `COARSE_EVERY_FRAMES` frames and goes to every viewer whose circuit is
+    /// open; for a viewer with no presence the gate's list of roots is empty, so
+    /// `CoarseState::packet` answers with one empty `CoarseLocations` and then
+    /// suppresses itself for as long as that list stays empty. Taking that
+    /// packet off the feed *before* a write is posted is what separates the
+    /// frame's periodic delivery from the write's own: from then on the gate is
+    /// silent, so anything left on the feed was sent by something else.
+    ///
+    /// Waiting the gate out and then forbidding the rest is the only isolation
+    /// this feed allows. `AvatarPackets::push` lets a new coarse packet replace
+    /// one still waiting at the back of the queue, so a broadcast in a write's
+    /// tail and the gate's own packet coalesce into one and no count of packets
+    /// can tell them apart; only the order in time can.
+    async fn take_through_the_gate_packet(
+        feed: &ferroan_scene::terse::ViewerFeed,
+    ) -> Vec<AvatarPacket> {
+        tokio::time::timeout(GATE_WAIT, async {
+            loop {
+                let pushed: Vec<AvatarPacket> = feed.take_avatar_packets(usize::MAX);
+                if pushed
+                    .iter()
+                    .any(|packet| matches!(packet, AvatarPacket::Coarse(_)))
+                {
+                    break pushed;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the frame's coarse gate never sent its one packet")
+    }
+
     /// A (260) terrain packet end to end through the worker (Q621): the blocks
     /// land on the frame's live terrain, `Save()` (681, 710) puts them on the
     /// stored row, and every open viewer is offered a `RegionHandshake`
@@ -3919,6 +3963,32 @@ mod tests {
             .unwrap();
         assert_ne!(before.covenant, Uuid::from_u128(0x72401));
 
+        // The frame's periodic delivery is taken off the feed first, before the
+        // write is posted, and it is exactly one empty packet: the gate's one
+        // and only send while its list of roots stays empty. Nothing else may be
+        // here, and what the write's tail owes is asked of the feed below, after
+        // this drain, where the gate can no longer answer for it.
+        let gate = take_through_the_gate_packet(&feed).await;
+        assert_eq!(
+            gate.len(),
+            1,
+            "the frame's coarse gate left {} packet(s) on the feed beside its own \
+             one, and it sends one and then suppresses itself while its list of \
+             roots is empty",
+            gate.len()
+        );
+        let AvatarPacket::Coarse(locations) = &gate[0] else {
+            panic!(
+                "the frame's coarse gate sent {:?}, not a coarse location",
+                gate[0]
+            );
+        };
+        assert!(
+            locations.locations.is_empty(),
+            "the frame's coarse gate named a location for a viewer with no \
+             presence: {locations:?}"
+        );
+
         let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
         let _worker = spawn_write_worker(
             Arc::clone(&frame),
@@ -3960,53 +4030,33 @@ mod tests {
              would have run, not the seed's"
         );
 
-        // Nobody was pushed by the write: the only packet on the feed is the one
-        // the frame's own gate sends, it is the frame's and not the write's, and
-        // nothing else arrived. `SendCoarseLocations` runs on the frame thread
-        // every `COARSE_EVERY_FRAMES` frames, which at `FRAME_TIME` is a little
-        // over four seconds, and it goes to every viewer whose circuit is open.
-        // The viewer this test opens has no presence, so the gate's list of roots
-        // is empty and `CoarseState::packet` answers with one empty
-        // `CoarseLocations` and then suppresses itself for as long as that list
-        // stays empty. The poll above waits on the worker's row and not on the
-        // gate, so on a host busy enough for that poll to outlast one gate the
-        // feed carries the gate's packet beside whatever the write left, and
-        // asking for an empty feed reddened on the host's clock and not on the
-        // write.
+        // Nobody was pushed by the write, and this says it exactly. The gate's
+        // one packet was taken off the feed above, before this write was posted,
+        // and from then on the gate sends nothing at all while its list of roots
+        // stays empty, so the feed holds nothing now: what arrived between that
+        // drain and this one arrived because of the write. The window is inside
+        // the one the row poll above spans, so a host busy enough to outlast a
+        // gate period reddens neither — the gate had already spent itself before
+        // the write existed.
         //
-        // What the write's tail owes is asked exactly and not weakened: no packet
-        // arrived that the gate does not send, the gate sent at most the one it
-        // can send while its list of roots is empty, and that one names no
-        // location, since there is no presence here to name one for. The write's
-        // tail never reaches the gate — the covenant request the frame answers is
-        // two assignments and a reply — so a fan-out of any other kind, a second
-        // one, or one that names a location is the write's and this test sees it.
+        // A broadcast in the write's own tail cannot hide in the gate's packet
+        // either. `AvatarPackets::push` lets a new coarse packet replace one
+        // still waiting at the back of the queue, so the two would coalesce into
+        // one and no count of packets could tell them apart; the drain above took
+        // the queue empty, so a coarse packet here is the write's and not the
+        // frame's. The pin's tail is `Save()` then `TriggerRegionInfoChange()`
+        // (`EstateManagementModule.cs` 795-796), whose broadcaster walks scene
+        // presences (`Scene.cs` 1804); the covenant request the frame answers is
+        // two assignments and a reply, so anything here is a fan-out this row did
+        // not authorize.
         let pushed: Vec<AvatarPacket> = feed.take_avatar_packets(usize::MAX);
-        let gate = pushed
-            .iter()
-            .filter(|packet| matches!(packet, AvatarPacket::Coarse(_)))
-            .count();
-        let fan_out = pushed.len() - gate;
-        assert_eq!(
-            fan_out, 0,
-            "viewers already in the region are not pushed: {fan_out} packet(s) \
-             the frame's coarse gate does not send"
-        );
         assert!(
-            gate <= 1,
-            "the frame's coarse gate sent {gate} packets, and it sends one and \
-             then suppresses itself while its list of roots is empty"
+            pushed.is_empty(),
+            "the covenant write pushed {} packet(s) to a viewer already in the \
+             region, after the frame's coarse gate had sent its one empty packet \
+             and suppressed itself: {pushed:?}",
+            pushed.len()
         );
-        for packet in &pushed {
-            let AvatarPacket::Coarse(locations) = packet else {
-                continue;
-            };
-            assert!(
-                locations.locations.is_empty(),
-                "the frame's coarse gate named a location for a viewer with no \
-                 presence: {locations:?}"
-            );
-        }
 
         // The (203) reply reads the same model the write moved: the stored
         // id, the stamp, and the estate's fresh defaults.
