@@ -128,8 +128,16 @@ async fn copy_job(
         action,
         destination,
         groups,
+        named_item,
     } = job;
-    let bundles = ferroan_scene::plan_bundles(agent, action, destination, groups, propagate);
+    let bundles = ferroan_scene::plan_bundles_named(
+        agent,
+        action,
+        destination,
+        groups,
+        propagate,
+        named_item,
+    );
     let store_deletes = store_delete_ids(action, &bundles);
     for bundle in &bundles {
         if !copy_bundle(bundle, agent, action, frame, destination, inventory, assets).await {
@@ -252,7 +260,11 @@ async fn copy_bundle(
         .map(|elapsed| elapsed.as_secs() as i32)
         .unwrap_or(0);
     let mut item = InvItem {
-        id: Uuid::new_v4(),
+        // `CreateItemForObject` 881: `ID = UUID.Random()`. The attachment copy
+        // is the one admission whose caller already holds the id
+        // (`AttachmentsModule.cs` 1204–1205), and the item carries it, so the
+        // group's `FromItemID` and the row it names are one id and not two.
+        id: bundle.item_id.unwrap_or_else(Uuid::new_v4),
         asset_id: asset.id,
         folder,
         name: bundle.root.name.clone(),
@@ -542,6 +554,8 @@ mod tests {
             // A take's item owner is the taker; the delete test below moves
             // it to the object owner.
             item_owner: Uuid::from_u128(1),
+            // No admission but the attachment copy names its item.
+            item_id: None,
         }
     }
 
@@ -948,6 +962,50 @@ mod tests {
         assert_ne!(id, Uuid::nil());
         assert_eq!(asset_id, stored.asset.id);
         assert!(item["CreationDate"].parse::<i64>().unwrap() > 0);
+    }
+
+    /// The id an attachment copy's row carries (Q512): the frame names the item
+    /// before it enqueues the job and writes the same name into the group's
+    /// `FromItemID`, because `AttachmentsModule.cs` 1204-1205 reads `items[0].ID`
+    /// off the copy the worker made and puts that id on the group — and the
+    /// worker has no channel back to the frame (D6), so the name travels in the
+    /// job. The row below is therefore the row the group names, and a job that
+    /// lost its name would store a `Uuid::new_v4()` no group mentions, which the
+    /// 844-846 guard reads as a temporary wear and refuses to lift.
+    #[tokio::test]
+    async fn the_attachment_copy_stores_the_row_the_job_named() {
+        let (base, services) = mock_services(
+            MockMode::Normal,
+            Uuid::from_u128(0x10),
+            Uuid::from_u128(0x20),
+        )
+        .await;
+        let (inventory, assets) = mock_clients(&base);
+        let named = Uuid::from_u128(0x5120_0700);
+        copy_job(
+            TakeJob {
+                agent: Uuid::from_u128(1),
+                action: DerezAction::TakeCopy,
+                destination: Uuid::nil(),
+                groups: vec![root_group(700, 1)],
+                named_item: Some(named),
+            },
+            &inventory,
+            &assets,
+            None,
+            &test_frame(),
+            false,
+        )
+        .await;
+
+        let adds = services.bodies("ADDITEM");
+        assert_eq!(adds.len(), 1, "the named copy stored no row");
+        let item = item_fields(&adds[0]);
+        assert_eq!(
+            item.get("ID").map(String::as_str),
+            Some(named.to_string().as_str()),
+            "the row carries the id the caller named"
+        );
     }
 
     /// A folder lookup that finds nothing leaves the packet's destination as
@@ -1596,6 +1654,7 @@ mod tests {
                 },
                 destination: Uuid::nil(),
                 groups: vec![root],
+                named_item: None,
             })
             .await
             .unwrap();

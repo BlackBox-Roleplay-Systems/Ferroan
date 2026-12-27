@@ -28,18 +28,10 @@
 //! whole kill shout — the one place the asset key is visible, and the reason the
 //! ids are pinned at all.
 //!
-//! Three of the twenty-six are not driven, and [`OA_UNDRIVEN`] names each with
-//! its reason. Two of them, `allow-drop-ground` and `allow-drop-at`, are not
-//! driven because of a divergence and not because of the rig: their script wears
-//! its own object with `osForceAttachToAvatar`, and that wear reaches the pin's
-//! `CopyToInventory(TakeCopy, …)` and leaves `FromItemID` set, while Ferroan's
-//! wear writes no from-item on this path — the Q571c gap named above. The pin's
-//! own temp guard at `AttachmentsModule.cs` 844-846 reads that nil and refuses
-//! the drop, so on Ferroan the object stays worn where the pin rezzes it on the
-//! ground. A test that drove those two would be red against Ferroan's gap, and
-//! `AGENTS.md` section 7 asks for the gap to be named rather than worked around.
+//! One of the twenty-six is not driven, and [`OA_UNDRIVEN`] names it with its
+//! reason.
 //!
-//! The third, `allow-detach-present`, is not driven for a divergence in the
+//! `allow-detach-present` is not driven for a divergence in the
 //! scripts' fate rather than any gap. The section ends with the pin's module
 //! taking the group out of the scene inside the call (`group gone`, `script
 //! gone`): the temp branch at `AttachmentsModule.cs` 932 deletes the object
@@ -65,13 +57,16 @@
 //! full: a strided pair per entry, the point named twice answered twice, and a
 //! float or an unparseable text each carrying its own pair.
 //!
-//! The group's own inventory item is a deliberate divergence and not a guess.
+//! The group's own inventory item is half a fix and half a divergence.
 //! `osForceAttachToAvatar` and the plain drop wear with `addToInventory: true`
 //! and a nil from-item, which reaches the pin's `CopyToInventory(TakeCopy, …)`
 //! and leaves `FromItemID` and `LastAttachPoint` set to values the copy path
-//! invents. Ferroan does not write either field on this path; Q571c owns the
-//! gap. The recording keeps `last` and `fromitem` because they are what the pin
-//! did, and this replay does not compare them.
+//! invents. Ferroan names the id its copy worker carries and writes it into the
+//! group at 1205 as the pin does, so `fromitem` is compared as a role and the
+//! two drop sections are driven; `LastAttachPoint` is still not written, because
+//! that write belongs to the copy's own `CopyBundleToInventory` leg and Q571c
+//! owns it. The recording keeps `last` because it is what the pin did, and this
+//! replay does not compare it.
 
 use super::*;
 use ferroan_scripting::{RegionNote, SceneBridge, StartRouting};
@@ -134,7 +129,7 @@ const OA_GATE_SECTIONS: usize = 16;
 
 /// The recording's keys, the ones this replay compares against what Ferroan's
 /// own run left behind.
-const OA_COMPARED: [&str; 23] = [
+const OA_COMPARED: [&str; 24] = [
     "pin",
     "point",
     "drop-at",
@@ -157,18 +152,15 @@ const OA_COMPARED: [&str; 23] = [
     "group avatar",
     "group pos",
     "group rot",
+    "group fromitem",
     "state",
 ];
 
 /// The recording's keys this replay does not compare, each with its reason.
-const OA_SKIPPED: [(&str, &str); 7] = [
+const OA_SKIPPED: [(&str, &str); 6] = [
     (
         "group last",
         "the pin's copy path invents `LastAttachPoint` on an `addToInventory` wear with a nil from-item; Ferroan does not write it and Q571c owns that gap",
-    ),
-    (
-        "group fromitem",
-        "the same copy path invents `FromItemID` with a random id, so the recording keeps it by role and Ferroan writes no counterpart",
     ),
     (
         "group gone",
@@ -195,20 +187,10 @@ const OA_SKIPPED: [(&str, &str); 7] = [
 /// The sections this replay does not drive, each with its reason. The header
 /// carries the long form; this is the list the two drive tests read, so a
 /// section cannot quietly stop being driven.
-const OA_UNDRIVEN: [(&str, &str); 3] = [
-    (
-        "allow-drop-ground",
-        "the script's own attach writes no from-item on Ferroan's path, so the pin's guard at `AttachmentsModule.cs` 845 refuses on this side and the object stays worn, where the section records it landed at `worn 0` — the Q571c gap",
-    ),
-    (
-        "allow-drop-at",
-        "the same wear and the same refusal on Ferroan's side, on the positioned drop",
-    ),
-    (
-        "allow-detach-present",
-        "the pin's script dies with the group saying only `after 1`, where Ferroan's detach stops none, so the two runs cannot be compared — see the header",
-    ),
-];
+const OA_UNDRIVEN: [(&str, &str); 1] = [(
+    "allow-detach-present",
+    "the pin's script dies with the group saying only `after 1`, where Ferroan's detach stops none, so the two runs cannot be compared — see the header",
+)];
 
 /// Why one section is not driven, or `None` where this replay drives it.
 fn oa_undriven(name: &str) -> Option<&'static str> {
@@ -220,8 +202,8 @@ fn oa_undriven(name: &str) -> Option<&'static str> {
 
 // ── The recording ────────────────────────────────────────────────────────────
 
-/// The group's own facts, as the pin's `SceneObjectGroup` answered them. The two
-/// keys this replay does not compare are checked where the line is read and not
+/// The group's own facts, as the pin's `SceneObjectGroup` answered them. The one
+/// key this replay does not compare is checked where the line is read and not
 /// stored, so a skip here is a decision and not an unread field.
 #[derive(Default, Clone)]
 struct OaGroup {
@@ -229,6 +211,12 @@ struct OaGroup {
     avatar: Uuid,
     pos: [f32; 3],
     rot: [f32; 4],
+    /// The pin's `FromItemID` role: `false` for its `zero` and `true` for its
+    /// `set`. The recording carries the role and not the id, because the id the
+    /// copy invents is the pin's own random one; the role is what the two
+    /// ground-drop doors read at `AttachmentsModule.cs` 844-846, and comparing
+    /// it is what witnesses a wear that named its item.
+    fromitem: bool,
 }
 
 /// One recorded section. `Clone` is the local drives below', which build one
@@ -526,13 +514,15 @@ fn oa_recording() -> (OaRecording, Vec<&'static str>) {
                             f32::from_bits(oa_parse_word(fields[11], "group rot z")),
                             f32::from_bits(oa_parse_word(fields[12], "group rot w")),
                         ],
+                        fromitem: fields[16] == "set",
                     });
-                    // `last` and `fromitem` are read here and not stored: the
-                    // pin's copy path invents both on an `addToInventory` wear
-                    // with a nil from-item, Ferroan writes neither, and Q571c
-                    // owns that gap. The role vocabulary is checked so a
-                    // recording that grew a third role reddens rather than being
-                    // quietly skipped.
+                    // `last` is read here and not stored: the pin's copy path
+                    // invents `LastAttachPoint` on an `addToInventory` wear with
+                    // a nil from-item, Ferroan writes no counterpart, and Q571c
+                    // owns that gap. `fromitem` is stored and compared, because
+                    // its role is what the ground doors read. The role vocabulary
+                    // is checked so a recording that grew a third role reddens
+                    // rather than being quietly skipped.
                     assert!(
                         matches!(fields[16], "zero" | "set"),
                         "the recording's fromitem role {:?} is neither zero nor set",
@@ -770,12 +760,15 @@ fn oa_install_module(scene: &mut Scene) {
 /// gate the section's own `[OSSL]` keys build, both seated agents and the
 /// attachments module.
 ///
-/// `from_item` is the group's inventory item, which the pin's inventory wear
-/// writes at `AttachmentsModule.cs` 725-726 and 1205 and Ferroan's attach path
-/// does not. Every recorded section passes the nil, which is what its own
-/// script's `osForceAttachToAvatar` leaves and what makes the ground door's
-/// 845 refusal the reason two of them are undriven; the local drives below pass
-/// the item the rig's wear seated, so the door runs its landing.
+/// `from_item` is the item id in the group's row. The local drives below pass
+/// the item the rig's wear seated, so the ground door runs its landing on a row
+/// that already carries one; every recorded section passes the nil, which is
+/// what the pin's row holds at the moment its script runs, because the pin's
+/// 1205 write is the attach's own inventory copy and not something the wear
+/// brought. On Ferroan that copy's write lands as the `from_item_named` overlay
+/// (`StoredScene::set_from_item`) rather than in the row, the admitted row being
+/// immutable, so what the two ground doors read at 844-846 on a recorded section
+/// is the id the copy minted and not the nil the row arrived with.
 fn oa_scene(
     recording: &OaRecording,
     section: &OaSection,
@@ -840,10 +833,19 @@ fn oa_scene(
     scene
 }
 
-/// Wear the section's object the way the rig wears it: silently, at Chest, and
-/// with the wear's own inventory item and asset ids standing in for the copy
-/// path's. Those two ids are not compared — the recording keeps `fromitem` by
-/// role and this replay does not read it back.
+/// Wear the section's object the way the rig wears it: through the pin's own
+/// door, `AttachmentsModule.AttachObject` (594-601), silently, at Chest, with
+/// `append` false and `addToInventory` on an inventory wear and off on a temp
+/// one (`OsslAttach.cs` 699-706). The wear rides the door the viewer's packet
+/// and the script's call ride, so an inventory wear runs 725-726's copy here as
+/// it runs there and the group carries the item the pin's rig carried, which is
+/// the `fromitem set` the one inventory section records.
+///
+/// The appearance row a **temp** wear leaves is written by hand below. The pin
+/// writes none for one — 725-726 is the only writer and a temp wear skips it —
+/// and the recording carries no appearance field, so this is the seat's half of
+/// Ferroan's `detach_attachment` having something to lift and not a comparison;
+/// its two ids are the rig's own and stand in for the copy path's.
 fn oa_wear(
     scene: &mut Scene,
     recording: &OaRecording,
@@ -853,9 +855,17 @@ fn oa_wear(
 ) {
     let point = u8::try_from(recording.chest)
         .unwrap_or_else(|error| panic!("the recording's Chest point is out of range: {error}"));
-    scene
-        .add_attachment(recording.wearer, root, point)
-        .unwrap_or_else(|| panic!("the {} section's pre-wear did not seat", section.name));
+    let add_to_inventory = section.pre_wear == "inventory";
+    assert!(
+        scene.attach_object(recording.wearer, root, point, true, add_to_inventory, false),
+        "the {} section's pre-wear did not seat",
+        section.name
+    );
+    if add_to_inventory {
+        // 725-726's copy ran and 755's appearance write went with it, so the row
+        // is the module's and not the rig's.
+        return;
+    }
     let avatar = scene
         .presences
         .get_mut(&recording.wearer)
@@ -1104,6 +1114,33 @@ fn oa_compare_pos(what: &str, section: &str, got: [f32; 3], want: [f32; 3]) {
     }
 }
 
+/// How far one point is from another: the one fact about a landing a door
+/// computes that the fixture is able to witness.
+fn oa_reach(from: [f32; 3], to: [f32; 3]) -> f32 {
+    let offset = [from[0] - to[0], from[1] - to[1], from[2] - to[2]];
+    offset.iter().map(|axis| axis * axis).sum::<f32>().sqrt()
+}
+
+/// Whether the section's landing is the one a door computes rather than the one
+/// a script names: `allow-drop-ground` runs `osForceDropAttachment`
+/// (`LSLSystemAPI.cs` 13027-13034), which takes no position and hands the no-position ground door
+/// `AttachmentsModule.cs` 818-824's `(2.5, 0, 0)` by the wearer's rotation plus
+/// the wearer's absolute position.
+///
+/// The recording carries the wearer's position and **not** the wearer's
+/// rotation, and the two sides do not agree on the second. Every worn section in
+/// the file records `pos 12.5 46 23`, which is `OsslWearerAt` exactly, so the
+/// pin's presence had not moved by the time its group was read; the landing's
+/// own 2.43 degrees off +X is therefore the rotation the presence carried into
+/// the pump, and nothing in the recording names it. Ferroan's replay seats its
+/// wearer at identity, as this row's landing tests have always done, so the
+/// direction is not reproducible from the fixture and the reach is what it
+/// witnesses. `allow-drop-at` names its landing in the script and is compared
+/// axis by axis, where it matches exactly.
+fn oa_landing_computed(name: &str) -> bool {
+    name == "allow-drop-ground"
+}
+
 /// Compare two recorded rotations, within a slack far tighter than any real
 /// disagreement and loose enough to survive a last-bit difference.
 fn oa_compare_rot(what: &str, section: &str, got: [f32; 4], want: [f32; 4]) {
@@ -1186,7 +1223,18 @@ fn oa_compare(recording: &OaRecording, section: &OaSection, scene: &Scene, root:
             None,
             "the {name} section left the group on a wearer and the pin recorded nobody"
         );
-        oa_compare_pos("group pos", name, view.part.group_position, want.pos);
+        if oa_landing_computed(name) {
+            // The reach from the wearer and not the axes: `oa_landing_computed`
+            // names why the direction is not in the fixture.
+            let want_reach = oa_reach(want.pos, recording.wearer_at);
+            let got_reach = oa_reach(view.part.group_position, recording.wearer_at);
+            assert!(
+                (got_reach - want_reach).abs() <= OA_POS_TOL,
+                "the {name} section landed {got_reach} from its wearer and the pin recorded {want_reach}"
+            );
+        } else {
+            oa_compare_pos("group pos", name, view.part.group_position, want.pos);
+        }
         oa_compare_rot("group rot", name, view.part.rotation, want.rot);
     } else {
         assert_eq!(
@@ -1204,6 +1252,22 @@ fn oa_compare(recording: &OaRecording, section: &OaSection, scene: &Scene, root:
         // `group rot` are compared only where the group ended on the ground.
         // Q571c owns the inventory side of the same wear.
     }
+
+    // The pin's `FromItemID` role, in either state. The id itself is the copy's
+    // own random one and the recording keeps the role, which is what the two
+    // ground-drop doors read at `AttachmentsModule.cs` 844-846: a wear that
+    // named its item can be dropped and one that named none cannot. Ferroan's
+    // wear names the id it hands the copy worker
+    // (`crate::take::TakeJob::named_item`) and writes it into the group at 1205,
+    // so the role agrees on both sides and a wear that stopped naming one
+    // reddens here rather than only in a unit test of its own.
+    let from_item = scene.objects.group_meta(root).0;
+    assert_eq!(
+        !from_item.is_nil(),
+        want.fromitem,
+        "the {name} section left the group's from-item {from_item} and the pin recorded it {}",
+        if want.fromitem { "set" } else { "zero" }
+    );
 
     // The run state: `Killed` is the gate's refusal and `Waiting` is the script
     // reaching its last say and holding.
@@ -1436,8 +1500,8 @@ fn ossl_attach_recording_ties_to_the_pin() {
     }
     assert_eq!(
         OA_SECTIONS.len() - OA_UNDRIVEN.len(),
-        23,
-        "this replay drives twenty-three sections and the set now yields a different number"
+        25,
+        "this replay drives twenty-five sections and the set now yields a different number"
     );
 }
 
@@ -1522,16 +1586,17 @@ fn ossl_attach_allowed_sections_run() {
 
 // ── The landings and the inventory door ──────────────────────────────────────
 //
-// The twenty-three driven sections above stop short of every door. Two of the
-// three undriven ones — `allow-drop-ground` and `allow-drop-at` — stop at the
-// ground door's zero-`FromItemID` refusal at `AttachmentsModule.cs` 845, because
-// the wear both record is the script's own `osForceAttachToAvatar` and Ferroan's
-// attach path writes no from-item, the Q571c divergence; `allow-detach-present`
-// stops at the scripts' divergent fate the header names; and no section at all
-// grants `osForceDropAttachmentAt`, so its two shipped sections reach that
-// handler only as far as its gate. A swapped position and rotation, a wrong
-// argument slot, or a door handed the wrong subject would therefore have matched
-// all of them.
+// The twenty-five driven sections above reach the ground door twice, and only
+// twice: `allow-drop-ground` and `allow-drop-at` each drop the object their own
+// script wore, so each ends on the ground and each compares a landing — the
+// plain drop's 2.5 m along the wearer's +X and the positioned drop's two
+// literals. What no recorded section reaches is a grant of its own.
+// `allow-detach-present`, the one undriven section, stops at the scripts'
+// divergent fate the header names, and no section at all grants
+// `osForceDropAttachmentAt`, so its two shipped sections reach that handler only
+// as far as its gate. A swapped position and rotation, a wrong argument slot, or
+// a door handed the wrong subject would therefore still have matched every grant
+// the recording carries.
 //
 // These five drives close that. Each wears the group through the rig with the
 // from-item the ground door accepts — the item the rig's own wear seats, which
@@ -1642,7 +1707,18 @@ fn oa_local_drive(
     section.name = name.to_string();
     section.ossl = vec![oa_allow(grant)];
     section.mask = mask;
-    section.pre_wear = "inventory".to_string();
+    // The wear kind follows the item the drive hands the row, which is the
+    // pin's own distinction at 844-846: a nil from-item is the temp wear, which
+    // 725-726 skips and which `osForceDetachFromAvatar` takes out of the scene
+    // at 930-932, and an item is the inventory wear, whose copy runs and whose
+    // landing the ground door will carry. `oa_wear` reads this to decide whether
+    // the module or the rig writes the appearance row.
+    section.pre_wear = if from_item.is_nil() {
+        "temp"
+    } else {
+        "inventory"
+    }
+    .to_string();
     let item = Uuid::from_u128(oa_script_item(index));
     let asset = Uuid::from_u128(oa_script_asset(index));
     let mut scene = oa_scene(recording, &section, item, asset, from_item);

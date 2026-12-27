@@ -1269,6 +1269,10 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             crate::take::DerezAction::Delete,
             destination_id,
             &local_ids,
+            // A packet's take or delete names no item id: the worker mints it
+            // (`CreateItemForObject` 881), as it does for every admission but
+            // the attachment copy.
+            None,
         ),
         Inbound::DeRezTake {
             agent,
@@ -1281,7 +1285,7 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             } else {
                 crate::take::DerezAction::Take
             };
-            scene.derez_objects(agent, action, destination_id, &local_ids)
+            scene.derez_objects(agent, action, destination_id, &local_ids, None)
         }
         Inbound::DeleteRights { agent, rights } => {
             if let Some(viewer) = scene.viewers.get_mut(&agent) {

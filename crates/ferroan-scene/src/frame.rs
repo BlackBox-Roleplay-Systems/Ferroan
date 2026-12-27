@@ -36995,12 +36995,17 @@ impl Scene {
     /// every copied group's store row once the copy ran
     /// (`AsyncSceneObjectGroupDeleter.cs` 131–135), as a trashed delete's row
     /// goes. The snapshot comes from `StoredScene::take_copy_prepare`.
+    ///
+    /// `named_item` is [`crate::take::TakeJob::named_item`], which the packet's
+    /// two callers never have: only the attachment copy at
+    /// `scene_attachments.rs` names the item id the group will carry.
     fn derez_objects(
         &mut self,
         agent: Uuid,
         action: crate::take::DerezAction,
         destination: Uuid,
         local_ids: &[u32],
+        named_item: Option<Uuid>,
     ) {
         let Some(rights) = self
             .viewers
@@ -37055,7 +37060,7 @@ impl Scene {
             self.send(&agent, AvatarPacket::Alert(Self::take_copy_alert(&denied)));
         }
         if !admitted.is_empty() {
-            self.enqueue_derez_copies(agent, action, destination, admitted);
+            self.enqueue_derez_copies(agent, action, destination, admitted, named_item);
         }
         // The `deleteGroups` loop runs after the enqueues, as C# orders them
         // (3015–3030), and a refused job above does not stop it.
@@ -37080,6 +37085,7 @@ impl Scene {
         action: crate::take::DerezAction,
         destination: Uuid,
         admitted: Vec<u32>,
+        named_item: Option<Uuid>,
     ) -> bool {
         // The slot is reserved before any group is copied: a full queue
         // refuses here, so a refused caller allocates nothing. The adjust's
@@ -37112,6 +37118,7 @@ impl Scene {
                 .iter()
                 .map(|(_, prepare)| prepare.group.clone())
                 .collect(),
+            named_item,
         };
         match self.take_tx.try_send(job) {
             Ok(()) => {
@@ -37387,6 +37394,7 @@ impl Scene {
             crate::take::DerezAction::Return,
             Uuid::nil(),
             admitted,
+            None,
         ) {
             ReturnOutcome::Rode
         } else {

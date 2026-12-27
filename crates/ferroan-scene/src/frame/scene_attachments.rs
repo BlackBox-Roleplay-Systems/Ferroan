@@ -1147,15 +1147,23 @@ impl Scene {
     /// `AttachmentsModule.UpdateUserInventoryWithAttachment` (748–756).
     ///
     /// 751–753's copy is Q212's take-copy, which Ferroan runs on the region's
-    /// take worker and not on this thread: `TakeJob` in
-    /// `crates/ferroan-scene/src/take.rs` carries no reply channel,
-    /// so the new item's id — which 1205 writes into `FromItemID` and 1414 puts
-    /// in the appearance record — does not come back to the frame. An object
-    /// that already carries one (it came out of the wearer's inventory) needs
-    /// no copy and its appearance write lands whole, exactly as the pin's; a
-    /// group whose `FromItemID` is nil gets the job and no appearance row, and
-    /// the gap is recorded rather than filled with an id the region never
-    /// produced.
+    /// take worker and not on this thread, so the worker cannot hand the new
+    /// item's id back (D6). The pin does not need it back: it takes the id out
+    /// of the copy's own result at 1204 and writes it into `FromItemID` at
+    /// 1205. The frame therefore names the id before the job rides and hands the
+    /// same one to the worker (`crate::take::TakeJob::named_item`), which uses
+    /// it in place of the `UUID.Random()` at `InventoryAccessModule.cs` 881. The
+    /// group and the row then carry one id, and 755's appearance write runs for
+    /// it exactly as it does for an object that arrived with one.
+    ///
+    /// What still does not come back is the item's `AssetID`, which 1414 puts in
+    /// the appearance record: the worker mints the asset on its own thread and
+    /// no reply channel reaches the frame, so the record carries a nil asset and
+    /// the `AvatarAppearance.SetAttachment` already-attached refusal
+    /// (`AvatarAppearance.cs` 661–664, whose first condition is
+    /// `!existingAttachment.AssetID.IsZero()`) never fires on a Ferroan-written
+    /// record. That half is Q571c's and stays recorded in
+    /// `docs/found/Q571c.md`.
     fn update_user_inventory_with_attachment(
         &mut self,
         agent: Uuid,
@@ -1170,12 +1178,27 @@ impl Scene {
             // with the Objects folder itself (`crates/ferroan-scene/src/take.rs`
             // 228–233), so the nil here is the packet's own zero and not a
             // folder the region resolves.
+            //
+            // 1204–1205: the id the copy makes. Naming it here is what lets the
+            // two ground-drop doors pass their nil-item guard at 844–846 on the
+            // next call — a fresh scripted attach otherwise reads as temporary
+            // and cannot be dropped. The write lands after the enqueue because
+            // the pin's 1205 runs after its copy: the asset XML the worker
+            // serializes keeps the nil the group arrived with, as the pin's
+            // does.
+            let named = Uuid::new_v4();
             self.derez_objects(
                 agent,
                 crate::take::DerezAction::TakeCopy,
                 Uuid::nil(),
                 std::slice::from_ref(&root),
+                Some(named),
             );
+            self.objects.set_from_item(root, named);
+            // 755 sits behind 752's `if` and not inside an `else`: the pin shows
+            // the attachment in the wearer's inventory for the copied id as it
+            // does for one the group arrived with.
+            self.show_attach_in_user_inventory(agent, point, named, append);
             return;
         }
         self.show_attach_in_user_inventory(agent, point, from_item, append);
