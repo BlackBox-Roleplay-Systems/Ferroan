@@ -623,6 +623,48 @@ async fn stage_environment(
                 tracing::warn!("ferroan-region: the service source was not installed: {error}");
             }
         }
+        // Q844a: the region's URL module and the source of its bridges, built
+        // and installed beside the service source and before the walk for the
+        // same reason — every started item's admission boxes its session's
+        // bridge from it, and the engine's four URL calls reach the module
+        // through that bridge (`UrlModule.cs` 223-456). The pin loads and
+        // initialises its module before `AddRegion` registers it
+        // (`RegionModulesControllerPlugin.cs` 173-184, `UrlModule.Initialise`
+        // 119-169), and the config's `resolve_url` has already run the same
+        // gates: an absent `[Network]`, no host, or a host that does not
+        // resolve each leave `enabled` false carrying the pin's own error text,
+        // and the module then denies every grant with it exactly as 227-231
+        // does — so a region with the section off installs the source and the
+        // scripts get the denial, not the absence of a module.
+        //
+        // A module the config could not open installs no source, and every
+        // session then answers the pin's no-module returns. `UrlModule::new`
+        // refuses a host over `HOST_BYTE_CAP` — which the ini can carry and the
+        // pin carries unbounded — a shard or user-agent text over
+        // `VALUE_BYTE_CAP`, and a total over `URL_CAP`; each refusal reports its
+        // own readout and the line below warns as the others do.
+        let url_module = ferroan_region::lsl_http::UrlModule::new(config.url.config.clone());
+        match url_module {
+            Ok(module) => {
+                let source =
+                    ferroan_region::url_host::RegionUrlSource::new(Arc::new(Mutex::new(module)));
+                match frame.set_url_source(Arc::new(source)) {
+                    Ok(pending) => {
+                        if let Err(error) = pending.wait().await {
+                            tracing::warn!(
+                                "ferroan-region: the URL source was not installed: {error}"
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!("ferroan-region: the URL source was not installed: {error}");
+                    }
+                }
+            }
+            Err(bound) => {
+                tracing::warn!("ferroan-region: the URL module was not opened: {bound:?}");
+            }
+        }
         // Q802: the region's saved-script store, installed beside the
         // service source and before the walk for the same reason — a
         // stop's save writes the entries into it and the next start's walk

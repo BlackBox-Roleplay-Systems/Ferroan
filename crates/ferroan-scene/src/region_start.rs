@@ -128,9 +128,11 @@
 //! Phase 5 supplies parcel script rules, the caller passes the parcel
 //! answer; the region's default is that the parcel allows the script.
 
+use std::sync::Arc;
+
 use ferroan_scripting::{
     CHANGED_REGION_START, EngineLayout, GateFacts, HostSay, ItemFacts, Refusal, RegionSink,
-    RegionStart, ScheduleError, ScriptThread, StartRouting,
+    RegionStart, ScheduleError, ScriptThread, StartRouting, UrlHost,
 };
 use uuid::Uuid;
 
@@ -395,18 +397,24 @@ impl RegionScriptOutcome {
 /// `facts` are the OSSL gate's host and item facts for the session
 /// ([`gate_facts_from`], Q347), which the script thread holds for every
 /// drive.
-/// Eleven arguments: the arrival is the fourth, the gate facts the ninth,
-/// the part local the tenth and the completion callback the eleventh, and
-/// every one of them names a different part of the frame's view of one
-/// item's start.
+/// Twelve arguments: the arrival is the fourth, the gate facts the ninth,
+/// the part local the tenth, the URL bridge the eleventh and the completion
+/// callback the twelfth, and every one of them names a different part of the
+/// frame's view of one item's start.
 ///
 /// `local` is the part's local id the frame resolved at the admission
 /// (Q372's review FIX), which the session carries for its reset's HTTP
 /// release; `None` when the scene no longer holds the part.
 ///
-/// The URL module is `None` until the region opens one with the
-/// session (P4.F3.9, Q373): the frame's starts answer the pin's no-module
-/// returns until the listener integration hands a bridge down.
+/// `url` is the session's URL bridge, which the frame boxes from the region's
+/// source over the seat the pin's `RequestURL` reads off the
+/// script's host (Q844a). `None` is the pin's no-module path: a region that
+/// installed no source — the module off, or its `[Network]` gate refused — a
+/// source that refused the seat, and a session with no root, whose group the
+/// pin would charge the URL to. The session then answers the missing-module
+/// returns (`UrlModule.cs` 227-231, 286-351) for `llRequestURL` and
+/// `llRequestSecureURL`, an empty free count and a `llReleaseURL` that removes
+/// nothing.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn decide_async(
     thread: &ScriptThread,
@@ -419,6 +427,7 @@ pub(crate) fn decide_async(
     layout: EngineLayout,
     facts: Option<GateFacts>,
     local: Option<u32>,
+    url: Option<Arc<dyn UrlHost>>,
     done: Box<dyn FnOnce(RegionScriptOutcome) + Send>,
 ) -> Result<(), ScheduleError> {
     let routing = StartRouting {
@@ -438,7 +447,7 @@ pub(crate) fn decide_async(
         routing,
         facts,
         local,
-        None,
+        url,
         Box::new(move |start| {
             let outcome = match start {
                 Ok(start) => RegionScriptOutcome::from_start(start, parcel_allows),
@@ -688,6 +697,7 @@ mod tests {
             layout(),
             Some(facts),
             None,
+            None,
             Box::new(move |outcome| {
                 let _ = tx.send(outcome);
             }),
@@ -719,6 +729,9 @@ mod tests {
             0,
             layout(),
             None,
+            None,
+            // No URL bridge: these starts are about the gate, and the pin's
+            // no-module returns are what a session with no bridge answers.
             None,
             Box::new(move |outcome| {
                 let _ = tx.send(outcome);

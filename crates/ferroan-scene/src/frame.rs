@@ -793,6 +793,15 @@ mod scene_group_title;
 // busy; the declaration and the seven dispatch arms are the whole of its edit
 // here, as Q466's and Q483's rows did.
 mod scene_forces;
+// Q844a's URL-source row (P4.33a): the region's source of URL bridges, the one
+// the frame boxes per session at a start and hands to the script thread as that
+// start's URL slot. Q445's shape and not Q445's mechanism — the bridge is a
+// start's argument and not a thread's state, so the source stays as scene state
+// and no thread-side call carries it. New methods of this row land there and not
+// in this file, which is busy; the declaration, the `Request::UrlSource` variant
+// and its dispatch arm are the whole of its edit here, as Q483's and Q490's rows
+// did.
+mod scene_url_source;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -4753,6 +4762,16 @@ pub(crate) enum Request {
         agent: Uuid,
         request: LocalTeleport,
         reply: oneshot::Sender<TeleportStored>,
+    },
+    /// The region's URL source (Q844a): the region's URL module behind one
+    /// bridge per session, held as scene state so every start after it boxes
+    /// its session's bridge over the seat the pin's `RequestURL` reads off the
+    /// script's host and hands it to the script thread as that start's URL
+    /// slot. The answer carries nothing; the arm writes the field and no thread
+    /// is reached, which is the difference from `ServiceSource` above.
+    UrlSource {
+        source: Arc<dyn ferroan_scripting::UrlHostSource>,
+        reply: oneshot::Sender<()>,
     },
     /// `Scene.m_useTrashOnDelete` (`Scene.cs` 272, `[Startup] UseTrashOnDelete`).
     UseTrashOnDelete {
@@ -13302,6 +13321,20 @@ fn answer(
                             let facts = root
                                 .as_ref()
                                 .map(|root| gate_facts_from(&part, root, &stored));
+                            // The session's URL bridge (Q844a), boxed here over
+                            // the seat the pin's `RequestURL` reads off the
+                            // script's host: the item's own id, the part it runs
+                            // in, and the root's UUID, which is the group the pin
+                            // charges the URL to (`UrlModule.cs` 243-248). A
+                            // rootless part carries the nil group and still gets
+                            // a bridge, because the pin's grant is not conditional
+                            // on a root; the facts above answer `None` there for a
+                            // different reason, being the session's host.
+                            let url = scene.url_bridge(
+                                item_id,
+                                part.uuid,
+                                root.map_or(Uuid::nil(), |root| root.uuid),
+                            );
                             let sent = decide_async(
                                 thread,
                                 item,
@@ -13313,6 +13346,7 @@ fn answer(
                                 layout,
                                 facts,
                                 local,
+                                url,
                                 Box::new(move |outcome| {
                                     if let Some(reply) = take_reply(&done) {
                                         let _ = reply.send(outcome);
@@ -13591,6 +13625,16 @@ fn answer(
             });
         }
 
+        Request::UrlSource { source, reply } => {
+            // Q844a: the region installs the source before its script walk
+            // starts an item, the window Q445's `ServiceSource` arm above
+            // documents. Unlike that arm this one reaches no thread — the
+            // bridge is a start's argument and the frame loop boxes it at each
+            // start (`Scene::url_bridge`) — so there is nothing for a script
+            // thread to refuse and nothing to warn about.
+            scene.url_source = Some(source);
+            let _ = reply.send(());
+        }
         Request::UseTrashOnDelete { use_trash, reply } => {
             scene.use_trash_on_delete = use_trash;
             let _ = reply.send(());
@@ -38195,6 +38239,7 @@ mod tests {
     mod texture_animation_replay;
     mod texture_replay;
     mod time_replay;
+    mod url_door_replay;
     mod vehicle_replay;
     mod viewer_cache_fixture;
     mod viewer_time_replay;
@@ -38332,6 +38377,7 @@ mod tests {
             health: Arc::new(crate::frame_health::FrameHealth::new()),
             scripts_enabled: true,
             ossl: bare_gate(),
+            url_source: None,
             grid: crate::grid_info::GridInfo::default(),
             grid_service: HashMap::new(),
             npc: crate::npc::NpcModule::default(),
@@ -63362,6 +63408,7 @@ mod tests {
             health: Arc::new(crate::frame_health::FrameHealth::new()),
             scripts_enabled: true,
             ossl: bare_gate(),
+            url_source: None,
             grid: crate::grid_info::GridInfo::default(),
             grid_service: HashMap::new(),
             npc: crate::npc::NpcModule::default(),

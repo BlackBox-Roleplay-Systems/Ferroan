@@ -404,6 +404,7 @@ impl TerrainFrame {
             unix_start: 0,
             scripts_enabled: true,
             ossl: Arc::clone(&ossl),
+            url_source: None,
             grid,
             grid_service,
             npc: crate::npc::NpcModule::default(),

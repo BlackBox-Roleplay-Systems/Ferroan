@@ -834,7 +834,7 @@ pub const POST_HTTP_BODY_BYTES: usize = 16_384;
 /// post goes to the engine's own URL events, the queue the grant and the
 /// denial a URL call answers already ride (`executor.cpp`'s `url_events`,
 /// delivered as the one `http_request` event), so one event's two producers
-/// share its depth and its drop count. [`ScriptThread::post_http_request`]
+/// share its depth and its drop count. `ScriptThread::post_http_request`
 /// (`thread.rs`) carries it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HttpRequestPost {

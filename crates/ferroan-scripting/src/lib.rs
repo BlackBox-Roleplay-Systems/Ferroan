@@ -287,10 +287,11 @@ pub use part_facts::{LOCAL_PRIM_CAP, PartFacts, PartFactsAsk};
 /// The service door (Q273a): the region's services a lane body reaches, and the
 /// per-session box the thread makes one of at a region start. The key-value
 /// reaches Q445's bodies read through ride the same trait, with their
-/// [`KvDoorError`].
+/// [`KvDoorError`]. The URL bridge's seat and source (Q844a) carry the same
+/// shape: region state, one box per session.
 pub use service::{
     EMAIL_POST_BYTES, EmailSend, KvDoorError, ServiceDoor, ServiceDoorSource, ServiceHost,
-    ServiceMail,
+    ServiceMail, UrlHostSource, UrlSeat,
 };
 pub use slots::{GlobalArray, assign_global_slots, state_names};
 pub use snapshot::{SNAPSHOT_BYTES, snapshot_globals};
