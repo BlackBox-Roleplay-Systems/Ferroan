@@ -3822,12 +3822,14 @@ fn find_item_by_held_id(started: &HashMap<Uuid, RegionHeld>, held_id: u64) -> Op
 /// Close a session a drive faulted or the engine refused (P4.10): the id
 /// leaves the lists, the says the drive made before the fault hand over, a
 /// kill reports itself as the pin's shout then [`RegionNote::Killed`]
-/// (Q336), and the lane forgets the item. A fault that is not a kill takes
-/// the session with it and retires its run-time mark (Q510); a kill keeps
-/// the session, as the pin's `TerminateWithError` keeps the interpreter in
-/// `m_AllScripts` (`PhloxExecutionScheduler.cs` 3452-3478) — see the
-/// decision recorded at [`RegionHeld::terminated`]. A faulted start leaves
-/// nothing held either way, and every delivery path faults the same way.
+/// (Q336), and the lane drops what the session no longer owns. A fault that
+/// is not a kill takes the session with it and retires its run-time mark
+/// (Q510); a kill keeps the session, as the pin's `TerminateWithError` keeps
+/// the interpreter in `m_AllScripts` (`PhloxExecutionScheduler.cs`
+/// 3452-3478) — see the decision recorded at [`RegionHeld::terminated`], and
+/// with it the service bodies the kept session still answers from (Q799). A
+/// faulted start leaves nothing held either way, and every delivery path
+/// faults the same way.
 fn close_faulted(
     lane: &mut Lane,
     started: &mut HashMap<Uuid, RegionHeld>,
@@ -3870,13 +3872,21 @@ fn close_faulted(
         gone.general_enable = false;
         gone.terminated = Some(message);
         started.insert(item, gone);
+        // The lane keeps the session's service bodies with it (Q799), because
+        // the session is kept: the pin's `TerminateWithError`
+        // (`PhloxExecutionScheduler.cs` 3452-3478) leaves the interpreter in
+        // `m_AllScripts` and its `LSLSystemAPI` in `m_Apis`, and the reset that
+        // starts the killed script again (861-867) finds the same per-script
+        // object answering its calls. Retiring the bodies here would fault
+        // every one of them after the restart, and nothing re-seats them.
+        lane.forget_calls(item);
     } else {
         // The faulted session is gone, so its run-time mark is retired with
         // it (Q510), as the pin's stopped script keeps no run time to answer.
         runtime.forget(SessionId::Item(item));
         (gone.sink)(RegionNote::Fault(fault.error.to_string()));
+        lane.forget(item);
     }
-    lane.forget(item);
 }
 
 /// Fold one drive's minimum event delay observations into the session's
