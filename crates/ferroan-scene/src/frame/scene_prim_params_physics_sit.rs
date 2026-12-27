@@ -495,21 +495,15 @@ impl Scene {
     /// the strict reader instead, so the two conversions differ here on a
     /// numeric string, a null and a parseable key alone, and nowhere else.
     ///
-    /// The physical-actor branch (`axis * (spinrate * gain)` when the part's
-    /// actor is physical, 11220-11222) has no Ferroan counterpart this turn —
-    /// D147 puts the actor seam with the physics row, as Q467's `llTargetOmega`
-    /// records for the identical call — and [`crate::look_at::target_omega`] is
-    /// the else branch: a gain of zero stops the spin and otherwise the axis
-    /// times the spin rate, the axis not normalised. `UpdateAngularVelocity`'s
-    /// `NotEqual` gate (`SceneObjectPart.cs` 1076-1083) and its
-    /// `ApplyAngularVelocity` write (1089-1094) are Q467's pair, carried here as
-    /// they are there, down to the terse offer and the attachment's full one.
-    ///
-    /// The unsaved `s_primOmegas` entry (11225) is stored **whatever** the gate
-    /// did, because the pin's `AddOrUpdate` runs after it and not inside it.
-    /// That entry is what makes the read below answer the write's own axis, spin
-    /// rate and gain rather than the scene's, and it is keyed by the addressed
-    /// prim and not by the root.
+    /// The omega itself, the `NotEqual` gate and the `s_primOmegas` record are
+    /// [`Self::prim_omega_write`]'s, which Q467's `llTargetOmega` reaches
+    /// through the same body. The physical-actor branch of the pin's pair
+    /// (`axis * (spinrate * gain)` when the part's actor is physical,
+    /// 11220-11222) has no Ferroan counterpart this turn — D147 puts the actor
+    /// seam with the physics row, as Q467's `llTargetOmega` records for the
+    /// identical call — and [`crate::look_at::target_omega`] is the else branch
+    /// every harness recording takes, the harness having no physics module and
+    /// so no part it ran ever carrying a `PhysActor`.
     pub(super) fn prim_omega_set(&self, local_id: u32, values: &[ListValue]) {
         let Some(ListValue::Vector(axis)) = values.first() else {
             return;
@@ -523,6 +517,68 @@ impl Scene {
         let Some(facts) = self.objects.describe(local_id) else {
             return;
         };
+        self.prim_omega_write(local_id, &facts, *axis, spinrate, gain);
+    }
+
+    /// `PrimTargetOmega` 11218-11226 over one resolved write. The pin reaches
+    /// this one body from three entry points — `llTargetOmega` (11204-11208),
+    /// this row's PRIM_OMEGA rule (8057-8070) and `iwLinkTargetOmega`
+    /// (11261-11264), which walks a link's parts — and Ferroan's two are
+    /// [`Self::prim_omega_set`] and Q467's `scene_target_omega`, so both run
+    /// the same omega, the same gate and the same record.
+    ///
+    /// The `NotEqual` gate is `UpdateAngularVelocity`'s (`SceneObjectPart.cs`
+    /// 1076-1083), compared component-wise with C#'s `!=` so a NaN omega
+    /// differs from the stored one, and the write it admits is
+    /// `ApplyAngularVelocity` (1089-1094): the setter's NaN and infinity guard,
+    /// the revised block, the stamp and the offer — terse for a part on the
+    /// grid and full for an attachment's, as Q467's pair carries it. The
+    /// drag's `RecordScriptOmega` refusal (`SceneObjectGroup.cs`
+    /// 5165-5177) never fires on a scene with no drag.
+    ///
+    /// The omega is the pin's **else** branch (11224): a gain of zero stops the
+    /// spin and otherwise the axis times the spin rate, the axis not
+    /// normalized. The branch beside it (11220-11222), `axis * (spinrate *
+    /// gain)` for a part whose actor is physical, has no Ferroan counterpart.
+    /// Two facts put it there. The pin's physical branch exists to spin a
+    /// **body**, and what it does next with that spin — `actor.RotationalVelocity`
+    /// (1115-1119), and the `AngularVelocity` getter's refresh off it
+    /// (1101-1105) — is the scene-prim rotational-velocity seam D147 and
+    /// [docs/found/Q467.md] put with the physics row; computing the gain-scaled
+    /// omega with no seam to carry it would store a spin no body takes. And
+    /// this row's capture cannot witness the branch either: the harness that
+    /// recorded it — `PPSHarness` in `PrimParamsPhysicsSit.cs` — registers no
+    /// physics module, only the `ChatModule`, and `SceneHelpers.SetupSceneModules`
+    /// at Pin10 `7dbaf74dd6` adds no other, so `SceneObjectPart.PhysActor`, an
+    /// auto-property no physics code ever sets there, is null on every part it
+    /// ran and `actor != null` at 11220 is false for all three sections.
+    /// Ferroan's own replay region is not that region: its frame thread runs
+    /// the startup `ApplyPhysics` counterpart (`run.rs`'s `sync_prim_bodies`)
+    /// and places a body for the box, whose recorded flag word carries
+    /// `Physics` (`00000001`), so a branch keyed on the placed record would
+    /// answer the other way and turn the three recorded `*-omega after` lines
+    /// against a capture that never had a body to read. The branch therefore
+    /// waits for the seam.
+    ///
+    /// The unsaved `s_primOmegas` entry (11225) is stored **whatever** the gate
+    /// did, because the pin's `AddOrUpdate` runs after it and not inside it.
+    /// That entry is what makes [`StoredScene::prim_omega`] answer the write's
+    /// own axis, spin rate and gain rather than the scene's — including a write
+    /// that leaves the angular velocity unchanged, where the gate offers nothing
+    /// and the read still answers the gain that was asked for (Q504's review:
+    /// `llTargetOmega(<0,0,1>, 2.0, 0.25)` followed by `PRIM_OMEGA`'s read
+    /// returned 1.0 while the pin answers 0.25) — and it is keyed by the
+    /// addressed prim and not by the root. It holds what `part.AngularVelocity`
+    /// now reads, which is the omega past the setter's NaN and infinity guard
+    /// (`SceneObjectPart.cs` 1110-1113) and not the omega this computed.
+    pub(super) fn prim_omega_write(
+        &self,
+        local_id: u32,
+        facts: &PartFacts,
+        axis: [f32; 3],
+        spinrate: f32,
+        gain: f32,
+    ) {
         let Some(current) = self
             .objects
             .script_part(local_id)
@@ -530,7 +586,7 @@ impl Scene {
         else {
             return;
         };
-        let omega = crate::look_at::target_omega(*axis, spinrate, gain);
+        let omega = crate::look_at::target_omega(axis, spinrate, gain);
         if (current[0] != omega[0] || current[1] != omega[1] || current[2] != omega[2])
             && self.objects.script_angular_velocity(local_id, omega)
         {
@@ -541,9 +597,6 @@ impl Scene {
             };
             self.offer_edit(&[offer]);
         }
-        // The table holds what `part.AngularVelocity` now reads, which is the
-        // omega past the `AngularVelocity` setter's NaN and infinity guard
-        // (`SceneObjectPart.cs` 1110-1113) and not the omega the rule computed.
         let stored = if crate::look_at::is_nan_or_infinity(omega) {
             [0.0, 0.0, 0.0]
         } else {
@@ -552,7 +605,7 @@ impl Scene {
         self.objects.note_omega(
             local_id,
             crate::stored_scene::OmegaSet {
-                axis: *axis,
+                axis,
                 spinrate,
                 gain,
                 omega: stored,

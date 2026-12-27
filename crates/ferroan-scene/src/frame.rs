@@ -26248,19 +26248,26 @@ impl Scene {
     /// `llTargetOmega` (Q467): the pin's body at `LSLSystemAPI.cs`
     /// 11204-11208 and `PrimTargetOmega` at 11218-11226. The null host
     /// returns; the prim the script names spins, so a child writes its own
-    /// angular velocity, not the root's. The physical-actor branch
-    /// (`axis * (spinrate * gain)` when the part's actor is physical) has no
-    /// Ferroan counterpart this turn — no scene-prim rotational-velocity seam
-    /// exists — and every harness recording takes the else branch: a gain of
-    /// zero stops the spin, and otherwise the axis times the spin rate, the
-    /// axis not normalized (the pin's doc at 11210-11217).
-    /// [`crate::look_at::target_omega`] is that branch; the `NotEqual` gate
-    /// of `UpdateAngularVelocity` (1076-1083) compares components with C#'s
-    /// `!=` — a NaN omega differs from the stored one — and the drag's
-    /// `RecordScriptOmega` refusal (`SceneObjectGroup.cs` 5165-5177) never
-    /// fires on a scene with no drag. The write itself is `ApplyAngularVelocity` (1089-1094): the
-    /// setter's NaN/infinity guard, the revised block, the stamp and the
-    /// terse offer.
+    /// angular velocity, not the root's. The omega is the pin's else branch: a
+    /// gain of zero stops the spin, and otherwise the axis times the spin rate,
+    /// the axis not normalized (the pin's doc at 11210-11217). The physical
+    /// branch beside it (11220-11222) has no Ferroan counterpart — no
+    /// scene-prim rotational-velocity seam exists for `actor.RotationalVelocity`
+    /// (1115-1119) and the getter's refresh off it (1101-1105) to ride, as
+    /// [docs/found/Q467.md] records — and this row's capture cannot witness it
+    /// either, the harness that recorded it registering no physics module, as
+    /// `Scene::prim_omega_write` records.
+    ///
+    /// All of it after the arguments runs through
+    /// [`Self::prim_omega_write`], the one body the pin's `PrimTargetOmega`
+    /// reaches from its three entry points, so this function and PRIM_OMEGA's
+    /// rule share the omega, the `NotEqual` gate of `UpdateAngularVelocity`
+    /// (1076-1083), the `ApplyAngularVelocity` write (1089-1094) and the
+    /// unsaved `s_primOmegas` entry (11225). The entry is what
+    /// [`StoredScene::prim_omega`] reads back: before Q504's review round this
+    /// path left it unwritten, so a script that called `llTargetOmega` and then
+    /// read `PRIM_OMEGA` got the gain the scene synthesises — 1 for a spin —
+    /// and not the gain it asked for.
     fn scene_target_omega(&self, call: &SceneCall) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
         let Some(local_id) = self.scene_owner_local(&call.owner) else {
@@ -26278,29 +26285,12 @@ impl Scene {
         let Some(gain) = call.args.floats.get(1) else {
             return SceneAnswer::Failed("llTargetOmega arrived without its gain".into());
         };
-        let omega = crate::look_at::target_omega([*x, *y, *z], *spinrate, *gain);
         // The describe above resolved the addressed part through the same
-        // runtime map and by_local_id index this read resolves, so within the
+        // runtime map and by_local_id index the write resolves, so within the
         // frame loop the two cannot disagree; should they ever, the pin's
         // gone-part answer is the void — not a gate read against a zero the
         // part does not hold.
-        let Some(current) = self
-            .objects
-            .script_part(local_id)
-            .map(|part| part.angular_velocity)
-        else {
-            return gone;
-        };
-        if (current[0] != omega[0] || current[1] != omega[1] || current[2] != omega[2])
-            && self.objects.script_angular_velocity(local_id, omega)
-        {
-            let offer = if facts.attachment {
-                Offer::Full(local_id)
-            } else {
-                Offer::Terse(local_id)
-            };
-            self.offer_edit(&[offer]);
-        }
+        self.prim_omega_write(local_id, &facts, [*x, *y, *z], *spinrate, *gain);
         gone
     }
 

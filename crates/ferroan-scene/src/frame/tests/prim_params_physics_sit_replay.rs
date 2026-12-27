@@ -1067,3 +1067,64 @@ fn a_text_rate_spins_the_prim_and_a_vector_rate_leaves_it() {
         "the stored spin does not describe the write the prim took"
     );
 }
+
+/// `llTargetOmega` records the spin it was given through the pin's one shared
+/// setter — `LSLSystemAPI.cs` 11204-11208 into `PrimTargetOmega`
+/// 11218-11226 — so `PRIM_OMEGA`'s read answers the gain that function asked
+/// for and not the 1 the scene synthesises off an angular velocity alone
+/// (`LSLSystemAPI.cs` 11252, and Q504's review, whose running script read
+/// `1.000000` where the pin answers `0.25`).
+///
+/// The second write is the shape the review names: "including writes that
+/// leave angular velocity unchanged". A gain plays no part in the nonphysical
+/// omega, so `<0,0,1>` at a rate of 2.0 lands on `(0,0,2.0)` twice and
+/// `UpdateAngularVelocity`'s `NotEqual` gate (`SceneObjectPart.cs`
+/// 1076-1083) offers nothing the second time, while the pin's `AddOrUpdate`
+/// (11225) still takes the entry. A read that synthesised the gain off the
+/// omega would answer 1.0, and one that kept only the first write's entry
+/// would answer 0.25.
+#[test]
+fn ll_target_omega_records_the_gain_and_a_write_that_changes_nothing() {
+    let frame = pps_frame(vec![pps_part(
+        PPS_TEXT_UUID,
+        1,
+        PPS_AT,
+        PPS_IDENTITY,
+        [0.0; 3],
+        Some(PPS_TEXT_ITEM),
+    )]);
+    let says = start_pps_script(
+        &frame,
+        Uuid::from_u128(PPS_TEXT_UUID),
+        PPS_TEXT_ITEM,
+        r#"default {
+    state_entry() {
+        llTargetOmega(<0.0, 0.0, 1.0>, 2.0, 0.25);
+        llTargetOmega(<0.0, 0.0, 1.0>, 2.0, 0.75);
+        llSay(0, "target-omega");
+    }
+}"#,
+        1,
+    );
+    assert_eq!(
+        says.len(),
+        1,
+        "the witness script spoke more than its one channel-0 line"
+    );
+    let local = frame
+        .objects
+        .local_id_of_uuid(Uuid::from_u128(PPS_TEXT_UUID))
+        .unwrap_or_else(|| panic!("no live part carries {:#x}", PPS_TEXT_UUID));
+    let part = frame
+        .objects
+        .script_part(local)
+        .unwrap_or_else(|| panic!("the part is not live in the frame"));
+    // Both writes land on the same angular velocity, so the second offered
+    // nothing and the part's own field is the one write's.
+    assert_eq!(part.angular_velocity, [0.0, 0.0, 2.0]);
+    assert_eq!(
+        frame.objects.prim_omega(local),
+        Some(([0.0, 0.0, 1.0], 2.0, 0.75)),
+        "PRIM_OMEGA's read does not answer the gain llTargetOmega last set"
+    );
+}
