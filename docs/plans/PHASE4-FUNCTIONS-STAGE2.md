@@ -1712,9 +1712,9 @@ Queue Q521. Depends on P4.1c (Q232), P4.19 (Q256), Q432 (in progress), P4.16 (Q2
 
 Region modules the bodies ask for, directly or through a helper: `IVoiceModule` (`Source/OpenSim.Region.OptionalModules/Avatar/Voice/FreeSwitchVoice/FreeSwitchVoiceModule.cs`). Pin tests in `Tests/InWorldz.Phlox.Tests` that name them: `OsslWorldTests.cs`.
 
-`osSetParcelMediaURL`, `osSetParcelMusicURL` and `osSetParcelSIPAddress`. Oracle: a parcel the owner owns and one it does not, the gate refusal.
+`osSetParcelMediaURL`, `osSetParcelMusicURL` and `osSetParcelSIPAddress`. Oracle: a parcel the owner owns and one it does not, the gate refusal. The SIP case records the pin's two `DEBUG_CHANNEL` refusals — `No voice module enabled for this land` for the owner, which is every region Ferroan can be, and `Sorry, you need to own the land to use this function` for anybody else — and the gate case comes from the `[OSSL]` configuration: the master switch `AllowOSFunctions = false` and one `Allow_osSetParcelSIPAddress = false` line.
 
-Live: the bot receives the parcel media update on both servers.
+Live: the bot's parcel properties arrive with the new music and media address on both servers. It is not a `ParcelMediaUpdate` (420): none of the three bodies sends one, and the manager settled that this row's live check is the `SendLandProperties` carrying the two fields the setters wrote. Ferroan's side is the recording's `sent properties` lines, read off the pin's own `TestClient.OnSentLandProperties` seam at the instant of the send. The bot leg against the C# server is **pending**; nobody has run it.
 
 ## 14. `os` drawing
 
