@@ -56,10 +56,11 @@
 //! The rules the recording cannot carry are tested beside the replay, on the
 //! frame's own request channel: the calls without their arguments, the gone
 //! part's null-host answers, the child avatar the presence gate turns away,
-//! doors whose bound refusal stops the script, and Q368's own four — the job's
-//! two keys and the deferred send's six fields, a lookup answered with no pair,
-//! the queue's depth and the `region.owner-name-jobs` readout it reports, and
-//! the bound refusal that now drops the box instead of stopping the script. The
+//! doors whose bound refusal stops the script, and Q368's own five — the job's
+//! two keys and the deferred send's six fields, a child prim's keys coming from
+//! its root and not from itself, a lookup answered with no pair, the queue's
+//! depth and the `region.owner-name-jobs` readout it reports, and the bound
+//! refusal that now drops the box instead of stopping the script. The
 //! pin's module bounds nothing and its lookup never fails for want of a bound,
 //! so those last ones are Ferroan's own bounds and not the pin's.
 //!
@@ -89,6 +90,11 @@ const DLG_SETTLE: Duration = Duration::from_millis(500);
 /// names, distinct from every other test's.
 const DLG_ITEM: u128 = 0x367_0010;
 const DLG_GONE_PART: u128 = 0x367_0099;
+/// The review round's linkset: a group-owned root, the child prim beside it and
+/// the one owner key both carry (`a_child_prims_lookup_keys_come_from_its_root`).
+const DLG_LINK_ROOT: u128 = 0x367_0101;
+const DLG_LINK_CHILD: u128 = 0x367_0102;
+const DLG_LINK_OWNER: u128 = 0x367_0103;
 
 /// The ini every section runs on: the shipped stance, as the other scene
 /// replays use it. No section of this row reads a configuration line.
@@ -857,6 +863,72 @@ fn dlg_frame(section: &DlgSection, door: Option<Arc<dyn DialogDoor>>) -> Terrain
         .blocking_wait()
         .unwrap();
     frame
+}
+
+/// [`dlg_frame`] over a linkset of two admitted prims rather than the
+/// recording's single one: a group-owned root and a child carrying the same
+/// owner and no group of its own, with the door the caller names. Admission
+/// gives a group's first part the root's local id and every other part
+/// `parent_id` pointing at it (`stored_scene.rs` 2704-2712), so the child
+/// resolves to the root through [`StoredScene::root_local`]'s admitted branch
+/// without a link ever being run.
+fn dlg_linked_frame(door: Option<Arc<dyn DialogDoor>>) -> TerrainFrame {
+    let owner = Uuid::from_u128(DLG_LINK_OWNER);
+    let mut root = crate::xml::blank_part();
+    root.uuid = Uuid::from_u128(DLG_LINK_ROOT);
+    root.name = "root prim".to_owned();
+    root.owner_id = owner;
+    // Group-owned, which is the pin's own test at `SceneObjectGroup.cs` 6976:
+    // `RootPart.OwnerID.Equals(RootPart.GroupID)`.
+    root.group_id = owner;
+    root.group_position = [12.5, 40.0, 23.0];
+    let mut child = crate::xml::blank_part();
+    child.uuid = Uuid::from_u128(DLG_LINK_CHILD);
+    child.name = "child prim".to_owned();
+    child.owner_id = owner;
+    child.group_id = Uuid::nil();
+    child.group_position = [13.5, 40.0, 23.0];
+    let frame = TerrainFrame::with_object_settings(
+        None,
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![root, child],
+        }]),
+        None,
+        crate::PhysicsScaleLimits::default(),
+        true,
+        true,
+        String::new(),
+        ferroan_config::Config::parse(DLG_INI).unwrap(),
+    )
+    .unwrap();
+    frame
+        .set_dialog_door(door)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    frame
+}
+
+/// One `llTextBox` call naming `prim` as the part its script runs on: the key,
+/// a message and a channel, in the shape the queue-depth witness builds.
+fn dlg_text_box_call(prim: Uuid) -> SceneCall {
+    SceneCall {
+        func: SCENE_TEXT_BOX,
+        session: SessionId::Item(Uuid::nil()),
+        owner: SceneOwner::Part(prim),
+        item: None,
+        args: SceneArgs {
+            texts: vec![
+                b"00000000-0000-0000-0000-000036700001".to_vec(),
+                b"the message".to_vec(),
+            ],
+            ints: vec![5],
+            ..SceneArgs::default()
+        },
+    }
 }
 
 /// Seat one agent on the frame: the viewer link carrying the look, the login
@@ -1813,11 +1885,14 @@ fn a_region_with_no_owner_reach_sends_no_box_and_still_sleeps() {
 /// What leaves the frame on a text box, read before anything answers it: the
 /// job's two keys and the deferred send's six fields. The region reads the keys
 /// off the job — `SceneObjectGroup.GetOwnerName` (6973-6998 at Pin10) takes the
-/// part's `OwnerID` and `GroupID` and runs the group record for a group-owned
-/// root — and the send carries the host's fields the part gave at 1786, so a
-/// part deleted or renamed while the lookup runs still sends what the recording
-/// says was sent, as the pin's already-queued packet does. The door has seen
-/// nothing at this point: the send is the answer's and not the call's.
+/// **root**'s `OwnerID` and `GroupID` and runs the group record for a
+/// group-owned root, the recording's one prim being its own root, so its pair is
+/// the pair a child's root would supply
+/// (`a_child_prims_lookup_keys_come_from_its_root`) — and the send carries the
+/// host's fields the part gave at 1786, so a part deleted or renamed while the
+/// lookup runs still sends what the recording says was sent, as the pin's
+/// already-queued packet does. The door has seen nothing at this point: the send
+/// is the answer's and not the call's.
 #[test]
 fn the_owner_name_job_carries_the_part_s_keys_and_the_deferred_send() {
     let recording = dlg_recording();
@@ -1864,6 +1939,66 @@ fn the_owner_name_job_carries_the_part_s_keys_and_the_deferred_send() {
     );
     want.message
         .matches(job.send.message.as_bytes(), "textbox-send");
+}
+
+/// The lookup keys are the root's and the packet's fields are the calling
+/// part's (Q368's review round, FIX 1). `SceneObjectPart.GetOwnerName`
+/// (`SceneObjectPart.cs` 6216-6223 at Pin10 `7dbaf74dd6`) hands the call to
+/// `ParentGroup`, and `SceneObjectGroup.GetOwnerName` (6973-6997) compares
+/// `RootPart.OwnerID` with `RootPart.GroupID` and reads the pair off the root,
+/// so a child prim in a group-owned link looks its owner up under the group's
+/// key whatever the child itself carries. A job carrying the child's zero group
+/// instead fails the group test and asks the account service for a resident
+/// under the group UUID, which misses and drops the box — the probe the review
+/// ran. The packet's three fields stay the calling part's, because 1786 passes
+/// `m_host`'s name, UUID and owner: the child names itself and the root
+/// supplies the identity.
+#[test]
+fn a_child_prims_lookup_keys_come_from_its_root() {
+    let owner = Uuid::from_u128(DLG_LINK_OWNER);
+    let child = Uuid::from_u128(DLG_LINK_CHILD);
+    let door = Arc::new(SpyDoor::default());
+    let frame = dlg_linked_frame(Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
+    let mut inbox = dlg_owner_inbox(&frame);
+    assert_eq!(
+        dlg_scene_call(&frame, dlg_text_box_call(child)),
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: 1000,
+            shout: None,
+        },
+        "the child's call was not answered with the pin's 1 s"
+    );
+    let job = inbox
+        .try_recv()
+        .expect("the child's call posted no owner-name job");
+    assert_eq!(
+        job.owner, owner,
+        "the job's owner key is not the calling part's owner"
+    );
+    assert_eq!(
+        job.group, owner,
+        "the job carries the child's own group key and not its root's: a group-owned \
+         root whose child carries no group is looked up as a resident account under \
+         the group UUID, which misses and drops the box"
+    );
+    assert_eq!(
+        job.send.object_id, child,
+        "the packet does not name the calling part"
+    );
+    assert_eq!(
+        job.send.object_name.as_bytes(),
+        b"child prim",
+        "the packet does not carry the calling part's name"
+    );
+    assert_eq!(
+        job.send.owner_id, owner,
+        "the packet's owner is not the calling part's own owner"
+    );
+    assert!(
+        door.taken_boxes().is_empty(),
+        "the box went before the region answered the lookup"
+    );
 }
 
 /// The queue's depth and its readout. `OWNER_NAME_JOBS` jobs in flight and the

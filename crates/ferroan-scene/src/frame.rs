@@ -28029,10 +28029,41 @@ impl Scene {
                 shout: None,
             };
         }
+        // The job's two lookup keys are the ROOT's, not the calling part's.
+        // `SceneObjectPart.GetOwnerName` (`SceneObjectPart.cs` 6216-6223 at
+        // Pin10 `7dbaf74dd6`) hands the call to `ParentGroup`, and
+        // `SceneObjectGroup.GetOwnerName` (6973-6997) compares
+        // `RootPart.OwnerID` with `RootPart.GroupID` and reads the pair off the
+        // root — so a child prim in a group-owned link looks its owner up under
+        // the group's own key whatever the child carries. Taking the calling
+        // part's pair instead sends a child whose owner matches its root's and
+        // whose group is nil down the account leg under the group UUID, and a
+        // miss there drops the box. The packet's three fields stay the calling
+        // part's: 1786 passes `m_host`'s name, UUID and owner, so the child
+        // names itself and the root supplies the identity.
+        let root_id = self.objects.root_local(local_id).unwrap_or(local_id);
+        let keys = if root_id == local_id {
+            (part.owner_id, part.group_id)
+        } else {
+            // The root the link names is one the scene no longer holds, which
+            // is the pin's null `RootPart` at 6974: `GetOwnerName` answers
+            // false, `SendTextBoxToUser` (172) sends nothing and 1787's second
+            // is still due. A child's own pair is not the fallback — it is the
+            // wrong service, which is what this line exists to not do.
+            let Some(root) = self.objects.script_part(root_id) else {
+                return SceneAnswer::ValueDelayed {
+                    value: SceneValue::Void,
+                    sleep_ms: 1000,
+                    shout: None,
+                };
+            };
+            (root.owner_id, root.group_id)
+        };
+        let (owner, group) = keys;
         let job = OwnerNameJob {
             scope: self.sim_geo.scope_id,
-            owner: part.owner_id,
-            group: part.group_id,
+            owner,
+            group,
             send: DeferredTextBox {
                 avatar,
                 message,
