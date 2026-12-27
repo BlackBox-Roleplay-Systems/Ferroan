@@ -368,6 +368,23 @@ internal sealed class ChildProcess
     /// <summary>Whether the parent has stopped it and read what it left behind.</summary>
     public bool Reaped { get; private set; }
 
+    /// <summary>
+    /// Why the parent ended this child while it was still running, or null when the
+    /// child ended itself. The queue records what a *set* did and never how a child
+    /// ended, so this is the only account of a stop that a child's own exit code
+    /// would not give: <see cref="ParentRun.Gather"/> answers for every child from
+    /// it (Q853's review: a child stopped after the shutdown grace answered nothing
+    /// at all and the run still took its verdict from the set markers).
+    /// </summary>
+    public string? StoppedWhile { get; private set; }
+
+    /// <summary>
+    /// Whether the queue already carries a failure that names this child's stop, so
+    /// <see cref="ParentRun.Gather"/> does not report the same stop twice. Set only
+    /// where the parent stopped a child for a reason it recorded against a set.
+    /// </summary>
+    public bool StopNamed { get; set; }
+
     /// <summary>Whether the child is still running.</summary>
     public bool Running => !Reaped && !Process.HasExited;
 
@@ -378,7 +395,13 @@ internal sealed class ChildProcess
         Reaped = true;
         try
         {
-            if (!Process.HasExited) Process.Kill(entireProcessTree: true);
+            if (!Process.HasExited)
+            {
+                // Recorded before the kill: a child the parent ends has an exit the
+                // run owes an account of, and `Gather` reads this afterwards.
+                StoppedWhile = why;
+                Process.Kill(entireProcessTree: true);
+            }
             Process.WaitForExit(5000);
         }
         catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
@@ -796,25 +819,52 @@ internal static class ParentRun
                 string path = Path.Combine(WorkQueue.Folder(runRoot, WorkQueue.Busy), busy);
                 int childIndex;
                 string entry;
+                double age;
                 try
                 {
                     childIndex = int.Parse(Path.GetFileNameWithoutExtension(busy), CultureInfo.InvariantCulture);
                     entry = File.ReadAllText(path).Trim();
-                    if ((DateTime.UtcNow - File.GetLastWriteTimeUtc(path)).TotalSeconds <= plan.SetSeconds) continue;
+                    age = (DateTime.UtcNow - File.GetLastWriteTimeUtc(path)).TotalSeconds;
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException or FormatException)
                 {
                     continue;
                 }
+                if (age <= plan.SetSeconds) continue;
                 ChildProcess? holder = started.FirstOrDefault(c => c.Index == childIndex && c.Running);
                 if (holder is null) continue;
+                // The claim is read again immediately before anything is done on
+                // account of it, and the worker is stopped only while the same claim
+                // is still the one on disk and still overdue. Two separate reads of
+                // one claim left a window as wide as the poll: a child that
+                // completed the set inside it had already removed the busy file
+                // (WorkQueue.Recorded), the second read of the missing file was not
+                // an age at all, and the worker was stopped for a set it had just
+                // recorded, leaving its next set unclaimed and unrecorded (Q853's
+                // review). `Fail` answers false for the same reason — the recording
+                // wins — and the stop follows that answer and not the first read.
+                string? still;
+                try
+                {
+                    still = File.ReadAllText(path).Trim();
+                    age = (DateTime.UtcNow - File.GetLastWriteTimeUtc(path)).TotalSeconds;
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    continue;
+                }
+                if (!string.Equals(still, entry, StringComparison.Ordinal) || age <= plan.SetSeconds) continue;
                 string stem = WorkQueue.StemOf(entry);
                 Console.Error.WriteLine(
                     $"script oracle: the set {stem} ran past the per-set bound of {plan.SetSeconds} s "
                     + $"({RunPlan.SetSecondsVariable}, {RunPlan.MinSetSeconds} to {RunPlan.MaxSetSeconds}); "
                     + $"child {childIndex} (pid {holder.Pid}) is stopped and the other children finish");
-                WorkQueue.Fail(runRoot, childIndex, entry, "error", $"ran past the per-set bound of {plan.SetSeconds} s");
-                holder.Stop("its set " + stem + " ran past the per-set bound");
+                bool named = WorkQueue.Fail(runRoot, childIndex, entry, "error", $"ran past the per-set bound of {plan.SetSeconds} s");
+                if (named)
+                {
+                    holder.StopNamed = true;
+                    holder.Stop("its set " + stem + " ran past the per-set bound");
+                }
             }
 
             foreach (ChildProcess child in started)
@@ -944,6 +994,44 @@ internal static class ParentRun
             catch (IOException e)
             {
                 problems.Add($"script oracle: the set {set.Name}'s staged files could not be read: {e.Message}");
+            }
+        }
+
+        // Every child this run started is accounted for here, and not only through
+        // the queue (Q853's review). The queue records what a *set* did; a child
+        // records nothing about how it ended. In a fault-injection run the only
+        // child staged `expr` and then exited 23, the parent logged the 23, printed
+        // that the fixtures matched and answered 0 from the set markers alone. Two
+        // endings the queue cannot see: a child that ends itself with a code of its
+        // own, and a child the parent stopped after the shutdown grace, which never
+        // answers at all.
+        foreach (ChildProcess child in started)
+        {
+            if (child.StoppedWhile is not null)
+            {
+                // A stop the queue already names against a set is not named twice;
+                // one it does not name — the grace stop, and a bound stop whose
+                // recording won — is the run's own act and has to be.
+                if (!child.StopNamed)
+                    problems.Add($"script oracle: child {child.Index} (pid {child.Pid}) was stopped by the run "
+                        + $"({child.StoppedWhile}) and no recorded failure names it");
+                continue;
+            }
+            int? code = child.ExitCode;
+            if (code is null)
+            {
+                problems.Add($"script oracle: child {child.Index} (pid {child.Pid}) ended and the parent never read its exit code");
+            }
+            else if (code == HostLock.ContentionExitCode)
+            {
+                // The same stop the queue names against the set that met Q840's
+                // lock, seen from the child. Counting it as a fault here would turn
+                // the run's 3 into a 1 and lose the answer the Rust runner reads.
+                contention.Add($"script oracle: child {child.Index} (pid {child.Pid}) ended with the host-contention code {code}");
+            }
+            else if (code != 0)
+            {
+                problems.Add($"script oracle: child {child.Index} (pid {child.Pid}) ended with exit code {code}");
             }
         }
 
