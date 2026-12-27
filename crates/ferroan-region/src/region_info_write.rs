@@ -3960,30 +3960,53 @@ mod tests {
              would have run, not the seed's"
         );
 
-        // Nobody was pushed: the write's tail has no fan-out. The feed is not
-        // otherwise empty and cannot be made so. `ferroan-scene`'s reporter
-        // sends every open viewer a sim-stats packet on a timer of its own
-        // (`SimStatsReporter.cs` 185-189, three seconds), and the poll above
-        // waits on the worker's row rather than on a beat, so on a host busy
-        // enough for that poll to outlast one beat the feed carries the beat's
-        // packets beside whatever the write left. Asking for an empty feed
-        // therefore reddened on the host's clock and not on the write.
+        // Nobody was pushed by the write: the only packet on the feed is the one
+        // the frame's own gate sends, it is the frame's and not the write's, and
+        // nothing else arrived. `SendCoarseLocations` runs on the frame thread
+        // every `COARSE_EVERY_FRAMES` frames, which at `FRAME_TIME` is a little
+        // over four seconds, and it goes to every viewer whose circuit is open.
+        // The viewer this test opens has no presence, so the gate's list of roots
+        // is empty and `CoarseState::packet` answers with one empty
+        // `CoarseLocations` and then suppresses itself for as long as that list
+        // stays empty. The poll above waits on the worker's row and not on the
+        // gate, so on a host busy enough for that poll to outlast one gate the
+        // feed carries the gate's packet beside whatever the write left, and
+        // asking for an empty feed reddened on the host's clock and not on the
+        // write.
         //
-        // What the write's tail owes is narrower and is still asked exactly: no
-        // packet of any kind other than that beat arrived. The beat is the one
-        // packet kind `frame.rs` lists as falling on a timer and never on an
-        // arrival or a request, so a packet that is neither is a fan-out this
-        // test must see, whatever the clock did.
+        // What the write's tail owes is asked exactly and not weakened: no packet
+        // arrived that the gate does not send, the gate sent at most the one it
+        // can send while its list of roots is empty, and that one names no
+        // location, since there is no presence here to name one for. The write's
+        // tail never reaches the gate — the covenant request the frame answers is
+        // two assignments and a reply — so a fan-out of any other kind, a second
+        // one, or one that names a location is the write's and this test sees it.
         let pushed: Vec<AvatarPacket> = feed.take_avatar_packets(usize::MAX);
-        let fan_out = pushed
+        let gate = pushed
             .iter()
-            .filter(|packet| !matches!(packet, AvatarPacket::SimStats(_)))
+            .filter(|packet| matches!(packet, AvatarPacket::Coarse(_)))
             .count();
+        let fan_out = pushed.len() - gate;
         assert_eq!(
             fan_out, 0,
             "viewers already in the region are not pushed: {fan_out} packet(s) \
-             of a kind the beat does not send"
+             the frame's coarse gate does not send"
         );
+        assert!(
+            gate <= 1,
+            "the frame's coarse gate sent {gate} packets, and it sends one and \
+             then suppresses itself while its list of roots is empty"
+        );
+        for packet in &pushed {
+            let AvatarPacket::Coarse(locations) = packet else {
+                continue;
+            };
+            assert!(
+                locations.locations.is_empty(),
+                "the frame's coarse gate named a location for a viewer with no \
+                 presence: {locations:?}"
+            );
+        }
 
         // The (203) reply reads the same model the write moved: the stored
         // id, the stamp, and the estate's fresh defaults.
