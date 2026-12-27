@@ -32,8 +32,16 @@
 //!   `r5 []`) and no `http_response`;
 //! * a **redirect** to an address the list refuses completes as the pin's 499
 //!   with the pin's own text (the same recording's `r4`), and the refused
-//!   server's log carries **no connection at all** — the witness that the guard
-//!   holds at the socket and not only in the module's early check;
+//!   server's log carries **no connection at all** — the module's own redirect
+//!   judgement refusing before a second socket, which is a different witness from
+//!   the connect-time gate the next paragraph names;
+//! * a **hostname** the operator's disallow list carries, which only a resolver
+//!   can answer, is refused at the connect gate with the refused server recording
+//!   no connection. That run attaches a resolver of its own, and it is the one
+//!   that witnesses `install` building both module filters over it: with the
+//!   table alone the list would carry no address for the name, the entry would
+//!   do nothing, and the script would read a body from a server the operator
+//!   refused;
 //! * a remote-data call opens a channel, an inbound request posted at the
 //!   installed module reaches the script on that channel and the script's
 //!   answer comes back as the answered reply;
@@ -79,6 +87,7 @@ use std::time::Instant;
 use ferroan_config::Config;
 use ferroan_outbound::Dns;
 use ferroan_outbound::IpAnswer;
+use ferroan_outbound::Resolver;
 use ferroan_region::script_outbound::ScriptOutboundDoors;
 use ferroan_region::script_outbound::now_seconds;
 use ferroan_region::xmlrpc::XmlRpcReply;
@@ -130,6 +139,9 @@ const CHANNEL_ASSET: u128 = 0x843_0025;
 const CLOSED_PART: u128 = PRIM_UUID;
 const CLOSED_ITEM: u128 = 0x843_0016;
 const CLOSED_ASSET: u128 = 0x843_0026;
+const HOST_DENY_PART: u128 = PRIM_UUID;
+const HOST_DENY_ITEM: u128 = 0x843_0017;
+const HOST_DENY_ASSET: u128 = 0x843_0027;
 
 /// The region's own name and tile, the ones the replays beside this file carry,
 /// so the `X-SecondLife-Region` and position headers are the pin's.
@@ -145,6 +157,11 @@ const NIL: &str = "00000000-0000-0000-0000-000000000000";
 const BLOCKED_NAME: &str = "blocked.example";
 const ALLOWED_NAME: &str = "allowed.example";
 const BLOCKED_ADDRESS: [u8; 4] = [10, 0, 0, 5];
+
+/// A name the operator's disallow list carries as a **hostname** and the test's
+/// table does not name: only a resolver can answer it, and only `install`
+/// resolving the list with one makes the list carry an address for it.
+const HOST_DENY_NAME: &str = "deny-by-name.example";
 
 // ── The servers ──────────────────────────────────────────────────────────────
 
@@ -375,14 +392,25 @@ fn runtime() -> tokio::runtime::Runtime {
 /// The returned runtime has to outlive the doors: [`ScriptOutboundDoors::close`]
 /// is an await.
 ///
-/// No resolver, on either side. The doors never had one — their pre-check runs on
-/// the frame loop, which answers the script thread's scene calls — and the wire's
-/// lookup is the table, so a run depends on nothing the machine resolves.
-/// `startup.rs` is the only caller that attaches `system_resolver`, and the
-/// source-structure witness in that file is what says so.
+/// No resolver on either side, for the runs that use this. The doors never had
+/// one — their pre-check runs on the frame loop, which answers the script
+/// thread's scene calls — and the wire's lookup is the table, so those runs
+/// depend on nothing the machine resolves. `startup.rs` is the only caller that
+/// attaches `system_resolver`; the one run that attaches a resolver of its own
+/// does so to name a server on the loopback, not to reach one off the machine.
 fn install(
     frame: &Arc<TerrainFrame>,
     config: &Config,
+) -> (ScriptOutboundDoors, tokio::runtime::Runtime) {
+    install_with(frame, config, None)
+}
+
+/// The same install with a host resolver attached, for the one run whose case is
+/// a name the table does not carry.
+fn install_with(
+    frame: &Arc<TerrainFrame>,
+    config: &Config,
+    resolver: Option<Resolver>,
 ) -> (ScriptOutboundDoors, tokio::runtime::Runtime) {
     let runtime = runtime();
     let doors = runtime
@@ -390,7 +418,7 @@ fn install(
             frame,
             config,
             test_dns(),
-            None,
+            resolver,
             now_seconds(),
         ))
         .expect("the region's configuration installs both doors");
@@ -759,10 +787,112 @@ fn the_filter_refuses_a_blocked_address_and_a_blocked_name() {
     close(&mut doors, &runtime);
 }
 
+/// The configuration for the hostname run: the disallow list carries one
+/// **hostname** and no range at all. The list replaces the pin's defaults rather
+/// than adding to them, which is what makes the run discriminate — with
+/// `127.0.0.0/8` still in it, the refused server's address would be out of bounds
+/// whatever the hostname resolved to, and the run would pass either way.
+fn host_deny_config(refused_port: u16) -> Config {
+    Config::parse(&format!(
+        "[Network]\n\
+         OutboundDisallowForUserScripts = {name}:{port}\n\
+         [ScriptsHttpRequestModule]\n\
+         PrimRequestsPerSec = 1000\n\
+         PrimRequestsBurst = 50\n\
+         PrimOwnerRequestsPerSec = 1000\n\
+         PrimOwnerRequestsBurst = 50\n\
+         RequestsTimeOut = 10000\n\
+         [XMLRPC]\n\
+         XmlRpcPort = 0\n",
+        name = HOST_DENY_NAME,
+        port = refused_port,
+    ))
+    .expect("parses")
+}
+
+/// A **hostname** the operator's disallow list carries, which only a resolver can
+/// answer. This is the run that witnesses `install` building both modules over
+/// the resolver and not over the table, and it is the one place where leaving the
+/// resolver off is not a shape difference but a hole.
+///
+/// `Filter::new` resolves a hostname entry in either list, and a name it cannot
+/// answer contributes nothing to that list: it resolves into no endpoint, and
+/// `Filter::refresh` re-walks only the except list's hosts and never the endpoints
+/// a hostname resolved into. So with the table alone at install the refused
+/// server is out of no list at all — the door's pre-check allows the name because
+/// `CheckAllowed`'s catch allows a failed lookup, the wire resolves it through its
+/// own resolver, finds no list carrying the address and **connects**. The
+/// operator's `Disallow` entry would do nothing for the life of the region, and
+/// the script would read a body from a server the operator refused. Resolved at
+/// install, the same request is the connect gate's refusal, with the pin's own
+/// sentence, and the server records no connection.
+#[test]
+fn a_disallow_hostname_is_resolved_at_install_or_the_list_misses_it() {
+    let refused = Server::new();
+    refused.serve();
+    let frame = frame_for((HOST_DENY_PART, HOST_DENY_ITEM, HOST_DENY_ASSET));
+    let resolver: Resolver = Arc::new(|host: &str| {
+        if host == HOST_DENY_NAME {
+            vec![IpAnswer::V4(u32::from(std::net::Ipv4Addr::LOCALHOST))]
+        } else {
+            Vec::new()
+        }
+    });
+    let (mut doors, runtime) =
+        install_with(&frame, &host_deny_config(refused.port), Some(resolver));
+    let source = format!(
+        r#"default
+{{
+    state_entry()
+    {{
+        llHTTPRequest("http://{name}:{port}/status", [], "");
+    }}
+
+    http_response(key id, integer status, list metadata, string body)
+    {{
+        llSay(0, "status " + (string)status);
+        llSay(0, "body [" + body + "]");
+        llSay(0, "tail");
+    }}
+}} "#,
+        name = HOST_DENY_NAME,
+        port = refused.port
+    );
+    let (notes, _rx) = run(
+        &frame,
+        (HOST_DENY_PART, HOST_DENY_ITEM, HOST_DENY_ASSET),
+        &source,
+        |notes| notes.chat().iter().any(|line| line == "tail"),
+    );
+    assert_eq!(
+        notes.chat(),
+        vec![
+            "status 499".to_owned(),
+            format!("body [Request to {HOST_DENY_NAME} disallowed by filter]"),
+            "tail".to_owned(),
+        ],
+        "the disallowed hostname did not complete as the connect gate's refusal"
+    );
+    assert!(
+        refused.hits().is_empty(),
+        "a hostname the operator's disallow list carries reached the server it names, \
+         so install built the module's filter over the table alone: the list carried no \
+         address for the name, the entry did nothing, and the wire connected"
+    );
+    close(&mut doors, &runtime);
+}
+
 /// A **redirect** to an address the list refuses: the pin's 499 with the pin's
 /// own text (`http-requests.txt`, the redirect section's `r4`), and the refused
-/// server's log empty — the guard holds at the socket, not only in the module's
-/// early check.
+/// server's log empty.
+///
+/// What that empty log witnesses is the module's own redirect judgement —
+/// `apply_redirect` (`script_http.rs` 673, whose 499 at 722 carries the text)
+/// reads `check_allowed` and refuses before the door's worker opens a second
+/// socket. It is **not** the connect-time gate, which no end-to-end run reaches:
+/// the file doc above says why, and
+/// `the_wire_refuses_a_blocked_address_at_the_socket` in `src/script_outbound.rs`
+/// witnesses that one.
 #[test]
 fn a_redirect_to_an_address_the_list_refuses_never_opens_a_socket() {
     let refused = Server::new();

@@ -387,6 +387,26 @@ impl WireTransport {
             // does not invent one.
             return wire_failure();
         };
+        // The lookup runs **outside** the module lock, so the lock never spans a
+        // blocking call. `connect` judges the address the lookup answers and takes
+        // its `&Dns` under the lock, while the frame loop's `outbound_allowed`
+        // waits on that same lock for its own pre-check — so a `getaddrinfo`
+        // inside it would put the network back on the frame loop, which is the one
+        // thing this row exists to keep off. The answers are therefore taken here
+        // and handed in through a `Dns` whose resolver answers that one name and
+        // nothing else: the operator's map is kept and still answers first, and
+        // every other name answers empty without a lookup. `connect`'s two
+        // judgements then agree on one set of answers, which is what the pin's
+        // second judgement is for anyway.
+        let answers = self.dns.lookup(&parts.host).unwrap_or_default();
+        let host = parts.host.clone();
+        let judged = self.dns.clone().with_resolver(Arc::new(move |name: &str| {
+            if name == host {
+                answers.clone()
+            } else {
+                Vec::new()
+            }
+        }));
         let (verdict, settings) = {
             let mut module = self
                 .module
@@ -394,7 +414,7 @@ impl WireTransport {
                 .unwrap_or_else(|poison| poison.into_inner());
             module.set_now(now_seconds());
             (
-                module.connect(&wire.url, None, None, &self.dns),
+                module.connect(&wire.url, None, None, &judged),
                 module.settings(),
             )
         };
@@ -638,20 +658,31 @@ impl ScriptOutboundDoors {
     /// region starts it empty, because a pre-check runs on the frame loop, which
     /// answers the script thread's scene calls (`frame.rs` 12795-12819) and may
     /// not wait on the network. `resolver` is [`system_resolver`] for a shipped
-    /// region and `None` for a test; it is attached to the HTTP wire's own lookup
-    /// and nowhere else, since the wire runs on its worker thread.
+    /// region and `None` for a test. It is attached in two places and nowhere
+    /// else. The first is the HTTP wire's own lookup, which runs on the wire's
+    /// worker thread. The second is this function's construction of the two
+    /// modules, where `Filter::new` resolves a hostname entry in either operator
+    /// list and a name it cannot answer contributes nothing to that list for the
+    /// life of the region. Neither module keeps the `Dns`, so no resolver outlives
+    /// `install` and none can reach the frame loop.
     ///
-    /// What that costs is one case's shape. A name the map does not carry is no
-    /// longer refused by the pre-check — [`Dns::lookup`] answers `Err(())`, which
-    /// `CheckAllowed`'s catch allows — so the request starts and the wire's
-    /// connect-time filter refuses it, and the script sees a 499 carrying the
-    /// filter's sentence rather than the empty key and the shout a pre-check
-    /// refusal gives. No address the list refuses is reached either way, which is
-    /// what the pin's second judgement is for. A literal and a name the map
-    /// carries keep the pin's exact shape, and so does every case the pin's own
-    /// fixtures witness. Restoring the name case needs the pre-check's answer
+    /// What the map alone costs the pre-check is one case's shape. A name the map
+    /// does not carry is no longer refused by it — [`Dns::lookup`] answers
+    /// `Err(())`, which `CheckAllowed`'s catch allows — so the request starts and
+    /// the wire's connect-time filter refuses it, and the script sees a 499
+    /// carrying the filter's sentence rather than the empty key and the shout a
+    /// pre-check refusal gives. No address the list refuses is reached either way,
+    /// which is what the pin's second judgement is for. A literal and a name the
+    /// map carries keep the pin's exact shape, and so does every case the pin's
+    /// own fixtures witness. Restoring the name case needs the pre-check's answer
     /// deferred the way Q376's notecard read defers one, which widens
     /// `HttpRequestDoor`; that is a scene row and not this one.
+    ///
+    /// The wire then resolves the request's own host **before** it takes the module
+    /// lock, because the frame loop's pre-check waits on that same lock: a blocking
+    /// lookup held inside it would put the network back on the frame loop by
+    /// contention rather than by call. [`Self::close`] is the end of every handle
+    /// this builds, including the ones an install that failed halfway leaves.
     ///
     /// `now_seconds` is the clock the filter's exception refresh is timed from.
     ///
@@ -668,16 +699,29 @@ impl ScriptOutboundDoors {
         now_seconds: i64,
     ) -> Result<Self, InstallError> {
         let read = read(server, now_seconds)?;
-        // The wire's lookup and no other: the operator's map plus the host's
-        // resolver. Every other `Dns` below is the map alone, so nothing on the
-        // frame loop resolves a name.
-        let wire_dns = match resolver {
+        // The operator's map plus the host's resolver. Both modules' filters are
+        // built over it and not over the map alone, because `Filter::new` resolves
+        // a **hostname** entry in either list and a name it cannot answer
+        // contributes nothing at all: a `Disallow` host the map does not carry
+        // would then be allowed by the first gate, and `Filter::refresh` re-walks
+        // only the except list's hosts and never the endpoints a hostname resolved
+        // into, so nothing would catch it later. Neither module keeps the `Dns` —
+        // both pass it to `Filter::new` and hold only what it parsed — so this is
+        // the one use of a resolver outside the wire, and it runs on the start's
+        // own task before `stage_listeners` binds, the way the pin resolves its
+        // lists at `Initialise`.
+        let resolved = match resolver {
             Some(resolver) => dns.clone().with_resolver(resolver),
             None => dns.clone(),
         };
+        // Every module and both doors are built before either goes on the frame,
+        // so a configuration the filter refuses cannot leave a door behind.
         let http = Arc::new(Mutex::new(
-            ScriptHttp::new(read.http.clone(), &dns).map_err(|_| InstallError::Filter)?,
+            ScriptHttp::new(read.http.clone(), &resolved).map_err(|_| InstallError::Filter)?,
         ));
+        let xmlrpc =
+            Arc::new(XmlRpcModule::new(read.xmlrpc, &resolved).map_err(|_| InstallError::Filter)?);
+        let xmlrpc_port = xmlrpc.port();
         let stop = Arc::new(AtomicBool::new(false));
         let reported = Arc::new(AtomicBool::new(false));
         let enforce_caps = ferroan_scripting::EngineThrottles::from_config(server)
@@ -685,22 +729,13 @@ impl ScriptOutboundDoors {
             .unwrap_or(true);
         let http_door = Arc::new(ScriptHttpRequestDoor::new(
             // The door's own copy is the map alone: `outbound_allowed` runs on
-            // the frame loop, which answers it for the script thread.
+            // the frame loop, which answers it for the script thread, and a
+            // resolver under the lock the wire holds would be a name lookup on it.
             Arc::clone(&http),
             dns.clone(),
-            wire(Arc::clone(&http), wire_dns, Arc::clone(&stop))?,
+            wire(Arc::clone(&http), resolved, Arc::clone(&stop))?,
             enforce_caps,
         ));
-        frame
-            .set_http_request_door(Some(Arc::clone(&http_door) as Arc<dyn HttpRequestDoor>))
-            .map_err(InstallError::Frame)?
-            .wait()
-            .await
-            .map_err(InstallError::Frame)?;
-
-        let xmlrpc =
-            Arc::new(XmlRpcModule::new(read.xmlrpc, &dns).map_err(|_| InstallError::Filter)?);
-        let xmlrpc_port = xmlrpc.port();
         let remote_door = Arc::new(XmlRpcDoor::new(
             Arc::clone(&xmlrpc),
             dns,
@@ -712,12 +747,41 @@ impl ScriptOutboundDoors {
             // pre-check runs the filter it should.
             Some(Arc::clone(&http)),
         ));
-        frame
-            .set_remote_data_door(Some(Arc::clone(&remote_door) as Arc<dyn RemoteDataDoor>))
-            .map_err(InstallError::Frame)?
-            .wait()
-            .await
-            .map_err(InstallError::Frame)?;
+        let mut installed = Self {
+            frame: Some(Arc::clone(frame)),
+            http: Some(Arc::clone(&http_door)),
+            remote: Some(Arc::clone(&remote_door)),
+            stop: Arc::clone(&stop),
+            xmlrpc: Some(Arc::clone(&xmlrpc)),
+            xmlrpc_port,
+        };
+        let seated = async {
+            frame
+                .set_http_request_door(Some(Arc::clone(&http_door) as Arc<dyn HttpRequestDoor>))
+                .map_err(InstallError::Frame)?
+                .wait()
+                .await
+                .map_err(InstallError::Frame)?;
+            frame
+                .set_remote_data_door(Some(Arc::clone(&remote_door) as Arc<dyn RemoteDataDoor>))
+                .map_err(InstallError::Frame)?
+                .wait()
+                .await
+                .map_err(InstallError::Frame)
+        }
+        .await;
+        if let Err(error) = seated {
+            // The first seat can be on the frame, with the worker it spawned
+            // running, when the second one fails — a region stopping mid-start
+            // answers `Err` from either. `close` takes both back off, raises
+            // `stop` so a queued job ends where it stands and ends both
+            // transports, and drops the handles. A region that did not start must
+            // not leave a door serving behind it: the start's own warning would
+            // then report `llHTTPRequest` answering the null module while it was
+            // in fact answering requests.
+            installed.close().await;
+            return Err(error);
+        }
 
         tracing::info!(
             "ferroan-region: script outbound doors installed; the HTTP request module is on and \
@@ -728,14 +792,7 @@ impl ScriptOutboundDoors {
                 "disabled"
             }
         );
-        Ok(Self {
-            frame: Some(Arc::clone(frame)),
-            http: Some(http_door),
-            remote: Some(remote_door),
-            stop,
-            xmlrpc: Some(xmlrpc),
-            xmlrpc_port,
-        })
+        Ok(installed)
     }
 
     /// The installed XML-RPC module, for the row that mounts its listener and
@@ -1059,42 +1116,49 @@ mod tests {
         );
     }
 
-    /// Q843's threading rule, witnessed on the source: `install` attaches the
-    /// resolver to the wire's lookup and to no other, so both doors hold the map
-    /// alone and the filter pre-check the frame loop answers resolves nothing.
+    /// The squashed source a witness reads: `//` comments dropped and every
+    /// whitespace run collapsed, so a reflowed comment cannot move a claim and a
+    /// reindented line cannot break a needle. This is the reading `startup.rs`
+    /// uses for the install's own seat.
+    fn code(text: &str) -> String {
+        text.lines()
+            .map(|line| line.split_once("//").map_or(line, |(head, _)| head))
+            .collect::<String>()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    }
+
+    /// Q843's threading rule and the install's shape, witnessed on the source:
+    /// `install` attaches the resolver to the wire's lookup and to the two module
+    /// filters it builds, and to no door, so both doors hold the map alone and the
+    /// filter pre-check the frame loop answers resolves nothing. Every module and
+    /// both doors are built before either seat goes on the frame, and a seat that
+    /// fails takes the other back off.
     ///
-    /// No end-to-end case reddens the other way round. A test installs a table
-    /// and no resolver, so a door holding the resolver-attached lookup answers a
-    /// name exactly as it answers a table entry, and the frame loop this keeps
-    /// clear of `getaddrinfo` stalls only in a region that resolves a real name.
-    /// The reading is the squashed-source one `startup.rs` uses for the install's
-    /// own seat, with `//` comments dropped so a reflowed comment cannot move the
-    /// claim.
+    /// No end-to-end case reddens either half. A test installs a table and no
+    /// resolver, so a door holding the resolver-attached lookup answers a name
+    /// exactly as it answers a table entry, and the frame loop this keeps clear of
+    /// `getaddrinfo` stalls only in a region that resolves a real name. The
+    /// ordering has the same trouble: a test's frame accepts both seats, so only
+    /// the source says what happens when the second one refuses.
     #[test]
-    fn install_attaches_the_resolver_to_the_wire_and_to_no_door() {
-        fn code(text: &str) -> String {
-            text.lines()
-                .map(|line| line.split_once("//").map_or(line, |(head, _)| head))
-                .collect::<String>()
-                .chars()
-                .filter(|c| !c.is_whitespace())
-                .collect()
-        }
+    fn install_gives_the_resolver_to_the_wire_and_the_filters_and_neither_door() {
         let source = include_str!("script_outbound.rs");
         let (_, below) = source.split_once("pub async fn install(").expect("install");
         let close = below.find("\n    }\n").expect("install's close");
         let install = code(&below[..close]);
 
         assert!(
-            install.contains("Arc::clone(&http),dns.clone(),wire(Arc::clone(&http),wire_dns,"),
+            install.contains("Arc::clone(&http),dns.clone(),wire(Arc::clone(&http),resolved,"),
             "the HTTP door does not hold the map alone beside the wire's lookup, so \
              a resolver reaches the filter pre-check the frame loop answers for the \
              script thread, and `getaddrinfo` runs on the frame loop — which D6 and \
              AGENTS.md section 6 keep off the network"
         );
         assert!(
-            install.contains("letwire_dns="),
-            "the install does not build a lookup of its own for the wire"
+            install.contains("letresolved="),
+            "the install does not build a lookup of its own for the wire and the filters"
         );
         assert!(
             install.contains("dns.clone().with_resolver(resolver)"),
@@ -1107,6 +1171,88 @@ mod tests {
             install.matches("with_resolver").count(),
             1,
             "a resolver is attached somewhere other than the wire's lookup"
+        );
+        // Both filters are built over the resolver and not over the map alone.
+        // `Filter::new` resolves a hostname entry in either operator list, and a
+        // name it cannot answer contributes nothing to that list: a `Disallow`
+        // hostname would be allowed by the first gate, and `Filter::refresh`
+        // re-walks only the except list's hosts and never the endpoints a
+        // hostname resolved into.
+        assert!(
+            install.contains("ScriptHttp::new(read.http.clone(),&resolved)"),
+            "the HTTP module's filter is built over the map alone, so a hostname the \
+             host resolves contributes nothing to either operator list"
+        );
+        assert!(
+            install.contains("XmlRpcModule::new(read.xmlrpc,&resolved)"),
+            "the XML-RPC module's filter is built over the map alone, for the reason \
+             the HTTP module's is"
+        );
+        // Neither module nor door is built after the first seat. `XmlRpcModule::new`
+        // and `XmlRpcDoor::new` used to run below it, so a filter refusal returned
+        // `Err` with no `ScriptOutboundDoors` to close and left the HTTP door and
+        // its worker serving a region that did not start.
+        let seat = install
+            .find("set_http_request_door")
+            .expect("the first seat is gone");
+        for built in [
+            "ScriptHttp::new",
+            "XmlRpcModule::new",
+            "XmlRpcDoor::new",
+            "ScriptHttpRequestDoor::new",
+        ] {
+            let at = install
+                .find(built)
+                .unwrap_or_else(|| panic!("{built} is gone from the install"));
+            assert!(
+                at < seat,
+                "{built} runs after the HTTP door is on the frame, so a failure \
+                 below it returns `Err` with no `ScriptOutboundDoors` to close and \
+                 leaves that door serving a region that did not start"
+            );
+        }
+        assert!(
+            install.contains("installed.close().await"),
+            "a seat that fails neither takes the door already on the frame back off \
+             nor raises `stop`, so that door's worker outlives the start"
+        );
+    }
+
+    /// The wire's name lookup runs outside the module lock, witnessed on the
+    /// source. `connect` takes its `&Dns` under that lock and the frame loop's
+    /// `outbound_allowed` waits on the same lock for its own pre-check, so a
+    /// blocking lookup held inside it puts the network back on the frame loop by
+    /// contention rather than by call. No end-to-end case can see it: a test's
+    /// resolver answers a table entry in no time at all, and the stall needs a
+    /// real name and a real `getaddrinfo` to be visible.
+    #[test]
+    fn the_wire_resolves_the_host_outside_the_module_lock() {
+        let source = include_str!("script_outbound.rs");
+        let (_, below) = source
+            .split_once("fn run(&mut self, wire: HttpWire)")
+            .expect("run");
+        let close = below.find("\n    }\n").expect("run's close");
+        let run = code(&below[..close]);
+
+        let lookup = run
+            .find("self.dns.lookup(")
+            .expect("the host lookup is gone");
+        let lock = run.find(".lock()").expect("the module lock is gone");
+        assert!(
+            lookup < lock,
+            "the name lookup runs inside the module lock, which the frame loop waits \
+             on for the pre-check, so a blocking `getaddrinfo` puts the network back \
+             on the frame loop"
+        );
+        assert!(
+            run.contains("module.connect(&wire.url,None,None,&judged)"),
+            "`connect` is handed the wire's own lookup under the lock rather than \
+             the answers taken outside it, so it resolves there"
+        );
+        assert!(
+            run.contains(".with_resolver(Arc::new(move|name:&str|"),
+            "the `Dns` handed under the lock still carries the host's resolver, so \
+             `connect`'s refresh looks a name up for real inside the lock"
         );
     }
 
