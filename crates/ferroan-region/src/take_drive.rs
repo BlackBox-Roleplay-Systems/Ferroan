@@ -47,9 +47,15 @@
 //! the item owner's presence otherwise. C# ignores the asset store and item
 //! add results and swallows a failed batch; this logs and keeps draining, and
 //! only a bundle whose XML cannot be built stops the rest of its job, the way
-//! a serializer exception does. Shutdown aborts the task, as it aborts the
-//! child drive: a copy in flight is abandoned the way the pin's worker thread
-//! dies with the process.
+//! a serializer exception does.
+//!
+//! A job carrying [`TakeJob::report`] — one the frame parked a script call on
+//! (Q451) — answers when it finishes: the worker posts whether every bundle
+//! copied, and the frame gates the object's removal on that verdict the way
+//! the pin's `CopyToInventory` return does before its `DeleteSceneObject`
+//! (`LSLSystemAPI.cs` 10642–10651). A failure posts too, and the object stays.
+//! Shutdown still aborts the task, as it aborts the child drive: a copy in
+//! flight is abandoned the way the pin's worker thread dies with the process.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -100,7 +106,13 @@ async fn run(
     propagate: bool,
 ) {
     while let Some(job) = inbox.recv().await {
-        copy_job(
+        // The roots are read before the job is moved into the copy: they are
+        // the keys the frame's parked transfers wait on, and `plan_bundles`
+        // inside the copy may coalesce or drop groups.
+        let roots = job.root_ids();
+        let report = job.report;
+        let count = roots.len();
+        let copied = copy_job(
             job,
             &inventory,
             &assets,
@@ -109,12 +121,22 @@ async fn run(
             propagate,
         )
         .await;
+        if report && let Err(error) = frame.take_verdict(roots, copied) {
+            // The frame is stopped or its channel is gone: the parked script
+            // call is behind the same stop, so nothing has to be said here.
+            tracing::error!(
+                "ferroan-region: the copy verdict for {count} roots was not posted: {error}"
+            );
+        }
     }
 }
 
 /// One holder: the `try` block of `InventoryDeQueueAndDelete` (123–146). The
 /// store rows go once every bundle ran; a serializer refusal stops the job
 /// before them, as the C# exception skips every `DeleteSceneObject` with it.
+/// The answer is whether every bundle copied: the caller posts it as a job's
+/// verdict, and the pin's own code reads it the same way — the delete at
+/// `LSLSystemAPI.cs` 10650 runs only when `CopyToInventory` 10642 returned.
 async fn copy_job(
     job: TakeJob,
     inventory: &InventoryClient,
@@ -122,12 +144,15 @@ async fn copy_job(
     backup_tx: Option<&tokio::sync::mpsc::Sender<QueuedBackup>>,
     frame: &Arc<TerrainFrame>,
     propagate: bool,
-) {
+) -> bool {
     let TakeJob {
         agent,
         action,
         destination,
         groups,
+        // The roots and the flag were read before the move; the copy itself
+        // needs neither.
+        ..
     } = job;
     let bundles = ferroan_scene::plan_bundles(agent, action, destination, groups, propagate);
     let store_deletes = store_delete_ids(action, &bundles);
@@ -136,7 +161,7 @@ async fn copy_job(
             tracing::error!(
                 "ferroan-region: a take bundle had no XML; the rest of the job and its store deletes were skipped"
             );
-            return;
+            return false;
         }
     }
     if let Some(backup_tx) = backup_tx
@@ -144,6 +169,7 @@ async fn copy_job(
     {
         queue_store_deletes(backup_tx, store_deletes).await;
     }
+    true
 }
 
 /// The roots whose store rows the job deletes: every admitted group for a
@@ -1596,6 +1622,8 @@ mod tests {
                 },
                 destination: Uuid::nil(),
                 groups: vec![root],
+                // A viewer's derez door asks for no verdict.
+                report: false,
             })
             .await
             .unwrap();

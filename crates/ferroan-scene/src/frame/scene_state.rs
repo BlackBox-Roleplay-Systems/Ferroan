@@ -1027,6 +1027,18 @@ pub(super) struct Scene {
     /// receiver. The value is held for its drop, so nothing reads it.
     pub(super) _landmark_hold:
         Option<tokio::sync::mpsc::Receiver<crate::inventory_edits::LandmarkJob>>,
+    /// Q451: one entry per temporary-on-rez group whose lifetime the row's
+    /// MAKE_TEMP leg started, keyed by the root's local id and holding the
+    /// instant the pin's `ResetExpire` (`SceneObjectPart.cs` 2153-2156 at
+    /// Pin10 `7dbaf74dd6`) would have stamped on the part.
+    /// [`Self::clean_temp_objects`] deletes what the clock has reached.
+    pub(super) temp_expiry: HashMap<u32, Instant>,
+    /// Q451: the parked three-argument transfers whose copy leg is on the
+    /// region's copy worker, keyed by the root's local id — the key the
+    /// worker's verdict carries. An entry holds the lane's reply from the call
+    /// until [`Scene::take_verdict`] answers it, and stays past the verdict
+    /// when a TAKE's delete recorded script ends the store still holds.
+    pub(super) pending_transfers: HashMap<u32, PendingTransfer>,
     /// `AvatarFactoryModule.m_sendqueue` and `m_savequeue`: one entry per agent
     /// with an `AgentSetAppearance` change still awaiting its deferred broadcast
     /// or row write. An entry leaves when both its instants have fired.
@@ -1258,6 +1270,33 @@ impl Drop for RezTicket {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
     }
+}
+
+/// Q451: a parked `llTransferOwnership` whose TAKE or COPY leg is on the
+/// region's copy worker. The pin's `CopyToInventory` (10642) is synchronous,
+/// so its body holds the items' answer before it decides anything; Ferroan's
+/// copy runs on another thread, and the frame holds the lane's reply until the
+/// worker reports the verdict. A TAKE then deletes the group and ends the
+/// caller's scripts (10650) before the reply goes out, so the session that
+/// made the call cannot run the statement after it.
+pub(super) struct PendingTransfer {
+    /// The script's own inventory item: the session the pin's two failure
+    /// shouts (10638, 10647) post to, and the end the stored scene's script
+    /// queue reads to tell a posted teardown from a refused one.
+    pub(super) item: Uuid,
+    /// Whether the leg is the TAKE, which deletes the group once the copy ran
+    /// and ends the caller's scripts with it. A COPY leaves the group in the
+    /// region under its own owner either way.
+    pub(super) take: bool,
+    /// Whether the verdict has already run the delete, so that what is left
+    /// holding the answer is the group's script ends and nothing else. False
+    /// while the copy worker's verdict is still out: the frame loop's retry
+    /// ([`Scene::publish_deferred_transfers`]) reads this to tell a teardown it
+    /// can finish from a call still parked on the region, and publishing the
+    /// second would answer the call before its copy ran.
+    pub(super) deleted: bool,
+    /// The lane's reply: the pin's answer code.
+    pub(super) reply: Sender<i32>,
 }
 
 /// One `region.take-jobs` slot. The frame reserves it before it snapshots any

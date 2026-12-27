@@ -50,10 +50,13 @@
 //!   also the copy landing's own witness, 10645-10648 being the pin's only
 //!   other answer for a copy that did not land and that one returning -6; no
 //!   kind of this vocabulary holds an inventory item, so the landing has no
-//!   line of its own. The two permission gates refuse with -6 (the transfer
-//!   bit cleared from both masks for `noperms`, the copy bit for `nocopy` —
-//!   the two bits are tested apart, each block keeping the other, and `copy`
-//!   keeping both). The three argument tests refuse with -1 before anything
+//!   line of its own. Both legs park on the copy: the pin's `CopyToInventory`
+//!   (10642) is synchronous, so Ferroan's removal and its 0 both wait for the
+//!   region's copy worker's verdict, which the rig's [`DtoCopier`] posts in the
+//!   worker's place. The side tests below are the ones that turn it down. The
+//!   two permission gates refuse with -6 (the transfer bit cleared from both
+//!   masks for `noperms`, the copy bit for `nocopy` — the two bits are tested
+//!   apart, each block keeping the other, and `copy` keeping both). The three argument tests refuse with -1 before anything
 //!   moves: non-empty options, a flag outside TAKE|COPY, and the two flags
 //!   together. The one-argument form has no presence test, so it answers 1
 //!   and moves the owner for an absent agent exactly as it does for a
@@ -83,7 +86,10 @@
 //! host "rezzed"); the transfer blocks' host entering with `SeedTarget`'s
 //! masks (`DtoAllAndExport`, the named bit cleared for the two permission
 //! blocks); and the seven present blocks seating `DtoTarget` as a root agent
-//! at `DtoAtTarget`. The script starts through `start_region_script`, the
+//! at `DtoAtTarget`. Every frame also hands its take inbox to a [`DtoCopier`],
+//! the stand-in for the region's copy worker whose verdict the two copy legs'
+//! answers wait on, which [`dto_await`] posts on every pass of its poll. The
+//! script starts through `start_region_script`, the
 //! entry the production region start runs, and the three-argument form's
 //! calls ride the service lane the frame installs on the script thread at
 //! startup — as in production, nothing here registers a factory of its own.
@@ -116,17 +122,31 @@
 //!
 //! # The rules the recording cannot carry
 //!
-//! Six side tests sit beside the seventeen blocks, each a gate or a quirk no
+//! The side tests beside the recorded blocks each carry a gate or a quirk no
 //! recorded line witnesses: the one-argument form's raw-mask refusal with
 //! the very agent the present blocks transfer to seated (the recording's
 //! `absent-1arg` proves the form has no presence test, so a seated agent
 //! refusing can only be the mask); the attachment gate on both derez forms
 //! and on the three-argument form; the missing-argument refusals of all
 //! three scene-call bodies; the nil key — refused by the derez forms' zero
-//! tests and admitted by the one-argument form's missing one (21676); and
+//! tests and admitted by the one-argument form's missing one (21676);
 //! the one-argument write's last-owner quirk (21693-21694, tb453), where
 //! every part's `LastOwnerID` names the destination and not the true
-//! previous owner.
+//! previous owner; the copy verdict's own three — a TAKE whose copy ran
+//! removes the object and answers 0 only after it, a copy that failed keeps
+//! it and answers -6 with 10647's line, and a region with no copy worker at
+//! all, the closed channel the pin's null inventory access module is, keeps
+//! it and answers -6 with 10638's; the four owner tests reading the **live**
+//! root (`SceneObjectGroup.cs` 2062), so an object its owner transferred
+//! still answers that owner's own derez and transfer calls (6585, 21629,
+//! 21688, 10628); MAKE_TEMP starting the object's 60-second lifetime on the
+//! first transition to the bit alone and the sweep the clock reached deleting
+//! an expired unoccupied box (`SceneObjectPart.cs` 2158-2169, `Scene.cs`
+//! 6024); the flags-0 leg deeding the object to the recipient's own active
+//! group, an NPC's rather than nil (3981 over 3928); and a successful TAKE
+//! holding its 0 while the deleted object's script end still waits for the
+//! thread's command queue, so the continuation cannot run the statement
+//! after its own deletion (`Scene.cs` 2938-2939).
 
 use super::*;
 use ferroan_scripting::{DEBUG_CHANNEL, RegionNote, RunState, SceneArgs};
@@ -160,6 +180,9 @@ const DTO_REZ_BOX: u128 = 0x4521;
 const DTO_TEMP_BOX: u128 = 0x4522;
 const DTO_TOINV_BOX: u128 = 0x4523;
 const DTO_STRANGER_BOX: u128 = 0x4524;
+/// The NPC the flags-0 leg deeds to in the side tests below: the one agent the
+/// frame holds an active group for, a viewer's answered on the client side.
+const DTO_NPC: u128 = 0x4525;
 
 /// The scripted prim's LSL item — this replay's own key, over the pinned
 /// ones: the recording never prints an item id.
@@ -186,6 +209,20 @@ const DTO_AT_STRIDE_3: [f32; 3] = [144.0, 128.0, 25.0];
 const DTO_MASKS_ALL: u32 = ferroan_types::PERM_ALL_EFFECTIVE;
 const DTO_MASKS_NO_TRANSFER: u32 = DTO_MASKS_ALL & !ferroan_types::PERM_TRANSFER;
 const DTO_MASKS_NO_COPY: u32 = DTO_MASKS_ALL & !ferroan_types::PERM_COPY;
+
+/// The three-argument form's two answers the copy legs carry (10615-10652 at
+/// Pin10 `7dbaf74dd6`): 0 for a leg that ran and -6 for the permissions and the
+/// failed copy. The row's own constants are private to its module, so these
+/// tests name the codes the way the pin's body returns them.
+const DTO_ANSWER_OK: i32 = 0;
+const DTO_ANSWER_NO_PERMS: i32 = -6;
+/// The wiki flag's MAKE_TEMP value (21636's `DEREZ_MAKE_TEMP`), as the wire
+/// carries it.
+const DTO_DEREF_MAKE_TEMP: i32 = 1;
+/// The lifetime the pin's `ResetExpire` stamps on the first transition to the
+/// temporary bit (`SceneObjectPart.cs` 2153-2156, 2165 at Pin10), which the
+/// row's sweep reads.
+const DTO_TEMP_LIFETIME: Duration = Duration::from_secs(60);
 
 /// The set's seventeen sources, named by their fixture files, read beside the
 /// recording.
@@ -1063,14 +1100,81 @@ fn dto_failed(answer: &SceneAnswer, what: &str) -> String {
     }
 }
 
+/// The region's copy worker, as a test stands in for one (Q451). The TAKE and
+/// COPY legs of the three-argument form park the call on that worker's verdict,
+/// and the frame a block runs on has no worker behind it, so the test takes the
+/// frame's own inbox — the receiver the region's startup hands its worker — and
+/// answers every job with the verdict a copy that ran earns. Dropping the inbox
+/// instead is the pin's missing inventory access module: the channel closes,
+/// the leg answers 10636's refusal and the object stays.
+struct DtoCopier<'a> {
+    frame: &'a TerrainFrame,
+    inbox: crate::take::TakeInbox,
+}
+
+impl<'a> DtoCopier<'a> {
+    /// Take the frame's inbox, the way the region's copy worker takes it.
+    fn install(frame: &'a TerrainFrame) -> Self {
+        Self {
+            frame,
+            inbox: frame.take_inbox().expect("the frame holds one take inbox"),
+        }
+    }
+
+    /// Answer every job the queue holds with `copied`, the verdict the worker
+    /// posts for a copy whose bundles all copied or for one that failed. A job
+    /// no parked call waits for is the viewer's own derez door's, and the frame
+    /// drops its verdict; none rides a block here, because no block derez's
+    /// through the queue.
+    fn answer(&mut self, copied: bool) {
+        while let Ok(job) = self.inbox.try_recv() {
+            self.verdict(&job, copied);
+        }
+    }
+
+    /// Post one job's verdict on the frame's request channel.
+    fn verdict(&self, job: &crate::take::TakeJob, copied: bool) {
+        let roots = job.root_ids();
+        self.frame
+            .take_verdict(roots, copied)
+            .unwrap_or_else(|error| panic!("the frame refused the copy verdict: {error}"));
+    }
+
+    /// Wait for the one job the queue holds and hand it back for a verdict of
+    /// the caller's own, bounded as [`dto_await`] is: the frame thread sends it
+    /// after the call parks, and a verdict posted before then answers nobody.
+    fn job(&mut self, what: &str) -> crate::take::TakeJob {
+        let deadline = Instant::now() + DTO_POLL;
+        loop {
+            if let Ok(job) = self.inbox.try_recv() {
+                return job;
+            }
+            if Instant::now() >= deadline {
+                panic!("{what}: the frame put no derez job on the queue in ten seconds");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
 /// Wait for the block to settle: the log holding at least the pin's say count
 /// and the session reading the state the block's kind promises — gone for the
 /// two `recordsState` blocks, whose scripts end with their calls, `Waiting`
 /// for the fifteen the pin reads its queue off. The poll is the pin's
 /// `PumpUntil`, bounded as `damage_health_replay.rs`'s run-state waits are.
-fn dto_await(thread: &ScriptThread, log: &DtoSays, rig: &DtoRig, what: &str) {
+/// Every pass answers the copy queue first, so the two blocks whose legs ride
+/// the region's copy worker settle on a verdict instead of on the ten-second
+/// bound.
+fn dto_await(
+    thread: &ScriptThread,
+    log: &DtoSays,
+    rig: &DtoRig,
+    what: &str,
+    copier: &mut DtoCopier,
+) {
     let deadline = Instant::now() + DTO_POLL;
     loop {
+        copier.answer(true);
         let state = thread
             .session_state(Uuid::from_u128(DTO_ITEM))
             .unwrap_or_else(|error| panic!("the {what} session could not be read: {error}"));
@@ -1201,6 +1305,9 @@ fn dto_run_block(index: usize) {
     );
 
     let frame = dto_side_frame(rig.masks, rig.boxes);
+    // The copy worker's stand-in, taken before the script starts: the two copy
+    // legs park on its verdict, and the queue is the frame's to answer.
+    let mut copier = DtoCopier::install(&frame);
     let host_local = frame
         .objects
         .local_id_of_uuid(Uuid::from_u128(DTO_HOST_PART))
@@ -1236,7 +1343,7 @@ fn dto_run_block(index: usize) {
         other => panic!("{what}: the block did not start: {other:?}"),
     }
 
-    dto_await(&thread, &log, rig, what);
+    dto_await(&thread, &log, rig, what, &mut copier);
     std::thread::sleep(DTO_SETTLE);
 
     // The says: the sink's log against the recording, and no debug-channel
@@ -1681,5 +1788,522 @@ fn the_one_argument_write_carries_the_last_owner_quirk() {
         "the write did not carry the pin's last-owner quirk: the last owner names {}, not the true previous owner {}",
         root.last_owner_id,
         Uuid::from_u128(DTO_OWNER)
+    );
+}
+
+/// The three-argument form's own request, as the lane worker sends it, and the
+/// channel the frame answers the pin's code on. A leg whose copy ran on the
+/// region's worker answers nothing until its verdict arrives, so the receiver is
+/// the witness of whether the call was answered inside the request or parked.
+fn dto_transfer(frame: &TerrainFrame, agent: &str, flags: i32) -> mpsc::Receiver<i32> {
+    let (tx, rx) = mpsc::channel();
+    frame
+        .request(Request::TransferOwnership {
+            host: Uuid::from_u128(DTO_HOST_PART),
+            agent: agent.as_bytes().to_vec(),
+            flags,
+            options_nonempty: false,
+            item: Uuid::from_u128(DTO_ITEM),
+            reply: tx,
+        })
+        .expect("the frame is running");
+    rx
+}
+
+/// A TAKE whose copy ran (Q451's first review point): the pin's body waits for
+/// `CopyToInventory` (10642 at Pin10 `7dbaf74dd6`) and deletes only once it
+/// returned (10650), so the object is in the region and the call unanswered
+/// while the copy runs, and both follow the verdict. Ferroan's copy runs on the
+/// region's worker, and this is the leg that asked for its answer.
+#[test]
+fn the_take_leg_removes_the_object_only_once_the_copy_verdict_arrives() {
+    let frame = dto_side_frame(Some(DTO_MASKS_ALL), &[]);
+    let host = Uuid::from_u128(DTO_HOST_PART);
+    let host_local = frame
+        .objects
+        .local_id_of_uuid(host)
+        .expect("the scripted prim entered the scene");
+    let _feed = dto_rooted(&frame, dto_target(), DTO_AT_TARGET);
+    let mut copier = DtoCopier::install(&frame);
+
+    let rx = dto_transfer(&frame, DTO_TARGET_TEXT, 2);
+    // The call is parked, and the object is with it: a removal ahead of the copy
+    // would take the object the agent's inventory copy is made of.
+    assert!(
+        rx.recv_timeout(DTO_SETTLE).is_err(),
+        "the parked TAKE answered before the copy ran"
+    );
+    assert!(
+        frame.objects.local_id_of_uuid(host).is_some(),
+        "the TAKE removed the object before its copy ran (10642 before 10650)"
+    );
+    assert!(
+        frame.objects.describe(host_local).is_some(),
+        "the TAKE stopped describing the object before its copy ran"
+    );
+
+    copier.answer(true);
+    assert_eq!(
+        rx.recv_timeout(DTO_WAIT)
+            .expect("the verdict did not answer the parked TAKE"),
+        DTO_ANSWER_OK,
+        "the pin's 10650 answers 0 for a TAKE whose copy ran"
+    );
+    assert!(
+        frame.objects.local_id_of_uuid(host).is_none(),
+        "a TAKE whose copy ran did not remove the object (10650)"
+    );
+    assert!(
+        frame.objects.describe(host_local).is_none(),
+        "a TAKE whose copy ran left the object described"
+    );
+}
+
+/// A copy that failed (10645-10649): the object stays under its own owner and
+/// the call is refused with the pin's -6 and its own shout line, which is the
+/// one the missing module does not carry.
+#[test]
+fn a_failed_copy_keeps_the_object_and_answers_the_pins_no_perms() {
+    let frame = dto_side_frame(Some(DTO_MASKS_ALL), &[]);
+    let host = Uuid::from_u128(DTO_HOST_PART);
+    let host_local = frame
+        .objects
+        .local_id_of_uuid(host)
+        .expect("the scripted prim entered the scene");
+    let _feed = dto_rooted(&frame, dto_target(), DTO_AT_TARGET);
+    let mut copier = DtoCopier::install(&frame);
+
+    let rx = dto_transfer(&frame, DTO_TARGET_TEXT, 2);
+    let job = copier.job("a failed copy");
+    assert!(
+        job.report,
+        "a parked transfer's job did not ask for the verdict the call answers on"
+    );
+    copier.verdict(&job, false);
+    assert_eq!(
+        rx.recv_timeout(DTO_WAIT)
+            .expect("the verdict did not answer the parked TAKE"),
+        DTO_ANSWER_NO_PERMS,
+        "10647's refusal is the pin's answer for a copy that did not land"
+    );
+    assert!(
+        frame.objects.local_id_of_uuid(host).is_some(),
+        "a failed copy removed the object the pin keeps (10645-10649)"
+    );
+    assert!(
+        frame.objects.describe(host_local).is_some(),
+        "a failed copy left the object undescribed"
+    );
+    let (_part, root) = frame
+        .objects
+        .parts_of(host_local)
+        .expect("the kept host's parts");
+    assert_eq!(
+        root.owner_id,
+        Uuid::from_u128(DTO_OWNER),
+        "a failed copy moved the object's owner"
+    );
+}
+
+/// A region with no copy worker at all (10636-10640): the inventory or the
+/// asset service URI is missing, the pin's `IInventoryAccessModule` is null, and
+/// the call is refused inside itself with -6 and 10638's own line. Ferroan's
+/// counterpart is a closed take channel, which is also what dropping the
+/// frame's inbox does — the receiver the region's worker would hold.
+#[test]
+fn a_region_with_no_copy_worker_keeps_the_object_and_answers_the_pins_refusal() {
+    let frame = dto_side_frame(Some(DTO_MASKS_ALL), &[]);
+    let host = Uuid::from_u128(DTO_HOST_PART);
+    let host_local = frame
+        .objects
+        .local_id_of_uuid(host)
+        .expect("the scripted prim entered the scene");
+    let _feed = dto_rooted(&frame, dto_target(), DTO_AT_TARGET);
+    // The worker's receiver, dropped: the pin's null module.
+    drop(frame.take_inbox());
+
+    let rx = dto_transfer(&frame, DTO_TARGET_TEXT, 2);
+    assert_eq!(
+        rx.recv_timeout(DTO_WAIT).expect("the refused leg answered"),
+        DTO_ANSWER_NO_PERMS,
+        "10636's refusal is the pin's answer with no inventory access module"
+    );
+    assert!(
+        frame.objects.local_id_of_uuid(host).is_some(),
+        "a refused copy leg removed the object"
+    );
+    assert!(
+        frame.objects.describe(host_local).is_some(),
+        "a refused copy leg left the object undescribed"
+    );
+}
+
+/// The four owner tests read the group's **live** root owner
+/// (`SceneObjectGroup.cs` 2062-2067's `m_rootPart.OwnerID`, read at
+/// `LSLSystemAPI.cs` 6585, 21629, 21688 and 10628 at Pin10), not the startup
+/// row `describe` answers: a transfer writes the new owner to the runtime layer
+/// the store's snapshot never consults, so an object its owner transferred away
+/// still has to answer that owner's own calls.
+///
+/// The legs run in one order, because only one of them folds. Every transfer
+/// below moves the live root and the part's own owner together and leaves the
+/// snapshot on the script's owner, so the comparison the pin's body makes is
+/// the one that decides; and the flags-0 leg's `GiveToTempWearer` folds every
+/// part's masks under the next-owner word (`ApplyNextOwnerPermissions`,
+/// `SceneObjectPart.cs` 5645-5653), the rig's part carrying no next-owner word
+/// of its own, so the fold takes the transfer bit at 21679 with it. The
+/// one-argument leg reads that bit and runs ahead of the fold; the void derez
+/// reads no mask and runs behind it.
+#[test]
+fn the_owner_tests_read_the_live_root_after_a_transfer() {
+    let frame = dto_side_frame(Some(DTO_MASKS_ALL), &[]);
+    let host = Uuid::from_u128(DTO_HOST_PART);
+    let host_local = frame
+        .objects
+        .local_id_of_uuid(host)
+        .expect("the scripted prim entered the scene");
+    let _feed = dto_rooted(&frame, dto_target(), DTO_AT_TARGET);
+
+    // 21688: the host moves to the seated agent, and answers 1 on the seeded
+    // owner it reads before the write.
+    let answer = dto_call(
+        &frame,
+        dto_text_call(
+            SCENE_TRANSFER_OWNERSHIP_DEST,
+            DTO_HOST_PART,
+            DTO_ITEM,
+            vec![dto_key_bytes(DTO_TARGET)],
+            Vec::new(),
+        ),
+    );
+    assert_eq!(dto_int(&answer, "the first one-argument transfer"), 1);
+
+    // 21688 again, a second owner over the live one: the write answers 1 for
+    // the owner the live root names and 0 for the one the startup row names.
+    // The form has no presence test, so the agent it deeds to need not be in
+    // the region — the recording's own absent-1arg section says as much.
+    let answer = dto_call(
+        &frame,
+        dto_text_call(
+            SCENE_TRANSFER_OWNERSHIP_DEST,
+            DTO_HOST_PART,
+            DTO_ITEM,
+            vec![dto_key_bytes(DTO_ABSENT)],
+            Vec::new(),
+        ),
+    );
+    assert_eq!(
+        dto_int(&answer, "the second one-argument transfer"),
+        1,
+        "21688's owner test read the previous owner of a stored object"
+    );
+
+    // 10628: the same object, now the absent agent's, transfers to the seated
+    // agent by the three-argument form — which the startup row's owner would
+    // refuse. This is the leg that folds, so nothing reading a mask follows it.
+    let rx = dto_transfer(&frame, DTO_TARGET_TEXT, 0);
+    assert_eq!(
+        rx.recv_timeout(DTO_WAIT)
+            .expect("the frame answered the flags-0 transfer"),
+        DTO_ANSWER_OK,
+        "10628's owner test read the previous owner of a stored object and refused the seated agent's own transfer"
+    );
+
+    // 6585: the void form deletes by the same live read, so the host leaves.
+    let answer = dto_call(
+        &frame,
+        dto_text_call(
+            SCENE_DEREF_OBJECT,
+            DTO_HOST_PART,
+            DTO_ITEM,
+            vec![dto_key_bytes(DTO_HOST_PART)],
+            Vec::new(),
+        ),
+    );
+    dto_void(&answer, "the void derez of the transferred host");
+    assert!(
+        frame.objects.local_id_of_uuid(host).is_none(),
+        "6585's owner test read the previous owner of a stored object and refused the new owner's own derez"
+    );
+    assert!(
+        frame.objects.describe(host_local).is_none(),
+        "the derez left the transferred host described"
+    );
+}
+
+/// 21629's owner test, the one the rig's host cannot reach: the two-argument
+/// form's rezzer test (21630) compares the target root's rezzer against the host
+/// part's uuid and the host root's uuid, and the scripted prim enters with the
+/// constructor's rezzer — the script owner's — so this frame gives the prim its
+/// own uuid as its rezzer, the one shape that gets past it.
+#[test]
+fn the_two_argument_derez_reads_the_live_root_after_a_transfer() {
+    let host = dto_blank_part(
+        DTO_HOST_PART,
+        DTO_OWNER,
+        "own-box",
+        DTO_AT_HOST,
+        DTO_HOST_PART,
+        DTO_MASKS_ALL,
+    );
+    let frame = dto_frame(vec![dto_group(vec![host])]);
+    let host_uuid = Uuid::from_u128(DTO_HOST_PART);
+    let host_local = frame
+        .objects
+        .local_id_of_uuid(host_uuid)
+        .expect("the scripted prim entered the scene");
+
+    let answer = dto_call(
+        &frame,
+        dto_text_call(
+            SCENE_TRANSFER_OWNERSHIP_DEST,
+            DTO_HOST_PART,
+            DTO_ITEM,
+            vec![dto_key_bytes(DTO_TARGET)],
+            Vec::new(),
+        ),
+    );
+    assert_eq!(dto_int(&answer, "the one-argument transfer"), 1);
+
+    let answer = dto_call(
+        &frame,
+        dto_text_call(
+            SCENE_DEREF_OBJECT_FLAGS,
+            DTO_HOST_PART,
+            DTO_ITEM,
+            vec![dto_key_bytes(DTO_HOST_PART)],
+            vec![0],
+        ),
+    );
+    assert_eq!(
+        dto_int(&answer, "the two-argument derez of the transferred host"),
+        1,
+        "21629's owner test read the previous owner of a stored object and refused the new owner's own derez"
+    );
+    assert!(
+        frame.objects.local_id_of_uuid(host_uuid).is_none(),
+        "21629's derez answered 1 and left the object"
+    );
+    assert!(
+        frame.objects.describe(host_local).is_none(),
+        "21629's derez left the object described"
+    );
+}
+
+/// MAKE_TEMP starts the object's lifetime on the **first** transition to the
+/// bit only (`SceneObjectPart.cs` 2158-2169's `AddFlag` calls `ResetExpire`
+/// when `(m_flags & flag) == 0`, 2153-2156 and 2165 stamping 60 seconds), and
+/// `Scene.CleanTempObjects` (`Scene.cs` 6010-6030 at Pin10) deletes what the
+/// clock reached once nothing sits on it (6024). A second call therefore leaves
+/// a running clock alone: the box dies 60 seconds after the first, not the last.
+#[test]
+fn make_temp_starts_the_lifetime_once_and_the_sweep_deletes_what_expired() {
+    let interest = crate::culling::settings(true, false, 5000.0, 32.0);
+    let mut scene = object_scene(
+        vec![
+            dto_group(vec![dto_blank_part(
+                DTO_HOST_PART,
+                DTO_OWNER,
+                "own-box",
+                DTO_AT_HOST,
+                DTO_OWNER,
+                DTO_MASKS_ALL,
+            )]),
+            dto_group(vec![dto_blank_part(
+                DTO_TEMP_BOX,
+                DTO_OWNER,
+                "temp-box",
+                DTO_AT_STRIDE_0,
+                DTO_HOST_PART,
+                DTO_MASKS_ALL,
+            )]),
+        ],
+        interest,
+    );
+    let temp = Uuid::from_u128(DTO_TEMP_BOX);
+    let host = Uuid::from_u128(DTO_HOST_PART);
+    let temp_local = scene
+        .objects
+        .local_id_of_uuid(temp)
+        .expect("the temporary box entered the scene");
+    let make_temp = |scene: &mut Scene| {
+        scene.scene_derez_object_flags(&dto_text_call(
+            SCENE_DEREF_OBJECT_FLAGS,
+            DTO_HOST_PART,
+            DTO_ITEM,
+            vec![dto_key_bytes(DTO_TEMP_BOX)],
+            vec![DTO_DEREF_MAKE_TEMP],
+        ))
+    };
+
+    let before = Instant::now();
+    assert_eq!(dto_int(&make_temp(&mut scene), "the first MAKE_TEMP"), 1);
+    let after = Instant::now();
+    let stamped = *scene
+        .temp_expiry
+        .get(&temp_local)
+        .unwrap_or_else(|| panic!("the first MAKE_TEMP did not start the object's lifetime"));
+    assert!(
+        stamped >= before + DTO_TEMP_LIFETIME - Duration::from_secs(1)
+            && stamped <= after + DTO_TEMP_LIFETIME + Duration::from_secs(1),
+        "the lifetime the pin stamps is 60 seconds from the call, and the clock holds {stamped:?} against {before:?} and {after:?}"
+    );
+
+    // A repeated call: the bit is already on, so `AddFlag` does not reset the
+    // expiry and the object dies 60 seconds after the first call.
+    std::thread::sleep(Duration::from_millis(2));
+    assert_eq!(dto_int(&make_temp(&mut scene), "the repeated MAKE_TEMP"), 1);
+    assert_eq!(
+        scene.temp_expiry.get(&temp_local).copied(),
+        Some(stamped),
+        "a repeated MAKE_TEMP restarted the object's lifetime"
+    );
+
+    // The sweep the clock reached, with nothing sitting on the box.
+    scene.clean_temp_objects(after + DTO_TEMP_LIFETIME + Duration::from_secs(1));
+    assert!(
+        scene.objects.local_id_of_uuid(temp).is_none(),
+        "an expired unoccupied temporary object did not leave the region (Scene.cs 6024)"
+    );
+    assert!(
+        scene.objects.describe(temp_local).is_none(),
+        "the expired temporary object is still described"
+    );
+    assert!(
+        !scene.temp_expiry.contains_key(&temp_local),
+        "the expired entry stayed on the frame's clock"
+    );
+    assert!(
+        scene.objects.local_id_of_uuid(host).is_some(),
+        "the sweep took the host with it: only the temporary box's clock ran"
+    );
+}
+
+/// The flags-0 leg's `SetOwner` (3981 at Pin10 `7dbaf74dd6`, over
+/// `SceneObjectGroup.cs` 3918-3929) carries the **recipient's** active group
+/// into every part's `GroupID`. A viewer's group the region's circuit answers on
+/// the client side and never posts to the frame, so the frame holds one where it
+/// holds a wearer at all: an NPC's record, written from its create input. The
+/// deed to nil group is the divergence this witness refuses.
+#[test]
+fn the_flags_zero_leg_deeds_the_object_to_the_recipients_own_group() {
+    let interest = crate::culling::settings(true, false, 5000.0, 32.0);
+    let mut scene = object_scene(
+        vec![dto_group(vec![dto_blank_part(
+            DTO_HOST_PART,
+            DTO_OWNER,
+            "own-box",
+            DTO_AT_HOST,
+            DTO_OWNER,
+            DTO_MASKS_ALL,
+        )])],
+        interest,
+    );
+    let host = Uuid::from_u128(DTO_HOST_PART);
+    let host_local = scene
+        .objects
+        .local_id_of_uuid(host)
+        .expect("the scripted prim entered the scene");
+    let npc = Uuid::from_u128(DTO_NPC);
+    assert_eq!(
+        create_npc(
+            &mut scene,
+            npc_input(Some(npc), "Probe", "Npc", DTO_AT_TARGET)
+        ),
+        Some(npc),
+        "the NPC recipient did not seat"
+    );
+    let group = scene
+        .npcs
+        .get(&npc)
+        .expect("the NPC's record")
+        .active_group_id;
+    assert_ne!(
+        group,
+        Uuid::nil(),
+        "the fixture's NPC carries no group, so the deed cannot witness one"
+    );
+
+    let verdict = scene.ll_transfer_ownership(
+        host,
+        npc.to_string().into_bytes(),
+        0,
+        false,
+        Uuid::from_u128(DTO_ITEM),
+    );
+    assert!(
+        matches!(verdict, TransferVerdict::Value(DTO_ANSWER_OK)),
+        "the flags-0 transfer to an NPC answered {verdict:?}, not the pin's 0"
+    );
+    let (_part, root) = scene
+        .objects
+        .parts_of(host_local)
+        .expect("the host's parts");
+    assert_eq!(
+        root.owner_id, npc,
+        "the deed did not move the object to the recipient"
+    );
+    assert_eq!(
+        root.group_id, group,
+        "3981 carries `wearer.ControllingClient.ActiveGroupId` into `SetOwner` (3928), and the deed dropped it to nil"
+    );
+}
+
+/// A successful TAKE whose teardown the script thread's command queue refused:
+/// the pin kills the session inside the delete (`Scene.cs` 2938-2939 at Pin10
+/// `7dbaf74dd6`), so the statement after the call must not run, and Ferroan's
+/// answer waits for the ends the delete recorded to reach the thread. A post the
+/// queue refused goes back on the store's list for a later frame (Q841), and the
+/// value waits with it — [`Scene::publish_deferred_transfers`] is the frame
+/// loop's retry.
+///
+/// The refusal itself cannot be raised from here: the queue is the script
+/// thread's private one and its only full state is a held command the scene
+/// crates cannot post, so this witness is the retry's own half — the value held
+/// while the end is in the store, and answered once the drain has it out.
+#[test]
+fn a_successful_take_holds_its_answer_while_the_teardown_waits_for_the_queue() {
+    let mut scene = bare_scene();
+    let item = Uuid::from_u128(DTO_ITEM);
+    /// The root a parked TAKE is held under. The withhold reads the item alone,
+    /// and a hand-built scene holds no object to name one after.
+    const ROOT: u32 = 7;
+    let (tx, rx) = mpsc::channel();
+    scene.pending_transfers.insert(
+        ROOT,
+        // The delete has run and the post it recorded was refused, which is
+        // the only state the retry answers on.
+        PendingTransfer {
+            item,
+            take: true,
+            deleted: true,
+            reply: tx,
+        },
+    );
+    // The end the delete recorded, still in the store: the drain has not posted
+    // it, which is the refused post's state.
+    scene.objects.push_script_ends(vec![(ROOT, item)]);
+
+    scene.publish_deferred_transfers();
+    assert!(
+        rx.try_recv().is_err(),
+        "the parked call was answered while its object's script end still waited for the thread's command queue, so the continuation could run the statement after its own deletion"
+    );
+    assert!(
+        scene.pending_transfers.contains_key(&ROOT),
+        "the withheld transfer left the frame's register of parked transfers"
+    );
+
+    // The frame loop's own drain posts the ends, and the retry then answers.
+    scene.objects.take_script_ends();
+    scene.publish_deferred_transfers();
+    assert_eq!(
+        rx.recv_timeout(DTO_WAIT)
+            .expect("the retry did not answer the parked TAKE"),
+        DTO_ANSWER_OK
+    );
+    assert!(
+        scene.pending_transfers.is_empty(),
+        "the answered transfer stayed parked"
     );
 }

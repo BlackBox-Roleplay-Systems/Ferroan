@@ -28,12 +28,14 @@
 //! the way (Q841), so a script that derez's the object it lives in ends with
 //! the object and the recording's state line reads `(no interpreter)`. The
 //! pin's `CopyToInventory` leg (10642) is `enqueue_derez_copies` — the
-//! derez-copy door Q456's return and Q657's parcel return use — which runs
-//! the Take's delete inline, as the pin's 10650 does once the agent has the
-//! object. The temp leg is `StoredScene::set_temporary_on_rez`'s and the
-//! one-argument transfer's write is `StoredScene::transfer_ownership_direct`'s,
-//! each on the stored scene's own change path, with the frame's every-part
-//! full offer behind the group schedule the pin calls.
+//! derez-copy door Q456's return and Q657's parcel return use — which for a
+//! parked leg leaves the group in the region and asks the copy worker for its
+//! verdict, so that 10650's delete runs only once the agent has the object and
+//! a failed copy keeps it, as 10645-10649 does. The temp leg is
+//! `StoredScene::set_temporary_on_rez`'s and the one-argument transfer's write
+//! is `StoredScene::transfer_ownership_direct`'s, each on the stored scene's
+//! own change path, with the frame's every-part full offer behind the group
+//! schedule the pin calls.
 
 use super::*;
 
@@ -64,6 +66,13 @@ const DEREF_DIE: i32 = 0;
 const DEREF_MAKE_TEMP: i32 = 1;
 const DEREF_TO_INVENTORY: i32 = 2;
 
+/// The lifetime the MAKE_TEMP leg starts: the pin's `ResetExpire` stamps
+/// `DateTime.UtcNow + new TimeSpan(600000000)` — 60 seconds
+/// (`SceneObjectPart.cs` 2153-2156 at Pin10 `7dbaf74dd6`) — and
+/// [`Scene::clean_temp_objects`] deletes what the clock has reached, on the
+/// frame loop's `TEMP_CLEAN_EVERY_FRAMES` gate.
+const TEMP_ON_REZ_LIFETIME: Duration = Duration::from_secs(60);
+
 /// `Changed.OWNER` (the enum member Q478's row declares at
 /// `scene_script_attach.rs`): the flag `GiveToTempWearer` fires per part
 /// through `TriggerScriptChangedEvent` (3999) when the temp wearer takes the
@@ -71,7 +80,62 @@ const DEREF_TO_INVENTORY: i32 = 2;
 /// associated const is private to its module, so the value stands here too.
 const CHANGED_OWNER: i32 = 128;
 
+/// What [`Scene::ll_transfer_ownership`] answers. `Value` is the pin's code
+/// for a leg that finished inside the call. `Pending` is a TAKE or COPY leg
+/// whose copy is on the region's worker: the frame holds the lane's reply
+/// until [`Scene::take_verdict`] brings the verdict back, because the pin's
+/// `CopyToInventory` (10642) is synchronous and answers before it deletes
+/// (10650), while Ferroan's copy cannot run on the frame thread (D6).
+#[derive(Debug)]
+pub(super) enum TransferVerdict {
+    /// The pin's answer code, published now.
+    Value(i32),
+    /// The copy is queued: `root` keys the parked call and the verdict that
+    /// answers it, `item` is the script's own session — which the pin's two
+    /// failure shouts post to, and whose script end the successful TAKE has to
+    /// publish before the value lands — and `take` says whether the leg deletes
+    /// the group once the copy ran.
+    Pending { root: u32, item: Uuid, take: bool },
+}
+
 impl Scene {
+    /// The pin's `sog.OwnerID` and `group.OwnerID`: the group's **root part's
+    /// live** owner, which is what all four owner tests compare
+    /// (`LSLSystemAPI.cs` 6585, 21629, 21688 and 10628 at Pin10, the property
+    /// being `SceneObjectGroup.cs` 2062-2067's `m_rootPart.OwnerID`).
+    ///
+    /// It is not [`StoredScene::describe`]'s `owner_id`: that answers the
+    /// startup row for a stored group and its runtime branch never consults the
+    /// posed overlay, while a transfer writes the new owner to the overlay
+    /// ([`StoredScene::transfer_ownership_direct`]). Reading the snapshot would
+    /// compare the previous owner, so a transferred object refuses its new
+    /// owner's own calls and a former owner's script keeps passing the derez
+    /// test. [`StoredScene::script_part`] is the one accessor that resolves
+    /// runtime, posed and snapshot in that order, and a root it cannot resolve
+    /// is the structural miss the gates above answer the same way.
+    fn live_root_owner(&self, root: u32) -> Option<Uuid> {
+        self.objects.script_part(root).map(|part| part.owner_id)
+    }
+
+    /// The recipient's active group, the second argument of 3981's
+    /// `SetOwner(wearer.UUID, wearer.ControllingClient.ActiveGroupId)`, which
+    /// `SceneObjectGroup.SetOwner` (3918-3929) writes to **every** part's
+    /// `GroupID` through [`crate::buy::apply_set_owner`].
+    ///
+    /// The frame holds that value where it holds a wearer at all: an NPC's
+    /// record carries the group it arrived with
+    /// ([`crate::npc::NpcRecord::active_group_id`], written from the NPC's
+    /// create input), so an NPC recipient keeps its group and a nil answer
+    /// there would deed the object to no group. A viewer's active group the
+    /// region's circuit answers on the client side and never posts to the
+    /// frame — the same gap the buy path's own `SetOwner` records — so a
+    /// viewer answers the nil group, as before.
+    fn recipient_active_group(&self, agent: Uuid) -> Uuid {
+        self.npcs
+            .get(&agent)
+            .map(|record| record.active_group_id)
+            .unwrap_or(Uuid::nil())
+    }
     // ── Q451's derez calls ─────────────────────────────────────────────────
 
     /// `llDerezObject(key id)` — the void form (`LSLSystemAPI.cs`
@@ -116,12 +180,15 @@ impl Scene {
         if facts.attachment {
             return silent();
         }
-        // 6585: the owner test — the group's live owner against the host
+        // 6585: the owner test — the group's live root owner against the host
         // part's own, both read at the call.
         let Some(host_part) = self.objects.script_part(host_local) else {
             return silent();
         };
-        if facts.owner_id != host_part.owner_id {
+        let Some(target_owner) = self.live_root_owner(facts.root_local_id) else {
+            return silent();
+        };
+        if target_owner != host_part.owner_id {
             return silent();
         }
         // 6586: the delete. The answer ignores it, as the pin's `void` does.
@@ -170,11 +237,14 @@ impl Scene {
         if facts.attachment {
             return zero();
         }
-        // 21629: the owner test.
+        // 21629: the owner test, on the group's live root owner.
         let Some(host_part) = self.objects.script_part(host_local) else {
             return zero();
         };
-        if facts.owner_id != host_part.owner_id {
+        let Some(target_owner) = self.live_root_owner(facts.root_local_id) else {
+            return zero();
+        };
+        if target_owner != host_part.owner_id {
             return zero();
         }
         // 21630: the rezzer test — the target root's rezzer against the host
@@ -207,7 +277,17 @@ impl Scene {
             // row's drop write sets, root first as the stored group keeps
             // them.
             DEREF_MAKE_TEMP => {
+                // The pin starts the lifetime on the first transition to the
+                // bit only — `AddFlag` calls `ResetExpire` when
+                // `(m_flags & flag) == 0` (2158-2169) — so a repeated call
+                // leaves the running clock alone and the object dies 60
+                // seconds after the first, not the last.
+                let was_temporary = self.objects.root_is_temporary(facts.root_local_id);
                 if self.objects.set_temporary_on_rez(facts.root_local_id) {
+                    if was_temporary == Some(false) {
+                        self.temp_expiry
+                            .insert(facts.root_local_id, Instant::now() + TEMP_ON_REZ_LIFETIME);
+                    }
                     let offers: Vec<Offer> = self
                         .objects
                         .group_local_ids(facts.root_local_id)
@@ -234,6 +314,68 @@ impl Scene {
             }
             // 21644-21645: the wiki's three flags and nothing else.
             _ => zero(),
+        }
+    }
+
+    /// `Scene.CleanTempObjects` (`Scene.cs` 6010-6030 at Pin10 `7dbaf74dd6`):
+    /// every temporary object whose expiry has passed leaves the region once
+    /// nothing sits on it.
+    ///
+    /// The clock is [`Scene::temp_expiry`], which the MAKE_TEMP leg above
+    /// starts. The pin's is the part's own `m_expires`, stamped by
+    /// `SceneObjectPart.ResetExpire` (2153-2156) on the first transition to the
+    /// bit — `AddFlag` (2158-2169) calls it only when `(m_flags & flag) == 0`,
+    /// so a repeated call leaves a running clock alone — and read by the sweep's
+    /// `grp.RootPart.Expires <= now` at 6024. Ferroan keeps the instant on the
+    /// frame instead of on the part because the part is stored-scene state
+    /// shared with the persistence side, which has no clock and no column for
+    /// it; the observable behavior is the same. The pin's `m_cleaningTemps`
+    /// guard (1859, 1861) exists because its sweep runs on the thread pool
+    /// beside the next frame's; this one runs on the frame thread and cannot
+    /// overlap itself.
+    ///
+    /// The sitter test is the pin's `grp.GetSittingAvatarsCount() == 0` (6024),
+    /// which counts `m_sittingAvatars` — every presence the group holds on
+    /// either sit pipeline (`SceneObjectGroup.cs` 6777-6781) — so both of the
+    /// frame's walks run and an occupied group waits for a later pass with its
+    /// deadline. The deleted-group test is 6020's `!grp.IsDeleted`, which
+    /// [`Scene::delete_without_trash`] answers false for itself, and the delete
+    /// is 6025's `DeleteSceneObject(grp, false)`, which records the group's
+    /// script ends (Q841) for the frame loop's drain.
+    ///
+    /// One divergence, recorded in `docs/found/Q451.md`: the pin's sweep reads
+    /// the expiry of **every** entity in the region, and a part loaded from
+    /// storage carries `DateTime.MinValue` (`SceneObjectPart.cs` 562), so a
+    /// temporary object restored by a region restart dies at the first sweep.
+    /// Ferroan's clock starts where the row starts it, so a restored temporary
+    /// object stays until a script marks it again. Nothing depends on the pin's
+    /// loss (§1), and a restart would otherwise delete the region's temporary
+    /// objects without a script asking.
+    pub(super) fn clean_temp_objects(&mut self, now: Instant) {
+        if self.temp_expiry.is_empty() {
+            return;
+        }
+        // A root whose bit is gone leaves the clock with it: the pin's sweep
+        // tests the live flag (`IsTemporaryOnRez`) and a group that is no
+        // longer temporary — an attachment detach clears the bit — is not its
+        // business. A root that has left the scene answers `None` here too.
+        self.temp_expiry
+            .retain(|root, _| self.objects.root_is_temporary(*root) == Some(true));
+        let due: Vec<u32> = self
+            .temp_expiry
+            .iter()
+            .filter(|(_, until)| **until <= now)
+            .map(|(root, _)| *root)
+            .collect();
+        for root in due {
+            if !self.sitters_of_group(root).is_empty()
+                || !self.npc_sitters_of_group(root).is_empty()
+            {
+                continue;
+            }
+            if self.delete_without_trash(root) {
+                self.temp_expiry.remove(&root);
+            }
         }
     }
 
@@ -283,11 +425,14 @@ impl Scene {
         if host_part.owner_mask & ferroan_types::PERM_TRANSFER == 0 {
             return zero();
         }
-        // 21684-21688: the group, then the owner test.
+        // 21684-21688: the group, then the owner test on its live root owner.
         let Some(facts) = self.objects.describe(host_local) else {
             return zero();
         };
-        if facts.owner_id != host_part.owner_id {
+        let Some(host_owner) = self.live_root_owner(facts.root_local_id) else {
+            return zero();
+        };
+        if host_owner != host_part.owner_id {
             return zero();
         }
         // 21691-21699: the write and the group's full update.
@@ -324,22 +469,22 @@ impl Scene {
     /// `give_to_temp_wearer` — the door Q478's attach row uses for the same
     /// `GiveToTempWearer` — with the frame's `Changed.OWNER` posts, the
     /// wearer's properties and the root's full offer behind it. The TAKE and
-    /// COPY legs ride `enqueue_derez_copies`, which runs the pin's 10650
-    /// delete inline for a Take; the pin's null-module refusal (10636-10640)
-    /// has no counterpart, the take machinery being the region's own and
-    /// installed with the frame, and the pin's copy failure (10645-10649)
-    /// collapses into the refused job — the queue full or closed — with the
-    /// pin's shout posted from here, the lane's outcome carrying no shout
-    /// slot.
+    /// COPY legs ride `enqueue_derez_copies` and park on its verdict: the
+    /// pin's `CopyToInventory` (10642) is synchronous, so its body holds the
+    /// items' answer before it decides anything, and only a copy that ran
+    /// reaches the delete (10650). A refused module (10636-10640) and a failed
+    /// copy (10645-10649) each shout their own distinct line and keep the
+    /// object, and the lane's outcome carrying no shout slot makes both lines
+    /// the frame's to post.
     ///
-    /// The Take leg's delete records the group's script ends (Q841), and the
-    /// ends drain **before** the answer: the parked call's session is gone by
-    /// the time the value lands, which is the recording's take-section
-    /// silence and `(no interpreter)` state, and matches the pin's
-    /// kill-inside-delete order (Scene.cs 2938-2939). The drain is the
-    /// thread's non-blocking post, so a backlogged thread leaves the ends for
-    /// the frame loop's next drain and the value can beat them — the load
-    /// condition the pin's own ordering cannot show.
+    /// The parked leg's delete records the group's script ends (Q841), and the
+    /// answer waits for them: the parked call's session is gone by the time the
+    /// value lands, which is the recording's take-section silence and
+    /// `(no interpreter)` state, and matches the pin's kill-inside-delete order
+    /// (Scene.cs 2938-2939). The post is the thread's non-blocking one, so a
+    /// backlogged command queue leaves the ends for a later frame and
+    /// [`Scene::publish_deferred_transfers`] holds the value until they are
+    /// out — the load condition the pin's own ordering cannot show.
     pub(super) fn ll_transfer_ownership(
         &mut self,
         host: Uuid,
@@ -347,32 +492,35 @@ impl Scene {
         flags: i32,
         options_nonempty: bool,
         item: Uuid,
-    ) -> i32 {
+    ) -> TransferVerdict {
+        // Every gate below answers the pin's code inside the call, as the
+        // pin's body returns it; only the two copy legs park.
+        let value = TransferVerdict::Value;
         // 10617-10619: the null host — a session whose part the scene no
         // longer resolves answers it — and the null group with it.
         let Some(host_local) = self.objects.local_id_of_uuid(host) else {
-            return TRANSFER_NO_PERMS;
+            return value(TRANSFER_NO_PERMS);
         };
         let Some(host_part) = self.objects.script_part(host_local) else {
-            return TRANSFER_NO_PERMS;
+            return value(TRANSFER_NO_PERMS);
         };
         let Some(facts) = self.objects.describe(host_local) else {
-            return TRANSFER_NO_PERMS;
+            return value(TRANSFER_NO_PERMS);
         };
         // 10620: the attachment.
         if facts.attachment {
-            return TRANSFER_NO_ATTACHMENT;
+            return value(TRANSFER_NO_ATTACHMENT);
         }
         // 10621: the options' length, derived into the integer the wire
         // carries.
         if options_nonempty {
-            return TRANSFER_BAD_OPTS;
+            return value(TRANSFER_BAD_OPTS);
         }
         // 10622-10623: the reserved and combined flags.
         if flags & !(TRANSFER_FLAG_TAKE | TRANSFER_FLAG_COPY) != 0
             || (flags & TRANSFER_FLAG_TAKE != 0 && flags & TRANSFER_FLAG_COPY != 0)
         {
-            return TRANSFER_BAD_OPTS;
+            return value(TRANSFER_BAD_OPTS);
         }
         // 10624: the agent's parse and the zero test, on the text the lane
         // carried whole.
@@ -380,35 +528,38 @@ impl Scene {
             .ok()
             .and_then(crate::descendents::try_parse_uuid);
         let Some(agent_id) = agent_id else {
-            return TRANSFER_NO_TARGET;
+            return value(TRANSFER_NO_TARGET);
         };
         if agent_id.is_nil() {
-            return TRANSFER_NO_TARGET;
+            return value(TRANSFER_NO_TARGET);
         }
         // 10625-10626: the presence, and a child agent.
         let Some(avatar) = self.presences.get(&agent_id) else {
-            return TRANSFER_NO_TARGET;
+            return value(TRANSFER_NO_TARGET);
         };
         if avatar.body.is_child() {
-            return TRANSFER_NO_TARGET;
+            return value(TRANSFER_NO_TARGET);
         }
-        // 10628-10629: the owner test — the group's live owner against the
-        // host part's own — then the transfer right on the effective owner
+        // 10628-10629: the owner test — the group's live root owner against
+        // the host part's own — then the transfer right on the effective owner
         // perms, the buy path's own reading Q478's row cites.
-        if facts.owner_id != host_part.owner_id {
-            return TRANSFER_NO_PERMS;
+        let Some(host_owner) = self.live_root_owner(facts.root_local_id) else {
+            return value(TRANSFER_NO_PERMS);
+        };
+        if host_owner != host_part.owner_id {
+            return value(TRANSFER_NO_PERMS);
         }
         let Some((root_part, children)) = self.objects.buy_parts(facts.root_local_id) else {
-            return TRANSFER_NO_PERMS;
+            return value(TRANSFER_NO_PERMS);
         };
         let masks = LinksetPermissions::from_parts(&root_part, &children);
         if masks.effective_owner & ferroan_types::PERM_TRANSFER == 0 {
-            return TRANSFER_NO_PERMS;
+            return value(TRANSFER_NO_PERMS);
         }
         // 10630: the copy right, for the COPY flag.
         if flags & TRANSFER_FLAG_COPY != 0 && masks.effective_owner & ferroan_types::PERM_COPY == 0
         {
-            return TRANSFER_NO_PERMS;
+            return value(TRANSFER_NO_PERMS);
         }
         // 10632-10633: flags 0 — the temp wearer, the way the scene sells an
         // object "Original".
@@ -418,9 +569,10 @@ impl Scene {
             if !self.objects.give_to_temp_wearer(
                 facts.root_local_id,
                 agent_id,
-                // The packet-less group id, as Q478's row passes it: Ferroan's
-                // frame tracks no active group.
-                Uuid::nil(),
+                // 3981's `wearer.ControllingClient.ActiveGroupId`, carried
+                // through rather than dropped: the recipient's own group, which
+                // `SetOwner` writes to every part.
+                self.recipient_active_group(agent_id),
                 propagated,
                 bypass,
             ) {
@@ -428,7 +580,7 @@ impl Scene {
                 // (3979); the false that remains is Ferroan's structural one,
                 // which the gates cannot reach. Nothing committed, so nothing
                 // is offered.
-                return TRANSFER_NO_PERMS;
+                return value(TRANSFER_NO_PERMS);
             }
             // 3999's `Changed.OWNER` per part, then the root's properties
             // and full update (4007-4008) — the frame's counterparts of the
@@ -438,47 +590,166 @@ impl Scene {
             }
             self.offer_properties(agent_id, facts.root_local_id);
             self.offer_edit(&[Offer::Full(facts.root_local_id)]);
-            return TRANSFER_OK;
+            return value(TRANSFER_OK);
         }
-        // 10635-10649: the TAKE and COPY legs. The pin's module refusal has
-        // no counterpart and the pin's copy failure is the refused job, the
-        // object staying in the region either way the shout says.
+        // 10635-10649: the TAKE and COPY legs. The pin's `CopyToInventory`
+        // (10642) runs here and answers before the body decides anything, so
+        // the leg cannot be answered before its copy ran: a refused module
+        // keeps the object, a failed copy keeps it, and only a copy that ran
+        // reaches 10650's delete. Ferroan's copy runs on the region's worker,
+        // so the job asks for the verdict and the group stays in the region
+        // until it arrives; [`Scene::take_verdict`] runs 10643-10651 then.
         let take = flags & TRANSFER_FLAG_TAKE != 0;
         let action = if take {
             crate::take::DerezAction::Take
         } else {
             crate::take::DerezAction::TakeCopy
         };
-        if !self.enqueue_derez_copies(
+        match self.enqueue_derez_copies(
             agent_id,
             action,
             // 10642's destination: `UUID.Zero`, which a Take never reads.
             Uuid::nil(),
             vec![facts.root_local_id],
+            // The verdict is the answer: the call is parked on the lane.
+            true,
         ) {
-            let Some(thread) = self.script_clock.thread.as_ref() else {
-                return TRANSFER_NO_PERMS;
-            };
-            if let Err(error) = thread.post_shout(
+            Ok(()) => TransferVerdict::Pending {
+                root: facts.root_local_id,
                 item,
-                script_error_shout(
-                    "llTransferOwnership: the object could not be put in the agent's inventory",
-                ),
-            ) {
-                log::warn!(
-                    "ferroan-scene: the transfer refusal shout did not reach the script thread: {error}"
+                take,
+            },
+            // 10636-10640: the region has no way to deliver an object to an
+            // inventory at all — no copy worker holds the take channel, which
+            // closes when the inventory or asset service URI is missing.
+            Err(DerezRefusal::NoModule) => {
+                self.shout_transfer_refusal(
+                    item,
+                    "llTransferOwnership: this region cannot deliver an object to an inventory",
                 );
+                value(TRANSFER_NO_PERMS)
             }
-            return TRANSFER_NO_PERMS;
+            // 10645-10649: the job could not ride — the `region.take-jobs`
+            // bound, or a root that vanished between the check and the
+            // snapshot, which leaves the pin's module with an empty answer.
+            // The object stays, as a failed copy leaves it.
+            Err(DerezRefusal::Refused) => {
+                self.shout_transfer_refusal(
+                    item,
+                    "llTransferOwnership: the object could not be put in the agent's inventory",
+                );
+                value(TRANSFER_NO_PERMS)
+            }
         }
-        // 10650: the Take leg's delete — the door ran it inline with the
-        // copy, and the group's script ends went with it (Q841). Drain them
-        // before the answer, so the parked session is gone by the time the
-        // value lands, as the pin's kill-inside-delete order makes it.
-        if take {
+    }
+
+    /// 10638's and 10647's `ShoutError` (658-683 at Pin10 `7dbaf74dd6`): the
+    /// pin's own text on `DEBUG_CHANNEL` through `HostSimChat`, which the
+    /// script's listens hear as a chat from the host. Ferroan posts it to the
+    /// calling script's session, because the lane's outcome carries no shout
+    /// slot and the frame thread holds the item the call ran on. A script
+    /// thread the frame does not hold, or one that refuses the post, loses the
+    /// line and keeps the answer: the chat is the observable half of the
+    /// refusal and the code is not.
+    fn shout_transfer_refusal(&self, item: Uuid, text: &str) {
+        let Some(thread) = self.script_clock.thread.as_ref() else {
+            return;
+        };
+        if let Err(error) = thread.post_shout(item, script_error_shout(text)) {
+            log::warn!(
+                "ferroan-scene: the transfer refusal shout did not reach the script thread: {error}"
+            );
+        }
+    }
+
+    /// The region's copy worker's verdict on one parked transfer (Q451): the
+    /// pin's 10643-10651, run when the copy has actually happened.
+    ///
+    /// A failed copy keeps the group in the region and answers 10647's shout
+    /// and `-6`, exactly as 10645-10649 does — the owner does not lose the
+    /// object because a copy could not run. A successful TAKE runs 10650's
+    /// delete and then answers `0`; a successful COPY answers `0` and leaves
+    /// the group under its own owner, as 10650's `if (take)` does.
+    ///
+    /// The TAKE's delete records the group's script ends (Q841), and the
+    /// answer waits for the post: while the store still holds the caller's own
+    /// end the continuation is ineligible, so a refused command queue holds
+    /// the value for a later frame instead of letting the script run the
+    /// statement after its own deletion. [`Scene::publish_deferred_transfers`]
+    /// runs that retry on the frame loop.
+    ///
+    /// A verdict for a root no call waits for is dropped: the viewer's own
+    /// derez door asks for none, and a transfer that was refused or answered
+    /// inside the call leaves nothing here.
+    pub(super) fn take_verdict(&mut self, roots: Vec<u32>, copied: bool) {
+        for root in roots {
+            let Some(pending) = self.pending_transfers.remove(&root) else {
+                continue;
+            };
+            let PendingTransfer {
+                item, take, reply, ..
+            } = pending;
+            if !copied {
+                // 10647: the object stays and the call is refused.
+                self.shout_transfer_refusal(
+                    item,
+                    "llTransferOwnership: the object could not be put in the agent's inventory",
+                );
+                let _ = reply.send(TRANSFER_NO_PERMS);
+                continue;
+            }
+            if !take {
+                // 10650's `if (take)`: a copy leaves the group in the region.
+                let _ = reply.send(TRANSFER_OK);
+                continue;
+            }
+            // 10650: the delete, with the group's script ends (Q841).
+            self.delete_without_trash(root);
             super::script_ends::drain_script_ends(self);
+            if self.objects.script_end_held(item) {
+                // The post was refused and the ends are back in the store for
+                // a later frame. The session is still held, so the value waits
+                // with it — and the entry says so, because the delete has run.
+                self.pending_transfers.insert(
+                    root,
+                    PendingTransfer {
+                        item,
+                        take,
+                        deleted: true,
+                        reply,
+                    },
+                );
+                continue;
+            }
+            let _ = reply.send(TRANSFER_OK);
         }
-        TRANSFER_OK
+    }
+
+    /// The frame loop's retry for a TAKE whose teardown the script thread's
+    /// command queue refused ([`Scene::take_verdict`]). Only an entry whose
+    /// delete has run is the retry's: the loop's own drain runs ahead of this
+    /// on every iteration, so such an entry is still here only while the store
+    /// holds the caller's end, and once the post is accepted the value goes
+    /// out — and once the thread has stopped it goes out with it, the session
+    /// ending with the region and nothing able to run after it. An entry the
+    /// verdict has not reached is a call still parked on the region's copy
+    /// worker, and answering it here would publish the result before its copy
+    /// ran.
+    pub(super) fn publish_deferred_transfers(&mut self) {
+        if self.pending_transfers.is_empty() {
+            return;
+        }
+        let ready: Vec<u32> = self
+            .pending_transfers
+            .iter()
+            .filter(|(_, pending)| pending.deleted && !self.objects.script_end_held(pending.item))
+            .map(|(root, _)| *root)
+            .collect();
+        for root in ready {
+            if let Some(pending) = self.pending_transfers.remove(&root) {
+                let _ = pending.reply.send(TRANSFER_OK);
+            }
+        }
     }
 }
 

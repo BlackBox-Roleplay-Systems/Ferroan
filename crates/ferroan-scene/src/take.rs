@@ -235,6 +235,15 @@ pub struct TakeJob {
     /// carries the next-owner mask narrowing [`copy_next_owner_mask`] wrote
     /// before the job was sent. An admitted group always has its root part.
     pub groups: Vec<ObjectGroup>,
+    /// Whether the frame wants the copy's verdict back (Q451). A viewer's own
+    /// derez door answers nothing and deletes with the send, as
+    /// `DeleteToInventory` does, so it asks for none; a parked
+    /// `llTransferOwnership` asks, because the pin's synchronous
+    /// `CopyToInventory` (10642) answers the call before the delete (10650)
+    /// and its copy failure (10645) keeps the object. The worker reports the
+    /// job's roots and whether every bundle copied, and the frame ignores a
+    /// report no call is waiting for.
+    pub report: bool,
 }
 
 impl TakeJob {
@@ -245,8 +254,21 @@ impl TakeJob {
             action,
             destination,
             groups,
+            ..
         } = self;
         plan_bundles(agent, action, destination, groups, propagate)
+    }
+
+    /// The job's root local ids, in admitted order — the key the frame's
+    /// parked transfers are held under and the verdict is reported against. An
+    /// admitted group always carries its root part, which is the part the
+    /// worker's own store-delete walk reads, so the two agree on every job.
+    pub fn root_ids(&self) -> Vec<u32> {
+        self.groups
+            .iter()
+            .filter_map(|group| group.parts.first())
+            .map(|part| part.local_id)
+            .collect()
     }
 }
 

@@ -496,6 +496,11 @@ pub(super) fn run(
         // Q841: the scripts of whatever left the scene on this pass end here,
         // on the frame that carried it, before the tick and behind no wait.
         drain_script_ends(&mut scene);
+        // Q451, straight behind it: a parked transfer whose TAKE delete could
+        // not post its ends — the command queue was full — answers on the
+        // frame the post is accepted, so the script cannot run the statement
+        // after its own deletion. Empty in a region no script parked one.
+        scene.publish_deferred_transfers();
         let now = Instant::now();
         let wait = next.saturating_duration_since(now);
         if wait.is_zero() {
@@ -561,6 +566,9 @@ pub(super) fn run(
         // attachment detach answered on this request ends its scripts on this
         // iteration, and the request below is answered after them.
         drain_script_ends(&mut scene);
+        // Q451, as above: the retry for a transfer the drain above could not
+        // finish, ahead of the requests this iteration answers.
+        scene.publish_deferred_transfers();
         // A sample goes to the worker even when the heartbeat is skipped.
         #[cfg(test)]
         let request = match request {
@@ -818,6 +826,16 @@ pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) 
     }
     if frames.is_multiple_of(COARSE_EVERY_FRAMES) {
         scene.send_coarse_locations();
+    }
+    // Q451: the temporary-object sweep on the pin's 180-frame gate
+    // (`Scene.cs` 1857, 391, 6010-6030), which deletes the expired groups a
+    // script marked through `llDerezObject`'s MAKE_TEMP flag. The pin hands it
+    // to the thread pool behind an `m_cleaningTemps` guard (1859-1861); the
+    // frame thread runs it, as the Xfer sweep above records, and the guard has
+    // nothing to guard. A region no script has marked holds no deadline, so
+    // the sweep returns without reading the store.
+    if frames.is_multiple_of(TEMP_CLEAN_EVERY_FRAMES) {
+        scene.clean_temp_objects(Instant::now());
     }
     // Q466's target walk: `Scene.Update` calls `CheckAtTargets` at 1832 every
     // frame, and it is the one driver of that loop not behind a `Frame % n`

@@ -9716,6 +9716,21 @@ impl StoredScene {
         pending.extend(held);
     }
 
+    /// Whether the store still holds an end for `item`: true from the moment a
+    /// delete records it until the frame's drain posts it, and false once the
+    /// post is accepted or the script thread has stopped and taken the ends
+    /// with it (Q841). Q451's parked `llTransferOwnership` reads it to keep the
+    /// continuation of a successful TAKE ineligible while the post is refused
+    /// and the end waits for a later frame, which is the retry
+    /// [`Self::push_script_ends`] sets up.
+    pub(crate) fn script_end_held(&self, item: Uuid) -> bool {
+        let pending = self
+            .script_pending
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        pending.iter().any(|(_, held)| *held == item)
+    }
+
     /// [`Self::retire_group`]'s body, with the script end split out into
     /// [`Self::remove_group`] so the end cannot be forgotten by a caller.
     fn retire_group(&self, root_local_id: u32) -> bool {

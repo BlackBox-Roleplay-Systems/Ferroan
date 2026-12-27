@@ -819,6 +819,7 @@ use run::sync_prim_bodies;
 #[cfg(test)]
 use run::tick;
 use scene_damage_health::DamageWait;
+use scene_derez_transfer_ownership::TransferVerdict;
 use scene_dynamic_texture_blend::AssetDecision;
 use scene_permissions::PermsQuestion;
 use scene_state::AppearanceTiming;
@@ -828,6 +829,7 @@ use scene_state::FrameBridge;
 use scene_state::FrameScriptClock;
 use scene_state::NO_RUNTIME_MARK;
 use scene_state::NotecardSlot;
+use scene_state::PendingTransfer;
 use scene_state::RezTicket;
 use scene_state::Scene;
 use scene_state::TakeSlot;
@@ -1582,6 +1584,12 @@ pub const APPEARANCE_SAVE_JOBS: usize = 64;
 /// `CheckTerrainUpdates()` on `Frame % 4 == 0` (`Scene.cs` 1769 at Pin10,
 /// 1768 at the Pin8 this row cites; the loop is the same in both).
 pub const TERRAIN_CHECK_EVERY_FRAMES: u64 = 4;
+/// `Scene.m_update_temp_cleaning`, the temporary-object sweep period (Q451):
+/// `CleanTempObjects()` runs on `Frame % m_update_temp_cleaning == 0`
+/// (`Scene.cs` 1857 at Pin10 `7dbaf74dd6`). The field starts at 180
+/// (`Scene.cs` 391) and `[Startup] UpdateTempCleaningEveryNSeconds` replaces
+/// it (1159).
+pub const TEMP_CLEAN_EVERY_FRAMES: u64 = 180;
 /// `Scene.m_update_terrain`, the terrain tick period: `UpdateTerrain()` runs
 /// on `Frame % m_update_terrain == 0` (`Scene.cs` 1775 at Pin10, 1774 at
 /// Pin8). The field starts at 1000 (`Scene.cs` 388, 387) and
@@ -2554,6 +2562,20 @@ fn backup_channel() -> (
 ) {
     // A concurrency guard for the one writer task, not a sized cache.
     tokio::sync::mpsc::channel(4)
+}
+
+/// Why [`Scene::enqueue_derez_copies`] did not queue the job (Q451): the pin's
+/// two refusals of the TAKE and COPY legs are distinct shouts, and the two have
+/// to stay distinct. `NoModule` is the region with no copy worker at all — the
+/// take channel closed because the inventory or asset service URI is missing,
+/// so no job can ever be copied — which is 10636's null `IInventoryAccessModule`
+/// and its 10638 shout. `Refused` is every other refusal: the
+/// `region.take-jobs` bound, or a root that vanished between the check and the
+/// snapshot, which leaves the pin's `CopyToInventory` with an empty answer
+/// (10645) and its 10647 shout.
+pub(crate) enum DerezRefusal {
+    NoModule,
+    Refused,
 }
 
 fn take_channel() -> (
@@ -4764,6 +4786,17 @@ pub(crate) enum Request {
         item: Uuid,
         reply: Sender<i32>,
     },
+    /// The region's copy worker's verdict on one admitted derez job (Q451),
+    /// for the parked `llTransferOwnership` that asked for it: `roots` are the
+    /// job's root local ids and `copied` whether every bundle copied. The
+    /// frame answers it by running the pin's 10643-10651 leg — a failed copy
+    /// keeps the group and posts 10647's shout, a successful TAKE deletes the
+    /// group and ends the caller's scripts before the answer goes out. A
+    /// verdict no call waits for is dropped.
+    TakeVerdict {
+        roots: Vec<u32>,
+        copied: bool,
+    },
     /// `Scene.m_useTrashOnDelete` (`Scene.cs` 272, `[Startup] UseTrashOnDelete`).
     UseTrashOnDelete {
         use_trash: bool,
@@ -5964,6 +5997,15 @@ impl TerrainFrame {
         item: crate::create_update::CreateUpdateItem,
     ) -> Result<(), TerrainError> {
         self.request(Request::InventoryCreateUpdate { deleter, item })
+    }
+
+    /// The copy worker's verdict on one admitted derez job (Q451), which the
+    /// frame turns into the pin's 10643-10651 leg for the parked
+    /// `llTransferOwnership` that asked for it. A stopped frame refuses it,
+    /// and the parked call's own reply falls back with it, as every request's
+    /// does. A verdict no call waits for is dropped.
+    pub fn take_verdict(&self, roots: Vec<u32>, copied: bool) -> Result<(), TerrainError> {
+        self.request(Request::TakeVerdict { roots, copied })
     }
 
     /// `UpdateClientWithLoadedNodes`' gate for one agent (Q683): the
@@ -13589,9 +13631,12 @@ fn answer(
 
         // Q451's three-argument transfer call (P4.G6.5): the lane worker's
         // parked call asks the frame thread for the pin's chain, and the
-        // frame answers the code the handler ran. The handler is the row's
-        // own module `scene_derez_transfer_ownership`, and the row's one
-        // request — the scene-call bridge carries the three inline forms.
+        // frame answers the code the handler ran — or, for a TAKE or COPY leg
+        // whose copy is on the region's worker, holds the reply until
+        // [`Request::TakeVerdict`] brings that worker's verdict back. The
+        // handler is the row's own module
+        // `scene_derez_transfer_ownership`, and the row's one request — the
+        // scene-call bridge carries the three inline forms.
         Request::TransferOwnership {
             host,
             agent,
@@ -13601,7 +13646,32 @@ fn answer(
             reply,
         } => {
             let answer = scene.ll_transfer_ownership(host, agent, flags, options_nonempty, item);
-            let _ = reply.send(answer);
+            match answer {
+                // The pin answered every leg inside the call, so the frame
+                // published it here.
+                TransferVerdict::Value(answer) => {
+                    let _ = reply.send(answer);
+                }
+                // Q451's TAKE and COPY legs are on the copy worker: the reply
+                // waits for its verdict, and the lane's own fallback covers a
+                // frame that stops before it arrives.
+                TransferVerdict::Pending { root, item, take } => {
+                    scene.pending_transfers.insert(
+                        root,
+                        PendingTransfer {
+                            item,
+                            take,
+                            // The copy has not run: only the verdict can
+                            // answer this call.
+                            deleted: false,
+                            reply,
+                        },
+                    );
+                }
+            }
+        }
+        Request::TakeVerdict { roots, copied } => {
+            scene.take_verdict(roots, copied);
         }
         Request::UseTrashOnDelete { use_trash, reply } => {
             scene.use_trash_on_delete = use_trash;
@@ -37062,7 +37132,9 @@ impl Scene {
             self.send(&agent, AvatarPacket::Alert(Self::take_copy_alert(&denied)));
         }
         if !admitted.is_empty() {
-            self.enqueue_derez_copies(agent, action, destination, admitted);
+            // The viewer's own door: nothing is parked on the verdict, so the
+            // groups leave with the send and a refusal answers nobody.
+            let _ = self.enqueue_derez_copies(agent, action, destination, admitted, false);
         }
         // The `deleteGroups` loop runs after the enqueues, as C# orders them
         // (3015–3030), and a refused job above does not stop it.
@@ -37079,21 +37151,33 @@ impl Scene {
     /// adjust's queued full update, as `SendKillObject` drops the queued
     /// updates. A TakeCopy leaves the prim and its revised full update for the
     /// viewer. A refused send leaves the prims in the world; the slot frees on
-    /// the return. The bool answers whether the job rode: false when the
-    /// reservation refused, nothing was kept, or the send failed.
+    /// the return.
+    ///
+    /// `parked` is Q451's: a `llTransferOwnership` TAKE or COPY leg answers a
+    /// script that is waiting, and the pin's body waits for the copy itself —
+    /// `CopyToInventory` (10642) is synchronous, a failed copy keeps the object
+    /// (10645-10648) and only a successful one reaches the delete (10650). A
+    /// parked job therefore asks the worker for its verdict
+    /// ([`crate::take::TakeJob::report`]) and leaves every group in the region
+    /// until it arrives; [`Scene::take_verdict`] runs the delete then. The
+    /// viewer's own door passes `false` and deletes with the send, as C# does.
+    ///
+    /// The `Result` answers whether the job rode, and a refusal says which of
+    /// the pin's two shouts it is ([`DerezRefusal`]).
     fn enqueue_derez_copies(
         &mut self,
         agent: Uuid,
         action: crate::take::DerezAction,
         destination: Uuid,
         admitted: Vec<u32>,
-    ) -> bool {
+        parked: bool,
+    ) -> Result<(), DerezRefusal> {
         // The slot is reserved before any group is copied: a full queue
         // refuses here, so a refused caller allocates nothing. The adjust's
         // full updates above are already queued, as C#'s per-candidate work
         // runs before its enqueue.
         let Some(slot) = TakeSlot::take(&self.take_waiting) else {
-            return false;
+            return Err(DerezRefusal::Refused);
         };
         // The snapshot carries the narrowed mask the worker serializes. A root
         // that vanished between the check and the snapshot is skipped whole:
@@ -37108,7 +37192,7 @@ impl Scene {
         }
         if kept.is_empty() {
             // Nothing was sent: dropping the slot frees it.
-            return false;
+            return Err(DerezRefusal::Refused);
         }
         let roots: Vec<u32> = kept.iter().map(|(root, _)| *root).collect();
         let job = crate::take::TakeJob {
@@ -37119,6 +37203,7 @@ impl Scene {
                 .iter()
                 .map(|(_, prepare)| prepare.group.clone())
                 .collect(),
+            report: parked,
         };
         match self.take_tx.try_send(job) {
             Ok(()) => {
@@ -37143,7 +37228,7 @@ impl Scene {
                     "take",
                 );
                 drop(job);
-                return false;
+                return Err(DerezRefusal::Refused);
             }
             Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
                 // No copy worker holds the receiver: a missing inventory or
@@ -37156,10 +37241,10 @@ impl Scene {
                     "ferroan-scene: the take queue is closed; the admitted derez job was dropped without a copy worker"
                 );
                 drop(job);
-                return false;
+                return Err(DerezRefusal::NoModule);
             }
         }
-        if action != crate::take::DerezAction::TakeCopy {
+        if !parked && action != crate::take::DerezAction::TakeCopy {
             for root in roots {
                 // A Take without a copy, or a Delete with trash, deletes the
                 // group here, as `DeleteSceneObject` does, and the wind
@@ -37198,7 +37283,7 @@ impl Scene {
                 }
             }
         }
-        true
+        Ok(())
     }
 
     /// `LandManagementModule.ReturnObjectsInParcel` (1994–2055, Q657): the
@@ -37389,12 +37474,19 @@ impl Scene {
         // (3557), and a Return never reads one: the folder decision
         // answers Lost and Found on the item owner's principal
         // (CreateItemForObject 807–811).
-        if self.enqueue_derez_copies(
-            agent,
-            crate::take::DerezAction::Return,
-            Uuid::nil(),
-            admitted,
-        ) {
+        // A Return is the viewer's own door: it deletes with the send and asks
+        // for no verdict, so both refusals — the bound and the closed queue —
+        // are the one `QueueRefused`, each having reported itself.
+        if self
+            .enqueue_derez_copies(
+                agent,
+                crate::take::DerezAction::Return,
+                Uuid::nil(),
+                admitted,
+                false,
+            )
+            .is_ok()
+        {
             ReturnOutcome::Rode
         } else {
             ReturnOutcome::QueueRefused
@@ -38344,6 +38436,8 @@ mod tests {
             extra_settings: HashMap::new(),
             bots: crate::bot::BotSession::new(),
             nav_poll_next: Instant::now() + Duration::from_millis(crate::bot::NAV_POLL_INTERVAL_MS),
+            temp_expiry: HashMap::new(),
+            pending_transfers: HashMap::new(),
             default_landing: DEFAULT_NPC_LANDING,
             groups: Arc::clone(&objects.groups),
             parcel_seq: HashMap::new(),
@@ -62978,6 +63072,8 @@ mod tests {
             extra_settings: HashMap::new(),
             bots: crate::bot::BotSession::new(),
             nav_poll_next: Instant::now() + Duration::from_millis(crate::bot::NAV_POLL_INTERVAL_MS),
+            temp_expiry: HashMap::new(),
+            pending_transfers: HashMap::new(),
             default_landing: DEFAULT_NPC_LANDING,
             groups: Arc::default(),
             parcel_seq: HashMap::new(),
