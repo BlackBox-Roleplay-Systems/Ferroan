@@ -32,11 +32,17 @@
 //!
 //! The state lines after each run are the row's evidence for the writes the
 //! script's own reads cannot show: the flag word the object-wide three leave,
-//! PRIM_CAST_SHADOWS's stored bit — which its read answers as `0` whatever it
-//! holds — the sit target's three fields, the shape type, the click action, the
-//! four material floats in `llGetPhysicsMaterial`'s order and the group's
-//! damage. The pin's harness reads them off the part and the group it built;
-//! here they are read off the stored part the frame's own scene call wrote.
+//! the sit target's three fields, the shape type, the click action, the four
+//! material floats in `llGetPhysicsMaterial`'s order and the group's damage.
+//! The pin's harness reads them off the part and the group it built; here they
+//! are read off the stored part the frame's own scene call wrote.
+//!
+//! PRIM_CAST_SHADOWS and PRIM_HEALTH are in no state line and store no bit on
+//! either side: the pin's two cases are bare breaks (8250-8253, 8282-8285) and
+//! their reads answer the literals at 9146-9148 and 9168-9170 whatever the part
+//! holds. So the flag word is the only read that shows what the three
+//! object-wide rules stored, and it is the evidence that these two stored
+//! nothing.
 //!
 //! The floats are compared exactly. Every one is a value the script wrote and
 //! the rule stored without a round trip through a wire field: the material's
