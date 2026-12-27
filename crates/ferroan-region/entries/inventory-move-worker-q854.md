@@ -53,3 +53,12 @@ the call order one case at a time, the mover's name in the move call and the
 pairs in packet order, the principal on every call, the four roads (a block the
 service has no row for, a refused move, an empty packet, a read-back that
 fails) each answering what the pin would.
+
+The door in front of the worker is `scene_call.rs`'s `SceneCall::InventoryMove`
+arm, and `the_inventory_move_arm_carries_the_circuits_agent_and_every_block` in
+that module's own `mod tests` drives it over a bare frame: the job it queues
+carries the circuit's agent and every block the packet had, in packet order, as
+one job. Nothing else witnesses that arm — the circuit's tests stop at the
+`SceneCall` they post and the scene's frame test starts from the blocks an arm
+would have handed over — so a deleted arm or an agent taken from anywhere but
+the parameter stays green in both.

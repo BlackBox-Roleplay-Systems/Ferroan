@@ -18,7 +18,7 @@
 //! frame's request channel to be seated on the mover's own viewer.
 //!
 //! The agent is always the circuit's. `valid_packet_ids`
-//! (`crates/ferroan-client/src/circuit.rs` 7092) has already compared the
+//! (`crates/ferroan-client/src/circuit.rs` 7137) has already compared the
 //! packet's `AgentData.AgentID` and `SessionID` against the circuit's own, the
 //! way `LLClientView.ValidIDs` does, and every id these structs carry is read
 //! off the circuit's `expect.agent_id` and never off a field the viewer
@@ -28,7 +28,7 @@
 //! that same agent as the principal of both the move and the read-backs.
 //!
 //! The bounds are the wire format's. `InventoryData` is a variable block list,
-//! and `Reader::block_count` (`crates/ferroan-protocol/src/lib.rs` 323-330)
+//! and `Reader::block_count` (`crates/ferroan-protocol/src/lib.rs` 324-332)
 //! reads its count as one byte, so one packet holds at most 255 blocks and each
 //! of their `Variable 1` strings at most 255 bytes (`Reader::var1`, 304-308).
 //! Neither count needs a bound of its own and neither gets a limit id: the

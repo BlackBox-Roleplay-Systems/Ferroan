@@ -488,7 +488,7 @@ mod tests {
 
     /// One read-back, field by field, against the row the recording says the
     /// service held. The row is the oracle's `DescribeFolderItem`
-    /// (`tools/give-oracle/Program.cs` 1314), which carries every field
+    /// (`tools/give-oracle/Program.cs` 1342), which carries every field
     /// [`GiveCopy`] holds but the creator data, which the read-back's XML
     /// element does not carry either.
     fn assert_row(copy: &GiveCopy, recorded: &serde_json::Value) {

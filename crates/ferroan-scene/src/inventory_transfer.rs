@@ -3770,7 +3770,7 @@ mod replay {
     /// Q854 (P5.101): one recorded read-back row, over the names
     /// `GenerateBulkUpdateItemDataBlock` carries it (`Scene.cs` 2843-2859
     /// routes an `InventoryItemBase` to the event queue's element builder, and
-    /// the oracle's `DescribeFolderItem` at `tools/give-oracle/Program.cs` 1314
+    /// the oracle's `DescribeFolderItem` at `tools/give-oracle/Program.cs` 1342
     /// records the same fields under those names). This is the row the region's
     /// worker builds from a `GETITEM` answer —
     /// `crates/ferroan-region/src/inventory_ops_drive.rs`'s
@@ -3865,19 +3865,15 @@ mod replay {
                     .collect(),
             };
             assert_eq!(job.actor, sender(), "{name}: the mover");
-            assert_eq!(
-                job.items,
-                case.input
-                    .items
-                    .iter()
-                    .map(|block| MoveItem {
-                        id: block.id,
-                        folder: block.folder,
-                        name: block.name.clone(),
-                    })
-                    .collect::<Vec<_>>(),
-                "{name}: the blocks, in packet order"
-            );
+            // Nothing asserts `job.items` against `case.input.items` here:
+            // the job is built from those blocks four lines above, so the
+            // two would be one expression and the comparison could never
+            // fail. The recording's witness of the job's blocks is the
+            // `moved` lines below, which name the item and the destination
+            // per block in packet order. The packet's own `NewName` is in
+            // no expected field, because the connector reads only `ID` and
+            // `Folder` (docs/found/Q854.md), and the decode that carries it
+            // is `crates/ferroan-client/src/circuit_tests.rs`'s.
             // The recording's own call order, cross-checked against the blocks
             // and the rows: 1691 one `MoveItems` for the whole list, 1694-1699
             // one `GetItem` per block and one send per row that came back. The

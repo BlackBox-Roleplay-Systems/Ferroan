@@ -816,8 +816,9 @@ pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
 /// `Scene.MoveInventoryItem` (`Scene.Inventory.cs` 1685-1700) to completion on
 /// the packet's own handler thread, so the queue is a Ferroan bound like
 /// `region.response-jobs` is: the frame thread does no I/O (D39). A full queue
-/// refuses the packet before any service call — nothing moves, the mover hears
-/// nothing, which is what a move the service refused answers at the pin too.
+/// refuses the packet before any service call — nothing moves and the mover
+/// hears nothing. The pin has no queue to fill; a move the inventory service
+/// refuses still answers with its read-backs (`Scene.Inventory.cs` 1691-1692).
 pub const REGION_INVENTORY_OP_JOBS: &str = "region.inventory-op-jobs";
 /// Script-rez jobs the frame's queue holds (`region.script-rez-jobs`, Q450d).
 /// One job is one `llRezObject` or `llRezAtRoot` call that passed every check
