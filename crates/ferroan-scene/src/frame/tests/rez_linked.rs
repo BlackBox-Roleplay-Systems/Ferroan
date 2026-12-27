@@ -1489,8 +1489,7 @@ fn a_rezzed_linkset_keeps_its_key_and_its_faces_through_a_database() {
     assert_eq!(batch.save.len(), 1, "one group, however many parts");
     let saved = &batch.save[0];
     assert_eq!(saved.parts.len(), 2);
-    let cell = saved
-        .parts[0]
+    let cell = saved.parts[0]
         .raw
         .linkset_data
         .as_deref()
@@ -1522,23 +1521,19 @@ fn a_rezzed_linkset_keeps_its_key_and_its_faces_through_a_database() {
     let connection = format!("Data Source={};Version=3", path.display());
     let region = Uuid::parse_str("00000000-0000-0000-0000-000000000074").expect("the region");
     let runtime = tokio::runtime::Runtime::new().expect("a runtime for the region's reader");
-    let stored = runtime
-        .block_on(async {
-            let pool = ferroan_db::Pool::open(
-                ferroan_db::Backend::Sqlite,
-                &connection,
-                &["RegionStore"],
-            )
+    let stored = runtime.block_on(async {
+        let pool =
+            ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+                .await
+                .expect("the store opens");
+        crate::save_groups(&pool, region, &batch.save)
             .await
-            .expect("the store opens");
-            crate::save_groups(&pool, region, &batch.save)
-                .await
-                .expect("the batch writes");
-            pool.close().await;
-            crate::open_objects(&connection, region, crate::ObjectStoreKind::Sqlite)
-                .await
-                .expect("the reopened store loads")
-        });
+            .expect("the batch writes");
+        pool.close().await;
+        crate::open_objects(&connection, region, crate::ObjectStoreKind::Sqlite)
+            .await
+            .expect("the reopened store loads")
+    });
     let group = stored
         .iter()
         .find(|group| {
@@ -1548,8 +1543,7 @@ fn a_rezzed_linkset_keeps_its_key_and_its_faces_through_a_database() {
                 .is_some_and(|part| part.uuid == root.uuid)
         })
         .expect("the rezzed group is in the reopened store");
-    let reloaded = group
-        .parts[0]
+    let reloaded = group.parts[0]
         .raw
         .linkset_data
         .as_deref()
@@ -1560,7 +1554,10 @@ fn a_rezzed_linkset_keeps_its_key_and_its_faces_through_a_database() {
     );
     for (part, url) in [(&group.parts[0], ROOT_FACE), (&group.parts[1], CHILD_FACE)] {
         assert!(
-            part.raw.media.as_deref().is_some_and(|text| text.contains(url)),
+            part.raw
+                .media
+                .as_deref()
+                .is_some_and(|text| text.contains(url)),
             "{url} did not reach the row"
         );
         let loaded = part
