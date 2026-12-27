@@ -1564,6 +1564,27 @@ pub const ESTATE_POST_QUEUE: &str = "estate.post-queue";
 /// leaves the method's false at 221, and so does the refusal here — the bound
 /// changes the readout and the memory, not the verdict.
 pub const ESTATE_POST_REPLY_BYTES: &str = "estate.post-reply-bytes";
+/// The longest viewer restart countdown the ladder is built for
+/// (`estate.restart-countdown`, Q726). `RestartModule.ScheduleRestart`
+/// (`RestartModule.cs` 143-153 at Pin10 `7dbaf74dd6`) walks the seconds down to
+/// zero by 120, 30 and 15, so an `int` countdown near `i32::MAX` builds a ladder
+/// of some eighteen million rungs and the `RegionRestartSeconds` notice each rung
+/// posts to every root client. A week is the longest countdown a region restart is
+/// for; past it the command is refused with this readout and nothing is
+/// scheduled. The pin bounds nothing here - it builds the ladder the caller's
+/// `int` asks for - so the number is Ferroan's own, and the hard kind marks the
+/// refused command as `estate.post-queue` marks a refused post.
+pub const ESTATE_RESTART_COUNTDOWN: &str = "estate.restart-countdown";
+/// The commands the estate restart worker's queue holds (`estate.restart-commands`,
+/// Q726). One command is one `ScheduleRestart`, `DelayRestart` or abort the
+/// viewer's `restart` packet or the remote-admin cancel sends into the region's
+/// countdown. The pin has no queue - the `RestartModule` methods run on the
+/// caller's own thread (`RestartModule.cs` 119-298 at Pin10 `7dbaf74dd6`) - so the
+/// depth is Ferroan's own, the same sixteen `estate.post-queue` gives the estate
+/// connector's sends and for the same reason: one long-lived worker task drains it
+/// and a full queue refuses the command with this readout and a warning, the
+/// countdown standing as it was.
+pub const ESTATE_RESTART_COMMANDS: &str = "estate.restart-commands";
 pub const IM_MESSAGE_BYTES: &str = "im.message-bytes";
 pub const IM_NAME_BYTES: &str = "im.name-bytes";
 pub const IM_BUCKET_BYTES: &str = "im.bucket-bytes";

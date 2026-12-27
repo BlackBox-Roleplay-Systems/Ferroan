@@ -230,6 +230,17 @@ pub struct RegionConfig {
     /// `IgnoreEstatePaymentAccessControl`, the same shape for
     /// `DenyAnonymous` (EstateSettings.cs 156-159, 308).
     pub estate_ignore_anonymous: bool,
+    /// `AllowRegionRestartFromClient` under `[EstateManagement]`, as
+    /// `EstateManagementModule.Initialise` reads it (EstateManagementModule.cs
+    /// 59, 84-96): the field starts true, and with the section present the key
+    /// reads through `GetBoolean("AllowRegionRestartFromClient", true)`, so an
+    /// absent key is true and only `false` turns the viewer's `restart` off;
+    /// without the section the field keeps its initializer, true.
+    /// `HandleEstateRestartSimRequest` (758-762) sends
+    /// `Region restart has been disabled on this simulator.` and returns when it
+    /// is false. A value other than true or false stops startup, as the other
+    /// `[EstateManagement]` booleans here are.
+    pub allow_region_restart_from_client: bool,
     /// `DefaultDwellModule.Initialise` (`DwellModule.cs` 52-63): the `[Dwell]`
     /// section's `DwellModule` key. Without the section the module keeps its
     /// `m_Enabled` field initializer false (40) and answers no
@@ -954,6 +965,7 @@ impl RegionConfig {
             Some(Uuid::nil()),
         )?;
         let (estate_ignore_minors, estate_ignore_anonymous) = estate_access_ignores(server)?;
+        let allow_region_restart_from_client = allow_region_restart_from_client(server)?;
         let dwell_module = dwell_module_enabled(server);
         let product_name = regions.get(name, "RegionType").unwrap_or("");
         if product_name.len() > 4096 {
@@ -1034,6 +1046,7 @@ impl RegionConfig {
             estate_owner,
             estate_ignore_minors,
             estate_ignore_anonymous,
+            allow_region_restart_from_client,
             dwell_module,
             staff_permissions,
             propagate_permissions,
@@ -2899,6 +2912,34 @@ fn estate_ignore_key(config: &Config, key: &'static str) -> Result<bool, RegionC
     }
 }
 
+/// `[EstateManagement] AllowRegionRestartFromClient`, as
+/// `EstateManagementModule.Initialise` reads it (EstateManagementModule.cs
+/// 59, 84-96). Unlike the two ignore keys above, the field's initializer and
+/// the `GetBoolean` default are both true, so the key is true without the
+/// section as well as with it and an absent key; only an explicit `false` in a
+/// present section turns the viewer's `restart` off. The section is read under
+/// its own name only, as the pin's `source.Configs["EstateManagement"]` does.
+fn allow_region_restart_from_client(config: &Config) -> Result<bool, RegionConfigError> {
+    if !config
+        .section_names()
+        .any(|name| name == "EstateManagement")
+    {
+        return Ok(true);
+    }
+    match nonempty(config, "EstateManagement", "AllowRegionRestartFromClient") {
+        None => Ok(true),
+        Some(text) => match text.to_ascii_lowercase().as_str() {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            _ => Err(value(
+                "EstateManagement",
+                "AllowRegionRestartFromClient",
+                "expected true or false",
+            )),
+        },
+    }
+}
+
 /// The `[Dwell]` section's `DwellModule` key, as
 /// `DefaultDwellModule.Initialise` reads it (`DwellModule.cs` 52-63):
 /// without the section the module's `m_Enabled` keeps its field initializer
@@ -3940,6 +3981,70 @@ mod tests {
             assert!(
                 read(&server).is_err(),
                 "the pin's GetInt throws on {bad:?}, and startup stops"
+            );
+        }
+    }
+
+    /// Q726: `[EstateManagement] AllowRegionRestartFromClient`, as
+    /// `EstateManagementModule.Initialise` reads it (EstateManagementModule.cs
+    /// 59, 84–96 at Pin10 `7dbaf74dd6`): the field starts true, the section's
+    /// presence is what makes the key read at all, and the read is
+    /// `GetBoolean("AllowRegionRestartFromClient", true)`, so an absent key is
+    /// true and only `false` turns the viewer's `restart` off.
+    ///
+    /// The wire rows in this crate's binary reach two of the four outcomes —
+    /// the disabled answer's row sets `false`, and every other restart row runs
+    /// on the stock region, which carries no section. The absent key and the
+    /// refusal are read here because a resolver that answered false for an
+    /// absent key would disable the viewer's restart on every region that names
+    /// the section, and the shipped `RegionServerDefaults.ini` 636–645 names it
+    /// with the key commented out; no wire row would notice. An empty value is
+    /// the absent key's read and not a fourth outcome: `nonempty` trims and
+    /// drops it before the match, as it does for the section's other booleans.
+    #[test]
+    fn allow_region_restart_from_client_is_true_unless_the_key_says_false() {
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+        // No section at all: the stock region, and the field keeps its
+        // initializer.
+        assert!(read(&server()).unwrap().allow_region_restart_from_client);
+
+        // The section named and the key absent: `GetBoolean`'s own default,
+        // with another of the section's keys present so the section is there.
+        let mut keyed = server();
+        keyed.set(
+            "EstateManagement",
+            "IgnoreEstateMinorAccessControl",
+            "false",
+        );
+        assert!(
+            read(&keyed).unwrap().allow_region_restart_from_client,
+            "an absent key reads the default true, so a stock region with the \
+             section keeps the viewer's restart"
+        );
+
+        // The key spelled out, in both directions.
+        for (value, expected) in [("true", true), ("false", false)] {
+            let mut server = server();
+            server.set("EstateManagement", "AllowRegionRestartFromClient", value);
+            assert_eq!(
+                read(&server).unwrap().allow_region_restart_from_client,
+                expected,
+                "{value:?} is the key's own reading"
+            );
+        }
+
+        // An empty value is the absent key, not a refusal.
+        let mut empty = server();
+        empty.set("EstateManagement", "AllowRegionRestartFromClient", "");
+        assert!(read(&empty).unwrap().allow_region_restart_from_client);
+
+        // Anything else stops startup, as the section's other booleans do.
+        for bad in ["yes", "no", "0", "1", "true false"] {
+            let mut server = server();
+            server.set("EstateManagement", "AllowRegionRestartFromClient", bad);
+            assert!(
+                read(&server).is_err(),
+                "a value other than true or false stops startup on {bad:?}"
             );
         }
     }

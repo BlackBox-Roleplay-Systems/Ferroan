@@ -1029,6 +1029,26 @@ impl SimulationState {
         told
     }
 
+    /// Kick one agent's circuit with a reason, as an estate owner's `kickestate`
+    /// does. Sends that session's own cancel channel `CircuitStop::Kick(reason)`,
+    /// so the dispatcher forwards it to the circuit, which sends the KickUser
+    /// packet and ends; the logout that drops the presence then runs exactly as
+    /// for a single-agent close. Returns whether the kick was sent — false when
+    /// the session is already gone or closing.
+    pub fn kick_agent(&self, agent: Uuid, reason: &'static str) -> bool {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let Some(session) = sessions.get_mut(&agent) else {
+            return false;
+        };
+        let Some(cancel) = session.cancel.take() else {
+            return false;
+        };
+        cancel.send(CircuitStop::Kick(reason)).is_ok()
+    }
+
     /// Look up a grid-god level when this agent is not already estate staff.
     /// `None` means the account is not a god, including a failed lookup.
     async fn lookup_level(&self, agent: Uuid) -> Option<i32> {

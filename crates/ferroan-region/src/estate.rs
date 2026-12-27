@@ -29,7 +29,8 @@
 //     292–312)
 //   Source/OpenSim.Region.CoreModules/World/Estate/EstateModule.cs
 //     (`Initialise` 67–96, `SetLocalCovenant` 190–204, `OnEstateMessage`
-//     216–237)
+//     216–237, `OnEstateTeleportOneUserHomeRequest` 239–279 and
+//     `OnEstateTeleportAllUsersHomeRequest` 281–312)
 //   Source/OpenSim.Region.CoreModules/World/Estate/EstateConnector.cs
 //     (the five forms 59–134, the post target 203–205)
 //   Source/OpenSim.Region.CoreModules/Avatar/Dialog/DialogModule.cs
@@ -133,6 +134,7 @@ use ferroan_services::parse_i32;
 
 use crate::config::RegionConfig;
 use crate::estate_connector::EstateConnector;
+use crate::simulation::SimulationState;
 
 /// The module name the `[Estates] EstateCommunicationsHandler` key is
 /// compared against (`EstateModule.cs` 74, `Name` 143–146).
@@ -843,34 +845,46 @@ impl EstateHandler {
         }
     }
 
-    /// The two home methods' teleport leg: the frame's target list (the
-    /// presence gate for one prey, the root walk for all), then per target the
-    /// pin's two calls in the pin's order — `SendTeleportStart(16)`
-    /// (`EstateRequestHandler.cs` 162, 196; the flags are `ViaLocation`,
-    /// `Constants.cs` 109–149) and `TeleportClientHome` (163, 197), whose
-    /// result the handler ignores. Both ride the agent's seat queue in that
-    /// order, so the viewer's packets are the pin's: the pre-start, then
-    /// whatever the home resolution answers through the Q482c door.
-    async fn teleport_home(&self, prey: Option<Uuid>) {
+    /// The two home methods' target list: the frame's presence gate for one
+    /// prey — `[prey]` when it is a root presence of this region, else empty —
+    /// or the root walk for all (`SceneGraph.ForEachScenePresence`,
+    /// `Scene.cs` 5778–5782). A stopped frame or a refused read answers the
+    /// pin's empty list: no target, so no packet and no connector post.
+    async fn home_targets(&self, prey: Option<Uuid>) -> Vec<Uuid> {
         let Some(frame) = &self.frame else {
-            return;
+            return Vec::new();
         };
-        let targets = match frame.estate_home_targets(prey) {
+        match frame.estate_home_targets(prey) {
             Ok(pending) => match pending.wait().await {
                 Ok(targets) => targets,
                 Err(error) => {
                     tracing::warn!(
                         "ferroan-region: the estate teleport targets were not read: {error}"
                     );
-                    return;
+                    Vec::new()
                 }
             },
             Err(error) => {
                 tracing::warn!(
                     "ferroan-region: the estate teleport targets were not read: {error}"
                 );
-                return;
+                Vec::new()
             }
+        }
+    }
+
+    /// The home leg both the inbound `/estate` route and Q726's viewer raises
+    /// ride: per target the pin's two calls in the pin's order —
+    /// `SendTeleportStart(16)` (`EstateRequestHandler.cs` 162, 196;
+    /// `EstateModule.cs` 265, 300; the flags are `ViaLocation`,
+    /// `Constants.cs` 109–149) and `TeleportClientHome`
+    /// (`EstateRequestHandler.cs` 163, 197; `EstateModule.cs` 266, 301), whose
+    /// result the pin ignores. Both ride the agent's seat queue in that order,
+    /// so the viewer's packets are the pin's: the pre-start, then whatever the
+    /// home resolution answers through the Q482c door.
+    async fn deliver_home(&self, targets: Vec<Uuid>) {
+        let Some(frame) = &self.frame else {
+            return;
         };
         for agent in targets {
             // The seat answers `false` when it is absent or full; the full
@@ -883,6 +897,97 @@ impl EstateHandler {
             if let Ok(pending) = frame.server_teleport(agent, ServerTeleport::Home) {
                 let _ = pending.wait().await;
             }
+        }
+    }
+
+    /// The inbound `/estate` route's home action (Q663, Q725): the target list,
+    /// then the home leg. Q726's viewer raises ([`raise_home_one`],
+    /// [`raise_home_all`]) share both halves and add the kick and the connector
+    /// post around them.
+    async fn teleport_home(&self, prey: Option<Uuid>) {
+        let targets = self.home_targets(prey).await;
+        self.deliver_home(targets).await;
+    }
+
+    /// Q726's viewer `teleporthomeuser` (`kick: false`) and `kickestate`
+    /// (`kick: true`) raise — `EstateModule.OnEstateTeleportOneUserHomeRequest`
+    /// (`EstateModule.cs` 239–279). The pin's gate (`CanIssueEstateCommand`,
+    /// 248) is asked by the dispatch arm before this runs, so a refusal never
+    /// reaches it; the `prey.IsZero()` guard (241) is here, ahead of the
+    /// connector post.
+    ///
+    /// The prey that is a root presence of this region (258) is handled here and
+    /// the method returns (274): kicked with the pin's own text (260–261), or
+    /// sent home by the shared leg (265–266). The pin's failure kick and close
+    /// (267–271) are not reproduced — `TeleportClientHome`'s false is the home
+    /// resolution's own answer, and ferroan ignores it as the inbound leg does
+    /// (docs/found/Q726.md). A prey no local scene took falls through to the
+    /// connector's one-user post (278); a tokenless region holds no connector
+    /// and posts nothing, as the pin's null connector does.
+    pub async fn raise_home_one(&self, simulation: &SimulationState, prey: Uuid, kick: bool) {
+        // 241: a nil prey is the pin's silent return, made ahead of the gate,
+        // the scene read and the connector post alike.
+        if prey.is_nil() {
+            return;
+        }
+        let targets = self.home_targets(Some(prey)).await;
+        if !targets.is_empty() {
+            if kick {
+                // 260–261: `Kick("You have been kicked out")` then
+                // `CloseAgent`. The kick sends this session's own KickUser
+                // packet and ends the circuit, and the logout that drops the
+                // presence runs as it does for any single-agent close.
+                simulation.kick_agent(prey, "You have been kicked out");
+            } else {
+                // 265–266: the home leg, the result ignored as the pin's is.
+                self.deliver_home(targets).await;
+            }
+            // 274: the local branch returns, so the connector post below does
+            // not run for a prey this region took.
+            return;
+        }
+        // 278: no local scene took the prey, so the estate's other regions are
+        // asked. A refusal — the queue full, the worker gone — is logged and
+        // carried on from, as the estate message's post is (docs/found/Q725.md).
+        let Some(connector) = &self.connector else {
+            return;
+        };
+        let Some(estate_id) = connector.live_estate_id().await else {
+            return;
+        };
+        if let Err(error) = connector.send_teleport_home_one_user(estate_id, prey) {
+            tracing::warn!(
+                "ferroan-region: the one-user teleport home was not posted to the estate: {error}"
+            );
+        }
+    }
+
+    /// Q726's viewer `teleporthomeallusers` raise —
+    /// `EstateModule.OnEstateTeleportAllUsersHomeRequest`
+    /// (`EstateModule.cs` 281–312). The pin's gate (287) is asked by the
+    /// dispatch arm; this form reads no parameter, so it has no `IsZero` guard.
+    ///
+    /// Every root presence of this region is sent home by the shared leg
+    /// (298–301), the result ignored. The pin calls `TeleportClientHome` a
+    /// second time at 302 and kicks and closes on its false — a double-call bug
+    /// recorded under docs/tranquillity-bugs/ and not reproduced: one call per
+    /// avatar, as the receive side makes. The connector's all-users post (311)
+    /// runs after the loop unconditionally, no local scene answering for it, so
+    /// this region's roots go home and the estate's other regions are asked too.
+    pub async fn raise_home_all(&self) {
+        let targets = self.home_targets(None).await;
+        self.deliver_home(targets).await;
+        // 311: the post runs after the loop whatever the local delivery found.
+        let Some(connector) = &self.connector else {
+            return;
+        };
+        let Some(estate_id) = connector.live_estate_id().await else {
+            return;
+        };
+        if let Err(error) = connector.send_teleport_home_all_users(estate_id) {
+            tracing::warn!(
+                "ferroan-region: the all-users teleport home was not posted to the estate: {error}"
+            );
         }
     }
 
@@ -993,6 +1098,7 @@ mod tests {
     use ferroan_scene::ViewerLink;
     use std::sync::Mutex;
     use std::sync::atomic::AtomicBool;
+    use tokio::sync::mpsc;
 
     /// The configured token these tests post with.
     const TOKEN: &str = "secret";
@@ -2332,5 +2438,200 @@ mod tests {
             "another region's event finds no scene here"
         );
         assert!(inbox.try_recv().is_err(), "and posts nothing");
+    }
+
+    // ---------- Q726's viewer raises ----------
+
+    /// [`EstateHandler::raise_home_all`] and [`EstateHandler::raise_home_one`]'s
+    /// wiring: the enabled handler over a frame holding one live estate, a
+    /// connector whose queue the row holds, a recording sink on the frame's
+    /// teleport door, and the simulation state the kick leg takes. The
+    /// connector has no worker over it, so a queued job stays queued and the
+    /// inbox is the post's only readout — the shape
+    /// [`crate::estate_connector::connector_with`] documents.
+    struct Raiser {
+        handler: Arc<EstateHandler>,
+        simulation: SimulationState,
+        frame: Arc<TerrainFrame>,
+        recorded: Arc<Mutex<Vec<(Uuid, ServerTeleport)>>>,
+        inbox: mpsc::Receiver<SendJob>,
+    }
+
+    async fn raiser(estate_id: u32) -> Raiser {
+        let config = enabled_config();
+        let frame = frame_with_estate(estate_id, Uuid::nil()).await;
+        let (connector, inbox) = connector_with(Arc::clone(&frame), config.id);
+        let recorded = recording_sink(&frame).await;
+        let handler = handler(
+            &config,
+            Some(&frame),
+            &ServerTeleportHub::new(),
+            Some(connector),
+        )
+        .expect("the enabled config builds a handler");
+        // Nothing admits an agent in these rows, so the receiving end is not
+        // held: `SimulationState::new` only stores the sender, and the kick leg's
+        // own wire effect — the `KickUser` the circuit forwards — is the harness
+        // row's, which seats a real session.
+        let (agents, _accepted) = mpsc::channel(4);
+        let simulation = SimulationState::new(
+            &config,
+            ferroan_client::CapsRegistry::new("http://127.0.0.1:9").unwrap(),
+            agents,
+        );
+        Raiser {
+            handler,
+            simulation,
+            frame,
+            recorded,
+            inbox,
+        }
+    }
+
+    /// `teleporthomeallusers` (`EstateModule.cs` 281–312): every root presence of
+    /// this region goes home through the shared leg (298–301), then the estate's
+    /// other regions are asked with the live estate id (311). The pin's second
+    /// `TeleportClientHome` at 302 is the double-call bug recorded under
+    /// `docs/tranquillity-bugs/` and is not reproduced, so one home leg per
+    /// avatar is the expectation, in the viewer order the walk answers.
+    #[tokio::test]
+    async fn the_all_users_raise_walks_every_root_then_posts_the_estate() {
+        let mut raiser = raiser(120).await;
+        let prey = id(0x6641);
+        let other = id(0x6642);
+        seat(&raiser.frame, prey).await;
+        seat(&raiser.frame, other).await;
+
+        raiser.handler.raise_home_all().await;
+
+        assert_eq!(
+            raiser.recorded.lock().unwrap().as_slice(),
+            [(prey, ServerTeleport::Home), (other, ServerTeleport::Home)].as_slice(),
+            "the root walk in viewer order, one home leg each"
+        );
+        assert!(
+            matches!(
+                raiser.inbox.try_recv(),
+                Ok(SendJob::TeleportHomeAllUsers { estate_id: 120 })
+            ),
+            "the post carries the live estate id, as 311's call does"
+        );
+        assert!(raiser.inbox.try_recv().is_err(), "one raise, one post");
+    }
+
+    /// The all-users post runs whatever the local walk found (311, which sits
+    /// after the loop and outside it): a region holding no root presence still
+    /// asks the estate's other regions, so a raise that answered early on an
+    /// empty walk would leave them out.
+    #[tokio::test]
+    async fn the_all_users_raise_posts_the_estate_with_no_root_here() {
+        let mut raiser = raiser(120).await;
+
+        raiser.handler.raise_home_all().await;
+
+        assert!(
+            raiser.recorded.lock().unwrap().is_empty(),
+            "no root presence, so the loop at 298 sends nothing"
+        );
+        assert!(
+            matches!(
+                raiser.inbox.try_recv(),
+                Ok(SendJob::TeleportHomeAllUsers { estate_id: 120 })
+            ),
+            "the post at 311 runs unconditionally"
+        );
+    }
+
+    /// `teleporthomeuser` for a prey no local scene took (`EstateModule.cs`
+    /// 239–279): the home leg belongs to the local branch (258–274) and does not
+    /// run, and the estate's other regions are asked with the prey's id (278).
+    #[tokio::test]
+    async fn the_one_user_raise_asks_the_estate_for_a_prey_no_root_holds() {
+        let mut raiser = raiser(120).await;
+        let prey = id(0x6643);
+
+        raiser
+            .handler
+            .raise_home_one(&raiser.simulation, prey, false)
+            .await;
+
+        assert!(
+            raiser.recorded.lock().unwrap().is_empty(),
+            "the prey is not a root presence here, so no home leg runs"
+        );
+        match raiser.inbox.try_recv() {
+            Ok(SendJob::TeleportHomeOneUser {
+                estate_id,
+                prey: asked,
+            }) => {
+                assert_eq!(estate_id, 120, "the live estate id");
+                assert_eq!(asked, prey, "the prey the raise was given");
+            }
+            other => panic!("the one-user home post, got {other:?}"),
+        }
+        assert!(raiser.inbox.try_recv().is_err(), "one raise, one post");
+    }
+
+    /// The same raise for a prey this region holds (258): the home leg runs and
+    /// the method returns (274), so the estate is not asked. With the override's
+    /// `kick` set — `kickestate`, whose kick and close are 260–261 — the prey is
+    /// kicked instead and still takes no home leg; the `KickUser` that leg puts
+    /// on the wire is the harness's row, which seats a real session for it.
+    #[tokio::test]
+    async fn the_one_user_raise_takes_a_local_prey_home_or_kicks_it_out() {
+        let mut raiser = raiser(120).await;
+        let prey = id(0x6644);
+        seat(&raiser.frame, prey).await;
+
+        // `kickestate`: the kick branch, which sends no home leg.
+        raiser
+            .handler
+            .raise_home_one(&raiser.simulation, prey, true)
+            .await;
+        assert!(
+            raiser.recorded.lock().unwrap().is_empty(),
+            "the kick branch returns without the home leg at 265–266"
+        );
+        assert!(
+            raiser.inbox.try_recv().is_err(),
+            "the local branch returns at 274, so the estate is not asked"
+        );
+
+        // `teleporthomeuser`: the home leg, and the same return.
+        raiser
+            .handler
+            .raise_home_one(&raiser.simulation, prey, false)
+            .await;
+        assert_eq!(
+            raiser.recorded.lock().unwrap().as_slice(),
+            [(prey, ServerTeleport::Home)].as_slice(),
+            "the seated prey's Home through the door"
+        );
+        assert!(
+            raiser.inbox.try_recv().is_err(),
+            "and the estate is still not asked"
+        );
+    }
+
+    /// The `prey.IsZero()` guard (241), made ahead of the gate, the scene read
+    /// and the post alike: a nil prey is the pin's silent return, so nothing
+    /// goes home and the estate is not asked for a prey no one named.
+    #[tokio::test]
+    async fn a_nil_prey_raise_is_the_pins_silence() {
+        let mut raiser = raiser(120).await;
+
+        raiser
+            .handler
+            .raise_home_one(&raiser.simulation, Uuid::nil(), false)
+            .await;
+
+        assert!(
+            raiser.recorded.lock().unwrap().is_empty(),
+            "no home leg for an unnamed prey"
+        );
+        assert!(
+            raiser.inbox.try_recv().is_err(),
+            "the guard at 241 is ahead of the post at 278"
+        );
     }
 }
