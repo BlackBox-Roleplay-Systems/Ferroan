@@ -28009,6 +28009,26 @@ impl Scene {
         // (`ferroan_scripting::scene::SceneBridge`), so a lookup that has not
         // landed cannot hold this one open, and the ordering divergence is
         // `docs/decisions/D-Q368-the-text-box-owner-name-leaves-the-frame.md`.
+        //
+        // No reach installed is the region's own false branch and is answered
+        // here rather than queued. A start that finds neither a registered
+        // groups connector nor a `[UserAccountService] UserAccountServerURI`
+        // installs no reach (`ferroan-region`'s `OwnerNameReach::installed`),
+        // which is the pin's unregistered connector at
+        // `SceneObjectGroup.cs` 6980 and its null `UserManagementModule` at
+        // 6992 — `docs/tranquillity-bugs/tb454-getownername-dereferences-a-null-
+        // usermanagementmodule.md` — and `GetOwnerName` answers false for both,
+        // so `SendTextBoxToUser` (172) sends nothing and 1787's second is due.
+        // Queueing a job for it would put it in a queue no worker drains, and a
+        // queue that fills reports `region.owner-name-jobs` about a region that
+        // installed nothing: a bound read as a fault rather than as a stance.
+        if self.owner_names.is_none() {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 1000,
+                shout: None,
+            };
+        }
         let job = OwnerNameJob {
             scope: self.sim_geo.scope_id,
             owner: part.owner_id,

@@ -1024,10 +1024,36 @@ fn dlg_answer_owners(
     answered
 }
 
+/// A reach the frame holds and nothing calls. These witnesses answer the jobs
+/// themselves out of the inbox, so what a reach answers is not their subject;
+/// the reach is the precondition for a job being posted at all. The region with
+/// no reach is `a_region_with_no_owner_reach_sends_no_box_and_still_sleeps`'s,
+/// and that one installs nothing.
+struct DlgUnconsultedOwners;
+
+impl OwnerNames for DlgUnconsultedOwners {
+    fn owner_name(
+        &self,
+        _scope: Uuid,
+        _owner: Uuid,
+        _group: Uuid,
+    ) -> crate::owner_names::OwnerNameFuture<'_, Option<(String, String)>> {
+        Box::pin(async { None })
+    }
+}
+
 /// The frame's owner-name queue, taken once. Every replay that reads a text box
 /// off the door takes it here, because the send no longer runs on the call's
-/// frame and the queue is the only place a job can wait.
+/// frame and the queue is the only place a job can wait. The reach goes in with
+/// it, before the scripts start: the frame posts no job for a region that
+/// installed none, so a witness that installed nothing would read an empty queue
+/// and pass for a lookup miss rather than for the stance it meant to test.
 fn dlg_owner_inbox(frame: &TerrainFrame) -> OwnerNameInbox {
+    frame
+        .set_owner_names(Some(Arc::new(DlgUnconsultedOwners) as Arc<dyn OwnerNames>))
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the frame installs the reach");
     frame
         .owner_name_inbox()
         .expect("the frame's owner-name queue is handed out once")
@@ -1733,6 +1759,54 @@ fn a_lookup_miss_sends_no_text_box_and_still_sleeps() {
     assert!(
         section.says.is_empty(),
         "textbox-send: the false branch shouted, and the pin's sends nothing silently"
+    );
+}
+
+/// A region that ports neither owner-identity service, so the start installed no
+/// reach: the groups connector answered no setup gate and there is no
+/// `[UserAccountService] UserAccountServerURI`. The pin answers the same stance
+/// false — `SceneObjectGroup.GetOwnerName` (`SceneObjectGroup.cs` 6973-6998 at
+/// Pin10) takes 6980's `groups is not null` and, past it, 6992's unguarded
+/// `m_scene.UserManagementModule`, the null this row records at
+/// `docs/tranquillity-bugs/tb454-getownername-dereferences-a-null-usermanagementmodule.md` —
+/// and `DialogModule.SendTextBoxToUser` (166-178) sends only on true, so the
+/// branch is no send while `LSLSystemAPI.cs` 1787's second is still due. The
+/// frame answers it here and queues nothing: no worker drains a queue this
+/// region never opened, so a job would sit in it, and a queue that fills reports
+/// `region.owner-name-jobs` about a region that installed nothing — a bound read
+/// as a fault rather than as a stance.
+#[test]
+fn a_region_with_no_owner_reach_sends_no_box_and_still_sleeps() {
+    let recording = dlg_recording();
+    let section = dlg_section(&recording, "textbox-send");
+    let door = Arc::new(SpyDoor::default());
+    let frame = dlg_frame(section, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
+    // No `set_owner_names` and no `dlg_owner_inbox`: the frame's reach stays
+    // `None`, which is the stance a start with neither service installs.
+    let (outcome, notes) = dlg_start(&frame, section);
+    dlg_assert("textbox-send", &outcome, section);
+    dlg_assert_alive("textbox-send", &notes);
+    assert_eq!(
+        section.wake, "1000",
+        "textbox-send: the recording does not carry the send's sleep"
+    );
+    assert!(
+        door.taken_boxes().is_empty(),
+        "a region with no owner-identity reach was sent a text box"
+    );
+    assert!(
+        section.says.is_empty(),
+        "textbox-send: the false branch shouted, and the pin's sends nothing silently"
+    );
+    let mut inbox = frame
+        .owner_name_inbox()
+        .expect("the frame's owner-name queue is handed out once");
+    assert!(
+        matches!(
+            inbox.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ),
+        "a region that installed no owner-identity reach still queued a job nobody drains"
     );
 }
 
