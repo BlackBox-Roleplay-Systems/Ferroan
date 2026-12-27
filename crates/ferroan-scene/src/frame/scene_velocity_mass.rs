@@ -309,13 +309,15 @@ impl Scene {
     /// root's (`SceneObjectGroup.cs` 2019-2024), and the root's
     /// `AngularVelocity` directly.
     ///
-    /// The pin's five guards run in this order and each answers the binding's
-    /// void, its `return` being nothing a caller can see:
+    /// The pin's four guards run in this order and each answers the binding's
+    /// void, its `return` being nothing a caller can see; the turn that
+    /// follows them is a step and not a guard:
     ///
-    /// 1. a null, deleted or in-transit group (2242-2243). Ferroan's store
+    /// 1. a null, deleted or in-transit group (2243-2244). Ferroan's store
     ///    holds no in-transit group and a deleted part is hidden, so
-    ///    [`StoredScene::describe`] answering nothing is the whole of it.
-    /// 2. a worn group (2245-2246), "don't work on attachments (for now ??)"
+    ///    [`StoredScene::describe`] answering nothing is the whole of it. The
+    ///    arm beside it covers a root whose own part cannot be described.
+    /// 2. a worn group (2246-2247), "don't work on attachments (for now ??)"
     ///    in the pin's own comment. Q465a's, and inert here as it is there.
     /// 3. a vehicle root (2251-2252), "don't mess with vehicles":
     ///    `root.VehicleType != (int)Vehicle.TYPE_NONE`. Ferroan's stored part
@@ -328,11 +330,19 @@ impl Scene {
     ///    the actor alone — so Ferroan reads the stored `PrimFlags.Physics`
     ///    bit beside [`StoredScene::holds_actor`], the admission test the
     ///    pin's `PhysActor != null` is.
-    /// 5. then the local-frame turn (2259-2260): `pAngVel *= GetWorldRotation()`
-    ///    of the part the setter was called on. `llSetVelocity` and
-    ///    `llSetAngularVelocity` redirect to `ParentGroup.RootPart`
-    ///    (`LSLSystemAPI.cs` 2672, 2678), so that part **is** the root and a
-    ///    child script's ask turns by the root's rotation and not its own.
+    ///
+    /// Then the local-frame turn (2259-2260): `pAngVel *= GetWorldRotation()`
+    /// of the part the setter was called on. `llSetVelocity` and
+    /// `llSetAngularVelocity` redirect to `ParentGroup.RootPart`
+    /// (`LSLSystemAPI.cs` 2672, 2678), so that part **is** the root and a
+    /// child script's ask turns by the root's rotation and not its own. A
+    /// local turn that finds no rotation in either source answers the void
+    /// and stores nothing.
+    ///
+    /// Two arms of this body answer a failure and not the void, and neither
+    /// stores: [`gone_host`], because the pin's body dereferences `m_host`
+    /// with no check and throws where the body runs, and the call's missing
+    /// vector argument, which the pin's LSL signature always carries.
     ///
     /// What lands is the root's motion, through the part setter the pin's own
     /// assignment reaches (`SceneObjectPart.Velocity` 1060-1073,
