@@ -59,6 +59,36 @@
 //! written by the `LLSDxmlEncode2` overloads of the assembly the pin references,
 //! and `the_rows_are_read_from_the_recorded_event` reads every one of them back
 //! through the window's own reader.
+//!
+//! **The window credits only what the activate itself queued.** The pin queues
+//! the poster's rows twice for a member who was already a member before it
+//! logged in. `GroupsModule.OnMakeRoot` (237-250) calls
+//! `SendAgentGroupDataUpdate(client, false)` for a fresh root presence,
+//! `ActivateGroup` (788-799) calls the same method with true, and both reach
+//! `remoteClient.SendAgentGroupDataUpdate(agentID, membershipArray)` (1549-1555)
+//! with the poster's complete rows — `GetProfileListedGroupMemberships` (1564)
+//! filters nothing here, the requester being the agent itself. The seed makes
+//! the poster a member before it logs in
+//! (`fixtures/parcel-overlay/membership.sql`), so the two events carry one group
+//! id and one name and nothing in either body tells them apart. A window that
+//! credited the first matching event it read would therefore pass on the C#
+//! region with the activate's own event withheld, because the login's is still
+//! in the queue and the first poll asks from nothing.
+//!
+//! So the queue is drained before the post goes out. Every batch it returns
+//! inside [`BOUNDARY_WAIT`] is consumed without credit, and only a batch read
+//! after the post is a witness; [`QueueWindow`] holds that rule, and the tests
+//! fold batches through it — the poster's own event, built in the shape the
+//! recording carries, since no recorded case belongs to the poster. The drain is
+//! not a drain to emptiness, which the
+//! pin cannot answer cheaply: `EventQueueGetModule.GetEvents` (439-505)
+//! dequeues whatever the queue holds, and an empty queue is held for
+//! `VIEWERKEEPALIVE` (57), 58 seconds, before its 502. A region that queued the
+//! login's rows answers the first poll at once and the boundary is that batch's
+//! id; one that queued nothing — the Ferroan region queues the rows on the
+//! (368) alone, `circuit.rs` 8642 being the only production caller of
+//! `send_group_memberships` — leaves the poll parked and the boundary is the
+//! quiet period.
 
 use std::time::{Duration, Instant};
 
@@ -69,7 +99,7 @@ use uuid::Uuid;
 
 use super::observer::ObserverSession;
 use super::{AbortPoll, Harness, STEP, enter_observed_pair, finish_observed_walk, world};
-use crate::caps::EqPollError;
+use crate::caps::{EqBatch, EqPollError};
 
 /// The seeded group: `fixtures/parcel-overlay/membership.sql` installs it in
 /// every run's groups store — the C# region's own `groups.db` and the store
@@ -92,13 +122,21 @@ const MEMBERSHIP_EVENT: &str = "AgentGroupDataUpdate";
 /// packets, login settle included.
 const STEP_WAIT: Duration = Duration::from_secs(15);
 
+/// How long the poster's queue is drained before the post goes out. A region
+/// that queued the login's rows answers the first poll at once, so this bounds
+/// only the region that queued nothing: the drain ends on it and the boundary is
+/// the quiet period itself. Long enough to catch rows queued just after the
+/// arrival the drain starts from, short enough to leave the window its
+/// [`STEP_WAIT`].
+const BOUNDARY_WAIT: Duration = Duration::from_secs(10);
+
 pub(super) async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, String> {
     let (mut actor, mut observer) =
         enter_observed_pair(http, harness, &harness.chat, &harness.owner).await?;
     let driven = drive(http, &mut actor, &mut observer).await;
-    let rows = match &driven {
-        Ok(rows) => *rows,
-        Err(_) => 0,
+    let (rows, boundary) = match &driven {
+        Ok(window) => (window.rows(), window.boundary_word()),
+        Err(_) => (0, String::new()),
     };
     // The departure is checked and both accounts logged out even when the
     // window failed: `finish_observed_walk` drives the leaving circuit to its
@@ -114,22 +152,231 @@ pub(super) async fn run(http: &reqwest::Client, harness: &Harness) -> Result<Str
     )
     .await?;
     Ok(format!(
-        "group-activate: pass (the 387 carried the title {TITLE:?} and the group {GROUP_NAME:?} for {GROUP_ID}, the poster's queued {MEMBERSHIP_EVENT} event carried {rows} membership row(s), and the watcher saw the title line \"{TITLE_LINE_PREFIX}{TITLE}\")"
+        "group-activate: pass (the 387 carried the title {TITLE:?} and the group {GROUP_NAME:?} for {GROUP_ID}, the poster's queued {MEMBERSHIP_EVENT} event read after the post carried {rows} membership row(s) — {boundary} — and the watcher saw the title line \"{TITLE_LINE_PREFIX}{TITLE}\")"
     ))
 }
 
-/// Wait for the watcher to know the poster, post the activate, then wait for
-/// the three things the clause names: the poster's own (387), the membership
-/// rows on its event queue — the path the module header records an open queue
-/// taking in place of the (389) — and the watcher's full avatar update carrying
-/// the new title line. Both circuits are driven throughout and the poster's
-/// queue is polled beside them, and the poster's (387) and its event are
-/// refused the moment they disagree with the seed.
+/// Which side of the post a batch was read on. The post is the only thing
+/// between the two, and the queue's own ids do not tell the batches apart: the
+/// pin's `GetEvents` (439-505) hands back `m_ids[agent]` and bumps it, and both
+/// the login's event and the activate's carry one group id and one name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// Read before the post went out. A witness of the login and never of the
+    /// activate: consumed, and recorded as the boundary, credited with nothing.
+    Pre,
+    /// Read after the post went out. The first matching event read here is the
+    /// activate's own.
+    Post,
+}
+
+/// The poster's event queue, and the rule for what on it is a witness.
+///
+/// The queue's contents are the whole question. At Pin10 the poster's rows are
+/// queued twice for a member who was already a member before it logged in: once
+/// when the presence becomes root (`GroupsModule.OnMakeRoot` 237-250) and once
+/// by the activate (788-799), both reaching
+/// `remoteClient.SendAgentGroupDataUpdate(agentID, membershipArray)` (1555) with
+/// the same complete rows. So the window holds the boundary [`drain`] drew — the
+/// id of the last batch consumed before the post, `None` when the region queued
+/// nothing and the poll stayed parked — and credits only a matching event read
+/// after it. A window that credited the first event it read would pass on the C#
+/// region with the activate's own event withheld.
+struct QueueWindow {
+    /// The poster's agent id. An event carrying another agent's rows is a
+    /// refusal, not a pass.
+    actor_id: Uuid,
+    /// The group the post names, and the name its row must carry.
+    group: Uuid,
+    group_name: &'static str,
+    /// The id of the last batch the boundary consumed, and how many batches it
+    /// consumed. `None` and 0 together are the quiet period's answer.
+    boundary: Option<i32>,
+    consumed: usize,
+    /// The ack the next poll asks from: the id of the last batch read, so no
+    /// batch is read twice. `None` until one is, which is what the first poll
+    /// of a quiet queue sends.
+    ack: Option<i32>,
+    /// The rows the first post-side matching event carried. 0 until one does.
+    rows: usize,
+}
+
+impl QueueWindow {
+    fn new(actor_id: Uuid, group: Uuid, group_name: &'static str) -> Self {
+        Self {
+            actor_id,
+            group,
+            group_name,
+            boundary: None,
+            consumed: 0,
+            ack: None,
+            rows: 0,
+        }
+    }
+
+    /// Fold one batch in, on whichever side of the post it was read.
+    ///
+    /// Every batch read before the post is the login's: consumed without credit
+    /// and recorded as the boundary, whether or not it carried a membership
+    /// event. Every membership event in it is read and checked against the seed
+    /// on either side — an event that is not the poster's, or that carries no
+    /// row for the group, or whose row carries another name is a divergence and
+    /// stops the run rather than being passed over — and only the credit
+    /// differs: a [`Phase::Pre`] event is consumed, a [`Phase::Post`] event is
+    /// the first witness once, and later ones are the same rows again and are
+    /// passed over.
+    fn observe(&mut self, phase: Phase, batch: &EqBatch) -> Result<(), String> {
+        self.ack = Some(batch.id);
+        if phase == Phase::Pre {
+            self.consumed += 1;
+            self.boundary = Some(batch.id);
+        }
+        for event in &batch.events {
+            if event.message != MEMBERSHIP_EVENT {
+                continue;
+            }
+            let (owner, count, name) = membership_event(&event.body, self.group)?;
+            if owner != self.actor_id {
+                return Err(format!(
+                    "the membership event carried the rows of {owner}, not the poster's {}",
+                    self.actor_id
+                ));
+            }
+            let name = name.ok_or_else(|| {
+                format!(
+                    "the membership event carried {count} row(s) and none for {}",
+                    self.group
+                )
+            })?;
+            if name != self.group_name {
+                return Err(format!(
+                    "the membership event's row for {} carried the name {name:?}, not {:?}",
+                    self.group, self.group_name
+                ));
+            }
+            if phase == Phase::Post && self.rows == 0 {
+                self.rows = count;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the post-side membership event has arrived.
+    fn satisfied(&self) -> bool {
+        self.rows != 0
+    }
+
+    /// The ack the next poll asks from.
+    fn ack(&self) -> Option<i32> {
+        self.ack
+    }
+
+    /// How many batches the boundary consumed.
+    fn consumed(&self) -> usize {
+        self.consumed
+    }
+
+    /// The rows the activate's own event carried.
+    fn rows(&self) -> usize {
+        self.rows
+    }
+
+    /// The boundary, for the run's result line: what ended the drain and what
+    /// was consumed on the way.
+    fn boundary_word(&self) -> String {
+        match self.boundary {
+            Some(id) => format!(
+                "{} batch(es) consumed without credit before the post, the last at id {id}",
+                self.consumed
+            ),
+            None => format!(
+                "no batch answered within the {}-second drain, so the poll was parked and the post's own event is the first on the queue",
+                BOUNDARY_WAIT.as_secs(),
+            ),
+        }
+    }
+}
+
+/// Consume the poster's queued rows before the post goes out, so the boundary
+/// the window credits is a batch read after it.
+///
+/// The drain runs for [`BOUNDARY_WAIT`] and consumes every batch that answers,
+/// rather than stopping at the first. One batch answering says the queue was not
+/// empty when the poll arrived, not that the region has finished queueing: the
+/// rootification that draws the login's rows is the one the arrival is still
+/// finishing, and the pin sends it then and not later on purpose
+/// (`GroupsModule.cs` 245-248, the Mantis 7920 and 7915 note behind it). The
+/// (386) handler at 310-322 calls the same method for an agent asking for its
+/// own data, which this bot never does, so that path is dormant here and the
+/// quiet period is what bounds the drain rather than any one batch. Both
+/// circuits are stepped throughout, so the packets the arrival left in either
+/// inbox are read and refused while the window can still act on them, and the
+/// last thing before the post is a step that has drained both — a login (387)
+/// still sitting in the poster's inbox cannot be read as the post's.
+///
+/// It is not a drain to emptiness. `EventQueueGetModule.GetEvents` (439-505)
+/// dequeues whatever the queue holds, and an empty queue is held for
+/// `VIEWERKEEPALIVE` (57), 58 seconds, before its 502 — so polling to emptiness
+/// costs a minute per side. A region that queued nothing leaves the poll parked,
+/// [`AbortPoll`]'s own drop aborts it at the deadline, and the boundary is the
+/// quiet period.
+async fn drain(
+    http: &reqwest::Client,
+    queue: &str,
+    actor: &mut ObserverSession,
+    observer: &mut ObserverSession,
+    window: &mut QueueWindow,
+) -> Result<(), String> {
+    let deadline = Instant::now() + BOUNDARY_WAIT;
+    let mut poll = AbortPoll::default();
+    poll.spawn(http, queue, window.ack());
+    loop {
+        actor.step().await?;
+        observer.step().await?;
+        if poll.is_finished() {
+            let batch = match poll.take() {
+                Some(task) => task
+                    .await
+                    .map_err(|_| "the event poll task failed".to_string())?,
+                None => return Err("the event poll task vanished".to_string()),
+            };
+            match batch {
+                // Consumed without credit, whether or not it carried a
+                // membership event.
+                Ok(batch) => window.observe(Phase::Pre, &batch)?,
+                // The queue had nothing and the poll was held and dropped, or
+                // the region answered an empty queue at once. The ack has not
+                // moved, so the next poll asks from where this one left off.
+                Err(EqPollError::Retry) => {}
+                Err(EqPollError::Stop) => {
+                    return Err("the poster's event queue closed before the boundary".into());
+                }
+                Err(EqPollError::Fatal(detail)) => return Err(detail),
+            }
+            // A fresh poll, from the ack this batch moved when there was one,
+            // so the drain goes on over whatever the region queues next.
+            poll.spawn(http, queue, window.ack());
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Wait for the watcher to know the poster, draw the queue boundary, post the
+/// activate, then wait for the three things the clause names: the poster's own
+/// (387), the membership rows the post itself queued — the path the module
+/// header records an open queue taking in place of the (389) — and the
+/// watcher's full avatar update carrying the new title line. Both circuits are
+/// driven throughout and the poster's queue is polled beside them, and the
+/// poster's (387) and its event are refused the moment they disagree with the
+/// seed.
 async fn drive(
     http: &reqwest::Client,
     actor: &mut ObserverSession,
     observer: &mut ObserverSession,
-) -> Result<usize, String> {
+) -> Result<QueueWindow, String> {
     // The departure check needs the watcher's local id for the poster, which
     // the arrival's full update carries. The arrival updates carry no title,
     // so they cannot be mistaken for the change.
@@ -142,9 +389,21 @@ async fn drive(
         }
     }
     let agent = actor.session.agent();
+    let actor_id = agent.agent_id;
+    // The rows leave on the poster's own queue, and the login fetched the
+    // capability at `session.rs` 277 without consuming the rows queued behind
+    // it. The URL is read before the post so the drain can draw the boundary.
+    let queue = actor
+        .session
+        .caps()
+        .get("EventQueueGet")
+        .cloned()
+        .ok_or("the login supplied no EventQueueGet")?;
+    let mut window = QueueWindow::new(actor_id, GROUP_ID, GROUP_NAME);
+    drain(http, &queue, actor, observer, &mut window).await?;
     let message = ActivateGroup {
         agent_data: activate_group::AgentData {
-            agent_id: agent.agent_id,
+            agent_id: actor_id,
             session_id: agent.session_id,
             group_id: GROUP_ID,
         },
@@ -154,25 +413,16 @@ async fn drive(
         .send(&message, true)
         .await
         .map_err(|error| error.to_string())?;
-    let actor_id = agent.agent_id;
-    // The rows leave on the poster's own queue, and the post is answered while
-    // a poll is already in flight: the queue holds an empty poll and wakes it
-    // when an event lands, so this one answers as soon as the rows are queued
-    // rather than starting a second 58-second hold after them.
-    let queue = actor
-        .session
-        .caps()
-        .get("EventQueueGet")
-        .cloned()
-        .ok_or("the login supplied no EventQueueGet")?;
+    // The post is answered while a poll is already in flight: the queue holds
+    // an empty poll and wakes it when an event lands, so this one answers as
+    // soon as the rows are queued rather than starting a second 58-second hold
+    // after them.
     let mut poll = AbortPoll::default();
-    let mut ack: Option<i32> = None;
-    poll.spawn(http, &queue, ack);
+    poll.spawn(http, &queue, window.ack());
     let mut activated = false;
-    let mut rows = 0;
     let mut title_seen = false;
     let deadline = Instant::now() + STEP_WAIT;
-    while !(activated && rows != 0 && title_seen) {
+    while !(activated && window.satisfied() && title_seen) {
         actor
             .session
             .drive(STEP)
@@ -191,7 +441,8 @@ async fn drive(
                 if update.agent_data.agent_id == actor_id {
                     // The first 387 on this circuit is the one the post draws:
                     // the choice read back, the membership's title and name,
-                    // and the account's own names beside them.
+                    // and the account's own names beside them. The drain read
+                    // the login's, so this one cannot be it.
                     let title = ferroan_protocol::field_str(&update.agent_data.group_title);
                     let name = ferroan_protocol::field_str(&update.agent_data.group_name);
                     if update.agent_data.active_group_id != GROUP_ID
@@ -242,31 +493,7 @@ async fn drive(
                 None => return Err("the event poll task vanished".to_string()),
             };
             match batch {
-                Ok(batch) => {
-                    ack = Some(batch.id);
-                    for event in &batch.events {
-                        if event.message != MEMBERSHIP_EVENT || rows != 0 {
-                            continue;
-                        }
-                        let (owner, count, name) = membership_event(&event.body, GROUP_ID)?;
-                        if owner != actor_id {
-                            return Err(format!(
-                                "the membership event carried the rows of {owner}, not the poster's {actor_id}"
-                            ));
-                        }
-                        let name = name.ok_or_else(|| {
-                            format!(
-                                "the membership event carried {count} row(s) and none for {GROUP_ID}"
-                            )
-                        })?;
-                        if name != GROUP_NAME {
-                            return Err(format!(
-                                "the membership event's row for {GROUP_ID} carried the name {name:?}, not {GROUP_NAME:?}"
-                            ));
-                        }
-                        rows = count;
-                    }
-                }
+                Ok(batch) => window.observe(Phase::Post, &batch)?,
                 // The queue had nothing yet, or the poll was held and dropped.
                 // The ack has not moved, so the next poll asks from where this
                 // one left off.
@@ -276,8 +503,8 @@ async fn drive(
                 }
                 Err(EqPollError::Fatal(detail)) => return Err(detail),
             }
-            if rows == 0 && Instant::now() < deadline {
-                poll.spawn(http, &queue, ack);
+            if !window.satisfied() && Instant::now() < deadline {
+                poll.spawn(http, &queue, window.ack());
             }
         }
         // The minimap is not this scenario's witness, and the departure check
@@ -287,14 +514,16 @@ async fn drive(
         let _ = observer.session.take_coarse();
         if Instant::now() >= deadline {
             return Err(format!(
-                "the activate window closed: 387 {}, the membership event {}, the watcher's title line {}",
+                "the activate window closed: 387 {}, the membership event {} ({} batch(es) consumed at the boundary, {} row(s) credited after the post), the watcher's title line {}",
                 seen_word(activated),
-                seen_word(rows != 0),
+                seen_word(window.satisfied()),
+                window.consumed(),
+                window.rows(),
                 seen_word(title_seen),
             ));
         }
     }
-    Ok(rows)
+    Ok(window)
 }
 
 /// What one queued [`MEMBERSHIP_EVENT`] event carries, read the way
@@ -359,6 +588,7 @@ fn title_of(name_value: &[u8]) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::caps::EqMessage;
 
     /// The seed every run's groups store carries. `Seed::install` applies it
     /// to the C# region's own `groups.db`, and `seed_memberships` applies the
@@ -378,7 +608,9 @@ mod tests {
         assert!(SEED.contains(
             "SELECT GroupID,FounderID,InsigniaID FROM os_groups_groups WHERE Name='Test parcel group'"
         ));
-        assert!(SEED.contains("8c4e1a70-2b59-4d6f-9e13-5a7c0d8b2f44"));
+        // The poster is the seed's one member, and the window's events are
+        // checked against this id.
+        assert!(SEED.contains(&POSTER.to_string()));
     }
 
     /// The recording `fixtures/group-events/events.txt` carries: each case's
@@ -501,6 +733,214 @@ mod tests {
                     "case {case}'s row for group {group:x}"
                 );
             }
+        }
+    }
+
+    /// The poster: the seed's one member, and the harness account the row posts
+    /// as. `the_constants_match_the_seed` ties this id to the fixture.
+    const POSTER: Uuid = Uuid::from_u128(0x8c4e1a70_2b59_4d6f_9e13_5a7c0d8b2f44);
+
+    /// One `AgentGroupDataUpdate` event the way the pin's handler enqueues it,
+    /// built from the element `fixtures/group-events/events.txt` records: the
+    /// `message` beside the `body`, the body's one `AgentData` row naming the
+    /// agent the rows belong to, one `GroupData` map per membership carrying
+    /// the `GroupPowers`, `AcceptNotices`, `GroupInsigniaID`, `Contribution`
+    /// and `GroupName` the handler writes, and one `NewGroupData` map per row.
+    /// Every recorded case belongs to another agent and to groups the seed does
+    /// not carry, so the window's own rule needs an event that is the poster's;
+    /// its shape is the recording's.
+    fn poster_batch(id: i32, agent: Uuid, rows: &[(Uuid, &str)]) -> EqBatch {
+        let mut xml = format!(
+            "<map><key>message</key><string>{MEMBERSHIP_EVENT}</string><key>body</key>\
+             <map><key>AgentData</key><array><map><key>AgentID</key><uuid>{agent}</uuid></map></array>\
+             <key>GroupData</key><array>"
+        );
+        for (group, name) in rows {
+            xml.push_str(&format!(
+                "<map><key>GroupID</key><uuid>{group}</uuid><key>GroupPowers</key>\
+                 <binary>AAAAAAAAAAA=</binary><key>AcceptNotices</key><boolean>1</boolean>\
+                 <key>GroupInsigniaID</key><uuid /><key>Contribution</key><integer />\
+                 <key>GroupName</key><string>{name}</string></map>"
+            ));
+        }
+        xml.push_str("</array><key>NewGroupData</key><array>");
+        for _ in rows {
+            xml.push_str("<map><key>ListInProfile</key><boolean>1</boolean></map>");
+        }
+        xml.push_str("</array></map></map>");
+        let element = ferroan_llsd::from_xml(xml.as_bytes())
+            .unwrap_or_else(|error| panic!("the poster's event does not parse: {error}"));
+        assert_eq!(
+            element.get("message").to_string_value(),
+            MEMBERSHIP_EVENT,
+            "the built event is not the one the window waits for"
+        );
+        EqBatch {
+            id,
+            events: vec![EqMessage {
+                message: element.get("message").to_string_value(),
+                body: element.get("body").clone(),
+            }],
+        }
+    }
+
+    /// The rows the seed gives the poster: its one group, beside a second group
+    /// so the credited count is the block's row count and not an index.
+    fn poster_rows() -> Vec<(Uuid, &'static str)> {
+        vec![(GROUP_ID, GROUP_NAME), (Uuid::from_u128(0xA), "East")]
+    }
+
+    /// The review's case, at the rule's own level: the login's event is in the
+    /// queue and the activate's is withheld. The boundary consumes the login's
+    /// and credits nothing, so the window stays open with the 387 and the
+    /// watcher's title line already seen, and a batch read after the post is
+    /// what closes it. A window that credited the first matching event it read
+    /// passed here on the login's alone.
+    #[test]
+    fn the_boundary_consumes_the_login_event_and_only_a_later_one_credits() {
+        let mut window = QueueWindow::new(POSTER, GROUP_ID, GROUP_NAME);
+        let login = poster_batch(7, POSTER, &poster_rows());
+        window
+            .observe(Phase::Pre, &login)
+            .expect("the login's event is the poster's");
+        assert!(
+            !window.satisfied(),
+            "the login's membership event was credited as the activate's"
+        );
+        assert_eq!(window.rows(), 0, "the login's rows were credited");
+        assert_eq!(window.consumed(), 1, "the boundary consumed no batch");
+        assert_eq!(
+            window.boundary,
+            Some(7),
+            "the boundary is not the batch's id"
+        );
+        assert_eq!(window.ack(), Some(7), "the next poll would read it again");
+        // The activate answered with its 387 and the watcher saw the title
+        // line, but withheld its own event: nothing on the queue is a witness.
+        let silent = EqBatch {
+            id: 8,
+            events: vec![],
+        };
+        window
+            .observe(Phase::Post, &silent)
+            .expect("a batch with no event is not a refusal");
+        assert!(
+            !window.satisfied(),
+            "a batch carrying no membership event satisfied the window"
+        );
+        assert_eq!(window.rows(), 0, "the silent batch credited rows");
+        // The activate's own event, read after the post.
+        let activate = poster_batch(9, POSTER, &poster_rows());
+        window
+            .observe(Phase::Post, &activate)
+            .expect("the activate's event is the poster's");
+        assert!(
+            window.satisfied(),
+            "the activate's own event did not close the window"
+        );
+        assert_eq!(
+            window.rows(),
+            2,
+            "the credited count is not the block's row count"
+        );
+        // A second post-side event is the same rows again and is passed over,
+        // so the count stays the activate's own.
+        let repeat = poster_batch(10, POSTER, &[(GROUP_ID, GROUP_NAME)]);
+        window
+            .observe(Phase::Post, &repeat)
+            .expect("a repeat event is the poster's");
+        assert_eq!(
+            window.rows(),
+            2,
+            "a repeat event overwrote the credited count"
+        );
+    }
+
+    /// The boundary is the batch's id and not the event's: a batch the drain
+    /// read that carried no membership event still ends the login's turn, and a
+    /// window the drain never answered leaves the boundary at the quiet period,
+    /// which is the Ferroan region's answer — it queues the rows on the (368)
+    /// alone.
+    #[test]
+    fn the_boundary_is_the_batch_and_the_quiet_period_has_none() {
+        let quiet = QueueWindow::new(POSTER, GROUP_ID, GROUP_NAME);
+        assert_eq!(quiet.boundary, None, "an unanswered queue has a boundary");
+        assert_eq!(quiet.ack(), None, "the first poll would carry an ack");
+        assert!(!quiet.satisfied(), "an unanswered queue is satisfied");
+        let word = quiet.boundary_word();
+        assert!(
+            word.contains("parked"),
+            "the quiet period's word does not say the poll was parked: {word}"
+        );
+
+        let mut window = QueueWindow::new(POSTER, GROUP_ID, GROUP_NAME);
+        let unrelated = EqBatch {
+            id: 3,
+            events: vec![EqMessage {
+                message: "AgentLinkMessage".to_owned(),
+                body: ferroan_llsd::from_xml(b"<string>hello</string>").expect("the filler parses"),
+            }],
+        };
+        window
+            .observe(Phase::Pre, &unrelated)
+            .expect("an unrelated event is not a refusal");
+        assert_eq!(
+            window.boundary,
+            Some(3),
+            "the batch did not set the boundary"
+        );
+        assert_eq!(window.consumed(), 1, "the unrelated batch was not consumed");
+        assert_eq!(window.ack(), Some(3), "the next poll would read it again");
+        assert!(
+            !window.satisfied(),
+            "an unrelated event satisfied the window"
+        );
+    }
+
+    /// An event that is not the poster's, that carries no row for the group, or
+    /// whose row carries another name disagrees with the seed and stops the run.
+    /// It is a refusal on either side of the post, so an event the boundary
+    /// consumed cannot hide a divergence behind the drain.
+    #[test]
+    fn an_event_that_disagrees_with_the_seed_is_a_refusal() {
+        let mine = poster_rows();
+        let other_agent = vec![(Uuid::from_u128(1), "East")];
+        let cases = [
+            (
+                "another agent's rows, before the post",
+                poster_batch(1, Uuid::from_u128(1), &mine),
+                Phase::Pre,
+            ),
+            (
+                "another agent's rows, after the post",
+                poster_batch(2, Uuid::from_u128(1), &mine),
+                Phase::Post,
+            ),
+            (
+                "no row for the group",
+                poster_batch(3, POSTER, &other_agent),
+                Phase::Post,
+            ),
+            (
+                "another name for the group",
+                poster_batch(4, POSTER, &[(GROUP_ID, "East")]),
+                Phase::Post,
+            ),
+            ("no rows at all", poster_batch(5, POSTER, &[]), Phase::Pre),
+        ];
+        for (what, batch, phase) in cases {
+            let mut window = QueueWindow::new(POSTER, GROUP_ID, GROUP_NAME);
+            let refused = window
+                .observe(phase, &batch)
+                .expect_err(&format!("{what} was not refused"));
+            assert!(
+                !refused.is_empty(),
+                "{what} was refused with no reason: {refused:?}"
+            );
+            assert!(
+                !window.satisfied() && window.rows() == 0,
+                "{what} was credited before it was refused"
+            );
         }
     }
 
