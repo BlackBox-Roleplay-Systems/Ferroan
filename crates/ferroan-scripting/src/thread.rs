@@ -1784,6 +1784,21 @@ impl Host {
             .any(|entry| entry.id == id && entry.wake == Wake::None)
     }
 
+    /// The deadline of one of the session's own wakes, `None` when the heap
+    /// holds no entry of that kind for it: [`Wake::None`] is the pin's
+    /// `m_StdSleepHandles` and [`Wake::Timer`] its `m_TimerHandles`
+    /// (`PhloxExecutionScheduler.cs` 3253-3264, the two handles
+    /// `UnregisterFromNotifications` takes off the heap). A stop reads both
+    /// to keep the session's rest for its start (Q799), and the heap's own
+    /// snapshot cannot serve that reading: it is every session's wakes at
+    /// once, and the stop needs one session's two.
+    fn deadline(&self, id: u64, wake: Wake) -> Option<u64> {
+        self.sleeping
+            .iter()
+            .find(|entry| entry.id == id && entry.wake == wake)
+            .map(|entry| entry.ready_on)
+    }
+
     /// The earliest wake on the sleep heap.
     fn next_wake(&self) -> Option<u64> {
         self.sleeping.iter().map(|entry| entry.ready_on).min()
@@ -1967,6 +1982,13 @@ struct RegionHeld {
     facts: Option<GateFacts>,
     posted: PostedQueue,
     timer: TimerState,
+    /// The rest the stop kept for this session's start (Q799): the plain
+    /// sleep's deadline and the timer's time left, [`StoppedRest`]. `None`
+    /// is no stop with a rest to keep — a session that was never stopped, or
+    /// one whose start already read the rest back — and a reset drops it, as
+    /// `UnregisterFromNotifications` 3251 and `RuntimeState.Reset`'s
+    /// `NextWakeup = 0` (`RuntimeState.cs` 425) do in the pin.
+    stopped: Option<StoppedRest>,
     /// The reset throttle's per-script state (Q245, P4.11): the pin's
     /// `ThrottleScriptResets` counter on the engine clock's seconds, its
     /// sleep count and its warning's wall-clock gate. A reset never resets
@@ -2085,6 +2107,36 @@ struct TimerState {
     interval_ms: i64,
     armed: bool,
     armed_at: Option<u64>,
+}
+
+/// The rest of a sleep and the time a timer had left when the owner's stop
+/// took the session off the lists, kept for that session's start (Q799).
+///
+/// The pin keeps both halves. `ApplyEnableDisable` 2066-2068 writes the
+/// timer's `TimerTimeLeft` (2087-2094) into `m_StoppedTimerLeft` — but only
+/// when the script was enabled, which is `GeneralEnable && LocalDisable ==
+/// None` (`Source/InWorldz.Phlox/VM/RuntimeState.cs` 347-353) — and then
+/// `UnregisterFromNotifications` (3247-3271) takes the standard-sleep handle
+/// and the timer handle off the sleep heap. The sleep's own deadline is not
+/// in either map: it is the script state's `NextWakeup`, which the stop does
+/// not clear and `StartAfterStop` 2121-2124 re-tracks with `TrackSleep`.
+/// `ResetNow` runs the same `UnregisterFromNotifications` (849), and
+/// `RuntimeState.Reset` zeroes `NextWakeup` (`RuntimeState.cs` 425), so a
+/// reset drops both halves and a stopped script's rest goes with it.
+///
+/// Ferroan's host holds the deadlines and its `TimerState` holds the
+/// interval, and neither survives [`Host::forget`], so the stop copies the
+/// two figures here and [`start_after_stop`] reads them back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StoppedRest {
+    /// The plain sleep's absolute deadline, [`Wake::None`] on the host: the
+    /// figure `StartAfterStop` 2121-2124 re-tracks. `None` is no sleep to
+    /// wait out, so the start queues the session instead.
+    sleep_until: Option<u64>,
+    /// The timer's time left in milliseconds, the pin's `TimerTimeLeft`:
+    /// `None` when the script had no timer or was not enabled at the stop,
+    /// and `Some(0)` when its handle was already spent, as 2090-2092 says.
+    timer_left: Option<u64>,
 }
 
 /// One held session's touch state (Q272), as the pin carries it: whether a
@@ -2884,6 +2936,12 @@ fn apply_reset(
 ) {
     host.forget(held.held_id);
     held.timer = TimerState::default();
+    // The reset drops the stop's kept rest with the rest of the scheduler
+    // state, as the pin does twice over: `ResetNow` runs
+    // `UnregisterFromNotifications` (`PhloxExecutionScheduler.cs` 849),
+    // which removes `m_StoppedTimerLeft` (3251), and `RuntimeState.Reset`
+    // zeroes `NextWakeup` (`RuntimeState.cs` 425), the sleep's own figure.
+    held.stopped = None;
     // Q802's restore publishes a fresh run-time mark, so a restored session
     // is restarted here as every started session is; the region start's
     // admission or the rez run published the others, and the `let _` drops
@@ -3117,7 +3175,7 @@ fn process_enable_disable(
         let Some(held) = started.get_mut(&item) else {
             continue;
         };
-        apply_enable_disable(held, host, enable);
+        apply_enable_disable(held, host, now, enable);
     }
 }
 
@@ -3126,14 +3184,20 @@ fn process_enable_disable(
 /// taken off the session (Q799).
 ///
 /// Two of the pin's side effects have no door on the script thread and are
-/// not here. `api.OnScriptStopped` (2071) reaches the scene's attachment
-/// event, whose Ferroan inbound (`ScriptStopped`, Q571b) carries the part's
-/// local id and no item, so this thread cannot name the item it stopped;
-/// and `StateManager.ScriptChanged` (2072) asks for the stop's save, which
-/// is Q802's (#1099) and the row that carries the saved enable across a
-/// restart. `script.SetScriptEventFlags` (2075) re-derives the part's
-/// event mask from the script's state, which is the scene's to re-derive.
-fn apply_enable_disable(held: &mut RegionHeld, host: &mut Host, enable: bool) {
+/// not here. `api.OnScriptStopped` (2071) is `LSLSystemAPI.OnScriptStopped`
+/// (`LSLSystemAPI.cs` 720-725), not the attachment event's inbound of the
+/// same name: it pauses the sensor repeat, clears the item's pending
+/// dataserver completions and runs `ReleaseControlsOnUnload` (761-773),
+/// which unregisters the avatar and leaves the `Control` record for
+/// `OnScriptInjected` to take up again. Ferroan's registrations live on the
+/// frame's thread (D39) and this thread's only way to them is a drive's
+/// installed context, so the stop's release has no door yet and the row
+/// that builds one carries all three. `StateManager.ScriptChanged` (2072)
+/// asks for the stop's save, which is Q802's (#1099) and the row that
+/// carries the saved enable across a restart. `script.SetScriptEventFlags`
+/// (2075) re-derives the part's event mask from the script's state, which
+/// is the scene's to re-derive.
+fn apply_enable_disable(held: &mut RegionHeld, host: &mut Host, now: u64, enable: bool) {
     let was_on = held.general_enable;
     held.general_enable = enable;
     if enable {
@@ -3141,7 +3205,7 @@ fn apply_enable_disable(held: &mut RegionHeld, host: &mut Host, enable: bool) {
         // fresh and owes nothing, and Ferroan holds no session born stopped,
         // so the only arm here is the one the pin's `StartAfterStop` takes.
         if !was_on {
-            start_after_stop(held, host);
+            start_after_stop(held, host, now);
         }
         return;
     }
@@ -3153,11 +3217,34 @@ fn apply_enable_disable(held: &mut RegionHeld, host: &mut Host, enable: bool) {
     if !was_on {
         return;
     }
-    // 2065-2067: the script leaves the run queue, and its timer's time left
-    // is kept for the start. Ferroan's timer is an interval and an arming,
-    // with no time-left field to keep, so the stop disarms it and
-    // [`start_after_stop`] re-arms nothing: a stopped script's timer does
-    // not fire, which is the observable half of the pin's kept figure.
+    // 2065-2068: the script leaves the run queue, the timer's time left is
+    // kept for the start, and `UnregisterFromNotifications` takes the
+    // standard-sleep, timer and touch handles off the heap. Both figures the
+    // start needs are read here, before the forget takes them.
+    //
+    // The timer's figure is the pin's `wasEnabled ? TimerTimeLeft(script) :
+    // null` (2066), and `wasEnabled` is `st.Enabled` read before the flag
+    // turned — the flag conjoined with the parcel rule
+    // (`Source/InWorldz.Phlox/VM/RuntimeState.cs` 347-353) — so a stop of a
+    // script the parcel pauses keeps nothing. `TimerTimeLeft` itself
+    // (2087-2094) answers null for no interval, 0 for a spent handle, and
+    // the deadline's remainder otherwise, clamped at zero.
+    //
+    // The sleep's figure is the heap's own absolute deadline. The pin does
+    // not keep it in a map: `UnregisterFromNotifications` takes the handle
+    // off the heap and leaves `st.NextWakeup` alone, and `StartAfterStop`
+    // 2121-2124 re-tracks that value.
+    let mut timer_left: Option<u64> = None;
+    if was_on && !held.paused && held.timer.interval_ms > 0 {
+        timer_left = Some(
+            host.deadline(held.held_id, Wake::Timer)
+                .map_or(0, |ready_on| ready_on.saturating_sub(now)),
+        );
+    }
+    held.stopped = Some(StoppedRest {
+        sleep_until: host.deadline(held.held_id, Wake::None),
+        timer_left,
+    });
     host.forget(held.held_id);
     held.timer.armed = false;
     held.timer.armed_at = None;
@@ -3166,21 +3253,87 @@ fn apply_enable_disable(held: &mut RegionHeld, host: &mut Host, enable: bool) {
 /// The pin's `StartAfterStop` (`PhloxExecutionScheduler.cs` 2104-2135): a
 /// script whose owner started it again goes back on the run queue, or onto
 /// the sleep heap where it was asleep, or to its next queued event where it
-/// was waiting for one (Q799).
+/// was waiting for one, and its timer comes back with the time it had left
+/// (Q799).
 ///
-/// Ferroan's four arms are one. A session the stop took off the lists is
-/// back on them here whatever its engine state was, because the engine's
-/// own state — a handler in flight, a sleep it wrote, an event waiting in
-/// its queue — is what the next drive reads, and a session put back on the
-/// run queue reaches all four of the pin's arms through the drive's own
-/// switch. A session asleep on the heap is left there: the stop's
-/// [`Host::forget`] took it off, and re-arming a sleep this thread no longer
-/// holds would invent a wake the engine never wrote.
-fn start_after_stop(held: &mut RegionHeld, host: &mut Host) {
-    if host.asleep(held.held_id) {
+/// Ferroan's four run-state arms are two. The pin's `Running` arm queues and
+/// its `Waiting` arm delivers whatever is queued, and a session put back on
+/// the run queue reaches both through the drive's own switch, because the
+/// engine's state — a handler in flight, an event waiting in its queue — is
+/// what the next drive reads. Its `Sleeping` arm is the one that has to be
+/// here rather than left to the drive: a queued session is driven at once,
+/// and [`executor::region_continue`] zeroes the engine's sleep before the
+/// window on the premise that the host served it, so an `llSleep` whose rest
+/// the stop dropped would finish immediately. Re-arming the kept absolute
+/// deadline is not an invented wake — the engine still holds `getSleep()`
+/// and `host_sleep` until that `region_continue` runs, and the host is what
+/// decides when it runs.
+///
+/// The pin's `Syscall` arm does nothing and the call's return queues the
+/// script; Ferroan's lane owns that return, so the enqueue below is the same
+/// answer.
+fn start_after_stop(held: &mut RegionHeld, host: &mut Host, now: u64) {
+    // 2106-2108: the kept figure comes out of the map before the enabled
+    // check, so a start of a script the parcel still pauses spends it
+    // without restoring it, and `ResumeForParcel` — the door that starts
+    // that script — finds nothing to put back.
+    let rest = held.stopped.take();
+    // `st.Enabled` at 2108, the flag conjoined with the parcel rule.
+    if !held.general_enable || held.paused {
+        return;
+    }
+    // 2110-2114: the timer comes back with the time it had left, or with a
+    // whole interval when the stop kept no figure.
+    if held.timer.interval_ms > 0 && !held.timer.armed {
+        match rest.and_then(|kept| kept.timer_left) {
+            Some(left) => resume_timer(
+                &mut held.timer,
+                host,
+                held.held_id,
+                &mut held.posted,
+                left,
+                now,
+            ),
+            None => arm_timer(&mut held.timer, host, held.held_id, &mut held.posted, now),
+        }
+    }
+    // 2121-2124: a sleeping script is not queued, it waits out the rest of
+    // its sleep. The pin's `!m_StdSleepHandles.ContainsKey` guard is always
+    // true here — the stop's `UnregisterFromNotifications` took the handle —
+    // and so is [`Host::sleep`]'s own replacement of an entry of the same
+    // wake.
+    if let Some(until) = rest.and_then(|kept| kept.sleep_until) {
+        let _ = host.sleep(held.held_id, until, Wake::None);
         return;
     }
     let _ = host.enqueue(held.held_id);
+}
+
+/// Arm the session's timer wake at the time the stop kept, as
+/// `ResumeTimerWithTimeLeft` does (`PhloxExecutionScheduler.cs`
+/// 3009-3017): the kept figure clamped to the interval, and
+/// `TimerLastScheduledOn` moved back as if the timer had been scheduled that
+/// long ago, so a save or a second pause measures from the same schedule
+/// rather than counting the first pause again. The pin reaches
+/// [`arm_timer`]'s shape through `TrackTimer` with `fromRestore`, which is
+/// what leaves `TimerLastScheduledOn` to this caller (3447-3449).
+fn resume_timer(
+    timer: &mut TimerState,
+    host: &mut Host,
+    held_id: u64,
+    posted: &mut PostedQueue,
+    left: u64,
+    now: u64,
+) {
+    let interval = u64::try_from(timer.interval_ms).unwrap_or(u64::MAX);
+    let left = left.min(interval);
+    let ready_on = now.saturating_add(left);
+    if host.sleep(held_id, ready_on, Wake::Timer).is_err() {
+        return;
+    }
+    timer.armed = true;
+    timer.armed_at = Some(now.saturating_sub(interval.saturating_sub(left)));
+    posted.remove_timer();
 }
 
 /// The clock ticks one engine sleep of seconds makes, in whole
@@ -7957,6 +8110,7 @@ fn script_main(
                                             facts,
                                             posted,
                                             timer,
+                                            stopped: None,
                                             delay,
                                             throttle: ResetThrottle::default(),
                                             touch: TouchState::default(),
@@ -8393,6 +8547,7 @@ fn script_main(
                                                 facts,
                                                 posted,
                                                 timer,
+                                                stopped: None,
                                                 delay,
                                                 // A document start is a fresh
                                                 // session, so its reset
@@ -8779,6 +8934,7 @@ fn script_main(
                                             facts: routing.as_ref().and_then(|r| r.facts),
                                             posted: PostedQueue::new(),
                                             timer: TimerState::default(),
+                                            stopped: None,
                                             // The restored session starts
                                             // with an empty minimum event
                                             // delay state (P4.10): the
@@ -15159,6 +15315,170 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
+    /// `StartAfterStop`'s sleeping arm (`PhloxExecutionScheduler.cs`
+    /// 2121-2124): a script the owner stops mid-`llSleep` and starts again
+    /// waits out the rest of that sleep at the absolute wake it already had,
+    /// and does not go back on the run queue. The stop's
+    /// `UnregisterFromNotifications` (3247-3271) takes the standard-sleep
+    /// handle off the heap and leaves `st.NextWakeup` alone, and the start
+    /// re-tracks that value with `TrackSleep` (3424-3435).
+    ///
+    /// Each of the three assertions below fails on an implementation that
+    /// drops the rest: without it the start enqueues, the next drive's
+    /// `region_continue` zeroes the engine's sleep on the premise that the
+    /// host served it, and the rest of the sleep is finished at once, so
+    /// "b" arrives with the start instead of 30 ms after it.
+    #[test]
+    fn a_start_after_a_stop_waits_out_the_rest_of_the_sleep() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default {\
+            state_entry() { llSay(0, \"a\"); llSleep(0.05); llSay(0, \"b\"); }\
+        }";
+        let (sink, notes) = channel_sink();
+        let t0 = 5_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        thread
+            .region_start(
+                item(260),
+                asset(260),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        // The start said "a" and parked in the 50 ms sleep the host armed at
+        // its own clock reading.
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"a")]);
+        assert_quiet(&notes);
+        let state = thread
+            .session_state(item(260))
+            .unwrap()
+            .expect("the session is held");
+        assert_eq!(state.runstate, RunState::Sleeping);
+        assert_eq!(state.wake, Some(t0 + 50));
+
+        // The clock moves 10 ms into the sleep before the owner's stop is
+        // asked for: `ChangeEnabledStatus` (774-783) only records the
+        // request, and the pass that applies it reads the clock then. After
+        // it the session is off both lists.
+        thread.set_region_clock(Some(t0 + 10)).unwrap();
+        assert!(thread.region_set_enabled(item(260), false).unwrap());
+        thread.set_region_clock(Some(t0 + 10)).unwrap();
+        let state = thread
+            .session_state(item(260))
+            .unwrap()
+            .expect("the session is held");
+        assert_eq!(state.runstate, RunState::Waiting);
+        assert_eq!(state.wake, None);
+
+        // The owner starts it again at 20 ms. The rest of the sleep comes
+        // back at the deadline the stop kept, and the session is not queued.
+        assert!(thread.region_set_enabled(item(260), true).unwrap());
+        thread.set_region_clock(Some(t0 + 20)).unwrap();
+        let state = thread
+            .session_state(item(260))
+            .unwrap()
+            .expect("the session is held");
+        assert_eq!(state.runstate, RunState::Sleeping);
+        assert_eq!(state.wake, Some(t0 + 50));
+        assert_quiet(&notes);
+
+        // 40 ms in, still not due.
+        thread.set_region_clock(Some(t0 + 40)).unwrap();
+        assert_quiet(&notes);
+
+        // The sleep's own deadline says it.
+        thread.set_region_clock(Some(t0 + 60)).unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"b")]);
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// `StartAfterStop`'s timer arm (2110-2114) with
+    /// `ResumeTimerWithTimeLeft` (3009-3017): a script the owner stops with
+    /// a timer armed comes back with the time that timer had left, and
+    /// `TimerLastScheduledOn` moves back as if the timer had been scheduled
+    /// that long ago, so the phase survives the pause.
+    /// `ApplyEnableDisable` 2066-2068 keeps the figure — `TimerTimeLeft`
+    /// (2087-2094) — and `UnregisterFromNotifications` takes the handle off
+    /// the heap with the rest.
+    ///
+    /// The last two assertions fail on an implementation that keeps no time
+    /// left: `interval_ms` survives the disarm and nothing re-arms it, so the
+    /// handle stays at 0 and the timer is silent until the script calls
+    /// `llSetTimerEvent` again. The `armed_at` assertion is the pin's own
+    /// point in moving the mark back — Halcyon left it at the old value,
+    /// which counts the first pause again on a second one (3005-3008).
+    #[test]
+    fn a_start_after_a_stop_brings_the_timer_back_with_its_time_left() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default {\
+            state_entry() { llSetTimerEvent(1.0); }\
+            timer() { llSay(0, \"tick\"); }\
+        }";
+        let (sink, notes) = channel_sink();
+        let t0 = 5_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        thread
+            .region_start(
+                item(261),
+                asset(261),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert_quiet(&notes);
+        let state = thread
+            .session_state(item(261))
+            .unwrap()
+            .expect("the session is held");
+        assert_eq!(state.handles, 1);
+        assert_eq!(state.armed_at, Some(t0));
+        assert_eq!(state.wake, Some(t0 + 1000));
+
+        // The clock moves 400 ms in before the owner's stop is asked for, so
+        // the pass that applies it reads that reading and `TimerTimeLeft`
+        // (2093) takes its `now` off the same clock: the timer had 600 ms
+        // left, and the interval survives the disarm.
+        thread.set_region_clock(Some(t0 + 400)).unwrap();
+        assert!(thread.region_set_enabled(item(261), false).unwrap());
+        thread.set_region_clock(Some(t0 + 400)).unwrap();
+        let state = thread
+            .session_state(item(261))
+            .unwrap()
+            .expect("the session is held");
+        assert_eq!(state.interval_ms, 1000);
+        assert_eq!(state.handles, 0);
+        assert_eq!(state.armed_at, None);
+        assert_eq!(state.wake, None);
+
+        // The owner starts it again at the same reading: the timer comes back
+        // with its 600 ms, at the wake it would have fired at anyway, and the
+        // mark is moved back by the 400 ms the stop took.
+        assert!(thread.region_set_enabled(item(261), true).unwrap());
+        thread.set_region_clock(Some(t0 + 400)).unwrap();
+        let state = thread
+            .session_state(item(261))
+            .unwrap()
+            .expect("the session is held");
+        assert_eq!(state.handles, 1);
+        assert_eq!(state.wake, Some(t0 + 1000));
+        assert_eq!(state.armed_at, Some(t0));
+
+        // The phase is the pin's: the timer fires at its original wake.
+        thread.set_region_clock(Some(t0 + 1000)).unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"tick")]);
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
     /// A parcel-paused session stays paused for its lifetime: the scheduler
     /// never drives it, so nothing it queued runs and nothing reaches the
     /// sink, as the pin keeps the parcel flag on the script and removes it
@@ -16134,6 +16454,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 facts: None,
                 posted: PostedQueue::new(),
                 timer: TimerState::default(),
+                stopped: None,
                 delay: DelayState::new(),
                 touch: TouchState::default(),
                 posted_log: PostedLog::default(),
@@ -16220,6 +16541,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 facts: None,
                 posted: PostedQueue::new(),
                 timer: TimerState::default(),
+                stopped: None,
                 delay: DelayState::new(),
                 touch: TouchState::default(),
                 posted_log: PostedLog::default(),
@@ -16246,6 +16568,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 facts: None,
                 posted: PostedQueue::new(),
                 timer: TimerState::default(),
+                stopped: None,
                 delay: DelayState::new(),
                 touch: TouchState::default(),
                 posted_log: PostedLog::default(),
