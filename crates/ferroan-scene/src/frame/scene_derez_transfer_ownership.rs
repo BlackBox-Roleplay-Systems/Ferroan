@@ -350,14 +350,20 @@ impl Scene {
     /// is 6025's `DeleteSceneObject(grp, false)`, which records the group's
     /// script ends (Q841) for the frame loop's drain.
     ///
-    /// One divergence, recorded in `docs/found/Q451.md`: the pin's sweep reads
-    /// the expiry of **every** entity in the region, and a part loaded from
-    /// storage carries `DateTime.MinValue` (`SceneObjectPart.cs` 562), so a
-    /// temporary object restored by a region restart dies at the first sweep.
-    /// Ferroan's clock starts where the row starts it, so a restored temporary
-    /// object stays until a script marks it again. Nothing depends on the pin's
-    /// loss (§1), and a restart would otherwise delete the region's temporary
-    /// objects without a script asking.
+    /// A region **restart** opens the clock with [`restored_temp_expiry`] and
+    /// not with an empty map: the pin's sweep reads the expiry of **every**
+    /// entity in the region, and a part loaded from storage carries
+    /// `DateTime.MinValue` (`SceneObjectPart.cs` 562), nothing on the restore
+    /// path stamping it — `ResetExpire` (2153) runs from `AddFlag`'s 0→1
+    /// transition (2166) and from `FromXml` (2590), the OAR door, while
+    /// `LoadPrimsFromStorage` reaches neither (`Scene.cs` 2466-2487) and the
+    /// SQLite data layer persists `ObjectFlags` and no expiry column — so a
+    /// restored temporary root is expired before the region has taken its
+    /// first frame and leaves at the first sweep once nothing sits on it. A
+    /// deadline already run on the frame's clock is that observable, and the
+    /// seed stands at region open and not inside the sweep: a root that takes
+    /// the bit **after** open has no transition for the sweep to see, and the
+    /// pin gives such a root a 60-second clock from `AddFlag` rather than none.
     pub(super) fn clean_temp_objects(&mut self, now: Instant) {
         if self.temp_expiry.is_empty() {
             return;
@@ -775,6 +781,44 @@ impl Scene {
             }
         }
     }
+}
+
+// ── The expiry clock a region restart opens with (Q451) ────────────────────
+
+/// The `temp_expiry` entries a region's restore leaves behind (Q451's FIX C):
+/// one for every live root that already carries `PrimFlags.TemporaryOnRez` when
+/// the scene is admitted, each holding an instant that has already run.
+///
+/// The pin's [`Scene::clean_temp_objects`] counterpart (`Scene.cs`
+/// 6010-6030 at Pin10 `7dbaf74dd6`) walks `GetEntities()` and deletes a
+/// temporary, unoccupied group whose `RootPart.Expires <= now` (6024), and
+/// `SceneObjectPart.m_expires` is a plain `DateTime` field defaulting to
+/// `DateTime.MinValue` (562). Only two doors stamp it: `ResetExpire` (2153-2156)
+/// from `AddFlag` when the bit goes 0→1 (2158-2169), and `FromXml` (2590) on the
+/// OAR path. The database restore reaches neither — `Scene.cs` 2466-2487 hands
+/// every row to `AddRestoredSceneObject` and `SQLiteSimulationData` persists the
+/// flags but no expiry — so a temporary object a restart restored is expired
+/// before its first frame and leaves at the first sweep with nothing sitting on
+/// it.
+///
+/// Ferroan keeps the instant on the frame rather than on the part, so the
+/// equivalent of `DateTime.MinValue` is a deadline already past, and this is
+/// where it is stood: at region open, over [`StoredScene::live_roots`] — the
+/// enumeration the pin's walk over `Entities` answers — filtered by
+/// [`StoredScene::root_is_temporary`]. Seeding here and not inside the sweep is
+/// what keeps a root that takes the bit **after** open out of the sweep's reach:
+/// the pin stamps that root 60 seconds from `AddFlag`'s transition (2166), and a
+/// sweep reading "no entry means expired" would delete it at once instead. The
+/// MAKE_TEMP leg's rule is untouched, so a repeated call still leaves a running
+/// deadline alone.
+pub(super) fn restored_temp_expiry(objects: &StoredScene) -> HashMap<u32, Instant> {
+    let opened = Instant::now();
+    objects
+        .live_roots()
+        .into_iter()
+        .filter(|root| objects.root_is_temporary(*root) == Some(true))
+        .map(|root| (root, opened))
+        .collect()
 }
 
 // ── The three-argument form's lane body (Q451) ─────────────────────────────

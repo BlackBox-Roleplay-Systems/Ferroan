@@ -413,7 +413,13 @@ impl TerrainFrame {
             extra_settings: HashMap::new(),
             bots: crate::bot::BotSession::new(),
             nav_poll_next: Instant::now() + Duration::from_millis(crate::bot::NAV_POLL_INTERVAL_MS),
-            temp_expiry: HashMap::new(),
+            // Q451's FIX C: the temporary roots a restore brought in are
+            // already expired on the pin's clock, and the seed stands here — at
+            // open, over the admitted store — so the sweep keeps its own rule
+            // and a root that takes the bit after open stays out of its reach.
+            // `scene_derez_transfer_ownership::restored_temp_expiry` carries
+            // the pin's lines.
+            temp_expiry: super::scene_derez_transfer_ownership::restored_temp_expiry(&objects),
             pending_transfers: HashMap::new(),
             next_transfer_call: 0,
             default_landing: DEFAULT_NPC_LANDING,

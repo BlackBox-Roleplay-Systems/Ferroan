@@ -145,9 +145,12 @@
 //! 6024); the frame loop's own frame running that sweep on its 180th frame and
 //! on no other (`Scene.cs` 1857, 391), the expired unoccupied box leaving
 //! there, a box whose clock has not run out and one a sitter sits on staying;
-//! two parked calls on one root answering their own verdicts, so a COPY's
-//! success leaves the host for a TAKE's failure (10642-10650);
-//! the flags-0 leg deeding the object to the recipient's own active
+//! the box a region's own open marks expired because the restore carried the
+//! temporary bit and no expiry with it, beside the box a script marks temporary
+//! after that open and keeps its 60 seconds (`SceneObjectPart.cs` 562,
+//! `Scene.cs` 2466-2487, 6024); two parked calls on one root answering their
+//! own verdicts, so a COPY's success leaves the host for a TAKE's failure
+//! (10642-10650); the flags-0 leg deeding the object to the recipient's own active
 //! group, an NPC's rather than nil (3981 over 3928); and a successful TAKE
 //! holding its 0 while the deleted object's script end still waits for the
 //! thread's command queue, so the continuation cannot run the statement
@@ -2318,6 +2321,152 @@ fn make_temp_starts_the_lifetime_once_and_the_sweep_deletes_what_expired() {
     assert!(
         scene.objects.local_id_of_uuid(host).is_some(),
         "the sweep took the host with it: only the temporary box's clock ran"
+    );
+}
+
+/// A region restart restores the temporary bit with the row and no expiry with
+/// it, so the restored root is already expired on the pin's clock and leaves at
+/// the region's first sweep. `SceneObjectPart.m_expires` is a plain `DateTime`
+/// field defaulting to `DateTime.MinValue` (`SceneObjectPart.cs` 562 at Pin10
+/// `7dbaf74dd6`), and only `ResetExpire` (2153-2156) stamps it — from `AddFlag`
+/// when the bit goes 0→1 (2158-2169) and from `FromXml` (2590) on the OAR path.
+/// The database restore reaches neither: `Scene.cs` 2466-2487 hands every row it
+/// read to `AddRestoredSceneObject`, and the SQLite data layer persists
+/// `ObjectFlags` and no expiry column — while `CleanTempObjects` (6010-6030)
+/// deletes a temporary, unoccupied group whose `RootPart.Expires <= now` (6024).
+///
+/// Q451's FIX C, and why the seed stands at the open and not inside the sweep:
+/// a root that takes the bit **after** the open has no transition for the sweep
+/// to see, and the pin gives that root the 60 seconds `AddFlag` stamps rather
+/// than none, so a sweep reading "no entry means expired" would delete it at
+/// once. Both halves are asserted here — the restored box leaves on the first
+/// sweep past the open, and the box a script marks temporary on that same sweep
+/// stays with its own 60 seconds — and so is the third: a MAKE_TEMP on the
+/// restored box answers 1, the shim's own answer at 21636-21640, without
+/// restarting a deadline the pin's `AddFlag` left alone at 2166.
+#[test]
+fn a_restored_temporary_root_leaves_on_the_first_sweep_a_marked_one_does_not() {
+    let interest = crate::culling::settings(true, false, 5000.0, 32.0);
+    let mut restored = dto_blank_part(
+        DTO_TEMP_BOX,
+        DTO_OWNER,
+        "restored-box",
+        DTO_AT_STRIDE_0,
+        DTO_HOST_PART,
+        DTO_MASKS_ALL,
+    );
+    // The bit the stored row carries, set before the scene opens and so with no
+    // clock of its own to open with.
+    restored.flags |= crate::prim_flags::TEMPORARY_ON_REZ;
+    let mut scene = object_scene(
+        vec![
+            dto_group(vec![dto_blank_part(
+                DTO_HOST_PART,
+                DTO_OWNER,
+                "own-box",
+                DTO_AT_HOST,
+                DTO_OWNER,
+                DTO_MASKS_ALL,
+            )]),
+            dto_group(vec![restored]),
+            dto_group(vec![dto_blank_part(
+                DTO_HELD_BOX,
+                DTO_OWNER,
+                "marked-box",
+                DTO_AT_STRIDE_1,
+                DTO_HOST_PART,
+                DTO_MASKS_ALL,
+            )]),
+        ],
+        interest,
+    );
+    let restored_uuid = Uuid::from_u128(DTO_TEMP_BOX);
+    let marked_uuid = Uuid::from_u128(DTO_HELD_BOX);
+    let restored_root = scene
+        .objects
+        .local_id_of_uuid(restored_uuid)
+        .expect("the restored box entered the scene");
+    let marked_root = scene
+        .objects
+        .local_id_of_uuid(marked_uuid)
+        .expect("the box a script marks entered the scene");
+
+    // The clock a region's open installs over the admitted store — the line
+    // `scene_open.rs` runs, on a scene built the way that one is.
+    let seed = scene_derez_transfer_ownership::restored_temp_expiry(&scene.objects);
+    scene.temp_expiry = seed;
+    assert_eq!(
+        scene.temp_expiry.len(),
+        1,
+        "the open's clock holds {:?}, and a box no script has marked is not the one it should name",
+        scene.temp_expiry
+    );
+    let opened = scene.temp_expiry[&restored_root];
+    assert!(
+        opened <= Instant::now(),
+        "the restored box's deadline {opened:?} is not behind the open that stood it, so the sweep cannot have reached it"
+    );
+    assert!(
+        !scene.temp_expiry.contains_key(&marked_root),
+        "the open's clock marked a box no script has marked temporary"
+    );
+
+    let make_temp = |scene: &mut Scene, key: u128, what: &str| {
+        assert_eq!(
+            dto_int(
+                &scene.scene_derez_object_flags(&dto_text_call(
+                    SCENE_DEREF_OBJECT_FLAGS,
+                    DTO_HOST_PART,
+                    DTO_ITEM,
+                    vec![dto_key_bytes(key)],
+                    vec![DTO_DEREF_MAKE_TEMP],
+                )),
+                what
+            ),
+            1,
+            "the MAKE_TEMP flag did not mark {what} temporary"
+        );
+    };
+    // The reviewer's own call on the restored box: the bit is already on, so
+    // the pin's `AddFlag` stamps nothing (2166) and the deadline the open stood
+    // is the one that runs.
+    make_temp(&mut scene, DTO_TEMP_BOX, "the restored box");
+    assert_eq!(
+        scene.temp_expiry.get(&restored_root).copied(),
+        Some(opened),
+        "the MAKE_TEMP on an already-temporary box restarted its deadline"
+    );
+    // The box marked temporary after the open, on the call's own 60 seconds.
+    let before = Instant::now();
+    make_temp(&mut scene, DTO_HELD_BOX, "the box a script marks");
+    let after = Instant::now();
+    let marked_until = *scene
+        .temp_expiry
+        .get(&marked_root)
+        .unwrap_or_else(|| panic!("the MAKE_TEMP did not start the marked box's lifetime"));
+    assert!(
+        marked_until >= before + DTO_TEMP_LIFETIME - Duration::from_secs(1)
+            && marked_until <= after + DTO_TEMP_LIFETIME + Duration::from_secs(1),
+        "the marked box's deadline {marked_until:?} is not 60 seconds from the call, between {before:?} and {after:?}"
+    );
+
+    // One sweep past the open, with nothing sitting on either box.
+    scene.clean_temp_objects(Instant::now());
+    assert!(
+        scene.objects.local_id_of_uuid(restored_uuid).is_none(),
+        "a temporary box the region restored lived past its first sweep (Scene.cs 6024)"
+    );
+    assert!(
+        !scene.temp_expiry.contains_key(&restored_root),
+        "the restored box's expired entry stayed on the frame's clock"
+    );
+    assert!(
+        scene.objects.local_id_of_uuid(marked_uuid).is_some(),
+        "the sweep deleted a box the pin would have given 60 seconds from AddFlag (2166)"
+    );
+    assert!(
+        scene.temp_expiry.contains_key(&marked_root),
+        "the sweep took the marked box's running deadline with it"
     );
 }
 
