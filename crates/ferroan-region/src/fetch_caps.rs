@@ -45,6 +45,24 @@
 //   Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs
 //     (`AddUploadedInventoryItem` 588–593)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// The two agent-inventory savers (Q857) follow
+//   Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/UpdateItemAsset.cs
+//     (`UpdateInventoryItemAsset` 51-140 with `MaxDataSize` 10000000 at 131,
+//      `ItemAssetType` 145-155 and the `ItemUpdater` class 387-465)
+//   Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/BunchOfCaps.cs
+//     (`RegisterInventoryServiceHandlers` 240-300)
+//   Source/OpenSim.Region.CoreModules/Framework/InventoryAccess/InventoryAccessModule.cs
+//     (`CapsUpdateInventoryItemAsset` 322-420)
+//   Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs
+//     (`CapsUpdateItemAsset` 743-757, the agent arm)
+//   Source/OpenSim.Framework.Servers.HttpServer/SimpleOSDMapHandler.cs (`Handle` 88-133)
+//   Source/OpenSim.Framework.Servers.HttpServer/SimpleBinaryHandler.cs (`Handle` 88-152)
+//   Source/OpenSim.Capabilities/LLSDHelpers.cs (`SerialiseLLSDReply` 39-53)
+//   Source/OpenSim.Capabilities/LLSDAssetUploadResponse.cs (the error and response classes)
+//   Source/OpenSim.Capabilities/LLSDAssetUploadComplete.cs
+//   Source/OpenSim.Framework.Servers.HttpServer/OSHttpServer/HttpResponse.cs
+//     (`DefaultContentType` 10 and the header the wire carries at 262)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
