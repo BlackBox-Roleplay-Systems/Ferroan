@@ -12124,8 +12124,7 @@ async fn a_script_dialog_reply_is_client_chat_on_its_own_channel() {
         "the reply is not typed the way 9118 types it"
     );
     assert_eq!(
-        chat.speaker,
-        expect.agent_id,
+        chat.speaker, expect.agent_id,
         "the reply has another speaker than the circuit"
     );
     assert_eq!(
