@@ -181,6 +181,14 @@ const ADMIN_MODIFY_REGION: &str = "admin_modify_region";
 /// `XmlRpcRegionQueryMethod` (1934–1961), registered as
 /// `admin_region_query` (130).
 const ADMIN_REGION_QUERY: &str = "admin_region_query";
+/// `XmlRpcCreateUserMethod` (1165–1230), registered as `admin_create_user`
+/// (144). P5.76a3 (Q694c), the second of the five user bodies; both this and
+/// [`ADMIN_CREATE_USER_EMAIL`] reach the one method, ported in
+/// [`crate::create_user`].
+const ADMIN_CREATE_USER: &str = "admin_create_user";
+/// `XmlRpcCreateUserMethod` (1165–1230), registered as
+/// `admin_create_user_email` (145); the email variant of [`ADMIN_CREATE_USER`].
+const ADMIN_CREATE_USER_EMAIL: &str = "admin_create_user_email";
 /// `XmlRpcUserExistsMethod` (1264–1301), registered as `admin_exists_user`
 /// (146). P5.76a1 (Q694a), the first of the five user bodies.
 const ADMIN_EXISTS_USER: &str = "admin_exists_user";
@@ -490,6 +498,26 @@ pub struct AdminServices {
     /// then throws its own `no authentication module loaded` (1560–1565) and
     /// `CreateUser` skips its password step without even a warning (2585).
     pub auth: Option<crate::authentication::AuthClient>,
+    /// `[GridService] GridServerURI`, behind [`crate::grid::GridClient`], which
+    /// posts `METHOD=get_region_by_position` for the home (1201–1202) and
+    /// `METHOD=get_default_regions` when the home is zero (2599). The pin reads
+    /// `Scene.GridService`, which `CreateUser` guards for null at 2597; a
+    /// Ferroan region always builds one from the configured URI, so that guard is
+    /// unreachable here and the call is always made (docs/found/Q694c.md).
+    pub grid: crate::grid::GridClient,
+    /// `[InventoryService] InventoryServerURI`, behind
+    /// [`crate::inventory::InventoryClient`], which posts `CreateUserInventory`
+    /// (2612). `None` when the key is empty, which is the scene `CreateUser`'s
+    /// read at 2568 fails on: `Scene.InventoryService` throws when no module
+    /// registered one (`Scene.cs` 636–652) rather than answering null, so the
+    /// guard at 2610 never runs and the create fails before the account lookup
+    /// at 2570 stores anything. [`crate::create_user`] carries that throw.
+    pub inventory: Option<crate::inventory::InventoryClient>,
+    /// `Scene.RegionInfo.RegionID` — `[RegionInfo] RegionID`, the region this
+    /// request was made to. `CreateUser` falls to it at 2603–2604 when the home
+    /// is zero and the grid's default regions are empty, so Teleport Home has a
+    /// region rather than none (2593–2595).
+    pub region_id: Uuid,
     /// `[MapImageService]`, behind [`crate::map_upload::MapImageService`], which
     /// is the pin's `MapImageServiceModule`: `XmlRpcRefreshMap` (2336–2363)
     /// asks the scene for its `IMapImageUploadModule` and uploads through it,
@@ -1024,6 +1052,29 @@ impl RemoteAdmin {
             ADMIN_CLOSE_REGION => self.close_region(members).await,
             ADMIN_MODIFY_REGION => self.modify_region(members).await,
             ADMIN_REGION_QUERY => self.region_query(members).await,
+            // Q694c's (P5.76a3) two, the pin's registrations 144 and 145. Both
+            // names reach one method (`XmlRpcCreateUserMethod`), ported in
+            // `crate::create_user`, whose parameter checks push `accepted` false
+            // before they throw and whose catch pushes the zero avatar before it
+            // rethrows. Unlike the create body this takes no request lock: the
+            // pin's `m_requestLock` at 1172 guards a scene the create body does
+            // not hold here (docs/found/Q694c.md).
+            ADMIN_CREATE_USER | ADMIN_CREATE_USER_EMAIL => {
+                let mut thrown = Vec::new();
+                let rows = crate::create_user::admin_create_user(
+                    self.services.as_ref(),
+                    members,
+                    &mut thrown,
+                )
+                .await;
+                match rows {
+                    Ok(rows) => Ok(rows),
+                    Err(message) => Err(Throw {
+                        members: thrown,
+                        message,
+                    }),
+                }
+            }
             ADMIN_EXISTS_USER => self.user_exists(members).await,
             // Q692's two, the pin's registrations 131 and 133. They are methods
             // of this type rather than functions beside it because each reaches

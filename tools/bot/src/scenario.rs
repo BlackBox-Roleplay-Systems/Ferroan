@@ -11,6 +11,7 @@ pub mod child_teleport;
 pub mod child_view;
 mod edit_linkset;
 mod edit_transform;
+mod group_activate;
 mod material_override;
 #[path = "object_cross.rs"]
 mod object_cross;
@@ -307,6 +308,10 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
         }
         Some(Bot::SetAppearance) => {
             let line = set_appearance::run(&http, harness).await?;
+            Ok(format!("{line}\nlive: run passed"))
+        }
+        Some(Bot::GroupActivate) => {
+            let line = group_activate::run(&http, harness).await?;
             Ok(format!("{line}\nlive: run passed"))
         }
         Some(Bot::ScriptTeleport) => {
@@ -1898,7 +1903,11 @@ async fn cross_arrival(
                         }
                     }
                 }
-                Ok(Err(crate::caps::EqPollError::Retry)) => {}
+                // A refused poll and an answered-empty one alike: this loop
+                // wants the crossing hint, not proof of the queue's contents.
+                Ok(Err(
+                    crate::caps::EqPollError::Retry | crate::caps::EqPollError::Unreachable,
+                )) => {}
                 Ok(Err(crate::caps::EqPollError::Stop)) => polling = false,
                 Ok(Err(crate::caps::EqPollError::Fatal(text))) => return Err(text),
                 Err(_) => return Err("event queue poll stopped".to_string()),
