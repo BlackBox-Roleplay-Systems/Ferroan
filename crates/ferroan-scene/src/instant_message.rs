@@ -217,10 +217,12 @@ pub struct OutboundMessage {
 /// `UUID.Zero` whatever the session id is (1183, under the pin's own
 /// `// sessionID zero?? TO check`). `MessageBlock.ID` is the session id the
 /// body set, or the sender XORed with the recipient when that session id is
-/// nil (1200-1204, the pin's `// this is odd`); a part's UUID is never nil, so
+/// nil (1196-1200, the pin's `// this is odd`); a part's UUID is never nil, so
 /// that branch is here for the shape of the pin and not for a caller, and
-/// [`xor_uuid`] is its per-byte form. The four trailing bytes are the unused
-/// `EstateBlock`, which the pin writes as zeros at 1245-1249 with its own
+/// [`xor_uuid`] is its per-byte form. Nothing else in the workspace drives it,
+/// so `a_nil_session_id_writes_the_sender_xored_with_the_recipient` below covers
+/// it against a hand-written vector. The four trailing bytes are the unused
+/// `EstateBlock`, which the pin writes as zeros at 1248-1251 with its own
 /// `// EstateBlock does not seem in use TODO`.
 ///
 /// The name and the message go through the same `Util.osUTF8Getbytes` cut the
@@ -276,7 +278,7 @@ pub fn viewer_message(message: &OutboundMessage) -> ImprovedInstantMessage {
     }
 }
 
-/// `fromAgentID ^ toAgentID` (1202): C#'s `Guid` operator XORs the two
+/// `fromAgentID ^ toAgentID` (1198): C#'s `Guid` operator XORs the two
 /// 16-byte arrays element for element, and `uuid`'s `Uuid` implements no
 /// bitwise operator, so the bytes are paired by hand. `as_bytes` and .NET's
 /// `ToByteArray` agree on the order, which is the order `UUID.ToBytes` writes.
@@ -552,6 +554,89 @@ mod tests {
             crate::parcels::limit_hits(SCRIPT_INSTANT_MESSAGE_BUCKET, "truncate"),
             bucket_before + 1,
             "a bucket whose text reaches the cap reports the bucket's bound"
+        );
+    }
+
+    /// A message of the fields `llInstantMessage`'s own fields carry, with the
+    /// three ids a test asks for. Everything else is a value the body sets, so a
+    /// packet built here differs from the capture test's in `ferroan-client`
+    /// only in its session id.
+    fn outbound(from: Uuid, to: Uuid, session: Uuid) -> OutboundMessage {
+        OutboundMessage {
+            from_agent_id: from,
+            from_agent_name: "Sender".to_owned(),
+            to_agent_id: to,
+            dialog: DIALOG_MESSAGE_FROM_OBJECT,
+            from_group: false,
+            message: "hello".to_owned(),
+            im_session_id: session,
+            offline: 1,
+            position: [1.0, 2.0, 3.0],
+            binary_bucket: bucket("Region", [1.0, 2.0, 3.0]),
+            parent_estate_id: 1,
+            region_id: Uuid::from_u128(7),
+            timestamp: 1_700_000_000,
+        }
+    }
+
+    /// The pin's odd branch: a nil session id writes the sender XORed with the
+    /// recipient (`LLClientView.cs` 1196-1200, under the pin's own
+    /// `// this is odd`). No script caller reaches it — `llInstantMessage` sets
+    /// the part's own UUID (`LSLSystemAPI.cs` 1692), which is never nil — so the
+    /// replay and the capture test cannot cover it either, and a mutation in
+    /// [`xor_uuid`] would survive every other test in the workspace.
+    ///
+    /// The expected bytes are written out by hand from the two inputs and checked
+    /// against them before they are used, so what the assertion below tests is
+    /// `viewer_message` and not [`xor_uuid`], which would only prove the port
+    /// calls itself. The second half drives the other arm, so a test that passed
+    /// on an inverted branch would fail here.
+    #[test]
+    fn a_nil_session_id_writes_the_sender_xored_with_the_recipient() {
+        let from = [
+            0x0f, 0x1e, 0x2d, 0x3c, 0x4b, 0x5a, 0x69, 0x78, 0x87, 0x96, 0xa5, 0xb4, 0xc3, 0xd2,
+            0xe1, 0xf0,
+        ];
+        let to = [
+            0xff, 0x00, 0xff, 0x00, 0x0f, 0xf0, 0x0f, 0xf0, 0xaa, 0x55, 0xaa, 0x55, 0x12, 0x34,
+            0x12, 0x34,
+        ];
+        let xored = [
+            0xf0, 0x1e, 0xd2, 0x3c, 0x44, 0xaa, 0x66, 0x88, 0x2d, 0xc3, 0x0f, 0xe1, 0xd1, 0xe6,
+            0xf3, 0xc4,
+        ];
+        for (index, expected) in xored.iter().enumerate() {
+            assert_eq!(from[index] ^ to[index], *expected, "the hand-written XOR");
+        }
+
+        let packet = viewer_message(&outbound(
+            Uuid::from_bytes(from),
+            Uuid::from_bytes(to),
+            Uuid::nil(),
+        ));
+        assert_eq!(
+            packet.message_block.id.as_bytes(),
+            &xored,
+            "a nil session id writes `fromAgentID ^ toAgentID` (1198)"
+        );
+        assert_eq!(
+            packet.agent_data.session_id,
+            Uuid::nil(),
+            "and the agent block's session id is zero whatever it was (1183)"
+        );
+
+        let session = Uuid::from_bytes([
+            0x87, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05,
+            0x06, 0x07,
+        ]);
+        let packet = viewer_message(&outbound(
+            Uuid::from_bytes(from),
+            Uuid::from_bytes(to),
+            session,
+        ));
+        assert_eq!(
+            packet.message_block.id, session,
+            "a session id the body set is written back (1200)"
         );
     }
 }
