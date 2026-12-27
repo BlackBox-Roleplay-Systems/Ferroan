@@ -187,43 +187,52 @@ impl Scene {
     /// The `group == null || group.IsDeleted` test at 8026 is the frame's own
     /// missing part: an edit on a part the region no longer holds answers the
     /// empty effect and offers nothing.
+    ///
+    /// A group that already stands at the four bits the write would give every
+    /// part is left alone before the edit runs (Q504's FIX 4). The pin's repeat
+    /// application is the same `UpdateFlags` over the same word and
+    /// `UpdatePrimFlags` returns before either its flag writes or its
+    /// `ScheduleFullUpdate` (`SceneObjectPart.cs` 4937-4941), while
+    /// `apply_flag_edit` copies the group's whole parts, inventory included,
+    /// twice to reach the same verdict — and the walk calls this once per
+    /// selected part, so a 128-prim selection of one unchanged flag paid that
+    /// 128 times. The walk's own charge is unchanged, so the cap in
+    /// `docs/limits/script.prim-params-set-applies.md` still counts
+    /// applications and not bytes.
     pub(super) fn prim_object_status_set(&self, local_id: u32, code: i32, values: &[ListValue]) {
         let Some(ListValue::Int(flag)) = values.first() else {
             return;
         };
         let on = *flag != 0;
-        let root = self
-            .objects
-            .describe(local_id)
-            .map_or(local_id, |facts| facts.root_local_id);
-        let effect = match code {
+        let edit = match code {
             PRIM_PHYSICS => {
                 // `SetObjectPhysics(group, on)` (2504-2516) with the size refusal
                 // left to the physics row, as D-Q469 records for `llSetStatus`.
-                let phantom = self.root_flag(root, PHANTOM);
-                self.objects
-                    .apply_flag_edit(&crate::PrimFlagEdit::ScriptStatusFlags {
-                        local_id,
-                        use_physics: on,
-                        phantom,
-                    })
-            }
-            PRIM_PHANTOM => {
-                let physics = self.root_flag(root, PHYSICS);
-                self.objects
-                    .apply_flag_edit(&crate::PrimFlagEdit::ScriptStatusFlags {
-                        local_id,
-                        use_physics: physics,
-                        phantom: on,
-                    })
-            }
-            _ => self
-                .objects
-                .apply_flag_edit(&crate::PrimFlagEdit::ScriptTemporaryStatus {
+                // The group's two bits the rule does not name are read where
+                // `UpdateFlags` reads them (`RootPart.Flags`,
+                // `SceneObjectGroup.cs` 498-527) and without cloning the part,
+                // which the `describe` plus `script_part` pair this replaced did
+                // twice per application.
+                crate::PrimFlagEdit::ScriptStatusFlags {
                     local_id,
-                    temporary: on,
-                }),
+                    use_physics: on,
+                    phantom: self.objects.root_is_phantom(local_id).unwrap_or(false),
+                }
+            }
+            PRIM_PHANTOM => crate::PrimFlagEdit::ScriptStatusFlags {
+                local_id,
+                use_physics: self.objects.root_uses_physics(local_id).unwrap_or(false),
+                phantom: on,
+            },
+            _ => crate::PrimFlagEdit::ScriptTemporaryStatus {
+                local_id,
+                temporary: on,
+            },
         };
+        if self.objects.group_flag_write_is_a_noop(&edit) {
+            return;
+        }
+        let effect = self.objects.apply_flag_edit(&edit);
         self.offer_flag_effect(&effect);
     }
 

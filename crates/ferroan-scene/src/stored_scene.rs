@@ -7054,6 +7054,89 @@ impl StoredScene {
         true
     }
 
+    /// Whether one of the pin's two group status writes would leave every part
+    /// of the addressed part's group exactly as it stands, so
+    /// [`Self::apply_flag_edit`] can be left alone (Q504's FIX 4).
+    ///
+    /// The pin runs `PRIM_PHYSICS`, `PRIM_PHANTOM` and `PRIM_TEMP_ON_REZ` once
+    /// per selected part and each application reaches the group's `UpdateFlags`
+    /// over the group's own word (`LSLSystemAPI.cs` 8017-8032,
+    /// `SceneObjectGroup.cs` 3601-3614), so a repeat over a group that already
+    /// stands changes nothing there either: `UpdatePrimFlags` returns before its
+    /// flag writes, its `HasGroupChanged` and its `ScheduleFullUpdate`
+    /// (`SceneObjectPart.cs` 4937-4941). Ferroan's `apply_flag_edit` reaches the
+    /// same verdict the hard way — it copies the group's whole parts, inventory
+    /// included, twice, runs `apply_group`, and only then finds the edit stored
+    /// nothing — and the prim-params walk pays that per selected part, which is
+    /// what made one unchanged flag on a 128-prim object cost 54.8 ms with all
+    /// 128 selected. This reads the four bits instead of copying the parts.
+    ///
+    /// The target is computed exactly as `prim_flags::apply_group` computes it
+    /// for these two variants: the bit the write names, and the other three off
+    /// the group's root, which `UpdateFlags` reads from `RootPart.Flags`
+    /// (`SceneObjectGroup.cs` 498-527). Every part is then compared against
+    /// that target through [`Self::view`], the same resolution the write itself
+    /// reads, and the volume-detect bit through `prim_flags::volume_on` so a
+    /// part whose field and flag bit disagree reads as the write reads it. The
+    /// comparison is deliberately
+    /// conservative: `update_prim_flags` forces phantom on with volume detect
+    /// and off when volume detect goes off (`SceneObjectPart.cs` 4943-4949),
+    /// and a part that would take either change differs from the unadjusted
+    /// target, so the guard answers `false` and the write runs.
+    ///
+    /// `false` whenever the part or its group cannot be resolved — the same
+    /// cases [`Self::apply_flag_edit`] answers with the empty effect, which the
+    /// caller offers as nothing. Two things the write would otherwise run are
+    /// left behind, and neither is observable here: `track_actor_edits` skips a
+    /// part whose flags did not change (2967-2969), and the storage dance
+    /// [`Self::note_temporary_storage`] runs is idempotent — a queued delete is
+    /// already queued, and a group that stands permanent has no delete to
+    /// cancel, because every path that set the bit cancels it again on the way
+    /// back and `persist::persists` keeps a temporary group out of the save
+    /// batch whatever the queue holds.
+    pub(crate) fn group_flag_write_is_a_noop(
+        &self,
+        edit: &crate::prim_flags::PrimFlagEdit,
+    ) -> bool {
+        let (local_id, named_physics, named_temporary, named_phantom) = match *edit {
+            crate::prim_flags::PrimFlagEdit::ScriptStatusFlags {
+                local_id,
+                use_physics,
+                phantom,
+            } => (local_id, Some(use_physics), None, Some(phantom)),
+            crate::prim_flags::PrimFlagEdit::ScriptTemporaryStatus {
+                local_id,
+                temporary,
+            } => (local_id, None, Some(temporary), None),
+            _ => return false,
+        };
+        if local_id == 0 || self.hidden(local_id) {
+            return false;
+        }
+        let Some(ids) = self.group_local_ids(local_id) else {
+            return false;
+        };
+        // `ids[0]` is the root: the runtime link order and the admitted group
+        // both list it first, as `apply_flag_edit`'s `split_first` assumes.
+        let Some(root) = self.view(ids[0]) else {
+            return false;
+        };
+        let (want_physics, want_phantom, want_temporary) = (
+            named_physics.unwrap_or(root.part.flags & PHYSICS != 0),
+            named_phantom.unwrap_or(root.part.flags & PHANTOM != 0),
+            named_temporary.unwrap_or(root.part.flags & TEMPORARY_ON_REZ != 0),
+        );
+        let want_volume = crate::prim_flags::volume_on(&root.part);
+        ids.iter().all(|id| {
+            self.view(*id).is_some_and(|part| {
+                (part.part.flags & PHYSICS != 0) == want_physics
+                    && (part.part.flags & PHANTOM != 0) == want_phantom
+                    && (part.part.flags & TEMPORARY_ON_REZ != 0) == want_temporary
+                    && crate::prim_flags::volume_on(&part.part) == want_volume
+            })
+        })
+    }
+
     /// Flags, extra physics columns, a permission-mask edit, or a transfer.
     /// A missing part is left alone. A permission edit revises the root and
     /// stamps the cache clock even when no mask changes (`ScheduleFullUpdate`).
@@ -12817,6 +12900,196 @@ mod flag_tests {
             1,
             "the call ran and was refused, not skipped before it"
         );
+    }
+
+    /// A two-part group whose two parts start at flag words the caller sets,
+    /// which `owned_linkset`'s blank pair does not: a viewer's per-part flag
+    /// packet leaves a group out of line and the guard has to see it.
+    fn mixed_linkset(root: crate::ObjectPart, child: crate::ObjectPart) -> (StoredScene, u32, u32) {
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: uuid::Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
+        (scene, root_id, child_id)
+    }
+
+    fn part_at(uuid: u128, flags: u32) -> crate::ObjectPart {
+        let mut part = crate::xml::blank_part();
+        part.uuid = uuid::Uuid::from_u128(uuid);
+        part.flags = flags;
+        part
+    }
+
+    /// Q504's FIX 4: a group that already stands at the four bits a group
+    /// status write would give every part is skipped before the write copies
+    /// it, and the skip answers exactly what the copy would have answered.
+    #[test]
+    fn a_group_that_stands_at_the_status_write_is_a_noop() {
+        let (scene, root_id, child_id) = owned_linkset();
+        let edit = PrimFlagEdit::ScriptStatusFlags {
+            local_id: child_id,
+            use_physics: false,
+            phantom: false,
+        };
+        assert!(
+            scene.group_flag_write_is_a_noop(&edit),
+            "a blank group stands at the write's four bits"
+        );
+        let effect = scene.apply_flag_edit(&edit);
+        assert!(!effect.stored);
+        assert!(effect.crc_delta.iter().all(|(_, steps)| *steps == 0));
+
+        // Turning physics on is not what the group stands at, and the write
+        // lands on every part of it.
+        let on = PrimFlagEdit::ScriptStatusFlags {
+            local_id: child_id,
+            use_physics: true,
+            phantom: false,
+        };
+        assert!(!scene.group_flag_write_is_a_noop(&on));
+        let effect = scene.apply_flag_edit(&on);
+        assert!(effect.stored);
+        for id in [root_id, child_id] {
+            assert_ne!(scene.view(id).expect("part").part.flags & super::PHYSICS, 0);
+        }
+        // And the group now stands at the same write, so the second one is the
+        // no-op the guard promises.
+        assert!(scene.group_flag_write_is_a_noop(&on));
+    }
+
+    /// The guard reads **every** part of the group, not the addressed one and
+    /// not the root alone: a part a viewer's flag packet left out of line is
+    /// what the write exists to bring back, and a guard that compared one part
+    /// would skip it.
+    #[test]
+    fn a_part_out_of_line_with_its_root_is_not_a_noop() {
+        for local_id_name in ["root", "child"] {
+            let (scene, root_id, child_id) =
+                mixed_linkset(part_at(41, 0), part_at(42, super::PHYSICS | super::PHANTOM));
+            let local_id = if local_id_name == "root" {
+                root_id
+            } else {
+                child_id
+            };
+            let edit = PrimFlagEdit::ScriptStatusFlags {
+                local_id,
+                use_physics: false,
+                phantom: false,
+            };
+            assert!(
+                !scene.group_flag_write_is_a_noop(&edit),
+                "the child's two bits are not the root's, addressed from the {local_id_name}"
+            );
+            assert!(scene.apply_flag_edit(&edit).stored);
+            for id in [root_id, child_id] {
+                assert_eq!(scene.view(id).expect("part").part.flags, 0);
+            }
+            assert!(
+                scene.group_flag_write_is_a_noop(&edit),
+                "the group stands at the write once it has run"
+            );
+        }
+    }
+
+    /// The guard is conservative where `update_prim_flags` forces a bit: volume
+    /// detect on forces phantom on (`SceneObjectPart.cs` 4943-4949), so a write
+    /// that names phantom off is never a no-op on a volume-detect group, even
+    /// though the forced bit lands where the part already stands.
+    #[test]
+    fn a_volume_detect_group_is_never_a_noop_for_a_phantom_write() {
+        let standing = super::PHANTOM | super::VOLUME_DETECT;
+        let (scene, root_id, _child_id) =
+            mixed_linkset(part_at(43, standing), part_at(44, standing));
+
+        let edit = PrimFlagEdit::ScriptStatusFlags {
+            local_id: root_id,
+            use_physics: false,
+            phantom: false,
+        };
+        assert!(!scene.group_flag_write_is_a_noop(&edit));
+        assert!(scene.apply_flag_edit(&edit).stored);
+        let flags = scene.view(root_id).expect("root").part.flags;
+        assert_ne!(flags & super::VOLUME_DETECT, 0);
+        assert_ne!(flags & super::PHANTOM, 0, "volume detect forces phantom on");
+        assert_eq!(flags & super::PHYSICS, 0);
+    }
+
+    /// Only the two group status writes are guarded. The viewer's flag packet,
+    /// the permission edits and a valid extra-physics block all carry work the
+    /// guard's four bits do not describe, so each answers `false` and the write
+    /// runs.
+    #[test]
+    fn the_guard_covers_only_the_two_group_status_writes() {
+        let (scene, root_id, _child_id) = owned_linkset();
+        assert!(!scene.group_flag_write_is_a_noop(&PrimFlagEdit::Flags {
+            local_id: root_id,
+            use_physics: false,
+            temporary: false,
+            phantom: false,
+            extra: None,
+        }));
+        assert!(
+            !scene.group_flag_write_is_a_noop(&PrimFlagEdit::Permissions {
+                local_id: root_id,
+                field: 0,
+                set: 0,
+                mask: 0,
+                god: false,
+                can_change: true,
+            })
+        );
+        assert!(
+            !scene.group_flag_write_is_a_noop(&PrimFlagEdit::ScriptVolumeDetect {
+                local_id: root_id,
+                set_volume: false,
+            })
+        );
+        assert!(!scene.group_flag_write_is_a_noop(&PrimFlagEdit::Adjust { local_id: root_id }));
+        assert!(!scene.group_flag_write_is_a_noop(&PrimFlagEdit::Transfer { local_id: root_id }));
+    }
+
+    /// A part the region no longer holds, an id no part carries and the null id
+    /// all answer `false`, which sends them to the write that answers the empty
+    /// effect for them — the pin's null group at 8026.
+    #[test]
+    fn a_missing_part_is_never_a_noop() {
+        let (scene, root_id, _child_id) = owned_linkset();
+        let edit = PrimFlagEdit::ScriptStatusFlags {
+            local_id: root_id,
+            use_physics: false,
+            phantom: false,
+        };
+        assert!(
+            !scene.group_flag_write_is_a_noop(&PrimFlagEdit::ScriptStatusFlags {
+                local_id: 0,
+                use_physics: false,
+                phantom: false,
+            })
+        );
+        assert!(
+            !scene.group_flag_write_is_a_noop(&PrimFlagEdit::ScriptStatusFlags {
+                local_id: 9_999,
+                use_physics: false,
+                phantom: false,
+            })
+        );
+        assert!(scene.remove_group(root_id));
+        assert!(!scene.group_flag_write_is_a_noop(&edit));
     }
 }
 
