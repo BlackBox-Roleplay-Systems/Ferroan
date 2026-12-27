@@ -1282,7 +1282,8 @@ pub const GATE_EVIDENCE: &str = "gate.evidence";
 pub const GATE_FIXTURE: &str = "gate.fixture";
 pub const BOT_OBSERVER_HISTORY: &str = "bot.observer-history";
 /// One observing circuit's pose samples for the comparator's file (Q830): the
-/// sampler keeps the first N and reports every one it refuses past the bound.
+/// sampler keeps the first N samples, reports the first refusal past the bound
+/// once, and counts every refusal for the file's trailer.
 pub const BOT_POSE_SAMPLES: &str = "bot.pose-samples";
 pub const BOT_FERROBOT_CHAT: &str = "bot.ferrobot-chat";
 pub const BOT_HOP_STILL: &str = "bot.hop-still";
