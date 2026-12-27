@@ -360,14 +360,16 @@ impl FetchCaps {
             "FetchLib2" => self.fetch_items(&exchange, true).await,
             "GetTexture" | "GetMesh" | "GetMesh2" | "ViewerAsset" => self.asset(&exchange).await,
             "NewFileAgentInventory" => self.upload_offer(&exchange),
-            // `BunchOfCaps.RegisterInventoryServiceHandlers` (250-275) binds
-            // one handler per asset type and registers each under an
-            // agent-inventory name and a task-inventory name. The two names
-            // registered with `addToListener: true` for the types this part
-            // serves are the two a viewer is given; the task-side names of
-            // the same handlers are registered with `false` and so are not on
-            // the listener, and `UpdateScriptTask`/`UpdateScriptTaskInventory`
-            // are the compile-and-start saver, which is the row's second part.
+            // `BunchOfCaps.RegisterInventoryServiceHandlers` (249-275) builds
+            // one `SimpleOSDMapHandler` per asset type and registers it under
+            // an agent-inventory name with `addToListener: true` and under a
+            // second name with `false`. The pair shares one handler and so one
+            // path, which the first registration has already put in the
+            // listener's simple-stream dictionary, so both names answer. This
+            // row dispatches the two agent-side names of the notecard and the
+            // script; the object-side and legacy names of those two handlers,
+            // and `UpdateScriptTask`/`UpdateScriptTaskInventory` (277-281),
+            // the compile-and-start saver, are the row's second part.
             "UpdateNotecardAgentInventory" => self.save_offer(&exchange, SAVE_ASSET_NOTECARD).await,
             "UpdateScriptAgent" => self.save_offer(&exchange, SAVE_ASSET_LSL_TEXT).await,
             "" => self.complete(&exchange).await,
