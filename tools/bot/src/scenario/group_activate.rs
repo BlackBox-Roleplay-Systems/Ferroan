@@ -81,7 +81,7 @@
 //! fold batches through it — the poster's own event, built in the shape the
 //! recording carries, since no recorded case belongs to the poster. The drain is
 //! not a drain to emptiness, which the
-//! pin cannot answer cheaply: `EventQueueGetModule.GetEvents` (439-505)
+//! pin cannot answer cheaply: `EventQueueGetModule.GetEvents` (439-530)
 //! dequeues whatever the queue holds, and an empty queue is held for
 //! `VIEWERKEEPALIVE` (57), 58 seconds, before its 502. A region that queued the
 //! login's rows answers the first poll at once and the boundary is that batch's
@@ -185,7 +185,7 @@ pub(super) async fn run(http: &reqwest::Client, harness: &Harness) -> Result<Str
 
 /// Which side of the post a batch was read on. The post is the only thing
 /// between the two, and the queue's own ids do not tell the batches apart: the
-/// pin's `GetEvents` (439-505) hands back `m_ids[agent]` and bumps it, and both
+/// pin's `GetEvents` (439-530) hands back `m_ids[agent]` and bumps it, and both
 /// the login's event and the activate's carry one group id and one name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -486,7 +486,7 @@ impl QueueWindow {
 /// last thing before the post is a step that has drained both — a login (387)
 /// still sitting in the poster's inbox cannot be read as the post's.
 ///
-/// It is not a drain to emptiness. `EventQueueGetModule.GetEvents` (439-505)
+/// It is not a drain to emptiness. `EventQueueGetModule.GetEvents` (439-530)
 /// dequeues whatever the queue holds, and an empty queue is held for
 /// `VIEWERKEEPALIVE` (57), 58 seconds, before its 502 — so polling to emptiness
 /// costs a minute per side. A region that queued nothing leaves the poll parked,
