@@ -728,6 +728,97 @@ fn a_killed_scripts_saved_row_restores_terminated_until_a_reset() {
     thread.stop().unwrap();
 }
 
+/// The owner's tick of Running on a script the engine ended is the pin's own
+/// restart route, and it is not the reset door.
+///
+/// `ApplyEnableDisable` answers an enable on a terminated script with
+/// `ResetNow` and returns — "Ticking Running on a crashed script starts it
+/// fresh, never from its dead frame" (`PhloxExecutionScheduler.cs` 2045-2046)
+/// — and `ChangeEnabledStatus` (774-783) enqueues that request rather than
+/// applying it, so the route is the queue the pass drains between its wake
+/// handling and its drives. Both of this file's and the lifecycle test's
+/// terminated sessions restart through `region_reset`, which calls `reset_held`
+/// directly and never passes the arm, so the arm's own route had no witness:
+/// an enable falling through to `apply_enable_disable` would turn the owner's
+/// flag on, leave the reason standing and be refused by the drive's guard, and
+/// the session would read running while it said nothing at all.
+///
+/// The kill lands on a later drive, for the reason the test above gives, and
+/// the fresh `state_entry` ends in the same call, so the say is the witness
+/// that the enable ran a script rather than only relabelling one.
+#[test]
+fn an_enable_on_a_terminated_script_restarts_it_through_the_reset() {
+    let src = source(&format!(
+        "{{ llSay(0, \"up\"); llSleep({SLEEP}); llModPow(1, 1, 0); }}"
+    ));
+    let mut thread = ScriptThread::start().unwrap();
+    let item = Uuid::from_u128(0x28806);
+    let (sink, notes) = channel_sink();
+    thread
+        .region_start(
+            item,
+            asset(25),
+            &src,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            test_routing(),
+            None,
+        )
+        .unwrap();
+
+    let (_, message) = wait_killed(&notes);
+    assert_eq!(
+        message, CRASH_MESSAGE,
+        "the kill carried the engine's message"
+    );
+    let killed = wait_lifecycle(&thread, item, |lifecycle| lifecycle.terminated);
+    assert!(!killed.general_enable, "a kill turns the owner's flag off");
+    assert!(!killed.running, "a terminated script is not running");
+
+    // The owner ticks Running. The request is recorded on the session and
+    // applied on a later pass, which is the whole of what this door does.
+    assert!(
+        thread.region_set_enabled(item, true).unwrap(),
+        "the session was there to ask about"
+    );
+
+    let restarted = wait_lifecycle(&thread, item, |lifecycle| !lifecycle.terminated);
+    assert!(
+        restarted.general_enable,
+        "the reset an enable reaches turned the owner's flag back on"
+    );
+    assert!(
+        restarted.running,
+        "a terminated script an owner enables runs, and reads running"
+    );
+
+    let until = Instant::now() + WAIT;
+    let mut said = Vec::new();
+    while said.is_empty() {
+        let left = until.saturating_duration_since(Instant::now());
+        assert!(
+            !left.is_zero(),
+            "the enable's reset never ran a fresh state_entry"
+        );
+        match notes.recv_timeout(left) {
+            Ok(RegionNote::Says(more)) => said.extend(more),
+            Ok(RegionNote::Ran(_)) | Ok(RegionNote::Killed { .. }) => {}
+            Ok(note) => panic!("an unexpected note arrived: {note:?}"),
+            Err(mpsc::RecvTimeoutError::Timeout) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("the enable's reset never said anything")
+            }
+        }
+    }
+    assert_eq!(
+        said.iter().map(|s| s.message.clone()).collect::<Vec<_>>(),
+        vec![b"up".to_vec()],
+        "the enable ran a fresh state_entry"
+    );
+
+    thread.stop().unwrap();
+}
+
 /// Region stop saves every script's thread, and each restores on its own.
 ///
 /// Both scripts sleep inside `state_entry`, so both are held mid-handler when
